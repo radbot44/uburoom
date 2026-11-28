@@ -42,6 +42,15 @@ function pageBootstrap({
     // uburoom can keep a picture and convert only its sound itself (server/remux.js).
     copyVideo:
       config.transcoding?.policy !== 'disabled' && !!(watch.pipeline?.av1?.ffmpeg && watch.pipeline.av1.ffprobe),
+    roomUploads: config.uploads?.enabled
+      ? {
+          enabled: true,
+          maxFileBytes: config.uploads.maxFileBytes,
+          maxTotalBytes: config.uploads.maxTotalBytes,
+          chunkBytes: 8 * 1024 * 1024,
+          expireHours: config.uploads.expireHours,
+        }
+      : { enabled: false },
   });
   async function admissionStatus(req, cachedRaw = rawLogin, cachedLogin = login) {
     const identity = await cachedRaw(req);

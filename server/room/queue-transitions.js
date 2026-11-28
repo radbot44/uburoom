@@ -59,7 +59,7 @@ module.exports = {
           if (!room.endingMeta.has(metaKey)) {
             let meta;
             try {
-              const provider = await this.catalogScope(viewer?.actor, item.serverId);
+              const provider = await this.catalogScope(viewer?.actor, item.serverId, room.roomId);
               if (!provider?.details) throw new Error('This provider has no item details');
               const details = await provider.details(item.mediaId, item.type);
               meta = {
@@ -121,7 +121,7 @@ module.exports = {
     const revision = record.queueRevision;
     const key = completed.id + ':' + revision;
     const viewer = [...room.viewers.values()][0];
-    const provider = await this.catalogScope(viewer?.actor, completed.serverId);
+    const provider = await this.catalogScope(viewer?.actor, completed.serverId, room.roomId);
     if (!provider || typeof provider.nextEpisodeOffer !== 'function') {
       await this.inRoom(
         room,
@@ -561,7 +561,7 @@ module.exports = {
       if (preload) room.preload = undefined;
       await room.saving?.catch(() => {});
       if (target) {
-        const provider = await this.hub.mediaFor(actor, target.serverId);
+        const provider = await this.hub.mediaFor(actor, target.serverId, { roomId: room.roomId });
         // A failed preload is this load's failure; preparing again would only repeat it.
         const preloaded = preload?.mediaId === target.mediaId ? await preload.source : undefined;
         if (preloaded && preloaded.principal === provider.principal) preload.sourceAdopted = true;
@@ -587,7 +587,7 @@ module.exports = {
               status: 409,
             });
         }
-        if ((await this.hub.mediaFor(actor, target.serverId)).principal !== provider.principal)
+        if ((await this.hub.mediaFor(actor, target.serverId, { roomId: room.roomId })).principal !== provider.principal)
           return { status: 'unavailable', message: 'Media access changed.' };
       }
       let corpus;

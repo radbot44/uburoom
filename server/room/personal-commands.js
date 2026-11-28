@@ -95,7 +95,7 @@ module.exports = {
               this.prepareQuality(
                 room,
                 viewer,
-                await this.streamScope(actor, room.media),
+                await this.streamScope(actor, room.media, room.roomId),
                 source,
                 args.quality,
                 args.compatible === true || !!viewer.compatible,
@@ -202,7 +202,7 @@ module.exports = {
             this.prepareQuality(
               room,
               viewer,
-              await this.streamScope(actor, room.media),
+              await this.streamScope(actor, room.media, room.roomId),
               source,
               viewer.quality,
               viewer.compatible,
@@ -341,7 +341,7 @@ module.exports = {
             this.prepareQuality(
               room,
               viewer,
-              await this.streamScope(actor, room.media),
+              await this.streamScope(actor, room.media, room.roomId),
               source,
               viewer.quality,
               viewer.compatible,

@@ -511,6 +511,13 @@
   .queue-empty-text[hidden] {
     display: none;
   }
+  .queue-empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-8);
+  }
   .queue-empty-screen button {
     display: flex;
     align-items: center;
@@ -654,5 +661,179 @@
   }
   .queue-move-actions .queue-suggestion-agree[aria-pressed='true']:hover:not(:disabled) {
     background: var(--primary-hover);
+  }
+  .room-uploads-limits {
+    margin: 0 0 var(--space-14);
+  }
+  .room-upload-error {
+    margin: 0 0 var(--space-14);
+    padding: var(--space-10) var(--space-12);
+    border: 1px solid var(--danger-a45);
+    border-radius: var(--radius-10);
+    background: color-mix(in srgb, var(--danger) 16%, var(--card));
+    color: var(--error);
+    font-size: var(--font-size-14);
+  }
+  .room-upload-error[hidden] {
+    display: none;
+  }
+  .room-upload-dropzone {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-10);
+    padding: var(--space-24) var(--space-16);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-12);
+    background: color-mix(in srgb, var(--card), var(--elevated) 42%);
+    text-align: center;
+  }
+  .room-upload-dropzone[data-drag='true'] {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  }
+  .room-upload-dropzone[hidden] {
+    display: none;
+  }
+  .room-upload-drop-hint {
+    margin: 0;
+  }
+  .room-upload-choose,
+  .room-upload-item-actions > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-8);
+    min-height: var(--watch-control-height);
+  }
+  .room-upload-choose > svg,
+  .room-upload-item-actions > button > svg {
+    width: var(--watch-icon-size);
+    height: var(--watch-icon-size);
+    flex: none;
+  }
+  .room-upload-active {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
+  }
+  .room-upload-active[hidden] {
+    display: none;
+  }
+  .room-upload-active-head,
+  .room-upload-active-foot,
+  .room-upload-files-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+  }
+  .room-upload-filename {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-14);
+  }
+  .room-upload-phase,
+  .room-upload-bytes,
+  .room-upload-quota {
+    margin: 0;
+    font-size: var(--font-size-12);
+    font-variant-numeric: tabular-nums;
+  }
+  .room-upload-progress {
+    width: 100%;
+    height: var(--space-8);
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--elevated);
+    accent-color: var(--primary);
+    overflow: hidden;
+  }
+  .room-upload-progress::-webkit-progress-bar {
+    background: var(--elevated);
+    border-radius: var(--radius-pill);
+  }
+  .room-upload-progress::-webkit-progress-value {
+    background: var(--primary);
+    border-radius: var(--radius-pill);
+  }
+  .room-upload-progress::-moz-progress-bar {
+    background: var(--primary);
+    border-radius: var(--radius-pill);
+  }
+  .room-upload-files-section {
+    margin-top: var(--space-20);
+  }
+  .room-upload-files-head {
+    margin-bottom: var(--space-10);
+  }
+  .room-upload-files-head h3 {
+    margin: 0;
+    font-size: var(--font-size-16);
+  }
+  .room-upload-empty {
+    margin: 0;
+  }
+  .room-upload-empty[hidden] {
+    display: none;
+  }
+  .room-upload-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+  }
+  .room-upload-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
+    padding: var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    background: var(--elevated);
+  }
+  .room-upload-item-info {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+  .room-upload-item-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .room-upload-item-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-14);
+  }
+  .room-upload-playing-badge {
+    flex: none;
+    padding: var(--space-2) var(--space-8);
+    border-radius: var(--radius-pill);
+    background: var(--primary);
+    color: var(--on-primary);
+    font-size: var(--font-size-12);
+    font-weight: 700;
+  }
+  .room-upload-item-meta {
+    margin: 0;
+    font-size: var(--font-size-12);
+    font-variant-numeric: tabular-nums;
+  }
+  .room-upload-item-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+  }
+  .room-upload-item-actions > button[data-action='remove'] {
+    margin-left: auto;
   }
 }

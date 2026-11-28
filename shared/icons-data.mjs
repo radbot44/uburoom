@@ -63,6 +63,7 @@ const aliases = Object.freeze({
   calendar: 'calendar-event',
   'calendar-event': 'calendar-event',
   clock: 'clock',
+  upload: 'upload',
 });
 const glyphs = Object.freeze({
   bookmark: [['path', { d: 'M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4' }]],
@@ -661,6 +662,11 @@ const glyphs = Object.freeze({
   download: [
     ['path', { d: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2' }],
     ['path', { d: 'M7 11l5 5l5 -5' }],
+    ['path', { d: 'M12 4l0 12' }],
+  ],
+  upload: [
+    ['path', { d: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2' }],
+    ['path', { d: 'M7 9l5 -5l5 5' }],
     ['path', { d: 'M12 4l0 12' }],
   ],
   'arrow-back-up': [

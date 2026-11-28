@@ -58,6 +58,8 @@ class Watch extends WatchParts {
       providers || new MediaProviders(plex ? [plexProvider({ plex, registry, plexAuth })] : [], pipeline);
     /** @type {InstanceType<typeof import('./media-pipeline').MediaPipeline> | undefined} Conversion and pooling shared by every provider. */
     this.pipeline = pipeline;
+    /** @type {((roomId: string) => any) | undefined} */
+    this.onRoomClosed = undefined;
     this.demoMedia = demoMedia;
     // The one room registry. Presence, readiness, the automatic start and every room
     // lifecycle deadline are events in each room's mailbox (shared/sync/room-authority.mjs).
@@ -413,6 +415,7 @@ class Watch extends WatchParts {
     void this.stopMedia(room, room.media);
     this.dropPreload(room);
     this.dropPreload(room, room.adoptable);
+    if (!this.shuttingDown) this.onRoomClosed?.(id);
     this.hub.logger.info('Room', `Room closed (${id})`);
     this.changed(undefined, { lobby: true });
     return saved.finally(() => this.drainMedia(room));

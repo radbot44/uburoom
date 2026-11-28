@@ -287,7 +287,7 @@ module.exports = {
         let provider,
           unconfirmed = false;
         try {
-          provider = await this.streamScope(actor, media);
+          provider = await this.streamScope(actor, media, room.roomId);
           if (provider.playableItem) await provider.playableItem(media.id);
         } catch (error) {
           if (!this.providerFailed(error)) throw error;
@@ -295,7 +295,7 @@ module.exports = {
         }
         if (
           !(await this.canView(room, actor)) ||
-          (!unconfirmed && (await this.streamScope(actor, media)).principal !== provider.principal)
+          (!unconfirmed && (await this.streamScope(actor, media, room.roomId)).principal !== provider.principal)
         )
           return expired();
         const reply = await this.inRoom(

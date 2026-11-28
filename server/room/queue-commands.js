@@ -175,16 +175,21 @@ module.exports = {
       grandparentTitle: item.grandparentTitle || item.showTitle,
     };
   },
-  /** @param {Actor} actor @param {any} raw @param {{verifyServer?: boolean}} [options] */
-  async resolvePlayableQueueItem(actor, raw, { verifyServer = false } = {}) {
+  /** @param {Actor} actor @param {any} raw @param {{verifyServer?: boolean, roomId?: string}} [options] */
+  async resolvePlayableQueueItem(actor, raw, { verifyServer = false, roomId } = {}) {
     const rawId = raw.mediaId || raw.id;
+    const scopeOpts = roomId ? { roomId } : undefined;
     // A provider that cannot answer leaves a named server unconfirmed, not refused.
-    if (verifyServer && raw.serverId && !(await this.providers.recorded({ ...raw, mediaId: rawId }).catch(() => true)))
+    if (
+      verifyServer &&
+      raw.serverId &&
+      !(await this.providers.recorded({ ...raw, mediaId: rawId }, scopeOpts).catch(() => true))
+    )
       throw Object.assign(new Error('Media server identity mismatch'), { status: 400 });
     const serverId = raw.serverId || (await this.roomState.identify({ id: rawId }));
-    const provider = await this.hub.mediaFor(actor, serverId);
+    const provider = await this.hub.mediaFor(actor, serverId, scopeOpts);
     const checked = provider.playableItem && rawId !== 'demo' ? await provider.playableItem(rawId) : raw;
-    if ((await this.hub.mediaFor(actor, serverId)).principal !== provider.principal)
+    if ((await this.hub.mediaFor(actor, serverId, scopeOpts)).principal !== provider.principal)
       throw Object.assign(new Error('Media access changed'), { status: 403 });
     return this.queueItem(checked, serverId);
   },
@@ -266,7 +271,7 @@ module.exports = {
     await check();
     if (action === 'queue.suggest') {
       const item = validateSuggestionItem(
-        await this.resolvePlayableQueueItem(actor, args.item, { verifyServer: true }),
+        await this.resolvePlayableQueueItem(actor, args.item, { verifyServer: true, roomId: id }),
       );
       await check();
       const maxPending = this.roomState.limits?.maxSuggestions ?? 25;
@@ -481,7 +486,7 @@ module.exports = {
         journalEvents.push({ kind: 'queue.remove', actor, data: { media: describeQueueEntry(removedEntry) } });
       } else if (action === 'queue.add' || action === 'queue.playNow' || accepting) {
         const raw = acceptedSuggestion ? acceptedSuggestion.item : args.item;
-        const item = await this.resolvePlayableQueueItem(actor, raw);
+        const item = await this.resolvePlayableQueueItem(actor, raw, { roomId: id });
         await check();
         queue.assertRevision(queue.room(id), revision);
         const playNow = action === 'queue.playNow' || action === 'queue.suggestion.playNow';

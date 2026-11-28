@@ -99,8 +99,9 @@ class WatchRooms {
         try {
           const saved = record.bookmark;
           if (saved) {
-            if (!(await this.watch.providers.recorded(saved))) throw failure('The saved media server changed', 409);
-            const provider = await this.watch.hub.mediaFor(actor, saved.serverId);
+            if (!(await this.watch.providers.recorded(saved, { roomId: id })))
+              throw failure('The saved media server changed', 409);
+            const provider = await this.watch.hub.mediaFor(actor, saved.serverId, { roomId: id });
             media =
               saved.mediaId === 'demo'
                 ? this.watch.demoMedia && { ...this.watch.demoMedia, id: 'demo', resources: new Map() }
@@ -220,6 +221,7 @@ class WatchRooms {
           )
             continue;
           await this.watch.events?.cancelForRoom?.(id);
+          this.watch.onRoomClosed?.(id);
           await this.store.destroy(id);
           count--;
         }
@@ -240,6 +242,7 @@ class WatchRooms {
     if (!this.reason(record)) {
       await this.watch.events?.cancelForRoom?.(id);
       this.watch.publications?.roomClosed?.(id);
+      this.watch.onRoomClosed?.(id);
       await this.store.destroy(id);
     }
   }
@@ -409,13 +412,13 @@ class WatchRooms {
           adopted = false;
         try {
           if (saved) {
-            if (!(await this.watch.providers.recorded(saved)))
+            if (!(await this.watch.providers.recorded(saved, { roomId: id })))
               throw failure('This room belongs to another media server; choose a new video');
             if (saved.mediaId === 'demo') {
               if (!this.watch.demoMedia) throw failure('The saved test video is unavailable');
               media = { ...this.watch.demoMedia, id: 'demo', resources: new Map() };
             } else {
-              const provider = await this.watch.hub.mediaFor(actor, saved.serverId);
+              const provider = await this.watch.hub.mediaFor(actor, saved.serverId, { roomId: id });
               media = await this.savedSource(provider, saved);
             }
             if (Math.abs(media.duration - saved.duration) > 0.5 || (media.type && media.type !== saved.type)) {
@@ -607,6 +610,7 @@ class WatchRooms {
       await this.eligible(actor, current);
       await this.watch.events?.cancelForRoom?.(id);
       this.watch.publications?.roomClosed?.(id);
+      this.watch.onRoomClosed?.(id);
     }
     const runEdit = async () => {
       const record = await this.store.edit(id, actor.userId, revision, change);
@@ -842,8 +846,8 @@ class WatchRooms {
             let media,
               adopted = false;
             try {
-              if (await this.watch.providers.recorded(saved)) {
-                const provider = await this.watch.hub.mediaFor(actor, saved.serverId);
+              if (await this.watch.providers.recorded(saved, { roomId: id })) {
+                const provider = await this.watch.hub.mediaFor(actor, saved.serverId, { roomId: id });
                 media =
                   saved.mediaId === 'demo'
                     ? this.watch.demoMedia && { ...this.watch.demoMedia, id: 'demo', resources: new Map() }
@@ -917,6 +921,7 @@ class WatchRooms {
     this.watch.publications?.roomClosed?.(id);
     try {
       await this.watch.events?.cancelForRoom?.(id);
+      this.watch.onRoomClosed?.(id);
       if (room) await room.saving?.catch(() => {});
       const hosts = [
         ...new Set([
@@ -1008,14 +1013,18 @@ class WatchRooms {
               adopted = false;
             try {
               if (saved) {
-                if (!(await watch.providers.recorded(saved))) throw failure('The saved media server changed');
+                if (!(await watch.providers.recorded(saved, { roomId: room.roomId })))
+                  throw failure('The saved media server changed');
                 if (saved.mediaId === 'demo') {
                   if (!watch.demoMedia) throw failure('The saved test video is unavailable');
                   media = { ...watch.demoMedia, id: 'demo', resources: new Map() };
                 } else {
-                  const provider = await watch.hub.mediaFor(actor, saved.serverId);
+                  const provider = await watch.hub.mediaFor(actor, saved.serverId, { roomId: room.roomId });
                   media = await this.savedSource(provider, saved);
-                  if ((await watch.hub.mediaFor(actor, saved.serverId)).principal !== provider.principal)
+                  if (
+                    (await watch.hub.mediaFor(actor, saved.serverId, { roomId: room.roomId })).principal !==
+                    provider.principal
+                  )
                     throw failure('Media access changed', 403);
                 }
                 if (Math.abs(media.duration - saved.duration) > 0.5 || (media.type && media.type !== saved.type))

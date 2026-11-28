@@ -7,6 +7,7 @@ const { MediaPipeline } = require('./media-pipeline');
 const { MediaProviders } = require('./media-providers');
 const { createSources } = require('./sources');
 const { createRooms } = require('./watch');
+const { RoomUploads, roomUploadServer } = require('./room-uploads');
 const { watchHttp } = require('./watch-http');
 const { watchSockets } = require('./watch-socket');
 const { Accounts, credentialVault } = require('./accounts');
@@ -206,6 +207,38 @@ function createApp(config, options = {}) {
       registry,
       plexAuth,
     }));
+    const roomUploads = new RoomUploads({
+      config: config.uploads,
+      pipeline,
+      logger,
+      now: options.uploadsNow,
+      isPlaying: entry => {
+        const room = watch.rooms.get(entry.roomId);
+        if (!room) return false;
+        const serverId = roomUploadServer(entry.roomId);
+        if (room.media?.id === entry.id && room.media?.roomServerId === serverId) return true;
+        if (room.preload?.media?.id === entry.id && room.preload?.media?.roomServerId === serverId) return true;
+        if (room.preload?.mediaId === entry.id) return true;
+        for (const viewer of [...room.viewers.values(), ...(room.disconnectedViewers?.values() || [])]) {
+          if (viewer.media?.id === entry.id && viewer.media?.provider?.principal === serverId) return true;
+        }
+        return false;
+      },
+      isQueued: entry => {
+        const queue = watch.roomState?.queue;
+        if (!queue) return false;
+        const serverId = roomUploadServer(entry.roomId);
+        try {
+          const current = queue.current(entry.roomId);
+          if (current && current.mediaId === entry.id && current.serverId === serverId) return true;
+          return queue.pending(entry.roomId).some(item => item.mediaId === entry.id && item.serverId === serverId);
+        } catch {
+          return false;
+        }
+      },
+    });
+    providers.attachRoomUploads(roomUploads);
+    watch.onRoomClosed = roomId => roomUploads.onRoomClosed(roomId);
     // Kept diagnostics: server log lines and viewer uploads share one daily timeline.
     const diagnosticLog = config.diagnostics?.enabled
       ? new DiagnosticLog({ ...config.diagnostics, logger })
@@ -213,7 +246,7 @@ function createApp(config, options = {}) {
     const untapLogger = diagnosticLog && logger.tap((level, tag, message) => diagnosticLog.server(level, tag, message));
     // HTTP and sockets.
     const web = { config, registry, plexAuth, plexIdentity, uburoomAccounts, hub, watch, ...sessions };
-    watchRoutes = watchHttp({ ...web, oauthFetch, entryPolicy, diagnosticLog, accounts });
+    watchRoutes = watchHttp({ ...web, oauthFetch, entryPolicy, diagnosticLog, accounts, roomUploads });
     const signIn = createDiscordSignIn({ config, demo: () => plexIdentity.demo, sessions, authorizeUrl });
     let lanHandoff;
     accountRoutes = accountHttp({
@@ -298,6 +331,7 @@ function createApp(config, options = {}) {
         uburoomAccountsHttp,
         sourceSettingsHttp,
         lanHandoff,
+        roomUploads,
       ])
         service.sweep();
       void guests.sweep();
@@ -309,6 +343,7 @@ function createApp(config, options = {}) {
       clearInterval(sweep);
       sockets.close();
       const mediaClosed = watch.close();
+      const uploadsClosed = roomUploads.close();
       watchRoutes.close();
       accountRoutes.close();
       hub.close();
@@ -328,19 +363,33 @@ function createApp(config, options = {}) {
             nudge();
           })
         : Promise.resolve();
-      closing = Promise.allSettled([mediaClosed, diagnosticLog?.close(), serverClosed]).then(async results => {
-        try {
-          await registry.close();
-        } catch (error) {
-          results.push({ status: 'rejected', reason: error });
-        }
-        const failure = results.find(result => result.status === 'rejected');
-        if (failure) throw failure.reason;
-      });
+      closing = Promise.allSettled([mediaClosed, uploadsClosed, diagnosticLog?.close(), serverClosed]).then(
+        async results => {
+          try {
+            await registry.close();
+          } catch (error) {
+            results.push({ status: 'rejected', reason: error });
+          }
+          const failure = results.find(result => result.status === 'rejected');
+          if (failure) throw failure.reason;
+        },
+      );
       return closing;
     }
     return {
-      ...{ server, hub, watch, access, entryPolicy, close, registry, plexAuth, setOwnerName, uburoomAccounts },
+      ...{
+        server,
+        hub,
+        watch,
+        access,
+        entryPolicy,
+        close,
+        registry,
+        plexAuth,
+        setOwnerName,
+        uburoomAccounts,
+        roomUploads,
+      },
       // Before listening: creates the account first-run setup chose for the operator.
       completeSetup: setupHttp.prepare,
     };

@@ -830,3 +830,30 @@ test('server.lan_url validates as an optional distinct HTTPS origin and doctor w
     'expected doctor to warn when lan_url is paired with http-proxy mode',
   );
 });
+
+test('room file uploads are disabled by default and validate limits and directory', () => {
+  const defaults = normalizeConfig({});
+  assert.equal(defaults.uploads.enabled, false);
+  assert.equal(defaults.uploads.maxFileBytes, 4096 * 1024 * 1024);
+  assert.equal(defaults.uploads.maxTotalBytes, 20480 * 1024 * 1024);
+  assert.equal(defaults.uploads.expireHours, 24);
+  assert.equal(defaults.uploads.directory, path.join(ROOT, 'data/room-uploads'));
+
+  const enabled = normalizeConfig({
+    storage: { data_directory: './state' },
+    uploads: { enabled: true, max_file_mb: 512, max_total_mb: 2048, expire_hours: 12, directory: './custom-uploads' },
+  });
+  assert.equal(enabled.uploads.enabled, true);
+  assert.equal(enabled.uploads.maxFileBytes, 512 * 1024 * 1024);
+  assert.equal(enabled.uploads.maxTotalBytes, 2048 * 1024 * 1024);
+  assert.equal(enabled.uploads.expireHours, 12);
+  assert.equal(enabled.uploads.directory, path.join(ROOT, 'custom-uploads'));
+
+  assert.throws(() => normalizeConfig({ uploads: { enabled: 'yes' } }), /uploads\.enabled/);
+  assert.throws(
+    () => normalizeConfig({ uploads: { enabled: true, max_file_mb: 1024, max_total_mb: 512 } }),
+    /uploads\.max_total_mb/,
+  );
+  assert.throws(() => normalizeConfig({ uploads: { expire_hours: 0 } }), /uploads\.expire_hours/);
+  assert.throws(() => normalizeConfig({ uploads: { max_file_mb: 0 } }), /uploads\.max_file_mb/);
+});

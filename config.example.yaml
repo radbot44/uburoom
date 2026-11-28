@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2ze
+# Config schema v2zf
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -267,6 +267,15 @@ events:
   # Higher tiers are included. Changing an existing room's events also needs
   # hosting that room.
   schedulers: 'trusted'
+
+# Host-only temporary room file uploads over HTTP (never added to the global library).
+# Needs FFprobe to verify uploaded videos. Off by default.
+uploads:
+  enabled: false # Allow room hosts to upload video files to a room.
+  max_file_mb: 4096 # Maximum single file size in MiB (1-65536). Default 4 GiB.
+  max_total_mb: 20480 # Maximum total disk space across all rooms in MiB (1-1048576). Default 20 GiB.
+  expire_hours: 24 # Delete uploads after this many hours or when the room closes (1-720; deferred while playing).
+  directory: '' # Optional directory for room uploads; blank uses <data_directory>/room-uploads.
 
 # Show never-signed-in Discord members in authorized room host search.
 # Discord discovery/presence also need the matching privileged bot intents enabled.

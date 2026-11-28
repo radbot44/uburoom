@@ -16,6 +16,7 @@
     "test:playback": "node scripts/playback-baseline.js",
     "test:ffmpeg": "node --test tests/ffmpeg/*.test.js",
     "smoke": "node scripts/smoke.js",
+    "smoke:uploads": "node scripts/room-upload-smoke.js",
     "sync:bench": "node scripts/sync-bench.js",
     "demo": "node scripts/watch-demo.js",
     "traces:record": "node scripts/record-room-traces.js",

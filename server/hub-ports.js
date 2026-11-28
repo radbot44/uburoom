@@ -134,7 +134,7 @@ function createHubPorts({
             ...discordIdentity({ userId: actor.userId, name: actor.name || 'Discord user' }),
             discordId: actor.userId,
           },
-    mediaFor: (actor, serverId) => providers.for(actor, serverId),
+    mediaFor: (actor, serverId, options) => providers.for(actor, serverId, options),
     renameAccount: async (id, name) => {
       let nextName;
       try {

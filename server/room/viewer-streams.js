@@ -71,12 +71,17 @@ module.exports = {
   },
   // What a viewer's stream depends on; a preload is adopted only if none of it changed.
   /** The provider that holds a room's video, as this person may use it. */
-  streamScope(actor, media) {
-    return this.hub.mediaFor(actor, fromProvider(media) ? media.roomServerId : undefined);
+  streamScope(actor, media, roomId) {
+    return this.hub.mediaFor(
+      actor,
+      fromProvider(media) ? media.roomServerId : undefined,
+      roomId ? { roomId } : undefined,
+    );
   },
   /** A provider's catalog for work no one person asked for: as a viewer sees it, else as configured. */
-  async catalogScope(actor, serverId) {
-    return actor ? this.hub.mediaFor(actor, serverId) : (await this.providers.select(serverId)).root;
+  async catalogScope(actor, serverId, roomId) {
+    const opts = roomId ? { roomId } : undefined;
+    return actor ? this.hub.mediaFor(actor, serverId, opts) : (await this.providers.select(serverId, opts)).root;
   },
   streamChoices(viewer) {
     const allowUbu = this.ubuplayerEnabled();
@@ -98,7 +103,7 @@ module.exports = {
     return this.startMediaWork(
       room,
       async work => {
-        const provider = await this.streamScope(viewer.actor, source),
+        const provider = await this.streamScope(viewer.actor, source, room.roomId),
           choices = this.streamChoices(viewer);
         const authorized = async () =>
           current() &&
@@ -201,7 +206,7 @@ module.exports = {
     let provider;
     if (needsProvider) {
       try {
-        provider = await this.streamScope(actor, room.media);
+        provider = await this.streamScope(actor, room.media, room.roomId);
       } catch (error) {
         // The provider cannot answer: keep what the viewer has and try again shortly.
         if (this.providerFailed(error)) {
@@ -240,7 +245,10 @@ module.exports = {
     let availability = !entries.length && (!needsProvider || provider?.availability) ? new Map() : undefined;
     for (const [serverId, ids] of recorded) {
       try {
-        const scope = serverId === current && provider ? provider : await this.hub.mediaFor(actor, serverId);
+        const scope =
+          serverId === current && provider
+            ? provider
+            : await this.hub.mediaFor(actor, serverId, { roomId: room.roomId });
         if (!scope.availability) continue;
         const status = await scope.availability(ids);
         availability ||= new Map();

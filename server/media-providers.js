@@ -1,6 +1,7 @@
 'use strict';
 const { QUALITIES } = require('../shared/engine.mjs');
 const { runOperation } = require('./operation');
+const { roomUploadRoomId } = require('./room-uploads');
 
 const failure = (message, status = 409) => Object.assign(new Error(message), { status });
 /** What the built-in demo is recorded under. It is not a provider, so it names no server. */
@@ -133,12 +134,16 @@ function noSource(pipeline) {
 
 class MediaProviders {
   /** @param {MediaProvider[]} [list] @param {any} [pipeline] - What every provider plays through. */
-  constructor(list = [], pipeline) {
+  constructor(list = [], pipeline, { roomUploads } = {}) {
     // With no source configured, requests that name no server reach an empty one (the demo still plays).
     this.list = list.length ? list : [noSource(pipeline)];
     this.pipeline = pipeline;
+    this.roomUploads = roomUploads;
     /** @type {Map<MediaProvider, boolean>} Whether each source's last identity check answered. */
     this.answered = new Map();
+  }
+  attachRoomUploads(roomUploads) {
+    this.roomUploads = roomUploads;
   }
   /** A provider's identity, remembering whether it answered for the source list's availability. */
   async identityOf(provider) {
@@ -177,7 +182,20 @@ class MediaProviders {
    * not hide the ones that can. Two sources answering for the same server are a configuration
    * error, refused rather than guessed between: their media would be one server's twice.
    */
-  async find(serverId) {
+  async find(serverId, options = {}) {
+    const uploadRoom = roomUploadRoomId(serverId);
+    if (uploadRoom) {
+      if (!this.roomUploads?.enabled) return undefined;
+      if (!options?.roomId) {
+        if (options?.silent) return undefined;
+        throw failure('Room uploads are only available inside their room.', 403);
+      }
+      if (options.roomId !== uploadRoom) {
+        if (options?.silent) return undefined;
+        throw failure('This uploaded file belongs to another room.', 403);
+      }
+      return this.roomUploads.providerForRoom(uploadRoom);
+    }
     let unanswered;
     const found = [];
     for (const provider of this.list) {
@@ -207,7 +225,7 @@ class MediaProviders {
     }
   }
   /** The provider recorded under a server id. */
-  async select(serverId) {
+  async select(serverId, options = {}) {
     if (serverId === DEMO_SERVER) {
       if (!this.primary) throw new Error('No media provider is configured');
       return this.primary;
@@ -217,35 +235,40 @@ class MediaProviders {
       if (!this.primary) throw new Error('No media provider is configured');
       return this.primary;
     }
-    const provider = await this.find(serverId);
+    const provider = await this.find(serverId, options);
     if (!provider) throw unavailable();
     return provider;
   }
   /** The provider, as this person may use it. */
-  async for(actor, serverId) {
-    return (await this.select(serverId)).scopeFor(actor);
+  async for(actor, serverId, options = {}) {
+    return (await this.select(serverId, options)).scopeFor(actor);
   }
   /**
    * The server id media is recorded under: the provider that prepared it, else the
    * server it already names. The built-in demo is not a provider.
    */
-  async identify(media) {
+  async identify(media, options = {}) {
     if (media?.id === 'demo' || media?.mediaId === 'demo') return DEMO_SERVER;
+    if (media?.provider?.kind === 'room-upload') return media.provider.principal;
+    const rawServer = media?.roomServerId ?? media?.serverId;
+    if (roomUploadRoomId(rawServer)) {
+      return (await this.select(rawServer, options)).identity();
+    }
     const owner = media?.provider && this.owner(media.provider);
-    return (owner || (await this.select(media?.roomServerId ?? media?.serverId))).identity();
+    return (owner || (await this.select(rawServer, options))).identity();
   }
   /** Whether a server id names a configured source that answers for it now. */
-  async available(serverId) {
+  async available(serverId, options = {}) {
     try {
-      return !!(await this.find(serverId));
+      return !!(await this.find(serverId, { ...options, silent: true }));
     } catch {
       return false;
     }
   }
   /** Whether a saved reference still names a server configured here. */
-  async recorded(saved) {
+  async recorded(saved, options = {}) {
     if (saved?.mediaId === 'demo') return saved.serverId === DEMO_SERVER;
-    return !!saved?.serverId && !!(await this.find(saved.serverId));
+    return !!saved?.serverId && !!(await this.find(saved.serverId, { ...options, silent: true }));
   }
   /** The configured provider a scope belongs to. */
   owner(scope) {

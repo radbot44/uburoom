@@ -57,6 +57,11 @@ const KEYS = [
   'guests.max_per_room',
   'guests.session_hours',
   'events.schedulers',
+  'uploads.enabled',
+  'uploads.max_file_mb',
+  'uploads.max_total_mb',
+  'uploads.expire_hours',
+  'uploads.directory',
   'secrets.server_password',
   'access.discord_server',
   'access.source_members',
@@ -517,6 +522,26 @@ function normalizeConfig(
     sessionHours: whole('session_hours', 24, 1, 720),
   };
   config.events = { schedulers: choice('events.schedulers', 'trusted', Policy.TIERS) };
+  const uploadInt = (key, fallback, min, max) => {
+    const selected = value.uploads?.[key] ?? fallback;
+    if (!Number.isSafeInteger(selected) || selected < min || selected > max)
+      throw new Error(`uploads.${key} must be a whole number from ${min} to ${max}`);
+    return selected;
+  };
+  const maxFileMb = uploadInt('max_file_mb', 4096, 1, 65536);
+  const maxTotalMb = uploadInt('max_total_mb', 20480, 1, 1048576);
+  if (maxTotalMb < maxFileMb) throw new Error('uploads.max_total_mb must be at least uploads.max_file_mb');
+  const expireHours = uploadInt('expire_hours', 24, 1, 720);
+  const uploadDir = get('uploads.directory');
+  config.uploads = {
+    enabled: boolean('uploads.enabled', false),
+    maxFileBytes: maxFileMb * 1024 * 1024,
+    maxTotalBytes: maxTotalMb * 1024 * 1024,
+    expireHours,
+    directory: uploadDir
+      ? resolveFile('uploads.directory')
+      : path.join(resolveFile('storage.data_directory', 'data'), 'room-uploads'),
+  };
   if (config.guests.enabled && !config.accessPolicy.publicWeb)
     throw new Error('Guests need the public web app (server.public_web_app: true)');
   return config;

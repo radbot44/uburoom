@@ -89,7 +89,7 @@ module.exports = {
     const media = room.media;
     if (fromProvider(media)) {
       try {
-        const allowed = await (await this.streamScope(actor, media)).allows(media.id);
+        const allowed = await (await this.streamScope(actor, media, room.roomId)).allows(media.id);
         this.providerResponded();
         if (!allowed) return false;
       } catch (error) {
@@ -163,7 +163,8 @@ module.exports = {
         if (record.bookmark) {
           try {
             const saved = record.bookmark;
-            if (!(await (await this.hub.mediaFor(actor, saved.serverId)).allows(saved.mediaId))) continue;
+            if (!(await (await this.hub.mediaFor(actor, saved.serverId, { roomId: id })).allows(saved.mediaId)))
+              continue;
           } catch {
             continue;
           }
@@ -524,6 +525,12 @@ module.exports = {
       hostName: room.hostName,
       canBrowse: true,
       isHost: isHost(room, actor),
+      canUploadFiles: Boolean(
+        this.hub.config?.uploads?.enabled &&
+        !actor.guestRoomId &&
+        !this.registry?.isGuest?.(actor.userId) &&
+        (this.hub.isAdmin(actor) || RoomPolicy.role(room, actor.userId) !== 'viewer'),
+      ),
       adminMode: this.hub.isAdmin(actor),
       state: Engine.snapshot({ ...timeline.state, volume: viewer.volume, muted: viewer.muted }),
       canManage: owner,

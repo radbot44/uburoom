@@ -212,7 +212,7 @@ module.exports = {
       viewerMedia: new Map(),
     }));
     preload.work = this.startMediaWork(room, async work => {
-      const provider = await this.hub.mediaFor(actor, next.serverId);
+      const provider = await this.hub.mediaFor(actor, next.serverId, { roomId: room.roomId });
       const source = await provider.prepare(next.mediaId, 'direct', false, undefined, undefined, { sourceOnly: true });
       if (preload.dropped || work.signal.aborted) {
         await this.stopMedia(room, source);

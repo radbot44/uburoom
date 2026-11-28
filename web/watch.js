@@ -8,6 +8,7 @@ import * as uburoomIcons from './icons.js';
 import * as uburoomLibrary from './watch-library.js';
 import * as uburoomLobbyEvents from './watch-lobby-events.js';
 import * as uburoomQueueUI from './watch-queue-ui.js';
+import * as uburoomRoomUploads from './watch-room-uploads.js';
 import * as uburoomRoomUI from './watch-rooms-ui.js';
 import * as uburoomShare from './watch-share.js';
 import * as uburoomToasts from './watch-toasts.js';
@@ -335,6 +336,15 @@ async function fetchArtwork(path, signal) {
   if (!response.ok) throw new Error('Artwork unavailable');
   return response.blob();
 }
+const roomUploadsUI = uburoomRoomUploads.mount({
+  getState: () => store.room.state,
+  getToken: () => store.identity.token,
+  getCsrf: () => store.identity.me?.csrf,
+  addToQueue: (item, trigger) => queueUI.add(item, trigger),
+  playNow: item => queueUI.playNow(item),
+  returnToVideo: () => deps.returnToVideo?.(),
+});
+deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
   every: deps.every,
   request: (...args) => deps.call(...args),
@@ -345,6 +355,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   getSettingsState: () => roomUI.playbackContext(),
   saveSettings: change => roomUI.savePlayback(change),
   openSettings: () => roomUI.open(store.room.state.id, 'playback'),
+  openRoomUploads: trigger => roomUploadsUI.open(trigger),
   openPoll: prefill => deps.openPollDialog?.(prefill),
   browseMedia: (...args) => deps.browseMedia(...args),
   openLibraryItem: item => {

@@ -27,6 +27,7 @@ function mount(
     openLibraryItem,
     artwork,
     openSettings,
+    openRoomUploads,
     browseMedia,
     openPoll,
     getSettingsState = getState,
@@ -107,6 +108,18 @@ function mount(
   const queueTitle = node('span', heading, 'Queue', 'watch-panel-title');
   queueTitle.id = 'queue-title';
   const headerActions = node('div', header, undefined, 'queue-header-actions watch-control-group watch-header-actions');
+  const uploadOpen = button(
+    headerActions,
+    'Add a file to this room',
+    'upload',
+    () => openRoomUploads?.(uploadOpen),
+    false,
+    'icon-button',
+  );
+  uburoomControls.content(uploadOpen, { label: 'Add a file to this room', icon: 'upload', iconOnly: true });
+  uploadOpen.id = 'queue-upload-open';
+  uploadOpen.classList.add('queue-upload-open', 'watch-header-control');
+  uploadOpen.hidden = true;
   const autoOpen = button(headerActions, 'Queue settings', 'settings', () => openSettings(), false, 'icon-button');
   uburoomControls.content(autoOpen, { label: 'Queue settings', icon: 'settings', iconOnly: true });
   autoOpen.id = 'queue-auto-open';
@@ -193,8 +206,13 @@ function mount(
     'Join or create a room, then add movies and episodes here. They play in order for everyone.',
     'queue-empty-text',
   );
-  const emptyBrowse = button(emptyScreen, 'Browse media', 'media', () => browseMedia());
+  const emptyActions = node('div', emptyScreen, undefined, 'queue-empty-actions');
+  const emptyBrowse = button(emptyActions, 'Browse media', 'media', () => browseMedia());
   node('span', emptyBrowse, 'Browse media');
+  const emptyUpload = button(emptyActions, 'Add a file to this room', 'upload', () => openRoomUploads?.(emptyUpload));
+  emptyUpload.id = 'queue-empty-upload';
+  emptyUpload.hidden = true;
+  node('span', emptyUpload, 'Add file');
   const footer = node('div', body, undefined, 'queue-footer');
 
   let rememberedAuto = null,
@@ -930,8 +948,11 @@ function mount(
     }
   }
 
+  const isRoomUpload = item => typeof item?.serverId === 'string' && item.serverId.startsWith('room-upload:');
+
   // Opens a queued video's page in Media.
   function openInMedia(item) {
+    if (isRoomUpload(item)) return;
     openLibraryItem({
       id: item.mediaId || item.id,
       type: item.type || 'movie',
@@ -943,14 +964,16 @@ function mount(
   function art(parent, item) {
     node('div', parent, undefined, 'queue-row-backdrop').setAttribute('aria-hidden', 'true');
     const box = node('div', parent, undefined, 'queue-art');
+    const roomFile = isRoomUpload(item);
     // The poster is a pointer shortcut to the title's link, which stays the keyboard and screen reader route.
-    if (openLibraryItem && (item.mediaId || item.id)) {
+    if (openLibraryItem && !roomFile && (item.mediaId || item.id)) {
       box.classList.add('queue-art-link');
       box.title = 'View in library: ' + item.title;
       box.addEventListener('click', () => openInMedia(item));
     }
     box.append(uburoomIcons.icon(doc, item.type === 'episode' ? 'tv' : 'film'));
     if (
+      roomFile ||
       !artwork ||
       item.thumb === 'none' ||
       !/^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(item.mediaId || item.id || '')
@@ -995,7 +1018,7 @@ function mount(
   function title(parent, item, className) {
     const targetId = item.mediaId || item.id;
     const target = node(
-      openLibraryItem && targetId ? 'button' : 'strong',
+      openLibraryItem && targetId && !isRoomUpload(item) ? 'button' : 'strong',
       parent,
       item.title || 'Unknown title',
       'queue-title-link ' + className,
@@ -1025,6 +1048,8 @@ function mount(
       );
     timeline.hidden = centerButton.hidden = noEntries;
     toolbar.hidden = autoOpen.hidden = !state;
+    const canUpload = Boolean(openRoomUploads && state?.durable && state?.canUploadFiles);
+    uploadOpen.hidden = emptyUpload.hidden = !canUpload;
     emptyScreen.hidden = !noEntries;
     host.classList.toggle('queue-is-empty', noEntries);
     emptyTitle.textContent = state ? 'The queue is empty' : 'The queue lives in a room';
@@ -1897,6 +1922,24 @@ function mount(
     return res;
   }
 
+  async function playNow(item) {
+    const state = getState();
+    if (!state?.id || !state.durable) throw new Error('Durable room required');
+    const roomId = state.id;
+    const rev = queueRevision(state);
+    const res = await request(
+      'room.queue.command',
+      {
+        roomId,
+        args: { action: 'playNow', item, expectedRevision: rev },
+      },
+      { timeoutMs: 35000 },
+    );
+    await fetchData(true);
+    await changed();
+    return res;
+  }
+
   async function mutate(action, args = {}) {
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
@@ -2298,6 +2341,7 @@ function mount(
     },
     render,
     add,
+    playNow,
     bulk,
     openAuto,
     suggestionPollOptions,

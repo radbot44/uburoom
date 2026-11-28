@@ -515,6 +515,30 @@ function checkStorageAndKey(config) {
     }
   }
 
+  // 6. Room file uploads folder (if enabled)
+  if (config.uploads?.enabled) {
+    const { directory, maxFileBytes, maxTotalBytes, expireHours } = config.uploads;
+    const existing = fs.existsSync(directory) ? directory : path.dirname(directory);
+    try {
+      if (fs.existsSync(existing)) fs.accessSync(existing, fs.constants.R_OK | fs.constants.W_OK);
+      checks.push({
+        category: 'Storage & Keys',
+        name: 'Room uploads folder',
+        status: 'pass',
+        message: `Room uploads enabled (max ${Math.round(maxFileBytes / 1048576)} MB/file, ${Math.round(maxTotalBytes / 1048576)} MB total, ${expireHours}h expiry) in ${directory}`,
+      });
+    } catch (err) {
+      checks.push({
+        category: 'Storage & Keys',
+        name: 'Room uploads folder',
+        status: 'fail',
+        message: `Room uploads folder at ${directory} is not writable (${err.code}).`,
+        remediation:
+          'Give the account running uburoom write access to uploads.directory (or storage.data_directory), or set uploads.enabled to false.',
+      });
+    }
+  }
+
   return checks;
 }
 
@@ -960,9 +984,11 @@ function checkMediaTools(config) {
     checks.push({
       category: 'Media Tools',
       name: 'FFprobe binary',
-      status: 'warn',
-      message: 'FFprobe was not found on PATH or in tools.ffprobe.',
-      remediation: 'Install FFprobe alongside FFmpeg to enable media stream inspection.',
+      status: config.uploads?.enabled ? 'fail' : 'warn',
+      message: config.uploads?.enabled
+        ? 'FFprobe was not found on PATH or in tools.ffprobe, and room file uploads require it to verify uploaded videos.'
+        : 'FFprobe was not found on PATH or in tools.ffprobe.',
+      remediation: 'Install FFprobe alongside FFmpeg to enable media stream inspection and room upload verification.',
     });
   } else {
     try {

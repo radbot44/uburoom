@@ -15,6 +15,7 @@ const { mediaGrants } = require('./http/watch/grants');
 const { mediaStream } = require('./http/watch/stream');
 const { roomInvites } = require('./http/watch/invites');
 const { pageBootstrap } = require('./http/watch/bootstrap');
+const { roomUploadRoutes } = require('./http/watch/uploads');
 
 function watchHttp({
   config,
@@ -40,6 +41,7 @@ function watchHttp({
   logins,
   loginSeconds,
   plexAuth,
+  roomUploads,
 }) {
   const identity = watchIdentity({ config, hub, user, webActor, entryPolicy, validIdentity });
   const { identities, issue, rawLogin, login, authorized, allowedOrigin, activityOrigin } = identity;
@@ -75,6 +77,18 @@ function watchHttp({
     rawLogin,
     login,
     entryPolicy,
+  });
+  const uploads = roomUploadRoutes({
+    config,
+    watch,
+    hub,
+    registry,
+    roomUploads,
+    authorized,
+    allowedOrigin,
+    body,
+    json,
+    throttle,
   });
   const clockEpoch = randomUUID();
   const handoff = new Handoff();
@@ -252,6 +266,9 @@ function watchHttp({
         return true;
       }
       await stream(req, res, grants.get(match[1]), match[2], url);
+      return true;
+    }
+    if (url.pathname.startsWith('/api/watch/rooms/') && (await uploads.route(req, res, url))) {
       return true;
     }
     if (!throttle('watch:' + (clientAddress(req, config) || 'local'), 600)) {
