@@ -1471,10 +1471,12 @@ class SubtitleResourceManager {
     this.cuesCache.clear();
     this.cuesBudget.clear();
     this.bytes = 0;
+    const removals = [];
     for (const dir of [...this.tempDirs]) {
       this.tempDirs.delete(dir);
-      void fs.rm(path.resolve(dir), { recursive: true, force: true }).catch(() => {});
+      removals.push(fs.rm(path.resolve(dir), { recursive: true, force: true }).catch(() => {}));
     }
+    return Promise.all(removals).then(() => {});
   }
 }
 

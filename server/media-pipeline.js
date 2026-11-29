@@ -134,8 +134,12 @@ class MediaPipeline {
   close() {
     this.cacheBudget.clear();
     this.mediaFacts.close();
-    this.subtitleResources.close?.();
-    return (this.closing ||= Promise.all([this.hlsPool.close(), this.remux.close(), this.av1.close()]));
+    return (this.closing ||= Promise.all([
+      this.hlsPool.close(),
+      this.remux.close(),
+      this.av1.close(),
+      this.subtitleResources.close?.(),
+    ]));
   }
 }
 
