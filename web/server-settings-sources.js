@@ -1033,6 +1033,30 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       throw new Error('Quick Connect timed out; start again');
     });
   }
+  async function checkJellyfinUser(user) {
+    if (busy) return;
+    const picker = view;
+    const focus = doc.activeElement;
+    picker.user = user;
+    picker.ready = undefined;
+    picker.retryUser = false;
+    if (!user) return render();
+    await act(async current => {
+      try {
+        const ready = await step(picker.flow, 'user', { user });
+        if (current()) picker.ready = ready;
+      } catch (error) {
+        if (current()) picker.retryUser = true;
+        throw error;
+      } finally {
+        if (current()) render();
+      }
+    });
+    if (view === picker && focus && !focus.isConnected && doc.activeElement === doc.body) {
+      const target = body.querySelector('[data-jellyfin-retry]') || body.querySelector('#server-source-jf-users');
+      target?.focus({ preventScroll: true });
+    }
+  }
   function renderAddJellyfin() {
     if (view.phase === 'start' || view.phase === 'finding') {
       node('h3', body, 'Add Jellyfin');
@@ -1111,17 +1135,10 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       option.disabled = user.disabled;
     }
     select.value = view.user || '';
-    select.addEventListener('change', () => {
-      view.user = select.value;
-      view.ready = undefined;
-      if (!select.value) return render();
-      void act(async current => {
-        const ready = await step(view.flow, 'user', { user: select.value });
-        if (!current()) return;
-        view.ready = ready;
-        render();
-      });
-    });
+    select.addEventListener('change', () => void checkJellyfinUser(select.value));
+    if (view.retryUser)
+      button(body, 'Retry library check', 'quiet', () => checkJellyfinUser(select.value)).dataset.jellyfinRetry =
+        'true';
     if (view.ready) renderReady(body, 'Add server');
     else inlineActions(body);
   }

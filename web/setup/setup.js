@@ -415,6 +415,7 @@ function renderSources(list) {
 function closePanel() {
   stopPolls();
   plexPicker = undefined;
+  jellyfinPicker = undefined;
   addFolderBrowser?.destroy();
   addFolderBrowser = null;
   editFolderBrowser?.destroy();
@@ -642,7 +643,7 @@ $('plex-add').addEventListener('click', () => {
 });
 
 // Add Jellyfin: a server found or typed, an administrator's sign-in, then the user whose libraries are offered.
-let jellyfinServer;
+let jellyfinServer, jellyfinPicker;
 async function addJellyfin() {
   parts('sources', 'add-jellyfin');
   $('jf-next').disabled = true;
@@ -682,11 +683,13 @@ async function jellyfinChosen(url) {
   }
 }
 function pollQuickConnect() {
+  const sourceFlow = flow;
   poll(() =>
     run('sources', undefined, async () => {
       const answer = await step('quickConnectPoll');
+      if (flow !== sourceFlow || $('jf-sign-in').hidden) return;
       if (answer.waiting) return pollQuickConnect();
-      await jellyfinUsers(answer.users);
+      jellyfinUsers(answer.users);
     }),
   );
 }
@@ -703,36 +706,83 @@ $('jf-sign-in-back').addEventListener('click', () => {
 $('jf-sign-in').addEventListener('submit', event => {
   event.preventDefault();
   void run('sources', event.submitter, async () => {
+    const sourceFlow = flow;
     const { users } = await step('password', { username: $('jf-user').value, password: $('jf-pass').value });
+    if (flow !== sourceFlow || $('jf-sign-in').hidden) return;
     $('jf-pass').value = '';
-    await jellyfinUsers(users);
+    jellyfinUsers(users);
   });
 });
-async function jellyfinUsers(users) {
+function jellyfinUsers(users) {
   stopPolls();
+  const picker = (jellyfinPicker = { flow, busy: false, ready: false });
   parts('sources', 'add-jellyfin-user');
   $('jf-user-title').textContent = jellyfinServer.name;
   $('jf-lib-user').replaceChildren(
     ...users.map(user => el('option', { value: user.id, disabled: user.disabled }, user.name)),
   );
+  $('jf-add').disabled = true;
+  $('jf-libraries').hidden = true;
+  $('jf-retry').hidden = true;
+  $('jf-checking').hidden = true;
+  $('jf-lib-user').disabled = false;
   const first = users.find(user => !user.disabled);
   if (first) {
     $('jf-lib-user').value = first.id;
-    await jellyfinUser(first.id);
+    void jellyfinUser(picker, first.id);
   }
 }
-async function jellyfinUser(id) {
+async function jellyfinUser(picker, id) {
+  if (!picker || picker.busy) return;
+  const select = $('jf-lib-user');
+  const retry = $('jf-retry');
+  const focus = document.activeElement;
+  picker.ready = false;
+  picker.busy = select.disabled = retry.disabled = true;
   $('jf-add').disabled = true;
-  const ready = await step('user', { user: id });
-  libraryChoices($('jf-libraries'), ready.libraries);
-  $('jf-add').disabled = false;
+  $('jf-libraries').hidden = true;
+  $('jf-checking').hidden = false;
+  setError('sources', '');
+  try {
+    const ready = await api('/setup/api/sources/setup/step', { flow: picker.flow, step: 'user', user: id });
+    if (jellyfinPicker !== picker) return;
+    libraryChoices($('jf-libraries'), ready.libraries);
+    picker.ready = true;
+    retry.hidden = true;
+  } catch (error) {
+    if (jellyfinPicker === picker && !(error instanceof SessionEnded)) {
+      retry.hidden = false;
+      setError('sources', error.message);
+    }
+  } finally {
+    if (jellyfinPicker === picker) {
+      picker.busy = select.disabled = retry.disabled = false;
+      $('jf-add').disabled = !picker.ready;
+      $('jf-checking').hidden = true;
+      if (current === 'sources' && document.activeElement === document.body && (focus === select || focus === retry))
+        (retry.hidden ? select : retry).focus({ preventScroll: true });
+    }
+  }
 }
-$('jf-lib-user').addEventListener('change', () =>
-  run('sources', undefined, () => jellyfinUser($('jf-lib-user').value)),
-);
-$('jf-add').addEventListener('click', () =>
-  run('sources', $('jf-add'), () => add({ libraries: chosenLibraries($('jf-libraries')) })),
-);
+const checkJellyfinUser = () => jellyfinUser(jellyfinPicker, $('jf-lib-user').value);
+$('jf-lib-user').addEventListener('change', checkJellyfinUser);
+$('jf-retry').addEventListener('click', checkJellyfinUser);
+$('jf-add').addEventListener('click', () => {
+  const picker = jellyfinPicker;
+  if (!picker?.ready || picker.busy) return;
+  const select = $('jf-lib-user');
+  const libraries = $('jf-libraries');
+  const cancel = $('jf-add').parentElement.querySelector('[data-cancel]');
+  picker.busy = select.disabled = libraries.disabled = cancel.disabled = true;
+  void run('sources', $('jf-add'), async () => {
+    try {
+      await add({ libraries: chosenLibraries(libraries) }, picker.flow, () => jellyfinPicker === picker);
+    } finally {
+      select.disabled = libraries.disabled = cancel.disabled = false;
+      picker.busy = false;
+    }
+  });
+});
 
 // Add a folder: browse this computer's folders or type a path, then name, Movies/Shows and optional uploads.
 let folderKind = 'movies',

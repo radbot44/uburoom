@@ -44,6 +44,9 @@ const steps = {
   },
   /** Chooses the server, found or typed, after confirming it is Jellyfin. */
   async server(flow, data, { jellyfinFetch }) {
+    flow.draft = undefined;
+    flow.userSelection = undefined;
+    flow.users = undefined;
     let info;
     try {
       info = await connect.publicInfo(String(data.url || ''), { fetcher: jellyfinFetch });
@@ -101,18 +104,23 @@ const steps = {
   },
   /** The user whose libraries are offered, and those libraries; the flow is then ready to be added. */
   async user(flow, data, { jellyfinFetch }) {
+    const selection = (flow.userSelection = Symbol());
+    flow.draft = undefined;
     const chosen = flow.users?.find(user => user.id === jellyfinId(data.user));
     if (!chosen || chosen.disabled) throw fail('Choose an enabled Jellyfin user');
-    const entry = { url: flow.server.url, apiKey: flow.apiKey, user: chosen.name, libraries: null };
+    const { server, apiKey } = flow;
+    const entry = { url: server.url, apiKey, user: chosen.name, libraries: null };
     const { libraries } = require('./index');
     const listed = await libraries(entry, { jellyfinFetch });
+    if (flow.userSelection !== selection || flow.server !== server || flow.apiKey !== apiKey)
+      throw fail('Jellyfin user selection changed', 409);
     flow.draft = {
-      entry: { url: flow.server.url, api_key: flow.apiKey, user: chosen.name },
-      identity: flow.server.id,
-      name: flow.server.name,
+      entry: { url: server.url, api_key: apiKey, user: chosen.name },
+      identity: server.id,
+      name: server.name,
       libraries: listed,
     };
-    return { name: flow.server.name, address: flow.server.url, libraries: listed };
+    return { name: server.name, address: server.url, libraries: listed };
   },
 };
 

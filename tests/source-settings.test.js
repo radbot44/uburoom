@@ -66,7 +66,7 @@ const JF_SERVER = '1'.repeat(32),
   JF_ADMIN = '2'.repeat(32),
   JF_VIEWER = '3'.repeat(32),
   JF_FILMS = '4'.repeat(32);
-function jellyfinFetch(calls) {
+function jellyfinFetch(calls, beforeViews) {
   return async (input, options = {}) => {
     const url = new URL(input),
       auth = new Headers(options.headers).get('authorization') || '';
@@ -96,14 +96,17 @@ function jellyfinFetch(calls) {
         { Id: JF_ADMIN, Name: 'admin', Policy: { IsAdministrator: true } },
         { Id: JF_VIEWER, Name: 'Viewer', Policy: {} },
       ]);
-    if (url.pathname === '/UserViews')
+    if (url.pathname === '/UserViews') {
+      const result = await beforeViews?.(url.searchParams.get('userId'));
+      if (result) return result;
       return Response.json({ Items: [{ Id: JF_FILMS, Name: 'Den Films', CollectionType: 'movies' }] });
+    }
     if (url.pathname === '/Items') return Response.json({ Items: [], TotalRecordCount: 7 });
     return Response.json({ Items: [] });
   };
 }
 
-async function sourcesFixture(t) {
+async function sourcesFixture(t, { beforeViews } = {}) {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'uburoom-sources-http-'));
   t.after(() => fs.promises.rm(directory, { recursive: true, force: true }));
   fs.mkdirSync(path.join(directory, 'Home Films'));
@@ -138,7 +141,7 @@ storage:
     t,
     (input, options, provider) => plexFetch(input, options, provider, seen),
     { ...loadConfig(file), accountFile: undefined, credentialKeyFile: undefined },
-    { jellyfinFetch: jellyfinFetch(jellyfinCalls) },
+    { jellyfinFetch: jellyfinFetch(jellyfinCalls, beforeViews) },
   );
   const operator = f.browser();
   await operator.discord('guest');
@@ -293,7 +296,18 @@ test('adding Plex: PIN sign-in, servers tested from here without relays, then li
 });
 
 test('adding Jellyfin: administrator sign-in makes an API key, then a user and its libraries', tls, async t => {
-  const f = await sourcesFixture(t);
+  let pauseAdmin,
+    failViewer = false;
+  const f = await sourcesFixture(t, {
+    async beforeViews(user) {
+      if (user === JF_ADMIN && pauseAdmin) {
+        const { started, release } = pauseAdmin;
+        started.resolve();
+        await release.promise;
+      }
+      if (user === JF_VIEWER && failViewer) return new Response('{}', { status: 503 });
+    },
+  });
   const { flow } = (await f.call('/api/operator/sources/setup', { type: 'jellyfin' })).body;
   const server = await f.step(flow, 'server', { url: 'http://jf.invalid:8096' });
   assert.deepEqual(server.body, {
@@ -310,13 +324,32 @@ test('adding Jellyfin: administrator sign-in makes an API key, then a user and i
     ['admin', 'Viewer'],
   );
   assert.ok(f.jellyfinCalls.includes('POST /Sessions/Logout'), "the administrator's sign-in is ended");
-  const user = await f.step(flow, 'user', { user: JF_VIEWER });
-  assert.deepEqual(user.body.libraries, [{ id: JF_FILMS, name: 'Den Films', type: 'movies', count: 7 }]);
   const { revision } = (await f.operator.request('/api/operator/sources')).body;
-  assert.equal(
-    (await f.call('/api/operator/sources', { revision, action: 'add', flow, libraries: [JF_FILMS] })).status,
-    200,
+  const choose = user => f.step(flow, 'user', { user });
+  const add = () => f.call('/api/operator/sources', { revision, action: 'add', flow, libraries: [JF_FILMS] });
+  assert.deepEqual(
+    (await choose(JF_ADMIN)).body.libraries.map(library => library.id),
+    [JF_FILMS],
   );
+  failViewer = true;
+  assert.equal((await choose(JF_VIEWER)).status, 503);
+  assert.equal((await add()).status, 400, 'a failed user check invalidates the earlier choice');
+
+  failViewer = false;
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  pauseAdmin = { started, release };
+  const old = choose(JF_ADMIN);
+  try {
+    await started.promise;
+    assert.equal((await add()).status, 400, 'Add waits for libraries');
+    const user = await choose(JF_VIEWER);
+    assert.deepEqual(user.body.libraries, [{ id: JF_FILMS, name: 'Den Films', type: 'movies', count: 7 }]);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await old).status, 409);
+  assert.equal((await add()).status, 200);
   assert.deepEqual(f.read().sources[1], {
     id: 'den-jellyfin',
     type: 'jellyfin',
