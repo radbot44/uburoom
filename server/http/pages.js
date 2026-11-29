@@ -3,24 +3,26 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { watchPage } = require('../watch-page');
 const { WEB } = require('./static');
+const { SHELL } = require('./app-shell');
 
 const ROOM_PAGE = /^\/room\/([a-z0-9-]+)$/i;
 const JOIN_PAGE = /^\/join\/[^/]{1,60}$/;
-/** The page that hosts the player: the lobby, a room, an invite and Discord's Activity entry. */
+/** The page that hosts the player: the lobby, a room, an invite, Discord's Activity entry and the offline shell. */
 const isWatchDocument = route =>
-  route === '/' || route === '/activity' || ROOM_PAGE.test(route) || JOIN_PAGE.test(route);
+  route === '/' || route === '/activity' || route === SHELL || ROOM_PAGE.test(route) || JOIN_PAGE.test(route);
 
 /** The browser's content security policy for the page that hosts the player. */
 function playerPolicy({ nonce, mediaOrigins = '', scriptOrigins = '', frameOrigins = '' }) {
-  return `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'${scriptOrigins}; style-src 'self'${nonce ? ` 'nonce-${nonce}'` : ''}; font-src 'self'; connect-src 'self'${mediaOrigins}; media-src 'self' blob:${mediaOrigins}; worker-src 'self' blob:; img-src 'self' blob: data:; frame-src 'self'${frameOrigins}; base-uri 'none'; frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com; form-action 'self'`;
+  return `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'${scriptOrigins}; style-src 'self'${nonce ? ` 'nonce-${nonce}'` : ''}; font-src 'self'; connect-src 'self'${mediaOrigins}; media-src 'self' blob:${mediaOrigins}; worker-src 'self' blob:; img-src 'self' blob: data:; frame-src 'self'${frameOrigins}; manifest-src 'self'; base-uri 'none'; frame-ancestors 'self' https://discord.com https://*.discord.com https://*.discordsays.com; form-action 'self'`;
 }
 
 /**
  * The watch page: redirects to canonical addresses, the document itself, and the player's security policy.
- * @param {{config: any, rooms: () => any, watchRoutes: () => any, sessions: any, files: any}} services
+ * @param {{config: any, rooms: () => any, watchRoutes: () => any, sessions: any, files: any,
+ *   appShell?: {buildKey: () => Promise<string>}}} services
  * @returns {{redirects: import('./router').Route[], documents: import('./router').Route[]}}
  */
-function pageRoutes({ config, rooms, watchRoutes, sessions, files }) {
+function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
   const { user, renewCookie } = sessions;
   const redirect = (res, location) => {
     res.writeHead(302, { Location: location });
@@ -110,17 +112,23 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files }) {
       methods: ['GET', 'HEAD'],
       path: route => isWatchDocument(route) || route === '/watch',
       async handle(ctx) {
-        const { req, res } = ctx;
+        const { req, res, route } = ctx;
+        // The service worker compares this with its own build to tell a newer server's pages apart.
+        if (appShell) res.setHeader('Uburoom-Build', await appShell.buildKey());
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           return res.end();
         }
+        // The offline shell is kept by the service worker, so it carries no one's data and renews no sign-in.
+        const shell = route === SHELL;
         const [initial, template] = await Promise.all([
-          watchRoutes().bootstrap(req),
+          shell ? { offlineShell: true } : watchRoutes().bootstrap(req),
           files.readAsset(path.join(WEB, 'watch.html'), 'utf8'),
         ]);
-        const current = await user(req);
-        if (current) renewCookie(req, res, current);
+        if (!shell) {
+          const current = await user(req);
+          if (current) renewCookie(req, res, current);
+        }
         const html = watchPage(template, initial, ctx.nonce);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);

@@ -257,6 +257,8 @@ export function mount(host, deps) {
     },
   });
   async function start() {
+    // The service worker's offline shell: the server couldn't be reached.
+    if (store.identity.pageBootstrap?.offlineShell) return deps.startOffline();
     store.identity.config = store.identity.pageBootstrap?.config || (await deps.api('/api/watch/config'));
     if (store.identity.config.keepDiagnostics)
       $('diagnostic-report-hint').textContent +=
@@ -315,6 +317,8 @@ export function mount(host, deps) {
         admission = await deps.api('/api/watch/admission');
       }
       if (!admission.admitted) {
+        // Not admitted (signed out, or admission revoked): nothing of an earlier sign-in stays on this device.
+        void deps.offlineCatalog.forget();
         $('auth-loading').hidden = true;
         $('welcome').hidden = false;
         document.body.classList.remove('auth-pending');
@@ -390,6 +394,7 @@ export function mount(host, deps) {
       } else store.identity.me = await deps.call('me');
     } catch (error) {
       if (deps.activity || error.status !== 401) throw error;
+      void deps.offlineCatalog.forget();
       $('auth-loading').hidden = true;
       $('welcome').hidden = false;
       document.body.classList.remove('auth-pending');
@@ -489,6 +494,11 @@ export function mount(host, deps) {
       identity: () => ({ token: store.identity.token, csrf: store.identity.me?.csrf }),
       onReady: () =>
         (bootstrap = (async () => {
+          // The server is reachable again: the library leaves the saved catalog and refreshes its rows.
+          if (deps.offlineCatalog.state.offline) {
+            deps.offlineCatalog.reachable();
+            deps.library.refreshShelves();
+          }
           deps.diagnostics.record('control-connected', {
             connectionId: store.connection.transport?.connectionId,
             connectionAttempt: store.connection.transport?.connectionAttempt,
@@ -599,6 +609,7 @@ export function mount(host, deps) {
           deps.unavailable('uburoom was updated. Reload this page to continue.', 'protocol');
         } else if (message.type === 'error' && message.code === 'auth') {
           store.identity.me = undefined;
+          void deps.offlineCatalog.forget();
           deps.unavailable(message.message || 'Sign in again', 'identity-poll');
         } else if (message.type === 'error' && message.code === 'unavailable') deps.snapshotUnavailable(message);
       },
@@ -614,6 +625,8 @@ export function mount(host, deps) {
         await deps.renewIdentity();
       } catch (error) {
         store.identity.me = undefined;
+        // The server said no (rather than not answering): the sign-in ended or admission was revoked.
+        if (error.status === 401 || error.status === 403) void deps.offlineCatalog.forget();
         deps.unavailable('Disconnected. ' + error.message, 'identity-poll');
       }
     });

@@ -74,6 +74,8 @@ By default (`server.trusted_proxies: []`), uburoom ignores all forwarding header
 
 For Linux/macOS, run Node directly. For containerized deployments, see [Docker guide](docker.md) for running with Docker and Docker Compose: bind `server.host: '0.0.0.0'`, use absolute paths, and persist the data directory and encryption key outside replaceable container storage. Mount private YAML with restricted access. Container loopback is not host loopback.
 
+Installing uburoom as an app and opening it offline need a certificate the browser trusts on `server.public_url`. With a self-signed certificate on the LAN, the site still works in the browser, but it can't be installed and has no offline catalog.
+
 Do not start a second instance using your live credentials or database. Check sign-in and actual playback from an external device, not just `/health`.
 
 ## Sign-in and access

@@ -84,8 +84,11 @@ export function mount(host, deps) {
       return api(uburoomWire.CALLS[op].http + (query ? '?' + query : ''), undefined, options);
     }
     return tracked(op === 'me' ? 'identity' : op === 'rooms.list' ? 'rooms' : 'other', () => {
+      // Not proof the server is unreachable: the connection may still be opening (web/watch/offline-catalog.js).
       if (!store.connection.transport?.ready)
-        throw new TypeError('Room connection unavailable; retry after reconnecting');
+        throw Object.assign(new TypeError('Room connection unavailable; retry after reconnecting'), {
+          connecting: true,
+        });
       return store.connection.transport.call(op, input, options);
     });
   }

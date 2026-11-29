@@ -2,6 +2,7 @@
 const { clientAddress } = require('../client-address');
 const { createRouter } = require('./router');
 const { pageRoutes } = require('./pages');
+const { createAppShell } = require('./app-shell');
 const { mediaRoutes } = require('./media');
 const { authRoutes } = require('./auth');
 const { service, bootId: defaultBootId } = require('./health');
@@ -9,7 +10,8 @@ const version = require('../../package.json').version;
 
 /**
  * The server's route table, in the order requests are tried: page redirects, the watch and account APIs,
- * the request budget, operator settings, uburoom accounts, the watch page, static files, media, health and sign-in.
+ * the request budget, operator settings, uburoom accounts, the watch page, the app manifest and service worker, static files, media, health and
+ * sign-in.
  * `rooms` finds the Watch when called; the route sets are passed built.
  * @param {{config: any, registry: any, accounts: any, sessions: any, access: any, hub: any, rooms: () => any,
  *   files: any, signIn: any, setOwnerName: (name: string) => void, watchRoutes: any, accountRoutes: any,
@@ -39,7 +41,8 @@ function createRoutes({
   bootId = defaultBootId,
 }) {
   const { json, throttle } = sessions;
-  const pages = pageRoutes({ config, rooms, watchRoutes: () => watchRoutes, sessions, files });
+  const appShell = createAppShell({ files });
+  const pages = pageRoutes({ config, rooms, watchRoutes: () => watchRoutes, sessions, files, appShell });
   return createRouter(
     pages.redirects,
     [
@@ -67,6 +70,7 @@ function createRoutes({
     setupRoutes,
     lanHandoffRoutes,
     pages.documents,
+    appShell.routes(),
     files.routes(),
     mediaRoutes({ config, hub, watchRoutes: () => watchRoutes }),
     [

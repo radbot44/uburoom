@@ -27,7 +27,11 @@ const TYPES = {
  * files with a route of their own and the subtitle vendor directory, which has its own strict route.
  */
 const DENIED = {
-  web: rel => rel === 'theme.js' || /^dev-gallery\./.test(rel) || rel.startsWith('vendor/subtitles/'),
+  web: rel =>
+    rel === 'theme.js' ||
+    rel === 'service-worker.js' ||
+    /^dev-gallery\./.test(rel) ||
+    rel.startsWith('vendor/subtitles/'),
   shared: rel => rel === 'sync/index.js' || rel === 'sync/server-clock.mjs',
 };
 /** Fixed addresses for files that live elsewhere or under another name. */
@@ -48,8 +52,19 @@ const DOCUMENTS = {
   '/demo-discord': 'demo-discord.html',
   '/demo-plex': 'demo-plex.html',
 };
-const SUBTITLE_VENDOR =
-  /^\/vendor\/subtitles\/(jassub(?:-worker(?:-modern)?)?\.(?:js|wasm)|libbitsub(?:-renderer)?\.js|libbitsub_bg\.wasm|default\.woff2)$/;
+const SUBTITLE_VENDOR_FILES = [
+  'jassub.js',
+  'jassub-worker.js',
+  'jassub-worker.wasm',
+  'jassub-worker-modern.wasm',
+  'libbitsub.js',
+  'libbitsub-renderer.js',
+  'libbitsub_bg.wasm',
+  'default.woff2',
+];
+const SUBTITLE_VENDOR = new RegExp(
+  '^/vendor/subtitles/(' + SUBTITLE_VENDOR_FILES.map(name => name.replace(/[.]/g, '\\.')).join('|') + ')$',
+);
 const WASM_WORKER_SCRIPT = /^(?:\/ubuplayer-worker\.js|\/vendor\/libav\/[^/]+\.mjs)$/;
 const IMMUTABLE_LIBAV_ASSET = /^\/vendor\/libav\/libav-\d+(?:\.\d+)+-[^/]+\.(?:mjs|wasm)$/;
 
@@ -238,4 +253,4 @@ function createStaticFiles({ config }) {
   }
   return { readAsset, send, lookup, isStatic, routes, close: () => assetCache.clear() };
 }
-module.exports = { createStaticFiles, DOCUMENTS, SUBTITLE_VENDOR, WEB };
+module.exports = { createStaticFiles, DOCUMENTS, SUBTITLE_VENDOR, SUBTITLE_VENDOR_FILES, WEB, SHARED };

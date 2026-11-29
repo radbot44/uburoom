@@ -38,6 +38,8 @@ import * as recovery from './watch/recovery.js';
 import * as transportBar from './watch/transport-bar.js';
 import * as lobby from './watch/lobby.js';
 import * as account from './watch/account.js';
+import * as offline from './watch/offline.js';
+import { createOfflineCatalog } from './watch/offline-catalog.js';
 
 import { createScheduler } from './watch/scheduler.js';
 import { createTime } from './watch/time.js';
@@ -379,9 +381,15 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
 });
 deps.queueUI = queueUI;
 Object.assign(deps, ending.mount($('ending-stage'), deps));
+// The catalog kept for offline browsing: the signed-in account's, never a guest's or the Discord Activity's.
+const offlineCatalog = createOfflineCatalog();
+deps.offlineCatalog = offlineCatalog;
+deps.keepCatalog = me => {
+  if (!activity && me?.account?.id && !me.guestRoomId) void offlineCatalog.use(me.account.id, me.name || '');
+};
 const library = uburoomLibrary.mount($('library-content'), {
-  request: (op, args, signal) => deps.call(op, { args }, { signal }),
-  artwork: fetchArtwork,
+  request: (op, args, signal) => offlineCatalog.request(op, args, () => deps.call(op, { args }, { signal })),
+  artwork: (path, signal) => offlineCatalog.art(path, () => fetchArtwork(path, signal)),
   initialLibrary:
     store.identity.pageBootstrap?.library?.status === 200 ? store.identity.pageBootstrap.library.value : undefined,
   initialAccount: store.identity.pageBootstrap?.me?.value?.account?.id,
@@ -409,6 +417,10 @@ const library = uburoomLibrary.mount($('library-content'), {
   deleteLibraryItem: (serverId, mediaId) => roomUploadsUI.deleteLibraryItem(serverId, mediaId),
 });
 deps.library = library;
+if (store.identity.pageBootstrap?.me?.status === 200 && store.identity.pageBootstrap.library?.status === 200) {
+  deps.keepCatalog(store.identity.pageBootstrap.me.value);
+  offlineCatalog.seed('library.browse', {}, store.identity.pageBootstrap.library.value);
+}
 // Errors go to the menu's error line. In fullscreen they never take over the screen:
 // they show as a toast with a way to the fix (the menu by default). The Discord
 // Activity has no fullscreen of its own, so it still opens the menu.
@@ -457,6 +469,7 @@ Object.assign(deps, room.mount(document, deps));
 Object.assign(deps, commands.mount(document, deps));
 Object.assign(deps, roomResync.mount(document, deps));
 Object.assign(deps, lobby.mount($('room-lobby'), deps));
+Object.assign(deps, offline.mount(document, deps));
 // The controller captures the player and transport callbacks before the session can join a room.
 deps.initializeSync();
 deps.renderVisibility();

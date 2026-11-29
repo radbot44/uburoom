@@ -39,6 +39,7 @@
     <link rel="stylesheet" href="/styles/exceptions.css" />
     <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any" />
+    <link rel="manifest" href="/manifest.webmanifest" />
   </head>
   <body id="watch-body" class="auth-pending outside-room idle-player">
     <a id="skip-link" class="skip-link" href="#stage">Skip to player</a>
@@ -133,6 +134,20 @@
               >
                 <use href="#icon-external-link"></use></svg></span
             ><span>Open in Browser</span></button
+          ><button id="install-app" class="quiet browser-button" type="button" hidden>
+            <span class="browser-symbol"
+              ><svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                data-tabler-icon="download"
+              >
+                <use href="#icon-download"></use></svg></span
+            ><span>Install app</span></button
           ><button
             id="drawer-close"
             class="drawer-close icon-button"
@@ -1460,6 +1475,20 @@
                 </div>
               </div>
             </header>
+            <p id="library-offline" class="library-offline" role="status" hidden>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                data-tabler-icon="wifi-off"
+              >
+                <use href="#icon-wifi-off"></use></svg
+              ><span id="library-offline-text">Offline</span>
+            </p>
             <div id="library-content" class="library-content"></div>
           </section>
         </section>

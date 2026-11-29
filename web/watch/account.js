@@ -482,6 +482,7 @@ export function mount(host, deps) {
     store.room.pending = true;
     try {
       await deps.api('/api/logout', {});
+      await deps.offlineCatalog.forget();
       deps.stopBrowserHandoff();
       deps.clearPlayer('logout');
       location.replace('/');

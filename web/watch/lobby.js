@@ -254,6 +254,7 @@ export function mount(host, deps) {
     const room = store.room.state?.canBrowse ? store.room.state.id : undefined;
     const account = !me?.guestRoomId || me.guestRoomId === room ? me?.account?.id : undefined;
     $('library-panel').hidden = !account && $('auth-overlay').hidden && (!me || !!store.room.state || !!me.guestRoomId);
+    deps.keepCatalog(me);
     void deps.library.setCatalog(account, account ? me.guestRoomId : undefined);
     deps.library.setRoom(account ? room : undefined);
     deps.library.setBusy(store.room.pending || store.connection.reconnecting);

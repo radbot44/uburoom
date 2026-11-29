@@ -1690,4 +1690,23 @@
   .library-row .library-unavailable {
     display: none;
   }
+  /* Offline: the catalog shown is the one saved on this device (docs/ui-behavior.md, Installable app and offline). */
+  .library-offline {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    margin: 0 0 var(--space-12);
+    padding: var(--space-8) var(--space-12);
+    border-radius: var(--radius-6);
+    background: color-mix(in srgb, var(--warning) 14%, transparent);
+    color: var(--warning);
+  }
+  .library-offline[hidden] {
+    display: none;
+  }
+  .library-offline svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
 }

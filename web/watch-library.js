@@ -239,6 +239,8 @@ function mount(
     catalogController,
     timer,
     busy = false,
+    // The server can't be reached: the saved catalog shows, and what needs the server says so.
+    offline = false,
     playing;
   let sections = [],
     trail = [],
@@ -600,8 +602,11 @@ function mount(
   function setBusy(value) {
     busy = value;
     const root = host.closest('#library-panel') || host;
-    for (const b of root.querySelectorAll('[data-play]'))
-      b.disabled = b.dataset.unavailable === 'true' || busy || !!playing || !catalog;
+    for (const b of root.querySelectorAll('[data-play]')) {
+      b.disabled = b.dataset.unavailable === 'true' || busy || !!playing || !catalog || offline;
+      connectionLabel(b);
+    }
+    search.disabled = offline;
     const durable = !!getPlayer()?.durable;
     for (const b of root.querySelectorAll('[data-queue]:not([data-queue-item])')) {
       b.hidden = !durable;
@@ -617,6 +622,32 @@ function mount(
     scopeActions.hidden = ![...scopeActions.children].some(el => !el.hidden);
     syncSuggestions();
   }
+  /** Offline, a play action reads "Needs a connection" (docs/ui-behavior.md); back online, its own label returns. */
+  function connectionLabel(b) {
+    const text = b.querySelector(':scope > span:last-child');
+    const label = 'Needs a connection';
+    if (offline) {
+      if (b.getAttribute('aria-label') !== label) {
+        b.dataset.onlineLabel = b.getAttribute('aria-label') || '';
+        b.dataset.onlineText = text?.textContent ?? '';
+      }
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      if (text) text.textContent = label;
+    } else if (b.dataset.onlineLabel !== undefined) {
+      b.setAttribute('aria-label', b.dataset.onlineLabel);
+      b.title = b.dataset.onlineLabel;
+      if (text) text.textContent = b.dataset.onlineText || '';
+      delete b.dataset.onlineLabel;
+      delete b.dataset.onlineText;
+    }
+  }
+  function setOffline(value) {
+    if (offline === value) return;
+    offline = value;
+    setBusy(busy);
+    renderTools();
+  }
   function formatTimestamp(value) {
     const seconds = Math.floor(value || 0),
       minutes = Math.floor(seconds / 60);
@@ -627,7 +658,7 @@ function mount(
     );
   }
   async function play(item, options = {}) {
-    if (item.available === false || busy || playing || !catalog) return;
+    if (item.available === false || busy || playing || !catalog || offline) return;
     const version = generation;
     const attempt = (playing = {});
     setBusy(busy);
@@ -657,8 +688,9 @@ function mount(
     b.dataset.play = item.id;
     b.dataset.action = 'play';
     b.dataset.unavailable = String(item.available === false);
-    b.disabled = item.available === false;
+    b.disabled = item.available === false || offline;
     if (large) b.append(node('span', null, 'Play now'));
+    connectionLabel(b);
     b.addEventListener('click', () => void play(item));
     return b;
   }
@@ -670,6 +702,8 @@ function mount(
     b.append(node('span', null));
     resumeItems.set(b, item);
     patchResume(b, item);
+    b.disabled = offline;
+    connectionLabel(b);
     b.addEventListener('click', () => {
       const position = progressFor(item);
       if (position > 0) void play(item, { position, resume: true });
@@ -684,6 +718,7 @@ function mount(
       b.setAttribute('aria-label', label);
       b.title = label;
       b.lastElementChild.textContent = label;
+      connectionLabel(b);
     }
   }
   function queueButton(parent, item, large = false) {
@@ -1086,6 +1121,7 @@ function mount(
           : collectionIndex
             ? 'Search collections'
             : 'Search this library';
+    if (offline) search.placeholder = 'Search needs a connection';
     search.setAttribute('aria-label', search.placeholder);
     const hasDefaultSort = !!(screen.parent || screen.collection);
     const hasRuntimeSort = !collectionIndex && (screen.kind !== 'show' || !!screen.onlySeason);
@@ -1286,7 +1322,8 @@ function mount(
       if (!groups.has(server)) groups.set(server, new Set());
       groups.get(server).add(item.id);
     }
-    if (!groups.size) return;
+    // Offline there is nothing to check against; every play action already needs a connection.
+    if (!groups.size || offline) return;
     const read = new AbortController(),
       version = generation;
     availabilityReads.add(read);
@@ -1975,6 +2012,7 @@ function mount(
     setCatalog,
     setRoom,
     setBusy,
+    setOffline,
     openItem,
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
