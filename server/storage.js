@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
   identities: ['provider', 'subject', 'userId', 'name', 'verified', 'assigned'],
@@ -90,6 +90,17 @@ const COLUMNS = Object.freeze({
     'discord',
   ],
   watch_room_journal: ['roomId', 'seq', 'at', 'entry'],
+  folder_uploads: [
+    'sourceId',
+    'libraryId',
+    'relativePath',
+    'token',
+    'title',
+    'originalName',
+    'sizeBytes',
+    'uploadedBy',
+    'uploadedAt',
+  ],
 });
 // Each room has one invite code. Signed-in people who join a private room by
 // invite are remembered until someone revokes them; revoked people and guest
@@ -110,6 +121,11 @@ const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TE
 // only as a SHA-256 hash and lasts until linkExpires or its first use.
 const UBUROOM_ACCOUNTS_SQL = `CREATE TABLE uburoom_accounts(subject TEXT PRIMARY KEY,username TEXT NOT NULL COLLATE NOCASE UNIQUE,passwordHash TEXT,passwordSalt TEXT,passwordParams TEXT,linkHash TEXT UNIQUE,linkExpires INTEGER,linkPurpose TEXT CHECK(linkPurpose IN ('set','reset')),disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL);`;
 const JOURNAL_SQL = `CREATE TABLE watch_room_journal(roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,seq INTEGER NOT NULL,at INTEGER NOT NULL,entry TEXT NOT NULL,PRIMARY KEY(roomId,seq));`;
+// Tracks files uploaded through uburoom into writable folders libraries. This table is the sole
+// authority for upload attribution and deletion eligibility; files placed on disk outside uburoom
+// have no row here and remain strictly read-only.
+const FOLDER_UPLOADS_SQL = `CREATE TABLE folder_uploads(sourceId TEXT NOT NULL,libraryId TEXT NOT NULL,relativePath TEXT NOT NULL,token TEXT NOT NULL,title TEXT NOT NULL,originalName TEXT NOT NULL,sizeBytes INTEGER NOT NULL,uploadedBy TEXT NOT NULL,uploadedAt INTEGER NOT NULL,PRIMARY KEY(sourceId,libraryId,relativePath));
+    CREATE INDEX folder_uploads_token ON folder_uploads(sourceId,token);`;
 function initializeSchema(db, { checkOnly = false } = {}) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
@@ -159,6 +175,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     ${INVITE_SQL}
     ${EVENTS_SQL}
     ${JOURNAL_SQL}
+    ${FOLDER_UPLOADS_SQL}
     PRAGMA user_version=${SCHEMA_VERSION};
     COMMIT;`);
 }
@@ -224,4 +241,5 @@ module.exports = {
   EVENTS_SQL,
   UBUROOM_ACCOUNTS_SQL,
   JOURNAL_SQL,
+  FOLDER_UPLOADS_SQL,
 };

@@ -836,4 +836,42 @@
   .room-upload-item-actions > button[data-action='remove'] {
     margin-left: auto;
   }
+  .room-upload-dest,
+  .room-upload-title-field {
+    margin: 0 0 var(--space-12);
+  }
+  .room-upload-dest[hidden],
+  .room-upload-title-field[hidden],
+  .room-upload-result[hidden],
+  .room-upload-files-section[hidden] {
+    display: none;
+  }
+  .room-upload-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+    font-size: var(--font-size-14);
+  }
+  .room-upload-field > span {
+    color: var(--muted);
+    font-size: var(--font-size-12);
+    font-weight: 600;
+  }
+  .room-upload-field > input,
+  .room-upload-field > select {
+    width: 100%;
+    min-height: var(--watch-control-height);
+    padding: 0 var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-10);
+    background: var(--elevated);
+    color: var(--text);
+    font: inherit;
+  }
+  .room-upload-result {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
+    margin-top: var(--space-14);
+  }
 }

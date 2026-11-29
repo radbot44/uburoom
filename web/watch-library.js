@@ -29,6 +29,9 @@ function mount(
     initialAccount,
     syncRoomLocation,
     isAdmin = () => false,
+    fetchUploadTargets,
+    openLibraryUpload,
+    deleteLibraryItem,
   },
 ) {
   const doc = host.ownerDocument;
@@ -363,6 +366,11 @@ function mount(
     if (!catalog || !screen) return;
     restoreScreen();
     if (screen.library !== filterSection) void fetchFacets(screen.library);
+    if (refreshAfterPop) {
+      refreshAfterPop = false;
+      if (screen.kind === 'library') void loadPage(false);
+      else if (screen.kind === 'home') loadShelves();
+    }
   });
   function goHome() {
     if (!catalog || (screen.kind === 'home' && !screen.q)) return;
@@ -600,7 +608,10 @@ function mount(
       b.hidden = !durable;
       b.disabled = busy || !getPlayer()?.capabilities?.editQueue;
     }
-    scopeActions.hidden = !durable || !scopeActions.childElementCount;
+    for (const b of root.querySelectorAll('[data-library-upload]')) {
+      b.disabled = busy;
+    }
+    scopeActions.hidden = ![...scopeActions.children].some(el => !el.hidden);
     syncSuggestions();
   }
   function formatTimestamp(value) {
@@ -1005,10 +1016,37 @@ function mount(
       section?.mediaType !== 'movie' ||
       section.autoQueue === false
     );
-    const scopeSig = libraryAutoQueue ? JSON.stringify([section.id, section.serverId || '', section.title || '']) : '';
+    const uploadTarget =
+      !details && !atHome && screen.kind === 'library' && screen.tab === 'library' && section
+        ? uploadTargets.get((section.serverId || '') + '::' + section.id)
+        : undefined;
+    const scopeSig = JSON.stringify([
+      libraryAutoQueue ? [section.id, section.serverId || '', section.title || ''] : null,
+      uploadTarget ? [uploadTarget.serverId, uploadTarget.libraryId, uploadTarget.name] : null,
+    ]);
     if (scopeActions.dataset.signature !== scopeSig) {
       scopeActions.dataset.signature = scopeSig;
       scopeActions.replaceChildren();
+      if (uploadTarget && openLibraryUpload) {
+        const upBtn = button(
+          scopeActions,
+          'Upload to ' + uploadTarget.name,
+          'upload',
+          'library-key watch-control watch-control-responsive',
+        );
+        upBtn.id = 'library-upload-open';
+        upBtn.dataset.libraryUpload = 'true';
+        upBtn.append(node('span', null, 'Upload', 'watch-control-label'));
+        upBtn.addEventListener('click', () =>
+          openLibraryUpload(uploadTarget, upBtn, {
+            onUploaded: () => {
+              void refreshUploadTargets();
+              if (screen?.kind === 'library' && screen.section === uploadTarget.libraryId) void loadPage(false);
+              else if (screen?.kind === 'home') loadShelves();
+            },
+          }),
+        );
+      }
       if (libraryAutoQueue)
         autoButton(
           scopeActions,
@@ -1417,6 +1455,29 @@ function mount(
     current.server = library.serverId;
     renderTools();
   }
+  let uploadTargets = new Map();
+  let uploadTargetsVersion = 0;
+  let refreshAfterPop = false;
+  async function refreshUploadTargets() {
+    if (!fetchUploadTargets || !catalog) {
+      uploadTargets = new Map();
+      if (screen) {
+        renderTools();
+        setBusy(busy);
+      }
+      return;
+    }
+    const ticket = ++uploadTargetsVersion;
+    const list = await fetchUploadTargets();
+    if (ticket !== uploadTargetsVersion) return;
+    const next = new Map();
+    for (const target of list || []) next.set((target.serverId || '') + '::' + target.libraryId, target);
+    uploadTargets = next;
+    if (screen) {
+      renderTools();
+      setBusy(busy);
+    }
+  }
   const details = libraryDetails({
     doc,
     overview,
@@ -1435,6 +1496,27 @@ function mount(
       suggest: suggestButton,
       bulk: bulkButton,
       auto: autoButton,
+      deleteUpload: deleteLibraryItem
+        ? async item => {
+            await deleteLibraryItem(item.serverId, item.id);
+            void refreshUploadTargets();
+            for (const visit of visits) {
+              if (Array.isArray(visit?.screen?.items)) {
+                visit.screen.items = visit.screen.items.filter(
+                  entry => !(entry.id === item.id && (!item.serverId || entry.serverId === item.serverId)),
+                );
+              }
+            }
+            if (trail.length && visitIndex > 0) {
+              refreshAfterPop = true;
+              goHistory(-1);
+            } else if (screen?.library) {
+              await chooseLibrary(screen.library, 'library');
+            } else {
+              goHome();
+            }
+          }
+        : undefined,
     },
     can: {
       queue: !!addToQueue,
@@ -1834,7 +1916,11 @@ function mount(
     filterButton.classList.remove('filter-active');
     const bootstrap = initialData;
     initialData = undefined;
-    if (!catalog) return;
+    if (!catalog) {
+      uploadTargets = new Map();
+      return;
+    }
+    void refreshUploadTargets();
     if (!guestRoom && account === initialAccount && bootstrap) {
       const data = bootstrap;
       sections = data.items || [];
@@ -1867,6 +1953,12 @@ function mount(
     openItem,
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
+    refreshUploadTargets,
+    onLibraryUploaded: item => {
+      void refreshUploadTargets();
+      if (screen?.kind === 'library' && (!item?.section || screen.section === item.section)) void loadPage(false);
+      else if (screen?.kind === 'home') loadShelves();
+    },
     refreshShelves: () => {
       void refreshRoomMedia();
       if (screen?.kind === 'home') loadShelves();

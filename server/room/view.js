@@ -525,12 +525,29 @@ module.exports = {
       hostName: room.hostName,
       canBrowse: true,
       isHost: isHost(room, actor),
-      canUploadFiles: Boolean(
-        this.hub.config?.uploads?.enabled &&
-        !actor.guestRoomId &&
-        !this.registry?.isGuest?.(actor.userId) &&
-        (this.hub.isAdmin(actor) || RoomPolicy.role(room, actor.userId) !== 'viewer'),
-      ),
+      ...(() => {
+        const isGuest = Boolean(actor.guestRoomId || this.registry?.isGuest?.(actor.userId));
+        const canUploadRoomFiles = Boolean(
+          this.hub.config?.uploads?.enabled &&
+          !isGuest &&
+          (this.hub.isAdmin(actor) || RoomPolicy.role(room, actor.userId) !== 'viewer'),
+        );
+        const actorTier = isGuest ? 'members' : this.hub.serverTier?.(actor) || 'members';
+        const canAddOrSuggest =
+          this.hub.authorize(actor, room, 'chooseMedia').ok ||
+          this.hub.authorize(actor, room, 'addQueue').ok ||
+          this.hub.authorize(actor, room, 'suggestMedia').ok;
+        const canUploadLibraryFiles = Boolean(
+          !isGuest &&
+          canAddOrSuggest &&
+          (this.providers?.list || []).some(provider => provider?.uploads?.canUploadAny?.(actorTier)),
+        );
+        return {
+          canUploadRoomFiles,
+          canUploadLibraryFiles,
+          canUploadFiles: canUploadRoomFiles || canUploadLibraryFiles,
+        };
+      })(),
       adminMode: this.hub.isAdmin(actor),
       state: Engine.snapshot({ ...timeline.state, volume: viewer.volume, muted: viewer.muted }),
       canManage: owner,

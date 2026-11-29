@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zf
+# Config schema v2zg
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -93,6 +93,19 @@ sources: []
 #        name: 'TV'
 #        type: 'shows'
 #        paths: ['D:\Media\TV']
+#      # Optional per-library uploads (movies libraries only; writes into the first path).
+#      # Set upload: true for safe defaults, or an object to customize tier, limits and deletion.
+#      # Non-uburoom files on disk stay strictly read-only.
+#      - id: 'shared-favorites'
+#        name: 'Shared Favorites'
+#        paths: ['D:\Media\SharedFavorites']
+#        parse_names: false
+#        upload:
+#          enabled: true
+#          allow: 'trusted' # operator | admins | trusted | members
+#          max_file_mb: 2048 # Maximum single file size in MiB (1-65536). Default 2 GiB.
+#          max_folder_gb: 50 # Folder storage ceiling in GiB (0.1-10000). Default 50 GiB.
+#          delete_policy: 'uploader_or_admin' # uploader_or_admin | admins_only
 #
 #  # YouTube links & playlists via built-in yt-dlp rolling cache and/or IFrame embed
 #  # (default 'auto' uses yt-dlp cache first for full sync & Web Audio and falls back to IFrame embed).
@@ -268,8 +281,9 @@ events:
   # hosting that room.
   schedulers: 'trusted'
 
-# Host-only temporary room file uploads over HTTP (never added to the global library).
-# Needs FFprobe to verify uploaded videos. Off by default.
+# Host-only temporary room file uploads over HTTP (private to that room, auto-expire,
+# never added to the global library). Needs FFprobe to verify uploaded videos. Off by default.
+# For permanent shared uploads, enable upload: on a folders library under sources: above.
 uploads:
   enabled: false # Allow room hosts to upload video files to a room.
   max_file_mb: 4096 # Maximum single file size in MiB (1-65536). Default 4 GiB.

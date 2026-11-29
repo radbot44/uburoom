@@ -7,12 +7,45 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const { constants: fsConstants } = require('node:fs');
+const Policy = require('../../room-policy');
 
 const MAX_FOLDERS = 500,
   MAX_LIBRARIES = 32,
   MAX_PATHS = 16;
+const DELETE_POLICIES = ['uploader_or_admin', 'admins_only'];
+const UPLOAD_DEFAULTS = { allow: 'trusted', maxFileMb: 2048, maxFolderGb: 50, deletePolicy: 'uploader_or_admin' };
 const VIDEO_EXTS = new Set(['.mkv', '.mp4', '.m4v', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.mpg', '.mpeg', '.wmv']);
 const fail = (message, status = 400) => Object.assign(new Error(message), { status, expose: true });
+
+function parseUploadEdit(raw, name, type) {
+  if (raw === undefined) return { mode: 'keep' };
+  if (raw === false || raw === null) return { mode: 'disable' };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw fail('Invalid upload settings for ' + name);
+  if (!raw.enabled) return { mode: 'disable' };
+  if (type === 'shows') throw fail('Shows libraries do not support uploads (' + name + ')');
+  const allow = raw.allow ?? UPLOAD_DEFAULTS.allow;
+  if (typeof allow !== 'string' || !Policy.TIERS.includes(allow)) throw fail('Choose who can upload to ' + name);
+  const maxFileMb = Number(raw.maxFileMb ?? raw.max_file_mb ?? UPLOAD_DEFAULTS.maxFileMb);
+  if (!Number.isSafeInteger(maxFileMb) || maxFileMb < 1 || maxFileMb > 65536)
+    throw fail('Max file size for ' + name + ' must be a whole number from 1 to 65536 MB');
+  const maxFolderGb = Number(raw.maxFolderGb ?? raw.max_folder_gb ?? UPLOAD_DEFAULTS.maxFolderGb);
+  if (!Number.isFinite(maxFolderGb) || maxFolderGb < 0.1 || maxFolderGb > 10000)
+    throw fail('Folder limit for ' + name + ' must be from 0.1 to 10000 GB');
+  if (maxFolderGb * 1024 < maxFileMb) throw fail('Folder limit for ' + name + ' must be at least its max file size');
+  const deletePolicy = raw.deletePolicy ?? raw.delete_policy ?? UPLOAD_DEFAULTS.deletePolicy;
+  if (typeof deletePolicy !== 'string' || !DELETE_POLICIES.includes(deletePolicy))
+    throw fail('Choose who can delete uploads in ' + name);
+  return {
+    mode: 'enable',
+    value: {
+      enabled: true,
+      allow,
+      max_file_mb: maxFileMb,
+      max_folder_gb: maxFolderGb,
+      delete_policy: deletePolicy,
+    },
+  };
+}
 
 /** Windows drive roots that exist, for the top of the browser. */
 async function drives() {
@@ -103,7 +136,8 @@ async function update(input, { base, platform = process.platform, existing = [] 
       seen.add(key(value));
       folders.push(value);
     }
-    return { id: library.id, name, type: library.type, paths: folders };
+    const upload = parseUploadEdit(library.upload, name, library.type);
+    return { id: library.id, name, type: library.type, paths: folders, upload };
   });
   /** @type {Map<string, true | Error>} */
   const checked = new Map();
@@ -116,6 +150,22 @@ async function update(input, { base, platform = process.platform, existing = [] 
         checked.set(key(value), error);
       }
     }),
+  );
+  // Check write permission on the first path of every upload-enabled library.
+  await Promise.all(
+    libraries
+      .filter(library => library.upload.mode === 'enable')
+      .map(async library => {
+        const resolved = paths.resolve(base, library.paths[0]);
+        try {
+          const stat = await fs.stat(resolved);
+          if (!stat.isDirectory()) throw fail('Choose a folder', 400);
+          await fs.access(resolved, fsConstants.R_OK | fsConstants.W_OK);
+        } catch (error) {
+          if (error?.expose) throw error;
+          throw fail(`uburoom can’t write uploads to ${resolved}`, 403);
+        }
+      }),
   );
   return raw => {
     const before = Array.isArray(raw.libraries) ? raw.libraries : [];
@@ -136,17 +186,27 @@ async function update(input, { base, platform = process.platform, existing = [] 
           if (result !== true) throw result || fail('Choose a folder');
           return paths.resolve(value);
         });
-        if (saved)
-          return {
+        if (saved) {
+          const next = {
             ...saved,
             name: library.name,
             paths: folders,
             // A type left out means movies; it stays left out unless it changes.
             ...((saved.type ?? 'movies') === library.type ? {} : { type: library.type }),
           };
+          if (library.upload.mode === 'enable') next.upload = library.upload.value;
+          else if (library.upload.mode === 'disable' || library.type === 'shows') delete next.upload;
+          return next;
+        }
         const id = libraryId(library.name, taken);
         taken.add(id);
-        return { id, name: library.name, paths: folders, type: library.type };
+        return {
+          id,
+          name: library.name,
+          paths: folders,
+          type: library.type,
+          ...(library.upload.mode === 'enable' ? { upload: library.upload.value } : {}),
+        };
       }),
     };
   };
@@ -210,6 +270,17 @@ function summary(saved) {
       name: library.name,
       type: library.type,
       paths: library.paths,
+      ...(library.upload?.enabled
+        ? {
+            upload: {
+              enabled: true,
+              allow: library.upload.allow,
+              maxFileMb: library.upload.maxFileMb,
+              maxFolderGb: library.upload.maxFolderGb,
+              deletePolicy: library.upload.deletePolicy,
+            },
+          }
+        : {}),
     })),
   };
 }

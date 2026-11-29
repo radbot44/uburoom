@@ -1,0 +1,151 @@
+/* Shared browser chunked HTTP upload client for room uploads and writable folder libraries. */
+
+export const ACCEPT = '.mp4,.m4v,.mov,.webm,.mkv,.ts,.m2ts,.avi,.mpg,.mpeg,.wmv,video/*';
+
+export function formatBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n >= 1073741824) return (n / 1073741824).toFixed(n >= 10 * 1073741824 ? 0 : 1) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(n >= 100 * 1048576 ? 0 : 1) + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
+}
+
+export function formatDuration(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const m = Math.floor(s / 60);
+  const h = Math.floor(m / 60);
+  if (h > 0) return h + ':' + String(m % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  return m + ':' + String(s % 60).padStart(2, '0');
+}
+
+export function createUploadClient({ getToken, getCsrf }) {
+  function authHeaders(write = false) {
+    const headers = {};
+    const token = getToken?.();
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (write) {
+      const csrf = getCsrf?.();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
+    return headers;
+  }
+
+  async function requestJson(path, { method = 'GET', body, signal, timeoutMs = 15000 } = {}) {
+    const write = method !== 'GET' && method !== 'HEAD';
+    const headers = authHeaders(write);
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    const response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: combinedSignal,
+    });
+    let value = {};
+    try {
+      value = await response.json();
+    } catch {}
+    if (!response.ok) {
+      throw Object.assign(new Error(value.error || 'Request failed'), { status: response.status, response: value });
+    }
+    return value;
+  }
+
+  function sendChunk(path, chunk, { onProgress, signal }) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      let settled = false;
+      const done = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        try {
+          xhr.abort();
+        } catch {}
+        done(reject, Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' }));
+      };
+      if (signal?.aborted) return onAbort();
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      xhr.open('PUT', path, true);
+      xhr.timeout = 120000;
+      const headers = authHeaders(true);
+      headers['Content-Type'] = 'application/octet-stream';
+      for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable && onProgress) onProgress(event.loaded);
+      };
+      xhr.onload = () => {
+        let value = {};
+        try {
+          value = JSON.parse(xhr.responseText || '{}');
+        } catch {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          done(resolve, value);
+        } else {
+          done(
+            reject,
+            Object.assign(new Error(value.error || 'Upload failed'), { status: xhr.status, response: value }),
+          );
+        }
+      };
+      xhr.onerror = () => done(reject, new Error('Network error while uploading chunk.'));
+      xhr.ontimeout = () => done(reject, new Error('Chunk upload timed out.'));
+      xhr.onabort = () => done(reject, Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' }));
+      xhr.send(chunk);
+    });
+  }
+
+  async function uploadChunked({
+    startUrl,
+    startBody,
+    chunkUrl,
+    completeUrl,
+    file,
+    signal,
+    onStart,
+    onProgress,
+    onVerifying,
+  }) {
+    const started = await requestJson(startUrl, {
+      method: 'POST',
+      body: startBody,
+      signal,
+    });
+    const uploadId = started.uploadId;
+    onStart?.(started);
+    const chunkBytes = Math.max(65536, Number(started.chunkBytes) || 8 * 1024 * 1024);
+
+    let offset = 0;
+    while (offset < file.size) {
+      if (signal?.aborted) throw Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' });
+      const end = Math.min(offset + chunkBytes, file.size);
+      const chunk = file.slice(offset, end);
+      const baseOffset = offset;
+      const result = await sendChunk(chunkUrl(uploadId, offset), chunk, {
+        signal,
+        onProgress: loaded => {
+          onProgress?.(Math.min(file.size, baseOffset + loaded), file.size);
+        },
+      });
+      offset = Number(result.receivedBytes) || end;
+      onProgress?.(offset, file.size);
+    }
+
+    if (signal?.aborted) throw Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' });
+    onVerifying?.();
+    return requestJson(completeUrl(uploadId), {
+      method: 'POST',
+      body: {},
+      signal,
+      timeoutMs: 60000,
+    });
+  }
+
+  return { requestJson, sendChunk, uploadChunked };
+}

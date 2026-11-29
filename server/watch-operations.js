@@ -873,7 +873,12 @@ function watchOperations({
     } else if (op === 'library.item') {
       data = { item: await provider.details(text(args.item), text(args.type)) };
       await stamp([data.item]);
-      if (data.item) applyRoomProgress(watch, args.room, [data.item]);
+      if (data.item) {
+        if (provider.uploads?.canDelete) {
+          data.item.canDelete = provider.uploads.canDelete(data.item.id, auth.actor, hub.serverTier(auth.actor));
+        }
+        applyRoomProgress(watch, args.room, [data.item]);
+      }
     } else if (op === 'library.filters') data = await provider.filters(text(args.section));
     else if (op === 'library.resolve') {
       const url = text(args.url);

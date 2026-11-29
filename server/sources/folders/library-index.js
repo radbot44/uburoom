@@ -179,6 +179,10 @@ class LocalIndex {
     this.now = now;
     /** @type {(() => void) | undefined} Told after each scan, so pictures can be made for new files. */
     this.onScanned = undefined;
+    /** @type {((entries: Map<string, LocalEntry>, readableLibraries: Set<string>) => void) | undefined} */
+    this.onReconcile = undefined;
+    /** @type {((libraryId: string, relative: string) => string | undefined) | undefined} */
+    this.titleOverride = undefined;
     /** @type {Map<string, LocalEntry>} */
     this.entries = new Map();
     /** @type {Map<string, LocalEntry[]>} */
@@ -214,21 +218,26 @@ class LocalIndex {
     const entries = new Map(),
       byLibrary = new Map(),
       showsByLibrary = new Map(),
-      groups = new Map();
+      groups = new Map(),
+      readableLibraries = new Set();
     for (const library of this.libraries) {
       const found = [];
       const shows = library.type === 'shows';
       /** @type {Map<string, {[kind: string]: string}>} The pictures in each show's own folder. */
       const showFolderArt = new Map();
       let repeated = 0;
+      let primaryReadable = false;
       // Folders are walked in the order listed, so the first one holding a place keeps it.
-      const pending = library.paths.map(folder => ({ directory: folder, relative: '', depth: 0 })).reverse();
+      const pending = library.paths
+        .map((folder, pathIndex) => ({ directory: folder, relative: '', depth: 0, isPrimary: pathIndex === 0 }))
+        .reverse();
       while (pending.length && found.length < MAX_FILES) {
         signal?.throwIfAborted();
-        const { directory, relative, depth } = pending.pop();
+        const { directory, relative, depth, isPrimary } = pending.pop();
         let rows;
         try {
           rows = await fs.readdir(directory, { withFileTypes: true });
+          if (depth === 0 && isPrimary) primaryReadable = true;
         } catch (error) {
           if (!depth)
             this.logger?.warn('Local', `Library "${library.name}" could not read ${directory} (${error.code})`);
@@ -263,14 +272,18 @@ class LocalIndex {
               repeated++;
               continue;
             }
+            const overrideTitle = !shows ? this.titleOverride?.(library.id, inside) : undefined;
+            const label = shows
+              ? episodeEntry(library.id, row.name, relative)
+              : overrideTitle
+                ? { title: overrideTitle, sortTitle: sortTitle(overrideTitle), year: 0, edition: '' }
+                : named(row.name, own, alone, library.parseNames !== false);
             const entry = {
               token: id,
               library: library.id,
               relative: inside,
               path: path.join(directory, row.name),
-              ...(shows
-                ? episodeEntry(library.id, row.name, relative)
-                : named(row.name, own, alone, library.parseNames !== false)),
+              ...label,
               // The folder's own picture names count only in a film's own folder, not at the top of a library.
               art: artFiles(
                 images,
@@ -297,6 +310,7 @@ class LocalIndex {
           a.sortTitle.localeCompare(b.sortTitle, undefined, { numeric: true, sensitivity: 'base' }) || a.year - b.year,
       );
       byLibrary.set(library.id, found);
+      if (primaryReadable) readableLibraries.add(library.id);
       if (shows) showsByLibrary.set(library.id, groupShows(library.id, found, showFolderArt, groups));
     }
     await this.dated(entries, signal);
@@ -309,6 +323,7 @@ class LocalIndex {
     this.groups = groups;
     this.scannedAt = this.now();
     for (const key of this.probes.keys()) if (!entries.has(key)) this.probes.delete(key);
+    this.onReconcile?.(entries, readableLibraries);
     this.onScanned?.();
   }
   /**
@@ -320,8 +335,10 @@ class LocalIndex {
     const unknown = [];
     for (const entry of entries.values()) {
       const known = this.entries.get(entry.token);
-      if (known?.path === entry.path && known.addedMs) entry.addedMs = known.addedMs;
-      else unknown.push(entry);
+      if (known?.path === entry.path && known.addedMs && Number.isFinite(known.sizeBytes)) {
+        entry.addedMs = known.addedMs;
+        entry.sizeBytes = known.sizeBytes;
+      } else unknown.push(entry);
     }
     for (let at = 0; at < unknown.length; at += 32) {
       signal?.throwIfAborted();
@@ -329,6 +346,7 @@ class LocalIndex {
         unknown.slice(at, at + 32).map(async entry => {
           const stat = await fs.stat(entry.path).catch(() => undefined);
           entry.addedMs = stat?.birthtimeMs || stat?.mtimeMs || 0;
+          entry.sizeBytes = Number(stat?.size) || 0;
         }),
       );
     }
@@ -352,6 +370,43 @@ class LocalIndex {
   /** @returns {LocalEntry[]} */
   list(libraryId) {
     return this.byLibrary.get(libraryId) || [];
+  }
+  /** Total known bytes of indexed videos in one library. */
+  libraryBytes(libraryId) {
+    let total = 0;
+    for (const entry of this.byLibrary.get(libraryId) || []) total += Number(entry.sizeBytes) || 0;
+    return total;
+  }
+  /** Inserts a newly uploaded file immediately without waiting for the periodic rescan, seeding its probe cache. */
+  insertEntry(entry, probeInfo, stat) {
+    this.entries.set(entry.token, entry);
+    const list = (this.byLibrary.get(entry.library) || []).filter(item => item.token !== entry.token);
+    list.push(entry);
+    list.sort(
+      (a, b) =>
+        a.sortTitle.localeCompare(b.sortTitle, undefined, { numeric: true, sensitivity: 'base' }) || a.year - b.year,
+    );
+    this.byLibrary.set(entry.library, list);
+    if (probeInfo && stat) {
+      this.probes.delete(entry.token);
+      this.probes.set(entry.token, { size: stat.size, mtimeMs: stat.mtimeMs, info: probeInfo });
+      while (this.probes.size > PROBES) this.probes.delete(this.probes.keys().next().value);
+    }
+    this.onScanned?.();
+  }
+  /** Removes a deleted file from the live index and probe cache. */
+  removeEntry(id) {
+    const existing = this.entries.get(id);
+    if (!existing) return false;
+    this.entries.delete(id);
+    this.probes.delete(id);
+    const list = this.byLibrary.get(existing.library);
+    if (list)
+      this.byLibrary.set(
+        existing.library,
+        list.filter(item => item.token !== id),
+      );
+    return true;
   }
   /** What FFprobe already said about an entry, if anything, without reading the disk. */
   known(entry) {

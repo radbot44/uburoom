@@ -560,6 +560,7 @@ function mount({ request, trigger, getCsrf }) {
     accountsPanel.updateAccess(
       accessMeta ? { running: accessMeta.runningAccounts, saved: base?.['access.accounts'] } : {},
     );
+    if (roomUploadsGrid) roomUploadsGrid.hidden = !draft?.['uploads.enabled'];
   }
   const capacity = node('div', panels.rooms, null, 'server-settings-grid');
   for (const [name, label] of [
@@ -571,6 +572,21 @@ function mount({ request, trigger, getCsrf }) {
     ['max_queue', 'Upcoming videos per room'],
   ])
     field(capacity, 'rooms.' + name, label, 'number');
+  node('h3', panels.rooms, 'Temporary room uploads');
+  checkbox(panels.rooms, 'uploads.enabled', 'Allow room hosts to upload temporary videos to a room');
+  node(
+    'p',
+    panels.rooms,
+    'Temporary uploads stay private to that room and delete automatically on expiry or room close. For permanent shared uploads, enable uploads on a folder library under Sources.',
+    'hint',
+  );
+  const roomUploadsGrid = node('div', panels.rooms, null, 'server-settings-grid');
+  const maxFileInput = field(roomUploadsGrid, 'uploads.max_file_mb', 'Max file size (MB)', 'number');
+  maxFileInput.max = '65536';
+  const maxTotalInput = field(roomUploadsGrid, 'uploads.max_total_mb', 'Total storage limit (MB)', 'number');
+  maxTotalInput.max = '1048576';
+  const expireHoursInput = field(roomUploadsGrid, 'uploads.expire_hours', 'Expire after (hours)', 'number');
+  expireHoursInput.max = '720';
   node('h3', panels.rooms, 'Default room permissions');
   node('p', panels.rooms, 'Defaults for new rooms. Hosts also receive viewer permissions.', 'hint');
   const table = node('table', panels.rooms, null, 'room-permission-table');
@@ -952,6 +968,12 @@ function mount({ request, trigger, getCsrf }) {
       selectSection('access');
       error.textContent = 'Server password must contain at least 8 characters.';
       serverPasswordInput.focus();
+      return;
+    }
+    if (draft['uploads.max_total_mb'] < draft['uploads.max_file_mb']) {
+      selectSection('rooms');
+      error.textContent = 'Total room upload storage limit must be at least the max file size.';
+      maxTotalInput.focus();
       return;
     }
     const pairs = draft['transcoding.qualities'];

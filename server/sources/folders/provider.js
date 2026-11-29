@@ -9,6 +9,7 @@ const { classifyHdr } = require('../../media-tools');
 const Tracks = require('../../media-tracks');
 const { LocalIndex } = require('./library-index');
 const { LocalArt } = require('./art');
+const { FolderUploads } = require('./uploads');
 const { prepareStream } = require('../../media-delivery');
 const { runOperation, currentSignal } = require('../../operation');
 
@@ -83,13 +84,29 @@ class LocalMedia {
    *   holds the pictures made for local videos; without one, local videos have none. `serverId` is the
    *   identity this source's media is recorded under.
    */
-  constructor(libraries, { pipeline, logger, artDirectory, serverId = folderServer('local') }) {
+  constructor(
+    libraries,
+    { pipeline, logger, artDirectory, serverId = folderServer('local'), sourceId, registry, isPlaying, now },
+  ) {
     this.libraries = libraries;
     this.serverId = serverId;
+    this.sourceId = sourceId || serverId.replace(/^folders:/, '');
     this.pipeline = pipeline;
     this.index = new LocalIndex(libraries, { logger });
     this.art = artDirectory ? new LocalArt({ directory: artDirectory, tools: () => pipeline.av1, logger }) : undefined;
     this.logger = logger;
+    this.uploads = new FolderUploads({
+      sourceId: this.sourceId,
+      serverId: this.serverId,
+      libraries,
+      index: this.index,
+      localMedia: this,
+      pipeline,
+      registry,
+      logger,
+      isPlaying,
+      now,
+    });
     /** Videos whose picture could not be made, not tried again until the server restarts. */
     this.unpictured = new Set();
     this.warming = undefined;
@@ -426,12 +443,21 @@ class LocalMedia {
     const entry = await this.entry(id);
     const { info } = await this.described(entry);
     const audio = info.streams.find(stream => stream.codec_type === 'audio');
+    const uploadRecord = this.uploads?.recordByToken(entry.token);
+    const uploadedByName = uploadRecord ? this.uploads.uploaderName(uploadRecord) : undefined;
     return {
       ...this.item(entry),
       directors: [],
       cast: [],
       ratings: [],
       otherEditions: [],
+      ...(uploadRecord
+        ? {
+            uploaded: true,
+            uploadedAt: uploadRecord.uploadedAt,
+            ...(uploadedByName ? { uploadedByName } : {}),
+          }
+        : {}),
       mediaInfo: [
         info.video.height ? info.video.height + 'p' : '',
         info.video.codec_name,
@@ -697,19 +723,35 @@ class LocalMedia {
     this.index.close();
     this.closed = true;
     clearTimeout(this.startup);
-    await Promise.allSettled([this.art?.close(), this.warming]);
+    await Promise.allSettled([this.uploads?.close(), this.art?.close(), this.warming]);
   }
 }
 
 /**
  * One folders source as a media provider.
- * @param {{source: {id: string, libraries: any[], artDirectory?: string}, pipeline: any, logger?: any}} services
+ * @param {{source: {id: string, libraries: any[], artDirectory?: string}, pipeline: any, logger?: any,
+ *   registry?: any, isPlaying?: (serverId: string, mediaId: string) => boolean, now?: () => number}} services
  * @returns {import('../../media-providers').MediaProvider}
  */
-function localProvider({ source, pipeline, logger }) {
+function localProvider({ source, pipeline, logger, registry, isPlaying, now }) {
   const serverId = folderServer(source.id);
-  const local = new LocalMedia(source.libraries, { pipeline, logger, artDirectory: source.artDirectory, serverId });
-  return { kind: 'local', root: local, identity: async () => serverId, scopeFor: async () => local };
+  const local = new LocalMedia(source.libraries, {
+    pipeline,
+    logger,
+    artDirectory: source.artDirectory,
+    serverId,
+    sourceId: source.id,
+    registry,
+    isPlaying,
+    now,
+  });
+  return {
+    kind: 'local',
+    root: local,
+    uploads: local.uploads,
+    identity: async () => serverId,
+    scopeFor: async () => local,
+  };
 }
 
 module.exports = { LocalMedia, localProvider, folderServer };

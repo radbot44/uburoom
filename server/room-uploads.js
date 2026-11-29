@@ -10,32 +10,27 @@ const { PlaybackError } = require('./errors');
 const { classifyHdr } = require('./media-tools');
 const Tracks = require('./media-tracks');
 const { prepareStream } = require('./media-delivery');
-const { runOperation, currentSignal } = require('./operation');
+const { runOperation } = require('./operation');
+const {
+  CHUNK_BYTES,
+  IDLE_PARTIAL_MS,
+  VIDEO_TYPES: TYPES,
+  uploadFailure: failure,
+  streamTag: tag,
+  sanitizeUploadFileName: sanitizeFileName,
+  cleanUploadTitle,
+  probeUploadedVideo,
+  renameWithRetry,
+  abortUploadPartial,
+  writeUploadChunk,
+} = require('./upload-session');
 
 const ROOM_UPLOAD_PREFIX = 'room-upload:';
 const ORIGIN = 'uburoom-upload://media';
-const CHUNK_BYTES = 8 * 1024 * 1024;
-const IDLE_PARTIAL_MS = 5 * 60 * 1000;
 const MAX_PARTIALS_PER_ROOM = 4;
 const DEFAULT_MAX_FILE_BYTES = 4096 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES = 20480 * 1024 * 1024;
 const DEFAULT_EXPIRE_HOURS = 24;
-
-const TYPES = Object.freeze({
-  '.mp4': 'video/mp4',
-  '.m4v': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.webm': 'video/webm',
-  '.mkv': 'video/x-matroska',
-  '.avi': 'video/x-msvideo',
-  '.ts': 'video/mp2t',
-  '.m2ts': 'video/mp2t',
-  '.mpg': 'video/mpeg',
-  '.mpeg': 'video/mpeg',
-  '.wmv': 'video/x-ms-wmv',
-});
-
-const failure = (message, status = 400, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
 /** @param {string} roomId */
 function roomUploadServer(roomId) {
@@ -47,39 +42,6 @@ function roomUploadRoomId(serverId) {
   if (typeof serverId !== 'string' || !serverId.startsWith(ROOM_UPLOAD_PREFIX)) return undefined;
   const id = serverId.slice(ROOM_UPLOAD_PREFIX.length);
   return UUID.test(id) ? id : undefined;
-}
-
-const seconds = value => (Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : 0);
-const tag = (stream, name) => {
-  const tags = stream?.tags || {};
-  const key = Object.keys(tags).find(candidate => candidate.toLowerCase() === name);
-  return key ? String(tags[key]) : undefined;
-};
-
-function sanitizeFileName(raw) {
-  if (typeof raw !== 'string') throw failure('Choose a video file to upload.', 400);
-  const base = path
-    .basename(raw.replaceAll('\\', '/'))
-    .replace(/[\u0000-\u001f\u007f]+/g, '')
-    .trim();
-  if (!base || base === '.' || base === '..') throw failure('Invalid file name.', 400);
-  const ext = path.extname(base).toLowerCase();
-  if (!Object.hasOwn(TYPES, ext)) {
-    throw failure(
-      'Unsupported file type. Upload a video file (.mp4, .mkv, .webm, .mov, .m4v, .ts, .m2ts, .avi, .mpg, .mpeg, .wmv).',
-      415,
-    );
-  }
-  return { fileName: base.slice(0, 200), ext };
-}
-
-function defaultTitleFromFileName(fileName, ext) {
-  const stem = fileName
-    .slice(0, fileName.length - ext.length)
-    .replace(/[._]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return (stem || fileName).slice(0, 140);
 }
 
 /**
@@ -515,52 +477,7 @@ class RoomUploads {
   }
 
   async probe(file) {
-    const av1 = this.pipeline?.av1;
-    if (!av1?.ffprobe) {
-      throw failure('FFprobe is required to verify uploaded videos; set tools.ffprobe or add it to PATH.', 503);
-    }
-    let data;
-    try {
-      data = JSON.parse(
-        (
-          await av1.run(
-            av1.ffprobe,
-            ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', file],
-            currentSignal() || AbortSignal.timeout(30000),
-            30000,
-            8 * 1024 * 1024,
-          )
-        ).toString(),
-      );
-    } catch {
-      throw failure('This file could not be verified as a playable video.', 422);
-    }
-    const streams = Array.isArray(data.streams) ? data.streams : [];
-    const video = streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
-    const duration = seconds(data.format?.duration) || seconds(video?.duration);
-    if (!video || !(duration > 0)) {
-      throw failure('This file does not contain a playable video stream.', 422);
-    }
-    return {
-      duration,
-      bitrate: Math.round(seconds(data.format?.bit_rate) / 1000) || undefined,
-      video,
-      streams,
-      container: String(data.format?.format_name || '').split(',')[0],
-      chapters: (Array.isArray(data.chapters) ? data.chapters : [])
-        .map((chapter, index) => {
-          const start = seconds(chapter.start_time),
-            end = seconds(chapter.end_time);
-          return {
-            id: String(index + 1),
-            index: index + 1,
-            title: String(tag(chapter, 'title') || 'Chapter ' + (index + 1)).slice(0, 100),
-            startTime: Math.round(start * 1000) / 1000,
-            endTime: Math.round((end > start ? end : duration) * 1000) / 1000,
-          };
-        })
-        .sort((a, b) => a.startTime - b.startTime),
-    };
+    return probeUploadedVideo(this.pipeline, file);
   }
 
   /** @param {string} roomId @param {any} actor @param {{fileName?: string, sizeBytes?: number, title?: string}} [options] */
@@ -592,13 +509,7 @@ class RoomUploads {
         507,
       );
     }
-    const cleanTitle =
-      typeof title === 'string' && title.trim()
-        ? title
-            .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-            .trim()
-            .slice(0, 140)
-        : defaultTitleFromFileName(parsed.fileName, parsed.ext);
+    const cleanTitle = cleanUploadTitle(title, parsed.fileName, parsed.ext);
 
     fs.mkdirSync(this.directory, { recursive: true });
     const id = randomBytes(12).toString('hex');
@@ -642,69 +553,15 @@ class RoomUploads {
     if (!upload || upload.roomId !== roomId) return Promise.reject(failure('Upload session not found.', 404));
     if (upload.userId !== actor.userId)
       return Promise.reject(failure('Only the uploader can continue this upload.', 403));
-    if (upload.canceled) return Promise.reject(failure('Upload was cancelled.', 409));
-    if (upload.completing) return Promise.reject(failure('Upload is already verifying.', 409));
-    if (!Number.isSafeInteger(offset) || offset < 0) return Promise.reject(failure('Invalid chunk offset.', 400));
-
-    const run = async () => {
-      if (upload.canceled || this.inProgress.get(uploadId) !== upload) {
-        throw failure('Upload was cancelled.', 409);
-      }
-      if (offset !== upload.receivedBytes) {
-        throw failure(`Unexpected chunk offset (expected ${upload.receivedBytes}, got ${offset}).`, 409);
-      }
-      const maxAllowed = Math.min(this.chunkBytes, upload.declaredSize - upload.receivedBytes);
-      let written = 0;
-      if (Buffer.isBuffer(streamOrBuffer)) {
-        if (!streamOrBuffer.length) throw failure('Empty upload chunk.', 400);
-        if (streamOrBuffer.length > maxAllowed) throw failure('Upload chunk exceeds file size or chunk limit.', 413);
-        try {
-          upload.activeWrite = upload.handle.write(streamOrBuffer, 0, streamOrBuffer.length, upload.receivedBytes);
-          await upload.activeWrite;
-        } finally {
-          upload.activeWrite = null;
-        }
-        written = streamOrBuffer.length;
-        upload.receivedBytes += written;
-        upload.lastActivityAt = this.now();
-      } else {
-        const req = streamOrBuffer;
-        const contentLength = Number(req.headers['content-length']);
-        if (Number.isFinite(contentLength) && contentLength > maxAllowed) {
-          throw failure('Upload chunk exceeds file size or chunk limit.', 413);
-        }
-        for await (const raw of req) {
-          if (upload.canceled || this.inProgress.get(uploadId) !== upload) {
-            throw failure('Upload was cancelled.', 409);
-          }
-          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-          if (written + chunk.length > maxAllowed) {
-            await this.abortPartial(upload);
-            throw failure('Upload exceeded its declared file size or chunk limit.', 413);
-          }
-          try {
-            upload.activeWrite = upload.handle.write(chunk, 0, chunk.length, upload.receivedBytes + written);
-            await upload.activeWrite;
-          } finally {
-            upload.activeWrite = null;
-          }
-          written += chunk.length;
-          upload.lastActivityAt = this.now();
-        }
-        if (written === 0) throw failure('Empty upload chunk.', 400);
-        upload.receivedBytes += written;
-        upload.lastActivityAt = this.now();
-      }
-      return {
-        uploadId,
-        receivedBytes: upload.receivedBytes,
-        sizeBytes: upload.declaredSize,
-      };
-    };
-
-    const next = upload.chain.then(run, run);
-    upload.chain = next.catch(() => {});
-    return next;
+    return writeUploadChunk({
+      inProgress: this.inProgress,
+      upload,
+      offset,
+      streamOrBuffer,
+      chunkBytes: this.chunkBytes,
+      now: this.now,
+      abort: item => this.abortPartial(item),
+    });
   }
 
   async complete(roomId, uploadId, actor) {
@@ -758,7 +615,7 @@ class RoomUploads {
         uploadedByName: upload.userName,
       };
       const dest = this.finalPath(entry);
-      await fsp.rename(upload.partFile, dest);
+      await renameWithRetry(upload.partFile, dest);
       this.inProgress.delete(uploadId);
       this.entries.set(entry.id, entry);
       this.saveIndexSync();
@@ -774,20 +631,7 @@ class RoomUploads {
   }
 
   async abortPartial(upload) {
-    if (!upload) return;
-    if (upload.abortPromise) return upload.abortPromise;
-    upload.canceled = true;
-    this.inProgress.delete(upload.id);
-    upload.abortPromise = (async () => {
-      if (upload.activeWrite) await upload.activeWrite.catch(() => {});
-      const handle = upload.handle;
-      upload.handle = null;
-      if (handle) {
-        await handle.close().catch(() => {});
-      }
-      await fsp.rm(upload.partFile, { force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
-    })();
-    return upload.abortPromise;
+    return abortUploadPartial(this.inProgress, upload);
   }
 
   /** @param {any} entry @param {{force?: boolean}} [options] */

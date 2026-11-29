@@ -16,6 +16,7 @@ const { mediaStream } = require('./http/watch/stream');
 const { roomInvites } = require('./http/watch/invites');
 const { pageBootstrap } = require('./http/watch/bootstrap');
 const { roomUploadRoutes } = require('./http/watch/uploads');
+const { libraryUploadRoutes } = require('./http/watch/library-uploads');
 
 function watchHttp({
   config,
@@ -84,6 +85,17 @@ function watchHttp({
     hub,
     registry,
     roomUploads,
+    authorized,
+    allowedOrigin,
+    body,
+    json,
+    throttle,
+  });
+  const libraryUploads = libraryUploadRoutes({
+    config,
+    watch,
+    hub,
+    registry,
     authorized,
     allowedOrigin,
     body,
@@ -269,6 +281,13 @@ function watchHttp({
       return true;
     }
     if (url.pathname.startsWith('/api/watch/rooms/') && (await uploads.route(req, res, url))) {
+      return true;
+    }
+    if (
+      (url.pathname.startsWith('/api/watch/library/uploads/') ||
+        (req.method === 'DELETE' && url.pathname.startsWith('/api/watch/library/items/'))) &&
+      (await libraryUploads.route(req, res, url))
+    ) {
       return true;
     }
     if (!throttle('watch:' + (clientAddress(req, config) || 'local'), 600)) {

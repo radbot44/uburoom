@@ -125,6 +125,18 @@ function createApp(config, options = {}) {
     const plexIdentity = new PlexTv(plexFetch);
     if (config.demo) plexIdentity.demo = plexDemo;
     // Every configured source, through its type's module; no source is named here.
+    let hub, watch, watchRoutes, accountRoutes, sockets;
+    const isMediaPlaying = (serverId, mediaId) => {
+      if (!watch?.rooms) return false;
+      for (const room of watch.rooms.values()) {
+        if (room.media?.id === mediaId && room.media?.roomServerId === serverId) return true;
+        if (room.preload?.media?.id === mediaId && room.preload?.media?.roomServerId === serverId) return true;
+        for (const viewer of [...room.viewers.values(), ...(room.disconnectedViewers?.values() || [])]) {
+          if (viewer.media?.id === mediaId && viewer.media?.provider?.principal === serverId) return true;
+        }
+      }
+      return false;
+    };
     const sources = createSources(config.sources || [], {
       ...{
         config,
@@ -136,6 +148,8 @@ function createApp(config, options = {}) {
         youtubeFetch,
         youtubeRunner,
         plexTv: plexIdentity,
+        isPlaying: isMediaPlaying,
+        uploadsNow: options.uploadsNow,
       },
     });
     const plexAuth = sources.signIn.plex;
@@ -143,7 +157,6 @@ function createApp(config, options = {}) {
     // uburoom accounts: operator-made username/password identities (provider 'uburoom').
     const uburoomAccounts = createUburoomAccounts({ registry });
     // Who may enter. The rooms and routes are built last, so earlier services find them when called.
-    let hub, watch, watchRoutes, accountRoutes, sockets;
     const rooms = () => watch;
     const guests = createGuests({
       config,

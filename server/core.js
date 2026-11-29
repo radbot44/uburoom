@@ -57,6 +57,7 @@ const refused = () => {
  *   guestsEnabled: () => boolean,
  *   canAllowGuests: (record: any, actor: Actor) => boolean,
  *   canScheduleEvents: (actor: Actor) => boolean,
+ *   serverTier: (actor: Actor) => 'operator'|'admins'|'trusted'|'members',
  *   endGuestSessions: (roomId: string, userIds?: string[]) => Promise<string[]>,
  *   mediaFor: (actor: Actor, serverId?: string) => Promise<any>,
  *   singleRoomLeader: () => Promise<any>,
@@ -84,6 +85,7 @@ const standalonePorts = () => ({
   guestsEnabled: () => false,
   canAllowGuests: () => false,
   canScheduleEvents: () => false,
+  serverTier: () => 'members',
   endGuestSessions: async () => [],
   mediaFor: unconfiguredMedia,
   singleRoomLeader: async () => {
@@ -127,6 +129,7 @@ class Hub {
     this.guestsEnabled = all.guestsEnabled;
     this.canAllowGuests = all.canAllowGuests;
     this.canScheduleEvents = all.canScheduleEvents;
+    this.serverTier = all.serverTier;
     this.endGuestSessions = all.endGuestSessions;
     this.mediaFor = all.mediaFor;
     this.singleRoomLeader = all.singleRoomLeader;

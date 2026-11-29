@@ -126,6 +126,10 @@ function createHubPorts({
         RoomPolicy.serverTier(registry, config, actor.userId, access.raw()),
         config.events?.schedulers || 'trusted',
       ),
+    serverTier: actor =>
+      !actor?.userId || actor.guestRoomId || registry.isGuest(actor.userId)
+        ? 'members'
+        : RoomPolicy.serverTier(registry, config, actor.userId, access.raw()),
     accountActor: actor =>
       registry.canonical(actor.userId)
         ? { ...actor, name: registry.canonical(actor.userId).name }

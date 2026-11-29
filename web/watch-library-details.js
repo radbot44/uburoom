@@ -37,12 +37,65 @@ export function libraryDetails(ui) {
     node('span', heading, item.title, 'library-detail-title');
     node('p', copy, metadata(item), 'library-meta');
     extras(copy, item, true);
+    let deleteConfirm = null;
     if (playable(item)) {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);
       actions.resume(actionRow, item);
       if (can.queue) actions.queue(actionRow, item, true);
       if (can.suggest && item.id !== 'demo') actions.suggest(actionRow, item, true);
+      if (item.canDelete && actions.deleteUpload) {
+        const delBtn = button(actionRow, 'Delete upload', 'trash', 'quiet library-detail-delete');
+        delBtn.id = 'library-detail-delete';
+        node('span', delBtn, 'Delete upload');
+        delBtn.addEventListener('click', () => {
+          if (!deleteConfirm) return;
+          deleteConfirm.hidden = false;
+          delBtn.hidden = true;
+          deleteConfirm.querySelector('button[data-action="confirm-delete"]')?.focus();
+        });
+
+        deleteConfirm = node('div', copy, undefined, 'library-delete-confirm');
+        deleteConfirm.id = 'library-delete-confirm';
+        deleteConfirm.hidden = true;
+        node(
+          'p',
+          deleteConfirm,
+          `Permanently delete “${item.title}” from this library?`,
+          'library-delete-confirm-text',
+        );
+        const delError = node('p', deleteConfirm, '', 'library-delete-error');
+        delError.setAttribute('role', 'alert');
+        delError.hidden = true;
+        const delActions = node('div', deleteConfirm, undefined, 'library-delete-confirm-actions');
+        const cancelDel = node('button', delActions, 'Cancel', 'quiet');
+        cancelDel.type = 'button';
+        const confirmDel = node('button', delActions, 'Delete permanently', 'danger');
+        confirmDel.type = 'button';
+        confirmDel.dataset.action = 'confirm-delete';
+        cancelDel.addEventListener('click', () => {
+          delError.textContent = '';
+          delError.hidden = true;
+          deleteConfirm.hidden = true;
+          delBtn.hidden = false;
+          delBtn.focus();
+        });
+        confirmDel.addEventListener('click', async () => {
+          if (confirmDel.disabled) return;
+          delError.textContent = '';
+          delError.hidden = true;
+          confirmDel.disabled = cancelDel.disabled = true;
+          confirmDel.textContent = 'Deleting…';
+          try {
+            await actions.deleteUpload(item);
+          } catch (error) {
+            confirmDel.disabled = cancelDel.disabled = false;
+            confirmDel.textContent = 'Delete permanently';
+            delError.textContent = error?.message || 'Could not delete upload.';
+            delError.hidden = false;
+          }
+        });
+      }
     } else {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       if (can.bulk && ['show', 'season'].includes(item.type)) actions.bulk(actionRow, item);
@@ -56,6 +109,7 @@ export function libraryDetails(ui) {
     const body = node('div', copy, undefined, 'library-detail-body');
     if (item.summary) node('p', body, item.summary, 'library-summary');
     const rows = [];
+    if (item.uploadedByName) rows.push(['Uploaded by', item.uploadedByName]);
     if (item.directors?.length) rows.push(['Director', item.directors.join(', ')]);
     if (item.cast?.length) rows.push(['Cast', item.cast.join(', ')]);
     if (item.ratings?.length)

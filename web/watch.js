@@ -342,6 +342,16 @@ const roomUploadsUI = uburoomRoomUploads.mount({
   getCsrf: () => store.identity.me?.csrf,
   addToQueue: (item, trigger) => queueUI.add(item, trigger),
   playNow: item => queueUI.playNow(item),
+  suggestMedia: item =>
+    deps.execute({
+      action: 'queue.suggest',
+      args: { item: { id: String(item.mediaId || item.id), ...(item.serverId ? { serverId: item.serverId } : {}) } },
+    }),
+  openLibraryItem: item => {
+    deps.selectSection('media');
+    return library?.openItem(item, { outside: true });
+  },
+  onLibraryUploaded: item => library?.onLibraryUploaded?.(item),
   returnToVideo: () => deps.returnToVideo?.(),
 });
 deps.roomUploadsUI = roomUploadsUI;
@@ -394,6 +404,9 @@ const library = uburoomLibrary.mount($('library-content'), {
   close: (...args) => deps.returnToVideo(...args),
   getPlayer: () => store.room.state,
   isAdmin: () => !!store.identity.me?.adminMode,
+  fetchUploadTargets: () => roomUploadsUI.fetchTargets(),
+  openLibraryUpload: (target, trigger, options) => roomUploadsUI.openLibrary(target, trigger, options),
+  deleteLibraryItem: (serverId, mediaId) => roomUploadsUI.deleteLibraryItem(serverId, mediaId),
 });
 deps.library = library;
 // Errors go to the menu's error line. In fullscreen they never take over the screen:

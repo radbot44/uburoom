@@ -30,6 +30,12 @@ function runningSettings(config, { canRestart = Boolean(process.send) } = {}) {
         viewerPermissions: permissions(config.roomPermissions?.viewer),
       },
       directory: select(config.directory, ['discord']),
+      uploads: {
+        enabled: !!config.uploads?.enabled,
+        maxFileMb: Math.round((config.uploads?.maxFileBytes || 4096 * 1024 * 1024) / (1024 * 1024)),
+        maxTotalMb: Math.round((config.uploads?.maxTotalBytes || 20480 * 1024 * 1024) / (1024 * 1024)),
+        expireHours: config.uploads?.expireHours ?? 24,
+      },
       transcoding: {
         ...select(transcoding, ['policy', 'provider', 'uburoom', 'encoder', 'cpuFallback', 'maxJobs']),
         ubuplayer,

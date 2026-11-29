@@ -530,7 +530,12 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
   }
   function renderEditFolders(state) {
     const { source } = state;
-    state.libraries ||= source.folders.map(library => ({ ...library, paths: [...library.paths] }));
+    state.libraries ||= source.folders.map(library => ({
+      ...library,
+      paths: [...library.paths],
+      hadUpload: Boolean(library.upload?.enabled),
+      upload: library.upload?.enabled ? { ...library.upload } : null,
+    }));
     const libraries = state.libraries;
     if (state.picking !== undefined) return renderPicker(libraries);
     node('h3', body, 'Edit ' + sourceLabel(source));
@@ -547,10 +552,11 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
       const input = node('input', field);
       Object.assign(input, { type: 'text', maxLength: 100, autocomplete: 'off', value: library.name });
       input.addEventListener('input', () => (library.name = input.value));
-      kindPicker(head, null, library.type, value => (library.type = value)).setAttribute(
-        'aria-label',
-        'What ' + (library.name || 'this library') + ' contains',
-      );
+      kindPicker(head, null, library.type, value => {
+        library.type = value;
+        if (value === 'shows' && library.upload?.enabled) library.upload = null;
+        render();
+      }).setAttribute('aria-label', 'What ' + (library.name || 'this library') + ' contains');
       const remove = uburoomControls.button(doc, {
         label: 'Remove library ' + library.name,
         icon: 'trash',
@@ -587,6 +593,93 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
         item.append(drop);
       });
       button(box, 'Add a folder', 'quiet', () => pickFolder(index)).classList.add('server-source-add-path');
+
+      // Per-library upload settings (movies libraries only).
+      const uploadWrap = node('div', box, null, 'server-source-upload');
+      const uploadToggleRow = node('label', uploadWrap, null, 'form-checkbox');
+      const uploadCheck = node('input', uploadToggleRow);
+      uploadCheck.type = 'checkbox';
+      uploadCheck.checked = Boolean(library.upload?.enabled);
+      uploadCheck.dataset.blocked = library.type === 'shows' ? 'true' : '';
+      uploadCheck.disabled = library.type === 'shows';
+      node('span', uploadToggleRow, 'Allow uploads to this library');
+      uploadCheck.addEventListener('change', () => {
+        if (uploadCheck.checked) {
+          library.upload = {
+            enabled: true,
+            allow: library.upload?.allow || 'trusted',
+            maxFileMb: library.upload?.maxFileMb ?? 2048,
+            maxFolderGb: library.upload?.maxFolderGb ?? 50,
+            deletePolicy: library.upload?.deletePolicy || 'uploader_or_admin',
+          };
+        } else {
+          library.upload = null;
+        }
+        render();
+      });
+      if (library.type === 'shows') {
+        node('p', uploadWrap, 'Uploads are available for Movies libraries only.', 'hint');
+      } else if (library.upload?.enabled) {
+        const grid = node('div', uploadWrap, null, 'server-settings-grid');
+        const allowField = node('label', grid, null, 'server-settings-field');
+        node('span', allowField, 'Who can upload');
+        const allowSelect = node('select', allowField);
+        for (const [val, text] of [
+          ['members', 'Members'],
+          ['trusted', 'Trusted'],
+          ['admins', 'Admins'],
+          ['operator', 'Operator'],
+        ]) {
+          const opt = node('option', allowSelect, text);
+          opt.value = val;
+        }
+        allowSelect.value = library.upload.allow || 'trusted';
+        allowSelect.addEventListener('change', () => (library.upload.allow = allowSelect.value));
+
+        const deleteField = node('label', grid, null, 'server-settings-field');
+        node('span', deleteField, 'Who can delete uploads');
+        const deleteSelect = node('select', deleteField);
+        for (const [val, text] of [
+          ['uploader_or_admin', 'Uploader or admins'],
+          ['admins_only', 'Admins only'],
+        ]) {
+          const opt = node('option', deleteSelect, text);
+          opt.value = val;
+        }
+        deleteSelect.value = library.upload.deletePolicy || 'uploader_or_admin';
+        deleteSelect.addEventListener('change', () => (library.upload.deletePolicy = deleteSelect.value));
+
+        const maxFileField = node('label', grid, null, 'server-settings-field');
+        node('span', maxFileField, 'Max file size (MB)');
+        const maxFileInput = node('input', maxFileField);
+        Object.assign(maxFileInput, {
+          type: 'number',
+          min: '1',
+          max: '65536',
+          step: '1',
+          value: String(library.upload.maxFileMb ?? 2048),
+        });
+        maxFileInput.addEventListener('input', () => (library.upload.maxFileMb = maxFileInput.valueAsNumber));
+
+        const maxFolderField = node('label', grid, null, 'server-settings-field');
+        node('span', maxFolderField, 'Folder limit (GB)');
+        const maxFolderInput = node('input', maxFolderField);
+        Object.assign(maxFolderInput, {
+          type: 'number',
+          min: '0.1',
+          max: '10000',
+          step: 'any',
+          value: String(library.upload.maxFolderGb ?? 50),
+        });
+        maxFolderInput.addEventListener('input', () => (library.upload.maxFolderGb = maxFolderInput.valueAsNumber));
+
+        node(
+          'p',
+          uploadWrap,
+          'Uploads save to the first folder listed. Files placed on disk outside uburoom stay strictly read-only.',
+          'hint',
+        );
+      }
     });
     const addLibrary = button(body, 'Add a library', 'quiet server-source-add-library', () => pickFolder('new'));
     addLibrary.id = 'server-source-add-library';
@@ -609,6 +702,19 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
               name: library.name,
               type: library.type,
               paths: library.paths,
+              ...(library.upload?.enabled
+                ? {
+                    upload: {
+                      enabled: true,
+                      allow: library.upload.allow,
+                      maxFileMb: library.upload.maxFileMb,
+                      maxFolderGb: library.upload.maxFolderGb,
+                      deletePolicy: library.upload.deletePolicy,
+                    },
+                  }
+                : library.hadUpload
+                  ? { upload: false }
+                  : {}),
             })),
           },
         });
