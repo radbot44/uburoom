@@ -632,6 +632,7 @@ function watchHttp({
           json(res, 403, { error: 'Room unavailable' });
           return true;
         }
+        // The wire count acknowledges recorder acceptance before the asynchronous disk flush.
         const kept = diagnosticLog.viewer({
           room,
           viewerId: data.viewerId,

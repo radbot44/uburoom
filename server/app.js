@@ -382,7 +382,8 @@ function createApp(config, options = {}) {
             nudge();
           })
         : Promise.resolve();
-      closing = Promise.allSettled([mediaClosed, uploadsClosed, diagnosticLog?.close(), serverClosed]).then(
+      // In-flight requests can still enqueue diagnostics while the HTTP server drains.
+      closing = Promise.allSettled([mediaClosed, uploadsClosed, serverClosed.then(() => diagnosticLog?.close())]).then(
         async results => {
           try {
             await registry.close();

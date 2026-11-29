@@ -54,20 +54,19 @@ class DiagnosticLog {
     this.pending = new Map();
     /** @type {Map<string,number>} bytes on disk per day */
     this.sizes = new Map();
-    /** @type {Map<string,number>} last kept sequence per viewer page load */
+    /** @type {Map<string,number>} last accepted sequence per viewer page load */
     this.cursors = new Map();
     this.full = '';
-    this.writing = Promise.resolve();
+    this.writing = fs.promises
+      .mkdir(directory, { recursive: true })
+      .then(() => this.pruneFiles())
+      .catch(error => {
+        this.logger?.warn?.('Diagnostics', `Diagnostics folder unavailable: ${error.message}`);
+      });
     this.timer = setInterval(() => void this.flush(), 2000);
     this.pruner = setInterval(() => void this.prune(), 3600000);
     this.timer.unref?.();
     this.pruner.unref?.();
-    this.ready = fs.promises
-      .mkdir(directory, { recursive: true })
-      .then(() => this.prune())
-      .catch(error => {
-        this.logger?.warn?.('Diagnostics', `Diagnostics folder unavailable: ${error.message}`);
-      });
   }
   append(at, line) {
     const day = localDay(at),
@@ -83,9 +82,9 @@ class DiagnosticLog {
   }
   /**
    * Rows uploaded by one viewer's player. Each row passes the recorder's own allowlist
-   * again, and a row is kept once even if an upload is retried.
+   * again. The cursor advances on acceptance, before the asynchronous flush.
    * @param {{room:any, viewerId:string, name:string, title?:string, stream:string, rows:any[]}} upload
-   * @returns {number} rows kept
+   * @returns {number} rows accepted by the recorder
    */
   viewer({ room, viewerId, name, title, stream, rows }) {
     const key = viewerId + '|' + stream,
@@ -120,35 +119,34 @@ class DiagnosticLog {
     return kept;
   }
   flush() {
-    const batches = [...this.pending];
+    // Extend older destinations before a newer batch can reclaim their space.
+    const batches = [...this.pending].sort(([a], [b]) => a.localeCompare(b));
     this.pending.clear();
     if (!batches.length) return this.writing;
-    this.writing = this.writing
-      .then(() => this.ready)
-      .then(async () => {
-        for (const [day, lines] of batches) {
-          const text = lines.join('\n') + '\n',
-            bytes = Buffer.byteLength(text);
-          if (this.total() + bytes > this.maxBytes) await this.prune();
-          // Never grow past the limit, even within one busy day.
-          if (this.total() + bytes > this.maxBytes) {
-            if (this.full !== day) {
-              this.full = day;
-              this.logger?.warn?.(
-                'Diagnostics',
-                'The diagnostics folder is full, so new entries are skipped until the oldest day is removed. Raise diagnostics.max_mb to keep more.',
-              );
-            }
-            continue;
+    this.writing = this.writing.then(async () => {
+      for (const [day, lines] of batches) {
+        const text = lines.join('\n') + '\n',
+          bytes = Buffer.byteLength(text);
+        if (this.total() + bytes > this.maxBytes) await this.pruneFiles(bytes, day);
+        // Never grow past the limit, even within one busy day.
+        if (this.total() + bytes > this.maxBytes) {
+          if (this.full !== day) {
+            this.full = day;
+            this.logger?.warn?.(
+              'Diagnostics',
+              'The diagnostics folder is full, so new entries are skipped until the oldest day is removed. Raise diagnostics.max_mb to keep more.',
+            );
           }
-          try {
-            await fs.promises.appendFile(path.join(this.directory, day + '.jsonl'), text);
-            this.sizes.set(day, (this.sizes.get(day) || 0) + bytes);
-          } catch (error) {
-            this.logger?.warn?.('Diagnostics', `Could not write diagnostics: ${error.message}`);
-          }
+          continue;
         }
-      });
+        try {
+          await fs.promises.appendFile(path.join(this.directory, day + '.jsonl'), text);
+          this.sizes.set(day, (this.sizes.get(day) || 0) + bytes);
+        } catch (error) {
+          this.logger?.warn?.('Diagnostics', `Could not write diagnostics: ${error.message}`);
+        }
+      }
+    });
     return this.writing;
   }
   total() {
@@ -156,8 +154,12 @@ class DiagnosticLog {
     for (const size of this.sizes.values()) sum += size;
     return sum;
   }
-  /** Delete days past the limit, then the oldest days until the folder fits. Today stays. */
-  async prune() {
+  prune() {
+    this.writing = this.writing.then(() => this.pruneFiles());
+    return this.writing;
+  }
+  /** Runs on the write queue. Preserve today and the daily file the incoming batch extends. */
+  async pruneFiles(bytes = 0, writeDay = '') {
     let files;
     try {
       files = await fs.promises.readdir(this.directory);
@@ -173,23 +175,36 @@ class DiagnosticLog {
       if (stat) days.push({ day, file, size: stat.size });
     }
     this.sizes = new Map(days.map(item => [item.day, item.size]));
-    const today = localDay(this.now()),
-      start = new Date(this.now());
+    const now = this.now(),
+      today = localDay(now),
+      start = new Date(now);
     start.setHours(12, 0, 0, 0);
     start.setDate(start.getDate() - (this.keepDays - 1));
     const oldest = localDay(start.getTime());
-    let total = this.total();
-    for (const item of days) {
-      if (item.day === today || (item.day >= oldest && total <= this.maxBytes)) continue;
-      if (
-        await fs.promises.unlink(item.file).then(
-          () => true,
-          () => false,
-        )
-      ) {
-        total -= item.size;
-        this.sizes.delete(item.day);
+    const eligible = days.filter(item => item.day !== today && item.day !== writeDay);
+    const remove = async ({ day, file }) => {
+      if (day === localDay(this.now())) return false;
+      try {
+        await fs.promises.unlink(file);
+      } catch {
+        return false;
       }
+      this.sizes.delete(day);
+      return true;
+    };
+    for (const item of eligible) {
+      if (item.day >= oldest) break;
+      await remove(item);
+    }
+
+    const archives = eligible.filter(item => item.day >= oldest && item.size > 0);
+    let remaining = archives.reduce((sum, item) => sum + item.size, 0),
+      needed = this.total() + bytes - this.maxBytes;
+    for (const item of archives) {
+      // Keep the remaining archives if the batch cannot fit, including after a failed unlink.
+      if (needed <= 0 || (bytes > 0 && needed > remaining)) break;
+      remaining -= item.size;
+      if (await remove(item)) needed -= item.size;
     }
   }
   async close() {
