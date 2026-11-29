@@ -59,6 +59,20 @@ Follow the [lean testing rules](../AGENTS.md#testing). Extend existing meaningfu
 
 `tests/room-scenarios.test.js` replays scripted multi-viewer room scenarios (`tests/helpers/room-scenarios/`) against a real fixture server over real sockets on a controlled clock, and compares each viewer's semantic room facts with `tests/fixtures/room-traces/`. Only `protocol.js` there knows the wire format.
 
+## Windows installer smoke
+
+From a clean Windows 11 VM, sign in to the desktop as a standard user and open a regular PowerShell window in the checkout. Have Edge and the already-built installer available in the VM. The smoke uses Node and its dependencies from the installed payload.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-installer-smoke.ps1 -Installer 'C:\path\uburoom-0.7.0-g1be174d-setup.exe' -ExpectedSha256 3a8598265c4873b020ebec0e7873a4e99d957bccb32cc0ac5e5e908eab007f72 -ExpectedCommit 1be174d639b9da06709056047065e6c45d56d688
+```
+
+The command returns exit code 0 for pass and 1 for a failed check. It prints the evidence directory and writes a new run under `%LOCALAPPDATA%\uburoom-smoke-evidence` by default. Use `-EvidenceDirectory` to choose the parent directory. Each run saves `result.json`, the installer log, the installed build manifest, setup screenshots and playback evidence. After a failure, use the result’s stage, the installer log or the browser failure screenshot and text to locate the failing step. Use a fresh profile or revert your VM snapshot for a new install run.
+
+The smoke uses the packaged launcher’s configuration to start the installed server. The wizard uses a disposable local account and a folder of bundled media. The test picks **This computer only** and runs headless Edge with a disposable browser profile for loopback HTTPS. To expose the **Sync test video** card, it temporarily adds the fixture operator to `rooms.admin_identities` and turns on uburoom’s room Admin mode. The command restores the generated config and stops the fixture server on exit. The Windows account remains a standard user throughout.
+
+Run the [Edge history check](testing.md#manual-edge-backforward-check) separately.
+
 ## Evidence folder
 
 Scripts that write screenshots, generated media or reports put them outside the repository, in `../uburoom-evidence/artifacts/` (set `UBUROOM_EVIDENCE` to use another folder; see `scripts/lib/evidence.js`). The transcode benchmark lives beside it in `../uburoom-evidence/transcode-benchmark/` with its own README and tests; it reads this checkout's code and configuration.

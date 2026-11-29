@@ -15,6 +15,19 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Windows rc.2 installer and Edge history
+
+The public `v0.7.0-rc.2` EXE (commit `1be174d`) passed the [Windows installer smoke command](development.md#windows-installer-smoke) from a fresh standard-user profile in the Windows 11 VM (build 26100.1742, Edge 158.0.4370.45). The command exited 0 after first-run setup and built-in demo playback advanced from 0.030 s to 0.655 s while decoded frames rose from 5 to 12. The earlier noninteractive VirtualBox guest-execution attempt rolled back with Windows registry error 5 when writing its per-user uninstall key.
+
+**Edge Back/Forward — usable recovery.** Forward reopened the room in a new document, dropped the browser-picked file and showed the room stream. Player settings offered **Choose local file…**. In a paused solo room the reselected file decoded at 46.00 s against a 46.00 s target. In a run with the room playing, the first decoded sample was 70.39 s against 70.42 s and the frame count continued rising. These results apply to the public EXE and the measured Edge build.
+
+### Manual Edge Back/Forward check
+
+1. Start a synthetic video in a test room, open **Player settings → Playback → Source**, and choose a matching file through Edge’s local-file picker. Confirm the local source and decoded playback.
+2. Go Back to a different document and return via the room’s actual Forward history entry. Record whether the room document reloaded, whether the file stayed attached, and what instructions are visible.
+3. If detached, reselect the same file. Compare freshly decoded playback with the current room target from diagnostics or a second viewer. If the room paused while the host was away, confirm the file seeks to the paused target and that pressing Play advances decoded frames. For a moving target, keep an eligible viewer in the room or resume the room stream before reselection and record which method you used.
+4. Save screenshots, expected and actual media positions, decoded frame counts, and the exact installer revision and Edge version. Classify the result as **pass**, **usable recovery**, or **broken recovery**.
+
 ## Local file recovery
 
 **B — Pass, 2026-11-28, working tree based on `42b5903`.** `node scripts/room-ui-smoke.js --local-file-recovery --browsers=chrome,firefox,edge` exercised a reload and cross-document Back and Forward in disposable Windows browser profiles. The room stream decoded while **Choose local file again** was visible. The action reached the existing file input, canceling kept the action available, and reselection decoded the local video and cleared the action. An unchanged room refresh preserved focus on the action. A new playback occurrence and an intentional switch to the room stream cleared recovery. The harness supplied the fixture file through the input. Manual picker interaction in the installed app remains unverified.

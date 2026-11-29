@@ -1,0 +1,213 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { fork } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { playbackBrowser, pause } = require('./lib/playback-browser');
+
+const [slot, evidence] = process.argv.slice(2);
+const username = 'windows-smoke';
+const password = 'Smoke-' + randomBytes(18).toString('hex');
+
+function localUrl(value) {
+  const url = new URL(value);
+  assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(url.hostname), 'Expected a loopback setup or playback URL');
+  return url;
+}
+
+function startInstalledServer(target) {
+  const child = fork(target.indexJs, target.childArgs, {
+    cwd: target.appDir,
+    env: target.env,
+    execPath: target.nodeExe,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  const messages = new Map();
+  let startError;
+  let stderr = '';
+  child.on('message', message => messages.set(message?.type, message));
+  child.on('error', error => (startError = error));
+  child.stderr.on('data', chunk => (stderr = (stderr + chunk).slice(-4000)));
+  return {
+    async ready(type) {
+      for (let attempts = 0; attempts < 600; attempts++) {
+        if (startError) throw startError;
+        if (child.exitCode !== null) throw new Error('Installed server exited ' + child.exitCode + '\n' + stderr);
+        if (messages.has(type)) return localUrl(messages.get(type).url);
+        await pause(100);
+      }
+      throw new Error('Installed server did not report ' + type);
+    },
+    async stop() {
+      if (!child.connected) return;
+      child.send({ type: 'uburoom:shutdown' }, () => {});
+      for (let attempts = 0; attempts < 200 && child.exitCode === null; attempts++) await pause(100);
+      if (child.exitCode === null) child.kill();
+    },
+  };
+}
+
+async function main() {
+  const app = path.join(slot, 'app');
+  const { resolveLaunchTarget } = require(path.join(app, 'scripts/launcher.js'));
+  const yaml = require(path.join(app, 'node_modules/yaml'));
+  const target = resolveLaunchTarget(app, ['--setup-port', '0']);
+  const config = path.join(target.portableRoot, 'config/config.yaml');
+  const serverReady = 'uburoom:server-ready';
+  let server;
+  let browser;
+  let page;
+  let stage = 'start installed server';
+  let originalConfig;
+
+  const run = expression => browser.evaluate(page, expression);
+  const wait = (expression, label) => browser.until(page, expression, label, 30000);
+  const screenshot = name => browser.screenshot(page, path.join(evidence, name + '.png'));
+  const element = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+  const usable = selector => {
+    const el = element(selector);
+    return '(' + el + '?.getClientRects().length && !' + el + '.disabled)';
+  };
+  const click = async selector => {
+    await wait(usable(selector), selector + ' available');
+    await run(element(selector) + '.click()');
+  };
+  const fill = async (selector, value) => {
+    await wait(usable(selector), selector + ' available');
+    await run(
+      '(() => {const field = ' +
+        element(selector) +
+        '; field.value = ' +
+        JSON.stringify(value) +
+        '; field.dispatchEvent(new Event("input", {bubbles: true}));})()',
+    );
+  };
+  const roomReady = () =>
+    wait('import("/watch/store.js").then(({store}) => store.connection.transport?.ready)', 'Room connection');
+
+  try {
+    server = startInstalledServer(target);
+    const setup = await server.ready('uburoom:setup-ready');
+    const code = new URLSearchParams(setup.hash.slice(1)).get('code');
+    assert.ok(code, 'Installed server did not provide a setup code');
+    setup.hash = '';
+    browser = await playbackBrowser('edge', { acceleration: 'default' });
+    stage = 'first-run wizard';
+    page = await browser.page(setup.href);
+    await browser.viewport(page, 1100, 900);
+    await screenshot('01-first-run');
+    await fill('#setup-code', code);
+    await click('#code-next');
+    await click('#account-create-open');
+    await fill('#acct-user', username);
+    await fill('#acct-pass', password);
+    await click('#account-create-submit');
+    await click('#account-next');
+    await click('[data-add="folders"]');
+    await wait('!!document.querySelector("#folder-list li")', 'Folder picker initialized');
+    await fill('#folder-path-input', path.join(app, 'assets/demo'));
+    await fill('#folder-name', 'Bundled smoke fixtures');
+    await click('#folder-add');
+    await click('#sources-next');
+    await click('#access-next');
+    await click('[data-where="computer"]');
+    await click('#network-next');
+    await click('#check-finish');
+    await wait(usable('#ready-open'), 'Setup completion');
+    await screenshot('02-setup-complete');
+    await server.ready(serverReady);
+    assert.ok(fs.existsSync(config), 'Setup did not create the installed configuration');
+
+    stage = 'fixture room-admin configuration';
+    originalConfig = fs.readFileSync(config, 'utf8');
+    const document = yaml.parseDocument(originalConfig);
+    const operator = document.getIn(['operator', 'identities', 0]);
+    assert.match(operator, /^uburoom:/, 'Setup did not create the fixture operator');
+    document.setIn(['rooms', 'admin_identities'], [operator]);
+    await server.stop();
+    fs.writeFileSync(config, document.toString());
+    server = startInstalledServer(target);
+
+    stage = 'bundled demo playback';
+    const origin = (await server.ready(serverReady)).origin;
+    page = await browser.page(origin + '/');
+    await browser.viewport(page, 1100, 900);
+    await wait(
+      usable('#account-sign-in-open') + ' || ' + usable('#account-sign-in-username') + ' || ' + usable('#identity'),
+      'Sign-in controls',
+    );
+    if (!(await run(usable('#identity')))) {
+      if (!(await run(usable('#account-sign-in-username')))) await click('#account-sign-in-open');
+      await fill('#account-sign-in-username', username);
+      await fill('#account-sign-in-password', password);
+      await run('document.querySelector("#account-sign-in-password").form.requestSubmit()');
+    }
+    await roomReady();
+    await click('#identity');
+    await wait(usable('#admin-mode'), 'Account dialog Admin mode switch');
+    await click('#admin-mode');
+    await wait(element('#admin-mode') + '.getAttribute("aria-checked") === "true"', 'Room Admin mode');
+    await click('#account-close');
+    await wait('!' + element('#account-dialog') + '.open', 'Close account dialog');
+    await wait(usable('#lobby-create') + ' || ' + usable('#create'), 'New room button');
+    await click((await run(usable('#lobby-create'))) ? '#lobby-create' : '#create');
+    await fill('#room-name', 'Windows installer smoke');
+    await click('#room-create');
+    await wait('location.pathname.startsWith("/room/")', 'New room route');
+    await click('[data-play="demo"]');
+    await wait(
+      'import("/watch/store.js").then(({store}) => store.room.state?.mediaId === "demo")',
+      'Bundled demo selected',
+    );
+
+    const sample =
+      '(() => {const v = document.querySelector("#video"); if (!v) return null; ' +
+      'const q = v.getVideoPlaybackQuality(); return {position: v.currentTime, paused: v.paused, ' +
+      'decodedFrames: q.totalVideoFrames - q.droppedVideoFrames, width: v.videoWidth, height: v.videoHeight};})()';
+    await wait('(' + sample + ')?.decodedFrames > 0', 'Bundled demo first decoded frame');
+    const before = await run(sample);
+    await wait(
+      '(() => {const s = ' +
+        sample +
+        '; return s && !s.paused && s.position > ' +
+        (before.position + 0.5) +
+        ' && s.decodedFrames >= ' +
+        (before.decodedFrames + 5) +
+        ';})()',
+      'Bundled demo advanced and decoded at least five new frames',
+    );
+    const after = await run(sample);
+    await screenshot('03-bundled-demo-playing');
+    fs.writeFileSync(
+      path.join(evidence, 'playback.json'),
+      JSON.stringify(
+        {
+          source: 'bundled synchronization test',
+          browserVersion: browser.version,
+          userAgent: await run('navigator.userAgent'),
+          before,
+          after,
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    process.stdout.write('Bundled demo decoded ' + before.decodedFrames + ' → ' + after.decodedFrames + ' frames.\n');
+  } catch (error) {
+    if (page) await screenshot('failure').catch(() => {});
+    const detail = stage + ': ' + error.message.replaceAll(password, '[fixture password]');
+    fs.writeFileSync(path.join(evidence, 'browser-failure.txt'), detail + '\n');
+    throw new Error(detail);
+  } finally {
+    await browser?.close();
+    await server?.stop();
+    if (originalConfig !== undefined) fs.writeFileSync(config, originalConfig);
+  }
+}
+
+main().catch(error => {
+  process.stderr.write(error.message + '\n');
+  process.exitCode = 1;
+});
