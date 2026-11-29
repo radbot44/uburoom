@@ -767,7 +767,11 @@ test('startServer() supports unsupervised in-process restart with config validat
   const { startServer } = require('../server/start');
   const { loadConfig } = require('../server/config');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-inproc-restart-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let activeServer;
+  t.after(async () => {
+    await activeServer?.stop({ exitProcess: false });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const port = await freePort();
   const certDir = path.join(dir, 'certs');
   fs.mkdirSync(certDir, { recursive: true });
@@ -808,33 +812,29 @@ test('startServer() supports unsupervised in-process restart with config validat
     );
   writeCfg(4);
   const initialConfig = loadConfig(configFile, []);
-  let restartedHandle = null;
   let resolveRestarted;
   const restartedPromise = new Promise(resolve => {
     resolveRestarted = resolve;
   });
-  const initial = await startServer(initialConfig, {
+  activeServer = await startServer(initialConfig, {
     logger: silentLogger,
     signals: false,
     botStarter: async () => undefined,
     configFile,
     args: [],
     onRestarted: next => {
-      restartedHandle = next;
-      resolveRestarted(next);
+      activeServer = next;
+      resolveRestarted();
     },
   });
-  t.after(async () => {
-    await (restartedHandle || initial).stop({ exitProcess: false });
-  });
 
-  await initial.app.uburoomAccounts.createFirst({
+  await activeServer.app.uburoomAccounts.createFirst({
     username: 'operator',
     name: 'Operator',
     password: 'operator password 1',
     subject: 'op-inproc',
   });
-  await initial.app.registry.flush();
+  await activeServer.app.registry.flush();
 
   const browser = client(`https://localhost:${port}`);
   assert.equal(
@@ -843,7 +843,9 @@ test('startServer() supports unsupervised in-process restart with config validat
     200,
   );
   const me = (await browser.request('/api/me')).body;
-  assert.equal(me.serverOperator, true);
+  assert.equal(me.loggedIn, true);
+  const account = (await browser.request('/api/account')).body;
+  assert.equal(account.serverOperator, true);
   const running = (await browser.request('/api/operator/settings')).body;
   assert.equal(running.canRestart, true);
   assert.equal(running.settings.rooms.limits.maxOpen, 4);
@@ -860,7 +862,17 @@ test('startServer() supports unsupervised in-process restart with config validat
   assert.equal(restartRes.status, 202);
   assert.equal(restartRes.body.bootId, beforeHealth.bootId);
 
-  await restartedPromise;
+  let restartTimeout;
+  try {
+    await Promise.race([
+      restartedPromise,
+      new Promise((_, reject) => {
+        restartTimeout = setTimeout(() => reject(new Error('Timed out waiting for the in-process restart')), 15000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(restartTimeout);
+  }
   const afterHealth = (await browser.request('/health')).body;
   assert.ok(afterHealth.bootId && afterHealth.bootId !== beforeHealth.bootId, 'in-process restart creates new bootId');
 
