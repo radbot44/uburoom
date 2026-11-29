@@ -30,22 +30,30 @@ const FIXED = [
   '/assets/branding/uburoom-oomark-brand.svg',
 ];
 
-const MANIFEST_BODY = JSON.stringify({
-  name: 'uburoom',
-  short_name: 'uburoom',
-  description: 'Watch together',
-  id: '/',
-  start_url: '/',
-  scope: '/',
-  display: 'standalone',
-  background_color: '#101217',
-  theme_color: '#101217',
-  icons: [
-    { src: '/assets/app-icon-192.png', sizes: '192x192', type: 'image/png' },
-    { src: '/assets/app-icon-512.png', sizes: '512x512', type: 'image/png' },
-    { src: '/assets/app-icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-  ],
-});
+/**
+ * The manifest. Each server is its own installed app (the browser keys it by origin), so its name says which
+ * server: `server.name`, or the public address's host when that is blank.
+ * @param {{serverName?: string, publicUrl?: string}} config
+ */
+const manifestBody = config => {
+  const label = config.serverName || new URL(config.publicUrl || 'https://localhost').host;
+  return JSON.stringify({
+    name: 'uburoom · ' + label,
+    short_name: label,
+    description: 'Watch together',
+    id: '/',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    background_color: '#101217',
+    theme_color: '#101217',
+    icons: [
+      { src: '/assets/app-icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/assets/app-icon-512.png', sizes: '512x512', type: 'image/png' },
+      { src: '/assets/app-icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  });
+};
 
 /** Every file under `root`, as paths relative to it with forward slashes. */
 async function walk(root, dir = root) {
@@ -59,11 +67,13 @@ async function walk(root, dir = root) {
 }
 
 /**
- * @param {{files: {lookup: (route: string) => Promise<{file: string}|undefined>,
+ * @param {{config: {serverName?: string, publicUrl?: string}, files: {lookup: (route: string) => Promise<{file: string}|undefined>,
  *   readAsset: (file: string, encoding?: BufferEncoding) => Promise<any>, send: Function},
  *   build?: {version: string, commit?: string}}} services
  */
-function createAppShell({ files, build = readBuildIdentity() }) {
+function createAppShell({ config, files, build = readBuildIdentity() }) {
+  // Read once: the name, like every setting, applies after a restart.
+  const MANIFEST_BODY = manifestBody(config);
   /** @type {Promise<{cache: string, files: string[]}>|undefined} */
   let precache;
   /**

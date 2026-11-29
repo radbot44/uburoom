@@ -41,7 +41,7 @@ function createRoutes({
   bootId = defaultBootId,
 }) {
   const { json, throttle } = sessions;
-  const appShell = createAppShell({ files });
+  const appShell = createAppShell({ config, files });
   const pages = pageRoutes({ config, rooms, watchRoutes: () => watchRoutes, sessions, files, appShell });
   return createRouter(
     pages.redirects,

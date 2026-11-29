@@ -606,6 +606,16 @@ function mount({ request, trigger, getCsrf }) {
     );
     if (roomUploadsGrid) roomUploadsGrid.hidden = !draft?.['uploads.enabled'];
   }
+  // The installed web app's name (docs/ui-behavior.md, Installable app and offline).
+  const serverName = field(
+    node('div', panels.rooms, null, 'server-settings-grid'),
+    'server.name',
+    'Server name',
+    'text',
+  );
+  serverName.maxLength = 60;
+  serverName.placeholder = location.host;
+  node('p', panels.rooms, 'Names the installed app, as “uburoom · name”. Blank uses this server’s address.', 'hint');
   const capacity = node('div', panels.rooms, null, 'server-settings-grid');
   for (const [name, label] of [
     ['max_saved', 'Saved rooms limit'],

@@ -24,6 +24,7 @@ const KEYS = [
   'server.host',
   'server.port',
   'server.public_url',
+  'server.name',
   'server.lan_url',
   'server.tls_cert',
   'server.tls_key',
@@ -347,6 +348,10 @@ function normalizeConfig(
   config.singleRoomLeaderPlexId = get('rooms.single_room_leader_plex_id');
   if (config.singleRoomLeaderPlexId && !/^\d{1,20}$/.test(config.singleRoomLeaderPlexId))
     throw new Error('rooms.single_room_leader_plex_id must be a quoted Plex account ID');
+  // Names the installed web app; blank uses public_url's host (server/http/app-shell.js).
+  config.serverName = get('server.name', '').trim();
+  if (config.serverName.length > 60 || /[\u0000-\u001f\u007f]/.test(config.serverName))
+    throw new Error('server.name must be at most 60 characters with no control characters');
   const maxConnections = value.server?.max_connections ?? 256;
   if (!Number.isSafeInteger(maxConnections) || maxConnections < 1 || maxConnections > 4096)
     throw new Error('server.max_connections must be an integer from 1 to 4096');

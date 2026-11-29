@@ -11,6 +11,7 @@ const { powershell, protectDirectory, protectFile } = require('./local-tls');
 
 // Explicit YAML paths allowed in the saved operator settings dialog.
 const EDITABLE = new Set([
+  'server.name',
   'access.discord_server',
   'access.source_members',
   'access.accounts',
@@ -78,6 +79,7 @@ const metadata = stat =>
 
 function editableSettings(config) {
   const values = {
+    'server.name': config.serverName || '',
     'access.discord_server': !!config.accessPolicy.discordServer,
     'access.source_members': config.accessPolicy.sourceMembers.slice(),
     'access.accounts': !!config.accessPolicy.accounts,
@@ -292,7 +294,7 @@ function proposed(original, requested, file) {
     const parts = key.split('.'),
       old = doc.getIn(parts, true),
       node = doc.createNode(value);
-    if (key === 'secrets.server_password' && YAML.isScalar(node)) node.type = 'QUOTE_SINGLE';
+    if (['secrets.server_password', 'server.name'].includes(key) && YAML.isScalar(node)) node.type = 'QUOTE_SINGLE';
     if (key === 'access.source_members' && YAML.isSeq(node)) {
       node.flow = true;
       for (const item of node.items)

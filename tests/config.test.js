@@ -42,6 +42,14 @@ test('example YAML is usable, private inputs are absent and defaults preserve ex
   );
 });
 
+test('server.name names the installed app: optional, trimmed, short and printable', () => {
+  assert.equal(normalizeConfig({}).serverName, '');
+  assert.equal(normalizeConfig({ server: { name: '  Alice’s room ' } }).serverName, 'Alice’s room');
+  assert.throws(() => normalizeConfig({ server: { name: 'x'.repeat(61) } }), /server\.name/);
+  assert.throws(() => normalizeConfig({ server: { name: 'a\nb' } }), /server\.name/);
+  assert.throws(() => normalizeConfig({ server: { name: 7 } }), /server\.name/);
+});
+
 test('room buffering policy defaults to keeping playback moving and accepts a boolean override', () => {
   assert.equal(normalizeConfig({}).pauseOnBuffering, false);
   assert.equal(normalizeConfig({ rooms: { pause_on_buffering: true } }).pauseOnBuffering, true);

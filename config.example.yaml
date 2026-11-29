@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zg
+# Config schema v2zh
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -167,6 +167,7 @@ server:
   host: '127.0.0.1' # Containers: '0.0.0.0'; publish the desired port explicitly.
   port: 5756
   public_url: 'https://localhost:5756' # Public HTTPS origin, without a path.
+  name: '' # Names the installed app ("uburoom · <name>"); blank uses public_url's host.
   # Optional LAN HTTPS access alongside public_url:
   # '' (off), 'auto' (trust this machine's LAN IP/hostname on server.port in https mode),
   # or an explicit HTTPS origin (e.g. 'https://192.168.1.10:5756' for Docker or a local proxy).

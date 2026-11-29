@@ -9,7 +9,7 @@ const { createApp } = require('../server/app');
 const root = path.join(__dirname, '..');
 const cert = fs.readFileSync(path.join(root, 'certs/server-cert.pem'));
 
-async function startApp(t) {
+async function startApp(t, extra = {}) {
   const config = {
     cert,
     key: fs.readFileSync(path.join(root, 'certs/server-key.pem')),
@@ -19,6 +19,7 @@ async function startApp(t) {
     channels: ['commands'],
     demo: true,
     sources: [],
+    ...extra,
   };
   const app = createApp(config);
   app.access.connect({ isMember: () => true, refresh: async () => true, options: () => ({ available: true }) });
@@ -83,6 +84,15 @@ test('the offline shell carries no one’s data, and watch pages name the build'
   const page = await request('GET', '/', { headers: auth });
   assert.equal(page.headers['uburoom-build'], cache);
   assert.match(page.headers['content-security-policy'], /manifest-src 'self'/);
-  const manifest = await request('GET', '/manifest.webmanifest');
-  assert.equal(JSON.parse(manifest.text).start_url, '/');
+  const manifest = JSON.parse((await request('GET', '/manifest.webmanifest')).text);
+  assert.equal(manifest.start_url, '/');
+  // Unnamed, the app is told apart from other servers' by its address.
+  assert.equal(manifest.name, 'uburoom · localhost:6768');
+});
+
+test('a named server names its installed app', async t => {
+  const { request } = await startApp(t, { serverName: 'Alice’s room' });
+  const manifest = JSON.parse((await request('GET', '/manifest.webmanifest')).text);
+  assert.equal(manifest.name, 'uburoom · Alice’s room');
+  assert.equal(manifest.short_name, 'Alice’s room');
 });
