@@ -421,7 +421,11 @@ test('Windows ACL preservation keeps the protected DACL when original owner cann
   const target = path.join(dir, 'replacement.yaml');
   await fs.promises.writeFile(target, 'probe: true\n');
   const me = await windowsAcl(target, '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
-  const expectedDacl = `D:PAI(A;;FA;;;SY)(A;;FA;;;${me})`;
+  // Windows serializes the built-in local Administrator SID (*-500, used by GitHub Actions runners) as 'LA'.
+  const expectedDacl = await windowsAcl(
+    target,
+    `$acl=[System.Security.AccessControl.FileSecurity]::new();$acl.SetSecurityDescriptorSddlForm('D:PAI(A;;FA;;;SY)(A;;FA;;;${me})',[System.Security.AccessControl.AccessControlSections]::Access);$acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)`,
+  );
   for (const sddl of [
     `O:BAG:S-1-5-21-0-0-0-513D:PAI(A;;FA;;;SY)(A;;FA;;;${me})`,
     `O:BAG:S-1-5-21-0-0-0-513D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${me})`,
