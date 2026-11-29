@@ -10,7 +10,7 @@
     z-index: var(--z-ending);
     isolation: isolate;
     overflow: hidden;
-    background: var(--chrome-background);
+    background: var(--black);
     --text: var(--chrome-text);
     --muted: var(--chrome-muted);
     color: var(--text);

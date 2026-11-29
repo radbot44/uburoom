@@ -28,6 +28,10 @@ The public `v0.7.0-rc.2` EXE (commit `1be174d`) passed the [Windows installer sm
 3. If detached, reselect the same file. Compare freshly decoded playback with the current room target from diagnostics or a second viewer. If the room paused while the host was away, confirm the file seeks to the paused target and that pressing Play advances decoded frames. For a moving target, keep an eligible viewer in the room or resume the room stream before reselection and record which method you used.
 4. Save screenshots, expected and actual media positions, decoded frame counts, and the exact installer revision and Edge version. Classify the result as **pass**, **usable recovery**, or **broken recovery**.
 
+## Interstitial stage background
+
+**B — Pass, 2026-11-29, working tree based on `b416282`.** In isolated Chrome and Firefox profiles on Windows, the demo video ended naturally and the room showed **Just ended** without artwork. The interstitial rendered black after playback ended, after reloading the room URL, and after refreshing room state with **Browse media** focused. Before the fix, both browsers rendered the page background color in all three cases.
+
 ## Local file recovery
 
 **B — Pass, 2026-11-28, working tree based on `42b5903`.** `node scripts/room-ui-smoke.js --local-file-recovery --browsers=chrome,firefox,edge` exercised a reload and cross-document Back and Forward in disposable Windows browser profiles. The room stream decoded while **Choose local file again** was visible. The action reached the existing file input, canceling kept the action available, and reselection decoded the local video and cleared the action. An unchanged room refresh preserved focus on the action. A new playback occurrence and an intentional switch to the room stream cleared recovery. The harness supplied the fixture file through the input. Manual picker interaction in the installed app remains unverified.
