@@ -201,14 +201,12 @@ class FolderUploads {
   async targetsForActor(actorTier) {
     if (!this.enabled) return [];
     void this.sweep(true);
+    const eligible = this.libraries.filter(
+      library => library.upload?.enabled && Policy.tierAtLeast(actorTier, library.upload.allow),
+    );
+    if (!eligible.length) return [];
     if (this.index.scannedAt === -Infinity) await this.index.refresh();
-    const list = [];
-    for (const library of this.libraries) {
-      if (!library.upload?.enabled) continue;
-      if (!Policy.tierAtLeast(actorTier, library.upload.allow)) continue;
-      list.push(this.limitsForLibrary(library));
-    }
-    return list;
+    return eligible.map(library => this.limitsForLibrary(library));
   }
 
   /** Whether the actor may delete this item. Non-uburoom files are strictly read-only. */

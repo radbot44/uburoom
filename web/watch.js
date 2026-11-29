@@ -351,7 +351,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
     deps.selectSection('media');
     return library?.openItem(item, { outside: true });
   },
-  onLibraryUploaded: item => library?.onLibraryUploaded?.(item),
+  onLibraryUploaded: target => library?.onLibraryUploaded(target),
   returnToVideo: () => deps.returnToVideo?.(),
 });
 deps.roomUploadsUI = roomUploadsUI;
@@ -405,7 +405,7 @@ const library = uburoomLibrary.mount($('library-content'), {
   getPlayer: () => store.room.state,
   isAdmin: () => !!store.identity.me?.adminMode,
   fetchUploadTargets: () => roomUploadsUI.fetchTargets(),
-  openLibraryUpload: (target, trigger, options) => roomUploadsUI.openLibrary(target, trigger, options),
+  openLibraryUpload: (target, trigger) => roomUploadsUI.openLibrary(target, trigger),
   deleteLibraryItem: (serverId, mediaId) => roomUploadsUI.deleteLibraryItem(serverId, mediaId),
 });
 deps.library = library;

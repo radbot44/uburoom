@@ -12,7 +12,8 @@ const { validateSources, checkSources } = require('../server/sources');
 const { loadConfig } = require('../server/config');
 const { createConfigEditor } = require('../server/config-editor');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
-const { STAGING_DIR } = require('../server/sources/folders/uploads');
+const { LocalIndex } = require('../server/sources/folders/library-index');
+const { FolderUploads, STAGING_DIR } = require('../server/sources/folders/uploads');
 const { fixture } = require('./helpers/account-app');
 
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
@@ -56,6 +57,67 @@ function makeSyntheticMp4(dir, name = 'sample.mp4', durationSec = 2) {
   );
   return file;
 }
+
+test('folder upload targets skip cold discovery for ineligible actors and share an eligible browse scan', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-targets-'));
+  const library = {
+    id: 'vault',
+    name: 'Vault',
+    paths: [dir],
+    type: 'movies',
+    upload: { enabled: true, allow: 'trusted', maxFileBytes: 1024, maxFolderBytes: 4096 },
+  };
+  const index = new LocalIndex([library]);
+  const uploads = new FolderUploads({
+    sourceId: 'local',
+    serverId: 'folders:local',
+    libraries: [library],
+    index,
+    localMedia: null,
+    pipeline: null,
+    now: () => 1000,
+    idlePartialMs: 500,
+  });
+  t.after(async () => {
+    index.close();
+    await uploads.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(dir, 'Indexed.mp4'), Buffer.alloc(16));
+  const stalePart = path.join(dir, 'abandoned.part');
+  fs.writeFileSync(stalePart, 'partial');
+  uploads.inProgress.set('abandoned', { id: 'abandoned', partFile: stalePart, lastActivityAt: 0 });
+  const cleanup = t.mock.method(uploads, 'sweep');
+  const refresh = t.mock.method(index, 'refresh');
+  const scan = t.mock.method(index, 'scan');
+
+  assert.deepEqual(await uploads.targetsForActor('members'), []);
+  assert.equal(refresh.mock.callCount(), 0);
+  assert.equal(cleanup.mock.callCount(), 1);
+  await cleanup.mock.calls[0].result;
+  assert.equal(uploads.inProgress.size, 0);
+  assert.equal(fs.existsSync(stalePart), false);
+
+  library.upload.enabled = false;
+  assert.deepEqual(await uploads.targetsForActor('operator'), []);
+  assert.equal(refresh.mock.callCount(), 0);
+  library.upload.enabled = true;
+
+  const browsing = index.refresh();
+  const discovery = uploads.targetsForActor('trusted');
+  const [targets] = await Promise.all([discovery, browsing]);
+  assert.equal(scan.mock.callCount(), 1);
+  assert.deepEqual(
+    targets.map(({ serverId, libraryId, usedBytes, maxFileBytes, maxFolderBytes }) => ({
+      serverId,
+      libraryId,
+      usedBytes,
+      maxFileBytes,
+      maxFolderBytes,
+    })),
+    [{ serverId: 'folders:local', libraryId: 'vault', usedBytes: 16, maxFileBytes: 1024, maxFolderBytes: 4096 }],
+  );
+});
 
 test('folders library upload config validates shorthand, object form, bounds and rejects shows libraries', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-folder-cfg-'));

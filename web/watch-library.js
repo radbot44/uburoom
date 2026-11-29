@@ -1037,15 +1037,7 @@ function mount(
         upBtn.id = 'library-upload-open';
         upBtn.dataset.libraryUpload = 'true';
         upBtn.append(node('span', null, 'Upload', 'watch-control-label'));
-        upBtn.addEventListener('click', () =>
-          openLibraryUpload(uploadTarget, upBtn, {
-            onUploaded: () => {
-              void refreshUploadTargets();
-              if (screen?.kind === 'library' && screen.section === uploadTarget.libraryId) void loadPage(false);
-              else if (screen?.kind === 'home') loadShelves();
-            },
-          }),
-        );
+        upBtn.addEventListener('click', () => openLibraryUpload(uploadTarget, upBtn));
       }
       if (libraryAutoQueue)
         autoButton(
@@ -1347,7 +1339,7 @@ function mount(
       signalError('Some libraries could not be searched. Showing partial results.', () => void loadPage(false));
     else if (screen.limited) signalNotice('Not all libraries were searched. Narrow your search to see more.');
   }
-  async function loadPage(append = false) {
+  async function loadPage(append = false, { uploadRefresh = false } = {}) {
     if (!catalog || !screen || screen.kind === 'details' || (screen.kind === 'home' && !screen.q)) return;
     if (append && (screen.loading || screen.nextOffset == null)) return;
     if (append && screen.dirty) {
@@ -1359,6 +1351,9 @@ function mount(
     const version = ++requestVersion,
       current = screen,
       catalogVersion = generation;
+    const keepListing = uploadRefresh && !current.loading && current.total != null;
+    const previousPartial = current.partial,
+      previousLimited = current.limited;
     resetStatus();
     current.pageError = false;
     if (!append) {
@@ -1366,7 +1361,7 @@ function mount(
       current.limited = false;
     }
     current.loading = true;
-    if (append) renderTools();
+    if (append || keepListing) renderTools();
     else renderResults();
     pageObserver.unobserve(sentinel);
     try {
@@ -1419,12 +1414,18 @@ function mount(
           seen.add(k);
           return true;
         });
-      current.items = append ? [...current.items, ...added] : added;
+      const sameListing =
+        keepListing &&
+        previousPartial === Boolean(data.partial) &&
+        previousLimited === Boolean(data.limited) &&
+        JSON.stringify(current.items) === JSON.stringify(added);
+      if (!sameListing) current.items = append ? [...current.items, ...added] : added;
       current.total = data.total;
       current.nextOffset = data.nextOffset;
       current.partial = !!data.partial;
       current.limited = !!data.limited;
       if (data.source) current.source = data.source;
+      if (!append) current.uploadRefreshPending = false;
       current.loading = false;
       if (append) {
         renderTools();
@@ -1432,6 +1433,13 @@ function mount(
         watchNextPage();
         setBusy(busy);
         void refreshRoomMedia();
+      } else if (sameListing) {
+        renderTools();
+        watchNextPage();
+      } else if (keepListing) {
+        const anchor = scroll.captureAnchor();
+        renderResults(true);
+        if (anchor.scroll > 0) scroll.restoreAnchor(anchor);
       } else renderResults();
       renderBrowseStatus();
       void checkAvailability(added, current);
@@ -1439,9 +1447,9 @@ function mount(
       if (version !== requestVersion || catalogVersion !== generation || error.name === 'AbortError') return;
       current.loading = false;
       current.pageError = true;
-      if (append) renderTools();
+      if (append || keepListing) renderTools();
       else renderResults();
-      signalError(error.message, () => void loadPage(append));
+      signalError(error.message, () => void loadPage(append, { uploadRefresh }));
     }
   }
   // A page opened outside any library takes on its item's library, on the same server, as the current one.
@@ -1620,6 +1628,7 @@ function mount(
     else void checkAvailability(screen.detail ? [...screen.items, screen.detail] : screen.items, screen);
     if (!['details', 'home'].includes(screen.kind)) {
       if (screen.dirty) void query();
+      else if (screen.uploadRefreshPending) void loadPage(false, { uploadRefresh: true });
       else if (!screen.items.length && screen.total == null) void loadPage();
     }
   }
@@ -1954,10 +1963,21 @@ function mount(
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
     refreshUploadTargets,
-    onLibraryUploaded: item => {
+    onLibraryUploaded: target => {
       void refreshUploadTargets();
-      if (screen?.kind === 'library' && (!item?.section || screen.section === item.section)) void loadPage(false);
-      else if (screen?.kind === 'home') loadShelves();
+      // A completion can arrive after the viewer leaves the destination. Refresh its saved pages when reopened.
+      for (const page of new Set([...homes.values(), ...visits.map(visit => visit.screen), screen])) {
+        if (
+          page?.kind === 'library' &&
+          page.tab === 'library' &&
+          page.server === target.serverId &&
+          page.section === target.libraryId
+        ) {
+          page.uploadRefreshPending = true;
+          if (page === screen && !page.dirty) void loadPage(false, { uploadRefresh: true });
+        }
+      }
+      if (screen?.kind === 'home') loadShelves();
     },
     refreshShelves: () => {
       void refreshRoomMedia();

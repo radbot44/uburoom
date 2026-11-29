@@ -1,5 +1,6 @@
 /* Two-viewer Chrome E2E verification for host-only room file uploads using synthetic media.
  * Usage: node scripts/room-upload-smoke.js
+ * Folder library completion checks only: node scripts/room-upload-smoke.js --library-only
  *
  * Covers:
  *  1. Host-only upload button visibility (visible to host, hidden to viewer).
@@ -20,6 +21,7 @@ const { execFileSync } = require('node:child_process');
 
 const { createApp } = require('../server/app');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
+const { validateSources } = require('../server/sources');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -114,6 +116,131 @@ async function selectFileInUploadDialog(browser, page, fileName, buffer) {
   );
 }
 
+async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
+  const page = await browser.page(baseUrl + '/');
+  await loginInPage(browser, page, 'host');
+  const run = expression => browser.evaluate(page, expression);
+  const until = (expression, label) => browser.until(page, expression, label);
+  const click = id => run(`document.getElementById(${JSON.stringify(id)}).click(); true`);
+  const openLibrary = name =>
+    run(`[...document.querySelectorAll('.library-home-card')].find(button =>
+      button.querySelector('.library-home-title')?.textContent === ${JSON.stringify(name)}).click(); true`);
+  const listed = title =>
+    `[...document.querySelectorAll('#library .library-title')].some(button =>
+      button.textContent === ${JSON.stringify(title)})`;
+  const hasResult = title =>
+    `!document.getElementById('room-upload-result').hidden &&
+      document.querySelector('#room-upload-result .room-upload-item-title')?.textContent === ${JSON.stringify(title)}`;
+  const counts = () => run('({ targets: uploadTrace.targets, browse: uploadTrace.browse.slice() })');
+  const reset = () => run('uploadTrace.targets = 0; uploadTrace.browse.length = 0; true');
+  const destination = { server: 'folders:first', section: 'films' };
+  const directTitle = 'Direct fixture ' + name;
+  const queueTitle = 'Queue fixture ' + name;
+  const navigationTitle = 'Navigation fixture ' + name;
+
+  await run(`(async () => {
+    const room = await transport.call('rooms.create', { args: { name: 'Library Upload Fixture' } });
+    await selectRoom(room.id);
+  })()`);
+  await until('state?.durable && state?.canUploadFiles', 'Room available for library uploads');
+  await click('section-tab-media');
+  await until('document.querySelectorAll(".library-home-card[data-section]").length === 2', 'Both sources listed');
+  await openLibrary('First films');
+  await until(
+    listed('First existing title') + ' && !!document.getElementById("library-upload-open")',
+    'Writable library',
+  );
+
+  await run(`(() => {
+    const trace = window.uploadTrace = { targets: 0, browse: [] };
+    const originalFetch = window.fetch;
+    window.fetch = async (input, ...args) => {
+      if (String(input).endsWith('/api/watch/library/uploads/targets')) trace.targets++;
+      if (trace.hold && String(input).endsWith('/complete')) {
+        await new Promise(resolve => { trace.release = resolve; });
+      }
+      return originalFetch(input, ...args);
+    };
+    const originalCall = transport.call;
+    transport.call = function(op, input, ...args) {
+      if (op === 'library.browse') trace.browse.push({ server: input.args.server, section: input.args.section });
+      return originalCall.call(this, op, input, ...args);
+    };
+  })()`);
+
+  await click('library-upload-open');
+  await until('uploadTrace.targets === 1 && document.getElementById("room-uploads-dialog").open', 'Direct dialog open');
+  assert.equal(await run('document.activeElement?.id'), 'room-upload-title-input');
+  const quotaBefore = await run('document.getElementById("room-uploads-limits").textContent');
+  await reset();
+  await selectFileInUploadDialog(browser, page, directTitle + '.mp4', bytes);
+  await until(hasResult(directTitle) + ' && ' + listed(directTitle), 'Direct upload visible');
+  assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
+  assert.notEqual(await run('document.getElementById("room-uploads-limits").textContent'), quotaBefore);
+  assert.ok(await run('document.getElementById("room-upload-result").contains(document.activeElement)'));
+  await click('room-uploads-close');
+  await until('document.activeElement?.id === "library-upload-open"', 'Direct dialog returns focus to its opener');
+
+  await click('section-tab-queue');
+  await click('queue-upload-open');
+  await until(
+    `[...document.getElementById('room-upload-dest-select').options].some(option => option.value === 'folders:first::films')`,
+    'Queue dialog lists the writable destination',
+  );
+  await run(`(() => {
+    const select = document.getElementById('room-upload-dest-select');
+    select.value = 'folders:first::films';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await reset();
+  await selectFileInUploadDialog(browser, page, queueTitle + '.mp4', bytes);
+  await until(hasResult(queueTitle) + ' && ' + listed(queueTitle), 'Queue upload updates Media listing');
+  assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
+  await click('room-uploads-close');
+  await click('section-tab-media');
+
+  await click('library-upload-open');
+  await run('uploadTrace.hold = true; true');
+  await selectFileInUploadDialog(browser, page, navigationTitle + '.mp4', bytes);
+  await until('typeof uploadTrace.release === "function"', 'Upload waiting for verification');
+  await click('library-home');
+  await openLibrary('Second films');
+  await until(listed('Second existing title'), 'Other library on another server');
+  await reset();
+  await run(`uploadTrace.otherTile = document.querySelector('#library .library-tile'); uploadTrace.release(); true`);
+  await until(hasResult(navigationTitle) + ' && uploadTrace.targets === 1', 'Upload completes away from destination');
+  assert.deepEqual(await counts(), { targets: 1, browse: [] });
+  assert.ok(await run(`uploadTrace.otherTile === document.querySelector('#library .library-tile')`));
+  await click('room-uploads-close');
+  await click('library-home');
+  await openLibrary('First films');
+  await until(listed(navigationTitle), 'Returning to destination shows the completed upload');
+  assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
+
+  await run(`(() => {
+    const search = document.getElementById('search');
+    search.value = 'existing title';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    uploadTrace.hold = false;
+  })()`);
+  await until('document.querySelector(".library-count").textContent === "1 item"', 'Filtered listing ready');
+  await run(`uploadTrace.filteredTile = document.querySelector('#library .library-tile'); true`);
+  await click('library-upload-open');
+  await reset();
+  const filteredTitle = 'Filtered fixture ' + name;
+  await selectFileInUploadDialog(browser, page, filteredTitle + '.mp4', bytes);
+  await until(
+    hasResult(filteredTitle) + ' && document.querySelector(".library-count").textContent === "1 item"',
+    'Filtered listing stays current after upload',
+  );
+  assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
+  assert.ok(
+    await run(`uploadTrace.filteredTile === document.querySelector('#library .library-tile') &&
+      document.getElementById('search').value === 'existing title'`),
+    'Unchanged listing retains its tile and search text',
+  );
+}
+
 async function waitForPartWithFullChunk(uploadDir, minBytes, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -179,6 +306,30 @@ async function main() {
       directory: uploadDir,
     },
   };
+  const libraryOnly = process.argv.includes('--library-only');
+  if (libraryOnly) {
+    config.sources = validateSources(
+      ['first', 'second'].map((id, index) => {
+        const directory = path.join(tmpDir, id);
+        fs.mkdirSync(directory);
+        const label = index ? 'Second' : 'First';
+        fs.copyFileSync(featureMp4, path.join(directory, label + ' existing title.mp4'));
+        return {
+          id,
+          type: 'folders',
+          libraries: [
+            {
+              id: index ? 'second-films' : 'films',
+              name: label + ' films',
+              paths: [directory],
+              ...(index ? {} : { upload: true }),
+            },
+          ],
+        };
+      }),
+      { dataDirectory: path.join(tmpDir, 'data') },
+    );
+  }
 
   const app = createApp(config, { plexDemo: {} });
   app.access.connect({ isMember: () => true, refresh: async () => true, options: () => ({ available: true }) });
@@ -199,6 +350,19 @@ async function main() {
   let hostBrowser;
   let viewerBrowser;
   try {
+    if (libraryOnly) {
+      const browsers = (process.argv.find(arg => arg.startsWith('--browsers='))?.slice(11) || 'chrome,firefox').split(
+        ',',
+      );
+      for (const name of browsers) {
+        hostBrowser = await playbackBrowser(name);
+        await checkLibraryCompletion(hostBrowser, baseUrl, featureBuf, name);
+        await hostBrowser.close();
+        hostBrowser = null;
+        console.log(`PASS: library upload completion (${name})`);
+      }
+      return;
+    }
     hostBrowser = await playbackBrowser('chrome');
     viewerBrowser = await playbackBrowser('chrome');
 

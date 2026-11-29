@@ -133,7 +133,6 @@ function mount({
   let mode = 'room'; // 'room' | 'library'
   let openRoomId = null;
   let fixedTarget = null;
-  let onDoneCallback = null;
   let loadGeneration = 0;
   let canTempRoom = false;
   let libraryTargets = [];
@@ -662,8 +661,7 @@ function mount({
         }
         lastLibraryResult = { item: completed.item, targetName: target.name };
         renderList();
-        onDoneCallback?.(completed.item, completed.limits);
-        onLibraryUploaded?.(completed.item, completed.limits);
+        onLibraryUploaded?.(target);
         const focusBtn = resultBox.querySelector('button[data-action="library-play"], button');
         focusBtn?.focus({ preventScroll: true });
       } else {
@@ -732,7 +730,6 @@ function mount({
     if (!state?.durable || !state.id || !state.canUploadFiles) return;
     mode = 'room';
     fixedTarget = null;
-    onDoneCallback = null;
     openRoomId = state.id;
     canTempRoom = Boolean(state.canUploadRoomFiles ?? state.canUploadFiles);
     // Privacy-safe default inside a room: always start on "This room only (temporary)" when available.
@@ -742,16 +739,16 @@ function mount({
     loadGeneration++;
     setError('');
     renderList();
-    uburoomDialogs.open(dialog, { trigger, focus: closeBtn });
+    uburoomDialogs.open(dialog, trigger);
+    closeBtn.focus({ preventScroll: true });
     await refreshRoomData(loadGeneration);
   }
 
-  async function openLibrary(target, trigger, { onUploaded } = {}) {
+  async function openLibrary(target, trigger) {
     if (!target) return;
     mode = 'library';
     openRoomId = null;
     fixedTarget = { ...target };
-    onDoneCallback = onUploaded || null;
     selectedDestination = targetKey(target);
     lastLibraryResult = null;
     titleInput.value = '';
@@ -759,7 +756,8 @@ function mount({
     const ticket = loadGeneration;
     setError('');
     renderList();
-    uburoomDialogs.open(dialog, { trigger, focus: titleInput });
+    uburoomDialogs.open(dialog, trigger);
+    titleInput.focus({ preventScroll: true });
     const fresh = await fetchTargets();
     if (ticket !== loadGeneration || mode !== 'library') return;
     const match = fresh.find(t => targetKey(t) === targetKey(target));
