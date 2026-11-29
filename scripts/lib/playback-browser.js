@@ -207,6 +207,13 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       firefox
         ? command('browsingContext.setViewport', { context: page, viewport: { width, height } })
         : command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, page);
+    const traverseHistory = async (page, delta) => {
+      if (firefox) return command('browsingContext.traverseHistory', { context: page, delta });
+      const { currentIndex, entries } = await command('Page.getNavigationHistory', {}, page);
+      const entry = entries[currentIndex + delta];
+      if (!entry) throw new Error('No history entry at offset ' + delta);
+      await command('Page.navigateToHistoryEntry', { entryId: entry.id }, page);
+    };
     const mobileViewport = async (page, width, height) => {
       if (firefox) throw new Error('Mobile touch emulation is only available in the Chrome fixture');
       await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true }, page);
@@ -342,6 +349,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       evaluate,
       until,
       page,
+      traverseHistory,
       viewport,
       mobileViewport,
       activate,

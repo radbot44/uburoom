@@ -35,6 +35,7 @@ const seekTo = seconds => choose('timeline', String(seconds));
 async function main() {
   const browsers = (process.argv.find(arg => arg.startsWith('--browsers='))?.slice(11) || 'chrome,firefox').split(',');
   const playbackOnly = process.argv.includes('--playback-only');
+  const localFileRecovery = process.argv.includes('--local-file-recovery');
   for (const name of browsers) {
     const { app, config, subjects } = await startFixtureServer();
     let browser, host, guest;
@@ -90,9 +91,13 @@ async function main() {
       );
       await until(text('#options-title') + '==="Friday room" && !' + isOpen('#room-dialog'), 'Named room');
       const id = roomIdByName('Friday room');
-      if (playbackOnly) {
+      if (playbackOnly || localFileRecovery) {
         await checkPlaybackReconnect(app.watch, id, run, until);
         console.log(name + ': first decoded playback and same-tab reconnect passed');
+        if (localFileRecovery) {
+          await checkLocalFileRecovery(run, until, delta => browser.traverseHistory(host, delta));
+          console.log(name + ': local file recovery after reload and history navigation passed');
+        }
         continue;
       }
       assert.equal(await run(text('#room-participants-heading')), 'Viewers (1/20)');
@@ -1285,6 +1290,93 @@ async function checkPlaybackReconnect(watch, id, run, until) {
     return socket && socket !== originalSocket && socket.readyState === 1;
   }, 'The same tab rejoins on a new socket');
   await until('!reconnecting && ' + playingVideo + (lastPosition + 0.25), 'Video advances after reconnect');
+}
+
+async function checkLocalFileRecovery(run, until, traverseHistory) {
+  const toast = '[data-toast="local-file-recovery"]';
+  const local = 'typeof state !== "undefined" && state?.format === "local" && decodedFrames() > 0';
+  const roomStream = 'typeof state !== "undefined" && state?.format === "file" && decodedFrames() > 0';
+  const roomUrl = await run('location.href');
+  const actionSelector = JSON.stringify(toast + ' .watch-toast-action');
+  const selectFile = `(async () => {
+    const response = await fetch(video.currentSrc);
+    if (!response.ok) throw new Error('Could not read the demo fixture');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([await response.blob()], 'sync-test.mp4', { type: 'video/mp4' }));
+    const input = document.getElementById('local-file-input');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`;
+  const checkPicker = async () => {
+    await until(shown(toast) + ' && ' + roomStream, 'Recovery action while the room stream decodes');
+    assert.equal(await run(text(toast + ' .watch-toast-action')), 'Choose local file again');
+    // Headless browsers cannot operate the native picker. Observe its input click and supply the fixture File.
+    assert.equal(
+      await run(`(() => {
+        let opened = false;
+        document.getElementById('local-file-input').addEventListener('click', event => {
+          event.preventDefault();
+          opened = true;
+        }, { once: true });
+        document.querySelector(${actionSelector}).click();
+        return opened;
+      })()`),
+      true,
+      'Recovery opens the existing file input',
+    );
+    await run(byId('local-file-input') + '.dispatchEvent(new Event("cancel"))');
+    assert.equal(await run(shown(toast)), true, 'Cancel leaves recovery available');
+    await run(selectFile);
+    await until(local + ' && !' + shown(toast), 'Reselected local file decodes and clears the recovery action');
+  };
+  const navigate = expression => run(`setTimeout(() => { ${expression}; }, 20); true`);
+  const reload = async () => {
+    await run('globalThis.reloadingFixture = true; setTimeout(() => location.reload(), 20); true');
+    await until('typeof reloadingFixture === "undefined" && ' + roomStream, 'New document decodes the room stream');
+  };
+  await run(selectFile);
+  await until(local, 'Selected local file decodes');
+  await reload();
+  await checkPicker();
+
+  // Put an inert document before the room in the tab's history so Back and Forward cross documents.
+  const otherUrl = new URL('/favicon.svg', roomUrl).href;
+  const otherDocument = 'location.href === ' + JSON.stringify(otherUrl);
+  await navigate(`location.assign(${JSON.stringify(otherUrl)})`);
+  await until(otherDocument, 'Left room for another document');
+  await navigate(`location.assign(${JSON.stringify(roomUrl)})`);
+  await checkPicker();
+  // The library creates one same-document history entry on top of each new room document.
+  await traverseHistory(-2);
+  await until(otherDocument, 'Back opens the preceding document');
+  await traverseHistory(1);
+  await until(`(${local} && !${shown(toast)}) || (${roomStream} && ${shown(toast)})`, 'Forward restores playback');
+  if (await run(shown(toast))) await checkPicker();
+  await run(pressId('local-file-clear'));
+  await until(roomStream, 'Viewer deliberately switches back to the room stream');
+  await reload();
+  assert.equal(await run(shown(toast)), false, 'An intentional switch does not offer local file recovery');
+
+  await run(selectFile);
+  await until(local, 'Local file selected before changing the video');
+  await reload();
+  await until(shown(toast), 'Recovery action appears before the video changes');
+  assert.equal(
+    await run(`(async () => {
+      const action = document.querySelector(${actionSelector});
+      action.focus();
+      await refreshState();
+      return document.activeElement === action && action.isConnected;
+    })()`),
+    true,
+    'An unchanged room update preserves the focused recovery action',
+  );
+  const previousVersion = await run('state.mediaVersion');
+  await run('execute({action:"media.load",args:{mediaId:"demo",quality:"direct"}})');
+  await until(
+    `${roomStream} && state.mediaVersion !== ${JSON.stringify(previousVersion)} && !${shown(toast)}`,
+    'A new playback occurrence clears the recovery action',
+  );
 }
 
 async function waitFor(check, label, timeout = 20000) {

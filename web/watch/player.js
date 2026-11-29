@@ -320,6 +320,7 @@ export function mount(host, deps) {
     }
   }
   function clearPlayer(reason, preserveSubtitles = false, preserveChoppiness = false) {
+    if (reason === 'leave' || reason === 'logout') deps.forgetLocalFileRecovery?.();
     if (reason !== 'state-change') deps.fallbackPlayback.reset();
     store.stream.directProbe?.abort();
     store.stream.directProbe = undefined;

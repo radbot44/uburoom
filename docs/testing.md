@@ -15,6 +15,10 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Local file recovery
+
+**B — Pass, 2026-11-28, working tree based on `42b5903`.** `node scripts/room-ui-smoke.js --local-file-recovery --browsers=chrome,firefox,edge` exercised a reload and cross-document Back and Forward in disposable Windows browser profiles. The room stream decoded while **Choose local file again** was visible. The action reached the existing file input, canceling kept the action available, and reselection decoded the local video and cleared the action. An unchanged room refresh preserved focus on the action. A new playback occurrence and an intentional switch to the room stream cleared recovery. The harness supplied the fixture file through the input. Manual picker interaction in the installed app remains unverified.
+
 ---
 
 ## Active verification commands

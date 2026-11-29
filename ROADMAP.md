@@ -87,6 +87,10 @@ Select and scope these individually after the relevant foundations are ready. Th
 
 Further directions: managed/project-hosted rooms and Live TV/DVR. Each needs a separate feasibility and authorization scope.
 
+### Follow-up — Choose local file again
+
+Implemented **Choose local file again** on the player when a new document loses the local selection for the same room and video. The action opens the existing picker while the room stream remains available. Reattaching the file or changing rooms or videos clears the prompt. See [local file recovery verification](docs/testing.md#local-file-recovery).
+
 ## Document ownership and maintenance
 
 - **This roadmap:** priorities, phase status, remaining outcomes and dependencies. Update the affected row after material work; delete superseded status.

@@ -13,6 +13,8 @@ import {
 import { $ } from './page.js';
 import { store } from './store.js';
 
+const LOCAL_FILE_RECOVERY_KEY = 'uburoom.localFileRecovery';
+
 /* Player settings: tracks (audio, subtitles, quality), subtitle loading and appearance controls, media information and the host video check. */
 export function mount(host, deps) {
   // The server checks each video for hosts. They read it in Player settings and get one
@@ -227,6 +229,59 @@ export function mount(host, deps) {
   let localProbeMediaVersion = null;
   let localProbeToken = 0;
   let localSourceError = null;
+  let localFileRecovery;
+  let recoveryToastVisible = false;
+  let localPickerScope;
+  // A new document needs only the selection's scope to offer the picker again.
+  try {
+    localFileRecovery = globalThis.sessionStorage?.getItem(LOCAL_FILE_RECOVERY_KEY);
+  } catch {}
+  function localFileScope(state = store.room.state) {
+    const account = store.identity.me?.account?.id;
+    if (account && state?.id && state.mediaId && state.mediaVersion && state.id === store.room.selected) {
+      return JSON.stringify([account, state.id, state.mediaId, state.mediaVersion]);
+    }
+  }
+  function rememberLocalFile(scope) {
+    localFileRecovery = scope;
+    try {
+      if (scope) globalThis.sessionStorage?.setItem(LOCAL_FILE_RECOVERY_KEY, scope);
+      else globalThis.sessionStorage?.removeItem(LOCAL_FILE_RECOVERY_KEY);
+    } catch {}
+  }
+  function openLocalPicker() {
+    localPickerScope = localFileScope();
+    $('local-file-input')?.click();
+  }
+  function renderLocalFileRecovery(state, canRecover) {
+    const scope = localFileScope(state);
+    if (state && localFileRecovery && localFileRecovery !== scope) rememberLocalFile(undefined);
+    const show = Boolean(scope && scope === localFileRecovery && canRecover);
+    if (show === recoveryToastVisible) return;
+    recoveryToastVisible = show;
+    if (!show) {
+      deps.toasts.dismiss('local-file-recovery');
+      return;
+    }
+    deps.toasts.show('local-file-recovery', {
+      type: 'error',
+      title: 'Local file disconnected',
+      hint: 'You can keep using the room stream.',
+      symbol: 'film',
+      persistent: true,
+      action: {
+        label: 'Choose local file again',
+        run: () => {
+          if (localFileScope() === scope && !$('local-file-choose')?.disabled) openLocalPicker();
+          return false;
+        },
+      },
+      onDismiss: () => {
+        if (localFileRecovery === scope) rememberLocalFile(undefined);
+        recoveryToastVisible = false;
+      },
+    });
+  }
   function clearPendingLocalCandidate() {
     pendingLocalCandidate?.prepared?.dispose?.();
     pendingLocalCandidate = null;
@@ -281,6 +336,7 @@ export function mount(host, deps) {
       clearBtn.hidden = !activeLocal;
       clearBtn.disabled = localProbePending || store.room.pending;
     }
+    renderLocalFileRecovery(state, canUseLocal && ubuAllowed && state.format !== 'local' && state.mediaUrl);
     if (
       localProbeController &&
       (!ubuAllowed || !state?.mediaVersion || localProbeMediaVersion !== state.mediaVersion)
@@ -328,6 +384,7 @@ export function mount(host, deps) {
   }
   async function commitLocalFile(candidate) {
     const state = store.room.state;
+    const scope = localFileScope(state);
     if (!state || state.mediaVersion !== candidate.mediaVersion || !localPlayerAllowed()) {
       candidate.prepared?.dispose?.();
       if (pendingLocalCandidate === candidate) pendingLocalCandidate = null;
@@ -364,6 +421,8 @@ export function mount(host, deps) {
           message: res.message || 'Could not switch to local file.',
           mediaVersion: state.mediaVersion,
         };
+      } else if (res?.status === 'applied' && scope && localFileScope() === scope && store.stream.localFile === entry) {
+        rememberLocalFile(scope);
       }
     } catch (err) {
       entry.prepared?.dispose?.();
@@ -376,6 +435,7 @@ export function mount(host, deps) {
   }
   async function useRoomStream() {
     const state = store.room.state;
+    rememberLocalFile(undefined);
     abortPendingLocalProbe();
     clearPendingLocalCandidate();
     localSourceError = null;
@@ -504,11 +564,16 @@ export function mount(host, deps) {
     renderLocalSourceControls();
     renderTracks();
   }
-  $('local-file-choose')?.addEventListener('click', () => $('local-file-input')?.click());
+  $('local-file-choose')?.addEventListener('click', openLocalPicker);
+  $('local-file-input')?.addEventListener('cancel', () => {
+    localPickerScope = undefined;
+  });
   $('local-file-input')?.addEventListener('change', ev => {
     const file = ev.target.files?.[0];
     ev.target.value = '';
-    if (file) void handleLocalFilePicked(file);
+    const scope = localPickerScope;
+    localPickerScope = undefined;
+    if (file && (!scope || scope === localFileScope())) void handleLocalFilePicked(file);
   });
   $('local-file-clear')?.addEventListener('click', () => void useRoomStream());
   $('local-file-confirm')?.addEventListener('click', () => {
@@ -1022,6 +1087,7 @@ export function mount(host, deps) {
     adjustSubtitleOffset,
     applySubtitleOffset,
     captions,
+    forgetLocalFileRecovery: () => rememberLocalFile(undefined),
     loadVideoCheck,
     renderMediaInformation,
     renderTracks,

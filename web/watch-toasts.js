@@ -179,8 +179,7 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
         actionButton.className = 'watch-toast-action primary';
         actionButton.addEventListener('click', event => {
           event.stopPropagation();
-          entry.actionCallback?.();
-          dismiss(id, false);
+          if (entry.actionCallback?.() !== false) dismiss(id, false);
         });
         dismissButton = doc.createElement('button');
         dismissButton.type = 'button';
