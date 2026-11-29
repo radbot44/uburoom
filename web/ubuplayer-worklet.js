@@ -1,10 +1,14 @@
 // @ts-check
-/* AudioWorklet PCM ring buffer and stereo phase-locked WSOLA pitch-preserving rate stretcher
+/* AudioWorklet PCM ring buffer and multichannel phase-locked WSOLA pitch-preserving rate stretcher
  * for UbuPlayer. Serves as the single hardware audio output master clock for video & subtitles.
+ * Channels are discrete and in the output layout's order (stereo, 5.1 or 7.1).
  */
 
 const DEFAULT_SAMPLE_RATE = 48000;
 const RING_CAPACITY_SECONDS = 24;
+const MAX_CHANNELS = 8;
+// Front left, front right and centre carry the phase reference for every channel's grain.
+const WSOLA_MATCH_CHANNELS = 3;
 
 function buildHannWindow(length) {
   const win = new Float32Array(length);
@@ -14,20 +18,24 @@ function buildHannWindow(length) {
   return win;
 }
 
+function channelArrays(count, length) {
+  return Array.from({ length: count }, () => new Float32Array(length));
+}
+
 /**
- * Pure stereo PCM ring buffer + phase-locked WSOLA time-stretcher core.
+ * Pure N-channel PCM ring buffer + phase-locked WSOLA time-stretcher core.
  * Exported so Node unit tests can deterministically verify rate stretching,
  * bit-exact 1.0x passthrough, underrun accounting, and playhead sample tracking.
  */
 export class UbuPlayerAudioCore {
   /**
-   * @param {{sampleRate?: number, capacityFrames?: number}} [options]
+   * @param {{sampleRate?: number, capacityFrames?: number, channels?: number}} [options]
    */
-  constructor({ sampleRate = DEFAULT_SAMPLE_RATE, capacityFrames } = {}) {
+  constructor({ sampleRate = DEFAULT_SAMPLE_RATE, capacityFrames, channels = 2 } = {}) {
     this.sampleRate = sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE;
+    this.channels = Math.max(1, Math.min(MAX_CHANNELS, Math.round(channels) || 2));
     this.capacity = capacityFrames || this.sampleRate * RING_CAPACITY_SECONDS;
-    this.left = new Float32Array(this.capacity);
-    this.right = new Float32Array(this.capacity);
+    this.ring = channelArrays(this.channels, this.capacity);
     this.writeIndex = 0;
     this.readPos = 0; // Fractional frame offset from buffer start (monotonic)
     this.writtenTotal = 0; // Monotonic frames written since last reset
@@ -48,24 +56,21 @@ export class UbuPlayerAudioCore {
     this.wsolaWindow = this.wsolaHop * 2;
     this.wsolaSearch = Math.max(32, Math.round(this.sampleRate * 0.005));
     this.hannWindow = buildHannWindow(this.wsolaWindow);
+    this.matchChannels = Math.min(this.channels, WSOLA_MATCH_CHANNELS);
 
-    // Stereo WSOLA synthesis FIFO & natural continuation template
-    this.outFifoL = new Float32Array(this.wsolaWindow * 4);
-    this.outFifoR = new Float32Array(this.wsolaWindow * 4);
+    // WSOLA synthesis FIFO & natural continuation template
+    this.outFifo = channelArrays(this.channels, this.wsolaWindow * 4);
     this.outFifoRead = 0;
     this.outFifoWrite = 0;
-    this.olaTailL = new Float32Array(this.wsolaHop);
-    this.olaTailR = new Float32Array(this.wsolaHop);
-    this.prevContL = new Float32Array(this.wsolaHop);
-    this.prevContR = new Float32Array(this.wsolaHop);
+    this.olaTail = channelArrays(this.channels, this.wsolaHop);
+    this.prevCont = channelArrays(this.matchChannels, this.wsolaHop);
     this.lastGrainContPos = 0;
     this.wsolaPrimed = false;
 
-    // D1: Stereo-linked 1.5 ms lookahead true-peak limiter (-0.20 dBTP ceiling, 50 ms release)
+    // D1: Channel-linked 1.5 ms lookahead true-peak limiter (-0.20 dBTP ceiling, 50 ms release)
     this.limiterLookahead = Math.max(32, Math.round(this.sampleRate * 0.0015));
     this.limiterCap = this.limiterLookahead + 4;
-    this.limiterBufL = new Float32Array(this.limiterCap);
-    this.limiterBufR = new Float32Array(this.limiterCap);
+    this.limiterBuf = channelArrays(this.channels, this.limiterCap);
     this.limiterReqGain = new Float32Array(this.limiterCap);
     this.limiterReqGain.fill(1.0);
     this.limiterWriteIdx = 0;
@@ -97,8 +102,7 @@ export class UbuPlayerAudioCore {
   }
 
   resetLimiter() {
-    this.limiterBufL.fill(0);
-    this.limiterBufR.fill(0);
+    for (const buf of this.limiterBuf) buf.fill(0);
     this.limiterReqGain.fill(1.0);
     this.limiterWriteIdx = 0;
     this.limiterReadIdx = 0;
@@ -109,10 +113,8 @@ export class UbuPlayerAudioCore {
   resetWsola() {
     this.outFifoRead = 0;
     this.outFifoWrite = 0;
-    this.olaTailL.fill(0);
-    this.olaTailR.fill(0);
-    this.prevContL.fill(0);
-    this.prevContR.fill(0);
+    for (const tail of this.olaTail) tail.fill(0);
+    for (const cont of this.prevCont) cont.fill(0);
     this.lastGrainContPos = 0;
     this.wsolaPrimed = false;
   }
@@ -152,25 +154,24 @@ export class UbuPlayerAudioCore {
         this.compactFifo();
         const directStart = Math.max(0, Math.min(this.writtenTotal, this.lastGrainContPos));
         const needed = this.outFifoWrite + this.wsolaHop;
-        if (needed > this.outFifoL.length) {
-          const grownL = new Float32Array(needed);
-          const grownR = new Float32Array(needed);
-          grownL.set(this.outFifoL.subarray(0, this.outFifoWrite));
-          grownR.set(this.outFifoR.subarray(0, this.outFifoWrite));
-          this.outFifoL = grownL;
-          this.outFifoR = grownR;
+        if (needed > this.outFifo[0].length) {
+          this.outFifo = this.outFifo.map(fifo => {
+            const grown = new Float32Array(needed);
+            grown.set(fifo.subarray(0, this.outFifoWrite));
+            return grown;
+          });
         }
-        for (let i = 0; i < this.wsolaHop; i++) {
-          const w = this.hannWindow[i];
-          this.outFifoL[this.outFifoWrite + i] = this.olaTailL[i] + this.sampleRingL(directStart + i) * w;
-          this.outFifoR[this.outFifoWrite + i] = this.olaTailR[i] + this.sampleRingR(directStart + i) * w;
+        for (let c = 0; c < this.channels; c++) {
+          const fifo = this.outFifo[c];
+          const tail = this.olaTail[c];
+          for (let i = 0; i < this.wsolaHop; i++) {
+            fifo[this.outFifoWrite + i] = tail[i] + this.sampleRing(c, directStart + i) * this.hannWindow[i];
+          }
+          tail.fill(0);
         }
         this.outFifoWrite += this.wsolaHop;
         this.readPos = Math.min(this.writtenTotal, directStart + this.wsolaHop);
-        this.olaTailL.fill(0);
-        this.olaTailR.fill(0);
-        this.prevContL.fill(0);
-        this.prevContR.fill(0);
+        for (const cont of this.prevCont) cont.fill(0);
         this.lastGrainContPos = 0;
         this.wsolaPrimed = false;
       } else {
@@ -183,27 +184,28 @@ export class UbuPlayerAudioCore {
   writeZeroFrames(count) {
     if (count <= 0) return;
     const firstPart = Math.min(count, this.capacity - this.writeIndex);
-    this.left.fill(0, this.writeIndex, this.writeIndex + firstPart);
-    this.right.fill(0, this.writeIndex, this.writeIndex + firstPart);
-    if (count > firstPart) {
-      const rem = count - firstPart;
-      this.left.fill(0, 0, rem);
-      this.right.fill(0, 0, rem);
+    for (const ch of this.ring) {
+      ch.fill(0, this.writeIndex, this.writeIndex + firstPart);
+      if (count > firstPart) ch.fill(0, 0, count - firstPart);
     }
     this.writeIndex = (this.writeIndex + count) % this.capacity;
     this.writtenTotal += count;
   }
 
   /**
-   * Append stereo Float32 PCM frames to the ring buffer.
-   * @param {Float32Array} leftChunk
-   * @param {Float32Array} [rightChunk]
+   * Append planar Float32 PCM frames to the ring buffer. Channels missing from `chunks` are silent.
+   * @param {Float32Array[]} chunks one array per channel, in output layout order
    * @param {number} [startSample]
    */
-  push(leftChunk, rightChunk, startSample) {
-    if (!leftChunk?.length) return 0;
-    let srcL = leftChunk;
-    let srcR = rightChunk?.length === leftChunk.length ? rightChunk : leftChunk;
+  push(chunks, startSample) {
+    const frames = chunks?.[0]?.length || 0;
+    if (!frames) return 0;
+    let sources = [];
+    for (let c = 0; c < this.channels; c++) {
+      const src = chunks[c];
+      sources.push(src?.length === frames ? src : null);
+    }
+    let offset = 0;
     let fadeIncoming = false;
     if (!this.hasBaseSample && Number.isFinite(startSample)) {
       this.baseMediaSample = Math.max(0, Math.round(startSample));
@@ -223,37 +225,39 @@ export class UbuPlayerAudioCore {
             const absIdx = this.writtenTotal - fadeOut + i;
             const ringIdx = absIdx % this.capacity;
             const g = 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / fadeOut));
-            this.left[ringIdx] *= g;
-            this.right[ringIdx] *= g;
+            for (const ch of this.ring) ch[ringIdx] *= g;
           }
           this.writeZeroFrames(gapFrames);
           fadeIncoming = true;
         }
       } else if (delta < -2) {
-        const overlap = Math.min(srcL.length, -delta);
-        if (overlap >= srcL.length) return 0;
-        srcL = srcL.subarray(overlap);
-        srcR = srcR.subarray(overlap);
+        offset = Math.min(frames, -delta);
+        if (offset >= frames) return 0;
+        sources = sources.map(src => (src ? src.subarray(offset) : null));
       }
     }
-    const count = Math.min(srcL.length, this.capacity - this.availableFrames);
+    const count = Math.min(frames - offset, this.capacity - this.availableFrames);
     if (count <= 0) return 0;
     const writeStartTotal = this.writtenTotal;
     const firstPart = Math.min(count, this.capacity - this.writeIndex);
-    this.left.set(srcL.subarray(0, firstPart), this.writeIndex);
-    this.right.set(srcR.subarray(0, firstPart), this.writeIndex);
-    if (count > firstPart) {
-      const rem = count - firstPart;
-      this.left.set(srcL.subarray(firstPart, firstPart + rem), 0);
-      this.right.set(srcR.subarray(firstPart, firstPart + rem), 0);
+    const rem = count - firstPart;
+    for (let c = 0; c < this.channels; c++) {
+      const ch = this.ring[c];
+      const src = sources[c];
+      if (src) {
+        ch.set(src.subarray(0, firstPart), this.writeIndex);
+        if (rem > 0) ch.set(src.subarray(firstPart, firstPart + rem), 0);
+      } else {
+        ch.fill(0, this.writeIndex, this.writeIndex + firstPart);
+        if (rem > 0) ch.fill(0, 0, rem);
+      }
     }
     if (fadeIncoming) {
       const fadeIn = Math.min(64, count);
       for (let i = 0; i < fadeIn; i++) {
         const ringIdx = (writeStartTotal + i) % this.capacity;
         const g = 0.5 * (1 - Math.cos((Math.PI * (i + 1)) / fadeIn));
-        this.left[ringIdx] *= g;
-        this.right[ringIdx] *= g;
+        for (const ch of this.ring) ch[ringIdx] *= g;
       }
     }
     this.writeIndex = (this.writeIndex + count) % this.capacity;
@@ -263,25 +267,34 @@ export class UbuPlayerAudioCore {
     return count;
   }
 
-  sampleRingL(absIndex) {
+  sampleRing(channel, absIndex) {
     if (absIndex < 0 || absIndex >= this.writtenTotal) return 0;
-    return this.left[absIndex % this.capacity];
-  }
-
-  sampleRingR(absIndex) {
-    if (absIndex < 0 || absIndex >= this.writtenTotal) return 0;
-    return this.right[absIndex % this.capacity];
+    return this.ring[channel][absIndex % this.capacity];
   }
 
   compactFifo() {
     if (this.outFifoRead === 0) return;
     const remaining = this.outFifoWrite - this.outFifoRead;
     if (remaining > 0) {
-      this.outFifoL.copyWithin(0, this.outFifoRead, this.outFifoWrite);
-      this.outFifoR.copyWithin(0, this.outFifoRead, this.outFifoWrite);
+      for (const fifo of this.outFifo) fifo.copyWithin(0, this.outFifoRead, this.outFifoWrite);
     }
     this.outFifoRead = 0;
     this.outFifoWrite = Math.max(0, remaining);
+  }
+
+  /** Normalized cross-correlation of a candidate grain start against the continuation template. */
+  matchScore(candStart) {
+    let dot = 0;
+    let normCand = 1e-7;
+    for (let k = 0; k < this.wsolaHop; k += 2) {
+      const idx = (candStart + k) % this.capacity;
+      for (let c = 0; c < this.matchChannels; c++) {
+        const s = this.ring[c][idx];
+        dot += s * this.prevCont[c][k];
+        normCand += s * s;
+      }
+    }
+    return dot / Math.sqrt(normCand);
   }
 
   synthesizeWsolaGrain() {
@@ -300,16 +313,7 @@ export class UbuPlayerAudioCore {
       for (let delta = minDelta; delta <= maxDelta; delta += 2) {
         const candStart = center + delta;
         if (candStart < 0 || candStart + this.wsolaHop >= this.writtenTotal) continue;
-        let dot = 0;
-        let normCand = 1e-7;
-        for (let k = 0; k < this.wsolaHop; k += 2) {
-          const idx = (candStart + k) % this.capacity;
-          const cL = this.left[idx];
-          const cR = this.right[idx];
-          dot += cL * this.prevContL[k] + cR * this.prevContR[k];
-          normCand += cL * cL + cR * cR;
-        }
-        const score = dot / Math.sqrt(normCand);
+        const score = this.matchScore(candStart);
         if (score > bestScore) {
           bestScore = score;
           bestOffset = delta;
@@ -319,16 +323,7 @@ export class UbuPlayerAudioCore {
         if (refine < minDelta || refine > maxDelta) continue;
         const candStart = center + refine;
         if (candStart < 0 || candStart + this.wsolaHop >= this.writtenTotal) continue;
-        let dot = 0;
-        let normCand = 1e-7;
-        for (let k = 0; k < this.wsolaHop; k += 2) {
-          const idx = (candStart + k) % this.capacity;
-          const cL = this.left[idx];
-          const cR = this.right[idx];
-          dot += cL * this.prevContL[k] + cR * this.prevContR[k];
-          normCand += cL * cL + cR * cR;
-        }
-        const score = dot / Math.sqrt(normCand);
+        const score = this.matchScore(candStart);
         if (score > bestScore) {
           bestScore = score;
           bestOffset = refine;
@@ -337,30 +332,30 @@ export class UbuPlayerAudioCore {
     }
 
     const grainStart = Math.max(0, Math.min(Math.max(0, this.writtenTotal - 1), center + bestOffset));
-    if (this.outFifoWrite + this.wsolaHop > this.outFifoL.length) {
+    if (this.outFifoWrite + this.wsolaHop > this.outFifo[0].length) {
       this.compactFifo();
     }
 
-    // Overlap-add first half (0..this.wsolaHop-1) with previous tail, emit to FIFO
-    for (let i = 0; i < this.wsolaHop; i++) {
-      const w = this.hannWindow[i];
-      const sL = this.sampleRingL(grainStart + i) * w;
-      const sR = this.sampleRingR(grainStart + i) * w;
-      const outIdx = this.outFifoWrite + i;
-      this.outFifoL[outIdx] = (this.wsolaPrimed ? this.olaTailL[i] : this.sampleRingL(grainStart + i) * (1 - w)) + sL;
-      this.outFifoR[outIdx] = (this.wsolaPrimed ? this.olaTailR[i] : this.sampleRingR(grainStart + i) * (1 - w)) + sR;
+    for (let c = 0; c < this.channels; c++) {
+      const fifo = this.outFifo[c];
+      const tail = this.olaTail[c];
+      // Overlap-add first half (0..wsolaHop-1) with previous tail, emit to FIFO
+      for (let i = 0; i < this.wsolaHop; i++) {
+        const w = this.hannWindow[i];
+        const s = this.sampleRing(c, grainStart + i);
+        fifo[this.outFifoWrite + i] = (this.wsolaPrimed ? tail[i] : s * (1 - w)) + s * w;
+      }
+      // Store second half (wsolaHop..wsolaWindow-1) as next overlap tail
+      for (let i = 0; i < this.wsolaHop; i++) {
+        tail[i] = this.sampleRing(c, grainStart + this.wsolaHop + i) * this.hannWindow[this.wsolaHop + i];
+      }
+    }
+    // Natural continuation template begins at grainStart + wsolaHop
+    for (let c = 0; c < this.matchChannels; c++) {
+      const cont = this.prevCont[c];
+      for (let i = 0; i < this.wsolaHop; i++) cont[i] = this.sampleRing(c, grainStart + this.wsolaHop + i);
     }
     this.outFifoWrite += this.wsolaHop;
-
-    // Store second half (this.wsolaHop..this.wsolaWindow-1) as next overlap tail
-    for (let i = 0; i < this.wsolaHop; i++) {
-      const w = this.hannWindow[this.wsolaHop + i];
-      this.olaTailL[i] = this.sampleRingL(grainStart + this.wsolaHop + i) * w;
-      this.olaTailR[i] = this.sampleRingR(grainStart + this.wsolaHop + i) * w;
-      // Natural continuation template begins at grainStart + this.wsolaHop
-      this.prevContL[i] = this.sampleRingL(grainStart + this.wsolaHop + i);
-      this.prevContR[i] = this.sampleRingR(grainStart + this.wsolaHop + i);
-    }
 
     this.lastGrainContPos = grainStart + this.wsolaHop;
     this.wsolaPrimed = true;
@@ -375,43 +370,32 @@ export class UbuPlayerAudioCore {
     const m1 = d >= 3 ? (m2 - 1 + cap) % cap : m2;
     const m0 = d >= 4 ? (m1 - 1 + cap) % cap : m1;
 
-    const l0 = d >= 4 ? this.limiterBufL[m0] : 0,
-      l1 = d >= 3 ? this.limiterBufL[m1] : 0,
-      l2 = d >= 2 ? this.limiterBufL[m2] : 0,
-      l3 = this.limiterBufL[m3];
-    const r0 = d >= 4 ? this.limiterBufR[m0] : 0,
-      r1 = d >= 3 ? this.limiterBufR[m1] : 0,
-      r2 = d >= 2 ? this.limiterBufR[m2] : 0,
-      r3 = this.limiterBufR[m3];
-
-    const maxAbs = Math.max(
-      Math.abs(l0),
-      Math.abs(l1),
-      Math.abs(l2),
-      Math.abs(l3),
-      Math.abs(r0),
-      Math.abs(r1),
-      Math.abs(r2),
-      Math.abs(r3),
-    );
+    let maxAbs = 0;
+    for (const buf of this.limiterBuf) {
+      const s0 = d >= 4 ? Math.abs(buf[m0]) : 0;
+      const s1 = d >= 3 ? Math.abs(buf[m1]) : 0;
+      const s2 = d >= 2 ? Math.abs(buf[m2]) : 0;
+      const s3 = Math.abs(buf[m3]);
+      maxAbs = Math.max(maxAbs, s0, s1, s2, s3);
+    }
     if (maxAbs <= 0.75) return;
 
     let tp = maxAbs;
     if (d >= 4) {
       // 4x Catmull-Rom inter-sample true peak across [0.25, 0.50, 0.75]
-      const la0 = -0.5 * l0 + 1.5 * l1 - 1.5 * l2 + 0.5 * l3;
-      const la1 = l0 - 2.5 * l1 + 2.0 * l2 - 0.5 * l3;
-      const la2 = -0.5 * l0 + 0.5 * l2;
-      const ra0 = -0.5 * r0 + 1.5 * r1 - 1.5 * r2 + 0.5 * r3;
-      const ra1 = r0 - 2.5 * r1 + 2.0 * r2 - 0.5 * r3;
-      const ra2 = -0.5 * r0 + 0.5 * r2;
-
-      for (let phase = 1; phase <= 3; phase++) {
-        const t = phase * 0.25;
-        const lt = Math.abs(((la0 * t + la1) * t + la2) * t + l1);
-        const rt = Math.abs(((ra0 * t + ra1) * t + ra2) * t + r1);
-        if (lt > tp) tp = lt;
-        if (rt > tp) tp = rt;
+      for (const buf of this.limiterBuf) {
+        const s0 = buf[m0],
+          s1 = buf[m1],
+          s2 = buf[m2],
+          s3 = buf[m3];
+        const a0 = -0.5 * s0 + 1.5 * s1 - 1.5 * s2 + 0.5 * s3;
+        const a1 = s0 - 2.5 * s1 + 2.0 * s2 - 0.5 * s3;
+        const a2 = -0.5 * s0 + 0.5 * s2;
+        for (let phase = 1; phase <= 3; phase++) {
+          const t = phase * 0.25;
+          const v = Math.abs(((a0 * t + a1) * t + a2) * t + s1);
+          if (v > tp) tp = v;
+        }
       }
     }
 
@@ -432,7 +416,8 @@ export class UbuPlayerAudioCore {
     }
   }
 
-  popLimiterFrame(cap) {
+  /** Emit the oldest limiter frame into `outs[*][outIdx]`, scaled by `gain`. */
+  popLimiterFrame(cap, outs, outIdx, gain) {
     const targetGain = this.limiterReqGain[this.limiterReadIdx];
     this.limiterReqGain[this.limiterReadIdx] = 1.0;
     if (targetGain < this.limiterGain) {
@@ -441,50 +426,44 @@ export class UbuPlayerAudioCore {
       this.limiterGain = targetGain - (targetGain - this.limiterGain) * this.limiterReleaseCoeff;
       if (targetGain - this.limiterGain < 1e-6) this.limiterGain = targetGain;
     }
-    const yL = this.limiterBufL[this.limiterReadIdx] * this.limiterGain;
-    const yR = this.limiterBufR[this.limiterReadIdx] * this.limiterGain;
+    for (let c = 0; c < this.channels; c++) {
+      outs[c][outIdx] = this.limiterBuf[c][this.limiterReadIdx] * this.limiterGain * gain;
+    }
     this.limiterReadIdx = (this.limiterReadIdx + 1) % cap;
     this.limiterDelayFrames--;
-    return [yL, yR];
   }
 
-  stepLimiter(inL, inR) {
+  /** Feed frame `srcIdx` of `sources` through the limiter; the delayed output lands in `outs[*][outIdx]`. */
+  stepLimiter(sources, srcIdx, outs, outIdx, gain) {
     const cap = this.limiterCap;
-    this.limiterBufL[this.limiterWriteIdx] = inL;
-    this.limiterBufR[this.limiterWriteIdx] = inR;
+    for (let c = 0; c < this.channels; c++) this.limiterBuf[c][this.limiterWriteIdx] = sources[c][srcIdx];
     this.limiterReqGain[this.limiterWriteIdx] = 1.0;
     this.limiterWriteIdx = (this.limiterWriteIdx + 1) % cap;
     this.limiterDelayFrames++;
     this.evaluateTruePeakAtWriteOffset(cap);
-    if (this.limiterDelayFrames <= this.limiterLookahead) {
-      return [0, 0];
-    }
-    return this.popLimiterFrame(cap);
+    if (this.limiterDelayFrames <= this.limiterLookahead) return;
+    this.popLimiterFrame(cap, outs, outIdx, gain);
   }
 
-  drainLimiterTailFrame() {
+  drainLimiterTailFrame(outs, outIdx, gain) {
     const cap = this.limiterCap;
-    this.limiterBufL[this.limiterWriteIdx] = 0;
-    this.limiterBufR[this.limiterWriteIdx] = 0;
+    for (const buf of this.limiterBuf) buf[this.limiterWriteIdx] = 0;
     this.limiterReqGain[this.limiterWriteIdx] = 1.0;
     this.limiterWriteIdx = (this.limiterWriteIdx + 1) % cap;
     this.limiterDelayFrames++;
     this.evaluateTruePeakAtWriteOffset(cap);
-    const out = this.popLimiterFrame(cap);
+    this.popLimiterFrame(cap, outs, outIdx, gain);
     this.limiterDelayFrames--;
-    return out;
   }
 
   /**
-   * Render `outL.length` stereo frames into `outL` and `outR`.
-   * @param {Float32Array} outL
-   * @param {Float32Array} outR
+   * Render `outs[0].length` frames into one output array per channel.
+   * @param {Float32Array[]} outs
    * @returns {{rendered: number, underrun: boolean, ended: boolean}}
    */
-  render(outL, outR) {
-    const frames = outL.length;
-    outL.fill(0);
-    outR.fill(0);
+  render(outs) {
+    const frames = outs[0].length;
+    for (const out of outs) out.fill(0);
     if (!this.playing) return { rendered: 0, underrun: false, ended: false };
 
     const gain = this.muted ? 0 : this.volume;
@@ -494,9 +473,7 @@ export class UbuPlayerAudioCore {
     if (isUnitRate) {
       const fifoTake = Math.min(frames, this.fifoFrames);
       for (let i = 0; i < fifoTake; i++) {
-        const [limL, limR] = this.stepLimiter(this.outFifoL[this.outFifoRead + i], this.outFifoR[this.outFifoRead + i]);
-        outL[i] = limL * gain;
-        outR[i] = limR * gain;
+        this.stepLimiter(this.outFifo, this.outFifoRead + i, outs, i, gain);
       }
       this.outFifoRead += fifoTake;
       if (this.outFifoRead === this.outFifoWrite) {
@@ -507,10 +484,7 @@ export class UbuPlayerAudioCore {
       const avail = Math.max(0, this.writtenTotal - startInt);
       const ringTake = Math.min(frames - fifoTake, avail);
       for (let i = 0; i < ringTake; i++) {
-        const ringIdx = (startInt + i) % this.capacity;
-        const [limL, limR] = this.stepLimiter(this.left[ringIdx], this.right[ringIdx]);
-        outL[fifoTake + i] = limL * gain;
-        outR[fifoTake + i] = limR * gain;
+        this.stepLimiter(this.ring, (startInt + i) % this.capacity, outs, fifoTake + i, gain);
       }
       this.readPos = startInt + ringTake;
       take = fifoTake + ringTake;
@@ -520,9 +494,7 @@ export class UbuPlayerAudioCore {
       }
       take = Math.min(frames, this.fifoFrames);
       for (let i = 0; i < take; i++) {
-        const [limL, limR] = this.stepLimiter(this.outFifoL[this.outFifoRead + i], this.outFifoR[this.outFifoRead + i]);
-        outL[i] = limL * gain;
-        outR[i] = limR * gain;
+        this.stepLimiter(this.outFifo, this.outFifoRead + i, outs, i, gain);
       }
       this.outFifoRead += take;
       if (this.outFifoRead === this.outFifoWrite) {
@@ -541,9 +513,7 @@ export class UbuPlayerAudioCore {
     ) {
       drain = Math.min(frames - take, this.limiterDelayFrames);
       for (let i = 0; i < drain; i++) {
-        const [limL, limR] = this.drainLimiterTailFrame();
-        outL[take + i] = limL * gain;
-        outR[take + i] = limR * gain;
+        this.drainLimiterTailFrame(outs, take + i, gain);
       }
     }
 
@@ -565,9 +535,11 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
     constructor(options) {
       super();
       const rate = options?.processorOptions?.sampleRate || globalThis.sampleRate || DEFAULT_SAMPLE_RATE;
-      this.core = new UbuPlayerAudioCore({ sampleRate: rate });
+      const channels = options?.outputChannelCount?.[0] || 2;
+      this.core = new UbuPlayerAudioCore({ sampleRate: rate, channels });
       this.workerPort = null;
       this.quantaCount = 0;
+      this.scratch = null;
       this.port.onmessage = event => this.handleMessage(event.data, event.ports);
     }
 
@@ -625,9 +597,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         if (Number.isInteger(msg.audioGen) && msg.audioGen < this.core.audioGen) return;
         if (Number.isInteger(msg.seekGen)) this.core.seekGen = msg.seekGen;
         if (Number.isInteger(msg.audioGen)) this.core.audioGen = msg.audioGen;
-        const left = msg.left instanceof Float32Array ? msg.left : new Float32Array(msg.left || 0);
-        const right = msg.right instanceof Float32Array ? msg.right : left;
-        this.core.push(left, right, msg.startSample);
+        this.core.push(Array.isArray(msg.channels) ? msg.channels : [], msg.startSample);
         if (msg.eof) this.core.eof = true;
         this.emitWorkerCapacity();
         return;
@@ -676,15 +646,24 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
     process(_inputs, outputs) {
       const out = outputs[0];
       if (!out || out.length === 0) return true;
-      const outL = out[0];
-      if (out.length === 1 && (!this.monoScratch || this.monoScratch.length !== outL.length)) {
-        this.monoScratch = new Float32Array(outL.length);
-      }
-      const outR = out.length > 1 ? out[1] : this.monoScratch;
-      const { ended } = this.core.render(outL, outR);
-      if (out.length === 1) {
-        // Mono output hardware fallback (average separate L and R channels)
-        for (let i = 0; i < outL.length; i++) outL[i] = 0.5 * (outL[i] + outR[i]);
+      let ended;
+      if (out.length >= this.core.channels) {
+        ({ ended } = this.core.render(out.length === this.core.channels ? out : out.slice(0, this.core.channels)));
+      } else {
+        // The browser gave fewer channels than the node asked for: render all, then fold the
+        // front pair into a mono first output and keep whichever discrete channels remain.
+        const frames = out[0].length;
+        if (!this.scratch || this.scratch[0].length !== frames) {
+          this.scratch = channelArrays(this.core.channels, frames);
+        }
+        ({ ended } = this.core.render(this.scratch));
+        if (out.length === 1) {
+          const left = this.scratch[0];
+          const right = this.scratch[1] || left;
+          for (let i = 0; i < frames; i++) out[0][i] = 0.5 * (left[i] + right[i]);
+        } else {
+          for (let c = 0; c < out.length; c++) out[c].set(this.scratch[c]);
+        }
       }
       this.quantaCount++;
       this.emitClock(ended && !this.core.eofNotified);

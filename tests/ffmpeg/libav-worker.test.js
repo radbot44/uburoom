@@ -454,7 +454,7 @@ function describeWasmSuite() {
             } else if (msg.type === 'ready') {
               readyMsg = msg;
             } else if (msg.type === 'audioPcm') {
-              if (msg.left?.length) leftChunks.push(new Float32Array(msg.left));
+              if (msg.channels?.[0]?.length) leftChunks.push(new Float32Array(msg.channels[0]));
               if (msg.eof) void engine.cleanup().then(resolve);
             } else if (msg.type === 'error') {
               void engine.cleanup().then(() => reject(new Error(msg.message)));
@@ -578,6 +578,183 @@ function describeWasmSuite() {
       assert.ok(pcmBatches.length > 0, 'decoded Float32 PCM audio after mid-file activate');
       assert.ok(subInitMsg?.fonts?.length === 1, 'preserved cached MKV TTF font attachment across activate');
       assert.match(duplicateError?.message || '', /not prepared/i, 'rejected duplicate activate on live worker');
+    },
+  );
+
+  // One tone per source channel, so every output plane can be traced back to its speaker.
+  const SURROUND_TONES = {
+    '5.1(side)': [300, 400, 500, 60, 700, 800], // FL FR FC LFE SL SR
+    7.1: [300, 400, 500, 60, 600, 650, 700, 800], // FL FR FC LFE BL BR SL SR
+  };
+
+  function buildToneMkv(name, layout, codecArgs) {
+    const tones = SURROUND_TONES[layout];
+    const file = path.join(tmpDir, name);
+    const sources = tones.map((f, i) => `sine=frequency=${f}:sample_rate=48000:duration=2[t${i}]`).join(';');
+    const inputs = tones.map((_, i) => `[t${i}]`).join('');
+    // Mono sine inputs are centre channels, so map each one to its speaker explicitly.
+    const names =
+      layout === '7.1' ? ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'] : ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR'];
+    const map = names.map((n, i) => `${i}.0-${n}`).join('|');
+    execFileSync('ffmpeg', [
+      ...['-y', '-hide_banner', '-loglevel', 'error'],
+      ...['-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=2'],
+      ...[
+        '-filter_complex',
+        `${sources};${inputs}join=inputs=${tones.length}:channel_layout=${layout}:map=${map}[aout]`,
+      ],
+      ...['-map', '0:v:0', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p'],
+      ...codecArgs,
+      file,
+    ]);
+    return fs.readFileSync(file);
+  }
+
+  async function decodeAudio(fileBuf, init, after) {
+    const planes = [];
+    let readyMsg = null;
+    let appliedMsg = null;
+    await new Promise((resolve, reject) => {
+      const engine = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const copy = new Uint8Array(fileBuf.subarray(msg.start, Math.min(fileBuf.length, msg.end)));
+          setImmediate(() => engine.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+        } else if (msg.type === 'ready') {
+          readyMsg = msg;
+          if (after) engine.onMessage(after);
+        } else if (msg.type === 'audioModeApplied') {
+          appliedMsg = msg;
+        } else if (msg.type === 'audioPcm') {
+          if (msg.audioGen === (after?.audioGen ?? 0) && msg.samples > 0) planes.push(msg.channels);
+          if (msg.eof) void engine.cleanup().then(resolve);
+        } else if (msg.type === 'error') {
+          void engine.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, createMockWebCodecs());
+      engine.onMessage({ type: 'init', fileSize: fileBuf.length, aheadSeconds: 10, canvas: {}, ...init });
+    });
+    const channelCount = planes[0]?.length || 0;
+    const joined = Array.from({ length: channelCount }, (_, c) => {
+      const total = planes.reduce((n, p) => n + p[c].length, 0);
+      const out = new Float32Array(total);
+      let offset = 0;
+      for (const p of planes) {
+        out.set(p[c], offset);
+        offset += p[c].length;
+      }
+      return out;
+    });
+    return { readyMsg, appliedMsg, channels: joined };
+  }
+
+  // Goertzel power of one frequency over the steady middle of a plane.
+  function tonePower(plane, freq) {
+    const start = 24000;
+    const end = Math.min(plane.length, 72000);
+    const coeff = 2 * Math.cos((2 * Math.PI * freq) / 48000);
+    let s1 = 0;
+    let s2 = 0;
+    for (let i = start; i < end; i++) {
+      const s = plane[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s;
+    }
+    return (s1 * s1 + s2 * s2 - coeff * s1 * s2) / Math.max(1, end - start);
+  }
+
+  function dominantTone(plane, tones) {
+    let best = null;
+    let bestPower = -1;
+    for (const f of tones) {
+      const p = tonePower(plane, f);
+      if (p > bestPower) {
+        bestPower = p;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  function rms(plane) {
+    let sum = 0;
+    for (let i = 24000; i < Math.min(plane.length, 72000); i++) sum += plane[i] * plane[i];
+    return Math.sqrt(sum / 48000);
+  }
+
+  test(
+    'ubuplayer-worker keeps E-AC3, DTS and TrueHD surround channels discrete on surround devices and downmixes on stereo',
+    { timeout: 60000 },
+    async () => {
+      const eac3 = buildToneMkv('eac3_51.mkv', '5.1(side)', ['-c:a', 'eac3', '-b:a', '640k']);
+      const dts = buildToneMkv('dts_51.mkv', '5.1(side)', ['-c:a', 'dca', '-strict', '-2', '-b:a', '1509k']);
+      // FFmpeg's TrueHD encoder stops at 5.1, so an 8-channel FLAC track exercises the 7.1 layout.
+      const truehd = buildToneMkv('truehd_51.mkv', '5.1(side)', ['-c:a', 'truehd', '-strict', '-2']);
+      const flac71 = buildToneMkv('flac_71.mkv', '7.1', ['-c:a', 'flac']);
+
+      for (const [label, buf, layout, outputLayout] of [
+        ['E-AC3 5.1 on 5.1', eac3, '5.1(side)', 0x60f],
+        ['DTS 5.1 on 5.1', dts, '5.1(side)', 0x60f],
+        ['TrueHD 5.1 on 5.1', truehd, '5.1(side)', 0x60f],
+        ['7.1 on 7.1', flac71, '7.1', 0x63f],
+      ]) {
+        const tones = SURROUND_TONES[layout];
+        const { readyMsg, channels } = await decodeAudio(buf, { audioMode: 'normal', outputLayout });
+        assert.equal(readyMsg.outputLayout, outputLayout, `${label}: ready reports the discrete layout`);
+        assert.equal(channels.length, tones.length, `${label}: one plane per speaker`);
+        channels.forEach((plane, c) => {
+          assert.equal(dominantTone(plane, tones), tones[c], `${label}: channel ${c} carries only its own speaker`);
+        });
+      }
+
+      // 5.1 on a 7.1 device keeps its sides on the side speakers; the back pair stays silent.
+      const widened = await decodeAudio(eac3, { audioMode: 'normal', outputLayout: 0x63f });
+      assert.equal(widened.channels.length, 8);
+      const sideTones = SURROUND_TONES['5.1(side)'];
+      for (const [c, tone] of [
+        [0, 300],
+        [1, 400],
+        [2, 500],
+        [3, 60],
+        [6, 700],
+        [7, 800],
+      ]) {
+        assert.equal(dominantTone(widened.channels[c], sideTones), tone, `5.1 on 7.1: channel ${c}`);
+      }
+      assert.ok(rms(widened.channels[4]) < 1e-3 && rms(widened.channels[5]) < 1e-3, '5.1 on 7.1: back pair silent');
+
+      // 7.1 on a 5.1 device folds the back pair into the sides; the fronts stay put.
+      const folded = await decodeAudio(flac71, { audioMode: 'normal', outputLayout: 0x60f });
+      assert.equal(folded.channels.length, 6);
+      for (let c = 0; c < 4; c++)
+        assert.equal(dominantTone(folded.channels[c], SURROUND_TONES['7.1']), [300, 400, 500, 60][c]);
+      assert.ok(
+        tonePower(folded.channels[4], 600) > 1e-4 && tonePower(folded.channels[4], 700) > 1e-4,
+        'left back folds into left side',
+      );
+
+      // Stereo devices keep today's downmix.
+      const stereo = await decodeAudio(eac3, { audioMode: 'normal', outputLayout: 0x3 });
+      assert.equal(stereo.readyMsg.outputLayout, 0x3);
+      assert.equal(stereo.channels.length, 2);
+      assert.ok(tonePower(stereo.channels[0], 500) > 1e-4, 'centre is mixed into the stereo pair');
+
+      // Dialogue lifts the discrete centre relative to the fronts, without a stereo downmix.
+      const normal = await decodeAudio(eac3, { audioMode: 'normal', outputLayout: 0x60f });
+      const dialogue = await decodeAudio(eac3, { audioMode: 'dialogue', outputLayout: 0x60f });
+      assert.equal(dialogue.readyMsg.surroundDialogueActive, false, 'no stereo dialogue downmix on discrete output');
+      assert.equal(dialogue.channels.length, 6);
+      const ratio = c => rms(dialogue.channels[c]) / rms(normal.channels[c]);
+      assert.ok(ratio(2) > ratio(0) * 1.3, `centre gained ${ratio(2).toFixed(2)}x vs front ${ratio(0).toFixed(2)}x`);
+      assert.equal(dominantTone(dialogue.channels[2], SURROUND_TONES['5.1(side)']), 500);
+
+      // Switching to Stereo mid-play re-decodes from the playhead as a two-channel downmix.
+      const switched = await decodeAudio(
+        eac3,
+        { audioMode: 'normal', outputLayout: 0x60f },
+        { type: 'setAudioProcessing', mode: 'normal', outputLayout: 0x3, audioGen: 1, time: 0 },
+      );
+      assert.equal(switched.appliedMsg?.outputLayout, 0x3);
+      assert.equal(switched.channels.length, 2);
     },
   );
 }

@@ -988,6 +988,25 @@
                         </div>
                         <p id="audio-mode-hint" class="hint">Original dynamic range and audio balance.</p>
                       </div>
+                      <div class="settings-field">
+                        <label for="audio-output">Speakers</label
+                        ><select id="audio-output" hidden>
+                          <option value="auto">Auto</option>
+                          <option value="stereo">Stereo</option>
+                        </select>
+                        <div
+                          id="audio-output-group"
+                          class="button-group watch-segmented"
+                          role="group"
+                          aria-label="Speakers"
+                        >
+                          <button type="button" class="group-button" data-value="auto" aria-pressed="true">Auto</button
+                          ><button type="button" class="group-button" data-value="stereo" aria-pressed="false">
+                            Stereo
+                          </button>
+                        </div>
+                        <p id="audio-output-hint" class="hint"></p>
+                      </div>
                     </section>
                     <section class="settings-panel settings-group player-activity">
                       <h3>Activity sharing</h3>

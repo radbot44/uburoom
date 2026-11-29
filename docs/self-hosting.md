@@ -289,5 +289,6 @@ Restrict access to `config.yaml`, tokens, databases, TLS keys and credential key
 - **HTTPS/WebSocket failures:** Check `server.public_url`, certificates, bind address and proxy forwarding of `/watch-socket`.
 - **Login works, playback fails:** Separate admission, delivery reachability and browser codec support when diagnosing.
 - **Transcoding/subtitles unavailable:** Check the selected FFmpeg/FFprobe binaries, encoders and actual decode behavior.
+- **Surround plays as stereo:** UbuPlayer sends 5.1 or 7.1 only to as many speakers as the browser reports; Player settings → Speakers names the layout it sees. On Windows, set the output device to 5.1 or 7.1 in the Sound control panel (select the device, then Configure), then reload the page. HDMI receivers get multichannel PCM, never a bitstream.
 
 See [development](development.md) for isolated checks and [testing](testing.md) for verified configurations and open release gates.

@@ -116,6 +116,70 @@ class BitBuilder {
   }
 }
 
+test('UbuPlayerAudioCore keeps 5.1 channels discrete through WSOLA stretching and limits them together', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const sr = 48000;
+  // Front left, centre and right surround carry tones; front right, LFE and left surround are silent.
+  const tones = [300, 0, 500, 0, 0, 800];
+  const input = tones.map(f => {
+    const plane = new Float32Array(sr * 2);
+    for (let i = 0; f && i < plane.length; i++) plane[i] = 0.5 * Math.sin((2 * Math.PI * f * i) / sr);
+    return plane;
+  });
+  const power = (plane, f) => {
+    const coeff = 2 * Math.cos((2 * Math.PI * f) / sr);
+    let s1 = 0;
+    let s2 = 0;
+    for (let i = 4800; i < plane.length; i++) {
+      const v = plane[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = v;
+    }
+    return s1 * s1 + s2 * s2 - coeff * s1 * s2;
+  };
+  const renderSecond = core => {
+    const out = tones.map(() => new Float32Array(sr));
+    for (let off = 0; off < sr; off += 128) core.render(out.map(p => p.subarray(off, off + 128)));
+    return out;
+  };
+
+  for (const rate of [1, 1.03, 0.97]) {
+    const core = new UbuPlayerAudioCore({ sampleRate: sr, channels: 6 });
+    core.reset(0, { seekGen: 1, audioGen: 1 });
+    core.push(input, 0);
+    core.setRate(rate);
+    core.playing = true;
+    const out = renderSecond(core);
+    out.forEach((plane, c) => {
+      if (!tones[c]) {
+        assert.ok(
+          plane.every(v => v === 0),
+          `${rate}x: silent channel ${c} stays silent`,
+        );
+        return;
+      }
+      const own = power(plane, tones[c]);
+      for (const f of tones) {
+        if (f && f !== tones[c]) assert.ok(power(plane, f) < own * 0.05, `${rate}x: channel ${c} picked up ${f} Hz`);
+      }
+    });
+    assert.ok(Math.abs(core.currentMediaSample - sr * rate) < 1200, `${rate}x media clock`);
+  }
+
+  // A centre peak pulls every channel down by the same gain, so the image does not shift.
+  const core = new UbuPlayerAudioCore({ sampleRate: sr, channels: 6 });
+  core.reset(0, { seekGen: 1, audioGen: 1 });
+  const loud = tones.map((_, c) => new Float32Array(4800).fill(c === 2 ? 1.6 : 0.4));
+  core.push(loud, 0);
+  core.playing = true;
+  const out = tones.map(() => new Float32Array(2048));
+  core.render(out);
+  const i = 2000;
+  assert.ok(Math.abs(out[2][i]) <= core.limiterCeiling + 1e-6, 'centre held at the ceiling');
+  assert.ok(Math.abs(out[0][i] / out[2][i] - 0.25) < 1e-6, 'front keeps its level relative to the centre');
+  assert.ok(Math.abs(out[5][i] / out[2][i] - 0.25) < 1e-6, 'surround keeps its level relative to the centre');
+});
+
 test('createUbuPlayerAdapter and UbuPlayerAudioCore provide pitch-preserved WSOLA sync and start-delay telemetry', async () => {
   const workletMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const { UbuPlayerAudioCore } = workletMod;
@@ -130,11 +194,11 @@ test('createUbuPlayerAdapter and UbuPlayerAudioCore provide pitch-preserved WSOL
     inR[i] = 0.85 * Math.cos((2 * Math.PI * 440 * i) / 48000);
   }
   core1x.reset(48000, { seekGen: 1, audioGen: 1 });
-  core1x.push(inL, inR, 48000);
+  core1x.push([inL, inR], 48000);
   core1x.playing = true;
   const outL = new Float32Array(128);
   const outR = new Float32Array(128);
-  core1x.render(outL, outR);
+  core1x.render([outL, outR]);
   const d = core1x.limiterLookahead;
   for (let i = 0; i < d; i++) {
     assert.equal(outL[i], 0);
@@ -158,7 +222,7 @@ test('createUbuPlayerAdapter and UbuPlayerAudioCore provide pitch-preserved WSOL
       toneR[i] = v;
     }
     core.reset(0, { seekGen: 1, audioGen: 1 });
-    core.push(toneL, toneR, 0);
+    core.push([toneL, toneR], 0);
     core.setRate(rate);
     core.playing = true;
 
@@ -169,7 +233,7 @@ test('createUbuPlayerAdapter and UbuPlayerAudioCore provide pitch-preserved WSOL
       const len = Math.min(128, renderedOut.length - off);
       const subL = bufL.subarray(0, len);
       const subR = bufR.subarray(0, len);
-      core.render(subL, subR);
+      core.render([subL, subR]);
       renderedOut.set(subL, off);
     }
 
@@ -975,7 +1039,7 @@ test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B U
     const tone = new Float32Array(twoSec);
     for (let i = 0; i < twoSec; i++) tone[i] = 0.75 * Math.sin((2 * Math.PI * 440 * i) / sr);
     core.reset(0, { seekGen: 1, audioGen: 1 });
-    core.push(tone, tone, 0);
+    core.push([tone, tone], 0);
     core.setRate(1.03);
     core.playing = true;
 
@@ -984,7 +1048,7 @@ test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B U
     const qR = new Float32Array(128);
     for (let off = 0; off < rendered.length; off += 128) {
       const n = Math.min(128, rendered.length - off);
-      core.render(qL.subarray(0, n), qR.subarray(0, n));
+      core.render([qL.subarray(0, n), qR.subarray(0, n)]);
       rendered.set(qL.subarray(0, n), off);
     }
     assert.ok(Math.abs(core.currentMediaSample - sr * 1.03) < sr * 0.03);

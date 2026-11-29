@@ -404,9 +404,9 @@ test('Track 1 Regression Suite', async t => {
               const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
               setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
             } else if (msg.type === 'audioPcm') {
-              if (msg.left.length) {
-                chunksL.push(msg.left);
-                chunksR.push(msg.right);
+              if (msg.channels[0]?.length) {
+                chunksL.push(msg.channels[0]);
+                chunksR.push(msg.channels[1]);
               }
               if (msg.eof) void eng.cleanup().then(resolve);
             } else if (msg.type === 'error') {
@@ -418,7 +418,7 @@ test('Track 1 Regression Suite', async t => {
 
         const core = new UbuPlayerAudioCore({ sampleRate: 48000 });
         core.reset(0, { seekGen: 1, audioGen: 1 });
-        for (let i = 0; i < chunksL.length; i++) core.push(chunksL[i], chunksR[i]);
+        for (let i = 0; i < chunksL.length; i++) core.push([chunksL[i], chunksR[i]]);
         core.eof = true;
         core.playing = true;
 
@@ -427,7 +427,7 @@ test('Track 1 Regression Suite', async t => {
         const qL = new Float32Array(128);
         const qR = new Float32Array(128);
         while (true) {
-          const r = core.render(qL, qR);
+          const r = core.render([qL, qR]);
           if (r.rendered > 0) {
             outL.push(...qL.subarray(0, r.rendered));
             outR.push(...qR.subarray(0, r.rendered));
@@ -483,13 +483,13 @@ test('Track 1 Regression Suite', async t => {
         sineR[i] = sineL[i];
       }
       coreThd.reset(0, { seekGen: 1, audioGen: 1 });
-      coreThd.push(sineL, sineR, 0);
+      coreThd.push([sineL, sineR], 0);
       coreThd.playing = true;
       const rendered = new Float32Array(N);
       const bL = new Float32Array(128);
       const bR = new Float32Array(128);
       for (let off = 0; off + 128 <= N; off += 128) {
-        coreThd.render(bL, bR);
+        coreThd.render([bL, bR]);
         rendered.set(bL, off);
       }
       const d = coreThd.limiterLookahead;
@@ -506,12 +506,12 @@ test('Track 1 Regression Suite', async t => {
       // Verify sample-0 full-scale spike (including < 4 frame input) is clamped below limiter ceiling
       const coreSpike = new UbuPlayerAudioCore({ sampleRate: sr });
       coreSpike.reset(0, { seekGen: 1, audioGen: 1 });
-      coreSpike.push(new Float32Array([2.5, -2.5]), new Float32Array([2.5, -2.5]), 0);
+      coreSpike.push([new Float32Array([2.5, -2.5]), new Float32Array([2.5, -2.5])], 0);
       coreSpike.eof = true;
       coreSpike.playing = true;
       const spikeOutL = new Float32Array(128);
       const spikeOutR = new Float32Array(128);
-      coreSpike.render(spikeOutL, spikeOutR);
+      coreSpike.render([spikeOutL, spikeOutR]);
       let spikeMax = 0;
       for (let i = 0; i < 128; i++) spikeMax = Math.max(spikeMax, Math.abs(spikeOutL[i]), Math.abs(spikeOutR[i]));
       assert.ok(spikeMax > 0.5 && spikeMax <= 0.9772, `Sample-0 spike output peak ${spikeMax} exceeded ceiling`);
@@ -531,7 +531,7 @@ test('Track 1 Regression Suite', async t => {
       }
       const core = new UbuPlayerAudioCore({ sampleRate: sr });
       core.reset(0, { seekGen: 1, audioGen: 1 });
-      core.push(inL, inR, 0);
+      core.push([inL, inR], 0);
       core.playing = true;
 
       const out = new Float32Array(sr * 2);
@@ -540,7 +540,7 @@ test('Track 1 Regression Suite', async t => {
       for (let off = 0; off < out.length; off += 128) {
         if (off === 128 * 40) core.setRate(1.02);
         if (off === 128 * 250) core.setRate(1.0);
-        core.render(qL, qR);
+        core.render([qL, qR]);
         out.set(qL, off);
       }
       const nominalSlope = 0.7 * ((2 * Math.PI * 440) / sr);
@@ -558,12 +558,12 @@ test('Track 1 Regression Suite', async t => {
       const antiR = new Float32Array(inL.length);
       for (let i = 0; i < inL.length; i++) antiR[i] = -inL[i];
       antiCore.reset(0, { seekGen: 1, audioGen: 1 });
-      antiCore.push(inL, antiR, 0);
+      antiCore.push([inL, antiR], 0);
       antiCore.setRate(1.025);
       antiCore.playing = true;
       const antiOut = new Float32Array(sr);
       for (let off = 0; off < sr; off += 128) {
-        antiCore.render(qL, qR);
+        antiCore.render([qL, qR]);
         antiOut.set(qL, off);
       }
       let crossings = 0;
@@ -594,7 +594,7 @@ test('Track 1 Regression Suite', async t => {
             const c = new Uint8Array(gapBuf.subarray(msg.start, Math.min(gapBuf.length, msg.end)));
             setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
           } else if (msg.type === 'audioPcm') {
-            if (msg.left.length) core.push(msg.left, msg.right, msg.startSample);
+            if (msg.channels[0]?.length) core.push(msg.channels, msg.startSample);
             if (msg.eof) void eng.cleanup().then(resolve);
           } else if (msg.type === 'error') {
             void eng.cleanup().then(() => reject(new Error(msg.message)));
@@ -604,7 +604,7 @@ test('Track 1 Regression Suite', async t => {
       });
       let impulseIdx = -1;
       for (let i = 0; i < core.writtenTotal; i++) {
-        if (Math.abs(core.sampleRingL(i)) > 0.05) {
+        if (Math.abs(core.sampleRing(0, i)) > 0.05) {
           impulseIdx = i;
           break;
         }
@@ -627,9 +627,9 @@ test('Track 1 Regression Suite', async t => {
             const c = new Uint8Array(opusBuf.subarray(msg.start, Math.min(opusBuf.length, msg.end)));
             setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
           } else if (msg.type === 'audioPcm') {
-            if (msg.left.length) {
+            if (msg.channels[0]?.length) {
               if (firstStartSample === null) firstStartSample = msg.startSample;
-              opusCore.push(msg.left, msg.right, msg.startSample);
+              opusCore.push(msg.channels, msg.startSample);
             }
             if (msg.eof) void eng.cleanup().then(resolve);
           } else if (msg.type === 'error') {
@@ -641,7 +641,7 @@ test('Track 1 Regression Suite', async t => {
       assert.equal(firstStartSample, 0, 'Opus negative pre-skip should trim so first emitted sample starts at 0');
       let opusImpulseIdx = -1;
       for (let i = 0; i < opusCore.writtenTotal; i++) {
-        if (Math.abs(opusCore.sampleRingL(i)) > 0.05) {
+        if (Math.abs(opusCore.sampleRing(0, i)) > 0.05) {
           opusImpulseIdx = i;
           break;
         }
@@ -663,9 +663,9 @@ test('Track 1 Regression Suite', async t => {
             const c = new Uint8Array(tsBuf.subarray(msg.start, Math.min(tsBuf.length, msg.end)));
             setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
           } else if (msg.type === 'audioPcm') {
-            if (msg.left.length) {
+            if (msg.channels[0]?.length) {
               if (tsFirstSample === null) tsFirstSample = msg.startSample;
-              tsCore.push(msg.left, msg.right, msg.startSample);
+              tsCore.push(msg.channels, msg.startSample);
             }
             if (msg.eof) void eng.cleanup().then(resolve);
           } else if (msg.type === 'error') {

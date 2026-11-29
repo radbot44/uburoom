@@ -30,8 +30,9 @@ export {
  * - Packet-only container demuxing (MKV, MP4/MOV, WebM, MPEG-TS, AVI) via isolated AVFormatContexts
  *   for video, audio, and subtitles sharing one read-ahead block cache (zero fMP4 muxing, zero
  *   synthetic B-frame DTS, zero WASM FLAC/AAC re-encoding).
- * - Direct 48 kHz stereo Float32 PCM audio decode (with discrete 5.1/7.1 Dialogue Boost) streamed
- *   straight to UbuPlayer's AudioWorkletNode over a dedicated MessagePort.
+ * - Direct 48 kHz planar Float32 PCM audio decode, discrete 5.1/7.1 on surround output devices or a
+ *   stereo downmix (with centre-weighted Dialogue Boost) otherwise, streamed straight to
+ *   UbuPlayer's AudioWorkletNode over a dedicated MessagePort.
  * - Hardware WebCodecs VideoDecoder + audio-paced OffscreenCanvas renderer (WebGPU with WebGL2
  *   fallback) implementing libplacebo-equivalent static-peak ITU-R BT.2390 tonemapping and
  *   Dolby Vision Profile 5/7/8 support.
@@ -40,7 +41,12 @@ export {
 const BLOCK_SIZE = 1024 * 1024;
 const MAX_CACHED_BLOCKS = 24;
 const OUT_SAMPLE_RATE = 48000;
-const OUT_CHANNEL_LAYOUT = 0x3; // AV_CH_LAYOUT_STEREO
+const STEREO_LAYOUT = 0x3; // AV_CH_LAYOUT_STEREO
+// Discrete output layouts the player may ask for, in WAVE/Web Audio channel order.
+const SURROUND_LAYOUTS = new Map([
+  [0x60f, { name: '5.1(side)', channels: 6 }], // FL FR FC LFE SL SR (FFmpeg's plain '5.1' is the back layout)
+  [0x63f, { name: '7.1', channels: 8 }], // FL FR FC LFE BL BR SL SR
+]);
 const MAX_VIDEO_PACKET_BYTES = 96 * 1024 * 1024;
 const MAX_DECODER_INFLIGHT = 18;
 const MAX_AUDIO_AHEAD_SECONDS = 18;
@@ -73,6 +79,29 @@ function getSharedLibAV() {
     );
   }
   return sharedLibAVPromise;
+}
+
+/**
+ * Filter graph for discrete surround output. Every speaker keeps its own channel; Dialogue lifts the
+ * centre and eases the surrounds, Night softens the LFE, and both compress all channels together
+ * (linked, so the image never shifts). The worklet's true-peak limiter catches what remains.
+ * @param {{name: string, channels: number}} layout
+ * @param {string} mode
+ * @param {number} sampleRate
+ */
+export function discreteFilterDescription(layout, mode, sampleRate) {
+  const base = `aresample=${sampleRate},aformat=channel_layouts=${layout.name}`;
+  if (mode !== 'dialogue' && mode !== 'night') return base;
+  const gains = Array.from({ length: layout.channels }, (_, c) => {
+    if (mode === 'dialogue') return c === 2 ? 1.414214 : c >= 4 ? 0.707107 : 1;
+    return c === 3 ? 0.5 : 1;
+  });
+  const pan = `pan=${layout.name}|` + gains.map((g, c) => `c${c}=${g === 1 ? '' : g + '*'}c${c}`).join('|');
+  const compressor =
+    mode === 'dialogue'
+      ? 'acompressor=threshold=0.1:ratio=3:knee=4:attack=5:release=200:makeup=2:link=maximum'
+      : 'acompressor=threshold=0.0398:ratio=12:knee=8:attack=3:release=250:makeup=3:link=maximum';
+  return `${base},${pan},${compressor}`;
 }
 
 function defaultMaskForChannels(channels) {
@@ -318,6 +347,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let activeSubStream = null;
   const seenAssEvents = new Set();
   let audioMode = 'normal';
+  let deviceLayout = STEREO_LAYOUT;
   let targetHdr = false;
   let packetInspectMode = false;
 
@@ -530,8 +560,25 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     return out;
   }
 
+  /** Layout sent to the worklet: the device's discrete layout for surround tracks, else stereo. */
+  function activeOutputLayout() {
+    return activeAudioStream && activeAudioStream.channels > 2 && SURROUND_LAYOUTS.has(deviceLayout)
+      ? deviceLayout
+      : STEREO_LAYOUT;
+  }
+
   function surroundDialogueActive() {
-    return Boolean(activeAudioStream && activeAudioStream.channels > 2 && audioMode === 'dialogue');
+    return Boolean(
+      activeAudioStream &&
+      activeAudioStream.channels > 2 &&
+      audioMode === 'dialogue' &&
+      activeOutputLayout() === STEREO_LAYOUT,
+    );
+  }
+
+  function readDeviceLayout(msg) {
+    const layout = Number(msg?.outputLayout);
+    return SURROUND_LAYOUTS.has(layout) ? layout : STEREO_LAYOUT;
   }
 
   async function freeAudioDecoder() {
@@ -588,14 +635,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     const fMask = (await libav.AVFrame_channel_layoutmask(f0)) || defaultMaskForChannels(fCh);
     const srcTbNum = activeAudioStream?.tbNum > 0 ? activeAudioStream.tbNum : 1;
     const srcTbDen = activeAudioStream?.tbDen > 0 ? activeAudioStream.tbDen : fRate;
-    const sig = `${fRate}:${fFmt}:${fMask}:${srcTbNum}/${srcTbDen}:${audioMode}:${outSampleRate}`;
+    const outLayout = fCh > 2 ? activeOutputLayout() : STEREO_LAYOUT;
+    const sig = `${fRate}:${fFmt}:${fMask}:${srcTbNum}/${srcTbDen}:${audioMode}:${outSampleRate}:${outLayout}`;
     if (filterGraph && filterSig === sig) return;
     if (filterGraph) {
       await libav.avfilter_graph_free_js(filterGraph);
       filterGraph = bufSrc = bufSink = 0;
     }
-    const filterDesc =
-      fCh > 2
+    const surround = SURROUND_LAYOUTS.get(outLayout);
+    const filterDesc = surround
+      ? discreteFilterDescription(surround, audioMode, outSampleRate)
+      : fCh > 2
         ? audioMode === 'dialogue'
           ? `aresample=${outSampleRate}:clev=1.414214:slev=0.5:lfe_mix_level=0.5`
           : audioMode === 'night'
@@ -613,7 +663,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       {
         sample_rate: outSampleRate,
         sample_fmt: libav.AV_SAMPLE_FMT_FLTP,
-        channel_layout: OUT_CHANNEL_LAYOUT,
+        channel_layout: outLayout,
       },
     );
     filterGraph = graph[0];
@@ -984,6 +1034,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   async function startPlayback(msg) {
     if (Number(msg.sampleRate) > 0) outSampleRate = Math.round(Number(msg.sampleRate));
     audioMode = ['normal', 'dialogue', 'night'].includes(msg.audioMode) ? msg.audioMode : 'normal';
+    deviceLayout = readDeviceLayout(msg);
     targetHdr = Boolean(msg.targetHdr);
     packetInspectMode = Boolean(msg.packetInspectMode);
     offscreenCanvas = msg.canvas || null;
@@ -1064,6 +1115,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         maxFall: vStream.maxFall,
       },
       surroundDialogueActive: surroundDialogueActive(),
+      outputLayout: activeOutputLayout(),
       selectedAudioId: chosenAudio?.id || null,
       audioTracks: audioStreams.map(({ codecpar, ...pub }) => pub),
       subtitleTracks: subtitleStreams.map(({ codecpar, extradata, ...pub }) => pub),
@@ -1090,6 +1142,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     fileSize = Number(msg.fileSize) || 0;
     if (Number(msg.sampleRate) > 0) outSampleRate = Math.round(Number(msg.sampleRate));
     audioMode = ['normal', 'dialogue', 'night'].includes(msg.audioMode) ? msg.audioMode : 'normal';
+    deviceLayout = readDeviceLayout(msg);
     targetHdr = Boolean(msg.targetHdr);
     packetInspectMode = Boolean(msg.packetInspectMode);
     offscreenCanvas = msg.canvas || null;
@@ -1544,11 +1597,15 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
               const tbDen = (await libav.AVFrame_time_base_den(fPtr)) || outSampleRate;
               ptsSec = (libav.i64tof64(ptsLo, ptsHi) * tbNum) / tbDen - formatOriginSec;
             }
-            const ptrL = await libav.AVFrame_data_a(fPtr, 0);
-            const ptrR = await libav.AVFrame_data_a(fPtr, 1);
-            const l = new Float32Array(await libav.copyout_f32(ptrL, nbSamples));
-            const r = ptrR ? new Float32Array(await libav.copyout_f32(ptrR, nbSamples)) : new Float32Array(l);
-            framesData.push({ l, r, nbSamples, ptsSec });
+            const planeCount = (await libav.AVFrame_ch_layout_nb_channels(fPtr)) || 2;
+            const planes = [];
+            for (let c = 0; c < planeCount; c++) {
+              const ptr = await libav.AVFrame_data_a(fPtr, c);
+              planes.push(
+                ptr ? new Float32Array(await libav.copyout_f32(ptr, nbSamples)) : new Float32Array(planes[0]),
+              );
+            }
+            framesData.push({ planes, nbSamples, ptsSec });
           }
           await libav.av_frame_free_js(fPtr);
         }
@@ -1577,9 +1634,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           }
 
           const chunks = [];
-          let curChunk = { startSample: audioNextSample, leftParts: [], rightParts: [], totalSamples: 0 };
+          let curChunk = { startSample: audioNextSample, parts: [], totalSamples: 0 };
           for (let i = 0; i < framesData.length; i++) {
-            let { l, r, nbSamples, ptsSec } = framesData[i];
+            let { planes, nbSamples, ptsSec } = framesData[i];
             if (i === 0 && audioNextSample === 0 && ptsSec !== undefined && ptsSec < 0 && ptsSec >= -0.25) {
               ptsSec = 0;
             }
@@ -1590,7 +1647,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
                 if (pendingAudioDiscontinuitySec !== null && Math.abs(ptsSec - pendingAudioDiscontinuitySec) <= 0.25) {
                   if (curChunk.totalSamples > 0) chunks.push(curChunk);
                   audioNextSample = Math.round(ptsSec * outSampleRate);
-                  curChunk = { startSample: audioNextSample, leftParts: [], rightParts: [], totalSamples: 0 };
+                  curChunk = { startSample: audioNextSample, parts: [], totalSamples: 0 };
                   pendingAudioDiscontinuitySec = null;
                 } else {
                   pendingAudioDiscontinuitySec = ptsSec;
@@ -1600,18 +1657,16 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
                 if (diffSec > 0.0025) {
                   if (curChunk.totalSamples > 0) chunks.push(curChunk);
                   audioNextSample = Math.round(ptsSec * outSampleRate);
-                  curChunk = { startSample: audioNextSample, leftParts: [], rightParts: [], totalSamples: 0 };
+                  curChunk = { startSample: audioNextSample, parts: [], totalSamples: 0 };
                 } else if (diffSec < -0.0025) {
                   const overlap = Math.min(nbSamples, Math.round(-diffSec * outSampleRate));
                   if (overlap >= nbSamples) continue;
-                  l = l.subarray(overlap);
-                  r = r.subarray(overlap);
-                  nbSamples = l.length;
+                  planes = planes.map(plane => plane.subarray(overlap));
+                  nbSamples = planes[0].length;
                 }
               }
             }
-            curChunk.leftParts.push(l);
-            curChunk.rightParts.push(r);
+            curChunk.parts.push(planes);
             curChunk.totalSamples += nbSamples;
             audioNextSample += nbSamples;
           }
@@ -1619,8 +1674,16 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
           for (let ci = 0; ci < chunks.length; ci++) {
             const chunk = chunks[ci];
-            let leftOut = joinFloatParts(chunk.leftParts, chunk.totalSamples);
-            let rightOut = joinFloatParts(chunk.rightParts, chunk.totalSamples);
+            const planeCount = chunk.parts[0].length;
+            let channelsOut = [];
+            for (let c = 0; c < planeCount; c++) {
+              channelsOut.push(
+                joinFloatParts(
+                  chunk.parts.map(planes => planes[c]),
+                  chunk.totalSamples,
+                ),
+              );
+            }
             let outStartSample = chunk.startSample;
             let outSamples = chunk.totalSamples;
 
@@ -1630,8 +1693,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
                 outStartSample = chunk.startSample + trim;
                 outSamples = chunk.totalSamples - trim;
                 if (outSamples > 0 && trim > 0) {
-                  leftOut = leftOut.slice(trim);
-                  rightOut = rightOut.slice(trim);
+                  channelsOut = channelsOut.map(plane => plane.slice(trim));
                 }
               }
               if (chunk.startSample + chunk.totalSamples >= audioTrimBeforeSample) {
@@ -1650,11 +1712,10 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
                     seekGen: curSeekGen,
                     audioGen: curAudioGen,
                     startSample: outStartSample,
-                    left: leftOut,
-                    right: rightOut,
+                    channels: channelsOut,
                     eof: chunkEof,
                   },
-                  [leftOut.buffer, rightOut.buffer],
+                  channelsOut.map(plane => plane.buffer),
                 );
               } else {
                 postMessageFn(
@@ -1665,12 +1726,11 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
                     startSample: outStartSample,
                     sampleRate: outSampleRate,
                     samples: outSamples,
-                    left: leftOut,
-                    right: rightOut,
+                    channels: channelsOut,
                     bufferedUntil: audioDemuxUntil,
                     eof: chunkEof,
                   },
-                  [leftOut.buffer, rightOut.buffer],
+                  channelsOut.map(plane => plane.buffer),
                 );
               }
             }
@@ -1695,8 +1755,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             startSample: audioNextSample ?? Math.round(bufferedStart * outSampleRate),
             sampleRate: outSampleRate,
             samples: 0,
-            left: new Float32Array(0),
-            right: new Float32Array(0),
+            channels: [],
             bufferedUntil: audioDemuxUntil,
             eof: true,
           });
@@ -1858,9 +1917,10 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   }
 
   function attachAudioPort(port) {
-    if (audioPort) {
+    if (audioPort && audioPort !== port) {
       try {
         audioPort.onmessage = null;
+        audioPort.close?.();
       } catch {}
     }
     audioPort = port;
@@ -2003,6 +2063,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             audioGen: msg.audioGen,
             selectedAudioId: nextAudio?.id || null,
             surroundDialogueActive: surroundDialogueActive(),
+            outputLayout: activeOutputLayout(),
           });
         } catch (err) {
           if (!closed) postMessageFn({ type: 'error', message: err?.message || 'Audio track switch failed.' });
@@ -2010,11 +2071,15 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       }).then(() => pumpLoop());
       return;
     }
-    if (msg.type === 'setAudioMode') {
-      // Glitch-free audio mode update: rebuilds only the audio filter graph and seeks aFmtCtx to playhead, never video!
+    if (msg.type === 'setAudioProcessing') {
+      // Glitch-free audio mode or output layout update: rebuilds only the audio filter graph (and,
+      // with a new worklet, its port) and seeks aFmtCtx to playhead, never video!
       const nextMode = ['normal', 'dialogue', 'night'].includes(msg.mode) ? msg.mode : 'normal';
-      if (nextMode === audioMode) return;
+      const nextLayout = readDeviceLayout(msg);
+      const nextPort = ports?.[0] || msg.audioPort || null;
       audioMode = nextMode;
+      deviceLayout = nextLayout;
+      if (nextPort) attachAudioPort(nextPort);
       audioGen = msg.audioGen ?? audioGen;
       void enqueue(async () => {
         try {
@@ -2042,6 +2107,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             type: 'audioModeApplied',
             audioMode,
             surroundDialogueActive: surroundDialogueActive(),
+            outputLayout: activeOutputLayout(),
           });
         } catch (err) {
           if (!closed) postMessageFn({ type: 'error', message: err?.message || 'Audio mode update failed.' });

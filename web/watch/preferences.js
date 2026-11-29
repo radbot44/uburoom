@@ -3,6 +3,7 @@ import * as uburoomControls from '../watch-controls.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import { subtitleRenderers } from '../subtitle-renderers.js';
 import { normalizeSubtitleOffset } from '../watch-subtitles.js';
+import { speakerLayoutFor, speakerLayoutLabel } from '../ubuplayer.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -92,6 +93,7 @@ export function mount(host, deps) {
     plexWatchState: false,
     discordRichPresence: false,
     audioMode: 'normal',
+    audioOutput: 'auto',
     hdrMode: 'auto',
   };
   try {
@@ -110,6 +112,8 @@ export function mount(host, deps) {
         store.preferences.playerPreferences.discordRichPresence = saved.discordRichPresence;
       if (['normal', 'dialogue', 'night'].includes(saved.audioMode))
         store.preferences.playerPreferences.audioMode = saved.audioMode;
+      if (['auto', 'stereo'].includes(saved.audioOutput))
+        store.preferences.playerPreferences.audioOutput = saved.audioOutput;
       if (['auto', 'hdr', 'sdr'].includes(saved.hdrMode)) store.preferences.playerPreferences.hdrMode = saved.hdrMode;
       if (uburoom.validQuality(saved.quality))
         store.preferences.playerPreferences.quality = uburoom.qualityId(saved.quality);
@@ -420,7 +424,22 @@ export function mount(host, deps) {
       makeupGainNode.gain.setValueAtTime(1.35, now);
     }
   }
+  function renderAudioOutput() {
+    const select = $('audio-output');
+    const hint = $('audio-output-hint');
+    if (!select || !hint) return;
+    const preference = store.preferences.playerPreferences.audioOutput || 'auto';
+    if (select.value !== preference) select.value = preference;
+    if (preference === 'stereo') {
+      hint.textContent = 'Surround tracks are mixed down to two speakers.';
+      return;
+    }
+    const device = audioContext ? speakerLayoutLabel(speakerLayoutFor(audioContext)) : '';
+    hint.textContent =
+      'Surround tracks play on every speaker this device has.' + (device ? ' This device: ' + device + '.' : '');
+  }
   function applyAudioMode(mode) {
+    renderAudioOutput();
     const targetMode = ['normal', 'dialogue', 'night'].includes(mode)
       ? mode
       : store.preferences.playerPreferences.audioMode || 'normal';
@@ -493,10 +512,17 @@ export function mount(host, deps) {
   syncButtonGroup('subtitle-size', 'subtitle-size-group');
   syncButtonGroup('subtitle-position', 'subtitle-position-group');
   syncButtonGroup('audio-mode', 'audio-mode-group');
+  syncButtonGroup('audio-output', 'audio-output-group');
   syncButtonGroup('hdr-mode', 'hdr-mode-group');
   applySubtitleAppearance();
   applyAudioMode(store.preferences.playerPreferences.audioMode);
   renderUbuPlayerSetting();
+  $('audio-output')?.addEventListener('change', () => {
+    const next = $('audio-output').value === 'stereo' ? 'stereo' : 'auto';
+    savePlayerPreferences({ audioOutput: next });
+    store.stream.ubuplayer?.setAudioOutput?.(next);
+    renderAudioOutput();
+  });
   $('audio-mode')?.addEventListener('change', () => {
     const next = $('audio-mode').value;
     savePlayerPreferences({ audioMode: next });

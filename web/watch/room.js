@@ -554,6 +554,7 @@ export function mount(host, deps) {
                       downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,
                       audioId: next.tracks?.audioId,
                       audioMode: store.preferences.playerPreferences?.audioMode || 'normal',
+                      audioOutput: store.preferences.playerPreferences?.audioOutput || 'auto',
                       onAudioStateChange: () => {
                         deps.applyAudioMode?.();
                         deps.renderTracks?.();
@@ -751,6 +752,7 @@ export function mount(host, deps) {
                     downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,
                     audioId: next.tracks?.audioId,
                     audioMode: store.preferences.playerPreferences?.audioMode || 'normal',
+                    audioOutput: store.preferences.playerPreferences?.audioOutput || 'auto',
                     onAudioStateChange: () => {
                       deps.applyAudioMode?.();
                       deps.renderTracks?.();

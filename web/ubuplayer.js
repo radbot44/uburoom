@@ -13,6 +13,56 @@ const SAMPLE_RATE = 48000;
 const PROBE_TIMEOUT_MS = 15000;
 const PREPARED_WORKER_TTL_MS = 30000;
 const workletModulesLoaded = new WeakMap();
+const STEREO_LAYOUT = 0x3;
+const LAYOUT_5_1 = 0x60f; // FL FR FC LFE SL SR
+const LAYOUT_7_1 = 0x63f; // FL FR FC LFE BL BR SL SR
+const LAYOUT_CHANNELS = new Map([
+  [STEREO_LAYOUT, 2],
+  [LAYOUT_5_1, 6],
+  [LAYOUT_7_1, 8],
+]);
+// Players currently holding each context's destination at a discrete surround channel count.
+const destinationClaims = new WeakMap();
+
+/**
+ * Speaker layout UbuPlayer sends to this context's output: the device's own 5.1 or 7.1 for
+ * `auto`, stereo for `stereo` or for devices that report fewer than six channels.
+ * @param {BaseAudioContext | null | undefined} audioContext
+ * @param {string} [preference]
+ */
+export function speakerLayoutFor(audioContext, preference = 'auto') {
+  if (preference === 'stereo') return STEREO_LAYOUT;
+  const max = Number(audioContext?.destination?.maxChannelCount) || 2;
+  return max >= 8 ? LAYOUT_7_1 : max >= 6 ? LAYOUT_5_1 : STEREO_LAYOUT;
+}
+
+/** Plain speaker label (`Stereo`, `5.1`, `7.1`) for a layout. */
+export function speakerLayoutLabel(layout) {
+  return layout === LAYOUT_7_1 ? '7.1' : layout === LAYOUT_5_1 ? '5.1' : 'Stereo';
+}
+
+/** Hold the destination at `channels` discrete channels; restored when the last holder releases. */
+function claimDestination(audioContext, channels) {
+  const dest = audioContext.destination;
+  let claim = destinationClaims.get(audioContext);
+  if (!claim) {
+    claim = { holders: 0, channelCount: dest.channelCount, channelInterpretation: dest.channelInterpretation };
+    destinationClaims.set(audioContext, claim);
+  }
+  dest.channelCount = channels;
+  dest.channelInterpretation = 'discrete';
+  claim.holders++;
+}
+
+function releaseDestination(audioContext) {
+  const claim = destinationClaims.get(audioContext);
+  if (!claim || --claim.holders > 0) return;
+  destinationClaims.delete(audioContext);
+  try {
+    audioContext.destination.channelCount = claim.channelCount;
+    audioContext.destination.channelInterpretation = claim.channelInterpretation;
+  } catch {}
+}
 
 function createAbortError() {
   if (typeof DOMException === 'function') return new DOMException('Aborted', 'AbortError');
@@ -484,16 +534,25 @@ export class UbuPlayer {
     this.selectedAudioId = options.audioId || null;
     this.selectedSubtitleId = options.subtitleId || null;
     this.audioMode = ['normal', 'dialogue', 'night'].includes(options.audioMode) ? options.audioMode : 'normal';
+    this.audioOutput = options.audioOutput === 'stereo' ? 'stereo' : 'auto';
     this.targetHdr = Boolean(options.targetHdr);
     this.surroundDialogueActive = false;
+    // Layout of the worklet node and the destination it feeds; activeOutputLayout is what the
+    // current track actually plays as (stereo tracks stay stereo on surround speakers).
+    this.outputLayout = STEREO_LAYOUT;
+    this.activeOutputLayout = STEREO_LAYOUT;
+    this.claimedDestination = false;
     this.audioPassthrough = false;
 
     // Master audio clock state anchored to AudioContext.getOutputTimestamp()
     this.audioContext = options.audioContext || null;
     this.ownsAudioContext = false;
+    // Stereo output goes through the page's audio chain (and its latency); discrete surround goes
+    // straight to the destination, since that chain's compressor is stereo-only.
     this.audioDestination = options.audioDestination || null;
-    this.downstreamAudioLatencySec =
+    this.chainLatencySec =
       Number(options.downstreamAudioLatencySec) > 0 ? Number(options.downstreamAudioLatencySec) : 0;
+    this.downstreamAudioLatencySec = this.chainLatencySec;
     this.workletNode = null;
     this.anchorMediaTime = Math.max(0, Number(target?.()) || 0);
     this.anchorContextTime = null;
@@ -712,28 +771,62 @@ export class UbuPlayer {
     }
     await ensureWorkletModule(this.audioContext);
     if (this.destroyed || this.abort.signal.aborted) return null;
-    const node = new AudioWorkletNode(this.audioContext, 'ubuplayer-worklet', {
+    return this.createWorkletNode(speakerLayoutFor(this.audioContext, this.audioOutput));
+  }
+
+  /**
+   * Build the worklet node for `layout`, replacing any current one, and return the worker's end
+   * of its PCM port. Falls back to stereo if the destination refuses the surround channel count.
+   */
+  createWorkletNode(layout) {
+    const ctx = /** @type {AudioContext} */ (this.audioContext);
+    const surround = layout !== STEREO_LAYOUT;
+    if (surround && !this.claimedDestination) {
+      try {
+        claimDestination(ctx, LAYOUT_CHANNELS.get(layout) || 2);
+        this.claimedDestination = true;
+      } catch {
+        layout = STEREO_LAYOUT;
+      }
+    } else if (surround) {
+      ctx.destination.channelCount = LAYOUT_CHANNELS.get(layout) || 2;
+    }
+    if (layout === STEREO_LAYOUT && this.claimedDestination) {
+      releaseDestination(ctx);
+      this.claimedDestination = false;
+    }
+    const channels = LAYOUT_CHANNELS.get(layout) || 2;
+    const node = new AudioWorkletNode(ctx, 'ubuplayer-worklet', {
       numberOfInputs: 0,
       numberOfOutputs: 1,
-      outputChannelCount: [2],
-      processorOptions: { sampleRate: this.audioContext.sampleRate || SAMPLE_RATE },
+      outputChannelCount: [channels],
+      channelCount: channels,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'discrete',
+      processorOptions: { sampleRate: ctx.sampleRate || SAMPLE_RATE },
     });
-    if (this.destroyed || this.abort.signal.aborted) {
-      try {
-        node.port.close?.();
-        node.disconnect();
-      } catch {}
-      return null;
-    }
-    const dest = this.audioDestination || this.audioContext.destination;
-    node.connect(dest);
+    this.disconnectWorkletNode();
+    node.connect(layout === STEREO_LAYOUT ? this.audioDestination || ctx.destination : ctx.destination);
     node.port.onmessage = ev => this.handleWorkletMessage(ev.data);
     node.port.postMessage({ type: 'volume', volume: this._volume, muted: this._muted });
     node.port.postMessage({ type: 'rate', rate: this._playbackRate });
     this.workletNode = node;
+    this.outputLayout = layout;
+    this.downstreamAudioLatencySec = layout === STEREO_LAYOUT ? this.chainLatencySec : 0;
     const channel = new MessageChannel();
     node.port.postMessage({ type: 'attachWorkerPort' }, [channel.port1]);
     return channel.port2;
+  }
+
+  disconnectWorkletNode() {
+    if (!this.workletNode) return;
+    try {
+      this.workletNode.port.postMessage({ type: 'pause' });
+      this.workletNode.port.onmessage = null;
+      this.workletNode.port.close?.();
+      this.workletNode.disconnect();
+    } catch {}
+    this.workletNode = null;
   }
 
   async start() {
@@ -792,6 +885,7 @@ export class UbuPlayer {
         ...(claimed ? {} : { fileSize, initialBytes: initialBytes.buffer }),
         duration: Number.isFinite(this._duration) ? this._duration : 0,
         audioMode: this.audioMode,
+        outputLayout: this.outputLayout,
         targetHdr: this.targetHdr,
         audioId: this.selectedAudioId,
         serverAudioIds: this.options.serverAudioIds,
@@ -949,6 +1043,7 @@ export class UbuPlayer {
       this.hasAudioTrack = Boolean(msg.selectedAudioId && msg.audioTracks?.length > 0);
       this.selectedAudioId = msg.selectedAudioId;
       this.surroundDialogueActive = Boolean(msg.surroundDialogueActive);
+      this.activeOutputLayout = LAYOUT_CHANNELS.has(msg.outputLayout) ? msg.outputLayout : STEREO_LAYOUT;
       this.metadata = {
         duration: msg.duration,
         rendererBackend: msg.rendererBackend,
@@ -1049,11 +1144,13 @@ export class UbuPlayer {
       if (msg.audioGen !== this.audioGen) return;
       this.selectedAudioId = msg.selectedAudioId;
       this.surroundDialogueActive = Boolean(msg.surroundDialogueActive);
+      this.activeOutputLayout = LAYOUT_CHANNELS.has(msg.outputLayout) ? msg.outputLayout : STEREO_LAYOUT;
       this.options.onAudioStateChange?.();
       return;
     }
     if (msg.type === 'audioModeApplied') {
       this.surroundDialogueActive = Boolean(msg.surroundDialogueActive);
+      this.activeOutputLayout = LAYOUT_CHANNELS.has(msg.outputLayout) ? msg.outputLayout : STEREO_LAYOUT;
       this.options.onAudioStateChange?.();
       return;
     }
@@ -1339,14 +1436,36 @@ export class UbuPlayer {
     const nextMode = ['normal', 'dialogue', 'night'].includes(mode) ? mode : 'normal';
     if (this.destroyed || nextMode === this.audioMode) return;
     this.audioMode = nextMode;
+    this.applyAudioProcessing();
+  }
+
+  /** Switch between the device's surround layout (`auto`) and a stereo downmix, in place. */
+  setAudioOutput(preference) {
+    const next = preference === 'stereo' ? 'stereo' : 'auto';
+    if (this.destroyed || next === this.audioOutput) return;
+    this.audioOutput = next;
+    // Before the worker starts, the next start reads audioOutput; a new port now would be orphaned.
+    if (!this.workletNode || !this.worker || !this.audioContext) return;
+    const layout = speakerLayoutFor(this.audioContext, next);
+    if (layout === this.outputLayout) return;
+    this.applyAudioProcessing(this.createWorkletNode(layout));
+  }
+
+  /** Re-decode audio from the playhead with the current mode and layout (and a new worklet port). */
+  applyAudioProcessing(audioPort = null) {
     if (!this.worker) return;
     const { aGen, targetPos } = this.beginAudioSwitch();
-    this.worker.postMessage({
-      type: 'setAudioMode',
-      mode: nextMode,
-      audioGen: aGen,
-      time: targetPos,
-    });
+    this.worker.postMessage(
+      {
+        type: 'setAudioProcessing',
+        mode: this.audioMode,
+        outputLayout: this.outputLayout,
+        audioGen: aGen,
+        time: targetPos,
+        ...(audioPort ? { audioPort } : {}),
+      },
+      audioPort ? [audioPort] : [],
+    );
   }
 
   setHdrTarget(wantHdr) {
@@ -1391,14 +1510,10 @@ export class UbuPlayer {
     this.reader?.abort();
     this.frameCallbacks.clear();
     this.listeners.clear();
-    if (this.workletNode) {
-      try {
-        this.workletNode.port.postMessage({ type: 'pause' });
-        this.workletNode.port.onmessage = null;
-        this.workletNode.port.close?.();
-        this.workletNode.disconnect();
-      } catch {}
-      this.workletNode = null;
+    this.disconnectWorkletNode();
+    if (this.claimedDestination && this.audioContext) {
+      releaseDestination(this.audioContext);
+      this.claimedDestination = false;
     }
     if (this.ownsAudioContext && this.audioContext) {
       try {
