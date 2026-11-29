@@ -368,7 +368,8 @@ async function startSetup({
       if (data.action === 'add') return wizard.sources.add(data);
       if (data.action === 'update') return wizard.sources.update(data);
       if (data.action === 'remove') return wizard.sources.remove(data);
-      throw fail('Choose add, update or remove');
+      if (data.action === 'reorder') return wizard.sources.reorder(data);
+      throw fail('Choose add, update, remove or reorder');
     },
     'GET /setup/api/access': () => wizard.access.view(),
     'POST /setup/api/access': data => wizard.access.set(data),

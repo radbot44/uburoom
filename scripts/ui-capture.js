@@ -210,17 +210,29 @@ async function captureBrowser(name, out, only) {
     await capture(host, 'room-empty', {});
 
     // Synchronization video, paused at a fixed position, with two queued items.
-    // The sync test video is on Libraries home only in Admin mode.
+    // The sync test video is on Libraries home only in Admin mode (toggled inside Account).
+    await run(host, pressId('identity'));
+    await until(host, shown('#account-content') + ' && ' + shown('#admin-mode'), 'Account dialog for Admin mode');
     await run(host, pressId('admin-mode'));
+    await until(host, attr('#admin-mode', 'aria-checked') + '==="true"', 'Admin mode on');
+    await run(host, pressId('account-close'));
     await until(
       host,
-      attr('#admin-mode', 'aria-checked') + '==="true" && ' + shown('.library-home-card[data-play=demo]'),
+      '!' + isOpen('#account-dialog') + ' && ' + shown('.library-home-card[data-play=demo]'),
       'Synchronization video',
     );
     await run(host, dom.q('.library-home-card[data-play=demo]') + '.click();true');
     await until(host, attr('#player-play', 'aria-label') + '==="Pause"', 'Media plays');
+    await run(host, pressId('identity'));
+    await until(
+      host,
+      shown('#account-content') + ' && ' + shown('#admin-mode') + ' && !document.querySelector("#admin-mode").disabled',
+      'Account dialog to disable Admin mode',
+    );
     await run(host, pressId('admin-mode'));
     await until(host, attr('#admin-mode', 'aria-checked') + '==="false"', 'Admin mode off');
+    await run(host, pressId('account-close'));
+    await until(host, '!' + isOpen('#account-dialog'), 'Account dialog closed');
     await run(host, pressId('player-play'));
     await until(host, attr('#player-play', 'aria-label') + '==="Play"', 'Media paused');
     await run(host, choose('timeline', '17'));

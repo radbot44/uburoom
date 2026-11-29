@@ -116,6 +116,22 @@ function editableSettings(config) {
   );
 }
 
+/** Whether saved editable settings and sources match the currently running server config. */
+function sameRuntime(runningConfig, savedConfig) {
+  if (!runningConfig || !savedConfig) return true;
+  const a = editableSettings(runningConfig);
+  const b = editableSettings(savedConfig);
+  const norm = (key, value) =>
+    key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
+      ? [...value].sort()
+      : value;
+  for (const key of EDITABLE) {
+    if (JSON.stringify(norm(key, a[key])) !== JSON.stringify(norm(key, b[key]))) return false;
+  }
+  if ((runningConfig.serverPassword || '') !== (savedConfig.serverPassword || '')) return false;
+  return JSON.stringify(runningConfig.sources || []) === JSON.stringify(savedConfig.sources || []);
+}
+
 /** Non-secret context for the Access tab: member-capable sources, Discord readiness, and operator sign-in coverage. */
 function accessContext(config, { verifiedIdentities, pinnedSourceId } = {}) {
   const sources = (config.sources || [])
@@ -438,6 +454,20 @@ function proposedSources(original, change, file) {
       const at = members.items.findIndex(item => YAML.isScalar(item) && item.value === change.id);
       if (at >= 0) members.items.splice(at, 1);
     }
+  } else if (change.action === 'reorder') {
+    if (!Array.isArray(change.ids) || !list) throw failure('CONFIG_INVALID');
+    const byId = new Map();
+    for (const item of list.items) {
+      if (YAML.isMap(item) && typeof item.get('id') === 'string') byId.set(item.get('id'), item);
+    }
+    if (
+      change.ids.length !== list.items.length ||
+      byId.size !== list.items.length ||
+      new Set(change.ids).size !== change.ids.length ||
+      change.ids.some(id => !byId.has(id))
+    )
+      throw failure('CONFIG_INVALID');
+    list.items = change.ids.map(id => byId.get(id));
   } else throw failure('CONFIG_INVALID');
   const next = serializeYaml(doc, source, { flowCollectionPadding: false });
   const bytes = Buffer.from(next, 'utf8');
@@ -604,6 +634,7 @@ function createConfigEditor(selectedPath = configPath(), { logger } = {}) {
           revision: original.revision,
           settings: editableSettings(config),
           access: accessContext(config, options),
+          ...(options?.runningConfig ? { restartPending: !sameRuntime(options.runningConfig, config) } : {}),
         };
       });
     },

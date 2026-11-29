@@ -263,7 +263,7 @@
       .quiet,
       .primary,
       .solid-button,
-      .admin-toggle,
+      .server-settings-trigger,
       .watch-control,
       .watch-switch-pill,
       .library-key,
@@ -308,7 +308,6 @@
       [aria-pressed='true'],
       [aria-current='true'],
       [aria-current='page'],
-      .admin-toggle[aria-checked='true'],
       .room-permission-button[aria-pressed='true'],
       .poll-option-winner,
       .library-tile.selected

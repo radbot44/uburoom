@@ -339,7 +339,11 @@ class Jellyfin {
   }
   /** The libraries this source offers, as the library home lists them. */
   async libraries() {
-    const items = (await this.userViews()).filter(item => !this.offered || this.offered.has(item.id));
+    let items = (await this.userViews()).filter(item => !this.offered || this.offered.has(item.id));
+    if (this.offered) {
+      const order = new Map([...this.offered].map((id, i) => [id, i]));
+      items = [...items].sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    }
     this.views = new Map(items.map(item => [item.id, item.mediaType]));
     return items;
   }

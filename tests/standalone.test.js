@@ -762,3 +762,120 @@ test(
     }
   },
 );
+
+test('startServer() supports unsupervised in-process restart with config validation and fresh bootId', async t => {
+  const { startServer } = require('../server/start');
+  const { loadConfig } = require('../server/config');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-inproc-restart-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort();
+  const certDir = path.join(dir, 'certs');
+  fs.mkdirSync(certDir, { recursive: true });
+  const { certPem, keyPem } = createCertificate();
+  fs.writeFileSync(path.join(certDir, 'cert.pem'), certPem);
+  fs.writeFileSync(path.join(certDir, 'key.pem'), keyPem);
+  const configFile = path.join(dir, 'config.yaml');
+  const writeCfg = maxOpen =>
+    fs.writeFileSync(
+      configFile,
+      [
+        'server:',
+        "  host: '127.0.0.1'",
+        `  port: ${port}`,
+        `  public_url: 'https://localhost:${port}'`,
+        "  tls_cert: 'certs/cert.pem'",
+        "  tls_key: 'certs/key.pem'",
+        'operator:',
+        "  identities: ['uburoom:op-inproc']",
+        'access:',
+        '  accounts: true',
+        '  discord_server: false',
+        '  source_members: []',
+        '  password: false',
+        'guests:',
+        '  enabled: false',
+        'rooms:',
+        `  max_open: ${maxOpen}`,
+        'sources: []',
+        'storage:',
+        "  data_directory: 'data'",
+        `  credential_key_file: '${path.join(dir, 'keys', 'credentials.key').replace(/\\/g, '/')}'`,
+        'logging:',
+        "  level: 'error'",
+        '  requests: false',
+        "  file: ''",
+      ].join('\n'),
+    );
+  writeCfg(4);
+  const initialConfig = loadConfig(configFile, []);
+  let restartedHandle = null;
+  let resolveRestarted;
+  const restartedPromise = new Promise(resolve => {
+    resolveRestarted = resolve;
+  });
+  const initial = await startServer(initialConfig, {
+    logger: silentLogger,
+    signals: false,
+    botStarter: async () => undefined,
+    configFile,
+    args: [],
+    onRestarted: next => {
+      restartedHandle = next;
+      resolveRestarted(next);
+    },
+  });
+  t.after(async () => {
+    await (restartedHandle || initial).stop({ exitProcess: false });
+  });
+
+  await initial.app.uburoomAccounts.createFirst({
+    username: 'operator',
+    name: 'Operator',
+    password: 'operator password 1',
+    subject: 'op-inproc',
+  });
+  await initial.app.registry.flush();
+
+  const browser = client(`https://localhost:${port}`);
+  assert.equal(
+    (await browser.post('/api/uburoom-accounts/sign-in', { username: 'operator', password: 'operator password 1' }))
+      .status,
+    200,
+  );
+  const me = (await browser.request('/api/me')).body;
+  assert.equal(me.serverOperator, true);
+  const running = (await browser.request('/api/operator/settings')).body;
+  assert.equal(running.canRestart, true);
+  assert.equal(running.settings.rooms.limits.maxOpen, 4);
+  const beforeSaved = (await browser.request('/api/operator/settings/saved')).body;
+  assert.equal(beforeSaved.restartPending, false);
+
+  // Edit config.yaml to a new value; saved settings reports restartPending: true.
+  writeCfg(9);
+  const afterEditSaved = (await browser.request('/api/operator/settings/saved')).body;
+  assert.equal(afterEditSaved.restartPending, true);
+
+  const beforeHealth = (await browser.request('/health')).body;
+  const restartRes = await browser.post('/api/operator/restart', {}, { 'x-csrf-token': me.csrf });
+  assert.equal(restartRes.status, 202);
+  assert.equal(restartRes.body.bootId, beforeHealth.bootId);
+
+  await restartedPromise;
+  const afterHealth = (await browser.request('/health')).body;
+  assert.ok(afterHealth.bootId && afterHealth.bootId !== beforeHealth.bootId, 'in-process restart creates new bootId');
+
+  const afterBrowser = client(`https://localhost:${port}`);
+  assert.equal(
+    (
+      await afterBrowser.post('/api/uburoom-accounts/sign-in', {
+        username: 'operator',
+        password: 'operator password 1',
+      })
+    ).status,
+    200,
+  );
+  const afterRunning = (await afterBrowser.request('/api/operator/settings')).body;
+  assert.equal(afterRunning.settings.rooms.limits.maxOpen, 9);
+  const afterRestartSaved = (await afterBrowser.request('/api/operator/settings/saved')).body;
+  assert.equal(afterRestartSaved.restartPending, false);
+});

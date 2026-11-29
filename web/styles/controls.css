@@ -267,7 +267,7 @@
   .chips button[aria-pressed='true'] {
     color: var(--on-primary);
   }
-  .admin-toggle {
+  .server-settings-trigger {
     display: grid;
     place-items: center;
     background: var(--elevated);
@@ -279,11 +279,10 @@
     border-radius: var(--radius-8);
     flex-shrink: 0;
   }
-  .admin-toggle[aria-checked='true'] {
-    background: var(--primary);
-    color: var(--on-primary);
+  .server-settings-trigger:hover:not(:disabled) {
+    color: var(--text);
   }
-  .admin-toggle svg {
+  .server-settings-trigger svg {
     width: 18px;
     height: 18px;
     fill: none;

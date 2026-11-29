@@ -44,7 +44,20 @@ async function listen(server, port, host, retries) {
  * @param {{logger: any, setupHandoff?: any, botStarter?: typeof startBot, signals?: boolean, appOptions?: any}} options -
  *   `appOptions` passes services to the app (tests)
  */
-async function startServer(config, { logger, setupHandoff, botStarter = startBot, signals = true, appOptions = {} }) {
+async function startServer(
+  config,
+  {
+    logger,
+    setupHandoff,
+    botStarter = startBot,
+    signals = true,
+    appOptions = {},
+    configFile,
+    args = [],
+    retryListen = false,
+    onRestarted,
+  },
+) {
   // Behind a trusted proxy (server.listen: 'http-proxy') uburoom speaks plain HTTP and needs no certificate.
   const readTls = (file, kind) => {
     try {
@@ -62,17 +75,29 @@ async function startServer(config, { logger, setupHandoff, botStarter = startBot
     config.listen === 'http-proxy'
       ? undefined
       : { cert: readTls(config.tlsCert, 'certificate'), key: readTls(config.tlsKey, 'private key') };
+  const inProcessRestart = !process.send && Boolean(configFile);
+  const validateRestart = inProcessRestart
+    ? () => {
+        const next = loadConfig(configFile, args);
+        if (next.listen !== 'http-proxy') {
+          readTls(next.tlsCert, 'certificate');
+          readTls(next.tlsKey, 'private key');
+        }
+      }
+    : undefined;
   let requestRestart;
   const app = createApp(config, {
     ...appOptions,
     logger,
     tls,
     setupHandoff,
+    validateRestart: appOptions.validateRestart || validateRestart,
     onRestart: appOptions.onRestart || (() => requestRestart?.()),
+    canRestart: appOptions.canRestart ?? (Boolean(process.send) || inProcessRestart),
   });
   try {
     await app.completeSetup();
-    await listen(app.server, config.port, config.host, setupHandoff ? 30 : 0);
+    await listen(app.server, config.port, config.host, setupHandoff || retryListen ? 30 : 0);
   } catch (error) {
     try {
       await app.close();
@@ -112,10 +137,16 @@ async function startServer(config, { logger, setupHandoff, botStarter = startBot
     retry,
     stopped = false;
   let onIpcMessage = null;
-  async function stop({ exitCode: requestedExitCode = 0 } = {}) {
+  const onSigInt = () => void stop();
+  const onSigTerm = () => void stop();
+  async function stop({ exitCode: requestedExitCode = 0, exitProcess = signals } = {}) {
     if (stopped) return;
     stopped = true;
-    if (onIpcMessage) process.off('message', onIpcMessage);
+    if (signals) {
+      process.off('SIGINT', onSigInt);
+      process.off('SIGTERM', onSigTerm);
+      if (onIpcMessage) process.off('message', onIpcMessage);
+    }
     clearTimeout(retry);
     // Hard-exit beyond Watch.close()'s 35s mediaDrainMs so a stuck dependency cannot wedge shutdown forever.
     const forceExit = setTimeout(() => {
@@ -136,19 +167,44 @@ async function startServer(config, { logger, setupHandoff, botStarter = startBot
       logger.error('Server', 'Shutdown failed: ' + (error?.message || error));
     } finally {
       clearTimeout(forceExit);
-      if (signals) {
+      if (exitProcess) {
         try {
           await logger.close();
         } catch {
           exitCode = 1;
         }
         process.exit(exitCode);
+      } else {
+        await logger.close?.().catch(() => {});
       }
     }
   }
   requestRestart = () => {
     logger.info('Server', 'Restart requested by server operator.');
-    void stop({ exitCode: 75 });
+    if (!inProcessRestart) {
+      void stop({ exitCode: 75 });
+      return;
+    }
+    void (async () => {
+      try {
+        await stop({ exitCode: 75, exitProcess: false });
+        const nextConfig = loadConfig(configFile, args);
+        const next = await startServer(nextConfig, {
+          logger: new Logger(nextConfig.logging),
+          botStarter,
+          signals,
+          appOptions,
+          configFile,
+          args,
+          retryListen: true,
+          onRestarted,
+        });
+        onRestarted?.(next);
+      } catch (error) {
+        process.stderr.write(`[uburoom] Restart failed: ${error?.message || error}\n`);
+        if (signals) process.exit(1);
+      }
+    })();
   };
   onIpcMessage = message => {
     if (!message || typeof message !== 'object') return;
@@ -161,8 +217,8 @@ async function startServer(config, { logger, setupHandoff, botStarter = startBot
     }
   };
   if (signals) {
-    process.once('SIGINT', () => void stop());
-    process.once('SIGTERM', () => void stop());
+    process.once('SIGINT', onSigInt);
+    process.once('SIGTERM', onSigTerm);
     process.on('message', onIpcMessage);
   }
   async function connect() {
@@ -239,6 +295,8 @@ async function startWithSetup({ configFile, args = [], logger, setup = {}, signa
           signals,
           botStarter,
           appOptions,
+          configFile,
+          args,
         });
         resolveStarted(normal);
         return normal;
@@ -270,7 +328,7 @@ async function run(args = process.argv.slice(2)) {
     return;
   }
   const config = loadConfig(configFile, args);
-  await startServer(config, { logger: new Logger(config.logging) });
+  await startServer(config, { logger: new Logger(config.logging), configFile, args });
 }
 
 module.exports = { run, startServer, startWithSetup };

@@ -3,6 +3,9 @@
  * once it has sent it. Step 3 drives each source type's own setup steps, as Server settings → Sources does. */
 import { icon } from '/icons.js';
 import { spriteMarkup } from '/shared/icons-data.mjs';
+import { createGrip, attachDragReorder } from '/drag-reorder.js';
+import { mountFolderBrowser } from '/folder-browser.js';
+import { renderFolderUploadFields, uploadPayload } from '/folder-upload-fields.js';
 
 const POLL_MS = 2000;
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
@@ -321,7 +324,10 @@ $('account-change').addEventListener('click', () =>
 // ----- 3. Media sources -----
 
 let sources = [],
-  flow;
+  flow,
+  addFolderBrowser = null,
+  editFolderBrowser = null,
+  reorderingSources = false;
 const totals = new Map();
 const libraries = count => count + (count === 1 ? ' library' : ' libraries');
 function librariesHint(source) {
@@ -330,13 +336,36 @@ function librariesHint(source) {
   if (source.offered === null) return total === undefined ? 'All libraries' : `${total} of ${libraries(total)}`;
   return total === undefined ? libraries(source.offered.length) : `${source.offered.length} of ${libraries(total)}`;
 }
+attachDragReorder($('source-list'), {
+  itemSelector: '.setup-source',
+  disabled: () => reorderingSources,
+  onReorder: (_from, _to, items) => {
+    const ids = items.map(item => item.dataset.source);
+    const previous = [...sources];
+    const byId = new Map(sources.map(entry => [entry.id, entry]));
+    sources = ids.map(id => byId.get(id)).filter(Boolean);
+    reorderingSources = true;
+    void run('sources', undefined, async () => {
+      try {
+        const answer = await api('/setup/api/sources', { action: 'reorder', ids });
+        renderSources(answer.sources);
+      } catch (error) {
+        renderSources(previous);
+        throw error;
+      } finally {
+        reorderingSources = false;
+      }
+    });
+  },
+});
 function renderSources(list) {
   sources = list;
   $('source-list').replaceChildren(
     ...list.map(source =>
       el(
         'li',
-        { class: 'setup-source' },
+        { class: 'setup-source', 'data-source': source.id },
+        list.length > 1 ? createGrip(document, 'Reorder ' + (source.name || source.id)) : undefined,
         picture(source.type, 28),
         el(
           'div',
@@ -384,6 +413,10 @@ function renderSources(list) {
 }
 function closePanel() {
   stopPolls();
+  addFolderBrowser?.destroy();
+  addFolderBrowser = null;
+  editFolderBrowser?.destroy();
+  editFolderBrowser = null;
   flow = undefined;
   parts('sources', sources.length ? 'list' : 'empty');
   $('sources-next').disabled = !sources.length;
@@ -403,22 +436,34 @@ function updateAddButtons(list) {
 }
 for (const panel of card('sources').querySelectorAll('[data-cancel]')) panel.addEventListener('click', closePanel);
 
-/** Library checkboxes, all on for a new source. */
+/** Library checkboxes, all on for a new source; drag to reorder how they appear in Media. */
 function libraryChoices(fieldset, libraries, offered = () => true) {
   fieldset.hidden = false;
-  fieldset.replaceChildren(
-    el('legend', {}, 'Libraries to offer'),
+  const list = el(
+    'div',
+    { class: 'server-source-library-list' },
     ...libraries.map(library =>
       el(
-        'label',
-        { class: 'form-checkbox' },
-        el('input', { type: 'checkbox', value: library.id, checked: offered(library) }),
-        el('span', {}, library.name),
-        library.count === undefined ? undefined : el('span', { class: 'hint' }, library.count.toLocaleString()),
+        'div',
+        { class: 'server-source-library-row' },
+        libraries.length > 1 ? createGrip(document, 'Reorder ' + library.name) : undefined,
+        el(
+          'label',
+          { class: 'form-checkbox' },
+          el('input', { type: 'checkbox', value: library.id, checked: offered(library) }),
+          el('span', {}, library.name),
+          library.count === undefined ? undefined : el('span', { class: 'hint' }, library.count.toLocaleString()),
+        ),
       ),
     ),
-    el('p', { class: 'hint setup-flush' }, 'Libraries added to this server later start off.'),
   );
+  if (libraries.length > 1) {
+    attachDragReorder(list, {
+      itemSelector: '.server-source-library-row',
+      onReorder: () => {},
+    });
+  }
+  fieldset.replaceChildren(el('legend', {}, 'Libraries to offer'), list);
 }
 const chosenLibraries = fieldset => [...fieldset.querySelectorAll('input:checked')].map(input => input.value);
 function serverChoice(name, server, { value = server.id, disabled = false, detail, onchoose }) {
@@ -608,102 +653,75 @@ $('jf-add').addEventListener('click', () =>
   run('sources', $('jf-add'), () => add({ libraries: chosenLibraries($('jf-libraries')) })),
 );
 
-// Add a folder: browse this computer's folders, then a name and Movies or Shows.
-let listing,
-  folderKind = 'movies',
-  folderNamed = false;
+// Add a folder: browse this computer's folders or type a path, then name, Movies/Shows and optional uploads.
+let folderKind = 'movies',
+  folderNamed = false,
+  folderUploadState = { type: 'movies', upload: null, paths: [] },
+  folderUploadFields = null;
+const folderNameFromPath = at => at.split(/[\\/]/).filter(Boolean).pop() || at;
 function segmented(group, value) {
   for (const button of group.querySelectorAll('.group-button'))
     button.setAttribute('aria-pressed', String(button.dataset.kind === value));
 }
-async function browse(path) {
-  listing = await step('browse', { path });
-  $('folder-path').textContent = listing.path || 'This computer';
-  $('folder-path-input').value = listing.path || '';
-  const videoHint = $('folder-video-hint');
-  if (!listing.path) {
-    videoHint.hidden = true;
-  } else if (listing.videoCount > 0) {
-    videoHint.textContent =
-      listing.videoCount === 1
-        ? '1 video found in this folder.'
-        : `${listing.videoCount.toLocaleString()} videos found in this folder.`;
-    videoHint.hidden = false;
-  } else {
-    videoHint.textContent = listing.folders.length
-      ? 'No videos directly in this folder (subfolders are scanned too).'
-      : 'No videos found in this folder yet.';
-    videoHint.hidden = false;
-  }
-  $('folder-list').replaceChildren(
-    ...(listing.parent !== null
-      ? [
-          el(
-            'li',
-            {},
-            el(
-              'button',
-              { type: 'button', onclick: () => run('sources', undefined, () => browse(listing.parent)) },
-              icon(document, 'arrow-back-up'),
-              'Up one level',
-            ),
-          ),
-        ]
-      : []),
-    ...listing.folders.map(folder =>
-      el(
-        'li',
-        {},
-        el(
-          'button',
-          { type: 'button', onclick: () => run('sources', undefined, () => browse(folder.path)) },
-          icon(document, 'folder'),
-          folder.name,
-        ),
-      ),
-    ),
-  );
-  if (!folderNamed)
-    $('folder-name').value = listing.path ? listing.path.split(/[\\/]/).filter(Boolean).pop() || listing.path : '';
-  $('folder-add').disabled = !listing.path;
-}
 async function addFolder() {
   parts('sources', 'add-folder');
+  addFolderBrowser?.destroy();
+  addFolderBrowser = null;
   folderNamed = false;
   folderKind = 'movies';
+  folderUploadState = { type: 'movies', upload: null, paths: [] };
   segmented($('folder-kind-group'), folderKind);
   $('folder-name').value = '';
-  $('folder-path-input').value = '';
-  $('folder-video-hint').hidden = true;
+  $('folder-add').disabled = true;
+  $('folder-browser-host').replaceChildren();
+  $('folder-upload-host').replaceChildren();
+  folderUploadFields = renderFolderUploadFields($('folder-upload-host'), folderUploadState, {
+    gridClass: 'server-settings-grid',
+    fieldClass: 'setup-field',
+  });
   await start('folders');
-  await browse('');
+  const initial = await step('browse', { path: '' });
+  addFolderBrowser = mountFolderBrowser($('folder-browser-host'), {
+    browse: path => step('browse', { path }),
+    initialPath: initial.path || '',
+    initialListing: initial,
+    inputId: 'folder-path-input',
+    listClass: 'setup-folders',
+    rowClass: '',
+    inputClass: 'setup-text-input',
+    onSelect: ({ path, typed }) => {
+      const target = path || typed;
+      if (!folderNamed) $('folder-name').value = target ? folderNameFromPath(target) : '';
+      $('folder-add').disabled = !target;
+    },
+    onError: msg => setError('sources', msg),
+  });
+  if (initial.path) {
+    $('folder-name').value = folderNameFromPath(initial.path);
+    $('folder-add').disabled = false;
+  }
 }
-$('folder-path-input').addEventListener('input', () => {
-  const typed = $('folder-path-input').value.trim();
-  if (!folderNamed && typed) $('folder-name').value = typed.split(/[\\/]/).filter(Boolean).pop() || typed;
-  $('folder-add').disabled = !(typed || listing?.path);
-});
-$('folder-path-input').addEventListener('keydown', event => {
-  if (event.key !== 'Enter') return;
-  event.preventDefault();
-  void run('sources', $('folder-path-go'), () => browse($('folder-path-input').value.trim()));
-});
-$('folder-path-go').addEventListener('click', () =>
-  run('sources', $('folder-path-go'), () => browse($('folder-path-input').value.trim())),
-);
-$('folder-name').addEventListener('input', () => (folderNamed = true));
+$('folder-name').addEventListener('input', () => (folderNamed = Boolean($('folder-name').value.trim())));
 $('folder-kind-group').addEventListener('click', event => {
   const button = event.target.closest('[data-kind]');
   if (!button) return;
   folderKind = button.dataset.kind;
+  folderUploadState.type = folderKind;
   segmented($('folder-kind-group'), folderKind);
+  folderUploadFields?.refresh();
 });
 $('folder-form').addEventListener('submit', event => {
   event.preventDefault();
   void run('sources', $('folder-add'), async () => {
-    const targetPath = $('folder-path-input').value.trim() || listing?.path || '';
-    await step('choose', { path: targetPath, type: folderKind });
-    await add({ name: $('folder-name').value });
+    const targetPath = addFolderBrowser?.getPath() || '';
+    if (!targetPath) throw new Error('Choose a folder');
+    const upload = uploadPayload(folderUploadState.upload, { forCreate: true });
+    await step('choose', {
+      path: targetPath,
+      type: folderKind,
+      ...(upload !== undefined ? { upload } : {}),
+    });
+    await add({ name: $('folder-name').value || folderNameFromPath(targetPath) });
   });
 });
 
@@ -943,10 +961,252 @@ for (const button of card('sources').querySelectorAll('[data-add]'))
     );
   });
 
-// Edit: rename, and switch libraries on or off (a folder: Movies or Shows).
-let editing,
-  editKind = 'movies',
-  editYoutubeDraft;
+// Edit: rename, switch/reorder libraries, or edit folder libraries/paths/uploads.
+let editing, editFoldersState, editYoutubeDraft;
+
+function renderEditFoldersSetup() {
+  const host = $('edit-folders');
+  editFolderBrowser?.destroy();
+  editFolderBrowser = null;
+  host.replaceChildren();
+  if (!editFoldersState) {
+    host.hidden = true;
+    $('edit-actions').hidden = false;
+    return;
+  }
+  host.hidden = false;
+  const libraries = editFoldersState.libraries;
+  if (editFoldersState.picking !== undefined) {
+    $('edit-actions').hidden = true;
+    const forNew = editFoldersState.picking === 'new';
+    const heading = el(
+      'h3',
+      { class: 'setup-subhead' },
+      forNew ? 'Add a library: choose its first folder' : 'Add a folder to ' + libraries[editFoldersState.picking].name,
+    );
+    const browserHost = el('div', {});
+    const back = el(
+      'button',
+      {
+        class: 'quiet',
+        type: 'button',
+        onclick: () => {
+          editFoldersState.picking = undefined;
+          renderEditFoldersSetup();
+        },
+      },
+      'Back',
+    );
+    const use = el(
+      'button',
+      {
+        class: 'primary',
+        type: 'button',
+        disabled: true,
+        onclick: () => {
+          const targetPath = editFolderBrowser?.getPath() || '';
+          if (!targetPath) return;
+          const finishPick = at => {
+            if (forNew)
+              libraries.push({
+                name: folderNameFromPath(at),
+                type: 'movies',
+                paths: [at],
+                hadUpload: false,
+                upload: null,
+              });
+            else if (!libraries[editFoldersState.picking].paths.includes(at))
+              libraries[editFoldersState.picking].paths.push(at);
+            editFoldersState.picking = undefined;
+            renderEditFoldersSetup();
+          };
+          if (editFolderBrowser.isValid()) return finishPick(targetPath);
+          void run('sources', use, async () => {
+            const checked = await step('browse', { path: targetPath });
+            editFoldersState.listing = checked;
+            finishPick(checked.path);
+          });
+        },
+      },
+      'Use this folder',
+    );
+    host.append(heading, browserHost, el('div', { class: 'setup-inline-actions' }, back, use));
+    if (!editFoldersState.listing) {
+      browserHost.append(el('p', { class: 'hint' }, 'Reading folders…'));
+    } else {
+      editFolderBrowser = mountFolderBrowser(browserHost, {
+        browse: path => step('browse', { path }),
+        initialPath: editFoldersState.listing.path || '',
+        initialListing: editFoldersState.listing,
+        inputId: 'edit-folder-path-input',
+        listClass: 'setup-folders',
+        rowClass: '',
+        inputClass: 'setup-text-input',
+        onSelect: ({ listing, path, typed }) => {
+          if (listing) editFoldersState.listing = listing;
+          use.disabled = !(path || typed);
+        },
+        onError: msg => setError('sources', msg),
+      });
+      use.disabled = !editFolderBrowser.getPath();
+    }
+    return;
+  }
+
+  $('edit-actions').hidden = false;
+  const pickEditFolder = index => {
+    editFoldersState.picking = index;
+    renderEditFoldersSetup();
+    void run('sources', undefined, async () => {
+      if (!flow) await start('folders');
+      editFoldersState.listing = await step('browse', { path: editFoldersState.listing?.path || '' });
+      if (editFoldersState?.picking === index) renderEditFoldersSetup();
+    });
+  };
+
+  const wrap = el('div', { class: 'server-source-libraries-wrap setup-gap' });
+  libraries.forEach((library, index) => {
+    const box = el('fieldset', {
+      class: 'server-source-libraries server-source-library',
+      'data-library-index': String(index),
+    });
+    box.append(el('legend', {}, library.id ? 'Library' : 'New library'));
+    const head = el('div', { class: 'server-source-library-head' });
+    if (libraries.length > 1) {
+      const grip = createGrip(document, 'Reorder library ' + (library.name || index + 1));
+      grip.classList.add('server-source-library-grip');
+      head.append(grip);
+    }
+    const nameInput = el('input', {
+      class: 'setup-text-input',
+      type: 'text',
+      maxLength: 100,
+      autocomplete: 'off',
+      value: library.name,
+      oninput: event => (library.name = event.target.value),
+    });
+    head.append(el('label', { class: 'server-settings-field' }, el('span', {}, 'Name'), nameInput));
+    let uploadFields;
+    const kindGroup = el(
+      'div',
+      {
+        class: 'button-group watch-segmented',
+        role: 'group',
+        'aria-label': 'What ' + (library.name || 'this library') + ' contains',
+      },
+      ...['movies', 'shows'].map(kind =>
+        el(
+          'button',
+          {
+            class: 'group-button',
+            type: 'button',
+            'data-kind': kind,
+            'aria-pressed': String(library.type === kind),
+            onclick: () => {
+              library.type = kind;
+              if (kind === 'shows' && library.upload?.enabled) library.upload = null;
+              segmented(kindGroup, kind);
+              uploadFields?.refresh();
+            },
+          },
+          kind === 'movies' ? 'Movies' : 'Shows',
+        ),
+      ),
+    );
+    head.append(kindGroup);
+    const removeLib = el(
+      'button',
+      {
+        class: 'icon-button',
+        type: 'button',
+        'aria-label': 'Remove library ' + library.name,
+        title: libraries.length === 1 ? 'A source keeps at least one library' : 'Remove library',
+        disabled: libraries.length === 1,
+        onclick: () => {
+          libraries.splice(index, 1);
+          renderEditFoldersSetup();
+        },
+      },
+      icon(document, 'trash'),
+    );
+    head.append(removeLib);
+    box.append(head);
+
+    const pathList = el('ul', {
+      class: 'server-source-paths',
+      'aria-label': 'Folders in ' + (library.name || 'this library'),
+    });
+    library.paths.forEach((at, pathIndex) => {
+      const item = el('li', { 'data-path': at });
+      if (library.paths.length > 1) {
+        const pathGrip = createGrip(document, 'Reorder folder ' + at);
+        pathGrip.classList.add('server-source-path-grip');
+        item.append(pathGrip);
+      }
+      item.append(icon(document, 'folder'), el('span', { class: 'server-source-path-text' }, at));
+      item.append(
+        el(
+          'button',
+          {
+            class: 'icon-button',
+            type: 'button',
+            'aria-label': 'Remove folder ' + at,
+            title: library.paths.length === 1 ? 'A library keeps at least one folder' : 'Remove folder',
+            disabled: library.paths.length === 1,
+            onclick: () => {
+              library.paths.splice(pathIndex, 1);
+              renderEditFoldersSetup();
+            },
+          },
+          icon(document, 'x'),
+        ),
+      );
+      pathList.append(item);
+    });
+    if (library.paths.length > 1) {
+      attachDragReorder(pathList, {
+        itemSelector: 'li',
+        handleSelector: '.server-source-path-grip',
+        onReorder: (_from, _to, items) => {
+          library.paths = items.map(row => row.dataset.path);
+        },
+      });
+    }
+    box.append(
+      pathList,
+      el(
+        'button',
+        { class: 'quiet server-source-add-path', type: 'button', onclick: () => pickEditFolder(index) },
+        'Add a folder',
+      ),
+    );
+    uploadFields = renderFolderUploadFields(box, library, {
+      gridClass: 'server-settings-grid',
+      fieldClass: 'setup-field',
+    });
+    wrap.append(box);
+  });
+  if (libraries.length > 1) {
+    attachDragReorder(wrap, {
+      itemSelector: '.server-source-library',
+      handleSelector: '.server-source-library-grip',
+      onReorder: (_from, _to, items) => {
+        const ordered = items.map(box => libraries[Number(box.dataset.libraryIndex)]);
+        editFoldersState.libraries = ordered;
+        items.forEach((box, idx) => (box.dataset.libraryIndex = String(idx)));
+      },
+    });
+  }
+  host.append(
+    wrap,
+    el(
+      'button',
+      { class: 'quiet server-source-add-library', type: 'button', onclick: () => pickEditFolder('new') },
+      'Add a library',
+    ),
+  );
+}
+
 function editSource(source) {
   editing = source;
   parts('sources', 'edit');
@@ -954,13 +1214,23 @@ function editSource(source) {
   $('edit-title').textContent = 'Edit ' + (source.name || source.id);
   $('edit-name').value = source.name;
   $('edit-name').placeholder = source.id;
-  $('edit-where').textContent = TYPE_LABEL[source.type] + ' · ' + source.address;
-  const single = source.folders?.length === 1 ? source.folders[0] : undefined;
-  $('edit-kind-field').hidden = !single;
-  if (single) {
-    editKind = single.type || 'movies';
-    segmented($('edit-kind-group'), editKind);
+  $('edit-where').textContent = source.folders ? '' : TYPE_LABEL[source.type] + ' · ' + source.address;
+  $('edit-where').hidden = Boolean(source.folders);
+  if (source.folders) {
+    editFoldersState = {
+      libraries: source.folders.map(library => ({
+        ...library,
+        paths: [...library.paths],
+        hadUpload: Boolean(library.upload?.enabled),
+        upload: library.upload?.enabled ? { ...library.upload } : null,
+      })),
+      picking: undefined,
+      listing: undefined,
+    };
+  } else {
+    editFoldersState = undefined;
   }
+  renderEditFoldersSetup();
   const isYoutube = source.type === 'youtube';
   $('edit-youtube').hidden = !isYoutube;
   if (isYoutube) {
@@ -993,31 +1263,26 @@ function editSource(source) {
     libraryChoices($('edit-libraries'), details.libraries, library => library.offered);
   });
 }
-$('edit-kind-group').addEventListener('click', event => {
-  const button = event.target.closest('[data-kind]');
-  if (!button) return;
-  editKind = button.dataset.kind;
-  segmented($('edit-kind-group'), editKind);
-});
 $('edit-form').addEventListener('submit', event => {
   event.preventDefault();
   const source = editing;
   void run('sources', event.submitter, async () => {
     const data = { action: 'update', id: source.id, name: $('edit-name').value };
     if (source.selectLibraries && !$('edit-libraries').hidden) data.libraries = chosenLibraries($('edit-libraries'));
-    const single = source.folders?.length === 1 ? source.folders[0] : undefined;
-    if (single)
+    if (source.folders && editFoldersState) {
       data.settings = {
-        libraries: [
-          {
-            id: single.id,
-            // A library named after its source follows a rename.
-            name: single.name === (source.name || source.id) ? $('edit-name').value.trim() || single.name : single.name,
-            type: editKind,
-            paths: single.paths,
-          },
-        ],
+        libraries: editFoldersState.libraries.map(library => {
+          const upload = uploadPayload(library.upload, { hadUpload: library.hadUpload });
+          return {
+            ...(library.id ? { id: library.id } : {}),
+            name: library.name,
+            type: library.type,
+            paths: library.paths,
+            ...(upload !== undefined ? { upload } : {}),
+          };
+        }),
       };
+    }
     if (source.type === 'youtube' && editYoutubeDraft)
       data.settings = {
         delivery: editYoutubeDraft.delivery || 'auto',

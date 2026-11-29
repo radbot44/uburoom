@@ -92,11 +92,114 @@
     font-size: var(--font-size-12);
   }
   .server-settings-dialog > footer {
+    align-items: center;
     justify-content: flex-end;
     background: var(--card);
     border-top: 1px solid var(--border);
     padding: var(--space-16) 0 0;
     margin: var(--space-16) 0 0;
+  }
+  .server-settings-restart-note,
+  .server-settings-restart-left {
+    margin-right: auto;
+  }
+  .server-settings-restart-note[hidden] {
+    display: none;
+  }
+  .server-source-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .server-source-title-row > strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .server-source-pending {
+    flex: none;
+    font-size: var(--font-size-12);
+    padding: var(--space-2) var(--space-8);
+    border-radius: var(--radius-pill);
+    background: var(--elevated);
+    color: var(--accent-text);
+    border: 1px solid var(--border);
+  }
+  /* Shared drag-reorder grip and live folder browser (Server settings + Setup). */
+  .drag-grip {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--space-28);
+    height: var(--space-32);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-8);
+    background: none;
+    color: var(--muted);
+    cursor: grab;
+    touch-action: none;
+  }
+  .drag-grip:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--hover);
+  }
+  .drag-grip:active:not(:disabled) {
+    cursor: grabbing;
+  }
+  .drag-grip svg {
+    width: 18px;
+    height: 18px;
+  }
+  [data-reordering='true'] {
+    user-select: none;
+  }
+  [data-dragging='true'] {
+    opacity: 0.72;
+    background: var(--elevated);
+    outline: 1px solid var(--primary);
+    border-radius: var(--radius-10);
+  }
+  .folder-browser-bar {
+    display: flex;
+    gap: var(--space-8);
+    align-items: center;
+  }
+  .folder-browser-bar input {
+    flex: 1;
+    min-width: 0;
+  }
+  .folder-browser-meta {
+    margin: var(--space-6) 0 0;
+  }
+  .folder-browser-meta[hidden] {
+    display: none;
+  }
+  .folder-browser-empty {
+    padding: var(--space-10) var(--space-12);
+  }
+  .server-source-folder-options {
+    display: grid;
+    gap: var(--space-12);
+    margin-top: var(--space-14);
+  }
+  .server-source-library-list {
+    display: grid;
+    gap: var(--space-6);
+  }
+  .server-source-library-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+  }
+  .server-source-library-row > .form-checkbox {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  .server-source-libraries-wrap {
+    display: grid;
+    gap: var(--space-12);
   }
   .server-settings-error:empty,
   .server-settings-status:empty {

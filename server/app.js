@@ -30,6 +30,7 @@ const { uburoomAccountRoutes } = require('./http/uburoom-accounts');
 const { sourceSettings } = require('./source-settings');
 const { setupHandoff } = require('./http/setup-handoff');
 const { createLanHandoff } = require('./http/lan-handoff');
+const { createBootId } = require('./http/health');
 
 const DEMO_MEDIA = path.join(__dirname, '../assets/demo/sync-test.mp4');
 
@@ -306,6 +307,7 @@ function createApp(config, options = {}) {
       ...{ handoff: options.setupHandoff, config, registry, uburoomAccounts, sessions, files, logger },
       accountRoutes: () => accountRoutes,
     });
+    const instanceBootId = options.bootId || createBootId();
     const route = createRoutes({
       ...{ config, registry, accounts, sessions, access, hub, rooms, files, signIn, setOwnerName },
       ...{
@@ -317,6 +319,8 @@ function createApp(config, options = {}) {
           editor,
           discordServers: () => access.raw()?.joinedServers?.(),
           watch,
+          bootId: instanceBootId,
+          validateRestart: options.validateRestart,
           onRestart: options.onRestart,
           canRestart: options.canRestart ?? (Boolean(process.send) && Boolean(options.onRestart)),
           ...sessions,
@@ -327,6 +331,7 @@ function createApp(config, options = {}) {
       setupRoutes: setupHttp.routes,
       lanHandoff: () => lanHandoff,
       lanHandoffRoutes: lanHandoff.routes,
+      bootId: instanceBootId,
     });
     const server = createHttpServer({ config, logger, tls, json: sessions.json, route });
     sockets = watchSockets({

@@ -5,6 +5,9 @@
  * this page. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomIcons from './icons.js';
+import { createGrip, attachDragReorder } from './drag-reorder.js';
+import { mountFolderBrowser } from './folder-browser.js';
+import { renderFolderUploadFields, uploadPayload } from './folder-upload-fields.js';
 
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
 const ADD_LABEL = { plex: 'Add Plex', jellyfin: 'Add Jellyfin', folders: 'Add a folder', youtube: 'Add YouTube' };
@@ -18,7 +21,7 @@ const STEP_TIMEOUT = 25000;
  *   onSaved?: (revision: string) => void, onWriting?: (writing: boolean) => void, canWrite?: () => boolean}} services
  * @returns {{load: () => Promise<void>, reset: () => void, hasDraft: () => boolean, setRevision: (next: string) => void}}
  */
-export function mount(panel, { request, onSaved, onWriting, canWrite }) {
+export function mount(panel, { request, onSaved, onWriting, onPendingChange, canWrite }) {
   const doc = panel.ownerDocument;
   const node = (tag, parent, text, style) => {
     const value = doc.createElement(tag);
@@ -48,12 +51,6 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     }
     return holder;
   };
-  node(
-    'p',
-    panel,
-    'Everyone you let in can watch every library you offer here. Changes apply after restarting uburoom.',
-    'hint',
-  );
   const status = node('p', panel, null, 'hint server-settings-status');
   status.id = 'server-sources-status';
   status.setAttribute('role', 'status');
@@ -70,6 +67,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     sources = [],
     removed = [],
     types = [],
+    activeBrowser = null,
     view = { name: 'list' };
   /** @type {Map<string, any>} Each source's status and libraries, as the server last told them. */
   const details = new Map();
@@ -115,9 +113,16 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     sources = result.sources;
     removed = result.removed || [];
     types = result.types || types;
-    if (saved) onSaved?.(result.revision);
+    const pending = Boolean(result.restartPending);
+    onPendingChange?.(pending);
+    if (saved) onSaved?.(result.revision, pending);
+  }
+  function destroyBrowser() {
+    activeBrowser?.destroy();
+    activeBrowser = null;
   }
   function show(next) {
+    destroyBrowser();
     generation++;
     busy = false;
     view = next;
@@ -149,14 +154,18 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     for (const source of sources) {
       const row = node('li', list, null, 'server-source-row');
       row.dataset.source = source.id;
+      if (sources.length > 1) {
+        row.append(createGrip(doc, 'Reorder ' + sourceLabel(source)));
+      }
       typeIcon(row, source.type);
       const who = node('div', row, null, 'server-account-who');
-      node('strong', who, sourceLabel(source), 'server-source-name');
+      const titleRow = node('div', who, null, 'server-source-title-row');
+      node('strong', titleRow, sourceLabel(source), 'server-source-name');
+      if (source.pending) node('span', titleRow, 'Pending', 'server-source-pending');
       const line = node('span', who, null, 'hint server-source-summary');
       line.textContent = TYPE_LABEL[source.type] + ' · ' + libraryCount(source);
       const problem = node('span', who, statusText(source), 'server-source-problem');
       problem.hidden = !problem.textContent;
-      if (source.pending) node('span', who, 'Saved · applies after restart', 'hint server-source-pending');
       const actions = node('div', row, null, 'server-account-actions');
       const edit = button(actions, 'Edit', 'quiet', () => editSource(source));
       edit.setAttribute('aria-label', 'Edit ' + sourceLabel(source));
@@ -168,11 +177,39 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
       });
       actions.append(remove);
     }
+    if (sources.length > 1) {
+      attachDragReorder(list, {
+        itemSelector: '.server-source-row',
+        disabled: () => busy,
+        onReorder: (_from, _to, items) => {
+          const ids = items.map(item => item.dataset.source);
+          const previous = [...sources];
+          const byId = new Map(sources.map(entry => [entry.id, entry]));
+          sources = ids.map(id => byId.get(id)).filter(Boolean);
+          void act(async current => {
+            try {
+              const result = await writeSources({ revision, action: 'reorder', ids });
+              if (!current()) return;
+              accept(result, true);
+              status.textContent = '';
+              render();
+              checkAll();
+            } catch (failure) {
+              if (current()) {
+                sources = previous;
+                render();
+              }
+              throw failure;
+            }
+          });
+        },
+      });
+    }
     if (removed.length)
       node(
         'p',
         body,
-        'Removed, still running until restart: ' + removed.map(source => source.name || source.id).join(', '),
+        'Removed (until restart): ' + removed.map(source => source.name || source.id).join(', '),
         'hint server-sources-removed',
       );
     const add = node('div', body, null, 'server-sources-add');
@@ -213,20 +250,27 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
   function librariesField(parent, libraries, offered) {
     const set = node('fieldset', parent, null, 'server-source-libraries');
     node('legend', set, 'Libraries to offer');
-    const boxes = [];
+    const list = node('div', set, null, 'server-source-library-list');
     for (const library of libraries) {
-      const row = node('label', set, null, 'form-checkbox');
+      const item = node('div', list, null, 'server-source-library-row');
+      if (libraries.length > 1) item.append(createGrip(doc, 'Reorder ' + library.name));
+      const row = node('label', item, null, 'form-checkbox');
       const input = node('input', row);
       input.type = 'checkbox';
       input.value = library.id;
       input.checked = offered(library);
       node('span', row, library.name);
       if (library.count !== undefined) node('span', row, library.count.toLocaleString(), 'hint');
-      boxes.push(input);
+    }
+    if (libraries.length > 1) {
+      attachDragReorder(list, {
+        itemSelector: '.server-source-library-row',
+        disabled: () => busy,
+        onReorder: () => {},
+      });
     }
     if (!libraries.length) node('p', set, 'This server has no movie or show libraries.', 'hint');
-    node('p', set, 'Libraries added to this server later start off.', 'hint');
-    return () => boxes.filter(box => box.checked).map(box => box.value);
+    return () => [...list.querySelectorAll('input:checked')].map(box => box.value);
   }
   function nameField(parent, value, placeholder) {
     const wrapper = node('label', parent, null, 'server-settings-field');
@@ -451,7 +495,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
         if (!current()) return;
         accept(result, true);
         details.clear();
-        status.textContent = 'Saved. Restart uburoom to apply it.';
+        status.textContent = '';
         show({ name: 'list' });
         checkAll();
       }),
@@ -482,7 +526,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
         if (!current()) return;
         accept(result, true);
         details.clear();
-        status.textContent = 'Saved. Restart uburoom to apply it.';
+        status.textContent = '';
         show({ name: 'list' });
         checkAll();
       }),
@@ -493,6 +537,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
   // ----- Edit a folders source: its libraries, each with a name, Movies or Shows and its folders -----
   /** Opens the folder browser to pick a folder for library `index`, or for a new library ('new'). */
   function pickFolder(index) {
+    destroyBrowser();
     view.picking = index;
     void act(async current => {
       if (!view.flow) view.flow = (await request('/api/operator/sources/setup', { type: 'folders' })).flow;
@@ -509,24 +554,68 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
       body,
       forNew ? 'Add a library: choose its first folder' : 'Add a folder to ' + libraries[view.picking].name,
     );
-    if (!view.listing) node('p', body, 'Reading folders…', 'hint');
-    else folderList(body, view.listing);
+    const host = node('div', body);
     const row = node('div', body, null, 'server-source-actions');
     const back = button(row, 'Back', 'quiet', () => {
+      destroyBrowser();
       view.picking = undefined;
       render();
     });
     back.id = 'server-source-back';
     back.dataset.keep = 'true';
-    const use = button(row, 'Use this folder', 'primary', () => {
-      const at = view.listing.path;
-      if (forNew) libraries.push({ name: folderName(at), type: 'movies', paths: [at] });
-      else if (!libraries[view.picking].paths.includes(at)) libraries[view.picking].paths.push(at);
-      view.picking = undefined;
-      render();
+    let use;
+    const syncUse = () => {
+      if (!use) return;
+      const canUse = Boolean(activeBrowser?.getPath());
+      use.dataset.blocked = canUse ? '' : 'true';
+      use.disabled = busy || !canUse;
+    };
+    use = button(row, 'Use this folder', 'primary', () => {
+      const targetPath = activeBrowser?.getPath();
+      if (!targetPath) return;
+      if (activeBrowser.isValid()) {
+        const at = targetPath;
+        if (forNew)
+          libraries.push({ name: folderName(at), type: 'movies', paths: [at], hadUpload: false, upload: null });
+        else if (!libraries[view.picking].paths.includes(at)) libraries[view.picking].paths.push(at);
+        destroyBrowser();
+        view.picking = undefined;
+        render();
+        return;
+      }
+      void act(async current => {
+        const checked = await step(view.flow, 'browse', { path: targetPath });
+        if (!current()) return;
+        const at = checked.path;
+        view.listing = checked;
+        if (forNew)
+          libraries.push({ name: folderName(at), type: 'movies', paths: [at], hadUpload: false, upload: null });
+        else if (!libraries[view.picking].paths.includes(at)) libraries[view.picking].paths.push(at);
+        destroyBrowser();
+        view.picking = undefined;
+        render();
+      });
     });
     use.id = 'server-source-use-folder';
-    if (!view.listing?.path) use.dataset.blocked = 'true';
+    if (!view.listing) {
+      node('p', host, 'Reading folders…', 'hint');
+      use.dataset.blocked = 'true';
+    } else {
+      activeBrowser = mountFolderBrowser(host, {
+        browse: path => step(view.flow, 'browse', { path }),
+        initialPath: view.listing.path || '',
+        initialListing: view.listing,
+        inputId: 'server-source-path',
+        onSelect: ({ listing }) => {
+          if (listing) view.listing = listing;
+          syncUse();
+        },
+        onError: msg => {
+          error.textContent = msg;
+        },
+      });
+      syncUse();
+    }
   }
   function renderEditFolders(state) {
     const { source } = state;
@@ -542,20 +631,28 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     state.sourceName ??= source.name;
     const name = nameField(body, state.sourceName, source.id);
     name.addEventListener('input', () => (state.sourceName = name.value));
+    const librariesWrap = node('div', body, null, 'server-source-libraries-wrap');
     libraries.forEach((library, index) => {
-      const box = node('fieldset', body, null, 'server-source-libraries server-source-library');
+      const box = node('fieldset', librariesWrap, null, 'server-source-libraries server-source-library');
       box.dataset.library = library.id || 'new-' + index;
+      box.dataset.libraryIndex = String(index);
       node('legend', box, library.id ? 'Library' : 'New library');
       const head = node('div', box, null, 'server-source-library-head');
+      if (libraries.length > 1) {
+        const libGrip = createGrip(doc, 'Reorder library ' + (library.name || index + 1));
+        libGrip.classList.add('server-source-library-grip');
+        head.append(libGrip);
+      }
       const field = node('label', head, null, 'server-settings-field');
       node('span', field, 'Name');
       const input = node('input', field);
       Object.assign(input, { type: 'text', maxLength: 100, autocomplete: 'off', value: library.name });
       input.addEventListener('input', () => (library.name = input.value));
+      let uploadFields;
       kindPicker(head, null, library.type, value => {
         library.type = value;
         if (value === 'shows' && library.upload?.enabled) library.upload = null;
-        render();
+        uploadFields?.refresh();
       }).setAttribute('aria-label', 'What ' + (library.name || 'this library') + ' contains');
       const remove = uburoomControls.button(doc, {
         label: 'Remove library ' + library.name,
@@ -575,6 +672,12 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
       list.setAttribute('aria-label', 'Folders in ' + (library.name || 'this library'));
       library.paths.forEach((at, at_index) => {
         const item = node('li', list);
+        item.dataset.path = at;
+        if (library.paths.length > 1) {
+          const pathGrip = createGrip(doc, 'Reorder folder ' + at);
+          pathGrip.classList.add('server-source-path-grip');
+          item.append(pathGrip);
+        }
         item.append(uburoomIcons.icon(doc, 'folder'));
         node('span', item, at, 'server-source-path-text');
         const drop = uburoomControls.button(doc, {
@@ -592,103 +695,33 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
         }
         item.append(drop);
       });
-      button(box, 'Add a folder', 'quiet', () => pickFolder(index)).classList.add('server-source-add-path');
-
-      // Per-library upload settings (movies libraries only).
-      const uploadWrap = node('div', box, null, 'server-source-upload');
-      const uploadToggleRow = node('label', uploadWrap, null, 'form-checkbox');
-      const uploadCheck = node('input', uploadToggleRow);
-      uploadCheck.type = 'checkbox';
-      uploadCheck.checked = Boolean(library.upload?.enabled);
-      uploadCheck.dataset.blocked = library.type === 'shows' ? 'true' : '';
-      uploadCheck.disabled = library.type === 'shows';
-      node('span', uploadToggleRow, 'Allow uploads to this library');
-      uploadCheck.addEventListener('change', () => {
-        if (uploadCheck.checked) {
-          library.upload = {
-            enabled: true,
-            allow: library.upload?.allow || 'trusted',
-            maxFileMb: library.upload?.maxFileMb ?? 2048,
-            maxFolderGb: library.upload?.maxFolderGb ?? 50,
-            deletePolicy: library.upload?.deletePolicy || 'uploader_or_admin',
-          };
-        } else {
-          library.upload = null;
-        }
-        render();
-      });
-      if (library.type === 'shows') {
-        node('p', uploadWrap, 'Uploads are available for Movies libraries only.', 'hint');
-      } else if (library.upload?.enabled) {
-        const grid = node('div', uploadWrap, null, 'server-settings-grid');
-        const allowField = node('label', grid, null, 'server-settings-field');
-        node('span', allowField, 'Who can upload');
-        const allowSelect = node('select', allowField);
-        for (const [val, text] of [
-          ['members', 'Members'],
-          ['trusted', 'Trusted'],
-          ['admins', 'Admins'],
-          ['operator', 'Operator'],
-        ]) {
-          const opt = node('option', allowSelect, text);
-          opt.value = val;
-        }
-        allowSelect.value = library.upload.allow || 'trusted';
-        allowSelect.addEventListener('change', () => (library.upload.allow = allowSelect.value));
-
-        const deleteField = node('label', grid, null, 'server-settings-field');
-        node('span', deleteField, 'Who can delete uploads');
-        const deleteSelect = node('select', deleteField);
-        for (const [val, text] of [
-          ['uploader_or_admin', 'Uploader or admins'],
-          ['admins_only', 'Admins only'],
-        ]) {
-          const opt = node('option', deleteSelect, text);
-          opt.value = val;
-        }
-        deleteSelect.value = library.upload.deletePolicy || 'uploader_or_admin';
-        deleteSelect.addEventListener('change', () => (library.upload.deletePolicy = deleteSelect.value));
-
-        const maxFileField = node('label', grid, null, 'server-settings-field');
-        node('span', maxFileField, 'Max file size (MB)');
-        const maxFileInput = node('input', maxFileField);
-        Object.assign(maxFileInput, {
-          type: 'number',
-          min: '1',
-          max: '65536',
-          step: '1',
-          value: String(library.upload.maxFileMb ?? 2048),
+      if (library.paths.length > 1) {
+        attachDragReorder(list, {
+          itemSelector: 'li',
+          handleSelector: '.server-source-path-grip',
+          disabled: () => busy,
+          onReorder: (_from, _to, items) => {
+            library.paths = items.map(el => el.dataset.path);
+          },
         });
-        maxFileInput.addEventListener('input', () => (library.upload.maxFileMb = maxFileInput.valueAsNumber));
-
-        const maxFolderField = node('label', grid, null, 'server-settings-field');
-        node('span', maxFolderField, 'Folder limit (GB)');
-        const maxFolderInput = node('input', maxFolderField);
-        Object.assign(maxFolderInput, {
-          type: 'number',
-          min: '0.1',
-          max: '10000',
-          step: 'any',
-          value: String(library.upload.maxFolderGb ?? 50),
-        });
-        maxFolderInput.addEventListener('input', () => (library.upload.maxFolderGb = maxFolderInput.valueAsNumber));
-
-        node(
-          'p',
-          uploadWrap,
-          'Uploads save to the first folder listed. Files placed on disk outside uburoom stay strictly read-only.',
-          'hint',
-        );
       }
+      button(box, 'Add a folder', 'quiet', () => pickFolder(index)).classList.add('server-source-add-path');
+      uploadFields = renderFolderUploadFields(box, library);
     });
+    if (libraries.length > 1) {
+      attachDragReorder(librariesWrap, {
+        itemSelector: '.server-source-library',
+        handleSelector: '.server-source-library-grip',
+        disabled: () => busy,
+        onReorder: (_from, _to, items) => {
+          const ordered = items.map(el => libraries[Number(el.dataset.libraryIndex)]);
+          state.libraries = ordered;
+          items.forEach((el, idx) => (el.dataset.libraryIndex = String(idx)));
+        },
+      });
+    }
     const addLibrary = button(body, 'Add a library', 'quiet server-source-add-library', () => pickFolder('new'));
     addLibrary.id = 'server-source-add-library';
-    node(
-      'p',
-      body,
-      'Videos keep their history when a library is renamed or changes type. A removed library’s history stays, unavailable.',
-      'hint',
-    );
     inlineActions(body, 'Save source', () =>
       act(async current => {
         const result = await writeSources({
@@ -697,31 +730,22 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
           id: source.id,
           name: state.sourceName,
           settings: {
-            libraries: libraries.map(library => ({
-              ...(library.id ? { id: library.id } : {}),
-              name: library.name,
-              type: library.type,
-              paths: library.paths,
-              ...(library.upload?.enabled
-                ? {
-                    upload: {
-                      enabled: true,
-                      allow: library.upload.allow,
-                      maxFileMb: library.upload.maxFileMb,
-                      maxFolderGb: library.upload.maxFolderGb,
-                      deletePolicy: library.upload.deletePolicy,
-                    },
-                  }
-                : library.hadUpload
-                  ? { upload: false }
-                  : {}),
-            })),
+            libraries: state.libraries.map(library => {
+              const upload = uploadPayload(library.upload, { hadUpload: library.hadUpload });
+              return {
+                ...(library.id ? { id: library.id } : {}),
+                name: library.name,
+                type: library.type,
+                paths: library.paths,
+                ...(upload !== undefined ? { upload } : {}),
+              };
+            }),
           },
         });
         if (!current()) return;
         accept(result, true);
         details.clear();
-        status.textContent = 'Saved. Restart uburoom to apply it.';
+        status.textContent = '';
         show({ name: 'list' });
         checkAll();
       }),
@@ -756,7 +780,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
             ? 'Removed. Before restarting, verify another operator sign-in. To recover, restore the configuration from ' +
               result.recoveryBackup +
               '.'
-            : 'Removed. Restart uburoom to apply it.';
+            : '';
           show({ name: 'list' });
           checkAll();
         }),
@@ -837,7 +861,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     if (!current()) return;
     accept(result, true);
     details.clear();
-    status.textContent = 'Added. Restart uburoom to apply it.';
+    status.textContent = '';
     void closeFlow();
     show({ name: 'list' });
     checkAll();
@@ -1069,7 +1093,6 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
       option.disabled = user.disabled;
     }
     select.value = view.user || '';
-    node('span', wrapper, 'uburoom reads libraries as this Jellyfin user.', 'hint');
     select.addEventListener('change', () => {
       view.user = select.value;
       view.ready = undefined;
@@ -1085,32 +1108,8 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     else inlineActions(body);
   }
 
-  // Folders: browse this machine, then a name and what it holds.
-  function browse(path) {
-    return act(async current => {
-      const listing = await step(view.flow, 'browse', { path });
-      if (!current()) return;
-      view.listing = listing;
-      view.phase = 'browse';
-      render();
-    });
-  }
+  // Folders: browse this machine or type a path, then name, Movies/Shows and optional uploads.
   const folderName = at => at.split(/[\\/]/).filter(Boolean).pop() || at;
-  /** Where the browser is, and the folders inside it as buttons that open them. */
-  function folderList(parent, listing) {
-    node('p', parent, listing.path || 'This computer', 'server-source-path').id = 'server-source-path';
-    const list = node('ul', parent, null, 'server-source-folders');
-    list.setAttribute('aria-label', 'Folders in ' + (listing.path || 'this computer'));
-    const entry = (label, icon, path) => {
-      const item = node('li', list);
-      const control = button(item, null, 'server-source-folder', () => browse(path));
-      control.append(uburoomIcons.icon(doc, icon));
-      node('span', control, label);
-    };
-    if (listing.parent !== null) entry('Up one level', 'arrow-back-up', listing.parent);
-    for (const folder of listing.folders) entry(folder.name, 'folder', folder.path);
-    if (!listing.folders.length) node('li', list, 'No folders here.', 'hint');
-  }
   /** Movies or Shows, as a segmented selector. */
   function kindPicker(parent, labelledBy, value, onChange) {
     const group = node('div', parent, null, 'button-group watch-segmented');
@@ -1134,21 +1133,65 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
       node('p', body, 'Reading folders…', 'hint');
       return;
     }
-    const { listing } = view;
-    folderList(body, listing);
-    if (!listing.path) return void inlineActions(body);
-    const name = nameField(body, '', folderName(listing.path));
-    const kind = node('div', body, null, 'server-settings-field');
+    view.kind ||= 'movies';
+    view.uploadState ||= { type: view.kind, upload: null, paths: [] };
+    view.uploadState.type = view.kind;
+
+    const browserHost = node('div', body);
+    const detailsWrap = node('div', body, null, 'server-source-folder-options');
+    const name = nameField(detailsWrap, view.sourceName || '', folderName(view.listing.path || ''));
+    name.addEventListener('input', () => {
+      view.sourceName = name.value;
+      view.nameEdited = Boolean(name.value.trim());
+    });
+    const kind = node('div', detailsWrap, null, 'server-settings-field');
     const label = node('span', kind, 'Contains');
     label.id = 'server-source-kind';
-    view.kind ||= 'movies';
-    kindPicker(kind, label.id, view.kind, value => (view.kind = value));
-    inlineActions(body, 'Add folder', () =>
+    let uploadFields;
+    kindPicker(kind, label.id, view.kind, value => {
+      view.kind = value;
+      view.uploadState.type = value;
+      uploadFields?.refresh();
+    });
+    uploadFields = renderFolderUploadFields(detailsWrap, view.uploadState);
+
+    let addBtn;
+    const syncFolderState = ({ path, typed, listing }) => {
+      if (listing) view.listing = listing;
+      const target = path || typed;
+      if (!view.nameEdited) name.placeholder = target ? folderName(target) : '';
+      if (addBtn) {
+        const canAdd = Boolean(target);
+        addBtn.dataset.blocked = canAdd ? '' : 'true';
+        addBtn.disabled = busy || !canAdd;
+      }
+    };
+
+    activeBrowser = mountFolderBrowser(browserHost, {
+      browse: path => step(view.flow, 'browse', { path }),
+      initialPath: view.listing.path || '',
+      initialListing: view.listing,
+      inputId: 'server-source-path',
+      onSelect: syncFolderState,
+      onError: msg => {
+        error.textContent = msg;
+      },
+    });
+
+    addBtn = inlineActions(body, 'Add folder', () =>
       act(async current => {
-        await step(view.flow, 'choose', { path: listing.path, type: view.kind });
-        if (current()) await add(current, name.value || name.placeholder);
+        const targetPath = activeBrowser?.getPath() || '';
+        if (!targetPath) throw new Error('Choose a folder');
+        const upload = uploadPayload(view.uploadState.upload, { forCreate: true });
+        await step(view.flow, 'choose', {
+          path: targetPath,
+          type: view.kind,
+          ...(upload !== undefined ? { upload } : {}),
+        });
+        if (current()) await add(current, name.value || name.placeholder || folderName(targetPath));
       }),
     );
+    syncFolderState({ path: view.listing.path || '', typed: activeBrowser.input.value.trim(), listing: view.listing });
   }
 
   function renderAddYouTube() {
@@ -1178,6 +1221,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
   }
 
   function render() {
+    destroyBrowser();
     body.replaceChildren();
     body.dataset.view = view.name === 'add' ? 'add-' + view.type : view.name;
     if (view.name === 'list') renderList();
@@ -1213,6 +1257,7 @@ export function mount(panel, { request, onSaved, onWriting, canWrite }) {
     },
     /** Forgets everything shown when the dialog closes, and closes a Plex sign-in window. */
     reset() {
+      destroyBrowser();
       void closeFlow();
       generation++;
       setBusy(false);

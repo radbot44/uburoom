@@ -4,7 +4,7 @@ const { createRouter } = require('./router');
 const { pageRoutes } = require('./pages');
 const { mediaRoutes } = require('./media');
 const { authRoutes } = require('./auth');
-const { service, bootId } = require('./health');
+const { service, bootId: defaultBootId } = require('./health');
 const version = require('../../package.json').version;
 
 /**
@@ -36,6 +36,7 @@ function createRoutes({
   setupRoutes = [],
   lanHandoff,
   lanHandoffRoutes = [],
+  bootId = defaultBootId,
 }) {
   const { json, throttle } = sessions;
   const pages = pageRoutes({ config, rooms, watchRoutes: () => watchRoutes, sessions, files });

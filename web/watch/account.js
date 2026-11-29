@@ -45,21 +45,13 @@ export function mount(host, deps) {
     accountNameDraft = { id: accountValue?.id, name: $('account-display-name').value };
   });
   const accountButton = $('identity');
-  const serverSettingsButton = document.createElement('button');
-  serverSettingsButton.id = 'account-server-settings';
-  serverSettingsButton.type = 'button';
-  serverSettingsButton.className = 'account-server-settings quiet';
-  serverSettingsButton.textContent = 'Server settings';
-  serverSettingsButton.hidden = true;
-  serverSettingsButton.setAttribute('aria-haspopup', 'dialog');
-  serverSettingsButton.setAttribute('aria-controls', 'server-settings-dialog');
-  $('account-content').append(serverSettingsButton);
+  const serverSettingsTrigger = $('server-settings-open');
   let serverSettingsPanel;
-  serverSettingsButton.addEventListener('click', () => {
-    if (deps.activity || store.identity.token || serverSettingsButton.hidden) return;
+  serverSettingsTrigger?.addEventListener('click', () => {
+    if (deps.activity || store.identity.token || serverSettingsTrigger.hidden) return;
     serverSettingsPanel ||= uburoomServerSettings.mount({
       request: deps.api,
-      trigger: serverSettingsButton,
+      trigger: serverSettingsTrigger,
       getCsrf: () => store.identity.me?.csrf,
     });
     serverSettingsPanel.open();
@@ -322,7 +314,6 @@ export function mount(host, deps) {
   }
   async function showAccount() {
     const load = ++accountLoad;
-    serverSettingsButton.hidden = true;
     $('account-footer').hidden = true;
     accountError();
     invalidatePreview();
@@ -339,7 +330,8 @@ export function mount(host, deps) {
       const known = value.admin && !deps.activity ? await deps.api('/api/account/admin') : undefined;
       const isOwner = !!(value.owner ?? store.identity.me?.owner);
       if (load !== accountLoad || !$('account-dialog').open) return;
-      serverSettingsButton.hidden = deps.activity || !!store.identity.token || value.serverOperator !== true;
+      if (serverSettingsTrigger)
+        serverSettingsTrigger.hidden = deps.activity || !!store.identity.token || value.serverOperator !== true;
       for (const provider of ['discord', 'plex']) {
         const identity = value.account.identities.find(i => i.provider === provider),
           label = provider === 'discord' ? 'Discord' : 'Plex';

@@ -63,11 +63,26 @@ export function mount(host, deps) {
   function renderAccount() {
     deps.loadSyncPreference();
     const identityName = store.identity.me.name + (store.identity.config.demo ? ' · local demo' : '');
-    $('identity').textContent = identityName;
-    $('identity').setAttribute('aria-label', identityName + ' · Account settings');
-    $('admin-mode').hidden = !(store.identity.me.adminEligible ?? store.identity.me.owner);
-    $('admin-mode').setAttribute('aria-checked', String(!!store.identity.me.adminMode));
-    $('admin-mode').title = store.identity.me.adminMode ? 'Admin mode on: turn off' : 'Admin mode off: turn on';
+    const nameEl = $('identity-name') || $('identity');
+    if (nameEl.textContent !== identityName) nameEl.textContent = identityName;
+    const adminEligible = !!(store.identity.me.adminEligible ?? store.identity.me.owner);
+    const adminOn = adminEligible && !!store.identity.me.adminMode;
+    $('identity').setAttribute(
+      'aria-label',
+      identityName + (adminOn ? ' (Admin mode) · Account settings' : ' · Account settings'),
+    );
+    const badge = $('identity-admin-badge');
+    if (badge) badge.hidden = !adminOn;
+    const serverTrigger = $('server-settings-open');
+    if (serverTrigger)
+      serverTrigger.hidden = deps.activity || !!store.identity.token || store.identity.me.serverOperator !== true;
+    const adminSection = $('account-admin-mode');
+    if (adminSection) adminSection.hidden = !adminEligible;
+    const adminToggle = $('admin-mode');
+    if (adminToggle) {
+      adminToggle.checked = adminOn;
+      adminToggle.setAttribute('aria-checked', String(adminOn));
+    }
     $('open-browser').hidden = !deps.activity || store.identity.config.access?.publicWeb === false;
     if (typeof deps.updateAccountButton === 'function') deps.updateAccountButton();
     deps.roomUI.render();
@@ -169,18 +184,22 @@ export function mount(host, deps) {
       release();
     }
   });
-  $('admin-mode').addEventListener('click', async () => {
-    $('admin-mode').disabled = true;
+  $('admin-mode').addEventListener('change', async () => {
+    const toggle = $('admin-mode');
+    const desired = toggle.checked;
+    toggle.disabled = true;
     try {
-      await deps.call('admin.mode', { args: { enabled: !store.identity.me.adminMode } });
+      await deps.call('admin.mode', { args: { enabled: desired } });
       store.identity.me = await deps.call('me');
       renderAccount();
       await deps.refreshRooms();
       await deps.refreshState();
     } catch (error) {
+      toggle.checked = !!store.identity.me?.adminMode;
+      toggle.setAttribute('aria-checked', String(toggle.checked));
       deps.fail(error.message);
     } finally {
-      $('admin-mode').disabled = false;
+      toggle.disabled = false;
     }
   });
   window.addEventListener('pagehide', event => {

@@ -740,9 +740,11 @@ function watchOperations({
     });
 
   /** Who the asker is and what this server lets them do. */
+  const { isServerOperator } = require('./operator-policy');
   const identity = auth => ({
     name: auth.actor.name,
     owner: hub.isOwner(auth.actor),
+    serverOperator: !auth.actor.guestRoomId && isServerOperator(registry, config, auth.actor.userId),
     adminEligible: hub.canAdmin(auth.actor),
     adminMode: hub.isAdmin(auth.actor),
     durableRooms: true,

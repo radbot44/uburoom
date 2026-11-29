@@ -82,6 +82,9 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   );
   assert.equal(text(directRoomHtml, 'empty-title'), 'Movie Night &amp; Chill');
   assert.equal(attr(directRoomHtml, 'identity', 'aria-label'), 'Alice &lt;Host&gt; · Account settings');
+  assert.equal(text(directRoomHtml, 'identity-name'), 'Alice &lt;Host&gt;');
+  assert.equal(attr(directRoomHtml, 'identity-admin-badge', 'hidden'), undefined);
+  assert.equal(attr(directRoomHtml, 'account-admin-mode', 'hidden'), undefined);
   assert.equal(attr(directRoomHtml, 'admin-mode', 'aria-checked'), 'true');
   assert.equal(attr(directRoomHtml, 'lobby-schedule', 'hidden'), undefined);
   assert.equal(attr(directRoomHtml, 'reopen', 'hidden'), undefined);

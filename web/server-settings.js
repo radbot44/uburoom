@@ -31,7 +31,6 @@ function mount({ request, trigger, getCsrf }) {
   close.id = 'server-settings-close';
   close.autofocus = true;
   header.append(close);
-  node('p', dialog, 'Saved changes take effect after restarting uburoom.', 'hint');
   const nav = node('nav', dialog, null, 'server-settings-tabs');
   nav.setAttribute('role', 'tablist');
   nav.setAttribute('aria-label', 'Server settings sections');
@@ -53,8 +52,11 @@ function mount({ request, trigger, getCsrf }) {
   const resolutions = node('div', dialog);
   resolutions.id = 'server-settings-conflicts';
   resolutions.classList.add('server-settings-conflicts');
-  const footer = node('footer', dialog, null, 'dialog-footer with-divider');
-  const restartButton = node('button', footer, 'Restart now', 'quiet');
+  const footer = node('footer', dialog, null, 'dialog-footer with-divider server-settings-footer');
+  const restartNote = node('span', footer, 'Restart to apply saved changes', 'hint server-settings-restart-note');
+  restartNote.id = 'server-settings-restart-note';
+  restartNote.hidden = true;
+  const restartButton = node('button', footer, 'Restart', 'quiet');
   restartButton.type = 'button';
   restartButton.id = 'server-settings-restart';
   restartButton.hidden = true;
@@ -70,17 +72,29 @@ function mount({ request, trigger, getCsrf }) {
   const spinner = uburoomIcons.icon(document, 'refresh');
   spinner.classList.add('server-settings-spinner');
   save.append(spinner);
+  const saveAndRestart = node('button', footer, null, 'primary');
+  saveAndRestart.type = 'button';
+  saveAndRestart.id = 'server-settings-save-restart';
+  saveAndRestart.classList.add('server-settings-save');
+  saveAndRestart.hidden = true;
+  node('span', saveAndRestart, 'Save & restart');
+  const saveRestartSpinner = uburoomIcons.icon(document, 'refresh');
+  saveRestartSpinner.classList.add('server-settings-spinner');
+  saveAndRestart.append(saveRestartSpinner);
   let base,
     draft,
     revision,
     accessMeta,
     serverPasswordDraft = '',
     sourcesDirty = false,
+    restartPending = false,
+    sourcesPending = false,
     canRestart = false,
     restarting = false,
     generation = 0,
     busy = false,
     saving = false,
+    savingRestart = false,
     sourcesWriting = false,
     downloadingBackup = false,
     section = 'rooms',
@@ -122,31 +136,58 @@ function mount({ request, trigger, getCsrf }) {
     accessMeta = undefined;
     serverPasswordDraft = '';
     sourcesDirty = false;
+    restartPending = false;
+    sourcesPending = false;
     canRestart = false;
     restarting = false;
     downloadingBackup = false;
     conflicts.clear();
-    busy = saving = false;
+    busy = saving = savingRestart = false;
     accountsPanel.reset();
     sourcesPanel.reset();
     resetBackupPanel();
   });
   function state() {
     updateAccessUi();
-    restartButton.hidden = !canRestart;
-    restartButton.disabled = busy || saving || sourcesWriting || restarting || downloadingBackup;
-    save.disabled =
+    const isDirty = dirty();
+    const needsRestart = restartPending || sourcesPending;
+    const draftTab = section !== 'sources' && section !== 'backup' && section !== 'accounts';
+    const saveBlocked =
       busy ||
       sourcesWriting ||
       sourcesDirty ||
       !revision ||
-      !dirty() ||
+      !isDirty ||
       conflicts.size > 0 ||
       restarting ||
       downloadingBackup;
+
+    // Option A adaptive footer:
+    // - Dirty draft on draft tabs: Cancel | Save | Save & restart (primary)
+    // - Clean + pending saved changes: "Restart to apply saved changes" | Restart uburoom (primary)
+    // - Clean + idle: quiet Restart on the left
+    const showDraftActions = draftTab && (isDirty || !canRestart);
+    cancel.hidden = !showDraftActions;
+    save.hidden = !showDraftActions;
+    saveAndRestart.hidden = !(canRestart && draftTab && isDirty);
+    save.classList.toggle('primary', !canRestart);
+    save.classList.toggle('quiet', canRestart);
+    save.disabled = saveBlocked;
+    saveAndRestart.disabled = saveBlocked;
+    save.setAttribute('aria-busy', String(saving && !savingRestart));
+    saveAndRestart.setAttribute('aria-busy', String(saving && savingRestart));
+
+    const showRestartButton = canRestart && !(draftTab && isDirty);
+    restartButton.hidden = !showRestartButton;
+    restartButton.disabled = busy || saving || sourcesWriting || restarting || downloadingBackup;
+    restartButton.textContent = needsRestart ? 'Restart uburoom' : 'Restart';
+    restartButton.classList.toggle('primary', needsRestart);
+    restartButton.classList.toggle('quiet', !needsRestart);
+    restartButton.classList.toggle('server-settings-restart-left', !needsRestart);
+    restartNote.hidden = !(canRestart && needsRestart && !isDirty && !restarting);
+
     cancel.disabled = close.disabled = saving || sourcesWriting || restarting || downloadingBackup;
-    footer.hidden = (section === 'sources' || section === 'backup') && !canRestart;
-    save.setAttribute('aria-busy', String(saving));
+    footer.hidden = !showDraftActions && !showRestartButton;
     // Accounts, Sources and Backup act at once and keep their own busy state; only saved-settings fields wait for a draft.
     nav.inert = content.inert = restarting;
     for (const control of content.querySelectorAll('input,select,button'))
@@ -183,8 +224,6 @@ function mount({ request, trigger, getCsrf }) {
     if (key === 'sources' && section !== key && dialog.open) void sourcesPanel.load();
     if (section === 'backup' && key !== 'backup') resetBackupPanel();
     section = key;
-    cancel.hidden = save.hidden = key === 'sources' || key === 'backup';
-    footer.hidden = (key === 'sources' || key === 'backup') && !canRestart;
     // Accounts, Sources and Backup do not depend on the saved settings, so they show even before (or without) them.
     if (key === 'accounts' || key === 'sources' || key === 'backup') content.hidden = false;
     else if (!draft) content.hidden = true;
@@ -193,6 +232,7 @@ function mount({ request, trigger, getCsrf }) {
       tabs[name].setAttribute('aria-selected', String(name === key));
       tabs[name].tabIndex = name === key ? 0 : -1;
     }
+    state();
     refreshAfterSourceSave();
   }
   for (const [key, label] of [
@@ -284,8 +324,14 @@ function mount({ request, trigger, getCsrf }) {
       state();
       refreshAfterSourceSave();
     },
-    onSaved: () => {
+    onSaved: (_rev, pending) => {
       sourcesDirty = true;
+      if (typeof pending === 'boolean') sourcesPending = pending;
+      state();
+    },
+    onPendingChange: pending => {
+      sourcesPending = Boolean(pending);
+      state();
     },
   });
   node('h3', panels.backup, 'Server backup');
@@ -433,9 +479,7 @@ function mount({ request, trigger, getCsrf }) {
     }
   });
   checkbox(panels.access, 'access.accounts', 'People with an uburoom account');
-  node('p', panels.access, 'Master switch for local username and password accounts created in Accounts.', 'hint');
   checkbox(panels.access, 'access.password', 'Anyone with the server password');
-  node('p', panels.access, 'Lets people join as named guests using one shared password.', 'hint');
   const serverPasswordGroup = node('div', panels.access, null, 'server-access-subgroup');
   serverPasswordGroup.hidden = true;
   const serverPasswordWrapper = node('label', serverPasswordGroup, null, 'server-settings-field');
@@ -463,7 +507,7 @@ function mount({ request, trigger, getCsrf }) {
   const excludedGuilds = 'discord.excluded_guild_ids';
   labels[excludedGuilds] = 'Discord server exclusions';
   node('h3', discordServersGroup, 'Discord servers');
-  node('p', discordServersGroup, 'Uncheck a server to exclude it from Discord entry after restart.', 'hint');
+  node('p', discordServersGroup, 'Uncheck a server to exclude it.', 'hint');
   const guildRows = node('div', discordServersGroup);
   let joinedGuilds;
   writers.set(excludedGuilds, excluded => {
@@ -574,12 +618,7 @@ function mount({ request, trigger, getCsrf }) {
     field(capacity, 'rooms.' + name, label, 'number');
   node('h3', panels.rooms, 'Temporary room uploads');
   checkbox(panels.rooms, 'uploads.enabled', 'Allow room hosts to upload temporary videos to a room');
-  node(
-    'p',
-    panels.rooms,
-    'Temporary uploads stay private to that room and delete automatically on expiry or room close. For permanent shared uploads, enable uploads on a folder library under Sources.',
-    'hint',
-  );
+  node('p', panels.rooms, 'Private to each room; deleted automatically on expiry or close.', 'hint');
   const roomUploadsGrid = node('div', panels.rooms, null, 'server-settings-grid');
   const maxFileInput = field(roomUploadsGrid, 'uploads.max_file_mb', 'Max file size (MB)', 'number');
   maxFileInput.max = '65536';
@@ -636,12 +675,7 @@ function mount({ request, trigger, getCsrf }) {
     }
   }
   checkbox(panels.directory, 'directory.expose_discord_members', 'Show Discord members in host search');
-  node(
-    'p',
-    panels.directory,
-    'Controls whether Discord members appear when searching for hosts. It does not grant access or permissions.',
-    'hint',
-  );
+  node('p', panels.directory, 'Does not grant access or permissions.', 'hint');
   const transcoding = node('div', panels.transcoding, null, 'server-settings-grid');
   const policy = field(transcoding, 'transcoding.policy', 'Conversion policy', 'select', [
     ['follow_provider', 'Follow the media server'],
@@ -811,6 +845,7 @@ function mount({ request, trigger, getCsrf }) {
       ]);
       if (id !== generation || !dialog.open) return;
       canRestart = !!running?.canRestart;
+      restartPending = Boolean(value.restartPending);
       joinedGuilds = guilds?.servers;
       accessMeta = value.access;
       sourcesDirty = false;
@@ -945,7 +980,7 @@ function mount({ request, trigger, getCsrf }) {
     }
   }
   restartButton.addEventListener('click', () => void triggerRestart(false));
-  save.addEventListener('click', async () => {
+  async function performSave({ andRestart = false } = {}) {
     if (save.disabled || busy) return;
     for (const input of content.querySelectorAll('input,select'))
       if (savedControl(input) && !input.validity.valid) {
@@ -988,12 +1023,15 @@ function mount({ request, trigger, getCsrf }) {
     const id = generation,
       submitted = structuredClone(draft),
       patch = changes(),
-      saveFocused = document.activeElement === save;
+      activeBtn = andRestart ? saveAndRestart : save,
+      saveFocused = document.activeElement === activeBtn;
     busy = saving = true;
+    savingRestart = andRestart;
     state();
     error.textContent = '';
-    message.textContent = 'Saving settings…';
+    message.textContent = andRestart ? 'Saving settings…' : 'Saving…';
     let auditWarning = false;
+    let savedOk = false;
     try {
       try {
         await request('/api/operator/settings/saved', { revision, changes: patch });
@@ -1002,14 +1040,18 @@ function mount({ request, trigger, getCsrf }) {
         auditWarning = true;
       }
       if (id !== generation || !dialog.open) return;
+      savedOk = true;
       base = structuredClone(submitted);
       draft = submitted;
       serverPasswordDraft = '';
       serverPasswordInput.value = '';
       revision = undefined;
+      restartPending = true;
       message.textContent = auditWarning
-        ? 'Saved. Restart uburoom to apply changes. Audit recording could not be confirmed.'
-        : 'Saved. Restart uburoom to apply changes.';
+        ? 'Saved, but audit recording could not be confirmed.'
+        : canRestart
+          ? ''
+          : 'Saved. Restart uburoom to apply changes.';
       try {
         const latest = await request('/api/operator/settings/saved');
         if (id !== generation || !dialog.open) return;
@@ -1017,6 +1059,7 @@ function mount({ request, trigger, getCsrf }) {
         base = structuredClone(latest.settings);
         draft = structuredClone(base);
         revision = latest.revision;
+        restartPending = Boolean(latest.restartPending);
         sourcesPanel.setRevision?.(latest.revision);
         render();
       } catch (failure) {
@@ -1041,13 +1084,18 @@ function mount({ request, trigger, getCsrf }) {
       }
     } finally {
       if (id === generation && dialog.open) {
-        busy = saving = false;
+        busy = saving = savingRestart = false;
         state();
-        if (saveFocused && [document.body, dialog, save].includes(document.activeElement))
-          (!review.hidden ? review : save.disabled ? cancel : save).focus({ preventScroll: true });
+        if (!andRestart && saveFocused && [document.body, dialog, activeBtn].includes(document.activeElement))
+          (!review.hidden ? review : !restartButton.hidden ? restartButton : close).focus({ preventScroll: true });
       }
     }
-  });
+    if (savedOk && andRestart && id === generation && dialog.open) {
+      await triggerRestart(false);
+    }
+  }
+  save.addEventListener('click', () => void performSave({ andRestart: false }));
+  saveAndRestart.addEventListener('click', () => void performSave({ andRestart: true }));
   selectSection(section);
   state();
   return {
@@ -1060,11 +1108,13 @@ function mount({ request, trigger, getCsrf }) {
       serverPasswordDraft = '';
       serverPasswordInput.value = '';
       sourcesDirty = false;
+      restartPending = false;
+      sourcesPending = false;
       conflicts.clear();
       canRestart = false;
       restarting = false;
       downloadingBackup = false;
-      busy = saving = false;
+      busy = saving = savingRestart = false;
       resolutions.replaceChildren();
       resetBackupPanel();
       content.hidden = true;

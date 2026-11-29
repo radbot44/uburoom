@@ -204,6 +204,19 @@ function createWizard({
       if (draft.access) draft.access.sourceMembers = draft.access.sourceMembers.filter(id => id !== data.id);
       return sources.list();
     },
+    reorder(data) {
+      const ids = Array.isArray(data.ids) ? data.ids : null;
+      const byId = new Map(draft.sources.map(entry => [entry.id, entry]));
+      if (
+        !ids ||
+        ids.length !== draft.sources.length ||
+        new Set(ids).size !== ids.length ||
+        ids.some(id => typeof id !== 'string' || !byId.has(id))
+      )
+        throw fail('Provide the full list of source ids to reorder');
+      draft.sources = ids.map(id => byId.get(id));
+      return sources.list();
+    },
     details: id => flowsCore.details(normalized()[index(id)], tools),
   };
 

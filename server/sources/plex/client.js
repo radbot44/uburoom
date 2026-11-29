@@ -86,11 +86,15 @@ class PlexClient {
  */
 function offeredOnly(container, pathname, offered) {
   const on = section => section === undefined || section === null || offered.has(String(section));
-  if (pathname === '/library/sections')
+  if (pathname === '/library/sections') {
+    const order = new Map([...offered].map((id, i) => [id, i]));
+    const kept = (container.Directory || []).filter(section => order.has(String(section?.key)));
+    kept.sort((a, b) => (order.get(String(a?.key)) ?? 0) - (order.get(String(b?.key)) ?? 0));
     return {
       ...container,
-      Directory: (container.Directory || []).filter(section => offered.has(String(section?.key))),
+      Directory: kept,
     };
+  }
   const section = /^\/library\/sections\/([^/]+)\//.exec(pathname + '/')?.[1];
   if (section !== undefined && !on(section)) throw libraryOff();
   if (!Array.isArray(container.Metadata)) return container;

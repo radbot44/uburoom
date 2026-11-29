@@ -83,14 +83,28 @@
               aria-label="Account settings"
               title="Account settings"
               disabled
-            ></button
+            >
+              <span id="identity-admin-badge" class="identity-admin-badge" aria-hidden="true" hidden
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="shield-check"
+                >
+                  <use href="#icon-shield-check"></use></svg></span
+              ><span id="identity-name" class="identity-name"></span></button
             ><button
-              id="admin-mode"
-              class="admin-toggle"
-              role="switch"
-              aria-checked="false"
-              aria-label="Admin mode"
-              title="Admin mode"
+              id="server-settings-open"
+              class="server-settings-trigger"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="server-settings-dialog"
+              aria-label="Server settings"
+              title="Server settings"
               hidden
             >
               <svg
@@ -101,9 +115,9 @@
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
-                data-tabler-icon="shield-check"
+                data-tabler-icon="adjustments-horizontal"
               >
-                <use href="#icon-shield-check"></use>
+                <use href="#icon-adjustments-horizontal"></use>
               </svg></button></span
           ><button id="open-browser" class="quiet browser-button" hidden>
             <span id="browser-symbol" class="browser-symbol"
@@ -1900,6 +1914,31 @@
             <p id="match-summary"></p>
             <button id="match-confirm" class="primary" hidden>Assign match</button>
           </details>
+          <div id="account-admin-mode" class="account-admin-mode" hidden>
+            <label class="watch-switch-label">
+              <input
+                id="admin-mode"
+                type="checkbox"
+                role="switch"
+                class="watch-switch"
+                aria-checked="false"
+                aria-label="Admin mode"
+              />
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                data-tabler-icon="shield-check"
+              >
+                <use href="#icon-shield-check"></use>
+              </svg>
+              <span>Admin mode</span>
+            </label>
+          </div>
         </div>
         <p id="account-error" class="account-error" role="alert"></p>
         <button id="account-retry" class="quiet" type="button" hidden>Try again</button>

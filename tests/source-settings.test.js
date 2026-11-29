@@ -373,3 +373,66 @@ test('adding a folder browses this machine, and removing a source keeps the rest
     ['plex'],
   );
 });
+
+test('adding a folder can enable uploads immediately, and sources can be reordered preserving YAML', tls, async t => {
+  const f = await sourcesFixture(t);
+  const { flow } = (await f.call('/api/operator/sources/setup', { type: 'folders' })).body;
+  const filmsPath = path.join(f.directory, 'Home Films');
+
+  // Shows libraries refuse uploads during add.
+  const badShows = await f.step(flow, 'choose', {
+    path: filmsPath,
+    type: 'shows',
+    upload: { enabled: true, allow: 'trusted', maxFileMb: 1024, maxFolderGb: 10, deletePolicy: 'uploader_or_admin' },
+  });
+  assert.equal(badShows.status, 400);
+
+  // Movies libraries accept uploads during add and persist them to config.yaml.
+  const chosen = await f.step(flow, 'choose', {
+    path: filmsPath,
+    type: 'movies',
+    upload: { enabled: true, allow: 'admins', maxFileMb: 512, maxFolderGb: 20, deletePolicy: 'admins_only' },
+  });
+  assert.equal(chosen.status, 200);
+  let { revision } = (await f.operator.request('/api/operator/sources')).body;
+  const added = await f.call('/api/operator/sources', { revision, action: 'add', flow, name: 'Uploads' });
+  assert.equal(added.status, 200);
+  assert.equal(added.body.restartPending, true);
+  assert.deepEqual(f.read().sources[1].libraries[0].upload, {
+    enabled: true,
+    allow: 'admins',
+    max_file_mb: 512,
+    max_folder_gb: 20,
+    delete_policy: 'admins_only',
+  });
+
+  // Invalid reorder payloads (missing/duplicate/unknown ids) are refused.
+  revision = added.body.revision;
+  assert.equal((await f.call('/api/operator/sources', { revision, action: 'reorder', ids: ['plex'] })).status, 400);
+  assert.equal(
+    (await f.call('/api/operator/sources', { revision, action: 'reorder', ids: ['plex', 'plex'] })).status,
+    400,
+  );
+  assert.equal(
+    (await f.call('/api/operator/sources', { revision, action: 'reorder', ids: ['plex', 'nope'] })).status,
+    400,
+  );
+
+  // Valid reorder swaps source order in config.yaml and flags orderChanged / restartPending.
+  const reordered = await f.call('/api/operator/sources', {
+    revision,
+    action: 'reorder',
+    ids: ['uploads', 'plex'],
+  });
+  assert.equal(reordered.status, 200);
+  assert.equal(reordered.body.orderChanged, true);
+  assert.equal(reordered.body.restartPending, true);
+  assert.deepEqual(
+    reordered.body.sources.map(s => s.id),
+    ['uploads', 'plex'],
+  );
+  assert.deepEqual(
+    f.read().sources.map(s => s.id),
+    ['uploads', 'plex'],
+  );
+});

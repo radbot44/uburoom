@@ -242,9 +242,16 @@ async function main() {
       await closeSettings();
 
       await checkPlaybackReconnect(app.watch, id, run, until);
+      await run(pressId('identity'));
+      await until(shown('#account-content') + ' && ' + shown('#admin-mode'), 'Account dialog for Admin mode off');
       await run(pressId('admin-mode'));
       await until(
-        attr('#admin-mode', 'aria-checked') + '==="false" && !' + shown('.library-home-card[data-play=demo]'),
+        attr('#admin-mode', 'aria-checked') + '==="false" && !' + shown('#identity-admin-badge'),
+        'Admin mode off updates toggle and hides header shield',
+      );
+      await run(pressId('account-close'));
+      await until(
+        '!' + isOpen('#account-dialog') + ' && !' + shown('.library-home-card[data-play=demo]'),
         'Admin mode off hides the sync test video',
       );
       await run(pressId('player-play'));
@@ -1002,24 +1009,39 @@ async function main() {
       );
 
       const admin = await openPage(browser, config.publicUrl + '/?demo=guest2');
-      await browser.until(admin, shown('#admin-mode') + ' && transport?.ready', 'Configured administrator');
-      assert.equal(await browser.evaluate(admin, attr('#admin-mode', 'aria-checked')), 'false');
+      await browser.until(admin, enabled('#identity') + ' && transport?.ready', 'Configured administrator');
       assert.equal(await browser.evaluate(admin, count('#lobby-rooms .saved-room')), 0);
+      await browser.evaluate(admin, pressId('identity'));
+      await browser.until(admin, shown('#account-content') + ' && ' + shown('#admin-mode'), 'Admin account dialog');
+      assert.equal(await browser.evaluate(admin, attr('#admin-mode', 'aria-checked')), 'false');
       await browser.evaluate(admin, pressId('admin-mode'));
       await browser.until(
         admin,
-        attr('#admin-mode', 'aria-checked') + '==="true" && ' + count('#lobby-rooms .saved-room') + '===1',
+        attr('#admin-mode', 'aria-checked') +
+          '==="true" && ' +
+          shown('#identity-admin-badge') +
+          ' && ' +
+          count('#lobby-rooms .saved-room') +
+          '===1',
         'Admin mode private visibility',
       );
+      await browser.evaluate(admin, pressId('account-close'));
+      await browser.until(admin, '!' + isOpen('#account-dialog'), 'Close admin account dialog');
       await browser.evaluate(admin, press('#lobby-rooms .room-actions :is(a,button)'));
       await browser.until(admin, text('#options-title') + '==="Friday room"', 'Admin joins private room');
-      await browser.until(admin, enabled('#admin-mode'), 'Admin mode control finishes its preceding update');
+      await browser.evaluate(admin, pressId('identity'));
+      await browser.until(
+        admin,
+        shown('#account-content') + ' && ' + enabled('#admin-mode'),
+        'Admin mode control finishes its preceding update',
+      );
       await browser.evaluate(admin, pressId('admin-mode'));
       await browser.until(
         admin,
         attr('#admin-mode', 'aria-checked') + '==="false" && ' + text('#options-title') + '!=="Friday room"',
         'Admin mode off removes private access',
       );
+      await browser.evaluate(admin, pressId('account-close'));
       await closeSettings();
       await run(pressId('room-settings-open'));
       await until(shown('#room-settings-content'), 'Settings reopened');
@@ -1270,10 +1292,17 @@ function seedRoomSyncHistory(watch, room) {
 }
 
 async function checkPlaybackReconnect(watch, id, run, until) {
-  // The sync test video is on Libraries home only in Admin mode.
+  // The sync test video is on Libraries home only in Admin mode (toggled in Account).
+  await run(pressId('identity'));
+  await until(shown('#account-content') + ' && ' + shown('#admin-mode'), 'Account dialog for Admin mode');
   await run(pressId('admin-mode'));
   await until(
-    attr('#admin-mode', 'aria-checked') + '==="true" && ' + shown('.library-home-card[data-play=demo]'),
+    attr('#admin-mode', 'aria-checked') + '==="true" && ' + shown('#identity-admin-badge'),
+    'Admin mode on with header shield',
+  );
+  await run(pressId('account-close'));
+  await until(
+    '!' + isOpen('#account-dialog') + ' && ' + shown('.library-home-card[data-play=demo]'),
     'Sync test video in Admin mode',
   );
   await run(press('.library-home-card[data-play=demo]'));

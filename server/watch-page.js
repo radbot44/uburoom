@@ -98,15 +98,20 @@ function watchPage(source, initial, scrollbarStyleNonce) {
           'aria-label': label + ' · Account settings',
           disabled: !initial.config?.unifiedAccounts,
         })
-        .content('id', 'identity', label);
+        .content('id', 'identity-name', label);
     }
     if (me.adminEligible ?? me.owner) {
       const checked = Boolean(me.adminMode);
-      page.set('id', 'admin-mode', {
-        'aria-checked': String(checked),
-        title: checked ? 'Admin mode on: turn off' : 'Admin mode off: turn on',
-        hidden: false,
-      });
+      page
+        .set('id', 'account-admin-mode', { hidden: false })
+        .set('id', 'admin-mode', {
+          'aria-checked': String(checked),
+          checked,
+        })
+        .set('id', 'identity-admin-badge', { hidden: !checked });
+    }
+    if (me.serverOperator === true) {
+      page.set('id', 'server-settings-open', { hidden: false });
     }
     if (me.durableRooms && !me.guestRoomId && !initial.config?.singleRoom) {
       page.set('id', 'lobby-reopen', { hidden: false }).set('id', 'reopen', { hidden: false });

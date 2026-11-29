@@ -19,7 +19,6 @@ export function mount(panel, { request, onOpenAccess }) {
     parent?.append(value);
     return value;
   };
-  node('p', panel, 'People you add here sign in with a username and password. Changes apply at once.', 'hint');
   const accessNotice = node('div', panel, null, 'server-account-notice');
   accessNotice.id = 'server-accounts-access-notice';
   accessNotice.hidden = true;

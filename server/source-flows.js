@@ -74,11 +74,20 @@ async function details(entry, tools) {
     ),
   ]);
   const offered = entry.libraries === null || entry.libraries === undefined ? null : new Set(entry.libraries);
+  const order = offered ? new Map([...offered].map((id, i) => [id, i])) : null;
+  const ordered =
+    libraries && order
+      ? [...libraries].sort((a, b) => {
+          const ai = order.has(a.id) ? order.get(a.id) : Infinity;
+          const bi = order.has(b.id) ? order.get(b.id) : Infinity;
+          return ai - bi;
+        })
+      : libraries;
   return {
     status,
-    ...(libraries
+    ...(ordered
       ? {
-          libraries: libraries.map(library => ({
+          libraries: ordered.map(library => ({
             ...library,
             offered: !module.setup.selectLibraries || !offered || offered.has(library.id),
           })),

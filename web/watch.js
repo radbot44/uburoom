@@ -197,7 +197,7 @@ for (const pair of [
   ['drawer-symbol', 'drawer'],
   ['media-symbol', 'video'],
   ['drawer-close', 'close'],
-  ['admin-mode', 'admin'],
+  ['server-settings-open', 'adjustments-horizontal'],
   ['browser-symbol', 'open'],
   ['options-chevron', 'chevron'],
   ['skip-marker-icon', 'player-track-next'],

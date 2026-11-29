@@ -146,18 +146,26 @@ function sourceSettings({
     const state = await saved();
     const { revision, sources, running } = state;
     const ids = new Set(sources.map(entry => entry.id));
+    const runningOrder = (config.sources || []).map(entry => entry.id);
+    const savedOrder = sources.map(entry => entry.id);
+    const orderChanged =
+      runningOrder.length !== savedOrder.length || runningOrder.some((id, i) => savedOrder[i] !== id);
+    const described = sources.map(entry => ({
+      ...flowsCore.describe(entry),
+      // Saved but not yet what the server runs: it applies after a restart.
+      pending: running.get(entry.id) !== JSON.stringify(entry),
+      ...(removalAffectsOperator(entry, state) ? { operatorSignInRisk: true } : {}),
+    }));
+    const removed = (config.sources || [])
+      .filter(entry => !ids.has(entry.id))
+      .map(entry => ({ id: entry.id, type: entry.type, name: entry.name || '' }));
     return {
       revision,
-      sources: sources.map(entry => ({
-        ...flowsCore.describe(entry),
-        // Saved but not yet what the server runs: it applies after a restart.
-        pending: running.get(entry.id) !== JSON.stringify(entry),
-        ...(removalAffectsOperator(entry, state) ? { operatorSignInRisk: true } : {}),
-      })),
+      sources: described,
       // Running sources that are no longer saved: they go at the next restart.
-      removed: (config.sources || [])
-        .filter(entry => !ids.has(entry.id))
-        .map(entry => ({ id: entry.id, type: entry.type, name: entry.name || '' })),
+      removed,
+      orderChanged,
+      restartPending: orderChanged || described.some(entry => entry.pending) || removed.length > 0,
       types: flowsCore.addableTypes(),
     };
   }
@@ -201,7 +209,19 @@ function sourceSettings({
         entry: flows.entry(auth.login.userId, data, sources, pinned),
         ...(data.allowMembers === true ? { allowMembers: true } : {}),
       };
-    } else throw fail('Choose add, update or remove');
+    } else if (action === 'reorder') {
+      const { sources } = await editor.readSources();
+      const ids = Array.isArray(data.ids) ? data.ids : null;
+      const savedIds = new Set(sources.map(entry => entry.id));
+      if (
+        !ids ||
+        ids.length !== sources.length ||
+        new Set(ids).size !== ids.length ||
+        ids.some(id => typeof id !== 'string' || !savedIds.has(id))
+      )
+        throw fail('Provide the full list of source ids to reorder');
+      request = { action, ids };
+    } else throw fail('Choose add, update, remove or reorder');
     const result = await editor.saveSources(
       { revision, change: request },
       {
@@ -212,7 +232,9 @@ function sourceSettings({
     );
     if (action === 'add') flows.close(data.flow);
     try {
-      registry.audit(auth.login.userId, 'operator-sources-' + action, { source: request.id || request.entry.id });
+      registry.audit(auth.login.userId, 'operator-sources-' + action, {
+        source: request.id || request.entry?.id || 'order',
+      });
       await registry.flush();
     } catch {
       /* The file is saved; the audit line is best effort, as for other settings. */

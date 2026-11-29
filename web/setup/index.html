@@ -239,7 +239,6 @@
             <div class="setup-field">
               <label for="jf-lib-user">Offer the libraries of</label>
               <select id="jf-lib-user"></select>
-              <span class="hint">uburoom reads libraries as this Jellyfin user.</span>
             </div>
             <fieldset class="setup-libraries" id="jf-libraries" hidden></fieldset>
             <div class="setup-inline-actions">
@@ -256,17 +255,11 @@
               <input id="edit-name" class="setup-text-input" maxlength="60" />
               <span class="hint" id="edit-where"></span>
             </div>
-            <div class="setup-field" id="edit-kind-field" hidden>
-              <span id="edit-kind">Contains</span>
-              <div class="button-group watch-segmented" role="group" aria-labelledby="edit-kind" id="edit-kind-group">
-                <button class="group-button" type="button" data-kind="movies" aria-pressed="true">Movies</button>
-                <button class="group-button" type="button" data-kind="shows" aria-pressed="false">Shows</button>
-              </div>
-            </div>
+            <div id="edit-folders" hidden></div>
             <p class="hint" id="edit-loading" role="status" hidden>Reading libraries…</p>
             <fieldset class="setup-libraries" id="edit-libraries" hidden></fieldset>
             <div id="edit-youtube" hidden></div>
-            <div class="setup-inline-actions">
+            <div class="setup-inline-actions" id="edit-actions">
               <button class="quiet" type="button" data-cancel>Cancel</button>
               <button class="primary" type="submit">Save</button>
             </div>
@@ -293,20 +286,7 @@
           <!-- Add folder -->
           <form class="setup-panel" data-part="add-folder" id="folder-form" hidden>
             <h2>Add a folder</h2>
-            <div class="setup-manual-row setup-flush">
-              <label class="visually-hidden" for="folder-path-input">Folder path</label>
-              <input
-                id="folder-path-input"
-                class="setup-text-input"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="Paste a folder path or browse below"
-              />
-              <button id="folder-path-go" class="quiet" type="button">Open</button>
-            </div>
-            <p class="setup-folder-path setup-gap" id="folder-path"></p>
-            <p class="hint setup-flush" id="folder-video-hint" hidden></p>
-            <ul class="setup-folders" id="folder-list"></ul>
+            <div id="folder-browser-host"></div>
             <div class="setup-field">
               <label for="folder-name">Name</label>
               <input id="folder-name" class="setup-text-input" maxlength="60" />
@@ -323,6 +303,7 @@
                 <button class="group-button" type="button" data-kind="shows" aria-pressed="false">Shows</button>
               </div>
             </div>
+            <div id="folder-upload-host"></div>
             <div class="setup-inline-actions">
               <button class="quiet" type="button" data-cancel>Cancel</button>
               <button id="folder-add" class="primary" type="submit" disabled>Add folder</button>

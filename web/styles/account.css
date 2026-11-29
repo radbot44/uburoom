@@ -19,15 +19,33 @@
   .identity {
     max-width: 220px;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     background: none;
     color: inherit;
     min-height: var(--space-32);
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-5);
     line-height: var(--space-20);
     padding: var(--space-6) 0;
+  }
+  .identity-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .identity-admin-badge {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: var(--primary);
+  }
+  .identity-admin-badge[hidden] {
+    display: none;
+  }
+  .identity-admin-badge svg {
+    width: 16px;
+    height: 16px;
   }
   .identity:hover:not(:disabled) {
     color: var(--text);
@@ -199,7 +217,21 @@
     color: var(--text);
     font: inherit;
   }
-  .account-server-settings {
-    margin-top: var(--space-18);
+  .account-admin-mode {
+    border-top: 1px solid var(--border);
+    margin-top: var(--space-20);
+    padding-top: var(--space-16);
+  }
+  .account-admin-mode[hidden] {
+    display: none;
+  }
+  .account-admin-mode .watch-switch-label svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+  .account-admin-mode:has(input:checked) .watch-switch-label svg {
+    color: var(--primary);
   }
 }

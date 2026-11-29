@@ -242,7 +242,19 @@ const steps = {
     const at = await folder(data.path, platform);
     if (!['movies', 'shows'].includes(data.type)) throw fail('Choose Movies or Shows');
     const name = path.basename(at) || at;
-    flow.draft = { entry: { path: at, type: data.type }, name, libraries: [] };
+    const upload = parseUploadEdit(data.upload, name, data.type);
+    if (upload.mode === 'enable') {
+      try {
+        await fs.access(at, fsConstants.R_OK | fsConstants.W_OK);
+      } catch {
+        throw fail(`uburoom can’t write uploads to ${at}`, 403);
+      }
+    }
+    flow.draft = {
+      entry: { path: at, type: data.type, ...(upload.mode === 'enable' ? { upload: upload.value } : {}) },
+      name,
+      libraries: [],
+    };
     return { name, path: at };
   },
 };
@@ -254,7 +266,17 @@ const steps = {
 function entry(draft, { id, name, existing }) {
   const taken = new Set(existing.flatMap(source => source.libraries.map(library => library.id)));
   const library = libraryId(id, taken);
-  return { libraries: [{ id: library, name, paths: [draft.entry.path], type: draft.entry.type }] };
+  return {
+    libraries: [
+      {
+        id: library,
+        name,
+        paths: [draft.entry.path],
+        type: draft.entry.type,
+        ...(draft.entry.upload ? { upload: draft.entry.upload } : {}),
+      },
+    ],
+  };
 }
 
 /**

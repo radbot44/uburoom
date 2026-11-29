@@ -968,3 +968,67 @@ test('setup Step 5 Tailscale probe, Funnel enable fallback/success, and http-pro
   assert.deepEqual(config.trustedProxies, ['127.0.0.1', '::1']);
   assert.equal(config.trustedProxyHeader, 'x-forwarded-for');
 });
+
+test('setup supports folder uploads on add and reordering sources before finish', async t => {
+  const f = await setupFixture(t);
+  await signIn(f);
+  await f.browser.post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
+
+  const dirA = path.join(f.directory, 'Films');
+  const dirB = path.join(f.directory, 'Clips');
+  fs.mkdirSync(dirB, { recursive: true });
+
+  const flow1 = (await f.browser.post('/setup/api/sources/setup', { type: 'folders' })).body.flow;
+  const c1 = await step(f, flow1, 'choose', {
+    path: dirA,
+    type: 'movies',
+    upload: { enabled: true, allow: 'trusted', maxFileMb: 1024, maxFolderGb: 25, deletePolicy: 'uploader_or_admin' },
+  });
+  assert.equal(c1.status, 200);
+  await f.browser.post('/setup/api/sources', { action: 'add', flow: flow1, name: 'Films' });
+
+  const flow2 = (await f.browser.post('/setup/api/sources/setup', { type: 'folders' })).body.flow;
+  await step(f, flow2, 'choose', { path: dirB, type: 'movies' });
+  const added2 = await f.browser.post('/setup/api/sources', { action: 'add', flow: flow2, name: 'Clips' });
+  assert.deepEqual(
+    added2.body.sources.map(s => s.id),
+    ['films', 'clips'],
+  );
+
+  // Reorder sources in draft.
+  const bad = await f.browser.post('/setup/api/sources', { action: 'reorder', ids: ['clips'] });
+  assert.equal(bad.status, 400);
+  const reordered = await f.browser.post('/setup/api/sources', { action: 'reorder', ids: ['clips', 'films'] });
+  assert.equal(reordered.status, 200);
+  assert.deepEqual(
+    reordered.body.sources.map(s => s.id),
+    ['clips', 'films'],
+  );
+
+  await f.browser.post('/setup/api/access', {
+    sourceMembers: [],
+    password: null,
+    accounts: true,
+    guests: true,
+    discord: false,
+  });
+  await f.browser.post('/setup/api/network', { where: 'computer', port: f.port });
+  const fin = await f.browser.post('/setup/api/finish', {});
+  assert.equal(fin.status, 200, fin.text);
+  await f.started;
+
+  const config = loadConfig(f.configFile, []);
+  assert.deepEqual(
+    config.sources.map(s => s.id),
+    ['clips', 'films'],
+  );
+  assert.deepEqual(config.sources[1].libraries[0].upload, {
+    enabled: true,
+    allow: 'trusted',
+    maxFileMb: 1024,
+    maxFileBytes: 1024 * 1024 * 1024,
+    maxFolderGb: 25,
+    maxFolderBytes: 25 * 1024 * 1024 * 1024,
+    deletePolicy: 'uploader_or_admin',
+  });
+});

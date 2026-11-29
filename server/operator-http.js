@@ -4,7 +4,7 @@ const { hash } = require('./core');
 const { isServerOperator } = require('./operator-policy');
 const { runningSettings } = require('./operator-settings');
 const { isAllowedBrowserOrigin } = require('./origins');
-const { bootId } = require('./http/health');
+const { bootId: defaultBootId } = require('./http/health');
 const { createBackupArchive } = require('./backup');
 
 function operatorHttp({
@@ -13,6 +13,8 @@ function operatorHttp({
   editor,
   discordServers,
   watch,
+  bootId = defaultBootId,
+  validateRestart,
   onRestart,
   canRestart = Boolean(process.send),
   user,
@@ -99,6 +101,18 @@ function operatorHttp({
       if (!onRestart) {
         reply(503, { error: 'Restart is unavailable in this server instance' });
         return true;
+      }
+      if (typeof validateRestart === 'function') {
+        try {
+          validateRestart();
+        } catch (error) {
+          reply(400, {
+            error:
+              'Cannot restart because the saved configuration is invalid: ' +
+              String(error?.message || error).slice(0, 240),
+          });
+          return true;
+        }
       }
       const activity = () => {
         let openRooms = 0;
@@ -299,6 +313,7 @@ function operatorHttp({
       }
       if (req.method === 'GET') {
         const result = await editor.readEditable({
+          runningConfig: config,
           verifiedIdentities: registry.identities(login.userId),
           pinnedSourceId: id => registry.meta?.('source:' + id + ':identity') || undefined,
         });
