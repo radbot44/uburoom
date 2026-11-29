@@ -106,7 +106,10 @@ async function main() {
     await click('#account-create-submit');
     await click('#account-next');
     await click('[data-add="folders"]');
-    await wait('!!document.querySelector("#folder-list li")', 'Folder picker initialized');
+    await wait(
+      '!!document.querySelector("#folder-browser-host li button, #folder-list li")',
+      'Folder picker initialized',
+    );
     await fill('#folder-path-input', path.join(app, 'assets/demo'));
     await fill('#folder-name', 'Bundled smoke fixtures');
     await click('#folder-add');
