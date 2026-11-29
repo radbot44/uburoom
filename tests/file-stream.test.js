@@ -53,3 +53,27 @@ test('cancelling or aborting a file stream mid-read cannot crash the server', as
     name: 'AbortError',
   });
 });
+
+test('path-based file streams open handles lazily on first pull so unread responses leak nothing', async t => {
+  let opens = 0;
+  let closed = 0;
+  const origOpen = fsp.open;
+  t.mock.method(fsp, 'open', async (...args) => {
+    opens++;
+    return origOpen.apply(fsp, args);
+  });
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-file-stream-lazy-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'media.bin');
+  await fsp.writeFile(file, Buffer.from('hello-lazy'));
+  const response = new Response(fileStream(file, { onClose: () => closed++ }));
+  await tick(10);
+  assert.equal(opens, 0, 'constructing a Response with fileStream does not open a descriptor before pull');
+  await response.body.cancel();
+  assert.equal(opens, 0);
+  assert.equal(closed, 1);
+
+  const read = await new Response(fileStream(file)).text();
+  assert.equal(read, 'hello-lazy');
+  assert.equal(opens, 1);
+});

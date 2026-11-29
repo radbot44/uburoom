@@ -893,6 +893,86 @@ test('transient snapshot unavailability keeps the open socket and playback intac
   assert.equal(unavailableCalls.at(-1).message, 'Access denied');
 });
 
+test('rejoinRoom retries transiently on open-socket 5xx with backoff and stops on success, room change, or budget', async t => {
+  const roomResync = require('../web/watch/room-resync.js');
+  const timers = [];
+  let nextTimer = 1;
+  let joinCalls = 0;
+  let applied = 0;
+  let joinBehavior = async () => {
+    throw Object.assign(new Error('Temporarily unavailable'), { status: 503 });
+  };
+  const transport = { ready: true, socket: {}, connectionId: 11 };
+  const context = mountModule(roomResync, {
+    selected: 'room-1',
+    viewerId: 'viewer-1',
+    transport,
+    stateRequestSequence: 1,
+    playbackError: '',
+    observationClockRevision: 0,
+    observationBreak: 0,
+    diagnostics: { record() {} },
+    document: { visibilityState: 'visible' },
+    time: {
+      mono: () => 100,
+      setTimeout: (fn, ms) => {
+        const id = nextTimer++;
+        timers.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeout: id => {
+        const found = timers.find(item => item.id === id);
+        if (found) found.cleared = true;
+      },
+      clock: { begin: () => ({ sent: 100 }), add() {}, read: () => ({ valid: true }) },
+      observation: { update: () => 0 },
+    },
+    roomLink: {
+      join: () => {
+        joinCalls++;
+        return joinBehavior();
+      },
+    },
+    applyState: () => applied++,
+    fail() {},
+    reportReadiness: async () => {},
+    connectionLost() {},
+    clearRichPresence: async () => {},
+    unavailable() {},
+    toggleDrawer() {},
+  });
+  t.after(context.restore);
+
+  // First 503 schedules a 1s retry; second 503 schedules a 2s retry; third attempt succeeds.
+  await context.api.rejoinRoom();
+  assert.equal(joinCalls, 1);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 1000);
+  timers[0].fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(joinCalls, 2);
+  assert.equal(timers.length, 2);
+  assert.equal(timers[1].ms, 2000);
+
+  joinBehavior = async () => ({ id: 'room-1', observationEpoch: 'e1', serverNow: 200, timing: {} });
+  timers[1].fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(joinCalls, 3);
+  assert.equal(applied, 1);
+  assert.equal(timers.length, 2, 'successful rejoin schedules no further retries');
+
+  // Room switch cancels pending retry cleanly.
+  joinBehavior = async () => {
+    throw Object.assign(new Error('Temporarily unavailable'), { status: 503 });
+  };
+  await context.api.rejoinRoom();
+  assert.equal(timers.length, 3);
+  context.view.selected = 'room-2';
+  timers[2].fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(joinCalls, 4, 'room switch prevents stale retry from rejoining the old room');
+});
+
 test('grant recovery fences expired decoders by fresh viewer lane, budget, quality/room changes, and denial', async t => {
   const { store } = require('../web/watch/store.js');
   const shown = [];

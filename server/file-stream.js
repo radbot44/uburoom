@@ -50,16 +50,6 @@ function fileStream(source, { start = 0, end = Infinity, signal, onClose } = {})
           throw signal.reason;
         }
         signal?.addEventListener('abort', aborted, { once: true });
-        if (!handle) {
-          try {
-            const opened = await fsp.open(/** @type {string} */ (source), 'r');
-            if (done) await opened.close();
-            else handle = opened;
-          } catch (error) {
-            await close();
-            throw error;
-          }
-        }
       },
       async pull(c) {
         const length = Math.min(PIECE, end + 1 - at);
@@ -67,6 +57,19 @@ function fileStream(source, { start = 0, end = Infinity, signal, onClose } = {})
           await close();
           if (!signal?.aborted) c.close();
           return;
+        }
+        if (!handle) {
+          try {
+            const opened = await fsp.open(/** @type {string} */ (source), 'r');
+            if (done) {
+              await opened.close().catch(() => {});
+              return;
+            }
+            handle = opened;
+          } catch (error) {
+            await close();
+            throw error;
+          }
         }
         const buffer = Buffer.allocUnsafe(length);
         let bytesRead;

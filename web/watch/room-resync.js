@@ -1,8 +1,18 @@
 import { store } from './store.js';
 
 /* Takes the room's state again: a resync on the open connection, or a fresh join on a new one. A late answer never overwrites a newer one. */
+const REJOIN_MAX_RETRIES = 5;
+
 export function mount(host, deps) {
+  let rejoinTimer;
+  function clearRejoinRetry() {
+    if (rejoinTimer !== undefined) {
+      deps.time.clearTimeout(rejoinTimer);
+      rejoinTimer = undefined;
+    }
+  }
   function roomUnavailable(message, status, rejoin = false) {
+    clearRejoinRetry();
     deps.diagnostics.record('room-state-unavailable', {
       status,
       rejoin: !!rejoin,
@@ -60,7 +70,8 @@ export function mount(host, deps) {
     }
   }
   // Takes this tab's place in its room again on a new connection: the same viewer, joined afresh.
-  async function rejoinRoom() {
+  async function rejoinRoom(attempt = 0) {
+    clearRejoinRetry();
     if (!store.room.selected) return;
     const id = store.room.selected,
       sent = deps.time.mono(),
@@ -88,7 +99,21 @@ export function mount(host, deps) {
         if (error?.rejoin) roomUnavailable(error.message, error.status, true);
         else if (!error.status || error.status >= 500) {
           if (!store.connection.transport?.ready) deps.connectionLost();
-          else snapshotUnavailable({ roomId: id, status: error.status });
+          else {
+            snapshotUnavailable({ roomId: id, status: error.status });
+            if (attempt < REJOIN_MAX_RETRIES) {
+              const delay = Math.min(10000, 1000 * 2 ** Math.min(attempt, 4));
+              rejoinTimer = deps.time.setTimeout(() => {
+                rejoinTimer = undefined;
+                if (
+                  id === store.room.selected &&
+                  sequence === store.connection.stateRequestSequence &&
+                  store.connection.transport?.ready
+                )
+                  void rejoinRoom(attempt + 1);
+              }, delay);
+            }
+          }
         } else roomUnavailable(error.message, error.status);
       }
     }

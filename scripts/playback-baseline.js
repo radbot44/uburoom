@@ -98,7 +98,7 @@ function fixturePlex(directory, manifest, control = {}) {
     }
     request.status = header ? 206 : 200;
     request.offeredBytes = options.method === 'HEAD' ? 0 : end - start + 1;
-    return new Response(options.method === 'HEAD' ? null : fileStream(file, { start, end }), {
+    return new Response(options.method === 'HEAD' ? null : fileStream(file, { start, end, signal: options.signal }), {
       status: header ? 206 : 200,
       headers: {
         'Content-Type': type,

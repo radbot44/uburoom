@@ -304,7 +304,12 @@ async function main(name) {
       const focus=row.querySelectorAll('.library-title')[3];
       focus.focus({preventScroll:true});
       window.shelfCheck={row,focus,left:row.scrollLeft,tile:row.children[3],identities:0};
-      new MutationObserver(()=>window.shelfCheck.identities++).observe(document.getElementById('identity'),{childList:true});
+      const onMessage=transport.onMessage;
+      transport.onMessage=message=>{
+        const result=onMessage(message);
+        if (message.type==='lobby') window.shelfCheck.identities++;
+        return result;
+      };
     })()`,
     );
     app.watch.changed(undefined, { lobby: true });
