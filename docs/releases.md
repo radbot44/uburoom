@@ -1,6 +1,6 @@
 # Releases and versioning
 
-This document defines how uburoom versions and releases are **intended** to work. It is a policy, not evidence that release automation, build metadata, or distribution tooling already exists. Implement those mechanisms in a separately authorized task. Current release readiness and verification evidence live in [testing](testing.md) and the [roadmap](../ROADMAP.md).
+This document defines how uburoom versions and releases work, including the operational runbook for cutting a release. Draft Windows packaging is automated in `.github/workflows/release.yml` using `scripts/package-standalone.js` and `installer/uburoom.iss`; SignPath Foundation OSS code signing remains pending approval. Current release readiness and verification evidence live in [testing](testing.md) and the [roadmap](../ROADMAP.md).
 
 ## Authority and version identity
 
@@ -33,10 +33,70 @@ During preparation, an owner may choose `X.Y.Z-dev` as the next development vers
 2. **Prepare the version and notes.** Update `package.json` and `package-lock.json` together. Prepare release notes that distinguish added features, fixes, known limitations, breaking behavior, schema/config/protocol changes, and operator action required. Avoid claiming a feature has live verification just because it has fixture tests.
 3. **Meet the release gates.** Review [ROADMAP.md](../ROADMAP.md) and [testing.md](testing.md). Run the required automated suites and relevant real provider/device, installation, security/privacy, license/provenance, packaging, and human-acceptance checks. Record exact revision and results. Outstanding gates mean it remains a development build or candidate, not a stable published release.
 4. **Validate upgrades and rollback.** Follow [upgrading.md](upgrading.md). Test with matched code, config, database/WAL state, TLS materials, and the **original credential encryption key**. Preserve account UUIDs and authenticated encrypted state. Do not assume private pre-release layouts have supported migrations; a published release changing a supported baseline needs an explicit reviewed forward migration and rollback guidance.
-5. **Build and inspect artifacts.** Ensure ZIPs, containers, and other supported distribution paths identify the same version and exact commit. Check that archives exclude `personal/`, credentials, private configuration/state, and other secrets. Only distribute a platform/package that was actually verified. Keep tags immutable; do not move them to later commits.
-6. **Publish only on approval.** After the owner authorizes publication, create the matching Git tag and GitHub Release with the reviewed notes, artifacts, and upgrade warnings. An automated workflow, if later implemented, must not silently publish on routine merges or pushes.
+5. **Build and inspect artifacts.** Ensure ZIPs, containers, and other supported distribution paths identify the same version and exact commit. Check that archives exclude `personal/`, credentials, private configuration/state, and other secrets. Only distribute a platform/package that was actually verified. Never move a tag once its GitHub Release has been published.
+6. **Publish only on approval.** After the owner authorizes publication, create the matching Git tag and publish the GitHub Release with the reviewed notes, artifacts, and upgrade warnings. Automated workflows must create drafts only and never silently publish on routine merges or pushes.
 
 For a patch release, apply the same release and upgrade discipline with a smaller, risk-based test scope; do not assume a patch is harmless to an operator's stored state.
+
+## Release runbook
+
+Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
+
+1. **Audit schema, config, and doc drift since the last published release.**
+   - Find the last **published** release tag via `gh release list` (do not compare against superseded unpublished drafts).
+   - Diff storage, configuration, upgrade docs, and wire protocol against it:
+     ```powershell
+     git diff <last-published-tag>..HEAD -- server/storage.js config.example.yaml docs/upgrading.md docs/wire-protocol.md
+     ```
+   - Confirm [upgrading.md](upgrading.md) matches the current `SCHEMA_VERSION` in `server/storage.js`, and note any SQLite schema bump (currently non-auto-migrating pre-1.0) or config schema bump (`# Config schema ...` in `config.example.yaml`) for the release notes.
+
+2. **Run local and remote pre-tag verification.**
+   - Run the local checks and browser smoke suites on a clean `main`:
+     ```powershell
+     npm run check
+     npm run smoke
+     npm run smoke:uploads
+     ```
+   - Before cutting an immutable tag, run the CI `Verify` job on GitHub's `windows-latest` runner without packaging or creating a draft release:
+     ```powershell
+     gh workflow run release.yml -f verify_only=true
+     ```
+     This catches GitHub-runner-only differences (such as built-in Administrator `RID -500` SDDL serialization or headless runner quirks) before tagging.
+
+3. **Bump the version and commit.**
+   - Update `"version"` in `package.json` and both root version entries in `package-lock.json` (`version` and `packages[""].version`), plus any `docs/upgrading.md` update from step 1.
+   - Re-run `npm run check` to confirm formatting, lint, typecheck, and unit tests pass on the bumped version.
+   - Commit on `main` (for example, `Bump version to 0.8.0`).
+
+4. **Tag and build the draft release.**
+   - Create an annotated tag pointing to the verified commit and push both `main` and the tag:
+     ```powershell
+     git tag -a vX.Y.Z -m "uburoom vX.Y.Z"
+     git push origin main vX.Y.Z
+     ```
+   - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify`, builds the three Windows assets, and creates a **Draft** GitHub Release (`prerelease: true` automatically for any `v0.*` or hyphenated `-rc` tag).
+   - If an unpublished tag fails CI before any release is published, ask the owner whether to fix and move the unpublished tag or bump to the next version. Never move a tag after publication.
+
+5. **Inspect assets, replace draft notes, and publish.**
+   - Inspect the draft release and verify all three assets and their SHA-256 digests (`gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,assets`).
+   - Write curated release notes to a file covering:
+     - Direct links to the installer (`uburoom-<slot>-setup.exe`) and portable ZIP (`uburoom-<slot>-win-x64.zip`) with bundled Node.js/FFmpeg versions from `scripts/standalone-dependencies.json`.
+     - New features and fixes since the last **published** release.
+     - Schema/config changes and required operator actions (backup matched config, SQLite/WAL, TLS, and `%LOCALAPPDATA%\uburoom\credentials.key`).
+     - Known limitations (unsigned Windows SmartScreen notice while SignPath is pending) and honest verification scope (do not present fixture/smoke passes as live acceptance).
+     - `Full Changelog` compare URL anchored to the last **published** release tag (`compare/<last-published-tag>...vX.Y.Z`), since GitHub's `--generate-notes` may otherwise pick a leftover draft tag.
+   - Publish with owner authorization:
+     ```powershell
+     # Pre-1.0 or release candidate:
+     gh release edit vX.Y.Z --draft=false --prerelease --title "uburoom vX.Y.Z" --notes-file <notes-file>
+     # Stable >= 1.0.0 release:
+     gh release edit vX.Y.Z --draft=false --prerelease=false --title "uburoom vX.Y.Z" --notes-file <notes-file>
+     ```
+   - Delete any superseded unpublished draft releases (`gh release delete <draft-tag> --yes`) so they do not clutter the release list or skew future changelog comparisons.
+
+6. **Post-release actions (only when separately authorized).**
+   - Clean-VM Windows installer smoke: run `scripts/windows-installer-smoke.ps1 -Installer <path> -ExpectedSha256 <sha256> -ExpectedCommit <40-char-sha>` inside a fresh standard-user Windows VM profile (see [development.md](development.md#windows-installer-smoke)).
+   - Private server deployments (such as Vigrid) are independent of GitHub Releases and require explicit authorization.
 
 ## Windows installer and SignPath Foundation OSS signing
 

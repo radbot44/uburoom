@@ -14,6 +14,11 @@ on:
         description: 'Release tag name for the draft release (defaults to v<package.json version>-dev)'
         required: false
         type: string
+      verify_only:
+        description: 'Run only the Verify job (format, lint, typecheck, tests) without packaging or creating a draft release'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -58,6 +63,7 @@ jobs:
   package-windows:
     name: Package Windows x64 installer and standalone ZIP
     needs: verify
+    if: ${{ !inputs.verify_only }}
     runs-on: windows-latest
     steps:
       - name: Checkout (full history for build metadata)
@@ -103,7 +109,7 @@ jobs:
           } else {
             $tag = "v$pkgVersion-dev"
           }
-          $isPrerelease = if ($tag -match '-') { 'true' } else { 'false' }
+          $isPrerelease = if (($tag -match '-') -or ($tag -match '^v0\.')) { 'true' } else { 'false' }
 
           # Name assets so installer and portable ZIP sort ahead of the GPL source archive alphabetically:
           #   1. uburoom-<slot>-setup.exe
