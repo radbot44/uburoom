@@ -86,6 +86,7 @@ To invite people from outside your home network, you need a public HTTPS address
 - [Docker](docs/docker.md) and [upgrading](docs/upgrading.md).
 - [Accounts and access](docs/accounts-and-access.md) and [rooms and queues](docs/rooms-and-queues.md).
 - [Product spec](SPEC.md), [roadmap](ROADMAP.md) and [testing status](docs/testing.md).
+- [Releases](docs/releases.md) and [Code Signing Policy](CODE_SIGNING_POLICY.md).
 
 Developers: build, tests and a local demo with disposable accounts and synthetic media are in [development](docs/development.md#local-demo).
 

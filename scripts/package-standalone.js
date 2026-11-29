@@ -43,6 +43,7 @@ const ROOT_WHITELIST = new Set([
   'ROADMAP.md',
   'SPEC.md',
   'AGENTS.md',
+  'CODE_SIGNING_POLICY.md',
   'LICENSE',
   'package.json',
   'package-lock.json',
