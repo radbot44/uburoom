@@ -15,6 +15,7 @@ const { randomUUID } = require('node:crypto');
 const { recordRoomSyncTimeline, sampleRoomSync } = require('../server/room/sync-history');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
 const { startFixtureServer, openPage, dom } = require('./lib/ui-fixture');
+const { checkActivityHistory } = require('./lib/activity-history');
 
 const { shown, hidden, text, hasText, enabled, attr, isOpen, count } = dom;
 const byId = id => 'document.getElementById(' + JSON.stringify(id) + ')';
@@ -36,6 +37,7 @@ async function main() {
   const browsers = (process.argv.find(arg => arg.startsWith('--browsers='))?.slice(11) || 'chrome,firefox').split(',');
   const playbackOnly = process.argv.includes('--playback-only');
   const localFileRecovery = process.argv.includes('--local-file-recovery');
+  const activityOnly = process.argv.includes('--activity-only');
   for (const name of browsers) {
     const { app, config, subjects } = await startFixtureServer();
     let browser, host, guest;
@@ -100,6 +102,9 @@ async function main() {
         }
         continue;
       }
+      await checkActivityHistory(browser, host);
+      console.log(name + ': Activity history resync passed at 390 and 1050 px');
+      if (activityOnly) continue;
       assert.equal(await run(text('#room-participants-heading')), 'Viewers (1/20)');
       assert.equal(await run(hidden('#room-participants-expand')), true, 'expand chevron hidden when roster fits');
       assert.equal(

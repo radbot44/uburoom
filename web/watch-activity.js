@@ -1,6 +1,6 @@
 // @ts-check
 /* Activity dialog with live Now items above the Earlier room journal.
- * Preserves DOM identity, scroll position, and focus on live journal appends.
+ * Preserves DOM identity, scroll position, and focus on journal updates.
  */
 import * as uburoomIcons from './icons.js';
 import * as controls from './watch-controls.js';
@@ -41,10 +41,13 @@ function formatClock(seconds) {
     : `${m}:${String(sec).padStart(2, '0')}`;
 }
 
-function formatTimestamp(ms) {
+const TIMESTAMP_OPTIONS = /** @type {const} */ ({ hour: 'numeric', minute: '2-digit' });
+
+function formatTimestamp(ms, formatter) {
   if (!Number.isFinite(ms)) return '';
+  const date = new Date(ms);
   try {
-    return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return Number.isNaN(date.getTime()) ? date.toLocaleTimeString([], TIMESTAMP_OPTIONS) : formatter.format(date);
   } catch {
     return '';
   }
@@ -281,14 +284,14 @@ export function mountActivityHub({
     return categoryForKind(entry.kind) === activeFilter;
   }
 
-  function createRow(entry) {
+  function createRow(entry, formatter) {
     const li = document.createElement('li');
     li.className = 'activity-row';
     li.dataset.seq = String(entry.seq);
     li.dataset.kind = entry.kind;
     const timeEl = document.createElement('time');
     timeEl.className = 'activity-time';
-    timeEl.textContent = formatTimestamp(entry.at);
+    timeEl.textContent = formatTimestamp(entry.at, formatter);
     const textEl = document.createElement('span');
     textEl.className = 'activity-text';
     textEl.textContent = formatJournalEntry(entry);
@@ -306,8 +309,26 @@ export function mountActivityHub({
       if (!canSeeRoom && activeFilter === 'room') {
         activeFilter = 'all';
         for (const [id, el] of filterButtons) el.setAttribute('aria-pressed', String(id === activeFilter));
-        rebuildList();
+        return true;
       }
+    }
+    return false;
+  }
+
+  function captureAnchor(survives, visibleOnly = false) {
+    const bounds = viewport.getBoundingClientRect();
+    for (const row of listEl.children) {
+      if (!survives(Number(row.dataset.seq))) continue;
+      const rect = row.getBoundingClientRect();
+      if (visibleOnly && rect.top >= bounds.bottom) break;
+      if (rect.bottom > bounds.top) return { row, offset: rect.top - bounds.top };
+    }
+  }
+
+  function restoreAnchor(anchor) {
+    if (anchor) {
+      const offset = anchor.row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      viewport.scrollTop += offset - anchor.offset;
     }
   }
 
@@ -318,20 +339,23 @@ export function mountActivityHub({
       if (matchesFilter(entries[i])) visible.push(entries[i]);
     }
     const nextSeqs = new Set(visible.map(e => e.seq));
+    const anchor =
+      !resetScroll && panel.open && viewport.scrollTop > 0 ? captureAnchor(seq => nextSeqs.has(seq), true) : undefined;
     for (const [seq, node] of [...rowNodes.entries()]) {
       if (!nextSeqs.has(seq)) {
         node.remove();
         rowNodes.delete(seq);
       }
     }
+    const formatter = visible.length ? new Intl.DateTimeFormat([], TIMESTAMP_OPTIONS) : undefined;
     for (const [index, entry] of visible.entries()) {
       let node = rowNodes.get(entry.seq);
       if (!node) {
-        node = createRow(entry);
+        node = createRow(entry, formatter);
         rowNodes.set(entry.seq, node);
       } else {
         const [time, description] = node.children;
-        const stamp = formatTimestamp(entry.at);
+        const stamp = formatTimestamp(entry.at, formatter);
         const text = formatJournalEntry(entry);
         if (time.textContent !== stamp) time.textContent = stamp;
         if (description.textContent !== text) description.textContent = text;
@@ -345,11 +369,13 @@ export function mountActivityHub({
       viewport.scrollTop = 0;
       unseenWhileScrolled = 0;
       newPill.hidden = true;
+    } else {
+      restoreAnchor(anchor);
     }
   }
 
   function applyJournalChange(change) {
-    updateRoomFilterVisibility();
+    const filterChanged = updateRoomFilterVisibility();
     if (change.full) {
       const reset = change.journalId !== journalId || change.roomId !== roomId;
       if (reset) {
@@ -358,43 +384,38 @@ export function mountActivityHub({
         listEl.replaceChildren();
         rowNodes.clear();
       }
-      rebuildList(reset);
+      rebuildList(reset || filterChanged);
       return;
     }
+    if (filterChanged) {
+      rebuildList();
+      return;
+    }
+    const removed = new Set(change.removed.filter(seq => rowNodes.has(seq)));
+    const added = change.added.filter(
+      entry => matchesFilter(entry) && (!rowNodes.has(entry.seq) || removed.has(entry.seq)),
+    );
+    if (!removed.size && !added.length) return;
+
     const wasScrolledDown = panel.open && viewport.scrollTop > 24;
-    const removed = new Set(change.removed);
-    const viewportTop = wasScrolledDown ? viewport.getBoundingClientRect().top : 0;
-    const anchor = wasScrolledDown
-      ? [...listEl.children].find(
-          row => !removed.has(Number(row.dataset.seq)) && row.getBoundingClientRect().bottom > viewportTop,
-        )
-      : undefined;
-    const anchorTop = anchor?.getBoundingClientRect().top;
+    const anchor = wasScrolledDown ? captureAnchor(seq => !removed.has(seq)) : undefined;
     for (const oldSeq of removed) {
-      const oldNode = rowNodes.get(oldSeq);
-      if (oldNode) {
-        oldNode.remove();
-        rowNodes.delete(oldSeq);
-      }
+      rowNodes.get(oldSeq).remove();
+      rowNodes.delete(oldSeq);
     }
 
-    let prepended = 0;
-    for (const entry of change.added || []) {
-      if (!matchesFilter(entry)) continue;
-      if (rowNodes.has(entry.seq)) continue;
-      const node = createRow(entry);
+    const formatter = added.length ? new Intl.DateTimeFormat([], TIMESTAMP_OPTIONS) : undefined;
+    for (const entry of added) {
+      const node = createRow(entry, formatter);
       rowNodes.set(entry.seq, node);
       listEl.prepend(node);
-      prepended++;
     }
 
     emptyEl.hidden = listEl.children.length > 0;
     viewport.hidden = !emptyEl.hidden;
-    if (anchor && anchorTop !== undefined) {
-      viewport.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
-    }
-    if (prepended > 0 && wasScrolledDown) {
-      unseenWhileScrolled += prepended;
+    restoreAnchor(anchor);
+    if (added.length && wasScrolledDown) {
+      unseenWhileScrolled += added.length;
       newPill.textContent = `${unseenWhileScrolled} new`;
       newPill.hidden = false;
     }
@@ -407,7 +428,7 @@ export function mountActivityHub({
     badge.textContent = badgeCount > 0 ? String(badgeCount) : '';
     badge.hidden = badgeCount === 0;
     if (menuDot) menuDot.hidden = badgeCount === 0;
-    updateRoomFilterVisibility();
+    if (updateRoomFilterVisibility()) rebuildList();
 
     nowSection.hidden = items.length === 0;
     if (!items.length) {
