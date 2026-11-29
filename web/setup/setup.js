@@ -325,6 +325,7 @@ $('account-change').addEventListener('click', () =>
 
 let sources = [],
   flow,
+  plexPicker,
   addFolderBrowser = null,
   editFolderBrowser = null,
   reorderingSources = false;
@@ -413,6 +414,7 @@ function renderSources(list) {
 }
 function closePanel() {
   stopPolls();
+  plexPicker = undefined;
   addFolderBrowser?.destroy();
   addFolderBrowser = null;
   editFolderBrowser?.destroy();
@@ -425,8 +427,9 @@ const step = (name, data = {}) => api('/setup/api/sources/setup/step', { flow, s
 async function start(type) {
   ({ flow } = await api('/setup/api/sources/setup', { type }));
 }
-async function add(data) {
-  const answer = await api('/setup/api/sources', { action: 'add', flow, ...data });
+async function add(data, sourceFlow = flow, stillOpen = () => true) {
+  const answer = await api('/setup/api/sources', { action: 'add', flow: sourceFlow, ...data });
+  if (!stillOpen()) return;
   renderSources(answer.sources);
   card('sources').querySelector('[data-add]').focus();
 }
@@ -480,85 +483,163 @@ function plexWaiting(waiting) {
   $('plex-waiting').hidden = !waiting;
   $('plex-again').hidden = !waiting;
 }
-async function plexServers(answer) {
+const plexStep = (picker, step, data = {}) =>
+  api('/setup/api/sources/setup/step', { flow: picker.flow, step, ...data });
+
+function plexServerChoice(picker, server) {
+  return serverChoice('plex-server', server, {
+    disabled: !server.reachable,
+    detail: server.reachable ? 'Reachable at ' + server.address : server.reason,
+    onchoose: () => choosePlex(picker, server.id),
+  });
+}
+
+function plexControls(picker) {
+  for (const input of $('plex-servers').querySelectorAll('input'))
+    input.disabled = picker.busy || input.closest('label').getAttribute('aria-disabled') === 'true';
+  $('setup-plex-url').disabled = $('plex-test').disabled = picker.busy;
+  $('plex-libraries').disabled = picker.busy;
+  $('plex-add').disabled = picker.busy || !picker.ready;
+  $('plex-retry').hidden = !picker.retryServer;
+  $('plex-retry').disabled = picker.busy;
+}
+
+function plexServers(picker, answer) {
   plexWaiting(false);
   $('plex-chooser').hidden = false;
   $('plex-account').textContent = `Signed in as ${answer.account}. Choose a server.`;
-  $('plex-servers').replaceChildren(
-    ...answer.servers.map(server =>
-      serverChoice('plex-server', server, {
-        disabled: !server.reachable,
-        detail: server.reachable ? 'Reachable at ' + server.address : server.reason,
-        onchoose: () => choosePlex(server.id),
-      }),
-    ),
-  );
+  $('plex-servers').replaceChildren(...answer.servers.map(server => plexServerChoice(picker, server)));
   const reachable = answer.servers.filter(server => server.reachable);
   if (reachable.length === 1) {
     $('plex-servers').querySelector('input:not(:disabled)').checked = true;
-    await choosePlex(reachable[0].id);
+    void choosePlex(picker, reachable[0].id);
   }
 }
-function pollPlex() {
-  poll(() =>
-    run('sources', undefined, async () => {
-      const answer = await step('servers');
-      if (answer.waiting) return pollPlex();
-      await plexServers(answer);
-    }),
-  );
-}
-async function choosePlex(id) {
-  $('plex-add').disabled = true;
-  await run('sources', undefined, async () => {
-    const ready = await step('choose', { server: id });
-    libraryChoices($('plex-libraries'), ready.libraries);
-    $('plex-add').disabled = false;
+function pollPlex(picker) {
+  poll(async () => {
+    try {
+      const answer = await plexStep(picker, 'servers');
+      if (plexPicker !== picker) return;
+      if (answer.waiting) return pollPlex(picker);
+      plexServers(picker, answer);
+    } catch (error) {
+      if (plexPicker === picker && !(error instanceof SessionEnded)) setError('sources', error.message);
+    }
   });
 }
-let plexSignIn = '';
+
+// The selected server, its libraries, and Add all belong to the same open picker.
+async function runPlexCheck(picker, findServer, retryServer) {
+  if (plexPicker !== picker || picker.busy) return;
+  const focus = document.activeElement;
+  picker.busy = true;
+  picker.ready = false;
+  picker.retryServer = undefined;
+  $('plex-libraries').hidden = true;
+  $('plex-checking').hidden = false;
+  plexControls(picker);
+  setError('sources', '');
+  try {
+    const server = await findServer();
+    if (plexPicker !== picker) return;
+    const ready = await plexStep(picker, 'choose', { server });
+    if (plexPicker !== picker) return;
+    libraryChoices($('plex-libraries'), ready.libraries);
+    picker.ready = true;
+  } catch (error) {
+    if (plexPicker === picker && !(error instanceof SessionEnded)) {
+      picker.retryServer = retryServer;
+      setError('sources', error.message);
+    }
+  } finally {
+    if (plexPicker === picker) {
+      picker.busy = false;
+      $('plex-checking').hidden = true;
+      plexControls(picker);
+      if (current === 'sources' && document.activeElement === document.body) {
+        const target =
+          focus === $('plex-retry') && !picker.retryServer ? $('plex-servers').querySelector('input:checked') : focus;
+        target?.focus({ preventScroll: true });
+      }
+    }
+  }
+}
+
+function choosePlex(picker, id) {
+  return runPlexCheck(picker, () => id, id);
+}
+
 async function addPlex() {
+  const picker = (plexPicker = { busy: false, ready: false });
   parts('sources', 'add-plex');
   $('plex-chooser').hidden = true;
   $('plex-libraries').hidden = true;
-  $('plex-add').disabled = true;
+  $('plex-checking').hidden = true;
+  plexControls(picker);
   $('setup-plex-url').value = '';
   plexWaiting(false);
   // A sign-in window must open on the click; the Plex account from step 2 needs none.
   const window = account?.provider === 'plex' ? null : popup();
-  await start('plex');
-  const started = await step('start');
-  if (started.url) {
-    plexSignIn = started.url;
-    if (window) window.location.href = started.url;
-    plexWaiting(true);
-    pollPlex();
-  } else {
+  try {
+    ({ flow: picker.flow } = await api('/setup/api/sources/setup', { type: 'plex' }));
+    if (plexPicker !== picker) return window?.close();
+    const started = await plexStep(picker, 'start');
+    if (plexPicker !== picker) return window?.close();
+    if (started.url) {
+      picker.signIn = started.url;
+      if (window) window.location.href = started.url;
+      plexWaiting(true);
+      pollPlex(picker);
+    } else {
+      window?.close();
+      const answer = await plexStep(picker, 'servers');
+      if (plexPicker === picker) plexServers(picker, answer);
+    }
+  } catch (error) {
     window?.close();
-    await plexServers(await step('servers'));
+    if (plexPicker === picker) throw error;
   }
 }
 $('plex-again').addEventListener('click', () => {
   const window = popup();
-  if (window) window.location.href = plexSignIn;
+  if (window && plexPicker?.signIn) window.location.href = plexPicker.signIn;
 });
-$('plex-test').addEventListener('click', () =>
-  run('sources', $('plex-test'), async () => {
-    const { server } = await step('address', { url: $('setup-plex-url').value });
+$('plex-retry').addEventListener('click', () => {
+  if (plexPicker?.retryServer) void choosePlex(plexPicker, plexPicker.retryServer);
+});
+$('plex-test').addEventListener('click', () => {
+  const picker = plexPicker;
+  if (!picker) return;
+  void runPlexCheck(picker, async () => {
+    const { server } = await plexStep(picker, 'address', { url: $('setup-plex-url').value });
+    if (plexPicker !== picker) return;
     const existing = $('plex-servers').querySelector(`input[value="${CSS.escape(server.id)}"]`);
     if (existing) existing.closest('label').remove();
-    const choice = serverChoice('plex-server', server, {
-      detail: 'Reachable at ' + server.address,
-      onchoose: () => choosePlex(server.id),
-    });
+    const choice = plexServerChoice(picker, server);
     $('plex-servers').append(choice);
     choice.querySelector('input').checked = true;
-    await choosePlex(server.id);
-  }),
-);
-$('plex-add').addEventListener('click', () =>
-  run('sources', $('plex-add'), () => add({ libraries: chosenLibraries($('plex-libraries')) })),
-);
+    plexControls(picker);
+    return server.id;
+  });
+});
+$('plex-add').addEventListener('click', () => {
+  const picker = plexPicker;
+  if (!picker?.ready || picker.busy) return;
+  const cancel = $('plex-add').parentElement.querySelector('[data-cancel]');
+  picker.busy = cancel.disabled = true;
+  plexControls(picker);
+  void run('sources', undefined, async () => {
+    try {
+      await add({ libraries: chosenLibraries($('plex-libraries')) }, picker.flow, () => plexPicker === picker);
+    } finally {
+      cancel.disabled = false;
+      if (plexPicker === picker) {
+        picker.busy = false;
+        plexControls(picker);
+      }
+    }
+  });
+});
 
 // Add Jellyfin: a server found or typed, an administrator's sign-in, then the user whose libraries are offered.
 let jellyfinServer;
@@ -1596,6 +1677,7 @@ function renderWhere() {
   $('network-proxies-field').hidden = !isInternet || remoteRoute === 'https';
   $('network-lan-field').hidden = !isInternet || remoteRoute !== 'https' || networkView.published;
   $('network-route-hint').textContent = ROUTE_HINTS[remoteRoute] || '';
+  $('network-proxy-lan-note').hidden = remoteRoute === 'https';
   renderTailscalePanel(port);
   $('network-computer').hidden = where !== 'computer';
   $('network-computer-hint').hidden = where !== 'computer';
@@ -1760,18 +1842,19 @@ async function probeReadyProxy() {
   button.disabled = true;
   $('ready-proxy-status').textContent = `Checking whether your browser can reach ${info.publicUrl}…`;
   try {
-    const res = await fetch(info.publicUrl + '/health', {
+    const res = await fetch(info.publicUrl + '/setup-readiness', {
       mode: 'cors',
+      credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const health = await res.json();
-    if (health?.ok !== true || health.service !== 'uburoom' || health.setup === true) {
+    const readiness = await res.json();
+    if (readiness?.ok !== true || readiness.service !== 'uburoom') {
       throw new Error('Expected a running uburoom');
     }
-    $('ready-proxy-status').textContent = `Proxy handoff succeeded: your browser reached uburoom at ${info.publicUrl}.`;
+    $('ready-proxy-status').textContent = `Your browser reached uburoom through the proxy at ${info.publicUrl}.`;
     $('ready-proxy-guide').hidden = true;
     $('ready-open').textContent = 'Open uburoom';
   } catch {
@@ -1780,8 +1863,8 @@ async function probeReadyProxy() {
       info.route === 'tailscale'
         ? `Check that Tailscale Funnel is running on this computer (tailscale funnel --bg ${info.port}), ` +
           `then click Retry connection—or open ${info.publicUrl} and sign in normally once Funnel is live.`
-        : `Check that your Cloudflare Tunnel, Tailscale, or Caddy proxy forwards to port ${info.port}. ` +
-          `Start your tunnel now, then click Retry connection—or open ${info.publicUrl} and sign in normally once your tunnel is live.`;
+        : `Check that your proxy forwards to port ${info.port} and sends X-Forwarded-Proto: https. ` +
+          'Then click Retry connection.';
     $('ready-proxy-guide').hidden = false;
     $('ready-open').textContent = 'Open ' + info.publicUrl;
   } finally {

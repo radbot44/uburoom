@@ -136,9 +136,11 @@ const steps = {
   /** A server the account can reach, at an address the owner types instead of a found one. */
   async address(flow, data, { plexFetch }) {
     if (!flow.resources) throw fail('Sign in to Plex first');
+    const selection = beginSelection(flow);
     const address = origin(data.url);
     if (!address) throw fail('Enter an address like http://192.168.1.20:32400');
     const id = await identityAt(plexFetch, address);
+    if (flow.selection !== selection) throw fail('Plex server selection changed', 409);
     if (!id) throw fail('No Plex server answered at that address');
     const resource = flow.resources.find(candidate => candidate.clientIdentifier === id);
     if (!resource) throw fail('This Plex account has no access to the server at that address', 403);
@@ -152,9 +154,11 @@ const steps = {
   },
   /** The chosen server's libraries; the flow is then ready to be added. */
   async choose(flow, data, { plexFetch }) {
+    const selection = beginSelection(flow);
     const server = typeof data.server === 'string' ? flow.servers?.get(data.server) : undefined;
     if (!server) throw fail('Choose a server uburoom can reach');
     const listed = await libraries({ url: server.url, token: server.token }, { plexFetch });
+    if (flow.selection !== selection) throw fail('Plex server selection changed', 409);
     flow.draft = {
       entry: { url: server.url, token: server.token, machine_identifier: server.id },
       identity: server.id,
@@ -164,6 +168,12 @@ const steps = {
     return { name: server.name, address: new URL(server.url).host, libraries: listed };
   },
 };
+
+/** A replacement check makes the old draft unavailable immediately. */
+function beginSelection(flow) {
+  flow.draft = undefined;
+  return (flow.selection = Symbol());
+}
 
 /** The entry's own settings, from a ready flow and the libraries the owner switched on. */
 function entry(draft, { libraries: offered }) {

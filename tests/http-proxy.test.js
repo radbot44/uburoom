@@ -67,6 +67,15 @@ test('a trusted proxy must say the browser used HTTPS; cookies stay Secure; /hea
   assert.match(JSON.parse(plain.body).error, /X-Forwarded-Proto: https/);
   assert.equal((await get('127.0.0.1', port, '/api/watch/config', { 'X-Forwarded-Proto': 'http' })).status, 421);
   assert.equal((await get('127.0.0.1', port, '/health')).status, 200);
+  assert.equal((await get('127.0.0.1', port, '/setup-readiness')).status, 421);
+  assert.equal((await get('127.0.0.1', port, '/setup-readiness', { 'X-Forwarded-Proto': 'http' })).status, 421);
+  const readiness = await get('127.0.0.1', port, '/setup-readiness', {
+    Origin: 'http://localhost:5756',
+    'X-Forwarded-Proto': 'https',
+  });
+  assert.equal(readiness.status, 200);
+  assert.equal(readiness.headers['access-control-allow-origin'], '*');
+  assert.deepEqual(JSON.parse(readiness.body), { ok: true, service: 'uburoom' });
   const page = await get('127.0.0.1', port, '/auth/handoff', { 'X-Forwarded-Proto': 'https' });
   assert.equal(page.status, 200);
   assert.match(String(page.headers['set-cookie']), /; Secure;/);
@@ -94,6 +103,7 @@ test('this machine, when it is not a trusted proxy, may only ask /health', async
   assert.equal((await get('127.0.0.1', port, '/health')).status, 200);
   const page = await get('127.0.0.1', port, '/api/watch/config', { 'X-Forwarded-Proto': 'https' });
   assert.ok(page.error, 'the connection is dropped, not answered');
+  assert.ok((await get('127.0.0.1', port, '/setup-readiness', { 'X-Forwarded-Proto': 'https' })).error);
   const ws = new WebSocket(`ws://127.0.0.1:${port}/watch-socket`, {
     headers: { Origin: PUBLIC, 'X-Forwarded-Proto': 'https' },
   });

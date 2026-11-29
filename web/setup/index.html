@@ -184,6 +184,8 @@
                   <button id="plex-test" class="quiet" type="button">Test</button>
                 </div>
               </details>
+              <p class="hint" id="plex-checking" role="status" hidden>Checking Plex libraries…</p>
+              <button class="quiet" id="plex-retry" type="button" hidden>Retry library check</button>
               <fieldset class="setup-libraries" id="plex-libraries" hidden></fieldset>
             </div>
             <div class="setup-inline-actions">
@@ -455,6 +457,15 @@
                 <button class="group-button" type="button" data-route="https" aria-pressed="false">Direct HTTPS</button>
               </div>
               <span class="hint" id="network-route-hint"></span>
+              <span class="hint" id="network-proxy-lan-note">
+                A separate LAN address needs its own HTTPS proxy route and LAN origin setting. See the
+                <a
+                  href="https://github.com/radbot44/uburoom/blob/main/docs/remote-access.md#direct-lan-access-alongside-remote-access-optional"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >LAN setup guide</a
+                >.
+              </span>
             </div>
             <div class="setup-panel setup-gap" id="network-tailscale-panel" hidden>
               <p class="setup-flush" id="tailscale-status" role="status"></p>
@@ -557,8 +568,8 @@
           <a class="quiet" id="ready-local" href="/" hidden>Open locally instead</a>
         </div>
         <p class="hint setup-gap" id="ready-wan-note" hidden>
-          Reaching this address from this computer only confirms proxy handoff; test from outside your home network (for
-          example, mobile data with Wi-Fi off) to confirm external reachability.
+          To check whether people outside your home can reach this address, open it from another network, such as mobile
+          data with Wi-Fi off.
         </p>
       </section>
     </main>

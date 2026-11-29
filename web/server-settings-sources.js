@@ -937,14 +937,37 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       throw new Error('Plex sign-in timed out; start again');
     });
   }
-  function choosePlex(server) {
-    view.server = server.id;
-    void act(async current => {
-      const ready = await step(view.flow, 'choose', { server: server.id });
-      if (!current()) return;
-      view.ready = ready;
-      render();
+  async function checkPlex({ server, url }) {
+    if (busy) return;
+    const picker = view;
+    const focus = doc.activeElement;
+    picker.manualOpen = body.querySelector('.server-source-manual').open;
+    picker.manualUrl = body.querySelector('#server-source-address').value;
+    await act(async current => {
+      picker.ready = undefined;
+      picker.retryServer = undefined;
+      try {
+        if (url !== undefined) {
+          ({ server } = await step(picker.flow, 'address', { url }));
+          if (!current()) return;
+          picker.servers = [...picker.servers.filter(item => item.id !== server.id), server];
+        }
+        picker.server = server.id;
+        const ready = await step(picker.flow, 'choose', { server: server.id });
+        if (current()) picker.ready = ready;
+      } catch (error) {
+        if (current() && url === undefined) picker.retryServer = server;
+        throw error;
+      } finally {
+        if (current()) render();
+      }
     });
+    if (view !== picker || !focus || focus.isConnected || doc.activeElement !== doc.body) return;
+    const target =
+      url !== undefined
+        ? body.querySelector('.server-source-manual button')
+        : body.querySelector('[data-plex-retry]') || body.querySelector('input[name="server-source-server"]:checked');
+    target?.focus({ preventScroll: true });
   }
   function renderAddPlex() {
     node('h3', body, 'Add Plex');
@@ -966,19 +989,14 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     }
     node('p', body, `Signed in as ${view.account}. Choose a server.`, 'hint');
     if (!view.servers.length) node('p', body, 'This Plex account has no servers.', 'hint');
-    radioList(body, 'Plex server', view.servers, view.server, choosePlex);
-    manualAddress(body, 'Plex server address', 'http://192.168.1.20:32400', url =>
-      act(async current => {
-        const { server } = await step(view.flow, 'address', { url });
-        if (!current()) return;
-        view.servers = [...view.servers.filter(item => item.id !== server.id), server];
-        view.server = server.id;
-        const ready = await step(view.flow, 'choose', { server: server.id });
-        if (!current()) return;
-        view.ready = ready;
-        render();
-      }),
-    );
+    radioList(body, 'Plex server', view.servers, view.server, server => checkPlex({ server }));
+    const manual = manualAddress(body, 'Plex server address', 'http://192.168.1.20:32400', url => checkPlex({ url }));
+    manual.open = !!view.manualOpen;
+    manual.querySelector('input').value = view.manualUrl || '';
+    if (view.retryServer) {
+      const server = view.retryServer;
+      button(body, 'Retry library check', 'quiet', () => checkPlex({ server })).dataset.plexRetry = 'true';
+    }
     if (view.ready) renderReady(body, 'Add server');
     else inlineActions(body);
   }

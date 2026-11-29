@@ -69,6 +69,7 @@ function mount(
   let lastAutoplayError = '';
   let lastFetchedRevision = -1;
   let lastFetchedRoomId = null;
+  let queueSelection = 0;
   let lastSuggestionsKey = '';
   let suggestionsExpanded = false;
 
@@ -1271,6 +1272,7 @@ function mount(
   }
 
   let fetchErrorMessage = '';
+  let failedRevision = null;
   let fetchRetrying = false;
   let retryHadFocus = false;
   function renderFetchStatus() {
@@ -1281,11 +1283,7 @@ function mount(
         retryHadFocus = false;
         banner.remove();
         if (restoreFocus && (!doc.activeElement || doc.activeElement === doc.body)) {
-          const target =
-            host.querySelector(
-              '.queue-tab[aria-selected="true"], #queue-shuffle:not(:disabled), #queue-clear-queue:not(:disabled), button:not(:disabled)',
-            ) || host;
-          target.focus?.({ preventScroll: true });
+          if (!autoOpen.disabled) autoOpen.focus({ preventScroll: true });
         }
       }
       return;
@@ -1841,6 +1839,7 @@ function mount(
       return fetching;
     }
     fetching = (async () => {
+      let retrySelection, retryRevision;
       do {
         refetchNeeded = false;
         const force = refetchForce;
@@ -1848,28 +1847,49 @@ function mount(
         const state = getState();
         if (!state?.durable || !state.id) break;
         const roomId = state.id,
-          rev = state.queueSummary?.queueRevision ?? 0;
-        if (!force && lastFetchedRoomId === roomId && lastFetchedRevision >= rev) break;
+          rev = state.queueSummary?.queueRevision ?? 0,
+          selection = queueSelection;
+        if (!force && (failedRevision === rev || (lastFetchedRoomId === roomId && lastFetchedRevision >= rev))) break;
+        if (force) retrySelection = undefined;
+        const stillSelected = () => {
+          const current = getState();
+          return queueSelection === selection && current?.id === roomId && current.durable;
+        };
         try {
           const [qRes, hRes] = await Promise.all([
             request('room.queue', { roomId, args: { limit: 100 } }),
             request('room.history', { roomId, args: { limit: 100 } }),
           ]);
-          if (getState()?.id !== roomId) {
+          if (!stillSelected()) {
             refetchNeeded = true;
             continue;
           }
           if ((getState()?.queueSummary?.queueRevision ?? 0) < qRes.queueRevision) await changed();
+          if (!stillSelected()) {
+            refetchNeeded = true;
+            continue;
+          }
           if (
-            getState()?.id !== roomId ||
             qRes.queueRevision !== hRes.queueRevision ||
             qRes.queueRevision !== getState()?.queueSummary?.queueRevision
           ) {
+            if (
+              !refetchForce &&
+              retrySelection === selection &&
+              retryRevision === rev &&
+              (getState()?.queueSummary?.queueRevision ?? 0) === rev
+            ) {
+              failedRevision = rev;
+              throw new Error('Queue and history are out of sync.');
+            }
+            retrySelection = selection;
+            retryRevision = rev;
             refetchNeeded = true;
             continue;
           }
           // Only publish Queue and History pages that match the current room revision.
           fetchErrorMessage = '';
+          failedRevision = null;
           fetchRetrying = false;
           currentQueue = qRes;
           currentHistory = hRes;
@@ -1881,11 +1901,15 @@ function mount(
           }
           renderTab();
         } catch (error) {
+          if (!stillSelected() || (getState()?.queueSummary?.queueRevision ?? 0) !== rev) {
+            refetchNeeded = true;
+            continue;
+          }
           fetchErrorMessage = error?.message || 'Unable to load queue';
           fetchRetrying = false;
           syncPageActionStates(getState());
           renderFetchStatus();
-          fail?.(error.message);
+          if (failedRevision !== rev) fail?.(fetchErrorMessage);
           break;
         }
       } while (refetchNeeded);
@@ -2261,6 +2285,14 @@ function mount(
     const panel = doc.getElementById('queue-panel');
     if (!panel) return;
     const visible = !state || !!state?.durable;
+    const roomId = state?.durable ? state.id : null;
+    if (roomId !== lastFetchedRoomId) {
+      queueSelection++;
+      failedRevision = null;
+      fetchErrorMessage = '';
+      fetchRetrying = false;
+      retryHadFocus = false;
+    }
     panel.hidden = !visible;
     renderContinuation();
     if (!visible) {
@@ -2289,7 +2321,6 @@ function mount(
     }
 
     if (state.id !== lastFetchedRoomId) {
-      fetchErrorMessage = '';
       currentQueue = { items: [], total: 0, queueRevision: 0 };
       currentHistory = { items: [], total: 0 };
       currentKey = '';

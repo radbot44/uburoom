@@ -97,12 +97,12 @@ function client(base, { host, secure = base.startsWith('https:') } = {}) {
 }
 
 /** Setup mode on a free port in an empty folder, with fake Plex, Jellyfin and Discord. */
-async function setupFixture(t, { host, args = [], youtubeRunner, tailscaleRunner } = {}) {
+async function setupFixture(t, { host, args = [], youtubeRunner, tailscaleRunner, makePlex = plexFake } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-setup-'));
   fs.mkdirSync(path.join(directory, 'Films'));
   const configFile = path.join(directory, 'config', 'config.yaml');
   const { lines, logger } = capture();
-  const plex = plexFake(),
+  const plex = makePlex(),
     jellyfin = jellyfinFake(),
     discord = discordFake();
   const port = await freePort();
@@ -400,6 +400,86 @@ test('finishing writes one valid private config and hands over, signed in, on th
   assert.equal(account.serverOperator, true);
   // Admitted through the Plex source's members rule, with the Plex sign-in setup stored.
   assert.equal(await app.access.refreshWatch(account.account.id), true);
+});
+
+test('setup saves the latest checked Plex machine even when two servers share a library ID', async t => {
+  let pauseLivingRoom,
+    failMom = false;
+  const f = await setupFixture(t, {
+    makePlex() {
+      const plex = plexFake({ approveAfter: 0 });
+      return {
+        ...plex,
+        async plexFetch(input, options) {
+          const { hostname, pathname } = new URL(input);
+          if (hostname === 'plex-lr.invalid' && pathname === '/library/sections' && pauseLivingRoom) {
+            const { started, release } = pauseLivingRoom;
+            started.resolve();
+            await release.promise;
+          }
+          if (hostname !== 'plex-mom.invalid') return plex.plexFetch(input, options);
+          if (pathname === '/library/sections' && failMom) return new Response('{}', { status: 502 });
+          if (pathname === '/library/sections')
+            return Response.json({
+              MediaContainer: { Directory: [{ key: '1', type: 'movie', title: 'Mom’s movies' }] },
+            });
+          return Response.json({ MediaContainer: { machineIdentifier: 'machine-mom', totalSize: 1 } });
+        },
+      };
+    },
+  });
+  await signIn(f);
+  const { post } = f.browser;
+  await post('/setup/api/account/plex', {});
+  assert.equal((await post('/setup/api/account/plex', { poll: true })).body.account.provider, 'plex');
+  const { flow } = (await post('/setup/api/sources/setup', { type: 'plex' })).body;
+  await step(f, flow, 'start');
+  assert.ok((await step(f, flow, 'servers')).body.servers.every(server => server.reachable));
+  const choose = server => step(f, flow, 'choose', { server });
+  const add = () => post('/setup/api/sources', { action: 'add', flow, libraries: ['1'] });
+  assert.equal((await choose('machine-lr')).body.libraries[0].id, '1');
+  assert.equal((await step(f, flow, 'address', { url: 'invalid' })).status, 400);
+  assert.equal((await add()).status, 400, 'a failed address check invalidates the earlier choice');
+
+  for (const failing of [true, false]) {
+    failMom = failing;
+    const started = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    pauseLivingRoom = { started, release };
+    const old = choose('machine-lr');
+    let newest;
+    try {
+      await started.promise;
+      assert.equal((await add()).status, 400, 'Add waits for the pending choice');
+      newest = await choose('machine-mom');
+    } finally {
+      release.resolve();
+      pauseLivingRoom = undefined;
+    }
+    assert.equal((await old).status, 409);
+    if (failing) {
+      assert.notEqual(newest.status, 200);
+      assert.equal((await add()).status, 400, 'the old response cannot restore readiness');
+    } else {
+      assert.equal(newest.status, 200);
+      assert.deepEqual(
+        newest.body.libraries.map(({ id, name }) => [id, name]),
+        [['1', 'Mom’s movies']],
+      );
+    }
+  }
+
+  const added = await add();
+  assert.equal(added.status, 200);
+  const sourceMembers = [added.body.sources[0].id];
+  assert.equal((await post('/setup/api/access', { sourceMembers, accounts: false })).status, 200);
+  assert.equal((await post('/setup/api/network', { where: 'computer', port: f.port })).status, 200);
+  const finished = await post('/setup/api/finish', {});
+  assert.equal(finished.status, 200, finished.text);
+  await f.started;
+  const [saved] = YAML.parse(fs.readFileSync(f.configFile, 'utf8')).sources;
+  assert.equal(saved.machine_identifier, 'machine-mom');
+  assert.deepEqual(saved.libraries, ['1']);
 });
 
 test('a uburoom account is created when the app starts, ticket or not', async t => {

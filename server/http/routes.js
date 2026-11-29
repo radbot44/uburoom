@@ -76,6 +76,15 @@ function createRoutes({
         path: '/health',
         handle: ({ res }) => json(res, 200, { ok: true, service, version, bootId }),
       },
+      {
+        name: 'setup readiness',
+        methods: ['GET'],
+        path: '/setup-readiness',
+        handle: ({ res }) => {
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          return json(res, 200, { ok: true, service });
+        },
+      },
     ],
     authRoutes({
       config,

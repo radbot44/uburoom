@@ -227,6 +227,8 @@ async function main() {
       await run('document.querySelector(".queue-footer").scrollIntoView({block:"end"})');
       await pause(1200);
       await shot('narrow-320-footer');
+      await browser.viewport(page, 390, 844);
+      await queueRefreshRecovery(browser, page, run, until);
       console.log(name + ': Queue controls and desktop/narrow captures passed');
     } finally {
       await browser?.close();
@@ -234,6 +236,104 @@ async function main() {
     }
     await queueAcrossProviders(name);
   }
+}
+
+/** Exercise the mounted Queue with controlled revisions and a late reply through the real transport interface. */
+async function queueRefreshRecovery(browser, page, run, until) {
+  await run(`(async () => {
+    const original = transport.request.bind(transport);
+    const prior = state;
+    const [queue, history] = await Promise.all(['room.queue', 'room.history'].map(op =>
+      original({type:'call', op, roomId: prior.id, args:{limit:100}})));
+    const items = Array.from({length:14}, (_, rank) => ({
+      ...queue.items[0], id:'refresh-item-'+rank, rank, title:'Refresh item '+rank,
+    }));
+    const probe = globalThis.queueProbe = {
+      reads: [], mode: 'coherent', resyncs: 0,
+      snapshot(revision, id = prior.id) {
+        state = {...prior, id, queueSummary:{...prior.queueSummary, queueRevision:revision}};
+        queueUI.render(state.queueSummary);
+      },
+      base: prior.queueSummary.queueRevision + 10,
+    };
+    transport.request = async (message, options) => {
+      if (message.type === 'resync' && probe.mode === 'ahead') {
+        probe.resyncs++;
+        throw new Error('Fixture resync failed');
+      }
+      if (message.type !== 'call' || !['room.queue','room.history'].includes(message.op))
+        return original(message, options);
+      probe.reads.push(message.roomId);
+      if (probe.mode === 'delay') return probe.delayed;
+      const revision = state.queueSummary.queueRevision;
+      const queueRevision = revision + (probe.mode === 'ahead' ? 1 :
+        probe.mode === 'split' && message.op === 'room.history' ? -1 : 0);
+      return message.op === 'room.queue'
+        ? {...queue, items, total:items.length, queueRevision}
+        : {...history, queueRevision};
+    };
+    probe.snapshot(probe.base);
+  })()`);
+  await until(
+    'document.querySelector("[data-entry-id=refresh-item-13]")?.dataset.stale === "false"',
+    'Seed refresh rows',
+  );
+  await run(`{
+    const layout = document.querySelector('.queue-layout');
+    const row = document.querySelector('[data-entry-id=refresh-item-3]');
+    layout.scrollTop = 300;
+    const link = row.querySelector('.queue-entry-title button, button.queue-entry-title, a.queue-entry-title');
+    (link || row.querySelector('.queue-action-play'))?.focus({preventScroll:true});
+    Object.assign(queueProbe, {layout, row, scroll:layout.scrollTop, focus:document.activeElement});
+    queueProbe.reads.length = 0;
+    queueProbe.snapshot(queueProbe.base);
+  }`);
+  assert.equal(
+    await run(
+      'queueProbe.scroll > 0 && queueProbe.layout.scrollTop === queueProbe.scroll && queueProbe.row.isConnected && queueProbe.focus === document.activeElement && queueProbe.row.contains(queueProbe.focus) && queueProbe.reads.length === 0',
+    ),
+    true,
+    'An unchanged render preserves the scrolled queue and focused action, with no reads',
+  );
+  await run('queueProbe.mode="split";queueProbe.snapshot(queueProbe.base+1)');
+  await until(shown('.queue-sync-retry'), 'Persistent split shows Retry');
+  assert.equal(await run('queueProbe.reads.length'), 4, 'Only two page pairs for a persistent mismatch');
+  assert.equal(
+    await run(
+      'queueProbe.row.isConnected && queueProbe.row.dataset.stale === "true" && queueProbe.row.querySelector(".queue-action-play").disabled',
+    ),
+    true,
+    'The old row remains, with stale commands disabled',
+  );
+  await run(
+    'queueProbe.snapshot(queueProbe.base+1);queueProbe.mode="coherent";document.querySelector(".queue-sync-retry").focus()',
+  );
+  assert.equal(await run('queueProbe.reads.length'), 4, 'Same revision keeps the failed refresh parked');
+  await browser.key(page, 'Enter');
+  await until('!document.querySelector(".queue-sync-status")', 'Keyboard Retry recovers the queue');
+  assert.equal(await run('document.activeElement.id'), 'queue-auto-open', 'Retry returns focus to Queue settings');
+  await run('queueProbe.mode="ahead";queueProbe.reads.length=0;queueProbe.snapshot(queueProbe.base+2)');
+  await until(shown('.queue-sync-retry'), 'Failed resync shows Retry');
+  assert.deepEqual(await run('[queueProbe.reads.length, queueProbe.resyncs]'), [4, 2]);
+  await run('queueProbe.mode="coherent";queueProbe.snapshot(queueProbe.base+3)');
+  await until('!document.querySelector(".queue-sync-status")', 'New revision recovers without Retry');
+  await run(`queueProbe.mode="delay";queueProbe.reads.length=0;
+    queueProbe.delayed=new Promise((resolve,reject)=>{queueProbe.reject=reject});
+    queueProbe.snapshot(queueProbe.base+4)`);
+  await until('queueProbe.reads.length === 2', 'Old room queue request pending');
+  await run(
+    'queueProbe.mode="coherent";queueProbe.snapshot(queueProbe.base+5,"queue-fixture-room-b");queueProbe.reject(new Error("Old room read failed"))',
+  );
+  await until(
+    'document.querySelector("[data-entry-id=refresh-item-13]")?.dataset.stale === "false"',
+    'New room queue loads after old room error',
+  );
+  assert.deepEqual(
+    await run(
+      '[queueProbe.reads.filter(id=>id==="queue-fixture-room-b").length, !!document.querySelector(".queue-sync-status")]',
+    ),
+    [2, false],
+  );
 }
 
 /**
