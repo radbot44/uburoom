@@ -2,32 +2,59 @@ import { store } from './store.js';
 
 /* Takes the room's state again: a resync on the open connection, or a fresh join on a new one. A late answer never overwrites a newer one. */
 export function mount(host, deps) {
-  function roomUnavailable(message, status) {
+  function roomUnavailable(message, status, rejoin = false) {
     deps.diagnostics.record('room-state-unavailable', {
       status,
+      rejoin: !!rejoin,
       connectionId: store.connection.transport?.connectionId,
       visibility: document.visibilityState,
     });
     store.room.selected = store.connection.roomLanes = undefined;
     void deps.clearRichPresence();
-    deps.unavailable(message || 'Room unavailable', 'room-poll');
+    deps.unavailable(
+      rejoin ? message || 'Join the room again to continue.' : message || 'Room unavailable',
+      'room-poll',
+    );
     if (store.player.immersive) deps.toggleDrawer(false);
+  }
+  function snapshotUnavailable(message) {
+    if (message.roomId !== store.room.selected || (message.viewerId && message.viewerId !== store.identity.viewerId))
+      return;
+    deps.diagnostics.record('room-snapshot-unavailable', {
+      status: message.status,
+      connectionId: store.connection.transport?.connectionId,
+    });
   }
   // Asks the server for this tab's room state again. The lanes arrive as pushes
   // before the answer, so the page shows the server's state once this resolves.
-  async function refreshState() {
+  async function refreshState(options) {
     if (!store.room.selected) return { ok: false, reason: 'no-room' };
     const id = store.room.selected;
+    const transport = store.connection.transport;
+    const socket = transport?.socket;
+    const sequence = store.connection.stateRequestSequence;
+    const lanes = store.connection.roomLanes;
+    const current = () =>
+      id === store.room.selected &&
+      transport === store.connection.transport &&
+      socket === transport?.socket &&
+      sequence === store.connection.stateRequestSequence &&
+      lanes === store.connection.roomLanes;
     try {
-      await deps.tracked('room-poll', () => deps.connected().resync());
-      return { ok: true };
+      await deps.tracked('room-poll', () => deps.connected().resync(options));
+      return current() && transport?.ready ? { ok: true } : { ok: false, reason: 'superseded' };
     } catch (error) {
-      if (id === store.room.selected) {
+      if (current()) {
+        if (error?.rejoin) {
+          roomUnavailable(error.message, error.status, true);
+          return { ok: false, reason: 'rejoin-required', error };
+        }
         if (error?.status === 401 || error?.status === 403 || error?.status === 404) {
           roomUnavailable(error.message, error.status);
           return { ok: false, reason: 'access-lost', error };
         }
         if (!store.connection.transport?.ready) deps.connectionLost();
+        else snapshotUnavailable({ roomId: id, status: error?.status });
       }
       return { ok: false, reason: 'failed', error };
     }
@@ -58,10 +85,13 @@ export function mount(host, deps) {
       void deps.reportReadiness();
     } catch (error) {
       if (id === store.room.selected && sequence === store.connection.stateRequestSequence) {
-        if (!error.status || error.status >= 500) deps.connectionLost();
-        else roomUnavailable(error.message, error.status);
+        if (error?.rejoin) roomUnavailable(error.message, error.status, true);
+        else if (!error.status || error.status >= 500) {
+          if (!store.connection.transport?.ready) deps.connectionLost();
+          else snapshotUnavailable({ roomId: id, status: error.status });
+        } else roomUnavailable(error.message, error.status);
       }
     }
   }
-  return { refreshState, rejoinRoom, roomUnavailable };
+  return { refreshState, rejoinRoom, roomUnavailable, snapshotUnavailable };
 }

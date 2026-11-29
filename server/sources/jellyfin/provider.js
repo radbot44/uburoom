@@ -175,19 +175,25 @@ class Jellyfin {
   }
   // The server's own id, pinned the first time it is seen so a different server
   // behind the same address is refused rather than mistaken for this one.
-  identity() {
+  identity(refresh = false) {
+    if (refresh) this.identifying = undefined;
     if (!this.identifying) {
       this.identifying = (async () => {
         const info = await this.json('System/Info/Public');
         const id = jellyfinId(info.Id),
-          pinned = jellyfinId(this.pin?.get());
-        if (!id || (pinned && id !== pinned)) throw failure('The configured Jellyfin server identity changed', 503);
+          pinned = jellyfinId(this.pin?.get()) || this.serverId;
+        if (!id || (pinned && id !== pinned))
+          throw Object.assign(failure('The configured Jellyfin server identity changed', 503), {
+            identityChanged: true,
+          });
         if (!pinned) await this.pin?.set(id);
+        this.serverId = id;
         this.serverName = serverName(info.ServerName);
         return id;
       })();
-      this.identifying.catch(() => {
-        this.identifying = undefined;
+      const attempt = this.identifying;
+      attempt.catch(() => {
+        if (this.identifying === attempt) this.identifying = undefined;
       });
     }
     return this.identifying;
@@ -832,7 +838,7 @@ class Jellyfin {
 function jellyfinProvider({ source, pipeline, pin, logger, fetcher, registry }) {
   const jellyfin = new Jellyfin(source, { pipeline, pin, logger, fetcher });
   const client = jellyfinClient({ url: source.url, fetcher, device: jellyfin.device });
-  const serverId = async () => (provider.serverId = await jellyfin.identity());
+  const serverId = async (refresh = false) => (provider.serverId = await jellyfin.identity(refresh));
   const provider = {
     kind: 'jellyfin',
     root: jellyfin,

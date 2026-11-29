@@ -1337,6 +1337,93 @@ test('a Plex outage keeps admitted viewers in the room, admits nobody new and ne
   assert.equal(watch.view(room, a, viewerId).providerNotice, false);
 });
 
+test('outage notices stay scoped to the failing source or admission dependency across rooms', async () => {
+  let now = 100000;
+  let admitFailure;
+  const sourceFailure = { 'source-a': undefined, 'source-b': undefined };
+  const hub = new Hub({ ownerId: 'host' }, []);
+  hub.access = {
+    refresh: async () => {
+      if (admitFailure) throw admitFailure;
+      return true;
+    },
+    isMember: () => !admitFailure,
+    options: () => ({ available: true }),
+  };
+  const makeScope = serverId => ({
+    stop: async () => {},
+    allows: async () => {
+      const error = sourceFailure[serverId];
+      if (error) throw error;
+      return true;
+    },
+  });
+  hub.mediaFor = async (_actor, serverId) => makeScope(serverId);
+  const { watch, actor, open } = liveWatch(hub, makeScope('source-a'));
+  watch.clock = { now: () => now };
+  const host = actor('host'),
+    guestA = actor('guest-a'),
+    guestB = actor('guest-b'),
+    newcomer = actor('newcomer');
+  const roomA = await open(host),
+    roomB = await open(host);
+  roomA.media = { id: '42', kind: 'plex', title: 'Movie A', duration: 60, roomServerId: 'source-a' };
+  roomB.media = { id: '42', kind: 'plex', title: 'Movie B', duration: 60, roomServerId: 'source-b' };
+  const idA = randomUUID(),
+    idB = randomUUID(),
+    idBHealthy = randomUUID();
+  watch.join(roomA, guestA, idA);
+  watch.join(roomB, guestB, idB);
+  watch.join(roomB, host, idBHealthy);
+  roomA.viewers.get(idA).media = { id: '42', kind: 'plex' };
+  roomB.viewers.get(idB).media = { id: '42', kind: 'plex' };
+  roomB.viewers.get(idBHealthy).media = { id: '42', kind: 'plex' };
+
+  // Source B fails while source A is healthy.
+  sourceFailure['source-b'] = Object.assign(new Error('B unavailable'), { status: 503 });
+  assert.equal(await watch.canView(roomB, guestB), true, 'admitted viewer in room B stays through B outage');
+  assert.equal(await watch.canView(roomB, newcomer), false, 'no new admission to room B during B outage');
+  assert.equal(await watch.canView(roomA, newcomer), true, 'room A stays open to new viewers while B is down');
+
+  // Buffering viewer in room A must NOT see B's outage; healthy peers in room B stay quiet.
+  roomA.viewers.get(idA).syncQuality = { status: 'buffering' };
+  roomB.viewers.get(idB).syncQuality = { status: 'playing' };
+  roomB.viewers.get(idBHealthy).syncQuality = { status: 'playing' };
+  assert.equal(watch.view(roomA, guestA, idA).providerNotice, false, 'source B outage never warns room A');
+  assert.equal(watch.view(roomB, guestB, idB).providerNotice, false, 'healthy peers in room B hear no notice');
+
+  // Success on A plus 60 s must NOT clear B's outage.
+  assert.equal(await watch.canView(roomA, guestA), true);
+  now += 61000;
+  roomB.viewers.get(idB).syncQuality = { status: 'buffering' };
+  assert.equal(watch.view(roomB, guestB, idB).providerNotice, true, 'source B outage persists after A succeeds');
+  assert.equal(watch.view(roomA, guestA, idA).providerNotice, false);
+
+  // Source B recovers -> 60 s same-source grace window, then clears.
+  sourceFailure['source-b'] = undefined;
+  assert.equal(await watch.canView(roomB, guestB), true);
+  now += 30000;
+  assert.equal(watch.view(roomB, guestB, idB).providerNotice, true, 'B keeps notice during 60 s recovery grace');
+  now += 31000;
+  assert.equal(watch.view(roomB, guestB, idB).providerNotice, false, 'B clears notice after 60 s recovery grace');
+
+  // Real 403 revocation on B stays authoritative.
+  sourceFailure['source-b'] = Object.assign(new Error('Forbidden'), { status: 403 });
+  assert.equal(await watch.canView(roomB, guestB), false, 'confirmed 403 on B is never excused as an outage');
+  sourceFailure['source-b'] = undefined;
+
+  // Admission outage affects only the admitted viewer's room without blaming an unrelated media source.
+  admitFailure = Object.assign(new Error('Admission service offline'), { status: 503 });
+  assert.equal(await watch.canView(roomA, guestA), true, 'admitted viewer stays during admission outage');
+  assert.equal(await watch.canView(roomA, newcomer), false, 'no new admission during admission outage');
+  assert.equal(watch.view(roomA, guestA, idA).providerNotice, true, 'affected viewer sees admission outage notice');
+  assert.equal(
+    watch.view(roomB, guestB, idB).providerNotice,
+    false,
+    'unrelated room B viewer sees no admission notice',
+  );
+});
+
 test('an item-unavailable viewer releases initial and shared-seek readiness without the timeout', async t => {
   const hub = new Hub({ ownerId: 'host' });
   hub.access = { isMember: () => true, refresh: async () => true };

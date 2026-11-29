@@ -72,8 +72,10 @@ export function mount(host, deps) {
   });
   function watchFrames() {
     if (!deps.surface.supportsFrameCallback()) return;
+    const decoder = store.stream.ubuplayer || store.stream.av1;
     store.player.frameCallback = deps.surface.requestFrame((now, metadata) => {
       store.player.videoFrames++;
+      deps.grantFrame(decoder);
       try {
         const active = deps.activePlayer;
         const timing = deps.time.clock.read(metadata.expectedDisplayTime);
@@ -321,7 +323,10 @@ export function mount(host, deps) {
   }
   function clearPlayer(reason, preserveSubtitles = false, preserveChoppiness = false) {
     if (reason === 'leave' || reason === 'logout') deps.forgetLocalFileRecovery?.();
-    if (reason !== 'state-change') deps.fallbackPlayback.reset();
+    if (reason !== 'state-change') {
+      deps.fallbackPlayback.reset();
+      deps.clearGrantRecovery();
+    }
     store.stream.directProbe?.abort();
     store.stream.directProbe = undefined;
     store.stream.directRecovery = undefined;

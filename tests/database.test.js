@@ -354,6 +354,7 @@ test('history projections preserve overlapping totals while bounded reductions y
         id: String(i),
         userId: user.id,
         mediaId: '1',
+        ...(i % 3 === 1 ? { serverId: 'source-a' } : i % 3 === 2 ? { serverId: 'source-b' } : {}),
         lastReceivedAt: Date.now() - i,
         wallIntervals: intervals,
         sourceIntervals: intervals,
@@ -369,7 +370,14 @@ test('history projections preserve overlapping totals while bounded reductions y
     clearTimeout(timer);
     assert.ok(ticked);
     assert.equal(history.sessions.length, 100);
-    assert.deepEqual(history.totals, [{ mediaId: '1', watchedSeconds: 0.5, sourceSeconds: 500 }]);
+    assert.deepEqual(
+      history.totals.sort((a, b) => String(a.serverId).localeCompare(String(b.serverId))),
+      [
+        { serverId: null, mediaId: '1', watchedSeconds: 0.5, sourceSeconds: 500 },
+        { serverId: 'source-a', mediaId: '1', watchedSeconds: 0.5, sourceSeconds: 500 },
+        { serverId: 'source-b', mediaId: '1', watchedSeconds: 0.5, sourceSeconds: 500 },
+      ],
+    );
     assert.ok(!history.sessions.some(row => row.wallIntervals || row.sourceIntervals));
     assert.equal(accounts.meta('during-history'), 'committed');
     const reads = Array.from({ length: 8 }, () => tracking.history(user.id));

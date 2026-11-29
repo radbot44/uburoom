@@ -430,7 +430,7 @@ function mount(
         catalog &&
         screen?.kind !== 'details' &&
         (screen?.kind !== 'home' || !!screen?.q) &&
-        screen?.nextOffset != null &&
+        (screen?.nextOffset != null || screen?.continuation) &&
         !screen.loading &&
         !screen.pageError
       )
@@ -441,7 +441,10 @@ function mount(
   function watchNextPage() {
     pageObserver.unobserve(sentinel);
     sentinel.hidden =
-      !screen || screen.kind === 'details' || (screen.kind === 'home' && !screen.q) || screen.nextOffset == null;
+      !screen ||
+      screen.kind === 'details' ||
+      (screen.kind === 'home' && !screen.q) ||
+      (screen.nextOffset == null && !screen.continuation);
     if (!sentinel.hidden && !screen.loading && !screen.pageError) pageObserver.observe(sentinel);
   }
   // Catalog reads use the account; the server applies a guest's room grant automatically.
@@ -1238,19 +1241,21 @@ function mount(
         node(
           'p',
           results,
-          screen.partial && screen.limited
-            ? 'Not all libraries were searched, and some could not be reached. Narrow your search to check more.'
-            : screen.partial
-              ? 'No matches in the available libraries.'
-              : screen.limited
-                ? 'Not all libraries were searched. Narrow your search to check more.'
-                : screen.q || screen.genre || screen.year
-                  ? 'No matches. Try another search or clear the filters.'
-                  : isLink
-                    ? 'Paste a YouTube video or playlist link above to preview or queue it.'
-                    : screen.tab === 'collections'
-                      ? 'No collections in this library.'
-                      : 'No titles here yet.',
+          screen.continuation
+            ? 'Searching more libraries…'
+            : screen.partial && screen.limited
+              ? 'Not all libraries were searched, and some could not be reached. Narrow your search to check more.'
+              : screen.partial
+                ? 'No matches in the available libraries.'
+                : screen.limited
+                  ? 'Not all libraries were searched. Narrow your search to check more.'
+                  : screen.q || screen.genre || screen.year
+                    ? 'No matches. Try another search or clear the filters.'
+                    : isLink
+                      ? 'Paste a YouTube video or playlist link above to preview or queue it.'
+                      : screen.tab === 'collections'
+                        ? 'No collections in this library.'
+                        : 'No titles here yet.',
           'library-empty',
         );
       }
@@ -1330,6 +1335,7 @@ function mount(
   // The notice describes the cached page, not the navigation that originally fetched it.
   function renderBrowseStatus() {
     if (screen.kind === 'details' || (screen.kind === 'home' && !screen.q)) return;
+    if (screen.continuation && !screen.items.length) return;
     if (screen.partial && screen.limited)
       signalError(
         'Some libraries could not be searched and the search limit was reached. Narrow your search to see more.',
@@ -1341,7 +1347,7 @@ function mount(
   }
   async function loadPage(append = false, { uploadRefresh = false } = {}) {
     if (!catalog || !screen || screen.kind === 'details' || (screen.kind === 'home' && !screen.q)) return;
-    if (append && (screen.loading || screen.nextOffset == null)) return;
+    if (append && (screen.loading || (screen.nextOffset == null && !screen.continuation))) return;
     if (append && screen.dirty) {
       await query();
       return;
@@ -1354,6 +1360,7 @@ function mount(
     const keepListing = uploadRefresh && !current.loading && current.total != null;
     const previousPartial = current.partial,
       previousLimited = current.limited;
+    const wasEmpty = !current.items.length;
     resetStatus();
     current.pageError = false;
     if (!append) {
@@ -1374,7 +1381,8 @@ function mount(
         sort: current.sort,
         order: current.order,
         seed: current.seed,
-        offset: append ? current.nextOffset : 0,
+        offset: append ? (current.nextOffset ?? current.items.length) : 0,
+        ...(append && current.continuation ? { continuation: current.continuation } : {}),
       };
       if (current.parent) query.parent = current.parent;
       if (current.collection) query.collection = current.collection;
@@ -1422,12 +1430,13 @@ function mount(
       if (!sameListing) current.items = append ? [...current.items, ...added] : added;
       current.total = data.total;
       current.nextOffset = data.nextOffset;
+      current.continuation = data.continuation;
       current.partial = !!data.partial;
       current.limited = !!data.limited;
       if (data.source) current.source = data.source;
       if (!append) current.uploadRefreshPending = false;
       current.loading = false;
-      if (append) {
+      if (append && !wasEmpty) {
         renderTools();
         added.forEach(tile);
         watchNextPage();
@@ -1443,6 +1452,11 @@ function mount(
       } else renderResults();
       renderBrowseStatus();
       void checkAvailability(added, current);
+      if (!current.items.length && current.continuation && current.continuation !== query.continuation) {
+        queueMicrotask(() => {
+          if (version === requestVersion && current === screen) void loadPage(true);
+        });
+      }
     } catch (error) {
       if (version !== requestVersion || catalogVersion !== generation || error.name === 'AbortError') return;
       current.loading = false;
@@ -1691,6 +1705,7 @@ function mount(
     screen.dirty = false;
     screen.items = [];
     screen.nextOffset = null;
+    screen.continuation = undefined;
     scroll.reserveHeight();
     const promise = loadPage();
     scroll.position();
@@ -1708,6 +1723,7 @@ function mount(
       screen.items = [];
       screen.total = null;
       screen.nextOffset = null;
+      screen.continuation = undefined;
       screen.loading = false;
       screen.partial = false;
       screen.limited = false;

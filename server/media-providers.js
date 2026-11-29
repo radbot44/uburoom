@@ -1,6 +1,7 @@
 'use strict';
+const { randomUUID } = require('node:crypto');
 const { QUALITIES } = require('../shared/engine.mjs');
-const { runOperation } = require('./operation');
+const { runOperation, waitFor } = require('./operation');
 const { roomUploadRoomId } = require('./room-uploads');
 
 const failure = (message, status = 409) => Object.assign(new Error(message), { status });
@@ -20,7 +21,7 @@ const DEMO_SERVER = 'local-demo';
  * @property {string} [type] - That entry's source type.
  * @property {string} [label] - That entry's optional name.
  * @property {any} root - The provider seen with its configured credential.
- * @property {() => Promise<string>} identity - The stable server id media from this provider is recorded under.
+ * @property {(refresh?: boolean) => Promise<string>} identity - The stable server id media from this provider is recorded under.
  * @property {string} [serverName] - The name the server gives itself (Plex's "VIGRID"), once `identity()` has
  *   answered; shown on its libraries' cards. Absent for a provider with no server of its own.
  * @property {(actor: any) => Promise<import('./media-provider').ProviderScope>} scopeFor
@@ -35,7 +36,9 @@ const DEMO_SERVER = 'local-demo';
 /** Two sources report the same server identity. */
 function duplicate(providers) {
   const names = providers.map(provider => provider.id || provider.kind).join(' and ');
-  return failure(`Sources ${names} report the same server; keep one of them in sources`, 503);
+  return Object.assign(failure(`Sources ${names} report the same server; keep one of them in sources`, 503), {
+    duplicate: true,
+  });
 }
 
 /** A server's own name as it reports it, made safe to show: one line, at most 60 characters. */
@@ -141,20 +144,45 @@ class MediaProviders {
     this.roomUploads = roomUploads;
     /** @type {Map<MediaProvider, boolean>} Whether each source's last identity check answered. */
     this.answered = new Map();
+    this.identities = new Map();
   }
   attachRoomUploads(roomUploads) {
     this.roomUploads = roomUploads;
   }
   /** A provider's identity, remembering whether it answered for the source list's availability. */
-  async identityOf(provider) {
-    try {
-      const id = await provider.identity();
-      this.answered.set(provider, true);
-      return id;
-    } catch (error) {
-      this.answered.set(provider, false);
-      throw error;
-    }
+  identityOf(provider) {
+    let entry = this.identities.get(provider);
+    if (!entry || entry.fn !== provider.identity) this.identities.set(provider, (entry = { fn: provider.identity }));
+    if (entry.pending) return entry.pending;
+    if (entry.retryAt > Date.now()) return entry.error ? Promise.reject(entry.error) : Promise.resolve(entry.id);
+    const signal = AbortSignal.timeout(5000);
+    const refresh = entry.checked;
+    entry.checked = true;
+    entry.pending = runOperation(signal, async () => {
+      try {
+        const id = await waitFor(
+          Promise.resolve().then(() => provider.identity(refresh)),
+          signal,
+        );
+        entry.id = id;
+        entry.error = undefined;
+        entry.retryAt = Date.now() + 60000;
+        this.answered.set(provider, true);
+        return id;
+      } catch (error) {
+        if (error?.identityChanged) entry.id = undefined;
+        entry.error = error;
+        entry.retryAt = Date.now() + 1000;
+        this.answered.set(provider, false);
+        throw error;
+      } finally {
+        entry.pending = undefined;
+      }
+    });
+    return entry.pending;
+  }
+  identified(serverId) {
+    return this.list.filter(provider => this.identities.get(provider)?.id === serverId);
   }
   /**
    * Every configured source for the page: id, name, type and whether it is available (its server
@@ -196,32 +224,61 @@ class MediaProviders {
       }
       return this.roomUploads.providerForRoom(uploadRoom);
     }
+    const known = this.identified(serverId);
+    if (known.length > 1) {
+      // Recheck both sides when their identity leases expire. A transient outage
+      // cannot clear the conflict, but a verified replacement can.
+      await Promise.allSettled(known.map(provider => this.identityOf(provider)));
+      const conflicts = this.identified(serverId);
+      if (conflicts.length > 1) throw duplicate(conflicts);
+    }
     let unanswered;
-    const found = [];
-    for (const provider of this.list) {
+    let checkedKnown;
+    if (known.length === 1) {
+      checkedKnown = known[0];
       try {
-        if ((await this.identityOf(provider)) === serverId) found.push(provider);
+        if ((await this.identityOf(checkedKnown)) === serverId) {
+          const matches = this.identified(serverId);
+          if (matches.length > 1) throw duplicate(matches);
+          return checkedKnown;
+        }
+      } catch (error) {
+        if (error?.duplicate) throw error;
+        if (checkedKnown.root?.configured !== false) unanswered ||= error;
+      }
+    }
+    const candidates = this.list.filter(provider => provider !== checkedKnown);
+    if (!candidates.length) {
+      if (unanswered) throw unanswered;
+      return undefined;
+    }
+    const noMatch = Symbol('no match');
+    const attempts = candidates.map(async provider => {
+      try {
+        if ((await this.identityOf(provider)) === serverId) return provider;
       } catch (error) {
         // One that is not set up has no id to give; that is not a failure to answer.
         if (provider.root?.configured !== false) unanswered ||= error;
       }
+      throw noMatch;
+    });
+    try {
+      const provider = await Promise.any(attempts);
+      const matches = this.identified(serverId);
+      if (matches.length > 1) throw duplicate(matches);
+      if (matches.includes(provider)) return provider;
+    } catch (error) {
+      if (!(error instanceof AggregateError)) throw error;
+      if (unanswered) throw unanswered;
     }
-    if (found.length > 1) throw duplicate(found);
-    if (found.length) return found[0];
-    if (unanswered) throw unanswered;
   }
   /** Asks every source who it is and refuses two that report the same server (startup and the doctor). */
   async verify() {
-    const seen = new Map();
-    for (const provider of this.list) {
-      let id;
-      try {
-        id = await this.identityOf(provider);
-      } catch {
-        continue;
-      }
-      if (seen.has(id)) throw duplicate([seen.get(id), provider]);
-      seen.set(id, provider);
+    const results = await Promise.allSettled(this.list.map(provider => this.identityOf(provider)));
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue;
+      const matches = this.identified(result.value);
+      if (matches.length > 1) throw duplicate(matches);
     }
   }
   /** The provider recorded under a server id. */
@@ -321,16 +378,97 @@ class MediaProviders {
       }
     };
     checkAborted();
-    const pageSize = 48;
-    const maxSectionPages = 10;
-    const maxFetchesPerCall = 24;
     const cacheTtlMs = 2 * 60 * 1000;
     const cacheMax = 32;
     const sort = query.sort || 'title';
     const order = query.order === 'desc' ? 'desc' : 'asc';
-    const dir = order === 'desc' ? -1 : 1;
     const offset = Math.max(0, Number.parseInt(String(query.offset || '0'), 10) || 0);
     const seedStr = String(query.seed || q);
+    this._searchCache ||= new Map();
+    const now = Date.now();
+    for (const [key, entry] of this._searchCache) {
+      if (now - entry.createdAt > cacheTtlMs && !entry.users) this._searchCache.delete(key);
+    }
+    const actorKey = [actor?.userId || actor?.id || 'anon', actor?.guestRoomId, options.roomId];
+    const cacheKey = JSON.stringify([actorKey, q, sort, order, sort === 'random' ? seedStr : '']);
+    const continuation = query.continuation;
+    let entry;
+    if (continuation) {
+      entry = this._searchCache.get(String(continuation).split('.')[0]);
+      if (entry?.key !== cacheKey || (entry.next !== continuation && !entry.replies.has(continuation)))
+        throw failure('Search expired. Search again to refresh the results.');
+    } else if (offset > 0) {
+      entry = [...this._searchCache.values()].findLast(candidate => candidate.key === cacheKey);
+    }
+    if (!entry) {
+      if (this._searchCache.size >= cacheMax) {
+        const idle = [...this._searchCache].find(([, value]) => !value.users);
+        if (!idle) throw failure('Search is busy. Try again shortly.', 503);
+        this._searchCache.delete(idle[0]);
+      }
+      entry = {
+        id: randomUUID(),
+        key: cacheKey,
+        createdAt: now,
+        users: 0,
+        ready: Promise.resolve(),
+        replies: new Map(),
+        state: {
+          initialized: false,
+          streams: [],
+          failedProviders: 0,
+          failedSections: 0,
+          answeredSections: 0,
+          truncated: false,
+          firstError: undefined,
+          matches: new Map(),
+          sorted: undefined,
+        },
+      };
+      this._searchCache.set(entry.id, entry);
+    }
+    entry.users++;
+    const preceding = entry.ready;
+    let unlock;
+    entry.ready = new Promise(resolve => (unlock = resolve));
+    try {
+      await waitFor(preceding, signal);
+      checkAborted();
+      if (continuation && entry.replies.has(continuation)) {
+        const reply = entry.replies.get(continuation);
+        if (reply.offset !== offset) throw failure('Search position changed. Refresh the results.');
+        return { ...reply };
+      }
+      if (continuation && (continuation !== entry.next || offset !== entry.nextOffset))
+        throw failure('Search position changed. Refresh the results.');
+      const page = await this.searchPage(entry.state, actor, { q, sort, order, offset, seedStr }, scopeFor, signal);
+      entry.createdAt = Date.now();
+      if (page.hasMore) {
+        entry.next = `${entry.id}.${randomUUID()}`;
+        entry.nextOffset = offset + page.items.length;
+        page.continuation = entry.next;
+      } else entry.next = undefined;
+      delete page.hasMore;
+      if (continuation) {
+        entry.replies.set(continuation, { ...page });
+        if (entry.replies.size > 32) entry.replies.delete(entry.replies.keys().next().value);
+      }
+      return page;
+    } finally {
+      // A cancelled waiter still leaves its place in line until the preceding
+      // operation settles. It cannot unlock state another caller is mutating.
+      void preceding.then(() => {
+        entry.users--;
+        unlock();
+      });
+    }
+  }
+  async searchPage(state, actor, { q, sort, order, offset, seedStr }, scopeFor, signal) {
+    const pageSize = 48;
+    const maxSectionPages = 10;
+    const maxFetchesPerCall = 24;
+    const maxMatches = 12000;
+    const dir = order === 'desc' ? -1 : 1;
     let seed = 0;
     for (let i = 0; i < seedStr.length; i++) seed = (seed * 31 + seedStr.charCodeAt(i)) | 0;
     const hash = value => {
@@ -340,11 +478,15 @@ class MediaProviders {
     };
     const compare = (a, b) => {
       let cmp = 0;
-      if (sort === 'random') cmp = hash(a.serverId + ':' + a.id) - hash(b.serverId + ':' + b.id);
+      if (sort === 'random') cmp = hash(JSON.stringify([a.serverId, a.id])) - hash(JSON.stringify([b.serverId, b.id]));
       else if (sort === 'added') cmp = ((a.addedAt || 0) - (b.addedAt || 0)) * dir;
       else if (sort === 'year') cmp = ((a.year || 0) - (b.year || 0)) * dir;
       else if (sort === 'runtime') cmp = ((a.duration || 0) - (b.duration || 0)) * dir;
-      else cmp = String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' }) * dir;
+      else
+        cmp =
+          String(a.sortTitle || a.title || '').localeCompare(String(b.sortTitle || b.title || ''), undefined, {
+            sensitivity: 'base',
+          }) * dir;
       if (cmp !== 0) return cmp;
       if (sort !== 'title' && sort !== 'random') {
         const byTitle = String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' });
@@ -356,60 +498,33 @@ class MediaProviders {
     };
     const isUnsupported = error => error?.code === 'UNSUPPORTED' || error?.status === 405 || error?.status === 501;
 
-    if (!this._searchCache) this._searchCache = new Map();
-    const now = Date.now();
-    for (const [k, entry] of this._searchCache) {
-      if (now - entry.createdAt > cacheTtlMs) this._searchCache.delete(k);
-    }
-    const actorKey = String(actor?.userId || actor?.id || actor?.guestRoomId || 'anon');
-    const cacheKey = JSON.stringify([actorKey, q, sort, order, sort === 'random' ? seedStr : '']);
-    let state = offset > 0 ? this._searchCache.get(cacheKey) : undefined;
-    if (!state) {
-      state = {
-        createdAt: now,
-        initialized: false,
-        streams: [],
-        failedProviders: 0,
-        failedSections: 0,
-        answeredSections: 0,
-        unsupportedSections: 0,
-        duplicatesDropped: 0,
-        truncated: false,
-        firstError: undefined,
-        merged: [],
-        seen: new Set(),
-      };
-      this._searchCache.set(cacheKey, state);
-      if (this._searchCache.size > cacheMax) {
-        const oldest = this._searchCache.keys().next().value;
-        if (oldest !== undefined) this._searchCache.delete(oldest);
-      }
-    } else {
-      state.createdAt = now;
-    }
-
     const scopes = new Map();
     const resolveScope = async serverId => {
-      if (!scopes.has(serverId)) scopes.set(serverId, await scopeFor(actor, serverId));
+      if (!scopes.has(serverId)) scopes.set(serverId, scopeFor(actor, serverId));
       return scopes.get(serverId);
     };
 
     if (!state.initialized) {
       const configured = this.list.filter(provider => provider.root?.configured);
-      const discovered = await Promise.all(
-        configured.map(async provider => {
-          try {
-            const serverId = await this.identityOf(provider);
-            const scope = await resolveScope(serverId);
-            const name = provider.label || provider.serverName;
-            const sections = (await scope.browse({})).items || [];
-            return { ok: true, serverId, name, sections };
-          } catch (error) {
-            return { ok: false, error };
-          }
-        }),
+      const discovered = await waitFor(
+        Promise.all(
+          configured.map(async provider => {
+            try {
+              const serverId = await this.identityOf(provider);
+              signal?.throwIfAborted();
+              const scope = await resolveScope(serverId);
+              signal?.throwIfAborted();
+              const name = provider.label || provider.serverName;
+              const sections = (await scope.browse({})).items || [];
+              return { ok: true, serverId, name, sections };
+            } catch (error) {
+              return { ok: false, error };
+            }
+          }),
+        ),
+        signal,
       );
-      checkAborted();
+      signal?.throwIfAborted();
       for (const entry of discovered) {
         if (!entry.ok) {
           state.failedProviders++;
@@ -417,25 +532,16 @@ class MediaProviders {
           continue;
         }
         for (const section of entry.sections) {
-          if (!section?.id) continue;
-          if (section.searchable === false) {
-            state.unsupportedSections++;
-            continue;
-          }
+          if (!section?.id || section.searchable === false) continue;
           state.streams.push({
+            index: state.streams.length,
             serverId: entry.serverId,
             serverName: entry.name,
             sectionId: section.id,
             sectionTitle: section.title,
-            buffer: [],
-            head: 0,
             nextOffset: 0,
-            done: false,
-            total: null,
             fetchedPages: 0,
             answered: false,
-            failed: false,
-            unsupported: false,
           });
         }
       }
@@ -443,130 +549,98 @@ class MediaProviders {
     }
 
     let fetchesThisCall = 0;
-    const refillStreams = async () => {
-      const needed = state.streams.filter(
-        s => !s.done && s.head >= s.buffer.length && s.fetchedPages < maxSectionPages,
-      );
-      if (!needed.length) return false;
-      const batch = needed.slice(0, Math.max(0, maxFetchesPerCall - fetchesThisCall));
-      if (!batch.length) return false;
+    // Provider sort keys and collation differ. Finish collecting the bounded
+    // candidates before publishing pages in our own order.
+    while (fetchesThisCall < maxFetchesPerCall && !state.sorted) {
+      const batch = state.streams
+        .filter(stream => stream.nextOffset !== null)
+        .slice(0, maxFetchesPerCall - fetchesThisCall);
+      if (!batch.length) break;
       fetchesThisCall += batch.length;
-      await Promise.all(
-        batch.map(async stream => {
-          const requestOffset = stream.nextOffset;
-          stream.fetchedPages++;
-          try {
-            const scope = await resolveScope(stream.serverId);
-            const page = await scope.browse({
-              section: stream.sectionId,
-              q,
-              sort,
-              order,
-              ...(sort === 'random' ? { seed: seedStr } : {}),
-              offset: requestOffset,
-            });
-            if (!stream.answered) {
-              stream.answered = true;
-              state.answeredSections++;
+      const results = await waitFor(
+        Promise.all(
+          batch.map(async stream => {
+            const requestOffset = stream.nextOffset;
+            try {
+              const scope = await resolveScope(stream.serverId);
+              signal?.throwIfAborted();
+              const page = await scope.browse({
+                section: stream.sectionId,
+                q,
+                sort: sort === 'random' ? 'title' : sort,
+                order,
+                offset: requestOffset,
+              });
+              return { stream, requestOffset, page };
+            } catch (error) {
+              return { stream, requestOffset, error };
             }
-            const rawItems = (page?.items || [])
-              .filter(item => item?.id)
-              .map(item => ({
-                ...item,
-                serverId: stream.serverId,
-                ...(stream.serverName ? { serverName: stream.serverName } : {}),
-                ...(stream.sectionTitle ? { sectionTitle: stream.sectionTitle } : {}),
-              }));
-            rawItems.sort(compare);
-            stream.buffer = rawItems;
-            stream.head = 0;
-            if (Number.isFinite(page?.total)) stream.total = Number(page.total);
-            const next = page?.nextOffset;
-            if (next != null && Number.isFinite(Number(next)) && Number(next) > requestOffset && rawItems.length > 0) {
-              stream.nextOffset = Number(next);
-              if (stream.fetchedPages >= maxSectionPages) {
-                stream.done = true;
-                state.truncated = true;
-              }
-            } else {
-              stream.nextOffset = null;
-              stream.done = true;
-            }
-          } catch (error) {
-            stream.done = true;
-            stream.nextOffset = null;
-            if (isUnsupported(error)) {
-              stream.unsupported = true;
-              state.unsupportedSections++;
-            } else {
-              stream.failed = true;
-              state.failedSections++;
-              state.firstError ||= error;
-            }
-          }
-        }),
+          }),
+        ),
+        signal,
       );
-      checkAborted();
-      return true;
-    };
-
-    const targetCount = offset + pageSize;
-    while (state.merged.length < targetCount) {
-      await refillStreams();
-      let bestStream = null;
-      for (const stream of state.streams) {
-        if (stream.head >= stream.buffer.length) continue;
-        if (!bestStream || compare(stream.buffer[stream.head], bestStream.buffer[bestStream.head]) < 0) {
-          bestStream = stream;
+      signal?.throwIfAborted();
+      for (const { stream, requestOffset, page, error } of results) {
+        stream.fetchedPages++;
+        stream.nextOffset = null;
+        if (error) {
+          if (!isUnsupported(error)) {
+            state.failedSections++;
+            state.firstError ||= error;
+          }
+          continue;
+        }
+        if (!stream.answered) {
+          stream.answered = true;
+          state.answeredSections++;
+        }
+        for (const item of page?.items || []) {
+          if (!item?.id) continue;
+          const key = JSON.stringify([stream.serverId, item.id]);
+          const existing = state.matches.get(key);
+          if (existing && existing.index <= stream.index) continue;
+          if (!existing && state.matches.size >= maxMatches) {
+            state.truncated = true;
+            break;
+          }
+          state.matches.set(key, {
+            index: stream.index,
+            item: {
+              ...item,
+              serverId: stream.serverId,
+              ...(stream.serverName ? { serverName: stream.serverName } : {}),
+              ...(stream.sectionTitle ? { sectionTitle: stream.sectionTitle } : {}),
+            },
+          });
+        }
+        const next = page?.nextOffset;
+        if (next != null && Number.isFinite(Number(next)) && Number(next) > requestOffset) {
+          if (stream.fetchedPages < maxSectionPages) stream.nextOffset = Number(next);
+          else state.truncated = true;
         }
       }
-      if (!bestStream) break;
-      const item = bestStream.buffer[bestStream.head++];
-      const key = item.serverId + ':' + item.id;
-      if (state.seen.has(key)) {
-        state.duplicatesDropped++;
-        continue;
+      if (state.matches.size >= maxMatches && state.streams.some(stream => stream.nextOffset !== null)) {
+        state.truncated = true;
+        for (const stream of state.streams) stream.nextOffset = null;
       }
-      state.seen.add(key);
-      state.merged.push(item);
     }
-
     const unavailableCount = state.failedProviders + state.failedSections;
-    if (unavailableCount > 0 && state.answeredSections === 0) {
-      this._searchCache.delete(cacheKey);
-      throw state.firstError;
+    const collecting = state.streams.some(stream => stream.nextOffset !== null);
+    if (unavailableCount > 0 && state.answeredSections === 0 && !collecting) throw state.firstError;
+    if (!collecting && !state.sorted) {
+      state.sorted = [...state.matches.values()].map(row => row.item).sort(compare);
+      state.matches.clear();
     }
-
-    const items = state.merged.slice(offset, offset + pageSize);
-    const hasBuffered = state.streams.some(s => s.head < s.buffer.length);
-    const hasUnfinished = state.streams.some(s => !s.done);
-    const hasUnsearched = state.streams.some(s => !s.done && !s.answered);
-    const hasMore = offset + items.length < state.merged.length || hasBuffered || hasUnfinished;
-    const nextOffset = hasMore && items.length > 0 ? offset + items.length : null;
+    const items = state.sorted?.slice(offset, offset + pageSize) || [];
+    const nextOffset = state.sorted && offset + items.length < state.sorted.length ? offset + items.length : null;
     const partial = unavailableCount > 0;
-    const limited = state.truncated || hasUnsearched || (hasUnfinished && nextOffset === null);
-
-    let total = null;
-    if (!partial && !limited) {
-      if (!hasUnfinished) {
-        total = state.merged.length + state.streams.reduce((sum, s) => sum + (s.buffer.length - s.head), 0);
-        if (hasBuffered && state.duplicatesDropped > 0) total = null;
-      } else {
-        const activeStreams = state.streams.filter(s => !s.unsupported && !s.failed);
-        if (
-          state.duplicatesDropped === 0 &&
-          activeStreams.length > 0 &&
-          activeStreams.every(s => Number.isFinite(s.total))
-        ) {
-          total = activeStreams.reduce((sum, s) => sum + s.total, 0);
-        }
-      }
-    }
+    const limited = state.truncated || collecting;
     return {
       items,
-      total,
+      total: partial || limited ? null : state.sorted.length,
       offset,
       nextOffset,
+      hasMore: collecting || nextOffset !== null,
       partial,
       limited,
       ...(partial ? { unavailableCount } : {}),

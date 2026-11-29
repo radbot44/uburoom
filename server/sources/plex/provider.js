@@ -35,21 +35,23 @@ function plexProvider({ plex, source = {}, registry, plexAuth, pin = plexAuth?.p
     serverId: source.machineIdentifier || pin?.get() || undefined,
     // The machine identifier, pinned the first time it is seen so a different
     // server behind the same address is refused rather than mistaken for this one.
-    identity() {
+    identity(refresh = false) {
+      if (refresh) identifying = undefined;
       if (!identifying) {
         identifying = (async () => {
           const info = await plex.json('/');
           const id = info.machineIdentifier,
             pinned = source.machineIdentifier || pin?.get();
-          if (typeof id !== 'string' || !id || (pinned && id !== pinned))
-            throw failure('The configured Plex server identity changed', 503);
+          if (typeof id !== 'string' || !id || ((pinned || provider.serverId) && id !== (pinned || provider.serverId)))
+            throw Object.assign(failure('The configured Plex server identity changed', 503), { identityChanged: true });
           if (!pinned) await pin?.set(id);
           provider.serverName = serverName(info.friendlyName);
           provider.serverId = id;
           return id;
         })();
-        identifying.catch(() => {
-          identifying = undefined;
+        const attempt = identifying;
+        attempt.catch(() => {
+          if (identifying === attempt) identifying = undefined;
         });
       }
       return identifying;

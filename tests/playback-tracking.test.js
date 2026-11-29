@@ -9,7 +9,11 @@ function fixture(registry = new Accounts(undefined, credentialVault())) {
   let now = 100000;
   const tracking = new PlaybackTracking(registry, () => now),
     userId = registry.create('Viewer');
-  const room = { roomId: randomUUID(), media: { id: '42', duration: 300 }, mediaVersion: randomUUID() };
+  const room = {
+    roomId: randomUUID(),
+    media: { id: '42', roomServerId: 'source-a', duration: 300 },
+    mediaVersion: randomUUID(),
+  };
   const viewer = () => ({
     userId,
     observationEpoch: randomUUID(),
@@ -105,7 +109,7 @@ test('overlapping tabs retain individual sessions, union wall time and source co
     history.sessions.reduce((n, s) => n + s.watchedSeconds, 0),
     4,
   );
-  assert.deepEqual(history.totals, [{ mediaId: '42', watchedSeconds: 2, sourceSeconds: 2 }]);
+  assert.deepEqual(history.totals, [{ serverId: 'source-a', mediaId: '42', watchedSeconds: 2, sourceSeconds: 2 }]);
   f.tracking.end(a, 'left');
   f.tick();
   f.tracking.observe(f.room, b, 'b', f.data(b, 4, 4));
@@ -125,6 +129,29 @@ test('overlapping tabs retain individual sessions, union wall time and source co
   f2.tracking.observe(f2.room, v2, 'b', f2.data(v2, 2, 1, 'playing', { observedAt: 101000 }));
   assert.equal((await f2.tracking.history(f2.userId)).totals[0].watchedSeconds, 1);
   f2.registry.close();
+});
+
+test('personal history distinguishes two sources with the same local media id', async () => {
+  const f = fixture();
+  for (const serverId of ['source-a', 'source-b']) {
+    f.room.media.roomServerId = serverId;
+    f.room.mediaVersion = randomUUID();
+    const viewer = f.viewer();
+    f.tracking.observe(f.room, viewer, 'tab', f.data(viewer, 1, 0));
+    f.tick();
+    f.tracking.observe(f.room, viewer, 'tab', f.data(viewer, 2, 1));
+    f.tracking.end(viewer, 'left');
+  }
+  const { totals, sessions } = await f.tracking.history(f.userId);
+  assert.deepEqual(sessions.map(session => session.serverId).sort(), ['source-a', 'source-b']);
+  assert.deepEqual(
+    totals.sort((a, b) => a.serverId.localeCompare(b.serverId)),
+    [
+      { serverId: 'source-a', mediaId: '42', watchedSeconds: 1, sourceSeconds: 1 },
+      { serverId: 'source-b', mediaId: '42', watchedSeconds: 1, sourceSeconds: 1 },
+    ],
+  );
+  await f.registry.close();
 });
 
 test('observation timeout rotates the lease; reconnect never credits the gap or replays a previous report', async () => {

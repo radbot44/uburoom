@@ -44,9 +44,11 @@ A request carries an `id` the client chooses (a non-negative integer, unique amo
 | `ready` | `roomId`, `viewerId`, `mediaVersion`, `ready`, `readinessVersion`, optional `blocker` | `{ ok: true }` |
 | `observe` | `roomId`, `viewerId`, `observation: { … }` | The credit the observation earned |
 | `call` | `op`, `roomId?`, `args?` | Depends on `op` |
-| `resync` | none | `{ serverNow }`, after the lanes were sent again |
+| `resync` | none | `{ serverNow }` after both selected-room lanes were sent again, or a correlated error if that snapshot could not be sent. The lobby refresh runs independently, including with no selected room. |
 
 Media catalog reads use the signed-in account. The server applies the invite's room grant for a guest. `library.room` takes `args.room`, up to 32 `[serverId, mediaId]` pairs in `args.items`, and optionally `args.includeContinue`. It checks room access and returns room progress separately from the catalog. With `includeContinue`, it also returns the authorized titles for Continue in this room.
+
+For cross-library `library.browse` searches, send the returned `continuation` with the same query and the next result offset (`nextOffset` when present, otherwise the response's `offset`). A response can have no items and still have a continuation while the server gathers the bounded set of candidates. Pages are ordered across that set. `partial` identifies sources or libraries that failed, and `limited` indicates discovery is still in progress or reached a search bound. Continuations expire and belong to the requesting account and query.
 
 `viewerId` is a UUID the client makes for its tab and keeps across reconnects. `join` is the only way into a room: it admits the tab, or renews the tab that is already in. After a reconnect a client joins again with the same `viewerId`.
 
@@ -97,7 +99,7 @@ Errors without an `id` are about the connection or a room:
 | --- | --- | --- |
 | `room` | The joined room's state is refused for this tab (`roomId`, `status`, `message`). With `rejoin: true` the room let the tab go (it went private, or the tab went silent). | Stop showing the room. With `rejoin`, offer to join again; the server does not let the tab back in by itself. |
 | `removed` | A host removed the person from `roomId`. | Leave the room; make a new `viewerId` before joining again. |
-| `unavailable` | The server could not publish just now. | Treat as a brief connection problem. |
+| `unavailable` | The server could not publish the snapshot for `roomId` and `viewerId` just now. | Keep the open connection and existing playback. A later publication can refresh the room. |
 | `auth` | Sign-in ended; the socket closes with 4003. | Sign in again. |
 | `full` | The server is at its people limit; the socket closes with 4029. | Try later. |
 | `protocol` | Version mismatch (see Connecting). | Update the client. |

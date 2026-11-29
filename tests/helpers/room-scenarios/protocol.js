@@ -277,7 +277,10 @@ class Viewer {
         if (this.transport === transport) this.lastResyncAt = value.serverNow;
         this.env.activity();
       },
-      () => this.env.activity(),
+      error => {
+        if (this.transport === transport && error?.status) this.lastResyncAt = Date.now();
+        this.env.activity();
+      },
     );
   }
   /**

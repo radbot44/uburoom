@@ -67,10 +67,11 @@ module.exports = {
   canSee(room, actor, viewer) {
     if (!room || this.rooms.get(room.roomId) !== room) return false;
     if (room.frozen && actor.userId !== room.hostId) return false;
-    if (!canWatch(this.hub.access, actor.userId, actor) && !(viewer?.access?.ok && viewer.access.media === room.media))
-      return false;
+    const retained =
+      !canWatch(this.hub.access, actor.userId, actor) && !!(viewer?.access?.ok && viewer.access.media === room.media);
+    if (!canWatch(this.hub.access, actor.userId, actor) && !retained) return false;
     if (fromProvider(room.media) && viewer?.access?.media === room.media && !viewer.access.ok) return false;
-    return this.hub.authorize(actor, room, 'room.view').ok;
+    return this.hub.authorize(actor, room, retained ? 'room.remain' : 'room.view').ok;
   },
   // Room access with the asynchronous provider checks authorize() leaves out:
   // membership refresh and personal provider access to the current item.
@@ -78,22 +79,32 @@ module.exports = {
     if (!room || this.rooms.get(room.roomId) !== room) return false;
     // A frozen room is its host's alone until it wakes or closes.
     if (room.frozen && actor.userId !== room.hostId) return false;
+    let retainedAdmission = false;
     const refreshAdmission = async () => {
       try {
-        return await this.hub.admit(actor.userId, actor);
+        const admitted = await this.hub.admit(actor.userId, actor);
+        this.admissionResponded(room, actor);
+        retainedAdmission = false;
+        return admitted;
       } catch (error) {
-        return this.retainedThroughOutage(room, actor, error);
+        const retained = this.retainedThroughOutage(room, actor, error);
+        if (retained) retainedAdmission = true;
+        return retained;
       }
     };
-    if (!canWatch(this.hub.access, actor.userId, actor) && !(await refreshAdmission())) return false;
+    if (canWatch(this.hub.access, actor.userId, actor)) this.admissionResponded(room, actor);
+    else if (!(await refreshAdmission())) return false;
     const media = room.media;
     if (fromProvider(media)) {
       try {
         const allowed = await (await this.streamScope(actor, media, room.roomId)).allows(media.id);
-        this.providerResponded();
+        this.providerResponded(media.roomServerId);
         if (!allowed) return false;
       } catch (error) {
-        if (!this.retainedThroughOutage(room, actor, error)) return false;
+        if (!this.retainedThroughOutage(room, actor, error, 'media', media.roomServerId)) {
+          if (error?.status === 403 || error?.status === 404) this.providerResponded(media.roomServerId);
+          return false;
+        }
       }
     }
     // A provider check can outlast the cached admission. Refresh it before applying current room permissions.
@@ -102,7 +113,7 @@ module.exports = {
       this.rooms.get(room.roomId) === room &&
       room.media === media &&
       (!room.frozen || actor.userId === room.hostId) &&
-      this.hub.authorize(actor, room, 'room.view').ok
+      this.hub.authorize(actor, room, retainedAdmission ? 'room.remain' : 'room.view').ok
     );
   },
   async list(actor, activity = false) {
@@ -250,7 +261,7 @@ module.exports = {
       viewer.directProxyVersion,
       media && viewer.directFileResolved?.media === media ? viewer.directFileResolved.url || '' : '',
       JSON.stringify(viewer.trackChoice),
-      (viewer.unavailableMedia || []).map(item => item.id).join(','),
+      JSON.stringify([viewer.unavailableMedia, this.queueUnavailable(room, viewer)]),
       reference(media),
       media?.format,
       media?.playbackError,
@@ -358,7 +369,7 @@ module.exports = {
       doviProfile: viewer.media?.doviProfile ?? null,
       bitDepth: viewer.media?.bitDepth || 8,
       mediaError: viewer.media?.playbackError,
-      unavailableMedia: viewer.unavailableMedia || [],
+      unavailableMedia: viewer ? [...(viewer.unavailableMedia || []), ...this.queueUnavailable(room, viewer)] : [],
       providerNotice: this.providerNotice(room),
       qualityNotice: viewer.media?.qualityNotice,
       preferredQuality: viewer.preferredQuality,

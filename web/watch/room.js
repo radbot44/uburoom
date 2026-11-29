@@ -390,40 +390,21 @@ export function mount(host, deps) {
     store.player.sync.transition(next);
     deps.diagnostics.state(next);
     recordSyncSpread(next.syncSpread);
-    const roomChanged = store.room.state?.id !== next.id;
     const mediaChanged = store.stream.mediaVersion !== next.mediaVersion || !next.mediaUrl;
-    const grantKey = (next.id || '') + ':' + (next.mediaVersion ?? '');
+    const grantRebuild = deps.rebuildExpiredGrant(next, local);
     // A new quality of the same converted stream keeps the player and buffer.
     const burned = value => (value?.tracks?.subtitleDelivery === 'burn' ? value.tracks.subtitleId : undefined);
     const seamless =
       !mediaChanged &&
       !!store.stream.av1 &&
+      !store.stream.av1.abort.signal.aborted &&
       store.stream.mediaSource !== next.mediaUrl &&
       uburoomPlayback.localFormat(next.format) &&
       store.room.state?.format === next.format &&
       !!store.room.state?.fallbackActive === !!next.fallbackActive &&
       store.room.state.tracks?.audioId === next.tracks?.audioId &&
       burned(store.room.state) === burned(next);
-    if (mediaChanged || roomChanged) {
-      store.stream.ubuplayerGrantRetry = undefined;
-      store.stream.ubuplayerGrantRetried = undefined;
-      deps.toasts.dismiss('ubuplayer-grant-retry');
-    }
-    const ubuGrantRebuild = Boolean(
-      !mediaChanged &&
-      !roomChanged &&
-      store.stream.mediaSource === next.mediaUrl &&
-      store.stream.ubuplayer?.destroyed &&
-      store.stream.ubuplayerGrantRetry === grantKey,
-    );
-    if (ubuGrantRebuild || store.stream.mediaSource !== next.mediaUrl) {
-      store.stream.ubuplayerGrantRetry = undefined;
-      if (ubuGrantRebuild) {
-        store.player.playbackError = '';
-        deps.toasts.dismiss('ubuplayer-grant-retry');
-      }
-    }
-    const changed = !seamless && (mediaChanged || store.stream.mediaSource !== next.mediaUrl || ubuGrantRebuild);
+    const changed = !seamless && (mediaChanged || store.stream.mediaSource !== next.mediaUrl || grantRebuild);
     let released = false;
     if (store.stream.heldStream) {
       const held = store.stream.heldStream.next;
@@ -465,6 +446,7 @@ export function mount(host, deps) {
       !released &&
       !local &&
       changed &&
+      !grantRebuild &&
       !mediaChanged &&
       next.state?.paused === store.room.state?.state?.paused &&
       deps.canHoldStream(next)
@@ -645,36 +627,14 @@ export function mount(host, deps) {
               mime => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(mime),
             );
             try {
-              store.stream.av1 = new uburoomAV1(
+              const decoder = new uburoomAV1(
                 deps.video,
                 next.mediaUrl,
                 deps.expected,
                 (message, error) => {
+                  if (store.stream.av1 !== decoder) return;
                   if (error?.kind === 'grant-expired') {
-                    const key = `${next.mediaVersion}:${next.streamVersion}`;
-                    if (store.stream.av1GrantRefreshKey !== key) {
-                      store.stream.av1GrantRefreshKey = key;
-                      store.stream.av1GrantRefreshCount = 0;
-                    }
-                    if ((store.stream.av1GrantRefreshCount || 0) < 2) {
-                      store.stream.av1GrantRefreshCount = (store.stream.av1GrantRefreshCount || 0) + 1;
-                      void deps
-                        .refreshState()
-                        .then(() => {
-                          if (
-                            store.room.state?.mediaVersion === next.mediaVersion &&
-                            store.room.state?.streamVersion === next.streamVersion &&
-                            store.room.state?.mediaUrl === next.mediaUrl
-                          )
-                            return deps.execute({
-                              action: 'media.stream.refresh',
-                              args: { mediaVersion: next.mediaVersion, streamVersion: next.streamVersion },
-                            });
-                        })
-                        .catch(() => deps.fail(message));
-                      return;
-                    }
-                    deps.fail(message);
+                    deps.recoverGrant(decoder, 'av1');
                     return;
                   }
                   void deps.compatibleFallback(message);
@@ -685,6 +645,7 @@ export function mount(host, deps) {
                     store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined,
                 },
               );
+              store.stream.av1 = decoder;
               store.stream.preparedStream = undefined;
             } catch (error) {
               void deps.compatibleFallback('Converted WebM transport unavailable: ' + error.message);
@@ -757,7 +718,7 @@ export function mount(host, deps) {
           ) {
             const audioChain = deps.ensureAudioProcessingInput?.();
             const wantHdr = uburoomPlayback.supportsHdrDisplay(undefined, hdrMode());
-            store.stream.ubuplayer = deps.surface.attachUbuPlayer(
+            const decoder = deps.surface.attachUbuPlayer(
               canvas =>
                 new UbuPlayer(
                   canvas,
@@ -768,71 +729,13 @@ export function mount(host, deps) {
                   },
                   deps.expected,
                   (message, error) => {
-                    if (store.room.selected !== next.id || store.room.state?.mediaVersion !== next.mediaVersion) return;
+                    if (store.stream.ubuplayer !== decoder || store.room.selected !== next.id) return;
                     if (error?.kind === 'direct-failed') {
                       void deps.proxyDirectFile();
                       return;
                     }
                     if (error?.kind === 'grant-expired') {
-                      const surfaceGrantFailure = hint => {
-                        if (store.room.selected !== next.id || store.room.state?.mediaVersion !== next.mediaVersion)
-                          return;
-                        store.stream.ubuplayerGrantRetry = undefined;
-                        store.player.playbackError = hint || 'Stream access expired. Use Retry to reload playback.';
-                        deps.fail(store.player.playbackError);
-                        deps.toasts.show('ubuplayer-grant-retry', {
-                          type: 'error',
-                          symbol: 'alert-triangle',
-                          duration: 0,
-                          title: 'Playback access expired',
-                          hint: store.player.playbackError,
-                          action: {
-                            label: 'Retry',
-                            run: () => {
-                              if (
-                                store.room.selected !== next.id ||
-                                store.room.state?.mediaVersion !== next.mediaVersion
-                              )
-                                return;
-                              deps.toasts.dismiss('ubuplayer-grant-retry');
-                              store.player.playbackError = '';
-                              deps.fail('');
-                              store.stream.ubuplayerGrantRetry = grantKey;
-                              void Promise.resolve(deps.refreshState())
-                                .then(res => {
-                                  if (
-                                    store.room.selected !== next.id ||
-                                    store.room.state?.mediaVersion !== next.mediaVersion
-                                  )
-                                    return;
-                                  if (res?.reason === 'access-lost') return;
-                                  if (res?.ok === false || store.stream.ubuplayer?.destroyed) {
-                                    surfaceGrantFailure('Stream access could not be restored. Try again.');
-                                  }
-                                })
-                                .catch(() => surfaceGrantFailure('Stream access could not be restored. Try again.'));
-                            },
-                          },
-                        });
-                      };
-                      if (store.stream.ubuplayerGrantRetried !== grantKey) {
-                        store.stream.ubuplayerGrantRetried = grantKey;
-                        store.stream.ubuplayerGrantRetry = grantKey;
-                        void Promise.resolve(deps.refreshState())
-                          .then(res => {
-                            if (store.room.selected !== next.id || store.room.state?.mediaVersion !== next.mediaVersion)
-                              return;
-                            if (res?.reason === 'access-lost') return;
-                            if (res?.ok === false || store.stream.ubuplayer?.destroyed) {
-                              surfaceGrantFailure('Stream access could not be refreshed automatically. Use Retry.');
-                            }
-                          })
-                          .catch(() =>
-                            surfaceGrantFailure('Stream access could not be refreshed automatically. Use Retry.'),
-                          );
-                      } else {
-                        surfaceGrantFailure('Automatic retry did not restore this stream. Use Retry to try again.');
-                      }
+                      deps.recoverGrant(decoder, 'ubuplayer');
                       return;
                     }
                     store.stream.ubuplayerFailed = next.mediaVersion;
@@ -856,6 +759,7 @@ export function mount(host, deps) {
                   },
                 ),
             );
+            store.stream.ubuplayer = decoder;
             deps.watchFrames();
           } else if (next.directDelivery) {
             deps.watchFrames();

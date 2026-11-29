@@ -34,33 +34,45 @@ module.exports = {
     const change = roomOnly ? { roomId, includeLobby: false } : { includeLobby: true };
     if (!room || !this.coordinator.publish(room, change)) this.announce(room, change);
   },
-  providerFailed(error) {
+  providerFailed(error, serverId = undefined) {
     if (!isProviderOutage(error)) return false;
-    this.providerDownSince ??= this.clock.now();
+    if (serverId) this.providerHealth.set(serverId, Infinity);
     return true;
   },
-  providerResponded() {
-    if (this.providerDownSince === undefined) return;
-    this.providerDownSince = undefined;
-    this.providerRecoveredAt = this.clock.now();
+  providerResponded(serverId) {
+    if (serverId && this.providerHealth.get(serverId) === Infinity)
+      this.providerHealth.set(serverId, this.clock.now() + 60000);
+  },
+  admissionResponded(room, actor) {
+    for (const viewer of [...room.viewers.values(), ...room.disconnectedViewers.values()])
+      if (viewer.userId === actor.userId && this.admissionHealth.get(viewer) === Infinity)
+        this.admissionHealth.set(viewer, this.clock.now() + 60000);
   },
   // A viewer already watching keeps their place while a provider cannot answer. Nobody
   // new is admitted, and its next answer applies any real denial.
-  retainedThroughOutage(room, actor, error) {
-    if (!this.providerFailed(error)) return false;
-    return [...room.viewers.values(), ...room.disconnectedViewers.values()].some(
-      viewer => viewer.userId === actor.userId,
-    );
+  retainedThroughOutage(room, actor, error, dependency = 'admission', serverId = undefined) {
+    if (!this.providerFailed(error, serverId)) return false;
+    let retained = false;
+    for (const viewer of [...room.viewers.values(), ...room.disconnectedViewers.values()]) {
+      if (viewer.userId !== actor.userId) continue;
+      retained = true;
+      if (dependency === 'admission') this.admissionHealth.set(viewer, Infinity);
+    }
+    return retained;
   },
   // Silent unless someone is actually affected, including while recovering after the provider returns.
   providerNotice(room) {
-    if (this.providerDownSince === undefined && this.clock.now() - this.providerRecoveredAt >= 60000) return false;
+    const now = this.clock.now();
+    const serverId = room.media?.roomServerId;
+    const until = this.providerHealth.get(serverId);
+    if (until <= now) this.providerHealth.delete(serverId);
     // A viewer retrying delivery reports seeking; a brief healthy seek stays below the client's delay.
     return [...room.viewers.values()].some(
       viewer =>
-        ['buffering', 'seeking', 'starting', 'error'].includes(viewer.syncQuality?.status) ||
-        viewer.media?.playbackError ||
-        (room.media && !viewer.media),
+        (until > now || this.admissionHealth.get(viewer) > now) &&
+        (['buffering', 'seeking', 'starting', 'error'].includes(viewer.syncQuality?.status) ||
+          viewer.media?.playbackError ||
+          (room.media && !viewer.media)),
     );
   },
   dropMedia(room, reason = 'media-changed') {

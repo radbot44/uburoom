@@ -118,6 +118,7 @@ class PlaybackTracking {
           roomId: room.roomId,
           viewerId,
           mediaId: room.media.id,
+          serverId: room.media.roomServerId ?? null,
           duration: room.media.duration,
           mediaVersion: room.mediaVersion,
           streamVersion: viewer.streamVersion,

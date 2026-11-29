@@ -150,6 +150,7 @@ function fixturePlex(directory, manifest, control = {}) {
             Media: [
               {
                 videoCodec: v.codec_name,
+                container: source.file.endsWith('.mkv') ? 'mkv' : 'mp4',
                 bitrate: 24000,
                 width: v.width,
                 height: v.height,

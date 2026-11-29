@@ -163,9 +163,14 @@ module.exports = {
     void this.coordinator.dispatch(room, { type: 'touch', viewerId: viewer.viewerId, rtts });
     if (viewer.accessChecking || this.clock.now() - (viewer.access?.at ?? -Infinity) < ACCESS_RECHECK_MS) return;
     viewer.accessChecking = true;
-    void this.checkAccess(room, viewer).finally(() => {
-      viewer.accessChecking = false;
-    });
+    void this.checkAccess(room, viewer)
+      .then(ok => {
+        if (ok && this.rooms.get(room.roomId) === room && room.viewers.get(viewer.viewerId) === viewer)
+          this.refreshQueueAvailability(room, viewer);
+      })
+      .finally(() => {
+        viewer.accessChecking = false;
+      });
   },
   /** Records whether `viewer` may still see the room's current media (membership and provider item access). */
   async checkAccess(room, viewer) {

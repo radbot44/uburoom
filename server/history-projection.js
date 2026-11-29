@@ -9,12 +9,14 @@ async function historyProjection(rows) {
   let intervals = 0,
     slice = performance.now();
   for (const row of rows) {
-    const { wallIntervals, sourceIntervals, ...record } = JSON.parse(row.record);
+    const { wallIntervals, sourceIntervals, serverId = null, ...fields } = JSON.parse(row.record);
+    const record = { ...fields, serverId };
     if (sessions.length < 100) sessions.push(record);
-    let item = media.get(record.mediaId);
+    const key = JSON.stringify([serverId, record.mediaId]);
+    let item = media.get(key);
     if (!item) {
-      item = { mediaId: record.mediaId, wall: new Map(), source: new Map() };
-      media.set(record.mediaId, item);
+      item = { serverId, mediaId: record.mediaId, wall: new Map(), source: new Map() };
+      media.set(key, item);
     }
     for (const [field, ranges] of [
       ['wall', wallIntervals],
@@ -31,7 +33,7 @@ async function historyProjection(rows) {
   }
   const totals = [];
   for (const item of media.values()) {
-    const total = { mediaId: item.mediaId };
+    const total = { serverId: item.serverId, mediaId: item.mediaId };
     for (const [field, key, scale] of [
       ['wall', 'watchedSeconds', 1000],
       ['source', 'sourceSeconds', 1],

@@ -314,6 +314,117 @@ export function mount(host, deps) {
     return store.stream.hlsRecoveryCount++ === 0;
   }
   // Waits as long as the host buffering notice, so a brief stream replacement stays quiet.
+  const accessRetryToast = 'playback-access-retry';
+  const streamKey = view => JSON.stringify([view?.id, view?.mediaVersion, view?.streamVersion]);
+  let grantAttempt, spentGrant;
+
+  function clearGrantRecovery() {
+    grantAttempt?.controller?.abort();
+    grantAttempt = spentGrant = undefined;
+    deps.toasts.dismiss(accessRetryToast);
+  }
+
+  function expiredPlayer(attempt) {
+    return (
+      grantAttempt === attempt &&
+      store.room.selected === attempt.roomId &&
+      streamKey(store.room.state) === attempt.key &&
+      store.stream[attempt.slot] === attempt.decoder
+    );
+  }
+
+  function showGrantRetry(attempt) {
+    if (!expiredPlayer(attempt)) return;
+    store.player.playbackError = 'Playback access could not be restored. Use Retry to try again.';
+    deps.fail(store.player.playbackError);
+    deps.toasts.show(accessRetryToast, {
+      type: 'error',
+      symbol: 'alert-triangle',
+      persistent: true,
+      title: 'Playback access expired',
+      hint: store.player.playbackError,
+      action: {
+        label: 'Retry',
+        run: () => {
+          if (!expiredPlayer(attempt)) return;
+          deps.toasts.dismiss(accessRetryToast);
+          store.player.playbackError = '';
+          deps.fail('');
+          void refreshGrant(attempt);
+        },
+      },
+    });
+  }
+
+  async function refreshGrant(attempt) {
+    attempt.controller?.abort();
+    const controller = (attempt.controller = new AbortController());
+    attempt.armed = true;
+    const lanes = store.connection.roomLanes;
+    attempt.viewerVersion = lanes?.viewer.version;
+    attempt.lanes = lanes;
+    try {
+      const result = await deps.refreshState({ signal: controller.signal });
+      if (controller.signal.aborted || !expiredPlayer(attempt)) return;
+      if (['access-lost', 'rejoin-required'].includes(result.reason)) {
+        clearGrantRecovery();
+        return;
+      }
+      // Even a successful ack cannot substitute for an authorized viewer lane.
+      // Keep waiting for that lane after a timeout so a late snapshot can recover.
+      showGrantRetry(attempt);
+    } catch {
+      if (!controller.signal.aborted) showGrantRetry(attempt);
+    }
+  }
+
+  function recoverGrant(decoder, slot) {
+    const view = store.room.state;
+    if (!decoder || store.stream[slot] !== decoder || !view || view.id !== store.room.selected) return;
+    grantAttempt?.controller?.abort();
+    const key = streamKey(view);
+    const attempt = (grantAttempt = { roomId: view.id, mediaVersion: view.mediaVersion, key, slot, decoder });
+    if (spentGrant === key) showGrantRetry(attempt);
+    else {
+      spentGrant = key;
+      void refreshGrant(attempt);
+    }
+  }
+
+  function rebuildExpiredGrant(next, local) {
+    const attempt = grantAttempt;
+    if (!attempt) return false;
+    if (next.id !== attempt.roomId || next.mediaVersion !== attempt.mediaVersion || !next.mediaUrl) {
+      clearGrantRecovery();
+      return false;
+    }
+    if (local || !expiredPlayer(attempt)) return false;
+    const lanes = store.connection.roomLanes;
+    if (
+      !lanes ||
+      lanes.roomId !== next.id ||
+      lanes.viewerId !== store.identity.viewerId ||
+      lanes.viewer.state.mediaVersion !== next.mediaVersion ||
+      lanes.viewer.state.streamVersion !== next.streamVersion
+    )
+      return false;
+    if (lanes === attempt.lanes && lanes.viewer.version <= attempt.viewerVersion) return false;
+    if (!attempt.armed && streamKey(next) === attempt.key && next.mediaUrl === store.stream.mediaSource) return false;
+    attempt.rebuilding = true;
+    return true;
+  }
+
+  function grantFrame(decoder) {
+    if (!grantAttempt?.rebuilding || grantAttempt.decoder === decoder) return;
+    if (store.room.state?.id !== grantAttempt.roomId || store.room.state?.mediaVersion !== grantAttempt.mediaVersion)
+      return;
+    grantAttempt.controller?.abort();
+    grantAttempt = undefined;
+    store.player.playbackError = '';
+    deps.fail('');
+    deps.toasts.dismiss(accessRetryToast);
+  }
+
   function renderProviderNotice(active) {
     if (!active) {
       deps.time.clearTimeout(store.stream.providerNoticeTimer);
@@ -397,13 +508,17 @@ export function mount(host, deps) {
     deps.fail('Disconnected. Reconnecting…');
   }
   return {
+    clearGrantRecovery,
     connectionLost,
     fullPlayerClear,
     handleHlsError,
     handleHlsFragmentBuffered,
+    grantFrame,
     hideDisconnectToast,
     holdLastFrame,
     refreshHlsSession,
+    rebuildExpiredGrant,
+    recoverGrant,
     renderProviderNotice,
     restartHlsForSeek,
     showDisconnectToast,

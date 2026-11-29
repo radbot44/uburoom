@@ -730,6 +730,7 @@ async function scripted(operations, options = {}) {
   const { WatchTransport } = require('../web/watch-transport');
   const server = http.createServer(),
     roomId = '11111111-1111-4111-8111-111111111111',
+    otherRoomId = '33333333-3333-4333-8333-333333333333',
     viewerId = '22222222-2222-4222-8222-222222222222';
   const room = { roomId, viewers: new Map([[viewerId, { viewerId }]]) },
     lanes = { version: 1, stamp: 'stream', room: { mediaVersion: 'm' }, viewer: { mediaVersion: 'm' } };
@@ -750,7 +751,10 @@ async function scripted(operations, options = {}) {
     },
     watch: {
       clock: { now: () => Date.now() },
-      rooms: new Map([[roomId, room]]),
+      rooms: new Map([
+        [roomId, room],
+        [otherRoomId, { ...room, roomId: otherRoomId }],
+      ]),
       roomVersion: () => 1,
       viewerStamp: () => 'stream',
       changed() {},
@@ -785,6 +789,9 @@ async function scripted(operations, options = {}) {
   return {
     transport,
     messages,
+    roomId,
+    otherRoomId,
+    viewerId,
     async close() {
       transport.close();
       sockets.close();
@@ -792,6 +799,99 @@ async function scripted(operations, options = {}) {
     },
   };
 }
+
+test('explicit resync reports refusal and deadline, then publishes both lanes before success', async t => {
+  let mode = 'unavailable';
+  const f = await scripted(
+    lanes => ({
+      async lanes(context) {
+        if (mode === 'unavailable') return { status: 503, value: { error: 'Fixture projection failed' } };
+        if (mode === 'denied') return { status: 403, value: { error: 'Fixture revoked access' } };
+        if (mode === 'rejoin') return { status: 409, value: { error: 'Join again', rejoin: true } };
+        if (mode === 'hold')
+          await new Promise(resolve => context.signal.addEventListener('abort', resolve, { once: true }));
+        return { status: 200, value: lanes };
+      },
+    }),
+    { publishTimeoutMs: 75, resyncMs: Infinity },
+  );
+  t.after(() => f.close());
+  await assert.rejects(f.transport.resync(), { status: 503, message: 'Fixture projection failed' });
+  assert.ok(
+    f.messages.some(
+      message => message.code === 'unavailable' && message.roomId === f.roomId && message.viewerId === f.viewerId,
+    ),
+  );
+  assert.equal(f.transport.ready, true);
+  mode = 'hold';
+  await assert.rejects(f.transport.resync(), { status: 503 });
+  mode = 'healthy';
+  f.messages.length = 0;
+  assert.ok(Number.isFinite((await f.transport.resync()).serverNow));
+  assert.deepEqual(
+    f.messages
+      .filter(message => ['room', 'viewer'].includes(message.type))
+      .slice(-2)
+      .map(message => message.type),
+    ['room', 'viewer'],
+  );
+  mode = 'rejoin';
+  await assert.rejects(f.transport.resync(), { status: 409, rejoin: true });
+  mode = 'denied';
+  await assert.rejects(f.transport.resync(), { status: 403, rejoin: false });
+});
+
+test('overlapping explicit refreshes survive another waiter canceling and retire on room switch', async t => {
+  let projected;
+  const hold = () => new Promise(resolve => (projected = resolve));
+  let started = hold();
+  const f = await scripted(
+    lanes => ({
+      async lanes(context, roomId) {
+        if (roomId.endsWith('1111') && projected) {
+          const release = Promise.withResolvers();
+          context.signal.addEventListener('abort', release.resolve, { once: true });
+          projected(release.resolve);
+          projected = undefined;
+          await release.promise;
+        }
+        return { status: 200, value: lanes };
+      },
+    }),
+    { resyncMs: Infinity },
+  );
+  t.after(() => f.close());
+  const wire = [];
+  f.transport.socket.on('message', raw => wire.push(JSON.parse(raw)));
+  const cancel = new AbortController();
+  const abandoned = assert.rejects(f.transport.resync({ signal: cancel.signal }));
+  const release = await started;
+  const remaining = f.transport.resync();
+  cancel.abort();
+  await abandoned;
+  await new Promise(resolve => {
+    f.transport.socket.once('pong', resolve);
+    f.transport.socket.ping();
+  });
+  release();
+  await remaining;
+  assert.equal(
+    wire.filter(message => message.type === 'ack' || (message.type === 'error' && message.id != null)).length,
+    1,
+  );
+
+  started = hold();
+  const displaced = f.transport.resync();
+  const refused = assert.rejects(displaced, { status: 409 });
+  await started;
+  wire.length = 0;
+  await f.transport.join(f.otherRoomId, f.viewerId, {});
+  await refused;
+  assert.equal(
+    wire.some(message => ['room', 'viewer'].includes(message.type) && message.roomId === f.roomId),
+    false,
+  );
+});
 
 test('a slow room publication retries without telling a healthy browser it disconnected', async () => {
   let calls = 0;

@@ -10,13 +10,14 @@ const { fromProvider } = require('../media-provider');
 /** @typedef {{countdown: any, mediaId: string, startAt: number, viewers: Map<string, any>, work?: MediaWork, dropped?: boolean, media?: any, fallbackStream?: InstanceType<typeof import('../fallback-stream').FallbackStream>, source?: Promise<any>}} Preload */
 
 const { FallbackStream } = require('../fallback-stream');
-const { SharedTask, currentSignal } = require('../operation');
+const { SharedTask, currentSignal, runOperation, waitFor } = require('../operation');
 const { randomUUID } = require('node:crypto');
 const Engine = require('../../shared/engine.mjs');
 const { PlaybackError } = require('../errors');
 const { PlaybackTracking } = require('../playback-tracking');
 const SubtitleResources = require('../subtitle-resources');
-const { TRANSCODE_PING_MS, expired, sourceMediaKey } = require('./common');
+const { TRANSCODE_PING_MS, expired } = require('./common');
+const queueProbes = new WeakMap();
 
 /**
  * Each viewer's own stream: preparation, quality, preloads, retries and fallback delivery.
@@ -198,10 +199,95 @@ module.exports = {
       directPlan: () => this.providers.directPlan(provider, viewer, room, choices.authorized),
     });
   },
+  queueUnavailable(room, viewer) {
+    const probe = queueProbes.get(viewer);
+    if (!probe || probe.media !== room.media || probe.revision !== this.roomState.queue.room(room.roomId).queueRevision)
+      return [];
+    return probe.missing;
+  },
+  refreshQueueAvailability(room, viewer) {
+    const queue = this.roomState.queue;
+    const media = room.media;
+    const revision = queue.room(room.roomId).queueRevision;
+    const actor = viewer.actor;
+    const previous = queueProbes.get(viewer);
+    const sameScope =
+      previous && previous.media === media && previous.revision === revision && previous.actor === actor;
+    if (sameScope && (previous.running || this.clock.now() < previous.retryAt)) return;
+    previous?.controller.abort();
+    const entries = queue.pending(room.roomId).filter(item => item.mediaId !== 'demo');
+    const probe = {
+      media,
+      revision,
+      actor,
+      missing: sameScope ? previous.missing : [],
+      running: true,
+      retryAt: 0,
+      controller: new AbortController(),
+    };
+    queueProbes.set(viewer, probe);
+    if (!sameScope && previous?.missing.length) this.changed(room);
+    if (!entries.length) {
+      probe.running = false;
+      probe.retryAt = this.clock.now() + 15000;
+      return;
+    }
+    const current = () =>
+      this.rooms.get(room.roomId) === room &&
+      room.media === media &&
+      room.viewers.get(viewer.viewerId) === viewer &&
+      viewer.actor === actor &&
+      viewer.access?.ok !== false &&
+      queueProbes.get(viewer) === probe &&
+      queue.room(room.roomId).queueRevision === revision;
+    const bySource = new Map();
+    for (const item of entries) {
+      const serverId = item.serverId ?? media?.roomServerId;
+      if (!bySource.has(serverId)) bySource.set(serverId, []);
+      bySource.get(serverId).push(item);
+    }
+    const signal = AbortSignal.any([probe.controller.signal, AbortSignal.timeout(5000)]);
+    const sources = bySource.entries();
+    const absent = new Set();
+    const check = async () => {
+      for (const [serverId, items] of sources) {
+        if (signal.aborted || !current()) return;
+        try {
+          const scope = await waitFor(this.hub.mediaFor(actor, serverId, { roomId: room.roomId }), signal);
+          if (!scope.availability || !current()) continue;
+          const status = await waitFor(scope.availability(items.map(item => item.mediaId)), signal);
+          if (!current()) return;
+          for (const item of items) if (status.get(item.mediaId) === false) absent.add(item);
+        } catch {
+          // Unknown queue availability is independent of the current stream.
+        }
+      }
+    };
+    // Start after the current preparation has had a chance to issue its requests.
+    setImmediate(() => {
+      void runOperation(signal, () => Promise.all([check(), check()])).finally(() => {
+        probe.running = false;
+        probe.retryAt = this.clock.now() + 15000;
+        if (!current()) return;
+        const missing = entries
+          .filter(item => absent.has(item))
+          .map(({ id, mediaId, title, serverId }) => ({
+            id,
+            mediaId,
+            title,
+            serverId: serverId ?? media?.roomServerId,
+          }));
+        if (JSON.stringify(missing) === JSON.stringify(probe.missing)) return;
+        probe.missing = missing;
+        this.changed(room);
+      });
+    });
+  },
   async prepareViewer(room, actor, viewerId) {
     const viewer = room.viewers.get(viewerId),
       version = room.mediaVersion;
-    if (!viewer || viewer.userId !== actor.userId) return;
+    if (!viewer || viewer.userId !== actor.userId || viewer.access?.ok === false) return;
+    this.refreshQueueAvailability(room, viewer);
     const needsProvider = fromProvider(room.media);
     let provider;
     if (needsProvider) {
@@ -209,7 +295,7 @@ module.exports = {
         provider = await this.streamScope(actor, room.media, room.roomId);
       } catch (error) {
         // The provider cannot answer: keep what the viewer has and try again shortly.
-        if (this.providerFailed(error)) {
+        if (this.providerFailed(error, room.media?.roomServerId)) {
           this.retryStream(room, viewerId, 1000);
           return viewer.media;
         }
@@ -217,59 +303,27 @@ module.exports = {
       }
     }
     if (room.mediaVersion !== version || room.viewers.get(viewerId) !== viewer) return;
-    const queueRevision = this.roomState.queue.room(room.roomId).queueRevision;
-    if (room.queueEntriesRevision !== queueRevision) {
-      room.queueEntries = [
-        this.roomState.queue.current(room.roomId),
-        ...this.roomState.queue.pending(room.roomId),
-      ].filter(Boolean);
-      room.queueEntriesRevision = queueRevision;
-    }
-    const entries = [...(room.queueEntries || [])];
-    const current = fromProvider(room.media) ? room.media.roomServerId : undefined;
-    if (
-      fromProvider(room.media) &&
-      !entries.some(item => (item.serverId ?? current) === current && item.mediaId === room.media.id)
-    )
-      entries.unshift({ id: room.media.id, mediaId: room.media.id, title: room.media.title, serverId: current });
-    // Each entry is checked by the provider it is recorded under: the room's video through
-    // the scope this viewer watches it with, the rest of the queue through their own.
-    const recorded = new Map();
-    for (const item of entries) {
-      if (item.mediaId === 'demo') continue;
-      const serverId = item.serverId ?? current;
-      if (!recorded.has(serverId)) recorded.set(serverId, []);
-      recorded.get(serverId).push(item.mediaId);
-    }
-    // An empty queue is an answer too: nothing is unavailable any more.
-    let availability = !entries.length && (!needsProvider || provider?.availability) ? new Map() : undefined;
-    for (const [serverId, ids] of recorded) {
+    const source = room.media;
+    viewer.unavailableMedia = [];
+    if (needsProvider && provider?.availability) {
+      let available;
       try {
-        const scope =
-          serverId === current && provider
-            ? provider
-            : await this.hub.mediaFor(actor, serverId, { roomId: room.roomId });
-        if (!scope.availability) continue;
-        const status = await scope.availability(ids);
-        availability ||= new Map();
-        for (const [id, available] of status) availability.set(sourceMediaKey(serverId, id), available);
-        this.providerResponded();
+        available = (await provider.availability([source.id])).get(source.id);
+        this.providerResponded(source.roomServerId);
       } catch (error) {
-        if (!this.providerFailed(error)) throw error;
+        if (!this.providerFailed(error, source.roomServerId)) throw error;
       }
-    }
-    if (availability) {
       if (room.mediaVersion !== version || room.viewers.get(viewerId) !== viewer) return;
-      if (this.roomState.queue.room(room.roomId).queueRevision !== queueRevision) return;
-      viewer.unavailableMedia = entries
-        .filter(item => availability.get(sourceMediaKey(item.serverId ?? current, item.mediaId)) === false)
-        .map(({ id, mediaId, title, serverId }) => ({
-          id,
-          mediaId,
-          title,
-          ...((serverId ?? current) ? { serverId: serverId ?? current } : {}),
-        }));
-      if (fromProvider(room.media) && availability.get(sourceMediaKey(current, room.media.id)) === false) {
+      if (available === false) {
+        const item = this.roomState.queue.current(room.roomId);
+        viewer.unavailableMedia = [
+          {
+            id: item?.mediaId === source.id && item?.serverId === source.roomServerId ? item.id : source.id,
+            mediaId: source.id,
+            title: source.title,
+            serverId: source.roomServerId,
+          },
+        ];
         if (!viewer.media?.unavailable) {
           this.tracking.end(viewer, 'media-unavailable');
           void this.reporting?.end(viewer, 'media-unavailable');
@@ -295,7 +349,7 @@ module.exports = {
           return viewer.media;
         });
       }
-      if (viewer.media?.unavailable) viewer.media = undefined;
+      if (available === true && viewer.media?.unavailable) viewer.media = undefined;
     }
     if (
       viewer.localDelivery &&
@@ -384,7 +438,7 @@ module.exports = {
     if (viewer.preparing) {
       if (background) return viewer.media;
       await Promise.race([
-        this.joinPreparation(viewer.preparing),
+        this.joinPreparation(viewer.preparing, room.media?.roomServerId),
         viewer.preparing.bootstrap || viewer.preparing.promise,
       ]);
       return room.mediaVersion !== version ? this.prepareViewer(room, actor, viewerId) : viewer.media;
@@ -477,17 +531,17 @@ module.exports = {
       void job.join(new AbortController().signal).catch(() => {});
       return viewer.media;
     }
-    await Promise.race([this.joinPreparation(job), bootstrap]);
+    await Promise.race([this.joinPreparation(job, source?.roomServerId), bootstrap]);
     return room.mediaVersion !== version ? this.prepareViewer(room, actor, viewerId) : viewer.media;
   },
   // Superseded preparation is not a failed request. A 4xx here would tell this
   // viewer the room is gone merely because someone else changed the media.
-  async joinPreparation(job) {
+  async joinPreparation(job, serverId) {
     try {
       await job.join();
     } catch (error) {
       currentSignal()?.throwIfAborted();
-      if (!job.signal.aborted && !this.providerFailed(error)) throw error;
+      if (!job.signal.aborted && !this.providerFailed(error, serverId)) throw error;
     }
   },
   /**
@@ -624,7 +678,10 @@ module.exports = {
     if (!viewer || this.shuttingDown || room.closed) return Promise.resolve();
     clearTimeout(viewer.streamRetry);
     const work = this.checkAccess(room, viewer)
-      .then(() => this.prepareViewer(room, actor, viewerId))
+      .then(ok => {
+        if (!ok || room.viewers.get(viewerId) !== viewer) return;
+        return this.prepareViewer(room, actor, viewerId);
+      })
       .then(
         () => {
           const changed = viewer.streamFailure !== undefined;

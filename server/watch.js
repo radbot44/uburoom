@@ -111,8 +111,8 @@ class Watch extends WatchParts {
     /** @type {Set<MediaWork>} */
     this.mediaWork = new Set();
     this.mediaDrainMs = 35000;
-    this.providerDownSince = undefined;
-    this.providerRecoveredAt = 0;
+    this.providerHealth = new Map();
+    this.admissionHealth = new WeakMap();
     this.mediaChecks = new MediaChecks({ pipeline });
   }
   create(actor, visibility = 'public', saved) {

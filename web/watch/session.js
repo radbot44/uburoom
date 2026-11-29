@@ -587,15 +587,20 @@ export function mount(host, deps) {
         } else if (message.type === 'journal') {
           const { gap } = deps.receiveJournal(message);
           if (gap) void store.connection.transport?.resync?.().catch(() => {});
-        } else if (message.type === 'error' && message.code === 'room' && message.roomId === store.room.selected) {
-          deps.roomUnavailable(message.message, message.status);
+        } else if (
+          message.type === 'error' &&
+          message.code === 'room' &&
+          message.roomId === store.room.selected &&
+          (!message.viewerId || message.viewerId === store.identity.viewerId)
+        ) {
+          deps.roomUnavailable(message.message, message.status, message.rejoin);
         } else if (message.type === 'error' && message.code === 'protocol') {
           // The server was updated under this page; only a reload brings the matching client.
           deps.unavailable('uburoom was updated. Reload this page to continue.', 'protocol');
         } else if (message.type === 'error' && message.code === 'auth') {
           store.identity.me = undefined;
           deps.unavailable(message.message || 'Sign in again', 'identity-poll');
-        } else if (message.type === 'error' && message.code === 'unavailable') deps.connectionLost();
+        } else if (message.type === 'error' && message.code === 'unavailable') deps.snapshotUnavailable(message);
       },
     });
     $('create').hidden =

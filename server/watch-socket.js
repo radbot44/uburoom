@@ -11,9 +11,9 @@ const {
   sampleSyncSpread,
   createSubscriptionBroker,
 } = require('../shared/sync');
-const { PROTOCOL_VERSION, RESYNC_MS, CALLS, clientMessageError } = require('../shared/wire-protocol.mjs');
+const { PROTOCOL_VERSION, RESYNC_MS, CALLS, clientMessageError, lanesAgree } = require('../shared/wire-protocol.mjs');
 /** @typedef {import('ws').WebSocket & {watchKick?: (roomId: string) => void, watchRtts?: Array<{at:number,ms:number}>}} WatchSocket */
-/** @typedef {{roomId: string, viewerId: string, sentRoom: number, stamp: string | undefined, viewerVersion: number, sentSeq?: number, sentJournalId?: string, journalAudienceKey?: string, journalRefresh?: number, sentJournalRefresh?: number}} Subscription */
+/** @typedef {{roomId: string, viewerId: string, lifetime: AbortController, sentRoom: number, stamp: string | undefined, viewerVersion: number, sentSeq?: number, sentJournalId?: string, journalAudienceKey?: string, journalRefresh?: number, sentJournalRefresh?: number}} Subscription */
 
 /**
  * The room connection: typed messages (shared/wire-protocol.mjs) over one authenticated
@@ -112,6 +112,8 @@ function watchSockets({
     void client.lanes.room.request(false);
     if (!roomOnly) void client.lanes.lobby.request(false);
   }
+  const staleSnapshot = { status: 409, value: { error: 'Room changed while refreshing state' } };
+  const unavailableSnapshot = { status: 503, value: { error: 'Room state temporarily unavailable' } };
   /**
    * One lane's publications for one connection, one at a time. A request made while
    * one is being sent runs right after it; `force` sends the lane whether or not its
@@ -119,47 +121,66 @@ function watchSockets({
    * request has finished.
    */
   function lane(client, name, run) {
-    const state = { running: false, dirty: false, force: false, timeoutMs: publishTimeoutMs, waiters: [] };
+    const state = {
+      running: false,
+      dirty: false,
+      force: false,
+      renew: undefined,
+      timeoutMs: publishTimeoutMs,
+      waiters: new Set(),
+    };
     async function pump() {
       if (state.running) return;
       state.running = true;
       while (state.dirty && client.authenticated && client.ws.readyState === 1) {
-        const { force, timeoutMs, waiters } = state;
+        const { force, renew, timeoutMs, waiters } = state;
         state.dirty = state.force = false;
+        state.renew = undefined;
         state.timeoutMs = publishTimeoutMs;
-        state.waiters = [];
-        const signal = AbortSignal.any([client.lifetime.signal, AbortSignal.timeout(timeoutMs)]);
+        state.waiters = new Set();
+        const subscription = name === 'room' ? client.room : undefined;
+        const deadline = AbortSignal.timeout(timeoutMs);
+        const signal = AbortSignal.any([
+          client.lifetime.signal,
+          deadline,
+          ...(subscription ? [subscription.lifetime.signal] : []),
+        ]);
+        let outcome;
         try {
-          await run(force, signal);
+          outcome = await run(force, signal, renew === subscription && !!subscription);
         } catch {
           // Discovery failure must not invalidate a separately authorized stream. A
           // slow preparation is not a lost connection either: publish again instead
           // of making a healthy client reconnect and clear its player.
-          if (signal.aborted) {
-            state.dirty = !client.lifetime.signal.aborted;
+          outcome = unavailableSnapshot;
+          if (deadline.aborted && !client.lifetime.signal.aborted && !subscription?.lifetime.signal.aborted) {
+            state.dirty = true;
             state.force ||= force;
-            if (state.dirty) state.timeoutMs = Math.max(state.timeoutMs, timeoutMs);
-          } else if (name === 'room' && !client.lifetime.signal.aborted)
-            send(client, {
-              type: 'error',
-              code: 'unavailable',
-              status: 503,
-              message: 'Room connection temporarily unavailable',
-            });
+            if (renew === subscription && subscription) state.renew = renew;
+            state.timeoutMs = Math.max(state.timeoutMs, timeoutMs);
+          } else if (subscription && !signal.aborted && client.room === subscription)
+            send(
+              client,
+              refused('unavailable', outcome, { roomId: subscription.roomId, viewerId: subscription.viewerId }),
+            );
         }
-        for (const done of waiters) done();
+        for (const done of waiters) done(outcome);
       }
       state.running = false;
-      for (const done of state.waiters.splice(0)) done();
+      for (const done of state.waiters) done(staleSnapshot);
+      state.waiters.clear();
     }
     return {
-      request(force = false, timeoutMs = publishTimeoutMs) {
+      request(force = false, timeoutMs = publishTimeoutMs, signal = undefined, renew = undefined) {
         state.dirty = true;
         state.force ||= force;
+        if (renew) state.renew = renew;
         state.timeoutMs = Math.max(state.timeoutMs, timeoutMs);
-        const done = new Promise(resolve => state.waiters.push(resolve));
+        const waiters = state.waiters;
+        let settle;
+        const done = signal && new Promise(resolve => waiters.add((settle = resolve)));
         void pump();
-        return done;
+        return done && waitFor(done, signal).finally(() => waiters.delete(settle));
       },
     };
   }
@@ -180,10 +201,10 @@ function watchSockets({
     client.sentLobby = version;
     send(client, { type: 'lobby', version, identity: result.value.identity, rooms: result.value.rooms });
   }
-  async function publishRoom(client, force, signal) {
+  async function publishRoom(client, force, signal, renew) {
     /** @type {Subscription | undefined} */
     const subscription = client.room;
-    if (!subscription) return;
+    if (!subscription) return staleSnapshot;
     const { roomId, viewerId } = subscription;
     const room = watch.rooms.get(roomId),
       viewer = room?.viewers.get(viewerId);
@@ -218,19 +239,27 @@ function watchSockets({
       : false;
     const result = await waitFor(
       perform(client, signal, ctx =>
-        operations.lanes(ctx, roomId, viewerId, { room: wantRoom, viewer: wantViewer, journal: journalRequest }),
+        operations.lanes(ctx, roomId, viewerId, { room: wantRoom, viewer: wantViewer, journal: journalRequest, renew }),
       ),
       signal,
     );
-    if (client.room !== subscription || client.ws.readyState !== 1) return;
-    if (result.status === 401) return signedOut(client, result);
-    if (result.status >= 500) return send(client, refused('unavailable', result, { roomId }));
+    if (client.room !== subscription || client.ws.readyState !== 1) return staleSnapshot;
+    if (result.status === 401) {
+      signedOut(client, result);
+      return result;
+    }
+    if (result.status >= 500) {
+      send(client, refused('unavailable', result, { roomId, viewerId }));
+      return result;
+    }
     if (result.status !== 200) {
+      send(client, refused('room', result, { roomId, viewerId }));
       // Even the tab that closed the room needs its final subscription response.
       if (!watch.rooms.has(roomId)) release(client, roomId);
-      return send(client, refused('room', result, { roomId, viewerId }));
+      return result;
     }
     const sent = result.value;
+    if (force && (!sent.room || !sent.viewer || !lanesAgree(sent.room, sent.viewer))) return unavailableSnapshot;
     if (wantRoom) subscription.sentRoom = sent.version;
     if (wantViewer) subscription.stamp = sent.stamp;
     if (result.value.room)
@@ -259,6 +288,7 @@ function watchSockets({
         head: j.head,
       });
     }
+    return client.ws.readyState === 1 ? result : staleSnapshot;
   }
 
   // ---- Presence ----------------------------------------------------------
@@ -278,7 +308,10 @@ function watchSockets({
   }
   function release(client, roomId) {
     client.viewers.delete(roomId);
-    if (client.room?.roomId === roomId) client.room = undefined;
+    if (client.room?.roomId === roomId) {
+      client.room.lifetime.abort();
+      client.room = undefined;
+    }
   }
   // The tab's own connection is its presence: it keeps the tab in its room and renews its media grants.
   function present(client) {
@@ -424,11 +457,13 @@ function watchSockets({
         const { roomId, viewerId } = message;
         const viewerVersion = (client.room?.viewerVersion || 0) + 1;
         holds(client, roomId, viewerId);
+        client.room?.lifetime.abort();
         const initialJournal = result.value.journal;
         /** @type {Subscription} */
         const subscription = (client.room = {
           roomId,
           viewerId,
+          lifetime: new AbortController(),
           sentRoom: result.value.version,
           stamp: result.value.stamp,
           viewerVersion,
@@ -493,13 +528,14 @@ function watchSockets({
     const signal = AbortSignal.any([controller.signal, client.lifetime.signal, AbortSignal.timeout(timeout)]);
     client.inflight.set(message.id, controller);
     try {
-      const operation = perform(client, signal, ctx => kind.run(ctx, message));
+      const operation =
+        message.type === 'resync' ? resync(client, signal) : perform(client, signal, ctx => kind.run(ctx, message));
       client.running.add(operation);
       operation.finally(() => client.running.delete(operation)).catch(() => {});
       const result = await waitFor(operation, signal);
-      kind.settled?.(client, message);
+      kind?.settled?.(client, message);
       if (result.status >= 400) return send(client, refused('refused', result, { id: message.id }));
-      const value = kind.done ? kind.done(client, message, result) : result.value;
+      const value = kind?.done ? kind.done(client, message, result) : result.value;
       if (
         client.ws.readyState === 1 &&
         client.room?.roomId === message.roomId &&
@@ -507,8 +543,9 @@ function watchSockets({
           (message.type === 'call' && CALLS[message.op]?.write))
       ) {
         const remainingMs = Math.max(publishTimeoutMs, timeout - (watch.clock.now() - startedAt));
-        await waitFor(client.lanes.room.request(false, remainingMs), signal);
+        await client.lanes.room.request(false, remainingMs, signal);
       }
+      signal.throwIfAborted();
       send(client, {
         type: 'ack',
         id: message.id,
@@ -534,11 +571,23 @@ function watchSockets({
    * room's lanes; the lobby is sent when it is ready, since listing rooms can wait on
    * a provider and must not hold up a room's state.
    */
-  async function resync(client, message) {
-    if (client.room) client.room.journalRefresh = (client.room.journalRefresh || 0) + 1;
+  async function resync(client, signal) {
+    const subscription = client.room;
     void client.lanes.lobby.request(true);
-    await client.lanes.room.request(true);
-    send(client, { type: 'ack', id: message.id, value: { serverNow: watch.clock.now() } });
+    if (subscription) {
+      subscription.journalRefresh = (subscription.journalRefresh || 0) + 1;
+      const current = AbortSignal.any([signal, subscription.lifetime.signal]);
+      let outcome;
+      try {
+        outcome = await client.lanes.room.request(true, publishTimeoutMs, current, subscription);
+      } catch (error) {
+        if (subscription.lifetime.signal.aborted && !signal.aborted) return staleSnapshot;
+        throw error;
+      }
+      if (client.room !== subscription) return staleSnapshot;
+      if (outcome?.status !== 200) return outcome || unavailableSnapshot;
+    }
+    return { status: 200, value: { serverNow: watch.clock.now() } };
   }
 
   server.on('upgrade', (req, socket, head) => {
@@ -574,7 +623,7 @@ function watchSockets({
         openedAt: watch.clock.now(),
       };
       client.lanes = {
-        room: lane(client, 'room', (force, signal) => publishRoom(client, force, signal)),
+        room: lane(client, 'room', (force, signal, renew) => publishRoom(client, force, signal, renew)),
         lobby: lane(client, 'lobby', (force, signal) => publishLobby(client, force, signal)),
       };
       Object.defineProperty(ws, 'watchHeaders', {
@@ -642,7 +691,11 @@ function watchSockets({
           const invalid = clientMessageError(message);
           if (invalid) {
             // A malformed request is refused by name; anything else malformed ends the connection.
-            if (!requests[message?.type] || !Number.isSafeInteger(message.id) || message.id < 0)
+            if (
+              (!requests[message?.type] && message?.type !== 'resync') ||
+              !Number.isSafeInteger(message.id) ||
+              message.id < 0
+            )
               return ws.close(4002, 'Invalid message');
             return send(client, { type: 'error', id: message.id, code: 'invalid', status: 400, message: invalid });
           }
@@ -667,8 +720,6 @@ function watchSockets({
               } finally {
                 client.measuring = false;
               }
-            case 'resync':
-              return resync(client, message);
             default:
               return respond(client, message);
           }

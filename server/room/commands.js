@@ -290,7 +290,7 @@ module.exports = {
           provider = await this.streamScope(actor, media, room.roomId);
           if (provider.playableItem) await provider.playableItem(media.id);
         } catch (error) {
-          if (!this.providerFailed(error)) throw error;
+          if (!this.providerFailed(error, media.roomServerId)) throw error;
           unconfirmed = true;
         }
         if (

@@ -335,12 +335,17 @@ test(
     const viewer = room.viewers.get(viewerId);
     viewer.localDelivery = true;
 
-    // Case 1: A is available, B is unavailable -> current item (A) stays available, only B is listed unavailable.
+    // Case 1: A is available, B is unavailable -> current item (A) stays available, only B is listed unavailable
+    // once the background queue availability probe finishes.
     await watch.prepareViewer(room, actor, viewerId);
     assert.notEqual(viewer.media?.unavailable, true, 'available source A current item is not marked unavailable by B');
-    assert.equal(viewer.unavailableMedia.length, 1);
-    assert.equal(viewer.unavailableMedia[0].serverId, serverB);
-    assert.equal(viewer.unavailableMedia[0].title, 'Film B');
+    assert.equal(viewer.unavailableMedia.length, 0, 'current-item unavailability stays empty when A is available');
+    for (let i = 0; i < 40 && watch.view(room, actor, viewerId).unavailableMedia.length === 0; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const case1Unavailable = watch.view(room, actor, viewerId).unavailableMedia;
+    assert.equal(case1Unavailable.length, 1);
+    assert.equal(case1Unavailable[0].serverId, serverB);
+    assert.equal(case1Unavailable[0].title, 'Film B');
 
     // Case 2: Flip availability (A unavailable, B available) -> current item (A) MUST be detected as unavailable
     // even though the queue already has a different-source entry with raw mediaId '42'.
@@ -372,5 +377,466 @@ test(
     assert.equal(view.ending?.next?.subtitle, 'Subtitle B', 'ending next subtitle comes from B, not A');
     assert.equal(view.ending?.next?.hasLandscape, false);
     assert.equal(view.ending?.next?.hasPoster, true);
+  },
+);
+
+test('MediaProviders routes warmed sources without waiting on cold or failing sources, detects identity changes, and invalidates newly discovered duplicates', async () => {
+  const { MediaProviders } = require('../server/media-providers');
+  const gateB = Promise.withResolvers();
+  let bCalls = 0;
+  let bMode = 'hold';
+  let aId = 'server-a';
+  const sourceA = {
+    id: 'a',
+    label: 'Source A',
+    root: { configured: true },
+    async identity() {
+      if (aId === 'changed')
+        throw Object.assign(new Error('The configured Plex server identity changed'), {
+          status: 503,
+          identityChanged: true,
+        });
+      return aId;
+    },
+    scopeFor: async () => ({ principal: 'a' }),
+  };
+  const sourceB = {
+    id: 'b',
+    label: 'Source B',
+    root: { configured: true },
+    async identity() {
+      bCalls++;
+      if (bMode === 'hold') return gateB.promise;
+      if (bMode === 'fail') throw Object.assign(new Error('B offline'), { status: 503 });
+      if (bMode === 'duplicate') return 'server-a';
+      return 'server-b';
+    },
+    scopeFor: async () => ({ principal: 'b' }),
+  };
+  const providers = new MediaProviders([sourceA, sourceB]);
+
+  // Cold A resolves without waiting on held B.
+  assert.equal(await providers.select('server-a'), sourceA);
+  // Warmed A resolves without invoking B again.
+  const callsAfterWarm = bCalls;
+  assert.equal(await providers.select('server-a'), sourceA);
+  assert.equal(bCalls, callsAfterWarm, 'warmed A does not re-probe cold/pending B');
+
+  // Release B into failure, verify B fails while A keeps working, then recover B.
+  gateB.reject(Object.assign(new Error('B offline'), { status: 503 }));
+  await new Promise(resolve => setImmediate(resolve));
+  bMode = 'fail';
+  providers.identities.get(sourceB).retryAt = 0;
+  await assert.rejects(providers.select('server-b'), { status: 503 });
+  assert.equal(await providers.select('server-a'), sourceA);
+  bMode = 'ok';
+  providers.identities.get(sourceB).retryAt = 0;
+  assert.equal(await providers.select('server-b'), sourceB);
+
+  // Newly discovered duplicate invalidates previously usable mapping for server-a.
+  bMode = 'duplicate';
+  providers.identities.get(sourceB).retryAt = 0;
+  await assert.rejects(providers.verify(), { status: 503 });
+  await assert.rejects(providers.select('server-a'), { status: 503 });
+
+  // Verified replacement clears conflict; identity change invalidates source A.
+  bMode = 'ok';
+  providers.identities.get(sourceB).retryAt = 0;
+  assert.equal(await providers.select('server-a'), sourceA);
+  aId = 'changed';
+  providers.identities.get(sourceA).retryAt = 0;
+  await assert.rejects(providers.select('server-a'), { status: 503, identityChanged: true });
+});
+
+test(
+  'current playback preparation, rejoin, grant checks, and seeks do not wait on stalled queue availability and fence late results',
+  tls,
+  async t => {
+    const { randomUUID } = require('node:crypto');
+    const f = await sources(t, ['a', 'b']);
+    const watch = f.app.watch;
+    const host = f.app.registry.resolve('discord', f.provider.subjects.host, 'Host');
+    const actor = { userId: host.id, name: 'Host' };
+    const serverA = 'fixture-machine';
+    const serverB = 'machine-b';
+    const roomId = await watch.roomState.create(actor, {
+      name: 'Isolated Queue',
+      visibility: 'public',
+      keepEmpty: true,
+    });
+    const room = watch.rooms.get(roomId);
+    const viewerId = randomUUID();
+    await watch.join(room, actor, viewerId);
+
+    let allowA = true;
+    let availA = true;
+    const probeBStarted = Promise.withResolvers();
+    const probeBRelease = Promise.withResolvers();
+    const scopeA = {
+      principal: 'owner:' + serverA,
+      allows: async () => allowA,
+      availability: async ids => new Map(ids.map(id => [id, availA])),
+      prepare: async () => ({
+        id: '42',
+        title: 'Film A',
+        duration: 120,
+        kind: 'movie',
+        format: 'file',
+        roomServerId: serverA,
+        principal: 'owner:' + serverA,
+        resources: new Map(),
+        provider: { id: serverA },
+      }),
+      stop: async () => {},
+    };
+    const scopeB = {
+      principal: 'owner:' + serverB,
+      allows: async () => true,
+      availability: async ids => {
+        probeBStarted.resolve();
+        await probeBRelease.promise;
+        return new Map(ids.map(id => [id, false]));
+      },
+      stop: async () => {},
+    };
+    const origMediaFor = watch.hub.mediaFor;
+    t.after(() => {
+      watch.hub.mediaFor = origMediaFor;
+    });
+    watch.hub.mediaFor = async (_actor, serverId) => (serverId === serverB ? scopeB : scopeA);
+
+    await watch.roomState.queue.add(roomId, host.id, {
+      serverId: serverB,
+      mediaId: '42',
+      type: 'movie',
+      title: 'Film B',
+      duration: 120,
+    });
+    room.media = {
+      id: '42',
+      title: 'Film A',
+      duration: 120,
+      kind: 'movie',
+      format: 'file',
+      roomServerId: serverA,
+      provider: scopeA,
+      resources: new Map(),
+    };
+    room.mediaVersion = randomUUID();
+    room.state.duration = 120;
+    const viewer = room.viewers.get(viewerId);
+    viewer.media = await scopeA.prepare();
+    viewer.mediaVersion = room.mediaVersion;
+
+    // Prepare and rejoin finish immediately while B's queue probe is held.
+    const prepared = await watch.prepareViewer(room, actor, viewerId);
+    assert.equal(prepared, viewer.media);
+    await probeBStarted.promise;
+    assert.equal(await watch.canView(room, actor), true, 'current grant check stays fast while B queue probe is held');
+    await watch.join(room, actor, viewerId);
+    const seeked = await f.app.hub.dispatch(actor, { roomId, action: 'media.seek.absolute', args: { seconds: 30 } });
+    assert.equal(seeked.status, 'applied', 'seek on A completes while B queue probe is held');
+
+    // Mutate queue revision before releasing B -> late B result must be fenced and never publish stale annotation.
+    await watch.roomState.queue.clear(roomId, host.id);
+    probeBRelease.resolve();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(
+      watch.view(room, actor, viewerId).unavailableMedia,
+      [],
+      'stale B probe result is fenced after queue change',
+    );
+
+    // Actual denial of A stays authoritative.
+    allowA = false;
+    assert.equal(await watch.canView(room, actor), false, 'real denial on A remains authoritative');
+  },
+);
+
+test(
+  'integrated source isolation: two sources sharing item 42 keep A bytes, seek, rejoin, peer readiness, and separate personal history while B stalls and recovers',
+  tls,
+  async t => {
+    const { randomUUID } = require('node:crypto');
+    const bytesA = Buffer.from('SOURCE-A-ITEM-42-PAYLOAD-BYTES');
+    const bytesB = Buffer.from('SOURCE-B-ITEM-42-DIFFERENT-PAYLOAD');
+    let bIdentityGate;
+    let bQueueGate;
+    const f = await fixture(
+      t,
+      async (input, options, provider) => {
+        const url = new URL(input);
+        if (url.hostname === 'plex-b.invalid') {
+          if (url.pathname === '/') {
+            if (bIdentityGate) await bIdentityGate.promise;
+            return Response.json({ MediaContainer: { machineIdentifier: 'machine-b', friendlyName: 'Cabin Plex' } });
+          }
+          if (url.pathname === '/library/metadata/42') {
+            if (bQueueGate) await bQueueGate.promise;
+            return Response.json({
+              MediaContainer: {
+                Metadata: [
+                  {
+                    ratingKey: '42',
+                    type: 'movie',
+                    title: 'Source B Item 42',
+                    duration: 120000,
+                    Media: [
+                      {
+                        videoCodec: 'h264',
+                        audioCodec: 'aac',
+                        container: 'mp4',
+                        bitrate: 2000,
+                        width: 1280,
+                        height: 720,
+                        Part: [
+                          {
+                            id: 42,
+                            key: '/library/parts/42/file',
+                            Stream: [
+                              { id: 1, streamType: 1, codec: 'h264' },
+                              { id: 2, streamType: 2, codec: 'aac', selected: true },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            });
+          }
+          if (url.pathname === '/library/parts/42/file') {
+            return new Response(bytesB, {
+              status: 200,
+              headers: {
+                'Content-Type': 'video/mp4',
+                'Content-Length': String(bytesB.length),
+                'Accept-Ranges': 'bytes',
+              },
+            });
+          }
+        }
+        if (url.hostname === 'plex-fixture.invalid') {
+          if (url.pathname === '/library/metadata/42') {
+            return Response.json({
+              MediaContainer: {
+                Metadata: [
+                  {
+                    ratingKey: '42',
+                    type: 'movie',
+                    title: 'Source A Item 42',
+                    duration: 120000,
+                    Media: [
+                      {
+                        videoCodec: 'h264',
+                        audioCodec: 'aac',
+                        container: 'mp4',
+                        bitrate: 2000,
+                        width: 1280,
+                        height: 720,
+                        Part: [
+                          {
+                            id: 42,
+                            key: '/library/parts/42/file',
+                            Stream: [
+                              { id: 1, streamType: 1, codec: 'h264' },
+                              { id: 2, streamType: 2, codec: 'aac', selected: true },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            });
+          }
+          if (url.pathname === '/library/parts/42/file') {
+            return new Response(bytesA, {
+              status: 200,
+              headers: {
+                'Content-Type': 'video/mp4',
+                'Content-Length': String(bytesA.length),
+                'Accept-Ranges': 'bytes',
+              },
+            });
+          }
+        }
+        return twoPlexFetch(input, options, provider);
+      },
+      {
+        accessPolicy: accessPolicy({ sourceMembers: ['living-room', 'cabin'] }),
+        sources: validateSources([
+          { id: 'living-room', type: 'plex', url: 'http://plex-fixture.invalid:32400', token: 'fixture-owner' },
+          {
+            id: 'cabin',
+            type: 'plex',
+            name: 'The Cabin',
+            url: 'http://plex-b.invalid:32400',
+            token: 'fixture-owner-b',
+          },
+        ]),
+      },
+    );
+    const hostBrowser = f.browser();
+    const guestBrowser = f.browser();
+    await hostBrowser.discord('host');
+    await guestBrowser.discord('guest');
+    const hostUserId = (await hostBrowser.request('/api/watch/me')).body.account.id;
+    const hostActor = { userId: hostUserId, name: 'Host' };
+    const guestUserId = (await guestBrowser.request('/api/watch/me')).body.account.id;
+    const guestActor = { userId: guestUserId, name: 'Guest' };
+
+    const cert = fs.readFileSync(path.join(__dirname, '../certs/server-cert.pem'));
+    const { WebSocket } = require('ws');
+    const { WatchTransport } = require('../web/watch-transport');
+    const openSocket = async browser => {
+      const me = (await browser.request('/api/watch/me')).body;
+      const cookie = [...browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+      class Client extends WebSocket {
+        constructor(url) {
+          super(url, { ca: cert, origin: f.config.publicUrl, headers: { Cookie: cookie } });
+        }
+      }
+      const sock = new WatchTransport({
+        url: f.config.publicUrl.replace('https:', 'wss:') + '/watch-socket',
+        identity: () => ({ csrf: me.csrf }),
+        WebSocket: Client,
+      });
+      await sock.connect();
+      t.after(() => sock.close());
+      return sock;
+    };
+    const hostSock = await openSocket(hostBrowser);
+    const guestSock = await openSocket(guestBrowser);
+
+    // Warm A, then stall B's identity and queue availability independently.
+    const serverA = await f.app.watch.providers.list[0].identity();
+    assert.equal(serverA, 'fixture-machine');
+    const created = await hostSock.call('rooms.create', { args: { name: 'Integrated A/B', visibility: 'public' } });
+    const roomId = created.room?.id ?? created.id;
+    const hostViewerId = randomUUID();
+    const guestViewerId = randomUUID();
+    await hostSock.join(roomId, hostViewerId, { quality: 'direct' });
+    await guestSock.join(roomId, guestViewerId, { quality: 'direct' });
+
+    bIdentityGate = Promise.withResolvers();
+    bQueueGate = Promise.withResolvers();
+    // Expire B's identity cache so B's identity is stalled independently while A is warmed.
+    f.app.watch.providers.identities.delete(f.app.watch.providers.list[1]);
+
+    // Load A/42 and enqueue B/42 directly into the queue.
+    const room = f.app.watch.rooms.get(roomId);
+    const loadedA = await hostSock.command(roomId, {
+      viewerId: hostViewerId,
+      epoch: room.epoch,
+      expiresAt: Date.now() + 2500,
+      command: { action: 'media.load', args: { serverId: serverA, mediaId: '42', quality: 'direct' } },
+    });
+    assert.equal(loadedA.status, 'applied');
+    await f.app.watch.roomState.queue.add(roomId, hostUserId, {
+      serverId: 'machine-b',
+      mediaId: '42',
+      type: 'movie',
+      title: 'Source B Item 42',
+      duration: 120,
+    });
+
+    // Both viewers get A's real bytes, seek on A, same-tab rejoin on A, and fresh readiness while B is stalled.
+    const rejoinedHost = await hostSock.join(roomId, hostViewerId, { quality: 'direct' });
+    const guestView = await guestSock.join(roomId, guestViewerId, { quality: 'direct' });
+    const hostRes = await hostBrowser.request(rejoinedHost.viewer.state.mediaUrl);
+    assert.equal(hostRes.status, 200);
+    assert.equal(hostRes.body, bytesA.toString('utf8'), 'host receives source A bytes');
+    const guestRes = await guestBrowser.request(guestView.viewer.state.mediaUrl);
+    assert.equal(guestRes.status, 200);
+    assert.equal(guestRes.body, bytesA.toString('utf8'), 'peer receives source A bytes');
+
+    const seeked = await hostSock.command(roomId, {
+      viewerId: hostViewerId,
+      epoch: room.epoch,
+      expiresAt: Date.now() + 2500,
+      command: { action: 'media.seek.absolute', args: { seconds: 15 } },
+    });
+    assert.equal(seeked.status, 'applied');
+    const readyState = f.app.watch.view(room, hostActor, hostViewerId);
+    await hostSock.reportReady(roomId, hostViewerId, {
+      mediaVersion: readyState.mediaVersion,
+      ready: true,
+      readinessVersion: readyState.readinessVersion,
+    });
+    await guestSock.reportReady(roomId, guestViewerId, {
+      mediaVersion: readyState.mediaVersion,
+      ready: true,
+      readinessVersion: readyState.readinessVersion,
+    });
+
+    // Record 1 credited second on A/42 for host.
+    const hostViewer = room.viewers.get(hostViewerId);
+    const nowA = Date.now();
+    for (let seq = 1; seq <= 2; seq++) {
+      await hostSock.observe(roomId, hostViewerId, {
+        sequence: seq,
+        mediaVersion: room.mediaVersion,
+        streamVersion: hostViewer.streamVersion,
+        observationEpoch: hostViewer.observationEpoch,
+        sampleAt: seq * 1000,
+        observedAt: nowA - (3 - seq) * 1000,
+        position: 15 + seq,
+        state: 'playing',
+        rate: 1,
+        frames: 30 * seq,
+        discontinuity: 0,
+      });
+    }
+
+    // Recover B, play B/42, verify B bytes and record 1 credited second on B/42.
+    bIdentityGate.resolve();
+    bQueueGate.resolve();
+    bIdentityGate = undefined;
+    bQueueGate = undefined;
+    const loadedB = await hostSock.command(roomId, {
+      viewerId: hostViewerId,
+      epoch: room.epoch,
+      expiresAt: Date.now() + 2500,
+      command: { action: 'media.load', args: { serverId: 'machine-b', mediaId: '42', quality: 'direct' } },
+    });
+    assert.equal(loadedB.status, 'applied');
+    const hostB = await hostSock.join(roomId, hostViewerId, { quality: 'direct' });
+    const hostBRes = await hostBrowser.request(hostB.viewer.state.mediaUrl);
+    assert.equal(hostBRes.status, 200);
+    assert.equal(hostBRes.body, bytesB.toString('utf8'), 'host receives source B bytes');
+
+    const hostViewerB = room.viewers.get(hostViewerId);
+    const nowB = Date.now();
+    for (let seq = 1; seq <= 2; seq++) {
+      await hostSock.observe(roomId, hostViewerId, {
+        sequence: seq,
+        mediaVersion: room.mediaVersion,
+        streamVersion: hostViewerB.streamVersion,
+        observationEpoch: hostViewerB.observationEpoch,
+        sampleAt: seq * 1000,
+        observedAt: nowB - (3 - seq) * 1000,
+        position: seq,
+        state: 'playing',
+        rate: 1,
+        frames: 30 * seq,
+        discontinuity: 0,
+      });
+    }
+    assert.equal(f.app.watch.canSee(room, guestActor, room.viewers.get(guestViewerId)), true);
+    await hostSock.leave(roomId, hostViewerId);
+    await guestSock.leave(roomId, guestViewerId);
+
+    // Inspect personal history totals: A/42 and B/42 remain completely separate.
+    const history = await f.app.watch.tracking.history(hostUserId);
+    const totals = history.totals
+      .filter(row => row.mediaId === '42')
+      .sort((a, b) => a.serverId.localeCompare(b.serverId));
+    assert.deepEqual(totals, [
+      { serverId: 'fixture-machine', mediaId: '42', watchedSeconds: 1, sourceSeconds: 1 },
+      { serverId: 'machine-b', mediaId: '42', watchedSeconds: 1, sourceSeconds: 1 },
+    ]);
   },
 );

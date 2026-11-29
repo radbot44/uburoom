@@ -818,3 +818,179 @@ test('a copied-picture HLS failure still tries provider video conversion with co
   await context.api.compatibleFallback('Converted HLS failed');
   assert.equal(commands.length, 1, 'a failed video conversion is not retried indefinitely');
 });
+
+test('transient snapshot unavailability keeps the open socket and playback intact while distinguishing rejoin and denial', async t => {
+  const roomResync = require('../web/watch/room-resync.js');
+  let lost = 0;
+  const unavailableCalls = [];
+  let resyncImpl = async () => ({ serverNow: 1 });
+  const transport = {
+    ready: true,
+    socket: {},
+    connectionId: 9,
+    resync: options => resyncImpl(options),
+  };
+  const diagnostics = { events: [], record: (event, fields) => diagnostics.events.push({ event, fields }) };
+  const context = mountModule(roomResync, {
+    selected: 'room-1',
+    viewerId: 'viewer-1',
+    transport,
+    stateRequestSequence: 1,
+    roomLanes: { roomId: 'room-1', viewerId: 'viewer-1' },
+    diagnostics,
+    document: { visibilityState: 'visible' },
+    tracked: (_kind, work) => work(),
+    connected: () => transport,
+    connectionLost: () => lost++,
+    clearRichPresence: async () => {},
+    unavailable: (message, source) => unavailableCalls.push({ message, source }),
+    toggleDrawer() {},
+  });
+  t.after(context.restore);
+
+  // Unsolicited 503 for another room or viewer is ignored; for current room it records locally without connectionLost.
+  context.api.snapshotUnavailable({ roomId: 'room-other', viewerId: 'viewer-1', status: 503 });
+  context.api.snapshotUnavailable({ roomId: 'room-1', viewerId: 'viewer-other', status: 503 });
+  assert.equal(diagnostics.events.length, 0);
+  context.api.snapshotUnavailable({ roomId: 'room-1', viewerId: 'viewer-1', status: 503 });
+  assert.equal(diagnostics.events.length, 1);
+  assert.equal(lost, 0, 'open-socket snapshot 503 does not trigger connectionLost');
+  assert.equal(unavailableCalls.length, 0);
+
+  // Explicit refresh 503 while socket stays open reports failure without connectionLost.
+  resyncImpl = async () => {
+    throw Object.assign(new Error('Temporarily unavailable'), { status: 503 });
+  };
+  const failed = await context.api.refreshState();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.reason, 'failed');
+  assert.equal(lost, 0);
+  assert.equal(unavailableCalls.length, 0);
+
+  // Real socket close triggers connectionLost.
+  transport.ready = false;
+  const closed = await context.api.refreshState();
+  assert.equal(closed.ok, false);
+  assert.equal(lost, 1);
+
+  // Rejoin-required (409 rejoin: true) is distinguished from denial (403).
+  transport.ready = true;
+  resyncImpl = async () => {
+    throw Object.assign(new Error('Join again'), { status: 409, rejoin: true });
+  };
+  const rejoin = await context.api.refreshState();
+  assert.equal(rejoin.reason, 'rejoin-required');
+  assert.equal(unavailableCalls.at(-1).message, 'Join again');
+
+  // Re-select room and test terminal 403 denial.
+  context.view.selected = 'room-1';
+  context.view.roomLanes = { roomId: 'room-1', viewerId: 'viewer-1' };
+  resyncImpl = async () => {
+    throw Object.assign(new Error('Access denied'), { status: 403, rejoin: false });
+  };
+  const denied = await context.api.refreshState();
+  assert.equal(denied.reason, 'access-lost');
+  assert.equal(unavailableCalls.at(-1).message, 'Access denied');
+});
+
+test('grant recovery fences expired decoders by fresh viewer lane, budget, quality/room changes, and denial', async t => {
+  const { store } = require('../web/watch/store.js');
+  const shown = [];
+  const dismissed = [];
+  const failed = [];
+  let refreshResult = Promise.withResolvers();
+  const baseView = { id: 'room-1', mediaVersion: 'mv-1', streamVersion: 'sv-1', mediaUrl: '/grant/a/start' };
+  const decoder1 = { id: 'd1', destroyed: true };
+  const decoder2 = { id: 'd2', destroyed: false };
+  const lanes = {
+    roomId: 'room-1',
+    viewerId: 'viewer-1',
+    room: { version: 1, state: { id: 'room-1', mediaVersion: 'mv-1' } },
+    viewer: { version: 1, state: { mediaVersion: 'mv-1', streamVersion: 'sv-1', mediaUrl: '/grant/a/start' } },
+  };
+  const context = {
+    selected: 'room-1',
+    viewerId: 'viewer-1',
+    state: { ...baseView },
+    mediaSource: '/grant/a/start',
+    roomLanes: lanes,
+    av1: decoder1,
+    playbackError: '',
+    toasts: {
+      show: (id, spec) => shown.push({ id, spec }),
+      dismiss: id => dismissed.push(id),
+    },
+    fail: msg => failed.push(msg),
+    refreshState: () => refreshResult.promise,
+  };
+  await load(context);
+  t.after(() => {
+    context.clearGrantRecovery();
+    store.stream.av1 = undefined;
+    store.connection.roomLanes = undefined;
+  });
+
+  // Stale decoder callback is ignored.
+  context.recoverGrant({ id: 'stale' }, 'av1');
+  assert.equal(shown.length, 0);
+
+  // Trigger automatic recovery for decoder1, then simulate timeout -> Retry toast shown.
+  context.recoverGrant(decoder1, 'av1');
+  refreshResult.resolve({ ok: false, reason: 'failed' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].id, 'playback-access-retry');
+
+  // Intermediate room-only update (same viewer version) must NOT consume attempt or trigger rebuild.
+  lanes.room.version = 2;
+  assert.equal(context.rebuildExpiredGrant({ ...baseView }, false), false);
+
+  // Delayed fresh viewer lane with SAME URL triggers rebuild once.
+  lanes.viewer.version = 2;
+  assert.equal(context.rebuildExpiredGrant({ ...baseView }, false), true);
+  store.stream.av1 = decoder2;
+  // Duplicate viewer lane before first frame does not rebuild a second time.
+  lanes.viewer.version = 3;
+  assert.equal(context.rebuildExpiredGrant({ ...baseView }, false), false);
+  // First decoded frame clears error and dismisses Retry toast.
+  context.grantFrame(decoder2);
+  assert.ok(dismissed.includes('playback-access-retry'));
+  assert.equal(failed.at(-1), '');
+
+  // Second expiry on the SAME streamVersion respects budget (shows Retry immediately without auto-resync).
+  let autoResyncs = 0;
+  context.refreshState = () => {
+    autoResyncs++;
+    return Promise.resolve({ ok: false, reason: 'access-lost' });
+  };
+  context.recoverGrant(decoder2, 'av1');
+  assert.equal(autoResyncs, 0, 'exhausted budget offers manual Retry instead of looping');
+  assert.equal(shown.length, 2);
+
+  // Clicking manual Retry runs refreshState and stops cleanly on access-lost.
+  shown[1].spec.action.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(autoResyncs, 1);
+  assert.equal(context.rebuildExpiredGrant({ ...baseView }, false), false, 'denial clears pending grant recovery');
+
+  // Quality change (new streamVersion) while waiting on a new attempt rebuilds cleanly; room change clears recovery.
+  const decoder3 = { id: 'd3', destroyed: true };
+  store.stream.av1 = decoder3;
+  const viewSv2 = { ...baseView, streamVersion: 'sv-2', mediaUrl: '/grant/b/start' };
+  store.room.state = viewSv2;
+  store.stream.mediaSource = '/grant/b/start';
+  lanes.viewer = { version: 4, state: { mediaVersion: 'mv-1', streamVersion: 'sv-2', mediaUrl: '/grant/b/start' } };
+  context.refreshState = () => new Promise(() => {});
+  context.recoverGrant(decoder3, 'av1');
+  lanes.viewer = { version: 5, state: { mediaVersion: 'mv-1', streamVersion: 'sv-3', mediaUrl: '/grant/c/start' } };
+  assert.equal(
+    context.rebuildExpiredGrant({ ...viewSv2, streamVersion: 'sv-3', mediaUrl: '/grant/c/start' }, false),
+    true,
+    'quality change while waiting rebuilds cleanly',
+  );
+  assert.equal(
+    context.rebuildExpiredGrant({ ...viewSv2, id: 'room-2' }, false),
+    false,
+    'room change clears pending grant recovery',
+  );
+});

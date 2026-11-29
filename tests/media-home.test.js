@@ -308,6 +308,19 @@ test('Media Home cross-library search reports budget-limited results separately 
   assert.equal(wideRes.limited, true, 'unsearched section 25 marks the result budget-limited');
   assert.equal(wideRes.total, null);
   assert.equal(wideRes.nextOffset, null);
+  const actor = { userId: 'u1' };
+  const resume = { q: 'hidden', offset: 0, continuation: wideRes.continuation };
+  assert.ok(resume.continuation);
+  await assert.rejects(wide.search({ userId: 'u2' }, resume), { status: 409 });
+  const resolved = await Promise.all([wide.search(actor, resume), wide.search(actor, resume)]);
+  assert.deepEqual(resolved[0], resolved[1]);
+  assert.deepEqual(
+    resolved[0].items.map(item => item.id),
+    ['hit'],
+  );
+  assert.equal(resolved[0].total, 1);
+  assert.equal(resolved[0].limited, false);
+  assert.equal(resolved[0].continuation, undefined);
 
   // Mixed provider failure + budget limit reports both partial and limited separately.
   const failingProvider = {
@@ -357,7 +370,7 @@ test('Media Home cross-library search reports budget-limited results separately 
   for (let page = 0; page < 10; page++) {
     last = await deepProvider.search({ userId: 'u1' }, { q: 'hit', offset });
     if (page < 9) {
-      assert.equal(last.limited, false);
+      assert.equal(last.limited, true, 'the bounded candidate set is already known to be truncated');
       assert.equal(last.nextOffset, (page + 1) * 48);
       offset = last.nextOffset;
     }
@@ -367,6 +380,65 @@ test('Media Home cross-library search reports budget-limited results separately 
   assert.equal(last.partial, false);
   assert.equal(last.limited, true, 'hitting maxSectionPages marks the result limited');
   assert.equal(last.total, null, 'budget-truncated results never claim a complete total');
+});
+
+test('search continuation waits for the final head and can retry a canceled page without losing its place', async () => {
+  const sections = Array.from({ length: 25 }, (_, i) => ({ id: String(i + 1), title: `Library ${i + 1}` }));
+  const lastSection = Promise.withResolvers();
+  let hold = true;
+  let lastCalls = 0;
+  const providers = new MediaProviders([
+    {
+      root: { configured: true },
+      identity: async () => 'fixture',
+      scopeFor: async () => ({
+        async browse(query) {
+          if (!query.section) return { items: sections };
+          if (query.section === '25') {
+            lastCalls++;
+            lastSection.resolve();
+            if (hold) await new Promise(() => {});
+          }
+          const items =
+            query.q === 'empty'
+              ? []
+              : Array.from({ length: 3 }, (_, i) => ({
+                  id: `${query.section}-${i}`,
+                  title: query.section === '25' ? `A${i}` : `Z${query.section.padStart(2, '0')}-${i}`,
+                }));
+          return { items, total: items.length, nextOffset: null };
+        },
+      }),
+    },
+  ]);
+  const actor = { userId: 'viewer' };
+  const first = await providers.search(actor, { q: 'some' });
+  assert.deepEqual(first.items, []);
+  assert.ok(first.continuation);
+  const args = { q: 'some', continuation: first.continuation };
+  const controller = new AbortController();
+  const canceled = assert.rejects(providers.search(actor, args, undefined, { signal: controller.signal }), {
+    name: 'AbortError',
+  });
+  await lastSection.promise;
+  const retry = providers.search(actor, args);
+  hold = false;
+  controller.abort();
+  await canceled;
+  const page = await retry;
+  assert.equal(lastCalls, 2);
+  assert.equal(page.items[0].title, 'A0');
+  assert.equal(page.partial, false);
+  assert.equal(page.nextOffset, 48);
+  const next = await providers.search(actor, { q: 'some', offset: page.nextOffset, continuation: page.continuation });
+  assert.equal(next.items.length, 27);
+  const titles = [...page.items, ...next.items].map(item => item.title);
+  assert.deepEqual(titles, titles.toSorted());
+  const empty = await providers.search(actor, { q: 'empty' });
+  assert.equal(empty.total, null);
+  const exhausted = await providers.search(actor, { q: 'empty', continuation: empty.continuation });
+  assert.equal(exhausted.total, 0);
+  assert.equal(exhausted.continuation, undefined);
 });
 
 test('the Plex catalog reads On Deck and recent additions twenty at a time, keeping progress', async t => {

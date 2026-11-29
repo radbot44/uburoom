@@ -186,7 +186,7 @@ class Hub {
     if (action === 'room.remain')
       return (!actor.guestRoomId || roomId === actor.guestRoomId) &&
         (room.visibility !== 'private' ||
-          RoomPolicy.admitted(room.saved, actor.userId) ||
+          RoomPolicy.admitted(room.saved ?? room, actor.userId) ||
           actor.guestRoomId === roomId ||
           admin)
         ? ALLOW

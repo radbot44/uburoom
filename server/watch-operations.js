@@ -605,7 +605,7 @@ function watchOperations({
    * @param {Context} context
    * @param {string} roomId
    * @param {string} viewerId
-   * @param {{room?: boolean, viewer?: boolean, journal?: {full?: boolean, sinceSeq?: number, journalId?: string, audienceKey?: string} | false}} [want] The lanes to project.
+   * @param {{room?: boolean, viewer?: boolean, journal?: {full?: boolean, sinceSeq?: number, journalId?: string, audienceKey?: string} | false, renew?: boolean}} [want] The lanes to project.
    */
   async function lanes(context, roomId, viewerId, want = {}) {
     try {
@@ -629,7 +629,7 @@ function watchOperations({
       const { alive } = signedIn(context, auth);
       if (!(await alive()) || !watch.canSee(room, auth.actor, viewer) || room.viewers.get(viewerId) !== viewer)
         return result(403, { error: 'Viewing access was revoked' });
-      return await project(context, auth, room, viewer, { ...want, renew: false });
+      return await project(context, auth, room, viewer, { ...want, renew: !!want.renew });
     } catch (error) {
       return refusal(error);
     }
@@ -902,7 +902,12 @@ function watchOperations({
       // With no server and no location named, the front page lists every provider's libraries.
       if (browseHome)
         data = query.q?.trim()
-          ? await watch.providers.search(auth.actor, query, (actor, serverId) => hub.mediaFor(actor, serverId))
+          ? await watch.providers.search(
+              auth.actor,
+              { ...query, continuation: text(args.continuation) },
+              (actor, serverId) => hub.mediaFor(actor, serverId),
+              { signal: context.signal, roomId: targetRoomId },
+            )
           : await watch.providers.libraries(auth.actor, (actor, serverId) => hub.mediaFor(actor, serverId));
       else {
         data = provider.configured
