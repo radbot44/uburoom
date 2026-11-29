@@ -22,7 +22,7 @@ const fail = (message, status = 400) => Object.assign(new Error(message), { stat
 /**
  * @param {{config: any, registry: any, editor?: ReturnType<typeof import('./config-editor').createConfigEditor>,
  *   sessions: any, plexFetch?: typeof fetch, jellyfinFetch?: typeof fetch, jellyfinDiscover?: () => Promise<any[]>,
- *   plexTv?: any, platform?: string}} services
+ *   plexTv?: any, platform?: string, logger?: {warn?: (tag: string, message: string) => void}}} services
  */
 function sourceSettings({
   config,
@@ -36,6 +36,7 @@ function sourceSettings({
   jellyfinDiscover,
   plexTv,
   platform,
+  logger,
 }) {
   const { json, body, cookies, logins, user, protectedPost, validIdentity } = sessions;
   const resolvedPlatform = platform || process.platform;
@@ -129,6 +130,8 @@ function sourceSettings({
       if (error.code === 'SOURCE_INVALID')
         return json(res, 400, { error: 'Not saved: ' + (error.reason || 'the configuration would not be valid') });
       if (error.expose) return json(res, error.status || 400, { error: error.message });
+      if (!(error instanceof SyntaxError))
+        logger?.warn?.('Sources', `Media source request failed: ${error?.code || error?.message || error}`);
       json(res, error instanceof SyntaxError ? 400 : 503, { error: 'Media source request failed; try again' });
     }
   }

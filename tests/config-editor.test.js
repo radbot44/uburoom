@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { loadConfig } = require('../server/config');
-const { createConfigEditor } = require('../server/config-editor');
+const { createConfigEditor, preserveWindowsAcl } = require('../server/config-editor');
 
 // The YAML editor's own file: its Windows permission steps launch PowerShell, so it runs beside config.test.js.
 function temporary(t) {
@@ -413,4 +413,28 @@ test('YAML backup pruning is scoped to the owning config and preserves ambiguous
   assert.equal(ownedByA, 3, 'config A routine backups are pruned to newest 3');
   assert.equal(ownedByB, 2, 'saving config A does not prune config B backups');
   assert.equal(legacyPresent, true, 'ambiguous older backups without .owner are preserved');
+});
+
+test('Windows ACL preservation keeps the protected DACL when original owner cannot be assigned', async t => {
+  if (process.platform !== 'win32') return;
+  const dir = temporary(t);
+  const target = path.join(dir, 'replacement.yaml');
+  await fs.promises.writeFile(target, 'probe: true\n');
+  const me = await windowsAcl(target, '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
+  const expectedDacl = `D:PAI(A;;FA;;;SY)(A;;FA;;;${me})`;
+  for (const sddl of [
+    `O:BAG:S-1-5-21-0-0-0-513D:PAI(A;;FA;;;SY)(A;;FA;;;${me})`,
+    `O:BAG:S-1-5-21-0-0-0-513D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${me})`,
+  ]) {
+    await preserveWindowsAcl(target, sddl);
+    assert.equal(
+      await windowsAcl(target, '[System.IO.File]::GetAccessControl($env:UBUROOM_TEST_CONFIG).AreAccessRulesProtected'),
+      'True',
+    );
+    const actualDacl = await windowsAcl(
+      target,
+      '[System.IO.File]::GetAccessControl($env:UBUROOM_TEST_CONFIG).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)',
+    );
+    assert.equal(actualDacl, expectedDacl);
+  }
 });

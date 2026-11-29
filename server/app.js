@@ -272,7 +272,7 @@ function createApp(config, options = {}) {
       discordStart: signIn.start,
       lanHandoff: () => lanHandoff,
     });
-    const editor = config.configFile ? createConfigEditor(config.configFile) : undefined;
+    const editor = config.configFile ? createConfigEditor(config.configFile, { logger }) : undefined;
     const files = createStaticFiles({ config });
     lanHandoff = createLanHandoff({
       config,
@@ -298,6 +298,7 @@ function createApp(config, options = {}) {
         youtubeRunner,
         jellyfinDiscover,
         plexTv: plexIdentity,
+        logger,
       },
     });
     // The operator arriving from first-run setup, already signed in (server/setup/).

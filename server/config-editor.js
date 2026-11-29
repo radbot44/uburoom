@@ -449,20 +449,39 @@ function proposedSources(original, change, file) {
   return bytes;
 }
 
+/**
+ * Freezes the original effective DACL onto a staged replacement file on Windows so moving it out of
+ * the staging directory cannot introduce broader inherited permissions. Tries to keep the original
+ * owner and group as well; when an unelevated process cannot assign the original owner (for example
+ * `BUILTIN\Administrators` after an elevated or SSH edit), preserves the protected DACL under the
+ * current user's ownership instead of failing the save.
+ * @param {string} file
+ * @param {string} sddl
+ */
+async function preserveWindowsAcl(file, sddl) {
+  await powershell(
+    `$acl=[System.Security.AccessControl.FileSecurity]::new();
+    $sections=[System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group;
+    $acl.SetSecurityDescriptorSddlForm($env:UBUROOM_EDIT_ACL,$sections);
+    $acl.SetAccessRuleProtection($true,$true);
+    try{
+      [System.IO.File]::SetAccessControl($env:UBUROOM_EDIT_FILE,$acl)
+    }catch [System.InvalidOperationException],[System.UnauthorizedAccessException]{
+      $acl=[System.Security.AccessControl.FileSecurity]::new();
+      $acl.SetSecurityDescriptorSddlForm($env:UBUROOM_EDIT_ACL,[System.Security.AccessControl.AccessControlSections]::Access);
+      $acl.SetAccessRuleProtection($true,$true);
+      [System.IO.File]::SetAccessControl($env:UBUROOM_EDIT_FILE,$acl)
+    }`,
+    { UBUROOM_EDIT_FILE: file, UBUROOM_EDIT_ACL: sddl },
+  );
+}
+
 async function writePrivate(file, bytes, original) {
   const handle = await fs.open(file, 'wx', 0o600);
   try {
     if (original) {
       if (process.platform === 'win32') {
-        // Freeze the original effective DACL so moving out of the staging
-        // directory cannot introduce broader inherited permissions.
-        await powershell(
-          `$acl=[System.Security.AccessControl.FileSecurity]::new();
-          $acl.SetSecurityDescriptorSddlForm($env:UBUROOM_EDIT_ACL,[System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Group);
-          $acl.SetAccessRuleProtection($true,$true);
-          [System.IO.File]::SetAccessControl($env:UBUROOM_EDIT_FILE,$acl)`,
-          { UBUROOM_EDIT_FILE: file, UBUROOM_EDIT_ACL: original.acl },
-        );
+        await preserveWindowsAcl(file, original.acl);
       } else {
         await handle.chown(Number(original.stat.uid), Number(original.stat.gid));
         // Tighten to the original owner's existing read/write permissions.
@@ -548,14 +567,21 @@ function createConfigFile(selectedPath, bytes) {
  * The path is selected by the server, not HTTP. Remote callers supply a
  * synchronous beforeReplace authorization check, also run after queueing.
  * @param {string} [selectedPath]
+ * @param {{logger?: {warn?: (tag: string, message: string) => void}}} [options]
  */
-function createConfigEditor(selectedPath = configPath()) {
+function createConfigEditor(selectedPath = configPath(), { logger } = {}) {
   const file = path.resolve(selectedPath);
   const sanitized = async action => {
     try {
       return await action();
     } catch (error) {
-      throw error instanceof ConfigEditError ? error : failure('CONFIG_IO');
+      if (error instanceof ConfigEditError) throw error;
+      const detail = String(error?.code || error?.stderr || error?.message || error || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 200);
+      logger?.warn?.('Config', `Configuration file operation failed${detail ? ': ' + detail : ''}`);
+      throw failure('CONFIG_IO');
     }
   };
   return {
@@ -713,4 +739,4 @@ function createConfigEditor(selectedPath = configPath()) {
   }
 }
 
-module.exports = { createConfigEditor, createConfigFile, serializeYaml };
+module.exports = { createConfigEditor, createConfigFile, preserveWindowsAcl, serializeYaml };
