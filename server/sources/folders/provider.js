@@ -328,7 +328,6 @@ class LocalMedia {
       !['library', 'collections'].includes(tab)
     )
       throw failure('Invalid library query');
-    await this.index.refresh();
     if (!section && !parent && !collection) {
       const items = this.libraries.map(library => ({
         id: library.id,
@@ -343,6 +342,7 @@ class LocalMedia {
       }));
       return { items, total: items.length, offset: 0, nextOffset: null };
     }
+    await this.index.refresh();
     // Folders hold no collections.
     if (collection || tab === 'collections') return { items: [], total: 0, offset: 0, nextOffset: null };
     const needle = q.trim().toLowerCase();

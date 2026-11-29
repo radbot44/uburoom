@@ -5,7 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { normalizeConfig } = require('../server/config');
+const { MediaProviders } = require('../server/media-providers');
 const { LocalIndex, token } = require('../server/sources/folders/library-index');
+const { localProvider } = require('../server/sources/folders/provider');
 
 function folder(t, files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-local-'));
@@ -79,6 +81,35 @@ test('a folder that cannot be read leaves the library its other folders', async 
   assert.deepEqual(
     index.list('film').map(entry => entry.relative),
     ['Alien.mp4'],
+  );
+});
+
+test('Media Home lists folder libraries before scanning their files', async t => {
+  const films = folder(t, ['Alien.1979.mkv']);
+  const provider = localProvider({
+    source: { id: 'local', libraries: [{ id: 'film', name: 'Film', paths: [films], type: 'movies' }] },
+    pipeline: {},
+  });
+  const providers = new MediaProviders([provider]);
+  t.after(() => providers.close());
+  const scan = t.mock.method(provider.root.index, 'scan');
+
+  const home = await providers.libraries({});
+  assert.deepEqual(
+    home.items.map(({ id, title, serverId }) => ({ id, title, serverId })),
+    [{ id: 'film', title: 'Film', serverId: 'folders:local' }],
+  );
+  assert.equal(scan.mock.callCount(), 0);
+
+  const [listing, shelves] = await Promise.all([provider.root.browse({ section: 'film' }), providers.shelves({})]);
+  assert.equal(scan.mock.callCount(), 1, 'browsing and Recently added share the cold scan');
+  assert.deepEqual(
+    listing.items.map(item => item.title),
+    ['Alien'],
+  );
+  assert.deepEqual(
+    shelves.recentlyAdded.map(item => item.title),
+    ['Alien'],
   );
 });
 
