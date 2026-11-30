@@ -1158,6 +1158,26 @@ export function computeCanvasTargetSize(srcW, srcH, viewportW, viewportH, scalin
  *   scalingMode?: 'high'|'standard',
  * }} [options]
  */
+/**
+ * Whether a frame carries an HDR (PQ or HLG) signal. Only these frames use the HDR canvas;
+ * SDR frames stay on the sRGB canvas even when HDR output is enabled.
+ * @param {{hdrKind?: string, hdr?: boolean, doviProfile?: number}} [colorMeta]
+ * @param {any} [rpuMeta]
+ */
+export function isHdrSignal(colorMeta = {}, rpuMeta = null) {
+  const hdrKind = String(colorMeta?.hdrKind || 'sdr').toLowerCase();
+  const doviProfile = Number(colorMeta?.doviProfile || rpuMeta?.profile || 0) || null;
+  const isDoviP5 = hdrKind === 'dovi-p5' || doviProfile === 5 || rpuMeta?.mapping?.mappingColorSpace === 1;
+  return (
+    hdrKind === 'hlg' ||
+    hdrKind === 'dovi-hlg' ||
+    isDoviP5 ||
+    Boolean(colorMeta?.hdr) ||
+    hdrKind === 'hdr10' ||
+    hdrKind === 'dovi-hdr10'
+  );
+}
+
 export function computeTonemapUniforms(colorMeta = {}, rpuMeta = null, options = {}) {
   const targetHdr = Boolean(options.targetHdr);
   const rangeAlreadyExpanded = Boolean(options.rangeAlreadyExpanded);
@@ -1805,6 +1825,14 @@ vec3 perceptualGamutMapBt709(vec3 rgb) {
   return clamp(oklabToLinearBt709(vec3(L, a * lo, b * lo)), 0.0, 1.0);
 }
 
+// Extended sRGB transfer (sign-preserving): the 'display-p3' extended canvas decodes with it.
+vec3 encodeExtendedSrgb(vec3 c) {
+  vec3 a = abs(c);
+  vec3 lo = a * 12.92;
+  vec3 hi = 1.055 * pow(a, vec3(1.0 / 2.4)) - 0.055;
+  return sign(c) * mix(lo, hi, greaterThan(a, vec3(0.0031308)));
+}
+
 vec3 softClipP3Hdr(vec3 rgb) {
   float luma = dot(rgb, vec3(0.22897456, 0.69173852, 0.07928691));
   float minComp = min(min(rgb.r, rgb.g), rgb.b);
@@ -1909,7 +1937,7 @@ void main() {
   );
 
   if (uTargetHdr == 1) {
-    fragColor = vec4(softClipP3Hdr(outLinear), 1.0);
+    fragColor = vec4(encodeExtendedSrgb(softClipP3Hdr(outLinear)), 1.0);
     return;
   }
 
@@ -2336,6 +2364,14 @@ fn perceptualGamutMapBt709(rgb: vec3<f32>) -> vec3<f32> {
   return clamp(oklabToLinearBt709(vec3<f32>(L, a * lo, b * lo)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Extended sRGB transfer (sign-preserving): the 'display-p3' extended canvas decodes with it.
+fn encodeExtendedSrgb(c: vec3<f32>) -> vec3<f32> {
+  let a = abs(c);
+  let lo = a * 12.92;
+  let hi = 1.055 * pow(a, vec3<f32>(1.0 / 2.4)) - 0.055;
+  return sign(c) * select(lo, hi, a > vec3<f32>(0.0031308));
+}
+
 fn softClipP3Hdr(rgbIn: vec3<f32>) -> vec3<f32> {
   var rgb = rgbIn;
   let luma = dot(rgb, vec3<f32>(0.22897456, 0.69173852, 0.07928691));
@@ -2440,7 +2476,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   );
 
   if (u.targetHdr == 1u) {
-    return vec4<f32>(softClipP3Hdr(outLin), 1.0);
+    return vec4<f32>(encodeExtendedSrgb(softClipP3Hdr(outLin)), 1.0);
   }
 
   outLin = perceptualGamutMapBt709(outLin);
@@ -2479,14 +2515,27 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
   let peakResetPending = true;
 
   let hdrConfigured = false;
+  // HDR output last asked for (the canvas may have refused it); frames decide, not the setting alone.
+  let hdrRequested = false;
+  function configureSdrCanvas() {
+    try {
+      if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'srgb';
+      if (typeof gl.drawingBufferStorage === 'function') {
+        gl.drawingBufferStorage(gl.RGBA8, canvas.width || 2, canvas.height || 2);
+      }
+      if (typeof canvas.configureHighDynamicRange === 'function') {
+        canvas.configureHighDynamicRange({ mode: 'default' });
+      }
+    } catch {}
+  }
   function configureCanvasHdr(wantHdr) {
+    const wasHdr = hdrConfigured;
+    hdrRequested = Boolean(wantHdr);
     hdrConfigured = false;
     if (wantHdr) {
       try {
-        if ('drawingBufferColorSpace' in gl) {
-          gl.drawingBufferColorSpace = 'display-p3';
-        }
         if (typeof gl.drawingBufferStorage === 'function' && gl.getExtension('EXT_color_buffer_half_float')) {
+          if ('drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'display-p3';
           gl.drawingBufferStorage(gl.RGBA16F, canvas.width || 2, canvas.height || 2);
           if (typeof canvas.configureHighDynamicRange === 'function') {
             canvas.configureHighDynamicRange({ mode: 'extended' });
@@ -2497,8 +2546,8 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
         hdrConfigured = false;
       }
     }
+    if (!hdrConfigured && (wasHdr || wantHdr)) configureSdrCanvas();
   }
-  configureCanvasHdr(initialTargetHdr);
 
   const compile = (type, src) => {
     const sh = gl.createShader(type);
@@ -2700,7 +2749,8 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
       return Boolean(peakPipeline && videoOptions.peakDetect);
     },
     setTargetHdr(wantHdr) {
-      configureCanvasHdr(wantHdr);
+      // Turning HDR on waits for an HDR frame; turning it off applies now.
+      if (!wantHdr && hdrRequested) configureCanvasHdr(false);
     },
     setVideoOptions(opts = {}) {
       const prevPeak = videoOptions.peakDetect;
@@ -2720,10 +2770,13 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
       const target = computeCanvasTargetSize(srcW, srcH, viewportW, viewportH, videoOptions.scalingMode);
       const w = target.width;
       const h = target.height;
+      wantHdr = Boolean(wantHdr) && isHdrSignal(colorMeta, rpuMeta);
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
-        if (wantHdr) configureCanvasHdr(true);
+        if (hdrRequested || wantHdr) configureCanvasHdr(wantHdr);
+      } else if (wantHdr !== hdrRequested) {
+        configureCanvasHdr(wantHdr);
       }
 
       const wrapped = wrapFramePreventingSdrClamp(rawFrame, colorMeta);
@@ -2967,7 +3020,10 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
 
   let currentFormat = globalThis.navigator.gpu.getPreferredCanvasFormat?.() || 'bgra8unorm';
   let hdrConfigured = false;
+  // HDR output last asked for (the context may have refused it); frames decide, not the setting alone.
+  let hdrRequested = false;
   function configureContext(wantHdr) {
+    hdrRequested = Boolean(wantHdr);
     hdrConfigured = false;
     if (wantHdr) {
       try {
@@ -2992,7 +3048,7 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
       alphaMode: 'opaque',
     });
   }
-  configureContext(initialTargetHdr);
+  configureContext(false);
 
   const shaderModule = probeModule;
   const pipelines = new Map();
@@ -3083,8 +3139,9 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
       return Boolean(canPeakCompute && videoOptions.peakDetect);
     },
     setTargetHdr(wantHdr) {
-      if (Boolean(wantHdr) !== hdrConfigured) {
-        configureContext(wantHdr);
+      // Turning HDR on waits for an HDR frame; turning it off applies now.
+      if (!wantHdr && hdrRequested) {
+        configureContext(false);
         bindGroup = null;
       }
     },
@@ -3106,9 +3163,13 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
       const target = computeCanvasTargetSize(srcW, srcH, viewportW, viewportH, videoOptions.scalingMode);
       const w = target.width;
       const h = target.height;
+      wantHdr = Boolean(wantHdr) && isHdrSignal(colorMeta, rpuMeta);
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
+        configureContext(wantHdr);
+        bindGroup = null;
+      } else if (wantHdr !== hdrRequested) {
         configureContext(wantHdr);
         bindGroup = null;
       }

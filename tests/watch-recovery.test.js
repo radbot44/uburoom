@@ -1074,3 +1074,32 @@ test('grant recovery fences expired decoders by fresh viewer lane, budget, quali
     'room change clears pending grant recovery',
   );
 });
+
+test('ending a stream hold releases surviving players so seeks and fetching resume', async t => {
+  const delivery = require('../web/watch/delivery.js');
+  const calls = [];
+  const context = mountModule(delivery, {
+    ubuplayer: { hold: held => calls.push(['ubu', held]) },
+    av1: { hold: held => calls.push(['av1', held]) },
+    hls: { startLoad: at => calls.push(['hls', at]) },
+    expected: () => 42,
+    time: { clearTimeout() {}, mono: () => 0 },
+  });
+  t.after(context.restore);
+  // A seek or pause cancels the hold: the current stream keeps playing and must load again.
+  context.view.heldStream = { next: { format: 'hls' } };
+  context.api.dropHeldStream();
+  assert.deepEqual(calls, [
+    ['av1', false],
+    ['ubu', false],
+    ['hls', 42],
+  ]);
+  // An adopted stream may reuse the player in place, so it is released too; HLS is replaced, not resumed.
+  calls.length = 0;
+  context.view.heldStream = { next: { format: 'file' } };
+  context.api.dropHeldStream(true);
+  assert.deepEqual(calls, [
+    ['av1', false],
+    ['ubu', false],
+  ]);
+});

@@ -803,7 +803,7 @@ export function mount(host, deps) {
         void activeUbu
           .setSource(swapInput, inPlaceUbu.options, (message, error) => inPlaceUbu.onError(message, error, activeUbu))
           .catch(err => activeUbu.fail(err));
-        deps.watchFrames();
+        deps.restartFrameWatch();
       } else {
         if (!mediaChanged) deps.holdLastFrame();
         deps.clearPlayer('state-change', !mediaChanged, preserveChoppiness);

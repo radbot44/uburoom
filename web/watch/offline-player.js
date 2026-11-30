@@ -188,6 +188,19 @@ export function mount(doc, deps) {
               deps.applyAudioMode?.();
               deps.renderTracks?.();
             },
+            // Embedded subtitles render the same way as a local file in a room.
+            onSubtitleInit: subMsg => {
+              void deps.captions?.setLocalSubtitle({
+                key: `offline:${record.localId}:${subMsg.subtitleId}`,
+                format: subMsg.format,
+                data: subMsg.header,
+                fonts: subMsg.fonts,
+                pushStream: subMsg.format === 'pgs',
+              });
+            },
+            onSubtitleReset: () => deps.captions?.resetLocalRenderer?.(),
+            onSubtitleCues: cues => deps.captions?.appendLocalCues(cues),
+            onSubtitleData: (_fmt, bytes) => void deps.captions?.appendLocalData(bytes),
           },
         ),
     );
@@ -243,7 +256,7 @@ export function mount(doc, deps) {
       state.state.position = target;
     } else if (action === 'media.seek.relative') {
       const current = Number.isFinite(ubu.currentTime) ? ubu.currentTime : state.state.position || 0;
-      const target = Math.max(0, Math.min(state.state.duration || 0, current + (Number(args.delta) || 0)));
+      const target = Math.max(0, Math.min(state.state.duration || 0, current + (Number(args.seconds) || 0)));
       ubu.currentTime = target;
       state.state.position = target;
     } else if (action === 'media.volume.set') {
@@ -259,16 +272,24 @@ export function mount(doc, deps) {
       state.state.muted = nextMuted;
       deps.savePlayerPreferences?.({ muted: nextMuted });
     } else if (action === 'media.tracks.set') {
-      if (args.audio) {
-        state.tracks.audioId = args.audio;
-        state.tracks.audioChoice = args.audio;
-        ubu.selectAudio?.(args.audio);
+      // The tracks menu sends the same arguments as for a room.
+      if (args.audioId !== undefined) {
+        const audio = state.tracks.audio || [];
+        const audioId = args.audioId === 'auto' ? (audio.find(a => a.default) || audio[0])?.id : String(args.audioId);
+        if (audioId) {
+          state.tracks.audioId = audioId;
+          state.tracks.audioChoice = args.audioId;
+          ubu.selectAudio?.(audioId);
+        }
       }
-      if (args.subtitle !== undefined) {
-        state.tracks.subtitleId = args.subtitle === 'off' ? undefined : args.subtitle;
-        state.tracks.subtitleChoice = args.subtitle || 'off';
-        deps.renderTracks?.();
+      if (args.subtitleId !== undefined) {
+        const subtitleId = args.subtitleId && args.subtitleId !== 'off' ? String(args.subtitleId) : undefined;
+        state.tracks.subtitleId = subtitleId;
+        state.tracks.subtitleChoice = subtitleId || 'off';
+        ubu.selectSubtitle?.(subtitleId || null);
+        if (!subtitleId) await deps.captions?.setLocalSubtitle(null);
       }
+      deps.renderTracks?.();
     }
     updateTimeline();
     return { status: 'applied' };

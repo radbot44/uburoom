@@ -41,6 +41,10 @@ export class UbuPlayerAudioCore {
     this.writtenTotal = 0; // Monotonic frames written since last reset
     this.baseMediaSample = 0; // Media timeline sample corresponding to writtenTotal === 0
     this.hasBaseSample = false;
+    // PCM that arrived while the ring was full, in arrival order; written as the ring drains.
+    /** @type {{sources: (Float32Array|null)[], startSample: number|undefined, frames: number}[]} */
+    this.pending = [];
+    this.pendingFrames = 0;
     this.playing = false;
     this.playbackRate = 1.0;
     this.volume = 1.0;
@@ -93,6 +97,8 @@ export class UbuPlayerAudioCore {
     this.writtenTotal = 0;
     this.baseMediaSample = Math.max(0, Math.round(mediaSample));
     this.hasBaseSample = Number.isFinite(mediaSample) && mediaSample >= 0;
+    this.pending = [];
+    this.pendingFrames = 0;
     this.eof = false;
     this.eofNotified = false;
     this.seekGen = seekGen;
@@ -140,7 +146,10 @@ export class UbuPlayerAudioCore {
   }
 
   get bufferedSeconds() {
-    return (this.availableFrames + (this.fifoFrames + this.limiterDelayFrames) * this.playbackRate) / this.sampleRate;
+    return (
+      (this.availableFrames + this.pendingFrames + (this.fifoFrames + this.limiterDelayFrames) * this.playbackRate) /
+      this.sampleRate
+    );
   }
 
   setRate(rate) {
@@ -200,11 +209,53 @@ export class UbuPlayerAudioCore {
   push(chunks, startSample) {
     const frames = chunks?.[0]?.length || 0;
     if (!frames) return 0;
-    let sources = [];
+    const sources = [];
     for (let c = 0; c < this.channels; c++) {
       const src = chunks[c];
       sources.push(src?.length === frames ? src : null);
     }
+    this.eof = false;
+    this.eofNotified = false;
+    this.pending.push({ sources, startSample: Number.isFinite(startSample) ? startSample : undefined, frames });
+    this.pendingFrames += frames;
+    return this.drainPending();
+  }
+
+  /**
+   * Move queued PCM into the ring while it has room, in arrival order. PCM never overwrites
+   * unread frames or the WSOLA search margin behind the read head; it waits here instead.
+   * @returns {number} frames written to the ring
+   */
+  drainPending() {
+    let written = 0;
+    while (this.pending.length) {
+      const item = this.pending[0];
+      const { count, used } = this.writeChunk(item.sources, item.frames, item.startSample);
+      written += count;
+      if (used >= item.frames) {
+        this.pending.shift();
+        this.pendingFrames -= item.frames;
+        continue;
+      }
+      if (used > 0) {
+        item.sources = item.sources.map(src => (src ? src.subarray(used) : null));
+        item.frames -= used;
+        if (item.startSample !== undefined) item.startSample += used;
+        this.pendingFrames -= used;
+      }
+      break;
+    }
+    return written;
+  }
+
+  /**
+   * Write as much of one chunk as fits.
+   * @param {(Float32Array|null)[]} sources
+   * @param {number} frames
+   * @param {number|undefined} startSample
+   * @returns {{count: number, used: number}} frames written, and source frames consumed (written or dropped as overlap)
+   */
+  writeChunk(sources, frames, startSample) {
     let offset = 0;
     let fadeIncoming = false;
     if (!this.hasBaseSample && Number.isFinite(startSample)) {
@@ -217,7 +268,7 @@ export class UbuPlayerAudioCore {
       const expectedWriteSample = this.baseMediaSample + this.writtenTotal;
       const delta = Math.round(startSample) - expectedWriteSample;
       if (delta > 2) {
-        const gapFrames = Math.min(delta, Math.max(0, this.capacity - this.availableFrames));
+        const gapFrames = Math.min(delta, this.freeFrames);
         if (gapFrames > 0) {
           // Taper trailing samples before silence to avoid step clicks
           const fadeOut = Math.min(64, this.availableFrames);
@@ -230,14 +281,16 @@ export class UbuPlayerAudioCore {
           this.writeZeroFrames(gapFrames);
           fadeIncoming = true;
         }
+        // The rest of the gap (if the ring filled) is written on a later drain.
+        if (gapFrames < delta) return { count: 0, used: 0 };
       } else if (delta < -2) {
         offset = Math.min(frames, -delta);
-        if (offset >= frames) return 0;
+        if (offset >= frames) return { count: 0, used: frames };
         sources = sources.map(src => (src ? src.subarray(offset) : null));
       }
     }
-    const count = Math.min(frames - offset, this.capacity - this.availableFrames);
-    if (count <= 0) return 0;
+    const count = Math.min(frames - offset, this.freeFrames);
+    if (count <= 0) return { count: 0, used: offset };
     const writeStartTotal = this.writtenTotal;
     const firstPart = Math.min(count, this.capacity - this.writeIndex);
     const rem = count - firstPart;
@@ -262,9 +315,7 @@ export class UbuPlayerAudioCore {
     }
     this.writeIndex = (this.writeIndex + count) % this.capacity;
     this.writtenTotal += count;
-    this.eof = false;
-    this.eofNotified = false;
-    return count;
+    return { count, used: offset + count };
   }
 
   sampleRing(channel, absIndex) {
@@ -306,7 +357,9 @@ export class UbuPlayerAudioCore {
     const center = Math.round(this.readPos);
     let bestOffset = 0;
     if (this.wsolaPrimed && avail >= this.wsolaWindow + this.wsolaSearch) {
-      const minDelta = Math.max(-this.wsolaSearch, Math.floor(this.readPos) - center);
+      // Search both sides of the nominal position. Frames behind the read head stay intact
+      // because writes keep a 2x search margin free (freeFrames); never reach past the oldest kept frame.
+      const minDelta = Math.max(-this.wsolaSearch, Math.max(0, this.writtenTotal - this.capacity) - center);
       const maxDelta = Math.min(this.wsolaSearch, this.writtenTotal - this.wsolaWindow - center);
       let bestScore = -Infinity;
       // Step by 2 samples for fast coarse match, then refine +/-1 around winner
@@ -464,6 +517,7 @@ export class UbuPlayerAudioCore {
   render(outs) {
     const frames = outs[0].length;
     for (const out of outs) out.fill(0);
+    if (this.pending.length) this.drainPending();
     if (!this.playing) return { rendered: 0, underrun: false, ended: false };
 
     const gain = this.muted ? 0 : this.volume;
@@ -508,6 +562,7 @@ export class UbuPlayerAudioCore {
       this.eof &&
       take < frames &&
       this.availableFrames === 0 &&
+      this.pendingFrames === 0 &&
       this.fifoFrames === 0 &&
       this.limiterDelayFrames > 0
     ) {
@@ -523,6 +578,7 @@ export class UbuPlayerAudioCore {
     const ended =
       this.eof &&
       this.availableFrames === 0 &&
+      this.pendingFrames === 0 &&
       this.fifoFrames === 0 &&
       this.limiterDelayFrames === 0 &&
       totalOut < frames;
@@ -635,6 +691,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         eofDrained:
           this.core.eof &&
           this.core.availableFrames === 0 &&
+          this.core.pendingFrames === 0 &&
           this.core.fifoFrames === 0 &&
           this.core.limiterDelayFrames === 0,
         seekGen: this.core.seekGen,

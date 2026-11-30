@@ -331,6 +331,11 @@ export function mount(host, deps) {
     const client = hold.client;
     hold.client = undefined;
     client?.destroy();
+    // The hold is over either way: a player that survives it (kept, or reused for the
+    // adopted stream) must fetch and seek again.
+    store.stream.av1?.hold(false);
+    store.stream.ubuplayer?.hold(false);
+    if (!adopt) store.stream.hls?.startLoad(deps.expected());
     return hold;
   }
   function releaseStream(end = 'ready') {

@@ -106,6 +106,25 @@ export function discreteFilterDescription(layout, mode, sampleRate) {
   return `${base},${pan},${compressor}`;
 }
 
+/**
+ * Filter graph for a stereo track played on a surround worklet node. That node feeds the speakers
+ * directly, past the page's stereo Dialogue/Night chain, so its compression happens here with the
+ * chain's settings (-20 dB 4:1 or -28 dB 12:1). The vendored libav has no equalizer filter, so
+ * Dialogue here lacks the chain's 2.5 kHz speech lift.
+ * @param {string} mode
+ * @param {number} sampleRate
+ */
+export function stereoBypassFilterDescription(mode, sampleRate) {
+  const base = `aresample=${sampleRate}`;
+  if (mode === 'dialogue') {
+    return `${base},acompressor=threshold=0.1:ratio=4:knee=4:attack=5:release=200:makeup=1.1:link=maximum`;
+  }
+  if (mode === 'night') {
+    return `${base},acompressor=threshold=0.0398:ratio=12:knee=8:attack=3:release=250:makeup=1.35:link=maximum`;
+  }
+  return base;
+}
+
 function defaultMaskForChannels(channels) {
   if (channels <= 1) return 0x4;
   if (channels === 2) return 0x3;
@@ -671,7 +690,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     const srcTbNum = activeAudioStream?.tbNum > 0 ? activeAudioStream.tbNum : 1;
     const srcTbDen = activeAudioStream?.tbDen > 0 ? activeAudioStream.tbDen : fRate;
     const outLayout = fCh > 2 ? activeOutputLayout() : STEREO_LAYOUT;
-    const sig = `${fRate}:${fFmt}:${fMask}:${srcTbNum}/${srcTbDen}:${audioMode}:${outSampleRate}:${outLayout}`;
+    const sig = `${fRate}:${fFmt}:${fMask}:${srcTbNum}/${srcTbDen}:${audioMode}:${outSampleRate}:${outLayout}:${deviceLayout}`;
     if (filterGraph && filterSig === sig) return;
     if (filterGraph) {
       await libav.avfilter_graph_free_js(filterGraph);
@@ -686,7 +705,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           : audioMode === 'night'
             ? `aresample=${outSampleRate}:clev=1.0:slev=0.707107:lfe_mix_level=0.5`
             : `aresample=${outSampleRate}:clev=0.707107:slev=0.707107`
-        : `aresample=${outSampleRate}`;
+        : SURROUND_LAYOUTS.has(deviceLayout)
+          ? stereoBypassFilterDescription(audioMode, outSampleRate)
+          : `aresample=${outSampleRate}`;
     const graph = await libav.ff_init_filter_graph(
       filterDesc,
       {
@@ -2154,6 +2175,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       if (Number.isFinite(msg.audioGen)) audioGen = msg.audioGen;
       if (Number.isFinite(msg.subGen)) subGen = msg.subGen;
       audioPort?.postMessage({ type: 'reset', seekGen, audioGen });
+      // Frame counts are per source: stale counts would hide a new source that decodes no video.
+      totalVideoFrames = 0;
+      droppedVideoFrames = 0;
       void enqueue(async () => {
         try {
           await resetMediaSource();

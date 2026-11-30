@@ -32,9 +32,13 @@ class uburoomAV1 {
     video.src = this.objectUrl;
   }
   // The next stream is loading elsewhere: play what is buffered and fetch no more.
-  hold() {
-    this.held = true;
-    this.request?.abort();
+  // hold(false) ends the hold and resumes fetching.
+  hold(held = true) {
+    const next = Boolean(held);
+    if (this.held === next) return;
+    this.held = next;
+    if (next) this.request?.abort();
+    else this.restart();
   }
   restart() {
     this.seekVersion++;

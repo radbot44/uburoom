@@ -204,7 +204,8 @@ export class HybridRangeReader {
   hasChunk(chunkIdx) {
     if (!Number.isInteger(chunkIdx) || chunkIdx < 0) return false;
     const localBytes = Number(this.getLocalBytes?.()) || 0;
-    const chunkEnd = this.size > 0 ? Math.min(this.size, (chunkIdx + 1) * HTTP_CHUNK_BYTES) : (chunkIdx + 1) * HTTP_CHUNK_BYTES;
+    const chunkEnd =
+      this.size > 0 ? Math.min(this.size, (chunkIdx + 1) * HTTP_CHUNK_BYTES) : (chunkIdx + 1) * HTTP_CHUNK_BYTES;
     if (chunkIdx * HTTP_CHUNK_BYTES < localBytes && chunkEnd <= localBytes) return true;
     return typeof this.fallback?.hasChunk === 'function' ? this.fallback.hasChunk(chunkIdx) : false;
   }
@@ -835,7 +836,8 @@ export class UbuPlayer {
   }
 
   createReader(input) {
-    if (typeof input?.readerFactory === 'function') return this.attachReaderEvict(input.readerFactory(this.abort.signal));
+    if (typeof input?.readerFactory === 'function')
+      return this.attachReaderEvict(input.readerFactory(this.abort.signal));
     if (input?.reader) return this.attachReaderEvict(input.reader);
     if (input?.file) return new BlobRangeReader(input.file);
     return new HttpRangeReader(input.url, {
@@ -867,7 +869,7 @@ export class UbuPlayer {
    */
   async setSource(input, nextOptions = {}, nextOnError) {
     if (this.destroyed) return;
-    if (typeof nextOnError === 'function') this.onError = nextOnError;
+    if (typeof nextOnError === 'function') this.failed = nextOnError;
     this.input = input;
     this.options = { ...this.options, ...nextOptions };
     if (nextOptions.duration !== undefined) {
@@ -893,6 +895,8 @@ export class UbuPlayer {
     this._ended = false;
     this._seeking = true;
     this.seekFrameReady = false;
+    this.totalVideoFrames = 0;
+    this.droppedVideoFrames = 0;
     this.workletClockValid = false;
     this.workletBufferedSeconds = 0;
     this.underrunWaiting = false;
@@ -1261,6 +1265,7 @@ export class UbuPlayer {
         try {
           workerAudioPort?.close?.();
         } catch {}
+        claimedWorker?.terminate?.();
         return null;
       }
       let offscreen = null;
@@ -1294,6 +1299,8 @@ export class UbuPlayer {
 
     // Boot AudioWorklet, OffscreenCanvas, and Worker concurrently with probing.
     const enginePromise = this.ensureEngine(claimed ? claimed.worker : null);
+    // A probe that fails or is superseded returns before awaiting the engine; its failure is not news then.
+    enginePromise.catch(() => {});
 
     if (!claimed) {
       const probed = await this.reader.probe();
@@ -2030,6 +2037,11 @@ export class UbuPlayer {
     this.reader?.abort();
     this.frameCallbacks.clear();
     this.listeners.clear();
+    // An engine built but never handed to the worker still holds the PCM port.
+    try {
+      this._pendingEngine?.workerAudioPort?.close?.();
+    } catch {}
+    this._pendingEngine = null;
     this.disconnectWorkletNode();
     if (this.claimedDestination && this.audioContext) {
       releaseDestination(this.audioContext);

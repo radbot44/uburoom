@@ -70,7 +70,10 @@ export function mount(host, deps) {
     )
       void deps.proxyDirectFile();
   });
+  /** Run exactly one frame-callback loop: a second call replaces the pending callback. */
   function watchFrames() {
+    if (store.player.frameCallback !== undefined) deps.surface.cancelFrame(store.player.frameCallback);
+    store.player.frameCallback = undefined;
     if (!deps.surface.supportsFrameCallback()) return;
     const decoder = store.stream.ubuplayer || store.stream.av1;
     store.player.frameCallback = deps.surface.requestFrame((now, metadata) => {
@@ -321,6 +324,19 @@ export function mount(host, deps) {
       store.player.lastFrameCheckAt = undefined;
     }
   }
+  /** Forget decoded-frame evidence from the previous source, so the no-video watchdog judges the new one. */
+  function resetFrameEvidence() {
+    store.player.frameStartedAt = undefined;
+    store.player.noFramePlayingMs = 0;
+    store.player.lastFrameCheckAt = undefined;
+    store.player.videoFrames = 0;
+    deps.time.presentation.reset();
+  }
+  /** Restart frame watching for a source swapped into the existing player. */
+  function restartFrameWatch() {
+    resetFrameEvidence();
+    watchFrames();
+  }
   function clearPlayer(reason, preserveSubtitles = false, preserveChoppiness = false) {
     if (reason === 'leave' || reason === 'logout') deps.forgetLocalFileRecovery?.();
     if (reason !== 'state-change') {
@@ -391,11 +407,7 @@ export function mount(host, deps) {
     store.stream.hlsNativeErrorTimer = undefined;
     store.stream.hlsRecoveryCount = 0;
     $('acceleration-help').hidden = true;
-    store.player.frameStartedAt = undefined;
-    store.player.noFramePlayingMs = 0;
-    store.player.lastFrameCheckAt = undefined;
-    store.player.videoFrames = 0;
-    deps.time.presentation.reset();
+    resetFrameEvidence();
     deps.dropVolume();
     deps.youtube?.destroy();
     deps.video.pause();
@@ -643,6 +655,7 @@ export function mount(host, deps) {
     unavailable,
     unlockLocal,
     viewerClient,
+    restartFrameWatch,
     watchFrames,
   };
 }

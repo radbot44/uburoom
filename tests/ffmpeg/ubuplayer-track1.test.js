@@ -709,6 +709,7 @@ test('Track 1 Regression Suite', async t => {
         options: {},
         workletNode: { port: { postMessage: m => postedWorklet.push(m) } },
         worker: { postMessage: m => postedWorker.push(m) },
+        bufferBudget: ubuMod.ubuPlayerBufferBudget(8),
         audioContext: {
           state: 'running',
           sampleRate: 48000,
@@ -1058,7 +1059,8 @@ test('Track 1 Regression Suite', async t => {
           abort() {},
         },
         async initAudioEngine() {
-          await new Promise(r => setTimeout(r, 15));
+          // Finishes after destroy() at 20 ms; the probe runs alongside it and finishes first.
+          await new Promise(r => setTimeout(r, 30));
           return {
             close() {
               portClosed = true;
@@ -1076,4 +1078,49 @@ test('Track 1 Regression Suite', async t => {
       assert.equal(portClosed, true, 'start() must close MessageChannel port if destroyed during initAudioEngine');
     },
   );
+});
+
+test('stereo tracks on a surround worklet node get Dialogue and Night in the worker, since that node bypasses the page chain', async t => {
+  const repoRoot = path.resolve(__dirname, '../..');
+  const workerMod = await import(pathToFileURL(path.join(repoRoot, 'web/ubuplayer-worker.js')).href);
+  const fixtures = await import(pathToFileURL(path.join(repoRoot, 'tests/helpers/ubuplayer-fixtures.mjs')).href);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ubu-stereo-bypass-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
+
+  async function decode(mode, outputLayout) {
+    const left = [];
+    await new Promise((resolve, reject) => {
+      const eng = workerMod.createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+        } else if (msg.type === 'audioPcm') {
+          if (msg.channels[0]?.length) left.push(msg.channels[0]);
+          if (msg.eof) void eng.cleanup().then(resolve);
+        } else if (msg.type === 'error') {
+          void eng.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, mockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: buf.length, audioMode: mode, outputLayout, aheadSeconds: 5, canvas: {} });
+    });
+    let sum = 0;
+    let n = 0;
+    for (const chunk of left) for (const v of chunk) ((sum += v * v), n++);
+    return { rms: Math.sqrt(sum / Math.max(1, n)), frames: n };
+  }
+
+  const surround51 = 0x60f;
+  const plain = await decode('normal', surround51);
+  const night = await decode('night', surround51);
+  const dialogue = await decode('dialogue', surround51);
+  assert.ok(plain.frames > 0 && night.frames > 0 && dialogue.frames > 0, 'every mode decodes');
+  assert.ok(
+    Math.abs(night.rms - plain.rms) / plain.rms > 0.02,
+    `Night changes the stereo track (${plain.rms} vs ${night.rms})`,
+  );
+  assert.ok(Math.abs(dialogue.rms - plain.rms) / plain.rms > 0.02, 'Dialogue changes the stereo track');
+  // On a stereo node the page chain does this work, so the worker leaves the track alone.
+  const stereoNight = await decode('night', 0x3);
+  assert.ok(Math.abs(stereoNight.rms - plain.rms) / plain.rms < 1e-3, 'no double processing through the chain');
 });

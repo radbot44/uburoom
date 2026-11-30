@@ -191,6 +191,38 @@ test('uburoomSubtitles.setOffset updates renderer offset and checks windowed sub
   }
 });
 
+test('embedded local subtitle packets that arrive while the renderer loads are played in order', async () => {
+  const { video } = createFakeTrackEnv();
+  const originalCreate = subtitleRenderers.create;
+  let finishLoad;
+  const appended = [];
+  try {
+    Object.assign(subtitleRenderers, {
+      create: () =>
+        new Promise(resolve => {
+          finishLoad = () =>
+            resolve({
+              offset() {},
+              append: async bytes => appended.push(bytes[0]),
+              reset() {},
+              destroy() {},
+            });
+        }),
+    });
+    const subs = new uburoomSubtitles(video, () => {});
+    const loading = subs.setLocalSubtitle({ key: 'local-ass', format: 'ass', data: new Uint8Array(1) });
+    // The demuxer emits the opening packets before the WASM renderer is ready.
+    await subs.appendLocalData(new Uint8Array([1]));
+    await subs.appendLocalData(new Uint8Array([2]));
+    finishLoad();
+    await loading;
+    await subs.appendLocalData(new Uint8Array([3]));
+    assert.deepEqual(appended, [1, 2, 3]);
+  } finally {
+    subtitleRenderers.create = originalCreate;
+  }
+});
+
 test('subtitle offset store persists per (mediaId, track), deletes zeros, and evicts LRU past 100 entries', () => {
   const storage = memoryStorage();
   const store = createSubtitleOffsetStore(storage, 100);

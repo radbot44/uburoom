@@ -180,6 +180,46 @@ test('UbuPlayerAudioCore keeps 5.1 channels discrete through WSOLA stretching an
   assert.ok(Math.abs(out[5][i] / out[2][i] - 0.25) < 1e-6, 'surround keeps its level relative to the centre');
 });
 
+test('UbuPlayerAudioCore queues PCM beyond ring capacity instead of replacing it with silence', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const sr = 8000;
+  const core = new UbuPlayerAudioCore({ sampleRate: sr, channels: 1, capacityFrames: sr * 2 });
+  core.reset(0, { seekGen: 1, audioGen: 1 });
+  // One low-bitrate demux batch can decode to more audio than the ring holds: send 3 s, then 1 s more.
+  const ramp = (start, frames) => Float32Array.from({ length: frames }, (_, i) => 0.1 + ((start + i) % 100) / 1000);
+  core.push([ramp(0, sr * 3)], 0);
+  core.push([ramp(sr * 3, sr)], sr * 3);
+  assert.ok(Math.abs(core.bufferedSeconds - 4) < 0.01, 'queued PCM counts as buffered, so the worker stops reading');
+  core.playing = true;
+  const out = new Float32Array(sr * 4);
+  for (let off = 0; off < out.length; off += 128) core.render([out.subarray(off, off + 128)]);
+  const delay = core.limiterLookahead;
+  for (let i = 0; i + delay < out.length; i += 97) {
+    const want = 0.1 + (i % 100) / 1000;
+    assert.ok(Math.abs(out[i + delay] - want) < 1e-6, `frame ${i} plays the pushed sample, not silence`);
+  }
+  assert.equal(core.pendingFrames, 0);
+});
+
+test('UbuPlayerAudioCore WSOLA searches behind the nominal read position as well as ahead', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const sr = 48000;
+  const core = new UbuPlayerAudioCore({ sampleRate: sr, channels: 1 });
+  core.reset(0, { seekGen: 1, audioGen: 1 });
+  core.push([Float32Array.from({ length: sr * 2 }, (_, i) => Math.sin((2 * Math.PI * 150 * i) / sr))], 0);
+  core.setRate(1.04);
+  core.playing = true;
+  const offsets = [];
+  const match = core.matchScore.bind(core);
+  core.matchScore = cand => {
+    offsets.push(cand - Math.round(core.readPos));
+    return match(cand);
+  };
+  const out = new Float32Array(sr);
+  for (let off = 0; off < out.length; off += 128) core.render([out.subarray(off, off + 128)]);
+  assert.ok(Math.min(...offsets) <= -core.wsolaSearch + 2, 'candidates reach the full backward search window');
+});
+
 test('createUbuPlayerAdapter and UbuPlayerAudioCore provide pitch-preserved WSOLA sync and start-delay telemetry', async () => {
   const workletMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const { UbuPlayerAudioCore } = workletMod;
@@ -2632,4 +2672,38 @@ test('UbuPlayer scales buffer budgets by device memory and tracks truthful multi
   reader.setMaxChunks(1);
   assert.equal(reader.hasChunk(5), false);
   assert.equal(reader.hasChunk(9), true);
+});
+
+test('offline playback applies transport-bar relative seeks and tracks-menu track changes', async t => {
+  const offlineMod = require('../web/watch/offline-player.js');
+  const calls = [];
+  const ubu = {
+    currentTime: 100,
+    selectAudio: id => calls.push(['audio', id]),
+    selectSubtitle: id => calls.push(['subtitle', id]),
+  };
+  const context = mountModule(offlineMod, {
+    ubuplayer: ubu,
+    state: {
+      offlineLocal: true,
+      state: { position: 100, duration: 600, paused: false },
+      tracks: { audio: [{ id: 'local-a-0' }, { id: 'local-a-1', default: true }], subtitles: [] },
+    },
+    captions: { setLocalSubtitle: spec => calls.push(['captions', spec]) },
+    time: { setInterval() {}, clearInterval() {} },
+  });
+  t.after(context.restore);
+  const run = command => context.api.executeOffline(command);
+  // The transport bar and arrow keys send `seconds`.
+  await run({ action: 'media.seek.relative', args: { seconds: -15 } });
+  assert.equal(ubu.currentTime, 85);
+  await run({ action: 'media.tracks.set', args: { mediaVersion: 1, streamVersion: 1, subtitleId: 'local-s-2' } });
+  await run({ action: 'media.tracks.set', args: { audioId: 'auto', subtitleId: 'off' } });
+  assert.deepEqual(calls, [
+    ['subtitle', 'local-s-2'],
+    ['audio', 'local-a-1'],
+    ['subtitle', null],
+    ['captions', null],
+  ]);
+  assert.equal(context.view.state.tracks.subtitleChoice, 'off');
 });

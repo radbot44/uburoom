@@ -558,6 +558,9 @@ class uburoomSubtitles {
     this.serverOffset = 0;
     this.generation = 0;
     this.key = '';
+    /** @type {Uint8Array[]} Embedded subtitle packets received while the local renderer loads. */
+    this.pendingLocalData = [];
+    this.localRendererLoading = false;
     this.track = this.video.addTextTrack('subtitles', 'uburoom subtitles');
     this.track.mode = 'disabled';
     this.cueSnapshot = null;
@@ -657,6 +660,7 @@ class uburoomSubtitles {
     this.paint();
   }
   resetLocalRenderer() {
+    this.pendingLocalData = [];
     this.renderer?.reset?.();
   }
   reset() {
@@ -666,6 +670,8 @@ class uburoomSubtitles {
     this.timer = undefined;
     this.key = '';
     this.localKey = '';
+    this.pendingLocalData = [];
+    this.localRendererLoading = false;
     this.url = undefined;
     this.cues = [];
     this.cuesByKey.clear();
@@ -717,6 +723,7 @@ class uburoomSubtitles {
         return;
       }
       this.status({ message: 'Preparing subtitles…', error: false, loading: true });
+      this.localRendererLoading = true;
       const renderer = await uburoomSubtitleRenderers.create(
         this.surface,
         spec.format,
@@ -734,14 +741,28 @@ class uburoomSubtitles {
         renderer.destroy();
         return;
       }
-      this.renderer = renderer;
       renderer.offset(this.offset || 0);
+      // Embedded packets that arrived while the renderer loaded are the opening subtitles:
+      // feed them in order (more may arrive meanwhile) before live packets go straight in.
+      while (this.pendingLocalData.length) {
+        const queued = this.pendingLocalData;
+        this.pendingLocalData = [];
+        for (const bytes of queued) await renderer.append?.(bytes);
+        if (generation !== this.generation) {
+          renderer.destroy();
+          return;
+        }
+      }
+      this.renderer = renderer;
+      this.localRendererLoading = false;
       this.setTrackMode('disabled');
       this.loaded = true;
       this.paint();
       this.status({ message: '', error: false, loading: false });
     } catch (err) {
       if (generation !== this.generation || abort.signal.aborted) return;
+      this.localRendererLoading = false;
+      this.pendingLocalData = [];
       this.status({ message: err?.message || 'Local subtitles could not load.', error: true, loading: false });
     }
   }
@@ -767,7 +788,12 @@ class uburoomSubtitles {
     else this.paint();
   }
   async appendLocalData(bytes) {
-    if (!this.localKey || !this.renderer || !bytes?.byteLength) return;
+    if (!this.localKey || !bytes?.byteLength) return;
+    if (!this.renderer) {
+      // While the renderer loads, keep the bytes for it, in order.
+      if (this.localRendererLoading) this.pendingLocalData.push(bytes);
+      return;
+    }
     await this.renderer.append?.(bytes);
   }
   update(state) {
