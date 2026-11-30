@@ -986,6 +986,76 @@
                         </div>
                         <p id="hdr-mode-hint" class="hint"></p>
                       </div>
+                      <div class="settings-field">
+                        <details id="video-advanced-settings" class="video-advanced">
+                          <summary>Advanced picture</summary>
+                          <div class="video-advanced-body">
+                            <div class="settings-field">
+                              <label for="video-tonemap">Tone mapping</label
+                              ><select id="video-tonemap" hidden>
+                                <option value="dynamic">Dynamic</option>
+                                <option value="static">Static</option>
+                              </select>
+                              <div
+                                id="video-tonemap-group"
+                                class="button-group watch-segmented"
+                                role="group"
+                                aria-label="Tone mapping"
+                              >
+                                <button type="button" class="group-button" data-value="dynamic" aria-pressed="true">
+                                  Dynamic</button
+                                ><button type="button" class="group-button" data-value="static" aria-pressed="false">
+                                  Static
+                                </button>
+                              </div>
+                              <p id="video-tonemap-hint" class="hint"></p>
+                            </div>
+                            <div class="settings-field">
+                              <label for="video-deband">Debanding</label
+                              ><select id="video-deband" hidden>
+                                <option value="auto">Auto</option>
+                                <option value="on">On</option>
+                                <option value="off">Off</option>
+                              </select>
+                              <div
+                                id="video-deband-group"
+                                class="button-group watch-segmented"
+                                role="group"
+                                aria-label="Debanding"
+                              >
+                                <button type="button" class="group-button" data-value="auto" aria-pressed="true">
+                                  Auto</button
+                                ><button type="button" class="group-button" data-value="on" aria-pressed="false">
+                                  On</button
+                                ><button type="button" class="group-button" data-value="off" aria-pressed="false">
+                                  Off
+                                </button>
+                              </div>
+                              <p id="video-deband-hint" class="hint"></p>
+                            </div>
+                            <div class="settings-field">
+                              <label for="video-scaling">Scaling</label
+                              ><select id="video-scaling" hidden>
+                                <option value="high">High</option>
+                                <option value="standard">Standard</option>
+                              </select>
+                              <div
+                                id="video-scaling-group"
+                                class="button-group watch-segmented"
+                                role="group"
+                                aria-label="Scaling"
+                              >
+                                <button type="button" class="group-button" data-value="high" aria-pressed="true">
+                                  High</button
+                                ><button type="button" class="group-button" data-value="standard" aria-pressed="false">
+                                  Standard
+                                </button>
+                              </div>
+                              <p id="video-scaling-hint" class="hint"></p>
+                            </div>
+                          </div>
+                        </details>
+                      </div>
                       <div class="personal-sync settings-field">
                         <label for="sync-correction">Sync correction</label
                         ><select id="sync-correction" aria-describedby="sync-correction-hint">

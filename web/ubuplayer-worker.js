@@ -350,6 +350,11 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let audioMode = 'normal';
   let deviceLayout = STEREO_LAYOUT;
   let targetHdr = false;
+  let peakDetect = true;
+  let debandMode = 'auto';
+  let scalingMode = 'high';
+  let viewportWidth = 0;
+  let viewportHeight = 0;
   let packetInspectMode = false;
 
   // Audio decode & resample state (direct 48 kHz Float32 PCM)
@@ -1062,6 +1067,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     audioMode = ['normal', 'dialogue', 'night'].includes(msg.audioMode) ? msg.audioMode : 'normal';
     deviceLayout = readDeviceLayout(msg);
     targetHdr = Boolean(msg.targetHdr);
+    if (typeof msg.peakDetect === 'boolean') peakDetect = msg.peakDetect;
+    if (msg.debandMode === 'on' || msg.debandMode === 'off' || msg.debandMode === 'auto') {
+      debandMode = msg.debandMode;
+    }
+    if (msg.scalingMode === 'high' || msg.scalingMode === 'standard') {
+      scalingMode = msg.scalingMode;
+    }
+    if (Number(msg.viewportWidth) > 0 && Number(msg.viewportHeight) > 0) {
+      viewportWidth = Math.round(Number(msg.viewportWidth));
+      viewportHeight = Math.round(Number(msg.viewportHeight));
+    }
     packetInspectMode = Boolean(msg.packetInspectMode);
     offscreenCanvas = msg.canvas || null;
     if (duration <= 0 && Number(msg.duration) > 0) duration = Number(msg.duration);
@@ -1078,11 +1094,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       renderer = await createRendererFn(offscreenCanvas, {
         preferWebGpu: msg.preferWebGpu !== false,
         targetHdr,
+        peakDetect,
+        debandMode,
+        scalingMode,
       });
       if (!renderer) {
         throw Object.assign(new Error('No WebGPU or WebGL2 renderer could be initialized for UbuPlayer.'), {
           kind: 'codec-unsupported',
         });
+      }
+      if (viewportWidth > 0 && viewportHeight > 0) {
+        renderer.setViewportSize?.(viewportWidth, viewportHeight);
       }
     } else if (typeof VideoDecoderCtor === 'function' && !packetInspectMode) {
       throw Object.assign(new Error('No OffscreenCanvas surface is available for UbuPlayer.'), {
@@ -2005,6 +2027,23 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       renderer?.setTargetHdr?.(targetHdr);
       return;
     }
+    if (msg.type === 'setVideoOptions') {
+      if (typeof msg.peakDetect === 'boolean') peakDetect = msg.peakDetect;
+      if (msg.debandMode === 'on' || msg.debandMode === 'off' || msg.debandMode === 'auto') {
+        debandMode = msg.debandMode;
+      }
+      if (msg.scalingMode === 'high' || msg.scalingMode === 'standard') {
+        scalingMode = msg.scalingMode;
+      }
+      renderer?.setVideoOptions?.({ peakDetect, debandMode, scalingMode });
+      return;
+    }
+    if (msg.type === 'setViewportSize') {
+      viewportWidth = Math.max(0, Math.round(Number(msg.width) || 0));
+      viewportHeight = Math.max(0, Math.round(Number(msg.height) || 0));
+      renderer?.setViewportSize?.(viewportWidth, viewportHeight);
+      return;
+    }
     if (msg.type === 'init') {
       if (ports?.[0] || msg.audioPort) attachAudioPort(ports?.[0] || msg.audioPort);
       void enqueue(async () => {
@@ -2048,6 +2087,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     }
     if (msg.type === 'seek') {
       seekGen = msg.seekGen;
+      renderer?.resetPeakState?.();
       targetUntil = Math.max(0, Number(msg.time) || 0) + (msg.aheadSeconds || aheadBudgetSeconds);
       void enqueue(async () => {
         try {

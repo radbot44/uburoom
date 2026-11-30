@@ -95,6 +95,9 @@ export function mount(host, deps) {
     audioMode: 'normal',
     audioOutput: 'auto',
     hdrMode: 'auto',
+    videoTonemap: 'dynamic',
+    videoDeband: 'auto',
+    videoScaling: 'high',
   };
   try {
     const saved = JSON.parse(localStorage.getItem(playerPreferenceKey) || 'null');
@@ -115,6 +118,12 @@ export function mount(host, deps) {
       if (['auto', 'stereo'].includes(saved.audioOutput))
         store.preferences.playerPreferences.audioOutput = saved.audioOutput;
       if (['auto', 'hdr', 'sdr'].includes(saved.hdrMode)) store.preferences.playerPreferences.hdrMode = saved.hdrMode;
+      if (['dynamic', 'static'].includes(saved.videoTonemap))
+        store.preferences.playerPreferences.videoTonemap = saved.videoTonemap;
+      if (['auto', 'on', 'off'].includes(saved.videoDeband))
+        store.preferences.playerPreferences.videoDeband = saved.videoDeband;
+      if (['high', 'standard'].includes(saved.videoScaling))
+        store.preferences.playerPreferences.videoScaling = saved.videoScaling;
       if (uburoom.validQuality(saved.quality))
         store.preferences.playerPreferences.quality = uburoom.qualityId(saved.quality);
       if (['auto', 'burn'].includes(saved.subtitleMode))
@@ -514,9 +523,67 @@ export function mount(host, deps) {
   syncButtonGroup('audio-mode', 'audio-mode-group');
   syncButtonGroup('audio-output', 'audio-output-group');
   syncButtonGroup('hdr-mode', 'hdr-mode-group');
+  syncButtonGroup('video-tonemap', 'video-tonemap-group');
+  syncButtonGroup('video-deband', 'video-deband-group');
+  syncButtonGroup('video-scaling', 'video-scaling-group');
   applySubtitleAppearance();
   applyAudioMode(store.preferences.playerPreferences.audioMode);
   renderUbuPlayerSetting();
+  function renderVideoProcessing() {
+    const prefs = store.preferences.playerPreferences;
+    const tonemap = prefs.videoTonemap === 'static' ? 'static' : 'dynamic';
+    const deband = ['auto', 'on', 'off'].includes(prefs.videoDeband) ? prefs.videoDeband : 'auto';
+    const scaling = prefs.videoScaling === 'standard' ? 'standard' : 'high';
+    if ($('video-tonemap') && $('video-tonemap').value !== tonemap) $('video-tonemap').value = tonemap;
+    if ($('video-tonemap-hint')) {
+      $('video-tonemap-hint').textContent =
+        tonemap === 'static'
+          ? 'Uses the video’s fixed peak brightness metadata.'
+          : 'Adapts HDR brightness per scene for SDR screens.';
+    }
+    if ($('video-deband') && $('video-deband').value !== deband) $('video-deband').value = deband;
+    if ($('video-deband-hint')) {
+      $('video-deband-hint').textContent =
+        deband === 'on'
+          ? 'Smooths colour banding on both HDR and SDR video.'
+          : deband === 'off'
+            ? 'Disables GPU debanding.'
+            : 'Smooths colour banding when tone mapping HDR to SDR.';
+    }
+    if ($('video-scaling') && $('video-scaling').value !== scaling) $('video-scaling').value = scaling;
+    if ($('video-scaling-hint')) {
+      $('video-scaling-hint').textContent =
+        scaling === 'standard'
+          ? 'Uses browser scaling at the video’s native resolution.'
+          : 'Sharp GPU upscaling and anti-aliased downscaling at screen resolution.';
+    }
+  }
+  function applyVideoProcessing() {
+    renderVideoProcessing();
+    const prefs = store.preferences.playerPreferences;
+    store.stream.ubuplayer?.setVideoOptions?.({
+      peakDetect: prefs.videoTonemap !== 'static',
+      debandMode: prefs.videoDeband || 'auto',
+      scalingMode: prefs.videoScaling || 'high',
+    });
+  }
+  renderVideoProcessing();
+  $('video-tonemap')?.addEventListener('change', () => {
+    const next = $('video-tonemap').value === 'static' ? 'static' : 'dynamic';
+    savePlayerPreferences({ videoTonemap: next });
+    applyVideoProcessing();
+  });
+  $('video-deband')?.addEventListener('change', () => {
+    const val = $('video-deband').value;
+    const next = val === 'on' || val === 'off' ? val : 'auto';
+    savePlayerPreferences({ videoDeband: next });
+    applyVideoProcessing();
+  });
+  $('video-scaling')?.addEventListener('change', () => {
+    const next = $('video-scaling').value === 'standard' ? 'standard' : 'high';
+    savePlayerPreferences({ videoScaling: next });
+    applyVideoProcessing();
+  });
   $('audio-output')?.addEventListener('change', () => {
     const next = $('audio-output').value === 'stereo' ? 'stereo' : 'auto';
     savePlayerPreferences({ audioOutput: next });

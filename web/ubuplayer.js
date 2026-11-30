@@ -536,6 +536,12 @@ export class UbuPlayer {
     this.audioMode = ['normal', 'dialogue', 'night'].includes(options.audioMode) ? options.audioMode : 'normal';
     this.audioOutput = options.audioOutput === 'stereo' ? 'stereo' : 'auto';
     this.targetHdr = Boolean(options.targetHdr);
+    this.peakDetect = options.peakDetect !== false;
+    this.debandMode = options.debandMode === 'on' || options.debandMode === 'off' ? options.debandMode : 'auto';
+    this.scalingMode = options.scalingMode === 'standard' ? 'standard' : 'high';
+    this.viewportObserver = null;
+    this._lastViewportW = 0;
+    this._lastViewportH = 0;
     this.surroundDialogueActive = false;
     // Layout of the worklet node and the destination it feeds; activeOutputLayout is what the
     // current track actually plays as (stereo tracks stay stereo on surround speakers).
@@ -879,6 +885,10 @@ export class UbuPlayer {
     if (offscreen) transfers.push(offscreen);
     if (workerAudioPort) transfers.push(workerAudioPort);
 
+    const vp = this.measureViewportSize();
+    this._lastViewportW = vp.width;
+    this._lastViewportH = vp.height;
+
     this.worker.postMessage(
       {
         type: claimed ? 'activate' : 'init',
@@ -887,6 +897,11 @@ export class UbuPlayer {
         audioMode: this.audioMode,
         outputLayout: this.outputLayout,
         targetHdr: this.targetHdr,
+        peakDetect: this.peakDetect,
+        debandMode: this.debandMode,
+        scalingMode: this.scalingMode,
+        viewportWidth: vp.width,
+        viewportHeight: vp.height,
         audioId: this.selectedAudioId,
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
@@ -897,6 +912,7 @@ export class UbuPlayer {
       },
       transfers,
     );
+    this.startViewportObserver();
     if (this.held) {
       this.worker.postMessage({ type: 'hold', held: true });
     }
@@ -1468,11 +1484,62 @@ export class UbuPlayer {
     );
   }
 
+  measureViewportSize() {
+    const el = this.canvasElement;
+    if (!el || typeof el.getBoundingClientRect !== 'function') return { width: 0, height: 0 };
+    const rect = el.getBoundingClientRect();
+    const dpr = Number(globalThis.devicePixelRatio) > 0 ? Number(globalThis.devicePixelRatio) : 1;
+    const width = Math.round(Math.max(0, Number(rect?.width) || 0) * dpr);
+    const height = Math.round(Math.max(0, Number(rect?.height) || 0) * dpr);
+    return { width, height };
+  }
+
+  syncViewportSize() {
+    if (this.destroyed || !this.worker) return;
+    const { width, height } = this.measureViewportSize();
+    if (width <= 0 || height <= 0) return;
+    if (width === this._lastViewportW && height === this._lastViewportH) return;
+    this._lastViewportW = width;
+    this._lastViewportH = height;
+    this.worker.postMessage({ type: 'setViewportSize', width, height });
+  }
+
+  startViewportObserver() {
+    if (this.viewportObserver || !this.canvasElement || typeof globalThis.ResizeObserver !== 'function') return;
+    try {
+      this.viewportObserver = new globalThis.ResizeObserver(() => this.syncViewportSize());
+      this.viewportObserver.observe(this.canvasElement);
+    } catch {
+      this.viewportObserver = null;
+    }
+  }
+
   setHdrTarget(wantHdr) {
     const next = Boolean(wantHdr);
     if (this.destroyed || next === this.targetHdr) return;
     this.targetHdr = next;
     this.worker?.postMessage({ type: 'setHdrTarget', targetHdr: next });
+  }
+
+  setVideoOptions(opts = {}) {
+    if (this.destroyed) return;
+    const nextPeak = typeof opts.peakDetect === 'boolean' ? opts.peakDetect : this.peakDetect;
+    const nextDeband =
+      opts.debandMode === 'on' || opts.debandMode === 'off' || opts.debandMode === 'auto'
+        ? opts.debandMode
+        : this.debandMode;
+    const nextScaling =
+      opts.scalingMode === 'high' || opts.scalingMode === 'standard' ? opts.scalingMode : this.scalingMode;
+    if (nextPeak === this.peakDetect && nextDeband === this.debandMode && nextScaling === this.scalingMode) return;
+    this.peakDetect = nextPeak;
+    this.debandMode = nextDeband;
+    this.scalingMode = nextScaling;
+    this.worker?.postMessage({
+      type: 'setVideoOptions',
+      peakDetect: this.peakDetect,
+      debandMode: this.debandMode,
+      scalingMode: this.scalingMode,
+    });
   }
 
   selectSubtitle(subtitleId) {
@@ -1500,6 +1567,12 @@ export class UbuPlayer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.stopClockSyncLoop();
+    if (this.viewportObserver) {
+      try {
+        this.viewportObserver.disconnect();
+      } catch {}
+      this.viewportObserver = null;
+    }
     if (this.audioSwitchPlayTimer) {
       clearTimeout(this.audioSwitchPlayTimer);
       this.audioSwitchPlayTimer = null;

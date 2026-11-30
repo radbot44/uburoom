@@ -2254,3 +2254,220 @@ test('persisted pagehide keeps committed local File while releasing warm workers
     else globalThis.getComputedStyle = prevGetComputedStyle;
   }
 });
+
+test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband modes, and GPU scaling', async () => {
+  const gpuMod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'ubuplayer-gpu.js')).href);
+  const {
+    nitsToPq,
+    updateDynamicPeakState,
+    perceptualGamutMapBt709,
+    computeCanvasTargetSize,
+    computeTonemapUniforms,
+    createOffscreenRenderer,
+    SDR_WHITE_NITS,
+  } = gpuMod;
+
+  const dstMaxPq = nitsToPq(SDR_WHITE_NITS);
+  const srcMinPq = nitsToPq(0.005);
+
+  // 1. Dynamic peak detection: instant initial lock, smooth IIR filtering, scene-cut reset, and dark-scene 1:1 identity
+  const s1 = updateDynamicPeakState(null, nitsToPq(1000), 0.35, dstMaxPq, srcMinPq);
+  assert.equal(s1.sceneCut, true, 'first frame locks immediately');
+  assert.ok(Math.abs(s1.effMaxPq - nitsToPq(1000)) < 1e-6);
+  assert.ok(s1.kneeStart > 0 && s1.kneeStart < 1, '1000-nit scene engages BT.2390 shoulder');
+
+  // Small gradual change within same scene -> smooth IIR (no scene cut)
+  const s2 = updateDynamicPeakState(s1, nitsToPq(2000), 0.37, dstMaxPq, srcMinPq);
+  assert.equal(s2.sceneCut, false, 'small luminance shift does not trigger scene cut');
+  assert.ok(s2.effMaxPq > s1.effMaxPq && s2.effMaxPq < nitsToPq(1100), 'peak smooths gradually');
+
+  // Abrupt cut to dark scene (80 nits, below 203-nit SDR white) -> instant reset + 1:1 identity (no brightening!)
+  const s3 = updateDynamicPeakState(s2, nitsToPq(80), 0.15, dstMaxPq, srcMinPq);
+  assert.equal(s3.sceneCut, true, 'abrupt avg PQ drop triggers scene cut');
+  assert.ok(Math.abs(s3.effMaxPq - dstMaxPq) < 1e-6, 'dark scene clamps peak to SDR white');
+  assert.equal(s3.maxLumNorm, 1.0, 'dark scene keeps maxLumNorm=1.0');
+  assert.equal(s3.kneeStart, 1.0, 'dark scene keeps kneeStart=1.0 (exact 1:1 identity)');
+
+  // 2. Perceptual Oklab gamut mapping: in-gamut passthrough, wide-gamut negative channels, >1.0 highlight compression
+  const inGamut = perceptualGamutMapBt709([0.25, 0.5, 0.75]);
+  assert.deepEqual(inGamut, [0.25, 0.5, 0.75], 'in-gamut BT.709 passes through untouched');
+
+  // Pure BT.2020 red mapped to BT.709 linear: [1.6605, -0.1246, -0.0182] * 0.5
+  const wideRed = perceptualGamutMapBt709([0.8302, -0.0623, -0.0091]);
+  assert.ok(
+    wideRed.every(c => c >= 0 && c <= 1),
+    'wide-gamut red maps inside [0, 1]^3',
+  );
+  assert.ok(wideRed[0] > wideRed[1] && wideRed[0] > wideRed[2], 'wide-gamut red preserves dominant red hue');
+
+  // Saturated bright highlight > 1.0 (e.g. orange [1.6, 0.7, 0.1]): must stay in [0, 1] without clipping to yellow
+  const brightOrange = perceptualGamutMapBt709([1.6, 0.7, 0.1]);
+  assert.ok(
+    brightOrange.every(c => c >= 0 && c <= 1),
+    'bright highlight compresses inside [0, 1]^3',
+  );
+  assert.ok(brightOrange[0] > brightOrange[1] && brightOrange[1] > brightOrange[2], 'preserves orange hue order');
+
+  // 3. GPU canvas target size & scaling mode
+  assert.deepEqual(
+    computeCanvasTargetSize(1920, 1080, 3840, 2160, 'high'),
+    { width: 3840, height: 2160, scaleMode: 'upscale' },
+    '1080p on 4K display upscales to 4K',
+  );
+  assert.deepEqual(
+    computeCanvasTargetSize(3840, 2160, 1920, 1080, 'high'),
+    { width: 1920, height: 1080, scaleMode: 'downscale' },
+    '4K on 1080p display downscales to 1080p',
+  );
+  assert.deepEqual(
+    computeCanvasTargetSize(1920, 800, 1920, 1080, 'high'),
+    { width: 1920, height: 800, scaleMode: 'native' },
+    '2.40:1 1920x800 inside 1920x1080 stays native 1:1',
+  );
+  assert.deepEqual(
+    computeCanvasTargetSize(1920, 1080, 3840, 2160, 'standard'),
+    { width: 1920, height: 1080, scaleMode: 'native' },
+    'standard scaling keeps video native resolution',
+  );
+
+  // 4. computeTonemapUniforms respects peakDetect, debandMode, and scalingMode
+  const uAutoSdr = computeTonemapUniforms({ hdr: false }, null, { debandMode: 'auto' });
+  assert.equal(uAutoSdr.debandEnabled, false, 'deband=auto is off for SDR');
+  const uOnSdr = computeTonemapUniforms({ hdr: false }, null, { debandMode: 'on' });
+  assert.equal(uOnSdr.debandEnabled, true, 'deband=on enables debanding on SDR');
+  const uOffHdr = computeTonemapUniforms({ hdr: true, hdrKind: 'hdr10' }, null, {
+    debandMode: 'off',
+    peakDetect: false,
+  });
+  assert.equal(uOffHdr.debandEnabled, false, 'deband=off disables HDR debanding');
+  assert.equal(uOffHdr.peakDetectEnabled, false, 'peakDetect=false selects static peak');
+
+  // 5. WebGPU compute peak detection + live viewport scaling & resetPeakState
+  let computeDispatches = 0;
+  let lastWrittenU32 = null;
+  let lastWrittenF32 = null;
+  const origNav = globalThis.navigator;
+  const origGpuBufUsage = globalThis.GPUBufferUsage;
+  const origGpuTexUsage = globalThis.GPUTextureUsage;
+  const origVF = globalThis.VideoFrame;
+  globalThis.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08, STORAGE: 0x80 };
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 0x04, COPY_DST: 0x02, RENDER_ATTACHMENT: 0x10 };
+  globalThis.VideoFrame = class FakeVF {
+    constructor(src, opts) {
+      this.colorSpace = opts?.colorSpace || src?.colorSpace;
+      this.displayWidth = src.displayWidth;
+      this.displayHeight = src.displayHeight;
+    }
+    close() {}
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => 'bgra8unorm',
+        requestAdapter: async () => ({
+          requestDevice: async () => ({
+            createShaderModule: ({ code }) => ({ code }),
+            createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+            createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+            createBuffer: () => ({ destroy() {} }),
+            createSampler: () => ({}),
+            createTexture: () => ({ createView: () => ({}), destroy() {} }),
+            createBindGroup: () => ({}),
+            createCommandEncoder: () => ({
+              beginComputePass: () => ({
+                setPipeline() {},
+                setBindGroup() {},
+                dispatchWorkgroups() {
+                  computeDispatches++;
+                },
+                end() {},
+              }),
+              beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+              finish: () => ({}),
+            }),
+            queue: {
+              copyExternalImageToTexture() {},
+              writeBuffer: (_buf, _off, data) => {
+                const copy = data.slice(0);
+                lastWrittenU32 = new Uint32Array(copy);
+                lastWrittenF32 = new Float32Array(copy);
+              },
+              submit() {},
+            },
+            destroy() {},
+          }),
+        }),
+      },
+    },
+  });
+  try {
+    const canvas = {
+      width: 1920,
+      height: 1080,
+      getContext: kind =>
+        kind === 'webgpu'
+          ? {
+              configure() {},
+              unconfigure() {},
+              getCurrentTexture: () => ({ createView: () => ({}) }),
+            }
+          : null,
+    };
+    const r = await createOffscreenRenderer(canvas, { preferWebGpu: true, peakDetect: true, scalingMode: 'high' });
+    assert.equal(r.backend, 'webgpu');
+    assert.equal(r.dynamicPeakActive, true, 'WebGPU compute peak detection is active');
+    r.setViewportSize(3840, 2160);
+    await r.renderFrame(
+      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 0 },
+      { hdr: true, hdrKind: 'hdr10' },
+      null,
+      false,
+    );
+    assert.equal(canvas.width, 3840, 'canvas scales up to 4K viewport');
+    assert.equal(canvas.height, 2160);
+    assert.equal(computeDispatches, 1, 'peak compute pass dispatched on first HDR frame');
+    assert.equal(lastWrittenU32[14], 1, 'peakDetect uniform flag = 1');
+    assert.equal(lastWrittenU32[15], 1, 'scaleMode uniform flag = 1 (Catmull-Rom upscale)');
+    assert.equal(lastWrittenF32[51], 1.0, 'first frame requests peak state reset');
+
+    // Second frame should NOT request reset until resetPeakState() is called
+    await r.renderFrame(
+      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 41666 },
+      { hdr: true, hdrKind: 'hdr10' },
+      null,
+      false,
+    );
+    assert.equal(computeDispatches, 2);
+    assert.equal(lastWrittenF32[51], 0.0, 'subsequent frame smooths peak state');
+
+    r.resetPeakState();
+    await r.renderFrame(
+      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 83333 },
+      { hdr: true, hdrKind: 'hdr10' },
+      null,
+      false,
+    );
+    assert.equal(lastWrittenF32[51], 1.0, 'seek reset triggers immediate peak reset');
+
+    // Switching to static peak + standard scaling takes effect live
+    r.setVideoOptions({ peakDetect: false, scalingMode: 'standard' });
+    assert.equal(r.dynamicPeakActive, false);
+    await r.renderFrame(
+      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 125000 },
+      { hdr: true, hdrKind: 'hdr10' },
+      null,
+      false,
+    );
+    assert.equal(computeDispatches, 3, 'no compute dispatch when static peak is selected');
+    assert.equal(canvas.width, 1920, 'canvas returns to native video width in standard scaling');
+    assert.equal(lastWrittenU32[14], 0);
+    assert.equal(lastWrittenU32[15], 0);
+    r.destroy();
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    globalThis.GPUBufferUsage = origGpuBufUsage;
+    globalThis.GPUTextureUsage = origGpuTexUsage;
+    globalThis.VideoFrame = origVF;
+  }
+});
