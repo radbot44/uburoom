@@ -2471,3 +2471,133 @@ test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband mo
     globalThis.VideoFrame = origVF;
   }
 });
+
+test('UbuPlayer scales buffer budgets by device memory and tracks truthful multi-range historical buffers', async () => {
+  const ubuMod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'ubuplayer.js')).href);
+  const { UbuPlayer, HttpRangeReader, ubuPlayerBufferBudget, mergeBufferedRanges } = ubuMod;
+
+  // 1. Device-memory budget tiers
+  assert.deepEqual(ubuPlayerBufferBudget(4), {
+    maxVideoPacketBytes: 96 * 1024 * 1024,
+    maxCachedBlocks: 24,
+    maxHttpChunks: 16,
+  });
+  assert.deepEqual(ubuPlayerBufferBudget(8), {
+    maxVideoPacketBytes: 160 * 1024 * 1024,
+    maxCachedBlocks: 32,
+    maxHttpChunks: 48,
+  });
+  assert.deepEqual(ubuPlayerBufferBudget(undefined), {
+    maxVideoPacketBytes: 160 * 1024 * 1024,
+    maxCachedBlocks: 32,
+    maxHttpChunks: 48,
+  });
+  assert.deepEqual(ubuPlayerBufferBudget(16), {
+    maxVideoPacketBytes: 160 * 1024 * 1024,
+    maxCachedBlocks: 32,
+    maxHttpChunks: 64,
+  });
+
+  // 2. Range merging, sorting, and clamping
+  assert.deepEqual(
+    mergeBufferedRanges(
+      [
+        { start: 200, end: 215 },
+        { start: 10, end: 25 },
+        { start: 25.2, end: 40 },
+        { start: 700, end: 730 },
+      ],
+      450,
+      462,
+      716.5,
+    ),
+    [
+      [10, 40],
+      [200, 215],
+      [450, 462],
+      [700, 716.5],
+    ],
+  );
+
+  // 3. HttpRangeReader LRU eviction + truthful UbuPlayer multi-range buffered tracking
+  const evictedLog = [];
+  const reader = new HttpRangeReader('https://example.test/4k-remux.mp4', {
+    fileSize: 100 * 1024 * 1024,
+    maxChunks: 2,
+    onEvict: chunks => evictedLog.push(...chunks),
+  });
+  reader.storeChunk(1, new Uint8Array(8));
+  reader.storeChunk(5, new Uint8Array(8));
+  assert.equal(reader.hasChunk(1), true);
+  assert.equal(reader.hasChunk(5), true);
+  assert.deepEqual(evictedLog, []);
+
+  // Construct a lightweight UbuPlayer instance without booting real Worker/AudioContext
+  const player = Object.create(UbuPlayer.prototype);
+  player.destroyed = false;
+  player._duration = 720;
+  player.seekGen = 1;
+  player.bufferedStart = 0;
+  player.bufferedEnd = 0;
+  player.cachedTimeSpans = [];
+  player.bufferedRanges = [];
+  player.reader = reader;
+  player.buffered = {
+    length: 0,
+    start: index => {
+      if (!Number.isInteger(index) || index < 0 || index >= player.bufferedRanges.length) {
+        throw new DOMException('Index out of bounds');
+      }
+      return player.bufferedRanges[index][0];
+    },
+    end: index => {
+      if (!Number.isInteger(index) || index < 0 || index >= player.bufferedRanges.length) {
+        throw new DOMException('Index out of bounds');
+      }
+      return player.bufferedRanges[index][1];
+    },
+  };
+  reader.onEvict = chunks => {
+    evictedLog.push(...chunks);
+    player.updateBufferedObject();
+  };
+
+  // First playback window at 10-25s backed by chunk 1
+  player.bufferedStart = 10;
+  player.bufferedEnd = 25;
+  player.recordChunkSpans([{ start: 10, end: 25, minChunk: 1, maxChunk: 1 }]);
+  player.updateBufferedObject();
+  assert.equal(player.buffered.length, 1);
+  assert.equal(player.buffered.start(0), 10);
+  assert.equal(player.buffered.end(0), 25);
+
+  // Seek to 450-465s backed by chunk 5: both historical (10-25s) and active (450-465s) ranges appear
+  player.bufferedStart = 450;
+  player.bufferedEnd = 465;
+  player.recordChunkSpans([{ start: 450, end: 465, minChunk: 5, maxChunk: 5 }]);
+  player.updateBufferedObject();
+  assert.equal(player.buffered.length, 2);
+  assert.deepEqual(
+    [
+      [player.buffered.start(0), player.buffered.end(0)],
+      [player.buffered.start(1), player.buffered.end(1)],
+    ],
+    [
+      [10, 25],
+      [450, 465],
+    ],
+  );
+  assert.equal(player.isBufferedAt(15), true);
+  assert.equal(player.isBufferedAt(455), true);
+  assert.equal(player.isBufferedAt(200), false);
+  assert.throws(() => player.buffered.start(2), DOMException);
+
+  // Storing chunk 9 evicts oldest chunk (1) -> historical range 10-25s disappears immediately
+  reader.storeChunk(9, new Uint8Array(8));
+  assert.deepEqual(evictedLog, [1]);
+  assert.equal(reader.hasChunk(1), false);
+  assert.equal(player.buffered.length, 1);
+  assert.equal(player.buffered.start(0), 450);
+  assert.equal(player.buffered.end(0), 465);
+  assert.equal(player.isBufferedAt(15), false);
+});

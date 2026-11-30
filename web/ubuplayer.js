@@ -7,11 +7,83 @@ import * as uburoomPlayback from './playback-policy.js';
  * Hardware audio output (`AudioContext.getOutputTimestamp()`) is the single master clock.
  */
 
-const HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
-const MAX_HTTP_CHUNKS = 10;
+export const HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const SAMPLE_RATE = 48000;
 const PROBE_TIMEOUT_MS = 15000;
 const PREPARED_WORKER_TTL_MS = 30000;
+
+/**
+ * Scale UbuPlayer's memory budgets to device RAM so 4K remuxes get generous lookahead
+ * and seek history on desktop without risking tab OOMs on low-memory devices.
+ * Note: Chromium caps `navigator.deviceMemory` at 8 GB for privacy, so the default
+ * desktop tier (8 GB or unreported) gets 160 MB packets + 32 MB worker blocks + 192 MB HTTP cache.
+ * @param {number} [deviceMemoryGb]
+ */
+export function ubuPlayerBufferBudget(deviceMemoryGb = globalThis.navigator?.deviceMemory) {
+  const mem = Number(deviceMemoryGb);
+  if (Number.isFinite(mem) && mem > 0 && mem <= 4) {
+    return {
+      maxVideoPacketBytes: 96 * 1024 * 1024,
+      maxCachedBlocks: 24,
+      maxHttpChunks: 16,
+    };
+  }
+  if (Number.isFinite(mem) && mem >= 16) {
+    return {
+      maxVideoPacketBytes: 160 * 1024 * 1024,
+      maxCachedBlocks: 32,
+      maxHttpChunks: 64,
+    };
+  }
+  return {
+    maxVideoPacketBytes: 160 * 1024 * 1024,
+    maxCachedBlocks: 32,
+    maxHttpChunks: 48,
+  };
+}
+
+/**
+ * Merge historical cached time spans with the active demux window into sorted,
+ * non-overlapping `[start, end]` pairs clamped to `[0, duration]`.
+ * @param {Array<{ start: number, end: number }>} spans
+ * @param {number} activeStart
+ * @param {number} activeEnd
+ * @param {number} [duration]
+ * @param {number} [gapTolerance]
+ * @returns {Array<[number, number]>}
+ */
+export function mergeBufferedRanges(spans, activeStart, activeEnd, duration = 0, gapTolerance = 0.25) {
+  const cap = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+  /** @type {Array<[number, number]>} */
+  const raw = [];
+  if (Array.isArray(spans)) {
+    for (const s of spans) {
+      if (!s || !Number.isFinite(s.start) || !Number.isFinite(s.end)) continue;
+      const a = Math.max(0, Math.min(cap, s.start));
+      const b = Math.max(0, Math.min(cap, s.end));
+      if (b > a) raw.push([a, b]);
+    }
+  }
+  if (Number.isFinite(activeStart) && Number.isFinite(activeEnd)) {
+    const a = Math.max(0, Math.min(cap, activeStart));
+    const b = Math.max(0, Math.min(cap, activeEnd));
+    if (b > a) raw.push([a, b]);
+  }
+  if (raw.length === 0) return [];
+  raw.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  /** @type {Array<[number, number]>} */
+  const merged = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = raw[i];
+    if (cur[0] <= prev[1] + gapTolerance) {
+      if (cur[1] > prev[1]) prev[1] = cur[1];
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
 const workletModulesLoaded = new WeakMap();
 const STEREO_LAYOUT = 0x3;
 const LAYOUT_5_1 = 0x60f; // FL FR FC LFE SL SR
@@ -91,6 +163,9 @@ export class BlobRangeReader {
     const buf = await this.file.slice(start, Math.min(this.size, end)).arrayBuffer();
     return new Uint8Array(buf);
   }
+  hasChunk(chunkIdx) {
+    return Number.isInteger(chunkIdx) && chunkIdx >= 0 && chunkIdx * HTTP_CHUNK_BYTES < this.size;
+  }
   abort() {}
 }
 
@@ -105,6 +180,13 @@ export class HybridRangeReader {
     this.getLocalBytes = getLocalBytes;
     this.fallback = fallback;
     this.size = Number(fileSize) > 0 ? Number(fileSize) : fallback?.size;
+  }
+  hasChunk(chunkIdx) {
+    if (!Number.isInteger(chunkIdx) || chunkIdx < 0) return false;
+    const localBytes = Number(this.getLocalBytes?.()) || 0;
+    const chunkEnd = this.size > 0 ? Math.min(this.size, (chunkIdx + 1) * HTTP_CHUNK_BYTES) : (chunkIdx + 1) * HTTP_CHUNK_BYTES;
+    if (chunkIdx * HTTP_CHUNK_BYTES < localBytes && chunkEnd <= localBytes) return true;
+    return typeof this.fallback?.hasChunk === 'function' ? this.fallback.hasChunk(chunkIdx) : false;
   }
   async probe() {
     const localBytes = Number(this.getLocalBytes?.()) || 0;
@@ -141,17 +223,22 @@ export class HybridRangeReader {
 export class HttpRangeReader {
   /**
    * @param {string} url
-   * @param {{ direct?: boolean, fileSize?: number, signal?: AbortSignal }} [options]
+   * @param {{ direct?: boolean, fileSize?: number, signal?: AbortSignal, maxChunks?: number, onEvict?: (evicted: number[]) => void }} [options]
    */
-  constructor(url, { direct = false, fileSize, signal } = {}) {
+  constructor(url, { direct = false, fileSize, signal, maxChunks, onEvict } = {}) {
     this.url = url;
     this.direct = direct;
     this.size = Number(fileSize) > 0 ? Number(fileSize) : undefined;
     this.signal = signal;
+    this.maxChunks = Math.max(1, Math.floor(Number(maxChunks) || ubuPlayerBufferBudget().maxHttpChunks));
+    this.onEvict = typeof onEvict === 'function' ? onEvict : null;
     this.etag = undefined;
     this.chunks = new Map();
     this.inflight = new Map();
     this.inflightControllers = new Set();
+  }
+  hasChunk(chunkIdx) {
+    return this.chunks.has(chunkIdx);
   }
   /**
    * @param {string} rangeHeader
@@ -266,9 +353,15 @@ export class HttpRangeReader {
   storeChunk(chunkIdx, bytes) {
     if (this.chunks.has(chunkIdx)) this.chunks.delete(chunkIdx);
     this.chunks.set(chunkIdx, bytes);
-    while (this.chunks.size > MAX_HTTP_CHUNKS) {
+    /** @type {number[]} */
+    const evicted = [];
+    while (this.chunks.size > this.maxChunks) {
       const oldest = this.chunks.keys().next().value;
       this.chunks.delete(oldest);
+      evicted.push(oldest);
+    }
+    if (evicted.length > 0 && typeof this.onEvict === 'function') {
+      this.onEvict(evicted);
     }
   }
   async getChunk(chunkIdx, { speculative = false } = {}) {
@@ -584,6 +677,11 @@ export class UbuPlayer {
     this.droppedVideoFrames = 0;
     this.bufferedStart = 0;
     this.bufferedEnd = 0;
+    this.bufferBudget = ubuPlayerBufferBudget(options.deviceMemory);
+    /** @type {Array<{ start: number, end: number, minChunk: number, maxChunk: number }>} */
+    this.cachedTimeSpans = [];
+    /** @type {Array<[number, number]>} */
+    this.bufferedRanges = [];
     this.videoEof = false;
     this.audioEof = false;
     this.hasAudioTrack = true;
@@ -638,12 +736,16 @@ export class UbuPlayer {
     this.buffered = {
       length: 0,
       start: index => {
-        if (index !== 0 || !(this.bufferedEnd > this.bufferedStart)) throw new DOMException('Index out of bounds');
-        return this.bufferedStart;
+        if (!Number.isInteger(index) || index < 0 || index >= this.bufferedRanges.length) {
+          throw new DOMException('Index out of bounds');
+        }
+        return this.bufferedRanges[index][0];
       },
       end: index => {
-        if (index !== 0 || !(this.bufferedEnd > this.bufferedStart)) throw new DOMException('Index out of bounds');
-        return this.bufferedEnd;
+        if (!Number.isInteger(index) || index < 0 || index >= this.bufferedRanges.length) {
+          throw new DOMException('Index out of bounds');
+        }
+        return this.bufferedRanges[index][1];
       },
     };
 
@@ -657,14 +759,29 @@ export class UbuPlayer {
     void this.start().catch(err => this.fail(err));
   }
 
+  attachReaderEvict(reader) {
+    if (!reader) return reader;
+    const http = reader instanceof HttpRangeReader ? reader : reader.fallback instanceof HttpRangeReader ? reader.fallback : null;
+    if (http && !http.onEvict) {
+      http.onEvict = () => {
+        if (!this.destroyed) this.updateBufferedObject();
+      };
+    }
+    return reader;
+  }
+
   createReader(input) {
-    if (typeof input?.readerFactory === 'function') return input.readerFactory(this.abort.signal);
-    if (input?.reader) return input.reader;
+    if (typeof input?.readerFactory === 'function') return this.attachReaderEvict(input.readerFactory(this.abort.signal));
+    if (input?.reader) return this.attachReaderEvict(input.reader);
     if (input?.file) return new BlobRangeReader(input.file);
     return new HttpRangeReader(input.url, {
       direct: !!input.direct,
       fileSize: input.fileSize,
       signal: this.abort.signal,
+      maxChunks: this.bufferBudget.maxHttpChunks,
+      onEvict: () => {
+        if (!this.destroyed) this.updateBufferedObject();
+      },
     });
   }
 
@@ -675,8 +792,9 @@ export class UbuPlayer {
   swapReader(nextReader) {
     if (this.destroyed || !nextReader || nextReader === this.reader) return;
     const prev = this.reader;
-    this.reader = nextReader;
+    this.reader = this.attachReaderEvict(nextReader);
     prev?.abort?.();
+    this.updateBufferedObject();
   }
 
   /**
@@ -721,6 +839,7 @@ export class UbuPlayer {
     this._lastMonotonicMediaTime = null;
     this.bufferedStart = startPos;
     this.bufferedEnd = startPos;
+    this.cachedTimeSpans = [];
     this.updateBufferedObject();
     this.workletNode?.port.postMessage({ type: 'pause' });
 
@@ -764,6 +883,9 @@ export class UbuPlayer {
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
         aheadSeconds: uburoomPlayback.BUFFER.ahead,
+        maxVideoPacketBytes: this.bufferBudget.maxVideoPacketBytes,
+        maxCachedBlocks: this.bufferBudget.maxCachedBlocks,
+        httpChunkBytes: HTTP_CHUNK_BYTES,
         sampleRate: this.audioContext?.sampleRate || SAMPLE_RATE,
         ...(firstInit ? { canvas: engine?.offscreen || null, audioPort: engine?.workerAudioPort || null } : {}),
       },
@@ -875,8 +997,61 @@ export class UbuPlayer {
     return Math.max(0, (Number(this.audioContext.currentTime) || 0) - fallbackLat);
   }
 
+  recordChunkSpans(spans) {
+    if (!Array.isArray(spans) || spans.length === 0) return;
+    for (const s of spans) {
+      if (
+        !s ||
+        !Number.isFinite(s.start) ||
+        !Number.isFinite(s.end) ||
+        !(s.end > s.start) ||
+        !Number.isInteger(s.minChunk) ||
+        !Number.isInteger(s.maxChunk) ||
+        s.minChunk < 0 ||
+        s.maxChunk < s.minChunk
+      ) {
+        continue;
+      }
+      const prev = this.cachedTimeSpans[this.cachedTimeSpans.length - 1];
+      if (
+        prev &&
+        prev.minChunk === s.minChunk &&
+        prev.maxChunk === s.maxChunk &&
+        s.start <= prev.end + 0.5 &&
+        s.end >= prev.start - 0.5
+      ) {
+        prev.start = Math.min(prev.start, s.start);
+        prev.end = Math.max(prev.end, s.end);
+      } else {
+        this.cachedTimeSpans.push({
+          start: s.start,
+          end: s.end,
+          minChunk: s.minChunk,
+          maxChunk: s.maxChunk,
+        });
+      }
+    }
+  }
+
   updateBufferedObject() {
-    this.buffered.length = this.bufferedEnd > this.bufferedStart ? 1 : 0;
+    const canCheck = typeof this.reader?.hasChunk === 'function';
+    if (canCheck && this.cachedTimeSpans.length > 0) {
+      this.cachedTimeSpans = this.cachedTimeSpans.filter(s => {
+        for (let c = s.minChunk; c <= s.maxChunk; c++) {
+          if (!this.reader.hasChunk(c)) return false;
+        }
+        return true;
+      });
+    } else if (!canCheck) {
+      this.cachedTimeSpans = [];
+    }
+    this.bufferedRanges = mergeBufferedRanges(
+      this.cachedTimeSpans,
+      this.bufferedStart,
+      this.bufferedEnd,
+      this._duration,
+    );
+    this.buffered.length = this.bufferedRanges.length;
   }
 
   bufferedAhead(position = this.currentTime) {
@@ -884,8 +1059,11 @@ export class UbuPlayer {
   }
 
   isBufferedAt(position, toleranceSeconds = 0.05) {
-    if (!(this.bufferedEnd > this.bufferedStart)) return false;
-    return position >= this.bufferedStart - toleranceSeconds && position < this.bufferedEnd;
+    if (!Number.isFinite(position)) return false;
+    for (const [start, end] of this.bufferedRanges) {
+      if (position >= start - toleranceSeconds && position < end) return true;
+    }
+    return false;
   }
 
   getVideoPlaybackQuality() {
@@ -1097,6 +1275,9 @@ export class UbuPlayer {
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
         aheadSeconds: uburoomPlayback.BUFFER.ahead,
+        maxVideoPacketBytes: this.bufferBudget.maxVideoPacketBytes,
+        maxCachedBlocks: this.bufferBudget.maxCachedBlocks,
+        httpChunkBytes: HTTP_CHUNK_BYTES,
         canvas: engine.offscreen,
         sampleRate: this.audioContext?.sampleRate || SAMPLE_RATE,
         audioPort: engine.workerAudioPort,
@@ -1285,6 +1466,9 @@ export class UbuPlayer {
       this.bufferedEnd = msg.bufferedEnd;
       this.videoEof = Boolean(msg.videoEof);
       this.audioEof = Boolean(msg.audioEof);
+      if (Array.isArray(msg.chunkSpans) && msg.chunkSpans.length > 0) {
+        this.recordChunkSpans(msg.chunkSpans);
+      }
       this.updateBufferedObject();
       if (this._seeking) this.finishSeekIfReady();
       const ahead = this.bufferedAhead(this.currentTime);

@@ -40,7 +40,8 @@ export {
  */
 
 const BLOCK_SIZE = 1024 * 1024;
-const MAX_CACHED_BLOCKS = 24;
+const DEFAULT_MAX_CACHED_BLOCKS = 32;
+const DEFAULT_HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const OUT_SAMPLE_RATE = 48000;
 const STEREO_LAYOUT = 0x3; // AV_CH_LAYOUT_STEREO
 // Discrete output layouts the player may ask for, in WAVE/Web Audio channel order.
@@ -48,7 +49,7 @@ const SURROUND_LAYOUTS = new Map([
   [0x60f, { name: '5.1(side)', channels: 6 }], // FL FR FC LFE SL SR (FFmpeg's plain '5.1' is the back layout)
   [0x63f, { name: '7.1', channels: 8 }], // FL FR FC LFE BL BR SL SR
 ]);
-const MAX_VIDEO_PACKET_BYTES = 96 * 1024 * 1024;
+const DEFAULT_MAX_VIDEO_PACKET_BYTES = 160 * 1024 * 1024;
 const MAX_DECODER_INFLIGHT = 18;
 const MAX_AUDIO_AHEAD_SECONDS = 18;
 
@@ -406,6 +407,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let bufferedStart = 0;
   let targetUntil = 30;
   let aheadBudgetSeconds = 30;
+  let maxCachedBlocks = DEFAULT_MAX_CACHED_BLOCKS;
+  let maxVideoPacketBytes = DEFAULT_MAX_VIDEO_PACKET_BYTES;
+  let httpChunkBytes = DEFAULT_HTTP_CHUNK_BYTES;
+  let vLastChunk = -1;
+  let vStepMinChunk = Infinity;
+  let vStepMaxChunk = -1;
+  let pendingChunkSpans = [];
 
   // Clock sync from AudioWorklet/UbuPlayer
   let clockAnchorMedia = 0;
@@ -449,7 +457,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   function cacheBlock(blockIndex, bytes) {
     if (blockCache.has(blockIndex)) blockCache.delete(blockIndex);
     blockCache.set(blockIndex, bytes);
-    while (blockCache.size > MAX_CACHED_BLOCKS) {
+    while (blockCache.size > maxCachedBlocks) {
       const oldest = blockCache.keys().next().value;
       blockCache.delete(oldest);
     }
@@ -506,6 +514,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         const bytes = await readBytes(pos, len);
         if (devName === vDevName) {
           maxVideoBytePos = Math.max(maxVideoBytePos, pos + bytes.length);
+          if (bytes.length > 0 && httpChunkBytes > 0) {
+            const cStart = Math.floor(pos / httpChunkBytes);
+            const cEnd = Math.floor((pos + bytes.length - 1) / httpChunkBytes);
+            if (cStart < vStepMinChunk) vStepMinChunk = cStart;
+            if (cEnd > vStepMaxChunk) vStepMaxChunk = cEnd;
+            vLastChunk = cEnd;
+          }
         } else if (devName === sDevName) {
           lastSubBytePos = pos + bytes.length;
         }
@@ -870,7 +885,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         return;
       }
     }
-    if (!videoEof && videoDemuxUntil < targetUntil && videoPacketBytes < MAX_VIDEO_PACKET_BYTES * 0.5) {
+    if (!videoEof && videoDemuxUntil < targetUntil && videoPacketBytes < maxVideoPacketBytes * 0.5) {
       pumpLoop();
     }
   }
@@ -883,6 +898,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   }
 
   function emitBufferProgress() {
+    const chunkSpans = pendingChunkSpans.length > 0 ? pendingChunkSpans : undefined;
+    if (chunkSpans) pendingChunkSpans = [];
     postMessageFn({
       type: 'progress',
       seekGen,
@@ -890,6 +907,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       bufferedEnd: Math.max(bufferedStart, effectiveBufferedEnd()),
       videoEof,
       audioEof: !activeAudioStream || audioEof,
+      ...(chunkSpans ? { chunkSpans } : {}),
     });
   }
 
@@ -1064,6 +1082,15 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   async function startPlayback(msg) {
     if (Number(msg.sampleRate) > 0) outSampleRate = Math.round(Number(msg.sampleRate));
+    if (Number(msg.maxCachedBlocks) > 0) maxCachedBlocks = Math.max(8, Math.floor(Number(msg.maxCachedBlocks)));
+    if (Number(msg.maxVideoPacketBytes) > 0) {
+      maxVideoPacketBytes = Math.max(16 * 1024 * 1024, Math.floor(Number(msg.maxVideoPacketBytes)));
+    }
+    if (Number(msg.httpChunkBytes) > 0) httpChunkBytes = Math.max(65536, Math.floor(Number(msg.httpChunkBytes)));
+    vLastChunk = -1;
+    vStepMinChunk = Infinity;
+    vStepMaxChunk = -1;
+    pendingChunkSpans = [];
     audioMode = ['normal', 'dialogue', 'night'].includes(msg.audioMode) ? msg.audioMode : 'normal';
     deviceLayout = readDeviceLayout(msg);
     targetHdr = Boolean(msg.targetHdr);
@@ -1132,7 +1159,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       if (bytesPerSec > 0) {
         aheadBudgetSeconds = Math.max(
           10,
-          Math.min(aheadBudgetSeconds, Math.floor(MAX_VIDEO_PACKET_BYTES / bytesPerSec)),
+          Math.min(aheadBudgetSeconds, Math.floor(maxVideoPacketBytes / bytesPerSec)),
         );
       }
     }
@@ -1468,6 +1495,10 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     subEof = false;
     firstFramePresented = false;
     maxVideoBytePos = 0;
+    vLastChunk = -1;
+    vStepMinChunk = Infinity;
+    vStepMaxChunk = -1;
+    pendingChunkSpans = [];
 
     clearVideoPackets();
     clearDecodedFrames();
@@ -1505,13 +1536,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   async function pumpVideoStep() {
     if (closed || !vFmtCtx || videoEof) return false;
-    if (videoDemuxUntil >= targetUntil || videoPacketBytes >= MAX_VIDEO_PACKET_BYTES) return false;
+    if (videoDemuxUntil >= targetUntil || videoPacketBytes >= maxVideoPacketBytes) return false;
     const curSeekGen = seekGen;
+    vStepMinChunk = Infinity;
+    vStepMaxChunk = -1;
     const [readRes, packetsByStream] = await libav.ff_read_frame_multi(vFmtCtx, vReadPkt, { limit: 524288 });
     if (closed || curSeekGen !== seekGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
     const pkts = packetsByStream[vStream.index] || [];
     const inspectedBatch = [];
+    let batchMinPts = Infinity;
+    let batchMaxPts = -Infinity;
 
     for (const p of pkts) {
       if (!p.data?.length) continue;
@@ -1550,6 +1585,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       const ptsSec = packetPtsSeconds(libav, p, vStream.tbNum, vStream.tbDen, formatOriginSec) ?? videoDemuxUntil;
       const durSec = p.duration > 0 ? (p.duration * vStream.tbNum) / vStream.tbDen : 1 / 24;
       const isKey = (p.flags & libav.AV_PKT_FLAG_KEY) !== 0;
+      if (ptsSec < batchMinPts) batchMinPts = ptsSec;
+      if (ptsSec + durSec > batchMaxPts) batchMaxPts = ptsSec + durSec;
       if (ptsSec + durSec > videoDemuxUntil) videoDemuxUntil = ptsSec + durSec;
       const entry = { ptsSec, durSec, isKey, data: packetData, rpu: packetRpu };
       if (videoDecoder) {
@@ -1565,6 +1602,30 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           hasRpu: Boolean(packetRpu),
           doviProfile: packetRpu?.profile ?? vStream.doviProfile,
         });
+      }
+    }
+
+    if (batchMaxPts > batchMinPts) {
+      const minChunk = vStepMaxChunk >= vStepMinChunk ? vStepMinChunk : vLastChunk;
+      const maxChunk = vStepMaxChunk >= vStepMinChunk ? vStepMaxChunk : vLastChunk;
+      if (minChunk >= 0 && maxChunk >= minChunk) {
+        const start = Math.max(0, batchMinPts);
+        const end = duration > 0 ? Math.min(duration, batchMaxPts) : batchMaxPts;
+        if (end > start) {
+          const prev = pendingChunkSpans[pendingChunkSpans.length - 1];
+          if (
+            prev &&
+            prev.minChunk === minChunk &&
+            prev.maxChunk === maxChunk &&
+            start <= prev.end + 0.5 &&
+            end >= prev.start - 0.5
+          ) {
+            prev.start = Math.min(prev.start, start);
+            prev.end = Math.max(prev.end, end);
+          } else {
+            pendingChunkSpans.push({ start, end, minChunk, maxChunk });
+          }
+        }
       }
     }
 
@@ -1587,7 +1648,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     } else {
       feedVideoDecoder();
     }
-    return !videoEof && videoDemuxUntil < targetUntil && videoPacketBytes < MAX_VIDEO_PACKET_BYTES;
+    return !videoEof && videoDemuxUntil < targetUntil && videoPacketBytes < maxVideoPacketBytes;
   }
 
   function joinFloatParts(parts, totalSamples) {
