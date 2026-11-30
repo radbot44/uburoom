@@ -83,7 +83,7 @@ export function mount(doc, deps) {
     info.className = 'downloads-storage-info';
     const title = doc.createElement('p');
     title.className = 'downloads-storage-title';
-    title.append(uburoomIcons.svg('folder'));
+    title.append(uburoomIcons.icon(doc, 'folder'));
     const label = doc.createElement('span');
 
     const actions = doc.createElement('div');

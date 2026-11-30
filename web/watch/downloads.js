@@ -146,7 +146,7 @@ export function createDownloadManager(deps) {
     const headers = { ...(options.headers || {}) };
     if (options.method && options.method !== 'GET' && options.method !== 'HEAD') {
       const csrf = deps.getCsrf?.();
-      if (csrf) headers['x-uburoom-csrf'] = csrf;
+      if (csrf) headers['X-CSRF-Token'] = csrf;
       if (options.body && !headers['content-type']) headers['content-type'] = 'application/json';
     }
     const res = await fetch(path, {

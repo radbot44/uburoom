@@ -194,7 +194,8 @@
     cursor: default;
   }
   .download-kind-option input[type='radio'] {
-    margin-top: 2px;
+    flex-shrink: 0;
+    margin-top: 3px;
   }
   .download-kind-text {
     min-width: 0;
