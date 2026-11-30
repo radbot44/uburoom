@@ -483,6 +483,7 @@ export function mount(host, deps) {
     try {
       await deps.api('/api/logout', {});
       await deps.offlineCatalog.forget();
+      await deps.downloads?.forget?.();
       deps.stopBrowserHandoff();
       deps.clearPlayer('logout');
       location.replace('/');

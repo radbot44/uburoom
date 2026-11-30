@@ -51,6 +51,13 @@ function pageBootstrap({
           expireHours: config.uploads.expireHours,
         }
       : { enabled: false },
+    downloads: config.downloads?.enabled
+      ? {
+          enabled: true,
+          allowOriginal: !!config.downloads.allowOriginal,
+          allowConverted: !!config.downloads.converted,
+        }
+      : { enabled: false, allowOriginal: false, allowConverted: false },
   });
   async function admissionStatus(req, cachedRaw = rawLogin, cachedLogin = login) {
     const identity = await cachedRaw(req);

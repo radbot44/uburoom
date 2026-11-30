@@ -44,6 +44,7 @@ export function libraryDetails(ui) {
       actions.resume(actionRow, item);
       if (can.queue) actions.queue(actionRow, item, true);
       if (can.suggest && item.id !== 'demo') actions.suggest(actionRow, item, true);
+      if (actions.download && item.id !== 'demo') actions.download(actionRow, item);
       if (item.canDelete && actions.deleteUpload) {
         const delBtn = button(actionRow, 'Delete upload', 'trash', 'quiet library-detail-delete');
         delBtn.id = 'library-detail-delete';

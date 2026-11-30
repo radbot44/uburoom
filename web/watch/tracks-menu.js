@@ -435,6 +435,7 @@ export function mount(host, deps) {
   }
   async function useRoomStream() {
     const state = store.room.state;
+    if (state?.mediaVersion) store.stream.localStreamOptOutVersion = state.mediaVersion;
     rememberLocalFile(undefined);
     abortPendingLocalProbe();
     clearPendingLocalCandidate();
@@ -519,6 +520,27 @@ export function mount(host, deps) {
         localProbeMediaVersion = null;
       }
       renderLocalSourceControls();
+    }
+  }
+  async function attachDownloadedFile(file, mediaVersion) {
+    const state = store.room.state;
+    const ubuAllowed = localPlayerAllowed();
+    if (!file || !state?.mediaVersion || state.mediaVersion !== mediaVersion || !ubuAllowed) return false;
+    try {
+      const probed = await probeLocalFile(file, { ubuplayerEnabled: ubuAllowed, keepPrepared: true });
+      const prepared = probed.prepared || null;
+      if (store.room.state?.mediaVersion !== mediaVersion || !localPlayerAllowed()) {
+        prepared?.dispose?.();
+        return false;
+      }
+      if (!probed.webCodecsSupported) {
+        prepared?.dispose?.();
+        return false;
+      }
+      await commitLocalFile({ file, probed, prepared, mediaVersion });
+      return true;
+    } catch {
+      return false;
     }
   }
   async function handleLocalSubtitlePicked(file) {
@@ -1093,6 +1115,7 @@ export function mount(host, deps) {
     renderTracks,
     setSubtitleLoading,
     useRoomStream,
+    attachDownloadedFile,
     videoCheck,
   };
 }

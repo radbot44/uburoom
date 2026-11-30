@@ -350,6 +350,9 @@ module.exports = {
       title: room.media?.title || 'Choose something to watch…',
       subtitle: room.media?.subtitle || '',
       mediaId: room.media?.id,
+      ...(room.media?.roomServerId || room.media?.serverId
+        ? { mediaServerId: room.media.roomServerId || room.media.serverId }
+        : {}),
       durationUnknown: !!room.media?.durationUnknown,
       chapters: room.media?.chapters || [],
       markers: room.media?.markers || [],

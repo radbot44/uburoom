@@ -1,6 +1,6 @@
 # Downloads
 
-Downloads let admitted viewers take media with them for offline viewing and local room playback (`delivery=local`, Phase 4). The server side is source-agnostic: any source that implements the download capability offers downloads with no change to the pipeline. There is no browser download UI yet; the API below is what the Phase 4 client will use.
+Downloads let admitted viewers take media with them for offline viewing and local room playback (`delivery=local`). The server side is source-agnostic: any source that implements the download capability offers downloads with no change to the pipeline. The browser client (`web/download-store.js`, `web/download-runner.js`, `web/download-worker.js`, `web/watch/downloads.js`, `web/watch/downloads-ui.js`, `web/watch/offline-player.js`) implements resumable downloads, folder/OPFS storage, automatic local room playback, and standalone offline playback.
 
 ## Configuration
 

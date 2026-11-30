@@ -33,6 +33,7 @@
     <link rel="stylesheet" href="/styles/lobby.css" />
     <link rel="stylesheet" href="/styles/account.css" />
     <link rel="stylesheet" href="/styles/server-settings.css" />
+    <link rel="stylesheet" href="/styles/downloads.css" />
     <link rel="stylesheet" href="/styles/library.css" />
     <link rel="stylesheet" href="/styles/queue.css" />
     <link rel="stylesheet" href="/styles/layout.css" />
@@ -119,7 +120,29 @@
                 data-tabler-icon="adjustments-horizontal"
               >
                 <use href="#icon-adjustments-horizontal"></use>
-              </svg></button></span
+              </svg></button
+            ><button
+              id="downloads-open"
+              class="downloads-trigger"
+              type="button"
+              aria-haspopup="dialog"
+              aria-controls="downloads-dialog"
+              aria-label="Downloads"
+              title="Downloads"
+              hidden
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                data-tabler-icon="download"
+              >
+                <use href="#icon-download"></use></svg
+              ><span id="downloads-open-badge" class="downloads-trigger-badge" hidden></span></button></span
           ><button id="open-browser" class="quiet browser-button" hidden>
             <span id="browser-symbol" class="browser-symbol"
               ><svg
@@ -2874,6 +2897,69 @@
         </button>
       </header>
       <div id="activity-body" class="activity-body"></div>
+    </dialog>
+    <dialog id="downloads-dialog" class="watch-dialog" aria-labelledby="downloads-dialog-title">
+      <header>
+        <h2 id="downloads-dialog-title">Downloads</h2>
+        <button
+          id="downloads-dialog-close"
+          class="icon-button"
+          type="button"
+          aria-label="Close"
+          title="Close"
+          autofocus
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            data-tabler-icon="x"
+          >
+            <use href="#icon-x"></use>
+          </svg>
+        </button>
+      </header>
+      <div id="downloads-storage-bar" class="downloads-storage-bar"></div>
+      <p id="downloads-dialog-error" class="download-error" role="alert" hidden></p>
+      <div id="downloads-list" class="downloads-list"></div>
+    </dialog>
+    <dialog id="download-options-dialog" class="watch-dialog" aria-labelledby="download-options-title">
+      <header>
+        <h2 id="download-options-title">Download</h2>
+        <button
+          id="download-options-close"
+          class="icon-button"
+          type="button"
+          aria-label="Close"
+          title="Close"
+          autofocus
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            data-tabler-icon="x"
+          >
+            <use href="#icon-x"></use>
+          </svg>
+        </button>
+      </header>
+      <form id="download-options-form" class="dialog-form" novalidate>
+        <div id="download-options-body" class="download-options-body"></div>
+        <p id="download-options-error" class="download-error" role="alert" hidden></p>
+        <div class="dialog-footer">
+          <button id="download-options-cancel" class="quiet" type="button">Cancel</button>
+          <button id="download-options-submit" class="primary" type="submit">Download</button>
+        </div>
+      </form>
     </dialog>
     <script type="module" src="/watch.js"></script>
   </body>

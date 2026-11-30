@@ -85,6 +85,7 @@ export function mount(host, deps) {
     }
     $('open-browser').hidden = !deps.activity || store.identity.config.access?.publicWeb === false;
     if (typeof deps.updateAccountButton === 'function') deps.updateAccountButton();
+    deps.downloadsUI?.renderTrigger?.();
     deps.roomUI.render();
     deps.library.refreshShelves();
     deps.library.refreshAdmin();
@@ -319,6 +320,7 @@ export function mount(host, deps) {
       if (!admission.admitted) {
         // Not admitted (signed out, or admission revoked): nothing of an earlier sign-in stays on this device.
         void deps.offlineCatalog.forget();
+        void deps.downloads?.forget?.();
         $('auth-loading').hidden = true;
         $('welcome').hidden = false;
         document.body.classList.remove('auth-pending');
@@ -395,6 +397,7 @@ export function mount(host, deps) {
     } catch (error) {
       if (deps.activity || error.status !== 401) throw error;
       void deps.offlineCatalog.forget();
+      void deps.downloads?.forget?.();
       $('auth-loading').hidden = true;
       $('welcome').hidden = false;
       document.body.classList.remove('auth-pending');
@@ -610,6 +613,7 @@ export function mount(host, deps) {
         } else if (message.type === 'error' && message.code === 'auth') {
           store.identity.me = undefined;
           void deps.offlineCatalog.forget();
+          void deps.downloads?.forget?.();
           deps.unavailable(message.message || 'Sign in again', 'identity-poll');
         } else if (message.type === 'error' && message.code === 'unavailable') deps.snapshotUnavailable(message);
       },
@@ -626,7 +630,10 @@ export function mount(host, deps) {
       } catch (error) {
         store.identity.me = undefined;
         // The server said no (rather than not answering): the sign-in ended or admission was revoked.
-        if (error.status === 401 || error.status === 403) void deps.offlineCatalog.forget();
+        if (error.status === 401 || error.status === 403) {
+          void deps.offlineCatalog.forget();
+          void deps.downloads?.forget?.();
+        }
         deps.unavailable('Disconnected. ' + error.message, 'identity-poll');
       }
     });

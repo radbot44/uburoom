@@ -40,6 +40,9 @@ import * as lobby from './watch/lobby.js';
 import * as account from './watch/account.js';
 import * as offline from './watch/offline.js';
 import { createOfflineCatalog } from './watch/offline-catalog.js';
+import { createDownloadManager } from './watch/downloads.js';
+import * as downloadsUIModule from './watch/downloads-ui.js';
+import * as offlinePlayerModule from './watch/offline-player.js';
 
 import { createScheduler } from './watch/scheduler.js';
 import { createTime } from './watch/time.js';
@@ -384,8 +387,18 @@ Object.assign(deps, ending.mount($('ending-stage'), deps));
 // The catalog kept for offline browsing: the signed-in account's, never a guest's or the Discord Activity's.
 const offlineCatalog = createOfflineCatalog();
 deps.offlineCatalog = offlineCatalog;
+const downloads = createDownloadManager({
+  getCsrf: () => store.identity.me?.csrf,
+  getAccountId: () => store.identity.me?.account?.id,
+  getConfig: () => store.identity.config,
+  isActivity: () => !!activity,
+});
+deps.downloads = downloads;
 deps.keepCatalog = me => {
-  if (!activity && me?.account?.id && !me.guestRoomId) void offlineCatalog.use(me.account.id, me.name || '');
+  if (!activity && me?.account?.id && !me.guestRoomId) {
+    void offlineCatalog.use(me.account.id, me.name || '');
+    void downloads.useAccount(me.account.id);
+  }
 };
 const library = uburoomLibrary.mount($('library-content'), {
   request: (op, args, signal) => offlineCatalog.request(op, args, () => deps.call(op, { args }, { signal })),
@@ -415,8 +428,29 @@ const library = uburoomLibrary.mount($('library-content'), {
   fetchUploadTargets: () => roomUploadsUI.fetchTargets(),
   openLibraryUpload: (target, trigger) => roomUploadsUI.openLibrary(target, trigger),
   deleteLibraryItem: (serverId, mediaId) => roomUploadsUI.deleteLibraryItem(serverId, mediaId),
+  canDownload: item =>
+    downloads.serverEnabled() &&
+    !offlineCatalog.state.offline &&
+    Boolean(store.identity.me && !store.identity.me.guestRoomId) &&
+    Boolean(item?.serverId && item?.id && item.id !== 'demo'),
+  hasDownload: item => Boolean(item?.id && downloads.readyFor(item.serverId || '', item.id)),
+  downloadStatus: item => (item?.id ? downloads.latestFor(item.serverId || '', item.id) : undefined),
+  openDownload: (item, trigger) => {
+    const existing = item?.id ? downloads.latestFor(item.serverId || '', item.id) : undefined;
+    if (existing && ['queued', 'preparing', 'downloading', 'verifying', 'paused', 'ready'].includes(existing.status)) {
+      deps.downloadsUI?.openDownloadsDialog();
+    } else {
+      void deps.downloadsUI?.openOptions(item, trigger);
+    }
+  },
+  playOffline: async item => {
+    const rec = item?.id ? downloads.readyFor(item.serverId || '', item.id) : undefined;
+    if (!rec) return;
+    await deps.offlinePlayer?.playRecord(rec);
+  },
 });
 deps.library = library;
+downloads.subscribe(() => library.refreshDownloads?.());
 if (store.identity.pageBootstrap?.me?.status === 200 && store.identity.pageBootstrap.library?.status === 200) {
   deps.keepCatalog(store.identity.pageBootstrap.me.value);
   offlineCatalog.seed('library.browse', {}, store.identity.pageBootstrap.library.value);
@@ -470,6 +504,22 @@ Object.assign(deps, commands.mount(document, deps));
 Object.assign(deps, roomResync.mount(document, deps));
 Object.assign(deps, lobby.mount($('room-lobby'), deps));
 Object.assign(deps, offline.mount(document, deps));
+deps.offlinePlayer = offlinePlayerModule.mount(document, deps);
+deps.downloadsUI = downloadsUIModule.mount(document, {
+  downloads,
+  isOffline: () => offlineCatalog.state.offline,
+  isGuest: () => Boolean(store.identity.me?.guestRoomId),
+  isSignedIn: () => Boolean(store.identity.me),
+  playDownload: async rec => {
+    if (offlineCatalog.state.offline || !store.room.selected) {
+      await deps.offlinePlayer.playRecord(rec);
+    } else {
+      await deps.loadLibraryItem({ id: rec.mediaId, serverId: rec.serverId, title: rec.title });
+    }
+  },
+  toasts,
+});
+void downloads.init();
 // The controller captures the player and transport callbacks before the session can join a room.
 deps.initializeSync();
 deps.renderVisibility();

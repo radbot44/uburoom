@@ -1,0 +1,266 @@
+/* Downloads dialog, options dialog, and header trigger. Owned by web/watch/downloads-ui.js. */
+@layer components {
+  .downloads-trigger {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--space-32);
+    height: var(--space-32);
+    padding: 0;
+    border-radius: var(--radius-8);
+    background: transparent;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .downloads-trigger[hidden] {
+    display: none;
+  }
+  .downloads-trigger:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--elevated);
+  }
+  .downloads-trigger svg {
+    width: 18px;
+    height: 18px;
+  }
+  .downloads-trigger-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: var(--on-primary, #0b0e14);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 15px;
+    text-align: center;
+    pointer-events: none;
+  }
+  .downloads-trigger-badge[hidden] {
+    display: none;
+  }
+
+  .downloads-storage-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    flex-wrap: wrap;
+    padding: var(--space-12) var(--space-14);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    background: color-mix(in srgb, var(--card), var(--elevated) 42%);
+    margin-bottom: var(--space-16);
+  }
+  .downloads-storage-info {
+    min-width: 0;
+    flex: 1;
+  }
+  .downloads-storage-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    color: var(--text);
+    margin: 0;
+  }
+  .downloads-storage-title svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+  .downloads-storage-warning {
+    margin: var(--space-4) 0 0;
+    font-size: var(--font-size-12);
+    color: var(--warning, #e5a00d);
+  }
+  .downloads-storage-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    flex-wrap: wrap;
+  }
+
+  .downloads-list {
+    display: grid;
+    gap: var(--space-10);
+  }
+  .downloads-empty {
+    margin: var(--space-12) 0;
+    font-size: var(--font-size-14);
+    color: var(--muted);
+  }
+  .download-row {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    padding: var(--space-12) var(--space-14);
+    display: grid;
+    gap: var(--space-8);
+    background: color-mix(in srgb, var(--card), var(--elevated) 24%);
+  }
+  .download-row-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-12);
+  }
+  .download-row-info {
+    min-width: 0;
+    flex: 1;
+  }
+  .download-row-title {
+    margin: 0;
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .download-row-meta {
+    margin: var(--space-3) 0 0;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+  }
+  .download-row-status {
+    margin: var(--space-4) 0 0;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+  }
+  .download-row-status.is-error {
+    color: var(--danger);
+  }
+  .download-row-status.is-ready {
+    color: var(--primary);
+  }
+  .download-row-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    flex-shrink: 0;
+  }
+  .download-progress {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--elevated);
+    overflow: hidden;
+  }
+  .download-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--primary);
+    transition: width 180ms ease;
+  }
+  .download-progress-fill.is-indeterminate {
+    width: 35%;
+    opacity: 0.7;
+  }
+
+  .download-options-body {
+    display: grid;
+    gap: var(--space-14);
+  }
+  .download-options-title {
+    margin: 0;
+    font-size: var(--font-size-15);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .download-options-subtitle {
+    margin: var(--space-3) 0 0;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+  }
+  .download-kind-choices {
+    display: grid;
+    gap: var(--space-8);
+  }
+  .download-kind-option {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-10);
+    padding: var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    cursor: pointer;
+  }
+  .download-kind-option.is-disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .download-kind-option input[type='radio'] {
+    margin-top: 2px;
+  }
+  .download-kind-text {
+    min-width: 0;
+    flex: 1;
+  }
+  .download-kind-label {
+    display: block;
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    color: var(--text);
+  }
+  .download-kind-hint {
+    display: block;
+    margin-top: var(--space-3);
+    font-size: var(--font-size-12);
+    color: var(--muted);
+  }
+  .download-converted-fields {
+    display: grid;
+    gap: var(--space-12);
+    padding: var(--space-12) var(--space-14);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    background: color-mix(in srgb, var(--card), var(--elevated) 30%);
+  }
+  .download-field-label {
+    display: block;
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: var(--space-6);
+  }
+  .download-track-list {
+    display: grid;
+    gap: var(--space-6);
+    max-height: 150px;
+    overflow: auto;
+  }
+  .download-track-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    font-size: var(--font-size-13);
+    color: var(--text);
+  }
+  .download-storage-prompt {
+    display: grid;
+    gap: var(--space-12);
+    padding: var(--space-14);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    background: color-mix(in srgb, var(--card), var(--elevated) 40%);
+  }
+  .download-storage-prompt p {
+    margin: 0;
+    font-size: var(--font-size-13);
+  }
+  .download-storage-prompt-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    flex-wrap: wrap;
+  }
+  .download-error {
+    margin: 0;
+    font-size: var(--font-size-13);
+    color: var(--danger);
+  }
+}

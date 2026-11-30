@@ -490,6 +490,67 @@ export function mount(host, deps) {
     if (store.room.state && store.room.state.epoch !== next.epoch) deps.dropVolume();
     store.room.state = next;
     store.room.receivedAt = deps.time.mono();
+    if (
+      !local &&
+      !next.offlineLocal &&
+      next.mediaId &&
+      next.mediaVersion &&
+      next.format !== 'local' &&
+      next.format !== 'youtube-embed' &&
+      store.stream.localAutoCheckedVersion !== next.mediaVersion &&
+      store.stream.localStreamOptOutVersion !== next.mediaVersion &&
+      typeof deps.downloads?.readyFor === 'function' &&
+      typeof deps.attachDownloadedFile === 'function'
+    ) {
+      store.stream.localAutoCheckedVersion = next.mediaVersion;
+      const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
+      const rec = deps.downloads.readyFor(serverId, next.mediaId);
+      const ubuAllowed = deps.canUseUbuPlayer
+        ? deps.canUseUbuPlayer({ localFile: true })
+        : store.identity.config?.ubuplayer !== false;
+      if (rec && ubuAllowed) {
+        const version = next.mediaVersion;
+        void (async () => {
+          const opened = await deps.downloads.openFile(rec);
+          if (store.room.state?.mediaVersion !== version || store.stream.localStreamOptOutVersion === version) return;
+          if (opened.file) {
+            const attached = await deps.attachDownloadedFile(opened.file, version);
+            if (attached) {
+              deps.toasts.show('local-download-active', {
+                title: 'Playing from your download',
+                symbol: 'check',
+                duration: 5000,
+                action: {
+                  label: 'Use room stream',
+                  run: () => {
+                    deps.toasts.dismiss('local-download-active');
+                    void deps.useRoomStream?.();
+                  },
+                },
+              });
+            }
+          } else if (opened.needsPermission) {
+            deps.toasts.show('local-download-permission', {
+              title: 'Allow folder access to play your download locally',
+              symbol: 'folder',
+              duration: 12000,
+              action: {
+                label: 'Allow',
+                run: async () => {
+                  deps.toasts.dismiss('local-download-permission');
+                  const perm = await deps.downloads.requestFolderPermission('read');
+                  if (perm !== 'granted' || store.room.state?.mediaVersion !== version) return;
+                  const retry = await deps.downloads.openFile(rec);
+                  if (retry.file && store.room.state?.mediaVersion === version) {
+                    await deps.attachDownloadedFile(retry.file, version);
+                  }
+                },
+              },
+            });
+          }
+        })();
+      }
+    }
     if (store.room.selected) deps.syncRoomUrl(store.room.selected, next.slug);
     unavailableToasts(next.unavailableMedia);
     deps.renderProviderNotice(next.providerNotice);

@@ -5,6 +5,9 @@ import { store } from './store.js';
 /* Room commands through the shared validated command engine: one control at a time, fresh mapped deadlines, never queued while reconnecting. */
 export function mount(host, deps) {
   async function execute(command) {
+    if (store.room.state?.offlineLocal && deps.offlinePlayer) {
+      return deps.offlinePlayer.executeOffline(command);
+    }
     if (store.connection.reconnecting || !store.connection.transport?.ready)
       throw new Error('Reconnecting. Wait for the room connection.');
     if (store.lobby.switchingRoom) throw new Error('Wait for the room to open.');

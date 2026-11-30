@@ -93,8 +93,11 @@ export function mount(doc, deps) {
     $('empty-title').textContent = 'Rooms need a connection';
     $('empty-hint').textContent = '';
     $('library-panel').hidden = false;
+    await deps.downloads?.init?.();
     await deps.library.setCatalog(owner.account);
     deps.library.setOffline(true);
+    deps.library.refreshDownloads?.();
+    deps.downloadsUI?.renderTrigger?.();
   }
 
   return { startOffline };

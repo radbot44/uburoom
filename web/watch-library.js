@@ -32,6 +32,11 @@ function mount(
     fetchUploadTargets,
     openLibraryUpload,
     deleteLibraryItem,
+    canDownload = () => false,
+    hasDownload = () => false,
+    downloadStatus = () => undefined,
+    openDownload,
+    playOffline,
   },
 ) {
   const doc = host.ownerDocument;
@@ -603,7 +608,8 @@ function mount(
     busy = value;
     const root = host.closest('#library-panel') || host;
     for (const b of root.querySelectorAll('[data-play]')) {
-      b.disabled = b.dataset.unavailable === 'true' || busy || !!playing || !catalog || offline;
+      const canPlayOffline = offline && b.dataset.action === 'play' && b.dataset.downloaded === 'true';
+      b.disabled = b.dataset.unavailable === 'true' || busy || !!playing || !catalog || (offline && !canPlayOffline);
       connectionLabel(b);
     }
     search.disabled = offline;
@@ -622,11 +628,12 @@ function mount(
     scopeActions.hidden = ![...scopeActions.children].some(el => !el.hidden);
     syncSuggestions();
   }
-  /** Offline, a play action reads "Needs a connection" (docs/ui-behavior.md); back online, its own label returns. */
+  /** Offline, a play action reads "Needs a connection" (docs/ui-behavior.md), unless downloaded; back online, its own label returns. */
   function connectionLabel(b) {
     const text = b.querySelector(':scope > span:last-child');
     const label = 'Needs a connection';
-    if (offline) {
+    const needsConn = offline && !(b.dataset.action === 'play' && b.dataset.downloaded === 'true');
+    if (needsConn) {
       if (b.getAttribute('aria-label') !== label) {
         b.dataset.onlineLabel = b.getAttribute('aria-label') || '';
         b.dataset.onlineText = text?.textContent ?? '';
@@ -658,7 +665,11 @@ function mount(
     );
   }
   async function play(item, options = {}) {
-    if (item.available === false || busy || playing || !catalog || offline) return;
+    if (item.available === false || busy || playing || !catalog) return;
+    if (offline) {
+      if (hasDownload(item) && playOffline) await playOffline(item);
+      return;
+    }
     const version = generation;
     const attempt = (playing = {});
     setBusy(busy);
@@ -686,13 +697,55 @@ function mount(
   function playButton(parent, item, large = false) {
     const b = button(parent, 'Play ' + identity(item), 'play', large ? 'library-play-now primary' : 'library-play');
     b.dataset.play = item.id;
+    b.dataset.serverId = item.serverId || '';
     b.dataset.action = 'play';
     b.dataset.unavailable = String(item.available === false);
-    b.disabled = item.available === false || offline;
+    const downloaded = Boolean(hasDownload(item));
+    b.dataset.downloaded = String(downloaded);
+    b.disabled = item.available === false || (offline && !downloaded);
     if (large) b.append(node('span', null, 'Play now'));
     connectionLabel(b);
     b.addEventListener('click', () => void play(item));
     return b;
+  }
+  function syncDownloadButton(b, item) {
+    const status = downloadStatus(item);
+    const allowed = canDownload(item);
+    b.hidden = !status && !allowed;
+    if (b.hidden) return;
+    const isReady = status?.status === 'ready';
+    const isActive = status && ['queued', 'preparing', 'downloading', 'verifying'].includes(status.status);
+    const label = isReady
+      ? 'Downloaded'
+      : isActive
+        ? 'Downloading…'
+        : status?.status === 'paused'
+          ? 'Download paused'
+          : 'Download';
+    const iconName = isReady ? 'check' : 'download';
+    b.replaceChildren(uburoomIcons.icon(doc, iconName), node('span', null, label));
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  }
+  function downloadButton(parent, item) {
+    if (!openDownload) return;
+    const b = button(parent, 'Download', 'download', 'quiet library-detail-download');
+    b.dataset.downloadItem = item.id;
+    b.dataset.serverId = item.serverId || '';
+    syncDownloadButton(b, item);
+    b.addEventListener('click', () => openDownload(item, b));
+    return b;
+  }
+  function refreshDownloads() {
+    const root = host.closest('#library-panel') || host;
+    for (const b of root.querySelectorAll('[data-play]')) {
+      const downloaded = Boolean(hasDownload({ serverId: b.dataset.serverId, id: b.dataset.play }));
+      b.dataset.downloaded = String(downloaded);
+    }
+    for (const b of root.querySelectorAll('[data-download-item]')) {
+      syncDownloadButton(b, { serverId: b.dataset.serverId, id: b.dataset.downloadItem });
+    }
+    setBusy(busy);
   }
   function resumeButton(parent, item) {
     const b = button(parent, '', 'play', 'library-resume quiet');
@@ -1553,6 +1606,7 @@ function mount(
       resume: resumeButton,
       queue: queueButton,
       suggest: suggestButton,
+      download: downloadButton,
       bulk: bulkButton,
       auto: autoButton,
       deleteUpload: deleteLibraryItem
@@ -2013,6 +2067,7 @@ function mount(
     setRoom,
     setBusy,
     setOffline,
+    refreshDownloads,
     openItem,
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
