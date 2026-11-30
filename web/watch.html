@@ -988,7 +988,7 @@
                       </div>
                       <div class="settings-field">
                         <details id="video-advanced-settings" class="video-advanced">
-                          <summary>Advanced picture</summary>
+                          <summary>Advanced</summary>
                           <div class="video-advanced-body">
                             <div class="settings-field">
                               <label for="video-tonemap">Tone mapping</label
@@ -1052,6 +1052,29 @@
                                 </button>
                               </div>
                               <p id="video-scaling-hint" class="hint"></p>
+                            </div>
+                            <div class="settings-field">
+                              <label for="ubuplayer-buffer">Buffer size</label
+                              ><select id="ubuplayer-buffer" hidden>
+                                <option value="auto">Auto</option>
+                                <option value="large">Large</option>
+                                <option value="max">Max</option>
+                              </select>
+                              <div
+                                id="ubuplayer-buffer-group"
+                                class="button-group watch-segmented"
+                                role="group"
+                                aria-label="Buffer size"
+                              >
+                                <button type="button" class="group-button" data-value="auto" aria-pressed="true">
+                                  Auto</button
+                                ><button type="button" class="group-button" data-value="large" aria-pressed="false">
+                                  Large</button
+                                ><button type="button" class="group-button" data-value="max" aria-pressed="false">
+                                  Max
+                                </button>
+                              </div>
+                              <p id="ubuplayer-buffer-hint" class="hint"></p>
                             </div>
                           </div>
                         </details>

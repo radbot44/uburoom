@@ -2476,26 +2476,42 @@ test('UbuPlayer scales buffer budgets by device memory and tracks truthful multi
   const ubuMod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'ubuplayer.js')).href);
   const { UbuPlayer, HttpRangeReader, ubuPlayerBufferBudget, mergeBufferedRanges } = ubuMod;
 
-  // 1. Device-memory budget tiers
+  // 1. Device-memory budget tiers and explicit user presets
   assert.deepEqual(ubuPlayerBufferBudget(4), {
     maxVideoPacketBytes: 96 * 1024 * 1024,
     maxCachedBlocks: 24,
     maxHttpChunks: 16,
+    aheadSeconds: 30,
   });
   assert.deepEqual(ubuPlayerBufferBudget(8), {
     maxVideoPacketBytes: 160 * 1024 * 1024,
     maxCachedBlocks: 32,
     maxHttpChunks: 48,
+    aheadSeconds: 30,
   });
   assert.deepEqual(ubuPlayerBufferBudget(undefined), {
     maxVideoPacketBytes: 160 * 1024 * 1024,
     maxCachedBlocks: 32,
     maxHttpChunks: 48,
+    aheadSeconds: 30,
   });
   assert.deepEqual(ubuPlayerBufferBudget(16), {
     maxVideoPacketBytes: 160 * 1024 * 1024,
     maxCachedBlocks: 32,
     maxHttpChunks: 64,
+    aheadSeconds: 30,
+  });
+  assert.deepEqual(ubuPlayerBufferBudget(8, 'large'), {
+    maxVideoPacketBytes: 256 * 1024 * 1024,
+    maxCachedBlocks: 48,
+    maxHttpChunks: 128,
+    aheadSeconds: 60,
+  });
+  assert.deepEqual(ubuPlayerBufferBudget(8, 'max'), {
+    maxVideoPacketBytes: 384 * 1024 * 1024,
+    maxCachedBlocks: 64,
+    maxHttpChunks: 256,
+    aheadSeconds: 120,
   });
 
   // 2. Range merging, sorting, and clamping
@@ -2600,4 +2616,20 @@ test('UbuPlayer scales buffer budgets by device memory and tracks truthful multi
   assert.equal(player.buffered.start(0), 450);
   assert.equal(player.buffered.end(0), 465);
   assert.equal(player.isBufferedAt(15), false);
+
+  // Live preset updates resize reader maxChunks and notify worker
+  const posted = [];
+  player.options = { deviceMemory: 8 };
+  player.worker = { postMessage: msg => posted.push(msg) };
+  player.setBufferPreset('max');
+  assert.equal(reader.maxChunks, 256);
+  assert.deepEqual(posted[0], {
+    type: 'setBufferBudget',
+    maxVideoPacketBytes: 384 * 1024 * 1024,
+    maxCachedBlocks: 64,
+    aheadSeconds: 120,
+  });
+  reader.setMaxChunks(1);
+  assert.equal(reader.hasChunk(5), false);
+  assert.equal(reader.hasChunk(9), true);
 });

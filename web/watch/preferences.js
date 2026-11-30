@@ -98,6 +98,7 @@ export function mount(host, deps) {
     videoTonemap: 'dynamic',
     videoDeband: 'auto',
     videoScaling: 'high',
+    ubuplayerBuffer: 'auto',
   };
   try {
     const saved = JSON.parse(localStorage.getItem(playerPreferenceKey) || 'null');
@@ -124,6 +125,8 @@ export function mount(host, deps) {
         store.preferences.playerPreferences.videoDeband = saved.videoDeband;
       if (['high', 'standard'].includes(saved.videoScaling))
         store.preferences.playerPreferences.videoScaling = saved.videoScaling;
+      if (['auto', 'large', 'max'].includes(saved.ubuplayerBuffer))
+        store.preferences.playerPreferences.ubuplayerBuffer = saved.ubuplayerBuffer;
       if (uburoom.validQuality(saved.quality))
         store.preferences.playerPreferences.quality = uburoom.qualityId(saved.quality);
       if (['auto', 'burn'].includes(saved.subtitleMode))
@@ -526,6 +529,7 @@ export function mount(host, deps) {
   syncButtonGroup('video-tonemap', 'video-tonemap-group');
   syncButtonGroup('video-deband', 'video-deband-group');
   syncButtonGroup('video-scaling', 'video-scaling-group');
+  syncButtonGroup('ubuplayer-buffer', 'ubuplayer-buffer-group');
   applySubtitleAppearance();
   applyAudioMode(store.preferences.playerPreferences.audioMode);
   renderUbuPlayerSetting();
@@ -534,6 +538,7 @@ export function mount(host, deps) {
     const tonemap = prefs.videoTonemap === 'static' ? 'static' : 'dynamic';
     const deband = ['auto', 'on', 'off'].includes(prefs.videoDeband) ? prefs.videoDeband : 'auto';
     const scaling = prefs.videoScaling === 'standard' ? 'standard' : 'high';
+    const bufferPreset = ['auto', 'large', 'max'].includes(prefs.ubuplayerBuffer) ? prefs.ubuplayerBuffer : 'auto';
     if ($('video-tonemap') && $('video-tonemap').value !== tonemap) $('video-tonemap').value = tonemap;
     if ($('video-tonemap-hint')) {
       $('video-tonemap-hint').textContent =
@@ -556,6 +561,16 @@ export function mount(host, deps) {
         scaling === 'standard'
           ? 'Uses browser scaling at the video’s native resolution.'
           : 'Sharp GPU upscaling and anti-aliased downscaling at screen resolution.';
+    }
+    if ($('ubuplayer-buffer') && $('ubuplayer-buffer').value !== bufferPreset)
+      $('ubuplayer-buffer').value = bufferPreset;
+    if ($('ubuplayer-buffer-hint')) {
+      $('ubuplayer-buffer-hint').textContent =
+        bufferPreset === 'max'
+          ? 'Uses up to ~1 GB cache and 120 s ahead in UbuPlayer for high-memory desktops.'
+          : bufferPreset === 'large'
+            ? 'Uses ~512 MB cache and 60 s ahead in UbuPlayer for smoother 4K scrubbing.'
+            : 'Scales UbuPlayer memory to your device (~192 MB cache, 30 s ahead on desktop).';
     }
   }
   function applyVideoProcessing() {
@@ -583,6 +598,13 @@ export function mount(host, deps) {
     const next = $('video-scaling').value === 'standard' ? 'standard' : 'high';
     savePlayerPreferences({ videoScaling: next });
     applyVideoProcessing();
+  });
+  $('ubuplayer-buffer')?.addEventListener('change', () => {
+    const val = $('ubuplayer-buffer').value;
+    const next = val === 'large' || val === 'max' ? val : 'auto';
+    savePlayerPreferences({ ubuplayerBuffer: next });
+    renderVideoProcessing();
+    store.stream.ubuplayer?.setBufferPreset?.(next);
   });
   $('audio-output')?.addEventListener('change', () => {
     const next = $('audio-output').value === 'stereo' ? 'stereo' : 'auto';

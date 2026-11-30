@@ -454,6 +454,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     return opChain;
   }
 
+  function computeAheadBudget(requestedSeconds) {
+    let next = Math.max(10, Math.min(120, Number(requestedSeconds) || 30));
+    if (fileSize > 0 && duration > 0) {
+      const bytesPerSec = fileSize / duration;
+      if (bytesPerSec > 0) {
+        next = Math.max(10, Math.min(next, Math.floor(maxVideoPacketBytes / bytesPerSec)));
+      }
+    }
+    return next;
+  }
+
   function cacheBlock(blockIndex, bytes) {
     if (blockCache.has(blockIndex)) blockCache.delete(blockIndex);
     blockCache.set(blockIndex, bytes);
@@ -1153,16 +1164,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       await initAudioDecoder(chosenAudio);
     }
 
-    aheadBudgetSeconds = Math.max(10, Math.min(45, Number(msg.aheadSeconds) || 30));
-    if (fileSize > 0 && duration > 0) {
-      const bytesPerSec = fileSize / duration;
-      if (bytesPerSec > 0) {
-        aheadBudgetSeconds = Math.max(
-          10,
-          Math.min(aheadBudgetSeconds, Math.floor(maxVideoPacketBytes / bytesPerSec)),
-        );
-      }
-    }
+    aheadBudgetSeconds = computeAheadBudget(msg.aheadSeconds);
 
     const startTime = Math.max(0, Number(msg.startTime) || 0);
     clockAnchorMedia = startTime;
@@ -2243,6 +2245,25 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           if (!closed) postMessageFn({ type: 'error', message: err?.message || 'Audio track switch failed.' });
         }
       }).then(() => pumpLoop());
+      return;
+    }
+    if (msg.type === 'setBufferBudget') {
+      if (Number(msg.maxCachedBlocks) > 0) {
+        maxCachedBlocks = Math.max(8, Math.floor(Number(msg.maxCachedBlocks)));
+        while (blockCache.size > maxCachedBlocks) {
+          const oldest = blockCache.keys().next().value;
+          blockCache.delete(oldest);
+        }
+      }
+      if (Number(msg.maxVideoPacketBytes) > 0) {
+        maxVideoPacketBytes = Math.max(16 * 1024 * 1024, Math.floor(Number(msg.maxVideoPacketBytes)));
+      }
+      if (Number(msg.aheadSeconds) > 0) {
+        aheadBudgetSeconds = computeAheadBudget(msg.aheadSeconds);
+        const nowMedia = currentMediaTime();
+        targetUntil = Math.max(targetUntil, nowMedia + aheadBudgetSeconds);
+      }
+      pumpLoop();
       return;
     }
     if (msg.type === 'setAudioProcessing') {

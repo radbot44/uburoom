@@ -177,6 +177,7 @@ export function mount(doc, deps) {
             peakDetect: prefs.videoTonemap !== 'static',
             debandMode: prefs.videoDeband || 'auto',
             scalingMode: prefs.videoScaling || 'high',
+            bufferPreset: prefs.ubuplayerBuffer || 'auto',
             audioContext: audioChain?.audioContext,
             audioDestination: audioChain?.destination,
             downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,

@@ -13,19 +13,37 @@ const PROBE_TIMEOUT_MS = 15000;
 const PREPARED_WORKER_TTL_MS = 30000;
 
 /**
- * Scale UbuPlayer's memory budgets to device RAM so 4K remuxes get generous lookahead
- * and seek history on desktop without risking tab OOMs on low-memory devices.
+ * Scale UbuPlayer's memory budgets to device RAM (or an explicit user preset) so 4K remuxes
+ * get generous lookahead and seek history on desktop without risking tab OOMs on low-memory devices.
  * Note: Chromium caps `navigator.deviceMemory` at 8 GB for privacy, so the default
  * desktop tier (8 GB or unreported) gets 160 MB packets + 32 MB worker blocks + 192 MB HTTP cache.
  * @param {number} [deviceMemoryGb]
+ * @param {'auto' | 'large' | 'max' | string} [preset]
  */
-export function ubuPlayerBufferBudget(deviceMemoryGb = globalThis.navigator?.deviceMemory) {
+export function ubuPlayerBufferBudget(deviceMemoryGb = globalThis.navigator?.deviceMemory, preset = 'auto') {
+  if (preset === 'large') {
+    return {
+      maxVideoPacketBytes: 256 * 1024 * 1024,
+      maxCachedBlocks: 48,
+      maxHttpChunks: 128,
+      aheadSeconds: 60,
+    };
+  }
+  if (preset === 'max') {
+    return {
+      maxVideoPacketBytes: 384 * 1024 * 1024,
+      maxCachedBlocks: 64,
+      maxHttpChunks: 256,
+      aheadSeconds: 120,
+    };
+  }
   const mem = Number(deviceMemoryGb);
   if (Number.isFinite(mem) && mem > 0 && mem <= 4) {
     return {
       maxVideoPacketBytes: 96 * 1024 * 1024,
       maxCachedBlocks: 24,
       maxHttpChunks: 16,
+      aheadSeconds: 30,
     };
   }
   if (Number.isFinite(mem) && mem >= 16) {
@@ -33,12 +51,14 @@ export function ubuPlayerBufferBudget(deviceMemoryGb = globalThis.navigator?.dev
       maxVideoPacketBytes: 160 * 1024 * 1024,
       maxCachedBlocks: 32,
       maxHttpChunks: 64,
+      aheadSeconds: 30,
     };
   }
   return {
     maxVideoPacketBytes: 160 * 1024 * 1024,
     maxCachedBlocks: 32,
     maxHttpChunks: 48,
+    aheadSeconds: 30,
   };
 }
 
@@ -236,6 +256,20 @@ export class HttpRangeReader {
     this.chunks = new Map();
     this.inflight = new Map();
     this.inflightControllers = new Set();
+  }
+  setMaxChunks(maxChunks) {
+    const next = Math.max(1, Math.floor(Number(maxChunks) || ubuPlayerBufferBudget().maxHttpChunks));
+    this.maxChunks = next;
+    /** @type {number[]} */
+    const evicted = [];
+    while (this.chunks.size > this.maxChunks) {
+      const oldest = this.chunks.keys().next().value;
+      this.chunks.delete(oldest);
+      evicted.push(oldest);
+    }
+    if (evicted.length > 0 && typeof this.onEvict === 'function') {
+      this.onEvict(evicted);
+    }
   }
   hasChunk(chunkIdx) {
     return this.chunks.has(chunkIdx);
@@ -677,7 +711,9 @@ export class UbuPlayer {
     this.droppedVideoFrames = 0;
     this.bufferedStart = 0;
     this.bufferedEnd = 0;
-    this.bufferBudget = ubuPlayerBufferBudget(options.deviceMemory);
+    this.bufferPreset =
+      options.bufferPreset === 'large' || options.bufferPreset === 'max' ? options.bufferPreset : 'auto';
+    this.bufferBudget = ubuPlayerBufferBudget(options.deviceMemory, this.bufferPreset);
     /** @type {Array<{ start: number, end: number, minChunk: number, maxChunk: number }>} */
     this.cachedTimeSpans = [];
     /** @type {Array<[number, number]>} */
@@ -761,13 +797,41 @@ export class UbuPlayer {
 
   attachReaderEvict(reader) {
     if (!reader) return reader;
-    const http = reader instanceof HttpRangeReader ? reader : reader.fallback instanceof HttpRangeReader ? reader.fallback : null;
-    if (http && !http.onEvict) {
-      http.onEvict = () => {
-        if (!this.destroyed) this.updateBufferedObject();
-      };
+    const http =
+      reader instanceof HttpRangeReader ? reader : reader.fallback instanceof HttpRangeReader ? reader.fallback : null;
+    if (http) {
+      http.setMaxChunks(this.bufferBudget.maxHttpChunks);
+      if (!http.onEvict) {
+        http.onEvict = () => {
+          if (!this.destroyed) this.updateBufferedObject();
+        };
+      }
     }
     return reader;
+  }
+
+  /**
+   * Live-update the buffer size preset (`auto` | `large` | `max`) on an active player.
+   * @param {'auto' | 'large' | 'max' | string} preset
+   */
+  setBufferPreset(preset) {
+    if (this.destroyed) return;
+    const next = preset === 'large' || preset === 'max' ? preset : 'auto';
+    this.bufferPreset = next;
+    this.bufferBudget = ubuPlayerBufferBudget(this.options.deviceMemory, next);
+    const http =
+      this.reader instanceof HttpRangeReader
+        ? this.reader
+        : this.reader?.fallback instanceof HttpRangeReader
+          ? this.reader.fallback
+          : null;
+    http?.setMaxChunks(this.bufferBudget.maxHttpChunks);
+    this.worker?.postMessage({
+      type: 'setBufferBudget',
+      maxVideoPacketBytes: this.bufferBudget.maxVideoPacketBytes,
+      maxCachedBlocks: this.bufferBudget.maxCachedBlocks,
+      aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
+    });
   }
 
   createReader(input) {
@@ -882,7 +946,7 @@ export class UbuPlayer {
         audioId: this.selectedAudioId,
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
-        aheadSeconds: uburoomPlayback.BUFFER.ahead,
+        aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
         maxVideoPacketBytes: this.bufferBudget.maxVideoPacketBytes,
         maxCachedBlocks: this.bufferBudget.maxCachedBlocks,
         httpChunkBytes: HTTP_CHUNK_BYTES,
@@ -1274,7 +1338,7 @@ export class UbuPlayer {
         audioId: this.selectedAudioId,
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
-        aheadSeconds: uburoomPlayback.BUFFER.ahead,
+        aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
         maxVideoPacketBytes: this.bufferBudget.maxVideoPacketBytes,
         maxCachedBlocks: this.bufferBudget.maxCachedBlocks,
         httpChunkBytes: HTTP_CHUNK_BYTES,
@@ -1648,7 +1712,7 @@ export class UbuPlayer {
       audioGen: aGen,
       audioId: this.selectedAudioId,
       time: pos,
-      aheadSeconds: uburoomPlayback.BUFFER.ahead,
+      aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
     });
   }
 
@@ -1750,7 +1814,7 @@ export class UbuPlayer {
       type: 'seek',
       seekGen: gen,
       time: clamped,
-      aheadSeconds: uburoomPlayback.BUFFER.ahead,
+      aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
     });
     this.emit('seeking');
   }
@@ -1827,7 +1891,7 @@ export class UbuPlayer {
       audioGen: aGen,
       audioId,
       time: targetPos,
-      aheadSeconds: uburoomPlayback.BUFFER.ahead,
+      aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
     });
   }
 
@@ -1935,7 +1999,7 @@ export class UbuPlayer {
       subGen: gen,
       subtitleId: this.selectedSubtitleId,
       time: this.selectedSubtitleId ? pos : undefined,
-      aheadSeconds: uburoomPlayback.BUFFER.ahead,
+      aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
     });
   }
 
