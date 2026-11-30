@@ -29,6 +29,7 @@ function watchSockets({
   watch,
   hub,
   throttle,
+  capacity,
   publishTimeoutMs = 12000,
   resyncMs = RESYNC_MS,
   // A connection silent this long (no message and no native pong) is closed; liveness runs every livenessMs.
@@ -49,6 +50,8 @@ function watchSockets({
     getRoomId: client => client.room?.roomId,
   });
   const clients = broker.clients;
+  // Downloads share this budget (server/connection-capacity.js).
+  if (capacity) capacity.sockets = () => clients.size;
   let nextConnectionId = 0,
     lobbyVersion = 1;
   // Recent unplanned disconnects per account, so repeat trouble shows in the log.
@@ -597,7 +600,7 @@ function watchSockets({
     if (
       !allowed(req.headers.origin, req) ||
       !throttle('watch-socket:' + (clientAddress(req, config) || 'local'), 30) ||
-      clients.size >= maxConnections
+      (capacity ? capacity.full() : clients.size >= maxConnections)
     )
       return socket.destroy();
     wss.handleUpgrade(req, socket, head, (/** @type {WatchSocket} */ ws) => {

@@ -82,9 +82,32 @@
  *   The file on this machine a prepared item's bytes come from, when they are a plain local
  *   file with nothing to hide. FFmpeg then reads it directly instead of through the byte
  *   bridge, which matters for seek-heavy work such as finding keyframes.
+ * @property {(id: string) => Promise<DownloadSource>} [download]
+ *   Optional download capability: the whole original file of a movie or episode, as this scope may
+ *   read it. Absent when the provider offers no downloads. Shared code never reads a source's settings:
+ *   everything server/downloads/ needs (file identity, size, how the bytes are read) is here.
  * @property {number} [prepareTimeoutMs]
  *   Optional ceiling for media preparation commands when cold source fetching takes longer than default.
  * @property {() => Promise<any>} [close] - Called on the configured scope at shutdown.
+ */
+
+/**
+ * What a provider's `download(id)` answers: one original file and how to read it.
+ * @typedef {Object} DownloadSource
+ * @property {string} mediaId - The selector, the same a room queues, so `delivery=local` matches a room item.
+ * @property {string} library - The library it is in, as the source module's `libraries()` names it; '' when
+ *   the source has none. `downloads.libraries` is matched against it.
+ * @property {'movie'|'episode'} type
+ * @property {string} title
+ * @property {string} [subtitle]
+ * @property {string} name - The file name to save as (an extension, when known, says what it is).
+ * @property {string} [contentType]
+ * @property {number} [size] - Bytes, when known before reading.
+ * @property {string} version - Changes whenever the bytes may have; downloads take their ETag from it.
+ * @property {boolean} fetch - The bytes are not kept where they can be read again (a cache that evicts,
+ *   remote media without ranges): they are fetched into the prepared-file store and served from there.
+ * @property {(options?: {method?: string, headers?: Record<string,string>, signal?: AbortSignal}) => Promise<Response>} read
+ *   Reads the file as an HTTP response would carry it, honouring one `Range` header.
  */
 
 /**

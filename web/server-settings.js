@@ -134,6 +134,7 @@ function mount({ request, trigger, getCsrf }) {
     base = draft = undefined;
     revision = undefined;
     accessMeta = undefined;
+    downloadSources = undefined;
     serverPasswordDraft = '';
     sourcesDirty = false;
     restartPending = false;
@@ -149,6 +150,7 @@ function mount({ request, trigger, getCsrf }) {
   });
   function state() {
     updateAccessUi();
+    updateDownloadsUi();
     const isDirty = dirty();
     const needsRestart = restartPending || sourcesPending;
     const draftTab = section !== 'sources' && section !== 'backup' && section !== 'accounts';
@@ -240,6 +242,7 @@ function mount({ request, trigger, getCsrf }) {
     ['access', 'Access'],
     ['directory', 'Directory'],
     ['transcoding', 'Transcoding'],
+    ['downloads', 'Downloads'],
     ['sources', 'Sources'],
     ['accounts', 'Accounts'],
     ['backup', 'Backup'],
@@ -788,6 +791,134 @@ function mount({ request, trigger, getCsrf }) {
     state();
     qualities.lastElementChild.querySelector('input').focus();
   });
+
+  // Downloads (docs/ui-behavior.md, Server settings → Downloads).
+  const downloadsPanel = panels.downloads;
+  node(
+    'p',
+    downloadsPanel,
+    'Converted copies use the Transcoding settings and count against its shared conversion jobs.',
+    'hint',
+  );
+  checkbox(downloadsPanel, 'downloads.enabled', 'Allow downloads');
+  const downloadsGroup = node('div', downloadsPanel, null, 'server-settings-downloads');
+  checkbox(downloadsGroup, 'downloads.allow_original', 'Original files');
+  const convertedInput = checkbox(downloadsGroup, 'downloads.allow_converted', 'Converted copies');
+  const convertedHint = node('p', downloadsGroup, null, 'hint');
+  convertedHint.id = 'server-downloads-converted-hint';
+  const downloadsGrid = node('div', downloadsGroup, null, 'server-settings-grid');
+  field(downloadsGrid, 'downloads.max_copies_per_person', 'Copies per person', 'number').max = '50';
+  const uploadCap = field(downloadsGrid, 'downloads.max_upload_mbps', 'Upload cap (Mbps)', 'number');
+  uploadCap.min = '0';
+  uploadCap.max = '100000';
+  field(downloadsGrid, 'downloads.keep_hours', 'Keep copies (hours)', 'number').max = '720';
+  field(downloadsGrid, 'downloads.max_total_gb', 'Disk budget (GB)', 'number').max = '100000';
+  const downloadsFolder = field(downloadsGrid, 'downloads.directory', 'Folder', 'text');
+  downloadsFolder.placeholder = 'Blank: downloads in the data folder';
+  node('p', downloadsGroup, 'An upload cap of 0 means no cap.', 'hint');
+  node('h3', downloadsGroup, 'Libraries');
+  labels['downloads.libraries'] = 'Download libraries';
+  const everyRow = node('label', downloadsGroup, null, 'form-checkbox'),
+    everyInput = node('input', everyRow);
+  everyInput.type = 'checkbox';
+  everyInput.id = 'server-downloads-every-library';
+  node('span', everyRow, 'Every library');
+  const libraryList = node('div', downloadsGroup, null, 'server-downloads-libraries');
+  libraryList.id = 'server-downloads-libraries';
+  /** @type {{id: string, name: string, libraries?: {id: string, name: string}[]}[] | undefined} */
+  let downloadSources;
+  let downloadSourcesLoading = false;
+  const libraryInputs = [];
+  // Every source with the libraries it offers; one with none to choose from (YouTube) is one choice.
+  async function loadDownloadSources() {
+    const id = generation;
+    const list = await request('/api/operator/sources').catch(() => null);
+    const sources = await Promise.all(
+      (list?.sources || []).map(async source => {
+        const details = await request('/api/operator/sources/details?id=' + encodeURIComponent(source.id)).catch(
+          () => null,
+        );
+        const libraries = details?.libraries?.filter(library => library.offered);
+        return { id: source.id, name: source.name || source.id, libraries: libraries?.length ? libraries : undefined };
+      }),
+    );
+    if (id !== generation) return;
+    downloadSources = sources;
+    renderDownloadLibraries();
+    state();
+  }
+  function everyChoice() {
+    return Object.fromEntries(
+      (downloadSources || []).map(source => [
+        source.id,
+        source.libraries ? source.libraries.map(library => library.id) : true,
+      ]),
+    );
+  }
+  function renderDownloadLibraries() {
+    libraryList.replaceChildren();
+    libraryInputs.length = 0;
+    if (!downloadSources) {
+      node('p', libraryList, 'Reading libraries…', 'hint');
+      return;
+    }
+    if (!downloadSources.length) node('p', libraryList, 'No media sources yet.', 'hint');
+    for (const source of downloadSources) {
+      const group = node('fieldset', libraryList, null, 'server-source-libraries');
+      node('legend', group, source.name);
+      for (const library of source.libraries || [undefined]) {
+        const row = node('label', group, null, 'form-checkbox'),
+          input = node('input', row);
+        input.type = 'checkbox';
+        node('span', row, library ? library.name : 'All of ' + source.name);
+        input.addEventListener('change', () => {
+          const next = structuredClone(draft['downloads.libraries'] || everyChoice());
+          if (!library) next[source.id] = input.checked;
+          else {
+            const all = source.libraries.map(item => item.id),
+              current = next[source.id];
+            const chosen = new Set(Array.isArray(current) ? current : current === true ? all : []);
+            if (input.checked) chosen.add(library.id);
+            else chosen.delete(library.id);
+            next[source.id] = all.filter(item => chosen.has(item));
+          }
+          set('downloads.libraries', next);
+        });
+        libraryInputs.push({ input, source, library });
+      }
+    }
+  }
+  // Turning it off starts from every library chosen, so nothing is taken away until it is unticked.
+  everyInput.addEventListener('change', () => set('downloads.libraries', everyInput.checked ? null : everyChoice()));
+  writers.set('downloads.libraries', () => {});
+  function updateDownloadsUi() {
+    if (!draft) return;
+    downloadsGroup.hidden = !draft['downloads.enabled'];
+    // Converted copies are uburoom's own encodes: they need conversion allowed and a uburoom format.
+    const why =
+      draft['transcoding.policy'] === 'disabled'
+        ? 'Off while Transcoding is disabled. Original files still work.'
+        : !draft['transcoding.formats']?.length
+          ? 'Off until Transcoding offers a uburoom video format. Original files still work.'
+          : '';
+    convertedInput.dataset.fixed = why ? 'true' : '';
+    convertedHint.textContent = why;
+    convertedHint.hidden = !why;
+    const choice = draft['downloads.libraries'];
+    everyInput.checked = choice === null || choice === undefined;
+    libraryList.hidden = everyInput.checked;
+    if (!downloadSources && !downloadSourcesLoading && dialog.open) {
+      downloadSourcesLoading = true;
+      renderDownloadLibraries();
+      void loadDownloadSources().finally(() => (downloadSourcesLoading = false));
+    }
+    // A choice can only be made once the libraries are known.
+    everyInput.dataset.fixed = downloadSources ? '' : 'true';
+    for (const { input, source, library } of libraryInputs) {
+      const value = choice?.[source.id];
+      input.checked = library ? value === true || (Array.isArray(value) && value.includes(library.id)) : value === true;
+    }
+  }
   function render() {
     for (const [key, write] of writers) write(draft[key]);
     content.hidden = false;

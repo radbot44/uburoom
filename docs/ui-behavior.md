@@ -32,6 +32,13 @@ The owner accepted the Sources panel on 2026-11-21 (updated 2026-11-28 for drag-
 - **Add a folder:** a live folder path input with a dynamically updating bordered list of folders (Up one level first; drives at the top on Windows), Name (placeholder the folder's name), Contains Movies or Shows, **Allow uploads to this library** (Movies only), and Add folder.
 - **While waiting** for a sign-in, every control but Cancel is disabled; Cancel ends the wait. Each step's error shows on the panel's error line.
 
+## Downloads
+
+The owner chose the placement and library choice on 2026-11-29: its own tab, with per-source library checkboxes.
+
+- **Server settings → Downloads:** a tab between Transcoding and Sources, saved with the other settings for a restart. A hint first: "Converted copies use the Transcoding settings and count against its shared conversion jobs." Then **Allow downloads**; the rest shows only while it is on: **Original files**, **Converted copies** (disabled, with a hint saying why and that original files still work, while the Transcoding draft disables conversion or offers no uburoom format), a grid of Copies per person, Upload cap (Mbps), Keep copies (hours), Disk budget (GB) and Folder (placeholder: downloads in the data folder), and "An upload cap of 0 means no cap."
+- **Libraries:** an **Every library** checkbox (the setting left out). Unticked, it lists each source in a bordered box with its offered libraries as checkboxes; a source with no libraries to choose from (YouTube) is one checkbox. Unticking Every library starts with every library chosen, so nothing is taken away until unticked. The list loads from the sources ("Reading libraries…"); Every library cannot be changed until it has.
+
 ## uburoom accounts
 
 - **Server settings → Accounts:** a fourth tab after Transcoding. Unlike the other tabs it saves nothing for a restart: each action applies at once, and it works even when saved settings can't load. A hint says so. Username and Display name (optional, "Same as username") with Add account, then one row per account: name, username and status (Active, Waiting for password with the link's expiry, Disabled), with New link and Disable, or Enable when disabled.

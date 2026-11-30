@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zh
+# Config schema v2zi
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -291,6 +291,21 @@ uploads:
   max_total_mb: 20480 # Maximum total disk space across all rooms in MiB (1-1048576). Default 20 GiB.
   expire_hours: 24 # Delete uploads after this many hours or when the room closes (1-720; deferred while playing).
   directory: '' # Optional directory for room uploads; blank uses <data_directory>/room-uploads.
+
+# Downloads for offline viewing and local room playback. Off by default.
+# Converted copies use the transcoding settings above: they count against transcoding.max_jobs
+# and wait behind live room playback. Each active download counts against server.max_connections.
+downloads:
+  enabled: false # Let admitted viewers download media.
+  allow_original: true # Whole original files, resumable.
+  allow_converted: true # Converted Matroska copies (needs transcoding); downloadable while encoding.
+  # Leave out to offer every library; or per source id: true (every library), false (none) or library ids.
+  # libraries: { 'living-room': ['1', '4'], 'local': ['films'], 'youtube': true }
+  max_copies_per_person: 3 # Prepared copies one person may have queued, preparing or ready at once (1-50).
+  max_upload_mbps: 0 # Server-wide cap on download serving in Mbps; 0 is no cap.
+  keep_hours: 72 # Delete a prepared copy this long after its last use (1-720; deferred while downloading).
+  max_total_gb: 100 # Disk budget for prepared copies in GB (1-100000).
+  directory: '' # Optional directory for prepared copies; blank uses <data_directory>/downloads.
 
 # Show never-signed-in Discord members in authorized room host search.
 # Discord discovery/presence also need the matching privileged bot intents enabled.

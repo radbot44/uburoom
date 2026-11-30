@@ -134,6 +134,34 @@ class PlexSessions {
     media.subtitleAbort = new AbortController();
     return { media, detail: { ratingKey, selected, original, hdrInfo, sourceBitDepth } };
   }
+  /**
+   * The whole original part for a download (server/media-provider.js `download`), read from Plex with
+   * this scope's credential and the browser's Range; its version changes when Plex reports a new file.
+   */
+  async download(id) {
+    const { ratingKey, mediaId: targetMediaId } = plexIdentity(this.plex.id(id));
+    const item = (await this.plex.json(`/library/metadata/${ratingKey}?checkFiles=1`)).Metadata?.[0];
+    if (!item || !['movie', 'episode'].includes(item.type)) throw new Error('Select a movie or episode');
+    const { media: original, part } = Sources.select(item, targetMediaId ? { mediaId: targetMediaId } : undefined);
+    if (!part?.key) throw new PlaybackError('Plex media part unavailable.');
+    const title = String(item.title).slice(0, 200),
+      container = original.container || part.container || '';
+    const base = String(part.file || '')
+      .split(/[\\/]/)
+      .pop();
+    return {
+      mediaId: id,
+      library: item.librarySectionID === undefined ? '' : String(item.librarySectionID),
+      type: item.type,
+      title,
+      subtitle: this.plex.subtitle(item),
+      name: base || (container ? title + '.' + container : title),
+      size: Number(part.size) || undefined,
+      version: JSON.stringify([this.plex.base.origin, part.id, part.key, part.size, item.updatedAt, original.id]),
+      fetch: false,
+      read: (options = {}) => this.plex.request(part.key, { ...options, streaming: true }),
+    };
+  }
   // Plex's own HLS transcode of a prepared source, serialized per part because
   // starting one briefly changes the part's selected streams.
   async startTranscode(media, detail, { quality, compatible, burn, audio, directHls, choices = {} }) {

@@ -31,6 +31,15 @@ const EDITABLE = new Set([
   'uploads.max_file_mb',
   'uploads.max_total_mb',
   'uploads.expire_hours',
+  'downloads.enabled',
+  'downloads.allow_original',
+  'downloads.allow_converted',
+  'downloads.libraries',
+  'downloads.max_copies_per_person',
+  'downloads.max_upload_mbps',
+  'downloads.keep_hours',
+  'downloads.max_total_gb',
+  'downloads.directory',
   'transcoding.policy',
   'transcoding.provider',
   'transcoding.uburoom',
@@ -95,6 +104,17 @@ function editableSettings(config) {
     'uploads.max_file_mb': Math.round((config.uploads?.maxFileBytes || 4096 * 1024 * 1024) / (1024 * 1024)),
     'uploads.max_total_mb': Math.round((config.uploads?.maxTotalBytes || 20480 * 1024 * 1024) / (1024 * 1024)),
     'uploads.expire_hours': config.uploads?.expireHours ?? 24,
+    // null: every library (the setting left out).
+    'downloads.enabled': !!config.downloads?.enabled,
+    'downloads.allow_original': config.downloads?.allowOriginal !== false,
+    'downloads.allow_converted': config.downloads?.allowConverted !== false,
+    'downloads.libraries': config.downloads?.libraries ? structuredClone(config.downloads.libraries) : null,
+    'downloads.max_copies_per_person': config.downloads?.maxCopiesPerPerson ?? 3,
+    'downloads.max_upload_mbps': config.downloads?.maxUploadMbps ?? 0,
+    'downloads.keep_hours': config.downloads?.keepHours ?? 72,
+    'downloads.max_total_gb': Math.round((config.downloads?.maxTotalBytes ?? 100 * 1024 ** 3) / 1024 ** 3),
+    // As written: blank is the default folder in the data folder.
+    'downloads.directory': config.downloads?.directorySetting ?? '',
     'transcoding.policy': config.transcoding.policy,
     'transcoding.provider': config.transcoding.provider,
     'transcoding.uburoom': config.transcoding.uburoom,
@@ -291,10 +311,25 @@ function proposed(original, requested, file) {
     stringKeys: true,
   });
   for (const [key, value] of Object.entries(changes)) {
-    const parts = key.split('.'),
-      old = doc.getIn(parts, true),
+    const parts = key.split('.');
+    // Every library is the setting left out.
+    if (key === 'downloads.libraries' && value === null) {
+      doc.deleteIn(parts);
+      continue;
+    }
+    const old = doc.getIn(parts, true),
       node = doc.createNode(value);
-    if (['secrets.server_password', 'server.name'].includes(key) && YAML.isScalar(node)) node.type = 'QUOTE_SINGLE';
+    if (['secrets.server_password', 'server.name', 'downloads.directory'].includes(key) && YAML.isScalar(node))
+      node.type = 'QUOTE_SINGLE';
+    if (key === 'downloads.libraries' && YAML.isMap(node)) {
+      node.flow = true;
+      for (const pair of node.items) {
+        if (YAML.isScalar(pair.key)) pair.key.type = 'QUOTE_SINGLE';
+        if (YAML.isSeq(pair.value))
+          for (const item of pair.value.items)
+            if (YAML.isScalar(item) && typeof item.value === 'string') item.type = 'QUOTE_SINGLE';
+      }
+    }
     if (key === 'access.source_members' && YAML.isSeq(node)) {
       node.flow = true;
       for (const item of node.items)
@@ -383,7 +418,7 @@ function fresh(doc, value, like) {
  * - `{action: 'add', entry}`: appends a whole raw entry (built by the server, never the browser);
  * - `{action: 'update', id, name?, libraries?}`: renames (blank removes the name) or sets the
  *   libraries offered (null removes the list: every library);
- * - `{action: 'remove', id}`: removes the entry, and its id from `access.source_members`.
+ * - `{action: 'remove', id}`: removes the entry, and its id from `access.source_members` and `downloads.libraries`.
  * Returns the proposed bytes and, when the whole file is invalid, the reason from validation.
  */
 function proposedSources(original, change, file) {
@@ -456,6 +491,9 @@ function proposedSources(original, change, file) {
       const at = members.items.findIndex(item => YAML.isScalar(item) && item.value === change.id);
       if (at >= 0) members.items.splice(at, 1);
     }
+    // Its download choice goes with it; with no source left listed, nothing is offered, as before.
+    const downloads = doc.getIn(['downloads', 'libraries'], true);
+    if (YAML.isMap(downloads)) downloads.delete(change.id);
   } else if (change.action === 'reorder') {
     if (!Array.isArray(change.ids) || !list) throw failure('CONFIG_INVALID');
     const byId = new Map();
@@ -656,7 +694,10 @@ function createConfigEditor(selectedPath = configPath(), { logger } = {}) {
         if (
           typeof expected !== 'string' ||
           !/^[a-f0-9]{64}$/.test(expected) ||
-          Object.values(changes).some(value => value === null || value === undefined)
+          // Only the download libraries take null: every library, the setting left out.
+          Object.entries(changes).some(
+            ([key, value]) => value === undefined || (value === null && key !== 'downloads.libraries'),
+          )
         )
           throw failure('CONFIG_INVALID');
         patch = structuredClone(changes);

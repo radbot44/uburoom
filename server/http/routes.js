@@ -17,7 +17,7 @@ const version = require('../../package.json').version;
  *   files: any, signIn: any, setOwnerName: (name: string) => void, watchRoutes: any, accountRoutes: any,
  *   operatorRoutes: any, uburoomAccountRoutes: import('./router').Route[],
  *   sourceSettingsRoutes?: import('./router').Route[], setupRoutes?: import('./router').Route[],
- *   lanHandoff?: () => any, lanHandoffRoutes?: import('./router').Route[]}} services
+ *   lanHandoff?: () => any, lanHandoffRoutes?: import('./router').Route[], downloadRoutes?: import('./router').Route[]}} services
  */
 function createRoutes({
   config,
@@ -38,6 +38,7 @@ function createRoutes({
   setupRoutes = [],
   lanHandoff,
   lanHandoffRoutes = [],
+  downloadRoutes = [],
   bootId = defaultBootId,
 }) {
   const { json, throttle } = sessions;
@@ -48,6 +49,8 @@ function createRoutes({
     [
       { name: 'watch API', handle: ({ req, res, url }) => watchRoutes.route(req, res, url) },
       { name: 'account API', handle: ({ req, res, url }) => accountRoutes.route(req, res, url) },
+      // Downloads keep their own request budget: a resumed download is many range requests.
+      ...downloadRoutes,
       {
         // Everything but static files shares one request budget per client.
         name: 'request budget',

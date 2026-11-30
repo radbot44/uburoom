@@ -715,6 +715,35 @@ class LocalMedia {
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };
   }
+  /**
+   * The whole original file for a download (server/media-provider.js `download`): read from disk,
+   * resumable, its version its size and modification time.
+   */
+  async download(id) {
+    const entry = await this.entry(id);
+    if (!entry.path) throw failure('Select a movie or episode', 400);
+    let stat;
+    try {
+      stat = await fsp.stat(entry.path);
+    } catch {
+      throw unavailable(entry);
+    }
+    if (!stat.isFile()) throw unavailable(entry);
+    const resource = `${ORIGIN}/file/${entry.token}`;
+    return {
+      mediaId: id,
+      library: entry.library,
+      type: entry.episode ? 'episode' : 'movie',
+      title: entry.title,
+      subtitle: entry.episode ? episodeLine(entry) : subtitle(entry),
+      name: path.basename(entry.path),
+      contentType: TYPES[path.extname(entry.path).toLowerCase()] || 'application/octet-stream',
+      size: stat.size,
+      version: JSON.stringify([this.serverId, entry.token, stat.size, stat.mtimeMs]),
+      fetch: false,
+      read: (options = {}) => this.request(resource, options),
+    };
+  }
   stop(media) {
     return runOperation(undefined, () => this.pipeline.release(media));
   }

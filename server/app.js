@@ -31,6 +31,9 @@ const { sourceSettings } = require('./source-settings');
 const { setupHandoff } = require('./http/setup-handoff');
 const { createLanHandoff } = require('./http/lan-handoff');
 const { createBootId } = require('./http/health');
+const { createDownloads } = require('./downloads');
+const { ConnectionCapacity } = require('./connection-capacity');
+const { clientAddress } = require('./client-address');
 
 const DEMO_MEDIA = path.join(__dirname, '../assets/demo/sync-test.mp4');
 
@@ -126,7 +129,9 @@ function createApp(config, options = {}) {
     const plexIdentity = new PlexTv(plexFetch);
     if (config.demo) plexIdentity.demo = plexDemo;
     // Every configured source, through its type's module; no source is named here.
-    let hub, watch, watchRoutes, accountRoutes, sockets;
+    let hub, watch, watchRoutes, accountRoutes, sockets, downloads;
+    // Room sockets and downloads share server.max_connections.
+    const capacity = new ConnectionCapacity(config.maxConnections ?? 256);
     const isMediaPlaying = (serverId, mediaId) => {
       if (!watch?.rooms) return false;
       for (const room of watch.rooms.values()) {
@@ -203,6 +208,7 @@ function createApp(config, options = {}) {
         }
       accounts.save();
       entryPolicy.invalidate(ids);
+      await downloads?.revokeUsers(ids);
       plexAuth.clear();
       await watchRoutes.invalidate(ids);
       sockets?.disconnectUsers(ids);
@@ -307,6 +313,15 @@ function createApp(config, options = {}) {
       ...{ handoff: options.setupHandoff, config, registry, uburoomAccounts, sessions, files, logger },
       accountRoutes: () => accountRoutes,
     });
+    downloads = createDownloads({
+      config,
+      providers,
+      pipeline,
+      admission: entryPolicy,
+      capacity,
+      logger,
+      now: options.downloadsNow,
+    });
     const instanceBootId = options.bootId || createBootId();
     const route = createRoutes({
       ...{ config, registry, accounts, sessions, access, hub, rooms, files, signIn, setOwnerName },
@@ -331,11 +346,18 @@ function createApp(config, options = {}) {
       setupRoutes: setupHttp.routes,
       lanHandoff: () => lanHandoff,
       lanHandoffRoutes: lanHandoff.routes,
+      downloadRoutes: downloads.routes({
+        authorized: (req, write) => watchRoutes.authorized(req, write),
+        json: sessions.json,
+        body: sessions.body,
+        throttle: sessions.throttle,
+        clientAddress: req => clientAddress(req, config),
+      }),
       bootId: instanceBootId,
     });
     const server = createHttpServer({ config, logger, tls, json: sessions.json, route });
     sockets = watchSockets({
-      ...{ server, config, routes: watchRoutes, watch, hub, throttle: sessions.throttle },
+      ...{ server, config, routes: watchRoutes, watch, hub, throttle: sessions.throttle, capacity },
       // Tests shorten the socket deadlines; production keeps the defaults.
       idleMs: options.socketTiming?.idleMs,
       livenessMs: options.socketTiming?.livenessMs,
@@ -351,6 +373,7 @@ function createApp(config, options = {}) {
         sourceSettingsHttp,
         lanHandoff,
         roomUploads,
+        downloads,
       ])
         service.sweep();
       void guests.sweep();
@@ -363,6 +386,7 @@ function createApp(config, options = {}) {
       sockets.close();
       const mediaClosed = watch.close();
       const uploadsClosed = roomUploads.close();
+      const downloadsClosed = downloads.close();
       watchRoutes.close();
       accountRoutes.close();
       hub.close();
@@ -383,17 +407,20 @@ function createApp(config, options = {}) {
           })
         : Promise.resolve();
       // In-flight requests can still enqueue diagnostics while the HTTP server drains.
-      closing = Promise.allSettled([mediaClosed, uploadsClosed, serverClosed.then(() => diagnosticLog?.close())]).then(
-        async results => {
-          try {
-            await registry.close();
-          } catch (error) {
-            results.push({ status: 'rejected', reason: error });
-          }
-          const failure = results.find(result => result.status === 'rejected');
-          if (failure) throw failure.reason;
-        },
-      );
+      closing = Promise.allSettled([
+        mediaClosed,
+        uploadsClosed,
+        downloadsClosed,
+        serverClosed.then(() => diagnosticLog?.close()),
+      ]).then(async results => {
+        try {
+          await registry.close();
+        } catch (error) {
+          results.push({ status: 'rejected', reason: error });
+        }
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      });
       return closing;
     }
     return {
@@ -409,6 +436,7 @@ function createApp(config, options = {}) {
         setOwnerName,
         uburoomAccounts,
         roomUploads,
+        downloads,
       },
       // Before listening: creates the account first-run setup chose for the operator.
       completeSetup: setupHttp.prepare,

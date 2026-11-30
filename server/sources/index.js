@@ -20,6 +20,9 @@
  * - optionally `signIn(providers, services)`: what combines this type's sources for the people side
  *   (Plex today).
  * - optionally `connect`: guided-setup services for the wizard and Server settings (Jellyfin today).
+ * A provider's scope may also offer `download(id)` (server/media-provider.js `DownloadSource`): the original
+ * file, its identity, size, version and how its bytes are read. Downloads (server/downloads/) use only that,
+ * so a new source type offers downloads by implementing it, with no change to the download pipeline.
  * A provider of a type with members offers `members(identity)`: is this verified identity a member
  * of this server? It resolves true, or throws an error flagged `noServerAccess` (not a member, or an
  * identity of another kind) or `revoked`; any other error means no answer (an outage), never a

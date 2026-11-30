@@ -8,6 +8,8 @@ class ConversionPolicy {
     this.settings = settings;
     this.jobs = new Set();
     this.waiters = [];
+    /** Queued work (converted downloads) waiting behind viewers for a free job. */
+    this.queued = new Set();
     // How long a viewer waits for a free conversion job before being told none is free.
     this.waitMs = 8000;
   }
@@ -58,10 +60,38 @@ class ConversionPolicy {
     const job = {};
     this.jobs.add(job);
     return () => {
-      this.jobs.delete(job);
+      if (!this.jobs.delete(job)) return;
       const count = Math.max(1, this.settings.maxJobs - this.jobs.size);
       for (let i = 0; i < count && i < this.waiters.length; i++) this.waiters[i]?.();
+      this.wakeQueued();
     };
+  }
+  /** Queued work takes a job only when no viewer is waiting for one. */
+  wakeQueued() {
+    if (this.waiters.length || this.jobs.size >= (this.settings?.maxJobs ?? Infinity)) return;
+    for (const wake of [...this.queued]) wake();
+  }
+  /**
+   * A job for queued work that is not a viewer's (a converted download): it waits, without a deadline,
+   * until a job is free and no viewer is waiting, so live room playback always goes first.
+   * @param {{signal?: AbortSignal}} [options]
+   * @returns {Promise<() => void>} Releases the job.
+   */
+  async queue({ signal } = {}) {
+    if (!this.settings) return () => {};
+    for (;;) {
+      signal?.throwIfAborted();
+      if (!this.waiters.length && this.jobs.size < this.settings.maxJobs) return this.acquire();
+      await new Promise(resolve => {
+        const done = () => {
+          this.queued.delete(done);
+          signal?.removeEventListener('abort', done);
+          resolve(undefined);
+        };
+        this.queued.add(done);
+        signal?.addEventListener('abort', done, { once: true });
+      });
+    }
   }
   async wait({ signal, authorized, timeoutMs = this.waitMs, background = false } = {}) {
     if (signal?.aborted || (authorized && !(await authorized())))
@@ -118,6 +148,7 @@ class ConversionPolicy {
       this.waiters = this.waiters.filter(value => value !== turn);
       const count = Math.max(1, this.settings.maxJobs - this.jobs.size);
       for (let i = 0; i < count && i < this.waiters.length; i++) this.waiters[i]?.();
+      this.wakeQueued();
     }
   }
 }

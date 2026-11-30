@@ -819,6 +819,36 @@ class YouTubeMedia {
     throw fail('Invalid YouTube media resource', 400);
   }
 
+  /**
+   * A video for a download (server/media-provider.js `download`). Its bytes come from the yt-dlp cache,
+   * which can evict them, so `fetch` asks for a copy in the prepared-file store before serving.
+   */
+  async download(id) {
+    if (!VIDEO_ID.test(id || '')) throw fail('Select a YouTube video', 400);
+    if (!this.cache) throw fail('Downloads of YouTube videos need delivery through this server, not embedding', 409);
+    const item = await this.playableItem(id);
+    return {
+      mediaId: id,
+      library: '',
+      type: 'movie',
+      title: item.title || 'YouTube video',
+      subtitle: item.subtitle || 'YouTube',
+      name: id,
+      version: JSON.stringify([YOUTUBE_SERVER, id]),
+      fetch: true,
+      read: async (options = {}) => {
+        const release = this.cache.acquire(id);
+        try {
+          const prepared = await this.cache.prepare(id, { signal: options.signal });
+          const name = prepared.filename || `${id}.${prepared.container || 'mp4'}`;
+          return await this.request(`${ORIGIN}/file/${encodeURIComponent(id)}/${encodeURIComponent(name)}`, options);
+        } finally {
+          release();
+        }
+      },
+    };
+  }
+
   async stop(media) {
     if (!media || media.format === 'youtube-embed') return;
     try {

@@ -36,6 +36,20 @@ function runningSettings(config, { canRestart = Boolean(process.send) } = {}) {
         maxTotalMb: Math.round((config.uploads?.maxTotalBytes || 20480 * 1024 * 1024) / (1024 * 1024)),
         expireHours: config.uploads?.expireHours ?? 24,
       },
+      downloads: {
+        ...select(config.downloads, [
+          'enabled',
+          'allowOriginal',
+          'allowConverted',
+          'converted',
+          'convertedOff',
+          'maxCopiesPerPerson',
+          'maxUploadMbps',
+          'keepHours',
+        ]),
+        libraries: config.downloads?.libraries ? structuredClone(config.downloads.libraries) : null,
+        maxTotalGb: Math.round((config.downloads?.maxTotalBytes || 100 * 1024 ** 3) / 1024 ** 3),
+      },
       transcoding: {
         ...select(transcoding, ['policy', 'provider', 'uburoom', 'encoder', 'cpuFallback', 'maxJobs']),
         ubuplayer,

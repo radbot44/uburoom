@@ -244,6 +244,9 @@ class Plex {
   source(...args) {
     return this.lifecycle.source(...args);
   }
+  download(id) {
+    return this.lifecycle.download(id);
+  }
   startTranscode(...args) {
     return this.lifecycle.startTranscode(...args);
   }

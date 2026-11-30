@@ -221,8 +221,13 @@ class Jellyfin {
     if (!this.offered) return true;
     const key = String(id).toLowerCase();
     if (this.offered.has(key)) return true;
+    return this.offered.has(await this.libraryOf(key));
+  }
+  /** The library an item sits in, found among its ancestors and remembered for a while; '' when none. */
+  async libraryOf(id) {
+    const key = String(id).toLowerCase();
     const known = this.placed.get(key);
-    if (known && Date.now() - known.at < 600000) return this.offered.has(known.library);
+    if (known && Date.now() - known.at < 600000) return known.library;
     const ancestors = await this.json(`Items/${guid(key)}/Ancestors`, { userId: await this.userId() });
     const all = await this.viewIds();
     const library =
@@ -231,7 +236,7 @@ class Jellyfin {
     this.placed.delete(key);
     this.placed.set(key, { at: Date.now(), library });
     while (this.placed.size > 4000) this.placed.delete(this.placed.keys().next().value);
-    return this.offered.has(library);
+    return library;
   }
   /** Every user library's id, offered or not, so an item's library can be told from other folders. */
   async viewIds() {
@@ -816,6 +821,39 @@ class Jellyfin {
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };
+  }
+  /**
+   * The whole original file of one version for a download (server/media-provider.js `download`), read
+   * from Jellyfin's static stream with this source's key and the browser's Range.
+   */
+  async download(id) {
+    const { itemId, sourceId } = jellyfinIdentity(id);
+    const x = await this.one(itemId);
+    if (!['Movie', 'Episode'].includes(x.Type)) throw failure('Select a movie or episode');
+    const versions = Array.isArray(x.MediaSources) ? x.MediaSources : [];
+    const source = sourceId ? versions.find(candidate => candidate?.Id === sourceId) : versions[0];
+    if (!this.playable(x) || !source || typeof source.Id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(source.Id))
+      throw unavailable(x);
+    const title = text(x.Name) || 'Untitled',
+      container = String(source.Container || '')
+        .toLowerCase()
+        .split(',')[0];
+    const base = String(source.Path || '')
+      .split(/[\\/]/)
+      .pop();
+    const resource = this.path(`Videos/${itemId}/stream`, { static: true, mediaSourceId: source.Id });
+    return {
+      mediaId: id,
+      library: await this.libraryOf(x.Id),
+      type: TYPES[x.Type],
+      title,
+      subtitle: this.subtitle(x),
+      name: base || (container ? title + '.' + container : title),
+      size: Number(source.Size) || undefined,
+      version: JSON.stringify([this.base.href, itemId, source.Id, source.Size, source.ETag, x.DateModified]),
+      fetch: false,
+      read: (options = {}) => this.request(resource, { ...options, streaming: true }),
+    };
   }
   stop(media) {
     return runOperation(undefined, () => this.pipeline.release(media));

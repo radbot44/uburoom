@@ -7,6 +7,7 @@ const YAML = require('yaml');
 const Policy = require('./room-policy');
 const { findOnPath, findBundledTool, findSiblingTool } = require('./media-tools');
 const { validateSources, ownerAccountSources, memberIdentities } = require('./sources');
+const { downloadSettings } = require('./downloads/settings');
 const ROOT = path.resolve(__dirname, '..');
 
 const KEYS = [
@@ -63,6 +64,15 @@ const KEYS = [
   'uploads.max_total_mb',
   'uploads.expire_hours',
   'uploads.directory',
+  'downloads.enabled',
+  'downloads.allow_original',
+  'downloads.allow_converted',
+  'downloads.libraries',
+  'downloads.max_copies_per_person',
+  'downloads.max_upload_mbps',
+  'downloads.keep_hours',
+  'downloads.max_total_gb',
+  'downloads.directory',
   'secrets.server_password',
   'access.discord_server',
   'access.source_members',
@@ -547,6 +557,13 @@ function normalizeConfig(
       ? resolveFile('uploads.directory')
       : path.join(resolveFile('storage.data_directory', 'data'), 'room-uploads'),
   };
+  // Library ids are each source's own; they are matched, never interpreted, here.
+  config.downloads = downloadSettings(value.downloads, {
+    transcoding: config.transcoding,
+    sources: config.sources,
+    dataDirectory: resolveFile('storage.data_directory', 'data'),
+    resolve: file => path.resolve(base, file),
+  });
   if (config.guests.enabled && !config.accessPolicy.publicWeb)
     throw new Error('Guests need the public web app (server.public_web_app: true)');
   return config;

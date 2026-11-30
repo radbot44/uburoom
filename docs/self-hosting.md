@@ -216,6 +216,10 @@ FFmpeg and FFprobe are found on the service user's PATH or at `tools.ffmpeg`/`to
 
 At capacity, a conversion may wait briefly or reuse an existing compatible output. uburoom will not evict viewers or exceed its job limit; conversions started by other Plex applications are outside that counter. See [playback decisions](playback-reliability.md#playback-decisions).
 
+## Downloads
+
+`downloads:` (off by default, or Server settings → Downloads) lets admitted viewers download originals and converted Matroska copies for offline viewing. Converted copies follow `transcoding:` and count against `transcoding.max_jobs`, waiting behind live room playback; each active download counts against `server.max_connections`. Choose libraries per source id, the copies each person may hold, a server-wide upload cap, how long copies are kept and their disk budget. Prepared copies live in `<data_directory>/downloads` unless `downloads.directory` says otherwise. Details: [downloads](downloads.md).
+
 ## Discord (optional)
 
 Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and fill in `discord.bot_token`, `client_id`, `client_secret` and `owner_id`. Invite the bot to servers whose members should be able to sign in. Exclude a server through Server settings → Access or add its quoted ID to `discord.excluded_guild_ids`, then restart. Setup and Server settings warn if a server reports more than 500 members.

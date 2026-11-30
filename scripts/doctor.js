@@ -539,6 +539,57 @@ function checkStorageAndKey(config) {
     }
   }
 
+  // 7. Downloads: the prepared-copy folder, and whether converted copies can be made.
+  if (config.downloads?.enabled) {
+    const downloads = config.downloads;
+    const { directory } = downloads;
+    const existing = fs.existsSync(directory) ? directory : path.dirname(directory);
+    const kinds = [downloads.allowOriginal && 'originals', downloads.converted && 'converted copies'].filter(Boolean);
+    try {
+      if (fs.existsSync(existing)) fs.accessSync(existing, fs.constants.R_OK | fs.constants.W_OK);
+      checks.push({
+        category: 'Storage & Keys',
+        name: 'Downloads folder',
+        status: kinds.length ? 'pass' : 'warn',
+        message: kinds.length
+          ? `Downloads of ${kinds.join(' and ')} enabled (${downloads.maxCopiesPerPerson} prepared copies per person, ${Math.round(downloads.maxTotalBytes / 1024 ** 3)} GB, kept ${downloads.keepHours}h after last use${downloads.maxUploadMbps ? `, serving capped at ${downloads.maxUploadMbps} Mbps` : ''}) in ${directory}`
+          : 'Downloads are enabled, but neither originals nor converted copies can be downloaded.',
+        ...(kinds.length
+          ? {}
+          : {
+              remediation:
+                'Set downloads.allow_original or downloads.allow_converted to true, or set downloads.enabled to false.',
+            }),
+      });
+    } catch (err) {
+      checks.push({
+        category: 'Storage & Keys',
+        name: 'Downloads folder',
+        status: 'fail',
+        message: `Downloads folder at ${directory} is not writable (${err.code}).`,
+        remediation:
+          'Give the account running uburoom write access to downloads.directory (or storage.data_directory), or set downloads.enabled to false.',
+      });
+    }
+    if (downloads.allowConverted && !downloads.converted)
+      checks.push({
+        category: 'Storage & Keys',
+        name: 'Converted downloads',
+        status: 'warn',
+        message: `Converted downloads are off: ${downloads.convertedOff}. Original downloads still work.`,
+        remediation:
+          'Converted copies are encoded by uburoom: allow conversion (transcoding.policy) and list av1, vp9 or vp8 in transcoding.outputs, or set downloads.allow_converted to false.',
+      });
+    else if (downloads.converted && !(config.ffmpegPath || findBundledTool('ffmpeg') || findOnPath('ffmpeg')))
+      checks.push({
+        category: 'Storage & Keys',
+        name: 'Converted downloads',
+        status: 'warn',
+        message: 'Converted downloads are off: FFmpeg was not found. Original downloads still work.',
+        remediation: 'Install FFmpeg or set tools.ffmpeg, or set downloads.allow_converted to false.',
+      });
+  }
+
   return checks;
 }
 
