@@ -1124,3 +1124,31 @@ test('stereo tracks on a surround worklet node get Dialogue and Night in the wor
   const stereoNight = await decode('night', 0x3);
   assert.ok(Math.abs(stereoNight.rms - plain.rms) / plain.rms < 1e-3, 'no double processing through the chain');
 });
+
+test('a paused in-place source swap presents the new source first frame', async t => {
+  const repoRoot = path.resolve(__dirname, '../..');
+  const workerMod = await import(pathToFileURL(path.join(repoRoot, 'web/ubuplayer-worker.js')).href);
+  const fixtures = await import(pathToFileURL(path.join(repoRoot, 'tests/helpers/ubuplayer-fixtures.mjs')).href);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ubu-swap-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
+  const presented = [];
+  let eng;
+  await new Promise((resolve, reject) => {
+    eng = workerMod.createWorkerEngine(msg => {
+      if (msg.type === 'read') {
+        const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+        setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+      } else if (msg.type === 'framePresented') {
+        presented.push(msg.seekGen);
+        resolve();
+      } else if (msg.type === 'error') reject(new Error(msg.message));
+    }, mockWebCodecs());
+    eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
+  });
+  // The clock stays paused (nothing sent 'play'); swap to a new source at its start.
+  eng.onMessage({ type: 'setSource', fileSize: buf.length, aheadSeconds: 5, seekGen: 2, audioGen: 2, subGen: 2 });
+  for (let i = 0; i < 500 && !presented.includes(2); i++) await new Promise(r => setTimeout(r, 10));
+  await eng.cleanup();
+  assert.ok(presented.includes(2), 'the new source shows its first frame while paused');
+});

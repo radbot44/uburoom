@@ -788,6 +788,7 @@ export class UbuPlayer {
 
     this.sourceGen = 0;
     this._workerInitialized = false;
+    this._sourcePending = false;
     this._pendingEngine = null;
     this.prepared = input.file && input.prepared ? input.prepared : null;
     this.reader = this.createReader(input);
@@ -882,9 +883,8 @@ export class UbuPlayer {
     this.seekGen++;
     this.audioGen++;
     this.subGen++;
-    const curSeekGen = this.seekGen;
-    const curAudioGen = this.audioGen;
-    const curSubGen = this.subGen;
+    // Until the new source reaches the worker, seeks only move the start position (see seek()).
+    this._sourcePending = true;
 
     const prevReader = this.reader;
     this.reader = this.createReader(input);
@@ -933,9 +933,10 @@ export class UbuPlayer {
     this.worker?.postMessage(
       {
         type: firstInit ? 'init' : 'setSource',
-        seekGen: curSeekGen,
-        audioGen: curAudioGen,
-        subGen: curSubGen,
+        // Current generations and position, not those at the call: a seek during the probe still counts.
+        seekGen: this.seekGen,
+        audioGen: this.audioGen,
+        subGen: this.subGen,
         fileSize: probed.fileSize,
         initialBytes: initialBytes ? initialBytes.buffer : null,
         duration: Number.isFinite(this._duration) ? this._duration : 0,
@@ -949,7 +950,7 @@ export class UbuPlayer {
         viewportHeight: vp.height,
         audioId: this.selectedAudioId,
         serverAudioIds: this.options.serverAudioIds,
-        startTime: startPos,
+        startTime: this.anchorMediaTime,
         aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
         maxVideoPacketBytes: this.bufferBudget.maxVideoPacketBytes,
         maxCachedBlocks: this.bufferBudget.maxCachedBlocks,
@@ -959,6 +960,7 @@ export class UbuPlayer {
       },
       transfers,
     );
+    this._sourcePending = false;
     if (firstInit) {
       this._pendingEngine = null;
       this.startViewportObserver();
@@ -1312,7 +1314,8 @@ export class UbuPlayer {
     const engine = await enginePromise;
     if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen || !engine) return;
 
-    const startPos = Math.max(0, Number(this.target?.()) || 0);
+    // A seek made while the engine booted is where playback starts; the worker learns its generation below.
+    const startPos = this._seeking ? this.anchorMediaTime : Math.max(0, Number(this.target?.()) || 0);
     this.anchorMediaTime = startPos;
     this._lastMonotonicMediaTime = null;
     this.bufferedStart = startPos;
@@ -1333,6 +1336,9 @@ export class UbuPlayer {
       {
         type: claimed ? 'activate' : 'init',
         ...(claimed ? {} : { fileSize, initialBytes: initialBytes.buffer }),
+        seekGen: this.seekGen,
+        audioGen: this.audioGen,
+        subGen: this.subGen,
         duration: Number.isFinite(this._duration) ? this._duration : 0,
         audioMode: this.audioMode,
         outputLayout: this.outputLayout,
@@ -1817,6 +1823,11 @@ export class UbuPlayer {
       audioGen: this.audioGen,
       startSample: Math.round(clamped * sampleRate),
     });
+    // Before the worker has this source, start() or setSource() sends this position and generation with it.
+    if (!this._workerInitialized || this._sourcePending) {
+      this.emit('seeking');
+      return;
+    }
     this.worker?.postMessage({
       type: 'seek',
       seekGen: gen,

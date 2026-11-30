@@ -2707,3 +2707,62 @@ test('offline playback applies transport-bar relative seeks and tracks-menu trac
   ]);
   assert.equal(context.view.state.tracks.subtitleChoice, 'off');
 });
+
+test('UbuPlayer seeks made before the worker has a source start there, on the generation the worker reports', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const posted = [];
+  const prevWorker = globalThis.Worker;
+  globalThis.Worker = class {
+    postMessage(msg) {
+      posted.push(msg);
+    }
+    terminate() {}
+  };
+  t.after(() => {
+    if (prevWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = prevWorker;
+  });
+  let releaseProbe;
+  const reader = () => ({
+    probe: () =>
+      new Promise(resolve => {
+        releaseProbe = () => resolve({ fileSize: 1000, initialBytes: new Uint8Array(8) });
+      }),
+    abort() {},
+  });
+  const until = async cond => {
+    for (let i = 0; i < 200 && !cond(); i++) await new Promise(r => setTimeout(r, 1));
+    assert.ok(cond());
+  };
+
+  // First load: the room's sync seek lands while the engine boots and the file is probed.
+  const player = new UbuPlayer(
+    null,
+    { reader: reader() },
+    () => 0,
+    () => {},
+    {},
+  );
+  player.seek(42);
+  await until(() => releaseProbe);
+  releaseProbe();
+  await until(() => posted.some(m => m.type === 'init'));
+  const init = posted.find(m => m.type === 'init');
+  assert.equal(posted.filter(m => m.type === 'seek').length, 0, 'no seek reaches a worker without a source');
+  assert.equal(init.seekGen, player.seekGen, 'worker starts on the generation the player waits for');
+  assert.equal(init.startTime, 42);
+
+  // In-place swap: a seek during the new file's probe must not go to the old source.
+  posted.length = 0;
+  releaseProbe = undefined;
+  const swap = player.setSource({ reader: reader() }, {});
+  await until(() => releaseProbe);
+  player.seek(7);
+  releaseProbe();
+  await swap;
+  const next = posted.find(m => m.type === 'setSource');
+  assert.equal(posted.filter(m => m.type === 'seek').length, 0, 'the old source is not seeked');
+  assert.equal(next.seekGen, player.seekGen);
+  assert.equal(next.startTime, 7);
+  player.destroy();
+});

@@ -142,10 +142,17 @@ function mediaStream({ config, watch, json, grants, validCaptionGrant, validGran
         if (!res.headersSent && !res.destroyed) {
           if (grant.abort?.signal.aborted && !scope.clientClosed())
             json(res, 403, { error: 'Subtitle selection changed or access expired.' });
-          else
+          else {
+            // The viewer sees a generic message; the log keeps the cause.
+            watch.hub?.logger?.warn(
+              'Subtitles',
+              `Subtitle ${match[2] || 'track'} request failed for "${currentMedia()?.title || 'media'}": ` +
+                (error instanceof Error ? error.message : String(error)),
+            );
             json(res, 503, {
               error: error instanceof PlaybackError ? error.message : 'Subtitles could not load. Try burn-in.',
             });
+          }
         } else if (!res.destroyed) res.destroy();
       } finally {
         scope.cleanup();

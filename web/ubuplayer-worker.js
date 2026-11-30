@@ -2029,6 +2029,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       videoDecoder = null;
     }
     renderer?.resetPeakState?.();
+    // The new source has not shown a frame yet: while paused, its first frame must still be drawn.
+    firstFramePresented = false;
     videoEof = false;
     audioEof = false;
     subEof = false;
@@ -2090,6 +2092,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         }
       }
     };
+  }
+
+  /** A source starts at the main thread's current generations: seeks or track changes made before it count. */
+  function adoptGenerations(msg) {
+    if (Number.isFinite(msg.seekGen)) seekGen = msg.seekGen;
+    if (Number.isFinite(msg.audioGen)) audioGen = msg.audioGen;
+    if (Number.isFinite(msg.subGen)) subGen = msg.subGen;
   }
 
   function onMessage(msg, ports) {
@@ -2154,6 +2163,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'init') {
+      adoptGenerations(msg);
       if (ports?.[0] || msg.audioPort) attachAudioPort(ports?.[0] || msg.audioPort);
       void enqueue(async () => {
         try {
@@ -2171,9 +2181,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'setSource') {
-      if (Number.isFinite(msg.seekGen)) seekGen = msg.seekGen;
-      if (Number.isFinite(msg.audioGen)) audioGen = msg.audioGen;
-      if (Number.isFinite(msg.subGen)) subGen = msg.subGen;
+      adoptGenerations(msg);
       audioPort?.postMessage({ type: 'reset', seekGen, audioGen });
       // Frame counts are per source: stale counts would hide a new source that decodes no video.
       totalVideoFrames = 0;
@@ -2196,6 +2204,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'activate') {
+      adoptGenerations(msg);
       if (ports?.[0] || msg.audioPort) attachAudioPort(ports?.[0] || msg.audioPort);
       void enqueue(async () => {
         try {

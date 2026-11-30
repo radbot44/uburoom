@@ -44,8 +44,12 @@
   .stage.paused:fullscreen video {
     filter: brightness(1.001);
   }
+  /* Fills the stage like <video> does: as a grid item, the auto row would grow to the drawing buffer's
+     height and the overflow-hidden stage would crop taller-than-stage (e.g. 4:3) pictures. */
   .ubuplayer-canvas {
     display: block;
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     max-width: 100%;
