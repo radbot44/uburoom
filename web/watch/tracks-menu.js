@@ -401,6 +401,7 @@ export function mount(host, deps) {
       key: 'local-file:' + crypto.randomUUID(),
       file: candidate.file,
       name: candidate.file.name,
+      fromDownload: Boolean(candidate.fromDownload),
       probed: candidate.probed,
       prepared: candidate.prepared || null,
       mediaVersion: state.mediaVersion,
@@ -408,6 +409,7 @@ export function mount(host, deps) {
       subtitleId: state.tracks?.subtitleId || null,
     };
     store.stream.localFile = entry;
+    if (entry.fromDownload) rememberLocalFile(undefined);
     renderLocalSourceControls();
     try {
       const res = await deps.execute({
@@ -421,7 +423,13 @@ export function mount(host, deps) {
           message: res.message || 'Could not switch to local file.',
           mediaVersion: state.mediaVersion,
         };
-      } else if (res?.status === 'applied' && scope && localFileScope() === scope && store.stream.localFile === entry) {
+      } else if (
+        !entry.fromDownload &&
+        res?.status === 'applied' &&
+        scope &&
+        localFileScope() === scope &&
+        store.stream.localFile === entry
+      ) {
         rememberLocalFile(scope);
       }
     } catch (err) {
@@ -541,7 +549,7 @@ export function mount(host, deps) {
         prepared?.dispose?.();
         return false;
       }
-      await commitLocalFile({ file, probed, prepared, mediaVersion });
+      await commitLocalFile({ file, probed, prepared, mediaVersion, fromDownload: true });
       return true;
     } catch {
       return false;

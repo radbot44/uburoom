@@ -635,8 +635,11 @@ export class UbuPlayer {
     };
 
     this.sourceGen = 0;
+    this._workerInitialized = false;
+    this._pendingEngine = null;
     this.prepared = input.file && input.prepared ? input.prepared : null;
     this.reader = this.createReader(input);
+    this._engineReady = null;
 
     void this.start().catch(err => this.fail(err));
   }
@@ -711,15 +714,25 @@ export class UbuPlayer {
     const probed = await this.reader.probe();
     if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen) return;
 
+    const engine = await this.ensureEngine(null);
+    if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen) return;
+
     const vp = this.measureViewportSize();
     this._lastViewportW = vp.width;
     this._lastViewportH = vp.height;
 
     const initialBytes = probed.initialBytes;
-    const transfers = initialBytes ? [initialBytes.buffer] : [];
+    const firstInit = !this._workerInitialized;
+    this._workerInitialized = true;
+    /** @type {Transferable[]} */
+    const transfers = [];
+    if (initialBytes) transfers.push(initialBytes.buffer);
+    if (firstInit && engine?.offscreen) transfers.push(engine.offscreen);
+    if (firstInit && engine?.workerAudioPort) transfers.push(engine.workerAudioPort);
+
     this.worker?.postMessage(
       {
-        type: 'setSource',
+        type: firstInit ? 'init' : 'setSource',
         seekGen: curSeekGen,
         audioGen: curAudioGen,
         subGen: curSubGen,
@@ -739,9 +752,14 @@ export class UbuPlayer {
         startTime: startPos,
         aheadSeconds: uburoomPlayback.BUFFER.ahead,
         sampleRate: this.audioContext?.sampleRate || SAMPLE_RATE,
+        ...(firstInit ? { canvas: engine?.offscreen || null, audioPort: engine?.workerAudioPort || null } : {}),
       },
       transfers,
     );
+    if (firstInit) {
+      this._pendingEngine = null;
+      this.startViewportObserver();
+    }
     if (this.held) {
       this.worker?.postMessage({ type: 'hold', held: true });
     }
@@ -980,7 +998,35 @@ export class UbuPlayer {
     this.workletNode = null;
   }
 
+  ensureEngine(claimedWorker) {
+    if (this._engineReady) return this._engineReady;
+    this._engineReady = (async () => {
+      const workerAudioPort = await this.initAudioEngine();
+      if (this.destroyed || this.abort.signal.aborted) {
+        try {
+          workerAudioPort?.close?.();
+        } catch {}
+        return null;
+      }
+      let offscreen = null;
+      if (this.canvasElement && typeof this.canvasElement.transferControlToOffscreen === 'function') {
+        offscreen = this.canvasElement.transferControlToOffscreen();
+      }
+      if (claimedWorker) {
+        this.worker = claimedWorker;
+      } else {
+        this.worker = new Worker('/ubuplayer-worker.js', { type: 'module' });
+      }
+      this.worker.onerror = ev => this.fail(ev.error || new Error(ev.message || 'UbuPlayer worker crashed.'));
+      this.worker.onmessage = event => this.handleWorkerMessage(event.data);
+      this._pendingEngine = { offscreen, workerAudioPort };
+      return this._pendingEngine;
+    })();
+    return this._engineReady;
+  }
+
   async start() {
+    const gen = this.sourceGen;
     const claimed = this.input?.file ? this.prepared?.claim?.(this.input.file) || null : null;
     this.prepared = null;
 
@@ -989,34 +1035,20 @@ export class UbuPlayer {
     if (claimed) {
       fileSize = claimed.fileSize;
       this.reader = claimed.reader;
-      this.worker = claimed.worker;
-      this.worker.onerror = ev => this.fail(ev.error || new Error(ev.message || 'UbuPlayer worker crashed.'));
-      this.worker.onmessage = event => this.handleWorkerMessage(event.data);
-    } else {
+    }
+
+    // Boot AudioWorklet, OffscreenCanvas, and Worker concurrently with probing.
+    const enginePromise = this.ensureEngine(claimed ? claimed.worker : null);
+
+    if (!claimed) {
       const probed = await this.reader.probe();
-      if (this.destroyed || this.abort.signal.aborted) return;
+      if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen) return;
       fileSize = probed.fileSize;
       initialBytes = probed.initialBytes;
     }
 
-    const workerAudioPort = await this.initAudioEngine();
-    if (this.destroyed || this.abort.signal.aborted) {
-      try {
-        workerAudioPort?.close?.();
-      } catch {}
-      return;
-    }
-
-    let offscreen = null;
-    if (this.canvasElement && typeof this.canvasElement.transferControlToOffscreen === 'function') {
-      offscreen = this.canvasElement.transferControlToOffscreen();
-    }
-
-    if (!claimed) {
-      this.worker = new Worker('/ubuplayer-worker.js', { type: 'module' });
-      this.worker.onerror = ev => this.fail(ev.error || new Error(ev.message || 'UbuPlayer worker crashed.'));
-      this.worker.onmessage = event => this.handleWorkerMessage(event.data);
-    }
+    const engine = await enginePromise;
+    if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen || !engine) return;
 
     const startPos = Math.max(0, Number(this.target?.()) || 0);
     this.anchorMediaTime = startPos;
@@ -1024,11 +1056,12 @@ export class UbuPlayer {
     this.bufferedStart = startPos;
     this.bufferedEnd = startPos;
 
+    this._workerInitialized = true;
     /** @type {Transferable[]} */
     const transfers = [];
     if (initialBytes) transfers.push(initialBytes.buffer);
-    if (offscreen) transfers.push(offscreen);
-    if (workerAudioPort) transfers.push(workerAudioPort);
+    if (engine.offscreen) transfers.push(engine.offscreen);
+    if (engine.workerAudioPort) transfers.push(engine.workerAudioPort);
 
     const vp = this.measureViewportSize();
     this._lastViewportW = vp.width;
@@ -1051,12 +1084,13 @@ export class UbuPlayer {
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
         aheadSeconds: uburoomPlayback.BUFFER.ahead,
-        canvas: offscreen,
+        canvas: engine.offscreen,
         sampleRate: this.audioContext?.sampleRate || SAMPLE_RATE,
-        audioPort: workerAudioPort,
+        audioPort: engine.workerAudioPort,
       },
       transfers,
     );
+    this._pendingEngine = null;
     this.startViewportObserver();
     if (this.held) {
       this.worker.postMessage({ type: 'hold', held: true });

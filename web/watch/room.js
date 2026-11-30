@@ -372,21 +372,6 @@ export function mount(host, deps) {
       next = deps.fallbackPlayback.receive(next, store.connection.reconnecting);
     }
     next = enrichLocalView(next);
-    if (
-      !local &&
-      next.format === 'local' &&
-      !next.mediaUrl &&
-      next.mediaVersion &&
-      store.stream.localState.autoResetVersion !== next.mediaVersion
-    ) {
-      store.stream.localState.autoResetVersion = next.mediaVersion;
-      const version = next.mediaVersion;
-      queueMicrotask(() => {
-        void deps
-          .execute({ action: 'media.delivery.set', args: { mode: 'auto', mediaVersion: version } })
-          .catch(() => {});
-      });
-    }
     deps.time.clearTimeout(store.connection.disconnectGraceTimer);
     store.connection.disconnectGraceTimer = undefined;
     const wasExtended = store.connection.disconnectExtended;
@@ -499,6 +484,65 @@ export function mount(host, deps) {
     store.room.receivedAt = deps.time.mono();
     if (
       !local &&
+      next.format === 'local' &&
+      !next.mediaUrl &&
+      next.mediaVersion &&
+      store.stream.localState.autoResetVersion !== next.mediaVersion
+    ) {
+      store.stream.localState.autoResetVersion = next.mediaVersion;
+      const version = next.mediaVersion;
+      const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
+      const mediaId = next.mediaId || '';
+      const ubuAllowed = deps.canUseUbuPlayer
+        ? deps.canUseUbuPlayer({ localFile: true })
+        : store.identity.config?.ubuplayer !== false;
+      void (async () => {
+        if (
+          ubuAllowed &&
+          mediaId &&
+          store.stream.localState.optOutVersion !== version &&
+          typeof deps.downloads?.readyFor === 'function' &&
+          typeof deps.attachDownloadedFile === 'function'
+        ) {
+          store.stream.localState.autoCheckedVersion = version;
+          await deps.downloads.init?.();
+          if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
+          const rec = deps.downloads.readyFor(serverId, mediaId);
+          if (rec) {
+            const opened = await deps.downloads.openFile(rec);
+            if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
+            if (opened.file) {
+              const attached = await deps.attachDownloadedFile(opened.file, version);
+              if (attached) return;
+            } else if (opened.needsPermission) {
+              deps.toasts.show('local-download-permission', {
+                title: 'Allow folder access to play your download locally',
+                symbol: 'folder',
+                duration: 12000,
+                action: {
+                  label: 'Allow',
+                  run: async () => {
+                    deps.toasts.dismiss('local-download-permission');
+                    const perm = await deps.downloads.requestFolderPermission('read');
+                    if (perm !== 'granted' || store.room.state?.mediaVersion !== version) return;
+                    const retry = await deps.downloads.openFile(rec);
+                    if (retry.file && store.room.state?.mediaVersion === version) {
+                      await deps.attachDownloadedFile(retry.file, version);
+                    }
+                  },
+                },
+              });
+            }
+          }
+        }
+        if (store.room.state?.mediaVersion !== version || store.stream.localFile?.mediaVersion === version) return;
+        void deps
+          .execute({ action: 'media.delivery.set', args: { mode: 'auto', mediaVersion: version } })
+          .catch(() => {});
+      })();
+    }
+    if (
+      !local &&
       !next.offlineLocal &&
       next.mediaId &&
       next.mediaVersion &&
@@ -511,13 +555,17 @@ export function mount(host, deps) {
     ) {
       store.stream.localState.autoCheckedVersion = next.mediaVersion;
       const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
-      const rec = deps.downloads.readyFor(serverId, next.mediaId);
+      const mediaId = next.mediaId;
       const ubuAllowed = deps.canUseUbuPlayer
         ? deps.canUseUbuPlayer({ localFile: true })
         : store.identity.config?.ubuplayer !== false;
-      if (rec && ubuAllowed) {
+      if (ubuAllowed) {
         const version = next.mediaVersion;
         void (async () => {
+          await deps.downloads.init?.();
+          if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
+          const rec = deps.downloads.readyFor(serverId, mediaId);
+          if (!rec) return;
           const opened = await deps.downloads.openFile(rec);
           if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
           if (opened.file) {
