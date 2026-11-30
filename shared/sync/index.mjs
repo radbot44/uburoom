@@ -1,5 +1,5 @@
 // @ts-check
-/* Public interface for the shared Uburoom synchronization core.
+/* Public interface for the shared uburoom synchronization core.
  * Safe to import in Node.js (ESM or CJS) and native browser ES modules without
  * starting servers, opening sockets, reading config files, or loading Plex/Discord.
  */

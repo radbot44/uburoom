@@ -11,7 +11,7 @@ const fail = (message, status = 503) => Object.assign(new Error(message), { stat
 const iso = at => new Date(at).toISOString();
 const ENDED = [GuildScheduledEventStatus.Completed, GuildScheduledEventStatus.Canceled];
 
-// Discord's copy of a uburoom watch night: an External scheduled event whose
+// Discord's copy of an uburoom watch night: an External scheduled event whose
 // location is the room invite. uburoom owns the event; this reads back details
 // edited in Discord and the interested count, and never decides access.
 class DiscordEventSync {

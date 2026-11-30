@@ -158,11 +158,11 @@ test('admin_identities and trusted_identities match verified non-Discord identit
   try {
     const serverId = 'a'.repeat(32);
     const subject = 'b'.repeat(32);
-    const alice = registry.resolve('uburoom', 'alice-sub', 'Alice');
+    const alice = registry.resolve('local', 'alice-sub', 'Alice');
     const jfUser = registry.resolve('jellyfin:' + serverId, subject, 'JF');
     const plexTrusted = registry.resolve('plex', '202', 'Plex Trusted');
     const config = Policy.configuration({
-      admin_identities: ['uburoom:alice-sub', `jellyfin:${serverId}:${subject}`],
+      admin_identities: ['local:alice-sub', `jellyfin:${serverId}:${subject}`],
       trusted_identities: ['plex:202'],
     });
     assert.equal(Policy.administrator(registry, config, alice.id), true);

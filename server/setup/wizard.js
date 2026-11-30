@@ -15,7 +15,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { validateSources, sourceType } = require('../sources');
 const flowsCore = require('../source-flows');
-const { normalizeUsername, hashPassword, PROVIDER: UBUROOM } = require('../identity/accounts');
+const { normalizeUsername, hashPassword, PROVIDER: LOCAL } = require('../identity/accounts');
 const discord = require('./discord');
 const { probeTailscale, enableTailscaleFunnel } = require('./tailscale');
 
@@ -118,7 +118,7 @@ function createWizard({
       draft.account = { provider: 'plex', subject: identity.subject, name: identity.name, identity };
       return { account: accountView() };
     },
-    /** A uburoom account: its password is hashed now and kept only as the hash. */
+    /** A local account: its password is hashed now and kept only as the hash. */
     async create(data) {
       let username;
       try {
@@ -133,7 +133,7 @@ function createWizard({
         throw fail(error.message, error.code === 'ACCOUNT_BUSY' ? 429 : 400);
       }
       draft.plexAttempt = undefined;
-      draft.account = { provider: UBUROOM, subject: randomUUID(), username, name: username, hashed };
+      draft.account = { provider: LOCAL, subject: randomUUID(), username, name: username, hashed };
       return { account: accountView() };
     },
     clear() {
@@ -238,7 +238,7 @@ function createWizard({
     const provider = draft.account?.provider;
     if (!provider) return { accounts: false, sources: [] };
     return {
-      accounts: provider === UBUROOM,
+      accounts: provider === LOCAL,
       sources: memberSources()
         .filter(source => source.identity === provider)
         .map(source => source.id),
@@ -309,12 +309,12 @@ function createWizard({
       if (!chosen.sourceMembers.length && !chosen.password && !chosen.accounts && !chosen.discord)
         throw fail('Turn on at least one way in besides room invites');
       const ways = operatorWays();
-      if (ways.accounts && !chosen.accounts) throw fail('Keep uburoom accounts on: your own account signs in that way');
+      if (ways.accounts && !chosen.accounts) throw fail('Keep local accounts on: your own account signs in that way');
       if (!ways.accounts && !ways.sources.some(id => chosen.sourceMembers.includes(id)))
         throw fail(
           ways.sources.length
             ? 'Keep at least one of your own Plex sources on: your account gets in as its member'
-            : 'Your Plex account gets in only as a member of a Plex source: add one in Media sources, or use a uburoom account',
+            : 'Your Plex account gets in only as a member of a Plex source: add one in Media sources, or use a local account',
         );
       draft.access = chosen;
       return accessView();

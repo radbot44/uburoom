@@ -481,7 +481,7 @@ function mount({ request, trigger, getCsrf }) {
       });
     }
   });
-  checkbox(panels.access, 'access.accounts', 'People with an uburoom account');
+  checkbox(panels.access, 'access.accounts', 'People with a local account');
   checkbox(panels.access, 'access.password', 'Anyone with the server password');
   const serverPasswordGroup = node('div', panels.access, null, 'server-access-subgroup');
   serverPasswordGroup.hidden = true;
@@ -894,12 +894,12 @@ function mount({ request, trigger, getCsrf }) {
   function updateDownloadsUi() {
     if (!draft) return;
     downloadsGroup.hidden = !draft['downloads.enabled'];
-    // Converted copies are uburoom's own encodes: they need conversion allowed and a uburoom format.
+    // Converted copies are uburoom's own encodes: they need conversion allowed and an uburoom format.
     const why =
       draft['transcoding.policy'] === 'disabled'
         ? 'Off while Transcoding is disabled. Original files still work.'
         : !draft['transcoding.formats']?.length
-          ? 'Off until Transcoding offers a uburoom video format. Original files still work.'
+          ? 'Off until Transcoding offers an uburoom video format. Original files still work.'
           : '';
     convertedInput.dataset.fixed = why ? 'true' : '';
     convertedHint.textContent = why;

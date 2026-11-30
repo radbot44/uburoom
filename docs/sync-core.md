@@ -1,6 +1,6 @@
 # Shared synchronization core (`shared/sync/`)
 
-`shared/sync/` is Uburoom's reusable synchronization library. It provides one implementation of clock estimation, timeline math, readiness gating, drift control, command fencing, generic room-role policy and room-scoped publication. Self-hosted Uburoom integrates it with Plex, Discord, FFmpeg and SQLite. Optional multi-tenant Cephalopod host responsibilities are documented [separately](cephalopod-sync.md) and are not self-hosted release prerequisites.
+`shared/sync/` is uburoom's reusable synchronization library. It provides one implementation of clock estimation, timeline math, readiness gating, drift control, command fencing, generic room-role policy and room-scoped publication. Self-hosted uburoom integrates it with Plex, Discord, FFmpeg and SQLite. Optional multi-tenant Cephalopod host responsibilities are documented [separately](cephalopod-sync.md) and are not self-hosted release prerequisites.
 
 Importing `shared/sync/` has **zero side effects**: it opens no sockets, starts no timers, reads no files or credentials, and adds zero npm dependencies.
 
@@ -11,7 +11,7 @@ Importing `shared/sync/` has **zero side effects**: it opens no sockets, starts 
 | Layer | Location | Responsibilities |
 | --- | --- | --- |
 | **A. Shared Synchronization Core** | `shared/sync/*.mjs`, `shared/sync/index.js` | Four-timestamp clock filter, server-authoritative timeline math, scheduled `startAt`/`pauseAt` lead coordination, initial/seek readiness gates and straggler bypass, client `PlayerAdapter` and Hybrid EMA drift/jump controllers, generic room roles/capabilities, command `epoch`/`expiresAt` envelope fencing, sync-quality scoring/aggregation, and room/tenant-scoped subscription coalescing. |
-| **B. Self-Hosted Uburoom Integration** | `server/*`, `web/*`, `shared/engine.mjs`, `shared/room-protocol.mjs` | Plex library browsing, admission checks, HLS/direct delivery and FFmpeg AV1 conversion, subtitle extraction/streaming, Discord OAuth/Activity/guild admission, encrypted SQLite account & durable queue storage, `config.yaml` validation, HTTPS/WSS hosting, and DOM player UI. |
+| **B. Self-Hosted uburoom Integration** | `server/*`, `web/*`, `shared/engine.mjs`, `shared/room-protocol.mjs` | Plex library browsing, admission checks, HLS/direct delivery and FFmpeg AV1 conversion, subtitle extraction/streaming, Discord OAuth/Activity/guild admission, encrypted SQLite account & durable queue storage, `config.yaml` validation, HTTPS/WSS hosting, and DOM player UI. |
 
 ### Component ownership boundary
 
@@ -26,7 +26,7 @@ Importing `shared/sync/` has **zero side effects**: it opens no sockets, starts 
 | Command `epoch` / `expiresAt` / `expectedRevision` fencing & coordination/content split | `shared/sync/envelope.mjs` | Enforced in `server/watch-operations.js`, `server/core.js`, and `createRoomCoordinator`. |
 | Authoritative room timeline, `controlLead`, readiness state machine, tenant-isolated coordinator | `shared/sync/room-authority.mjs` | Primitives called directly by `server/room/`; `createRoomCoordinator` provides standalone multi-tenant room management with per-room serialized mutations and authorized snapshots. |
 | Room-scoped & tenant-scoped notification coalescing | `shared/sync/subscriptions.mjs` | Used by `server/watch-socket.js` so room-local playback updates do not wake or leak to unrelated rooms. The self-hosted server's message shapes are its own ([room connection protocol](wire-protocol.md), `shared/wire-protocol.mjs`). |
-| Durable room/queue SQLite persistence & Plex catalog queues | `server/watch-rooms.js`, `server/room-store.js`, `server/room-queue.js` | Intentionally kept in self-hosted Uburoom because queue items, bookmarks, and auto-queue continuation are coupled to Plex server/media identities and Uburoom's SQLite schema. |
+| Durable room/queue SQLite persistence & Plex catalog queues | `server/watch-rooms.js`, `server/room-store.js`, `server/room-queue.js` | Intentionally kept in self-hosted uburoom because queue items, bookmarks, and auto-queue continuation are coupled to Plex server/media identities and uburoom's SQLite schema. |
 
 ---
 
@@ -84,4 +84,4 @@ All relative imports inside `shared/sync/` use explicit `.mjs` extensions so the
 
 The self-hosted server runs one coordinator (tenant `default`) as its room registry (`server/watch.js`): it passes `Hub.authorize`, keeps saves as effects rather than `onPersist`, and adds its personal-settings fields and hooks through `extensions`. Its commands run in two phases through the mailbox: `Hub.dispatch` admits a command under a plain ticket (deadline, Admin epoch, room and epoch), and `Watch.execute` checks that ticket with `Hub.current` and reserves the room (`room.transition`, `viewer.change`) in a `step`, so a command that went stale while queued is refused as it is dequeued. Plex preparation, preloads and durable queue writes then run outside the mailbox, and their result is applied in another step only if the room has not moved on; otherwise what was prepared is stopped. Commands the command table marks `persists` are acknowledged after their save is confirmed, and the periodic save is the coordinator's `checkpoint` effect. A finished command is published through its room's mailbox (`Hub.onCommand` → `Watch.published` → `onPublish`). The server's room code lives in `server/room/` (view, viewer streams, personal and room commands, queue commands and transitions, effects, core extensions), composed onto `Watch` in `server/watch.js`.
 
-For the optional external multi-tenant adapter, coordination/content encryption boundary, tenant admission and persistence contracts, see [Cephalopod sync integration](cephalopod-sync.md). This is not an implementation authorization or a requirement for self-hosted Uburoom.
+For the optional external multi-tenant adapter, coordination/content encryption boundary, tenant admission and persistence contracts, see [Cephalopod sync integration](cephalopod-sync.md). This is not an implementation authorization or a requirement for self-hosted uburoom.

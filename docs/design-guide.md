@@ -50,7 +50,7 @@ Shared modal dialogs have a semantic header containing a heading, and follow one
 - **Workspaces and settings** (player settings, account, rooms, room settings): a close button at the top right that takes initial focus. A Cancel button appears only when paired with an active counterpart (Submit, Create, Save, Schedule); browsing views have no footer and close from the header.
   - Room and Player settings use a lightly tinted, outlined panel for related controls. Separate rows with fine dividers and keep each hint beside its setting. Lists and permission matrices keep their own structure.
   - Player settings has Playback, Subtitles and Media information sections. Pair Video with Audio and Track and timing with Appearance on wide screens. Stack the panels on narrow screens.
-  - The account dialog keeps Log out in a divided footer below the scrolling body.
+  - The account dialog keeps Sign out in a divided footer below the scrolling body.
   - The rooms dialog shows its footer (Cancel on the left; More options and Create room on the right) only in New room mode.
   - Room settings uses section tabs that wrap onto a second row at phone width so every tab stays visible.
 - **Share:** a small-width workspace covering the invite and the Discord room post only (scheduling has its own dialog). The invite bar has a read-only link without the scheme (clicking copies the full link), a labelled Copy action, native Share when supported by the browser or Activity, and a one-line access hint stating whether guests or server members can join. The Discord preview shows the channel, the post card and its status; unpublished rooms offer Publish now, published rooms View Discord post and Remove post.

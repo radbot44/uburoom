@@ -57,13 +57,13 @@ When uburoom starts and finds no config file, it starts **first-run setup** inst
 The wizard has six steps:
 
 1. **Setup code.** Filled in from the link.
-2. **Your account.** Sign in with Plex, or create a uburoom account. This account becomes the server operator.
+2. **Your account.** Sign in with Plex, or create a local account. This account becomes the server operator.
 3. **Media sources.** Add any number of Plex servers, Jellyfin servers, folders, and YouTube, and choose which libraries each offers.
-4. **Who can get in.** Members of your Plex or Jellyfin servers, a server password, uburoom accounts, room invites, and members of your Discord servers.
+4. **Who can get in.** Members of your Plex or Jellyfin servers, a server password, local accounts, room invites, and members of your Discord servers.
 5. **Where people watch.** This computer, or your home network, and the port.
 6. **Check and finish.** uburoom checks the port, sources, certificate, data folder and encryption key, writes `config.yaml` (with a self-signed certificate in its `data/certs` folder) and opens uburoom with you signed in. Browsers warn about the certificate the first time; accept it once.
 
-To add more uburoom accounts after setup, open your profile menu → **Server settings** → **Accounts** and send each person their one-time password link (or share a room invite link for guests).
+To add more local accounts after setup, open your profile menu → **Server settings** → **Accounts** and send each person their one-time password link (or share a room invite link for guests).
 
 Setup runs only while the config file is missing. A config that exists but has a mistake stops startup with the reason instead. To set up again, stop uburoom and move `config.yaml` away. Everything the wizard sets, and much more, can also be changed by hand: [`config.example.yaml`](config.example.yaml) lists every setting, and `doctor.bat` (or `npm run doctor`) checks a config you edited.
 

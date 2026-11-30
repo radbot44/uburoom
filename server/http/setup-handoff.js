@@ -6,7 +6,7 @@
  * expires in two minutes. The setup page opens `/auth/setup#ticket=…`; the page posts the ticket
  * from this origin and is signed in through the same completion code a normal sign-in uses.
  *
- * A uburoom account is created when the app starts, whether or not the ticket is used, so the
+ * A local account is created when the app starts, whether or not the ticket is used, so the
  * operator can always sign in with the password they chose.
  */
 const path = require('node:path');
@@ -17,21 +17,21 @@ const { WEB } = require('./static');
 const EXPIRED = 'This sign-in from setup has expired. Sign in to uburoom.';
 
 /**
- * @param {{handoff: any, config: any, registry: any, uburoomAccounts: any, accountRoutes: () => any,
+ * @param {{handoff: any, config: any, registry: any, localAccounts: any, accountRoutes: () => any,
  *   sessions: any, files: any, logger: any}} services
  */
-function setupHandoff({ handoff, config, registry, uburoomAccounts, accountRoutes, sessions, files, logger }) {
+function setupHandoff({ handoff, config, registry, localAccounts, accountRoutes, sessions, files, logger }) {
   const { json, body } = sessions;
   let pending = handoff ? { ...handoff } : undefined;
   /** @type {{userId: string} | {provider: string, subject: string, name: string, credential?: any} | undefined} */
   let who;
 
   return {
-    /** Makes the operator's uburoom account (setup's choice), before the app answers anyone. */
+    /** Makes the operator's local account (setup's choice), before the app answers anyone. */
     async prepare() {
       if (!pending || !pending.account) return;
       const account = pending.account;
-      if (account.provider !== 'uburoom') {
+      if (account.provider !== 'local') {
         who = {
           provider: account.provider,
           subject: account.subject,
@@ -41,7 +41,7 @@ function setupHandoff({ handoff, config, registry, uburoomAccounts, accountRoute
         return;
       }
       try {
-        const created = await uburoomAccounts.createFirst({
+        const created = await localAccounts.createFirst({
           username: account.username,
           name: account.name,
           hashed: account.hashed,

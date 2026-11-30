@@ -147,7 +147,7 @@ operator:
   # Who may open Server settings: exact verified identities written provider:id,
   # never names, emails or tokens. Any one listed is enough; none grants nobody.
   # Separate from the Discord owner, room Admin mode and room ownership.
-  # e.g. ['discord:123456789012345678', 'plex:12345678', 'uburoom:alice'];
+  # e.g. ['discord:123456789012345678', 'plex:12345678', 'local:alice'];
   # a Jellyfin user is 'jellyfin:<server id>:<user id>'.
   identities: []
 
@@ -160,7 +160,7 @@ access:
   source_members: [] # Plex or Jellyfin source IDs whose server members may come in, e.g. ['living-room']:
   # for a Plex source, people whose Plex account can reach that server.
   password: false # Anyone who knows secrets.server_password, as a named guest.
-  accounts: false # uburoom's own accounts.
+  accounts: false # Local accounts.
 
 # Application settings
 server:
@@ -232,7 +232,7 @@ rooms:
   host_permissions: [playPause, seek, chooseMedia, addQueue, suggestMedia, editQueue, autoplay, roomSettings, closeRoom, continueWithoutHost, kickParticipants, announce, runPolls]
   viewer_permissions: [playPause, suggestMedia]
 
-  # Exact identities ('discord:<id>', 'plex:<id>', 'uburoom:<subject>', 'jellyfin:<server id>:<user id>')
+  # Exact identities ('discord:<id>', 'plex:<id>', 'local:<subject>', 'jellyfin:<server id>:<user id>')
   # or provider IDs / guild role IDs; admins can toggle Admin mode.
   # Admin mode grants full permissions in every room.
   admin_identities: []

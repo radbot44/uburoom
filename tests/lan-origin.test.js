@@ -68,7 +68,7 @@ function makeClient(port, origin, host) {
   return { request, cookieHeader, jar };
 }
 
-test('server.lan_url allows native uburoom account sign-in, room creation, WebSocket, and logout while blocking foreign origins', async t => {
+test('server.lan_url allows native local account sign-in, room creation, WebSocket, and logout while blocking foreign origins', async t => {
   const { app, config, provider, browser } = await fixture(t, undefined, {
     lanUrl: LAN_ORIGIN,
     accessPolicy: accessPolicy({ discordServer: true, accounts: true }),
@@ -76,7 +76,7 @@ test('server.lan_url allows native uburoom account sign-in, room creation, WebSo
   config.serverOperator = { identities: [{ provider: 'discord', subject: provider.subjects.host }] };
   const port = app.server.address().port;
 
-  // Create a native uburoom account via the operator on public_url.
+  // Create a local account via the operator on public_url.
   const operator = browser();
   assert.equal((await operator.request('/api/account/demo-login', { persona: 'host' })).status, 200);
   const created = (await operator.post('/api/operator/accounts', { username: 'alice' })).body;
@@ -84,7 +84,7 @@ test('server.lan_url allows native uburoom account sign-in, room creation, WebSo
 
   // Set password and sign in from the LAN origin.
   const lan = makeClient(port, LAN_ORIGIN, LAN_HOST);
-  const setPw = await lan.request('/api/uburoom-accounts/password', {
+  const setPw = await lan.request('/api/local-accounts/password', {
     token: tokenOf(created.link.url),
     password: 'alice lan password',
   });
@@ -124,9 +124,9 @@ test('server.lan_url allows native uburoom account sign-in, room creation, WebSo
   assert.equal(createdRoom.type, 'ack');
   assert.ok(createdRoom.value?.id);
 
-  // Explicit sign-in via /api/uburoom-accounts/sign-in also works from the LAN origin.
+  // Explicit sign-in via /api/local-accounts/sign-in also works from the LAN origin.
   const lan2 = makeClient(port, LAN_ORIGIN, LAN_HOST);
-  const signIn = await lan2.request('/api/uburoom-accounts/sign-in', {
+  const signIn = await lan2.request('/api/local-accounts/sign-in', {
     username: 'alice',
     password: 'alice lan password',
   });
@@ -135,7 +135,7 @@ test('server.lan_url allows native uburoom account sign-in, room creation, WebSo
 
   // A foreign origin is still rejected on both HTTP POST and WebSocket upgrade.
   const evil = makeClient(port, 'https://evil.example', 'evil.example');
-  const evilSignIn = await evil.request('/api/uburoom-accounts/sign-in', {
+  const evilSignIn = await evil.request('/api/local-accounts/sign-in', {
     username: 'alice',
     password: 'alice lan password',
   });
@@ -244,14 +244,14 @@ test('Discord and Plex sign-in and linking work on server.lan_url via one-time h
   assert.equal(pRedeem.body.destination, '/');
   assert.equal((await lan2.request('/api/me')).body.loggedIn, true);
 
-  // 3. Linking Plex to an existing native uburoom account on LAN works via handoff.
+  // 3. Linking Plex to an existing local account on LAN works via handoff.
   const operator = browser();
   assert.equal((await operator.request('/api/account/demo-login', { persona: 'host' })).status, 200);
   const created = (await operator.post('/api/operator/accounts', { username: 'bob' })).body;
 
   const lanBob = makeClient(port, LAN_ORIGIN, LAN_HOST);
   const pubBob = makeClient(port, config.publicUrl, pubHost);
-  await lanBob.request('/api/uburoom-accounts/password', {
+  await lanBob.request('/api/local-accounts/password', {
     token: tokenOf(created.link.url),
     password: 'bob lan password',
   });
@@ -341,7 +341,7 @@ test('server.lan_url: auto detects local private IPs and hostname on server.port
   const byHost = makeClient(port, 'https://mediabox:5756', 'mediabox:5756');
   assert.equal(
     (
-      await byHost.request('/api/uburoom-accounts/password', {
+      await byHost.request('/api/local-accounts/password', {
         token: tokenOf(created.link.url),
         password: 'carol auto password',
       })
@@ -350,8 +350,7 @@ test('server.lan_url: auto detects local private IPs and hostname on server.port
   );
   const byIp = makeClient(port, 'https://192.168.1.10:5756', '192.168.1.10:5756');
   assert.equal(
-    (await byIp.request('/api/uburoom-accounts/sign-in', { username: 'carol', password: 'carol auto password' }))
-      .status,
+    (await byIp.request('/api/local-accounts/sign-in', { username: 'carol', password: 'carol auto password' })).status,
     200,
   );
   assert.equal((await byIp.request('/api/me')).body.loggedIn, true);
@@ -377,7 +376,7 @@ test('unconfigured LAN sign-in gives an actionable error and new-dev-cert --lan 
   const pErr = await lan.request('/api/account/auth-error');
   assert.match(pErr.body.error, /server\.lan_url/);
 
-  const nativeSignIn = await lan.request('/api/uburoom-accounts/sign-in', {
+  const nativeSignIn = await lan.request('/api/local-accounts/sign-in', {
     username: 'alice',
     password: 'some password',
   });
@@ -385,7 +384,7 @@ test('unconfigured LAN sign-in gives an actionable error and new-dev-cert --lan 
   assert.match(nativeSignIn.body.error, /server\.lan_url/);
 
   const evil = makeClient(port, 'https://evil.example', 'evil.example');
-  const evilSignIn = await evil.request('/api/uburoom-accounts/sign-in', {
+  const evilSignIn = await evil.request('/api/local-accounts/sign-in', {
     username: 'alice',
     password: 'some password',
   });

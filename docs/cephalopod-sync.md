@@ -4,10 +4,10 @@ This document preserves the multi-tenant adapter contract and potential encrypte
 
 ## 1. Coordination envelope vs. content payload (E2EE boundary)
 
-Uburoom does not implement end-to-end encryption; self-hosted Uburoom operates as a trusted-server application that validates media entitlement server-side. However, `shared/sync/` maintains a strict separation between server-visible coordination state and content metadata so that Cephalopod can carry client-encrypted rooms without redesigning synchronization:
+Uburoom does not implement end-to-end encryption; self-hosted uburoom operates as a trusted-server application that validates media entitlement server-side. However, `shared/sync/` maintains a strict separation between server-visible coordination state and content metadata so that Cephalopod can carry client-encrypted rooms without redesigning synchronization:
 
 - **Server-visible coordination envelope (`coordination`):** `id`, `tenantId`, `transportSequence`, `epoch`, `revision`, `mediaVersion`, `streamVersion`, `observationEpoch`, `serverNow`, `startAt`, `pauseAt`, `waitingForReady`, `readinessVersion`, `readiness`, `visibility`, `roomRole`, `canPlayback`, `canManage`, `viewers`, `timeline` (`{ paused, position, duration, seekable }`), and `timing` (`{ serverReceivedAt, serverSentAt, serverProcessingMs, clockEpoch }`).
-- **Application / media content payload (`content`):** In self-hosted Uburoom, plaintext Plex/media fields (`title`, `subtitle`, `mediaId`, `mediaUrl`, `tracks`, `queueSummary`, `ending`). In Cephalopod encrypted rooms, `content` can hold an opaque client-encrypted object (e.g., `{ ciphertext, nonce, keyGeneration }`) that `createRoomCoordinator` stores and relays untouched alongside the authoritative timeline.
+- **Application / media content payload (`content`):** In self-hosted uburoom, plaintext Plex/media fields (`title`, `subtitle`, `mediaId`, `mediaUrl`, `tracks`, `queueSummary`, `ending`). In Cephalopod encrypted rooms, `content` can hold an opaque client-encrypted object (e.g., `{ ciphertext, nonce, keyGeneration }`) that `createRoomCoordinator` stores and relays untouched alongside the authoritative timeline.
 
 ---
 

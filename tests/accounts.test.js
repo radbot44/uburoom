@@ -1596,7 +1596,7 @@ test('Accounts.merge migrates owned rooms, events, host grant issuers, playback 
   const store = new RoomStore(registry);
   const survivor = registry.resolve('discord', '100000000000000021', 'Survivor');
   const mid = registry.resolve('plex', '201', 'Middle');
-  const retired = registry.resolve('uburoom', 'retired-sub', 'Retired');
+  const retired = registry.resolve('local', 'retired-sub', 'Retired');
   const third = registry.resolve('jellyfin:' + 'a'.repeat(32), 'b'.repeat(32), 'Third');
   registry.merge(mid.id, retired.id, mid.id);
   const owned = await store.create(third.id, { name: 'Transferred room', keepEmpty: true });

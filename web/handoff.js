@@ -32,7 +32,7 @@
     return value;
   }
   function confirmSwitch(name) {
-    $('handoff-message').textContent = 'This browser has a different uburoom account. Switch to ' + name + '?';
+    $('handoff-message').textContent = 'This browser is signed in as someone else. Switch to ' + name + '?';
     $('handoff-switch').textContent = 'Switch to ' + name;
     $('handoff-switch').hidden = false;
   }

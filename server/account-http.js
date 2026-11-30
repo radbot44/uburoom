@@ -15,7 +15,7 @@ function accountHttp({
   plexIdentity,
   entryPolicy,
   providers,
-  uburoomAccounts,
+  localAccounts,
   hub,
   watch,
   watchRoutes,
@@ -368,7 +368,7 @@ function accountHttp({
         const labelFor = identity => {
           if (identity.provider === 'discord') return 'Discord';
           if (identity.provider === 'plex') return 'Plex';
-          if (identity.provider === 'uburoom') return 'uburoom account';
+          if (identity.provider === 'local') return 'Local account';
           if (identity.provider.startsWith('jellyfin:')) {
             const source = sourceByProvider.get(identity.provider);
             return source && jellyfinSources.length > 1 ? `Jellyfin (${source.name})` : 'Jellyfin';

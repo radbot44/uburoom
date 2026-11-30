@@ -9,7 +9,11 @@ import { renderFolderUploadFields, uploadPayload } from '/folder-upload-fields.j
 
 const POLL_MS = 2000;
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
-const TYPE_PICTURE = { plex: '/assets/plex-icon.png', jellyfin: '/assets/jellyfin-icon.svg' };
+const TYPE_PICTURE = {
+  plex: '/assets/plex-icon.png',
+  jellyfin: '/assets/jellyfin-icon.svg',
+  youtube: '/assets/youtube-icon.svg',
+};
 const MEMBER_RULE = {
   plex: name => ['People with access to ', name, ' (Plex)'],
   jellyfin: name => ['People with an account on ', name, ' (Jellyfin)'],
@@ -41,7 +45,7 @@ function el(tag, props = {}, ...children) {
 const picture = (type, size) =>
   TYPE_PICTURE[type]
     ? el('img', { src: TYPE_PICTURE[type], alt: '', width: String(size), height: String(size) })
-    : icon(document, type === 'youtube' ? 'brand-youtube' : 'folder');
+    : icon(document, 'folder');
 
 // ----- Screens, errors and requests -----
 
@@ -254,7 +258,7 @@ function renderAccount(value) {
   if (!account) return parts('account', 'choose');
   parts('account', 'done');
   $('account-name').textContent = account.name;
-  $('account-kind').textContent = account.provider === 'plex' ? 'Signed in with Plex' : 'uburoom account';
+  $('account-kind').textContent = account.provider === 'plex' ? 'Signed in with Plex' : 'Local account';
   $('account-picture').replaceChildren(
     account.provider === 'plex'
       ? el('img', { src: TYPE_PICTURE.plex, alt: '', width: '32', height: '32' })

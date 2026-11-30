@@ -1,7 +1,7 @@
 'use strict';
 // @ts-check
-// uburoom accounts: people the server operator creates, who sign in with a username
-// and password. Each is a verified identity with provider 'uburoom' and a stable random
+// Local accounts: people the server operator creates, who sign in with a username
+// and password. Each is a verified identity with provider 'local' and a stable random
 // subject (never the username), attached to an ordinary canonical account UUID.
 //
 // The account starts unverified, with a one-time link. Setting a password from the link
@@ -11,7 +11,7 @@ const { randomBytes, randomUUID, scrypt, createHash, timingSafeEqual } = require
 const { repositories } = require('../repositories');
 const { displayName } = require('../accounts');
 
-const PROVIDER = 'uburoom';
+const PROVIDER = 'local';
 const LINK_MS = 72 * 3600000;
 const PASSWORD_MIN = 10;
 const PASSWORD_MAX = 1024;
@@ -98,8 +98,8 @@ const storedHash = value =>
 /**
  * @param {{registry: InstanceType<typeof import('../accounts').Accounts>, now?: () => number}} services
  */
-function createUburoomAccounts({ registry, now = Date.now }) {
-  const repo = () => repositories(registry.db).uburoomAccounts;
+function createLocalAccounts({ registry, now = Date.now }) {
+  const repo = () => repositories(registry.db).localAccounts;
 
   /** A fresh link; only its hash is stored. @param {'set'|'reset'} purpose */
   function newLink(purpose) {
@@ -151,7 +151,7 @@ function createUburoomAccounts({ registry, now = Date.now }) {
     PROVIDER,
     LINK_MS,
     normalizeUsername,
-    /** Every uburoom account, for the operator. */
+    /** Every local account, for the operator. */
     list: () => repo().list().map(summary),
     account,
     /**
@@ -164,7 +164,7 @@ function createUburoomAccounts({ registry, now = Date.now }) {
       const display = displayName(typeof name === 'string' && name.trim() ? name : normalized);
       const link = newLink('set');
       const subject = insert(normalized, display, undefined, link);
-      registry.audit(actor, 'uburoom-account-create', { subject, username: normalized });
+      registry.audit(actor, 'local-account-create', { subject, username: normalized });
       return { account: account(subject), link: { token: link.token, expires: link.expires } };
     },
     /**
@@ -182,7 +182,7 @@ function createUburoomAccounts({ registry, now = Date.now }) {
       subject = insert(normalized, display, stored, undefined, subject);
       const created = account(subject);
       registry.seen(created.userId);
-      registry.audit(created.userId, 'uburoom-account-create-first', { subject, username: normalized });
+      registry.audit(created.userId, 'local-account-create-first', { subject, username: normalized });
       return account(subject);
     },
     /**
@@ -197,7 +197,7 @@ function createUburoomAccounts({ registry, now = Date.now }) {
       if (row.disabled) throw invalid('Enable the account before issuing a link', 'ACCOUNT_DISABLED');
       const link = newLink(row.passwordHash ? 'reset' : 'set');
       repo().setLink(subject, link, now());
-      registry.audit(actor, 'uburoom-account-link', { subject });
+      registry.audit(actor, 'local-account-link', { subject });
       return { account: account(subject), link: { token: link.token, expires: link.expires } };
     },
     /**
@@ -232,7 +232,7 @@ function createUburoomAccounts({ registry, now = Date.now }) {
         const current = account(before.subject);
         repositories(registry.db).accounts.updateUsersSetRevisionById(current.userId);
         registry.seen(current.userId);
-        registry.audit(current.userId, 'uburoom-account-password', { subject: before.subject });
+        registry.audit(current.userId, 'local-account-password', { subject: before.subject });
         return current.userId;
       });
     },
@@ -282,13 +282,13 @@ function createUburoomAccounts({ registry, now = Date.now }) {
         repo().identityVerified(subject, !disabled && !!row.passwordHash);
         const userId = account(subject).userId;
         repositories(registry.db).accounts.updateUsersSetRevisionById(userId);
-        registry.audit(actor, disabled ? 'uburoom-account-disable' : 'uburoom-account-enable', { subject });
+        registry.audit(actor, disabled ? 'local-account-disable' : 'local-account-enable', { subject });
         return userId;
       });
     },
     /**
-     * Whether this canonical account currently signs in as an enabled uburoom account with a
-     * password: for entry rules that admit uburoom accounts.
+     * Whether this canonical account currently signs in as an enabled local account with a
+     * password: for entry rules that admit local accounts.
      * @param {string} userId
      */
     admits(userId) {
@@ -301,4 +301,4 @@ function createUburoomAccounts({ registry, now = Date.now }) {
   };
 }
 
-module.exports = { createUburoomAccounts, normalizeUsername, hashPassword, PROVIDER, LINK_MS, PASSWORD_MIN };
+module.exports = { createLocalAccounts, normalizeUsername, hashPassword, PROVIDER, LINK_MS, PASSWORD_MIN };

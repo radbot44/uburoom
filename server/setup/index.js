@@ -203,7 +203,7 @@ async function startSetup({
       throw fail('These choices don’t make a valid configuration: ' + String(error.message).slice(0, 300));
     }
     const checks = await runChecks(config, { port: address().port }, answers.draft.network.names, {
-      newAccount: answers.draft.account.provider === 'uburoom',
+      newAccount: answers.draft.account.provider === 'local',
       tools: {
         plexFetch,
         ...(jellyfinFetch ? { jellyfinFetch } : {}),
@@ -237,7 +237,7 @@ async function startSetup({
                 credential: account.identity.credential,
               }
             : {
-                provider: 'uburoom',
+                provider: 'local',
                 subject: account.subject,
                 username: account.username,
                 name: account.name,

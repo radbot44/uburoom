@@ -1,4 +1,4 @@
-/* The set-password page opened from a uburoom account's one-time link (/account/password#<token>). */
+/* The set-password page opened from a local account's one-time link (/account/password#<token>). */
 const $ = id => document.getElementById(id);
 // The token lives only in the fragment, which browsers never send; take it out of the address bar.
 const token = location.hash.slice(1);
@@ -22,7 +22,7 @@ async function start() {
     return;
   }
   try {
-    const info = await post('/api/uburoom-accounts/link', { token });
+    const info = await post('/api/local-accounts/link', { token });
     $('password-title').textContent = info.purpose === 'reset' ? 'Choose a new password' : 'Set your password';
     $('password-status').textContent = `For ${info.name} (${info.username}).`;
     $('password-username').value = info.username;
@@ -44,7 +44,7 @@ $('password-form').addEventListener('submit', async event => {
   }
   $('password-submit').disabled = true;
   try {
-    await post('/api/uburoom-accounts/password', { token, password });
+    await post('/api/local-accounts/password', { token, password });
     $('password-form').hidden = true;
     $('password-status').textContent = 'Password set. Opening uburoom…';
     location.assign('/');

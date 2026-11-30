@@ -17,16 +17,16 @@ const LINK_UNUSABLE = 'This link has expired or was already used. Ask the server
 const LIMITED = 'Too many sign-in attempts; try again later';
 
 /**
- * uburoom account routes: the set-password page and its link, username/password sign-in, and the
+ * Local account routes: the set-password page and its link, username/password sign-in, and the
  * operator's account management (`/api/operator/accounts`).
- * @param {{config: any, registry: any, uburoomAccounts: ReturnType<typeof import('../identity/accounts').createUburoomAccounts>,
- *   sessions: any, loginStore: any, hub: any, watchRoutes: () => any, files: any}} services
+ * @param {{config: any, registry: any, localAccounts: ReturnType<typeof import('../identity/accounts').createLocalAccounts>,
+ *   sessions: any, loginStore: any, hub: any, revokeAccountSessions: any, files: any}} services
  * @returns {{routes: import('./router').Route[], sweep: () => void}}
  */
-function uburoomAccountRoutes({
+function localAccountRoutes({
   config,
   registry,
-  uburoomAccounts,
+  localAccounts,
   sessions,
   loginStore,
   hub,
@@ -48,7 +48,7 @@ function uburoomAccountRoutes({
   }
   const usernameKey = value => {
     try {
-      return 'username:' + uburoomAccounts.normalizeUsername(value);
+      return 'username:' + localAccounts.normalizeUsername(value);
     } catch {
       return 'username:' + String(typeof value === 'string' ? value.trim().toLowerCase() : '').slice(0, 64);
     }
@@ -131,15 +131,15 @@ function uburoomAccountRoutes({
       },
     },
     {
-      name: 'uburoom account link',
+      name: 'local account link',
       methods: ['POST'],
-      path: '/api/uburoom-accounts/link',
+      path: '/api/local-accounts/link',
       async handle({ req, res }) {
         if (!sameOrigin(req))
           return json(res, 403, { error: unconfiguredOriginMessage(config, req) || 'Not authorized' });
         if (limited(addressKey(req), ADDRESS_FAILURES)) return json(res, 429, { error: LIMITED });
         const data = await body(req).catch(() => ({}));
-        const info = uburoomAccounts.linkInfo(data.token);
+        const info = localAccounts.linkInfo(data.token);
         if (!info) {
           fail(addressKey(req));
           return json(res, 400, { error: LINK_UNUSABLE });
@@ -148,16 +148,16 @@ function uburoomAccountRoutes({
       },
     },
     {
-      name: 'set uburoom account password',
+      name: 'set local account password',
       methods: ['POST'],
-      path: '/api/uburoom-accounts/password',
+      path: '/api/local-accounts/password',
       async handle({ req, res }) {
         if (!sameOrigin(req))
           return json(res, 403, { error: unconfiguredOriginMessage(config, req) || 'Not authorized' });
         if (limited(addressKey(req), ADDRESS_FAILURES)) return json(res, 429, { error: LIMITED });
         try {
           const data = await body(req);
-          const userId = await uburoomAccounts.setPassword(data.token, data.password);
+          const userId = await localAccounts.setPassword(data.token, data.password);
           if (!userId) {
             fail(addressKey(req));
             return json(res, 400, { error: LINK_UNUSABLE });
@@ -174,9 +174,9 @@ function uburoomAccountRoutes({
       },
     },
     {
-      name: 'uburoom account sign-in',
+      name: 'local account sign-in',
       methods: ['POST'],
-      path: '/api/uburoom-accounts/sign-in',
+      path: '/api/local-accounts/sign-in',
       async handle({ req, res }) {
         if (!sameOrigin(req))
           return json(res, 403, { error: unconfiguredOriginMessage(config, req) || 'Not authorized' });
@@ -192,7 +192,7 @@ function uburoomAccountRoutes({
           return json(res, 429, { error: LIMITED });
         let userId;
         try {
-          userId = await uburoomAccounts.verify(data.username, data.password);
+          userId = await localAccounts.verify(data.username, data.password);
         } catch (error) {
           return json(res, 429, { error: error.code === 'ACCOUNT_BUSY' ? error.message : LIMITED });
         }
@@ -214,8 +214,8 @@ function uburoomAccountRoutes({
       handle: ({ req, res }) =>
         operatorAction(req, res, (data, actor) =>
           req.method === 'GET'
-            ? { accounts: uburoomAccounts.list() }
-            : withLink(uburoomAccounts.create({ username: data.username, name: data.name, actor })),
+            ? { accounts: localAccounts.list() }
+            : withLink(localAccounts.create({ username: data.username, name: data.name, actor })),
         ),
     },
     {
@@ -224,10 +224,10 @@ function uburoomAccountRoutes({
       path: /^\/api\/operator\/accounts\/(link|disable|enable)$/,
       handle: ({ req, res }, match) =>
         operatorAction(req, res, async (data, actor) => {
-          if (match[1] === 'link') return withLink(uburoomAccounts.issueLink(data.subject, actor));
-          const userId = uburoomAccounts.setDisabled(data.subject, match[1] === 'disable', actor);
+          if (match[1] === 'link') return withLink(localAccounts.issueLink(data.subject, actor));
+          const userId = localAccounts.setDisabled(data.subject, match[1] === 'disable', actor);
           if (match[1] === 'disable') await endSessions([userId]);
-          return { account: uburoomAccounts.account(data.subject) };
+          return { account: localAccounts.account(data.subject) };
         }),
     },
   ];
@@ -237,4 +237,4 @@ function uburoomAccountRoutes({
   return { routes, sweep };
 }
 
-module.exports = { uburoomAccountRoutes };
+module.exports = { localAccountRoutes };

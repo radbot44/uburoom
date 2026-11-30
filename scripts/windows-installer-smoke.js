@@ -127,7 +127,7 @@ async function main() {
     originalConfig = fs.readFileSync(config, 'utf8');
     const document = yaml.parseDocument(originalConfig);
     const operator = document.getIn(['operator', 'identities', 0]);
-    assert.match(operator, /^uburoom:/, 'Setup did not create the fixture operator');
+    assert.match(operator, /^local:/, 'Setup did not create the fixture operator');
     document.setIn(['rooms', 'admin_identities'], [operator]);
     await server.stop();
     fs.writeFileSync(config, document.toString());

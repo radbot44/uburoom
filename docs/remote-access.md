@@ -156,7 +156,7 @@ If you want devices at home to reach uburoom directly on the LAN (keeping local 
 
 How it behaves:
 
-- Native uburoom accounts, Jellyfin sign-in, guests, rooms, WebSockets, playback, and operator settings work directly on the LAN address.
+- Local accounts, Jellyfin sign-in, guests, rooms, WebSockets, playback, and operator settings work directly on the LAN address.
 - Discord and Plex sign-in (and account linking) bounce through `server.public_url`'s single registered callback and return to the LAN tab through a one-time handoff—no second Discord redirect URI or split DNS is needed.
 - Shared invite links and password-set links continue to use `server.public_url`.
 - The LAN address must still use HTTPS. If you generate a local self-signed certificate, pass `--lan` so the certificate's SANs include this machine's LAN IP and hostname:

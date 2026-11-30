@@ -10,12 +10,12 @@ const version = require('../../package.json').version;
 
 /**
  * The server's route table, in the order requests are tried: page redirects, the watch and account APIs,
- * the request budget, operator settings, uburoom accounts, the watch page, the app manifest and service worker, static files, media, health and
+ * the request budget, operator settings, local accounts, the watch page, the app manifest and service worker, static files, media, health and
  * sign-in.
  * `rooms` finds the Watch when called; the route sets are passed built.
  * @param {{config: any, registry: any, accounts: any, sessions: any, access: any, hub: any, rooms: () => any,
  *   files: any, signIn: any, setOwnerName: (name: string) => void, watchRoutes: any, accountRoutes: any,
- *   operatorRoutes: any, uburoomAccountRoutes: import('./router').Route[],
+ *   operatorRoutes: any, localAccountRoutes: import('./router').Route[],
  *   sourceSettingsRoutes?: import('./router').Route[], setupRoutes?: import('./router').Route[],
  *   lanHandoff?: () => any, lanHandoffRoutes?: import('./router').Route[], downloadRoutes?: import('./router').Route[]}} services
  */
@@ -33,7 +33,7 @@ function createRoutes({
   watchRoutes,
   accountRoutes,
   operatorRoutes,
-  uburoomAccountRoutes,
+  localAccountRoutes,
   sourceSettingsRoutes = [],
   setupRoutes = [],
   lanHandoff,
@@ -68,7 +68,7 @@ function createRoutes({
         handle: ({ req, res, url, flushed }) => operatorRoutes.route(req, res, url, flushed),
       },
     ],
-    uburoomAccountRoutes,
+    localAccountRoutes,
     sourceSettingsRoutes,
     setupRoutes,
     lanHandoffRoutes,

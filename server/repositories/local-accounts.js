@@ -1,32 +1,32 @@
 'use strict';
-// uburoom account passwords and one-time links (table uburoom_accounts). The account's
-// identity row is identities('uburoom', subject); both change in one transaction.
+// Local account passwords and one-time links (table local_accounts). The account's
+// identity row is identities('local', subject); both change in one transaction.
 
 const PUBLIC = `a.subject,a.username,a.disabled,a.createdAt,a.updatedAt,a.linkExpires,a.linkPurpose,
   a.passwordHash IS NOT NULL AS passwordSet,i.userId,u.name,u.signedInAt`;
-const JOINED = `FROM uburoom_accounts a JOIN identities i ON i.provider='uburoom' AND i.subject=a.subject
+const JOINED = `FROM local_accounts a JOIN identities i ON i.provider='local' AND i.subject=a.subject
   JOIN users u ON u.id=i.userId`;
 
-class UburoomAccountsRepo {
+class LocalAccountsRepo {
   constructor(db) {
     this.statements = {
-      insert: db.prepare(`INSERT INTO uburoom_accounts(subject,username,passwordHash,passwordSalt,passwordParams,
+      insert: db.prepare(`INSERT INTO local_accounts(subject,username,passwordHash,passwordSalt,passwordParams,
         linkHash,linkExpires,linkPurpose,disabled,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?,0,?,?)`),
-      bySubject: db.prepare('SELECT * FROM uburoom_accounts WHERE subject=?'),
-      byUsername: db.prepare('SELECT * FROM uburoom_accounts WHERE username=?'),
-      byLink: db.prepare('SELECT * FROM uburoom_accounts WHERE linkHash=?'),
+      bySubject: db.prepare('SELECT * FROM local_accounts WHERE subject=?'),
+      byUsername: db.prepare('SELECT * FROM local_accounts WHERE username=?'),
+      byLink: db.prepare('SELECT * FROM local_accounts WHERE linkHash=?'),
       publicBySubject: db.prepare(`SELECT ${PUBLIC} ${JOINED} WHERE a.subject=?`),
       list: db.prepare(`SELECT ${PUBLIC} ${JOINED} ORDER BY a.username LIMIT 1000`),
       setLink: db.prepare(
-        'UPDATE uburoom_accounts SET linkHash=?,linkExpires=?,linkPurpose=?,updatedAt=? WHERE subject=?',
+        'UPDATE local_accounts SET linkHash=?,linkExpires=?,linkPurpose=?,updatedAt=? WHERE subject=?',
       ),
-      setPassword: db.prepare(`UPDATE uburoom_accounts SET passwordHash=?,passwordSalt=?,passwordParams=?,
+      setPassword: db.prepare(`UPDATE local_accounts SET passwordHash=?,passwordSalt=?,passwordParams=?,
         linkHash=NULL,linkExpires=NULL,linkPurpose=NULL,updatedAt=? WHERE subject=? AND linkHash=? AND linkExpires>? AND disabled=0`),
-      setDisabled: db.prepare(`UPDATE uburoom_accounts SET disabled=?,updatedAt=?,
+      setDisabled: db.prepare(`UPDATE local_accounts SET disabled=?,updatedAt=?,
         linkHash=CASE WHEN ?=1 THEN NULL ELSE linkHash END,linkExpires=CASE WHEN ?=1 THEN NULL ELSE linkExpires END,
         linkPurpose=CASE WHEN ?=1 THEN NULL ELSE linkPurpose END WHERE subject=?`),
-      identityVerified: db.prepare("UPDATE identities SET verified=? WHERE provider='uburoom' AND subject=?"),
-      byUser: db.prepare(`SELECT a.* FROM uburoom_accounts a JOIN identities i ON i.provider='uburoom'
+      identityVerified: db.prepare("UPDATE identities SET verified=? WHERE provider='local' AND subject=?"),
+      byUser: db.prepare(`SELECT a.* FROM local_accounts a JOIN identities i ON i.provider='local'
         AND i.subject=a.subject WHERE i.userId=?`),
     };
   }
@@ -80,4 +80,4 @@ class UburoomAccountsRepo {
     return this.statements.identityVerified.run(verified ? 1 : 0, subject);
   }
 }
-module.exports = { UburoomAccountsRepo };
+module.exports = { LocalAccountsRepo };

@@ -1153,7 +1153,7 @@ function checkAccess(config) {
     access.discordServer && 'Discord server members',
     access.sourceMembers?.length && 'members of ' + access.sourceMembers.join(', '),
     access.password && 'the server password',
-    access.accounts && 'uburoom accounts',
+    access.accounts && 'local accounts',
   ].filter(Boolean);
   const checks = [
     {

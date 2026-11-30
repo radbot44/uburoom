@@ -62,7 +62,7 @@ export function mount(host, deps) {
   logoutButton.type = 'button';
   logoutButton.className = 'account-logout quiet browser-button';
   logoutButton.hidden = true;
-  logoutButton.append(uburoomIcons.icon(document, 'logout'), document.createTextNode('Log out'));
+  logoutButton.append(uburoomIcons.icon(document, 'logout'), document.createTextNode('Sign out'));
   $('account-footer').append(logoutButton);
   function updateAccountButton() {
     accountButton.disabled = !store.identity.config?.unifiedAccounts || !store.identity.me;
@@ -74,7 +74,7 @@ export function mount(host, deps) {
     if (identity.label) return identity.label;
     if (identity.provider === 'plex') return 'Plex';
     if (identity.provider === 'discord') return 'Discord';
-    if (identity.provider === 'uburoom') return 'uburoom account';
+    if (identity.provider === 'local') return 'Local account';
     if (identity.provider?.startsWith('jellyfin:')) return 'Jellyfin';
     return identity.provider || '';
   }

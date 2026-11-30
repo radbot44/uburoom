@@ -339,7 +339,7 @@ test('room-scoped subscription broker isolates room notifications across rooms a
 });
 
 test(
-  'self-hosted Uburoom integration uses shared/sync and isolates room-local WebSocket updates between rooms',
+  'self-hosted uburoom integration uses shared/sync and isolates room-local WebSocket updates between rooms',
   { skip: !tlsAvailable },
   async t => {
     const cert = fs.readFileSync(certFile);

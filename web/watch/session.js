@@ -331,7 +331,7 @@ export function mount(host, deps) {
             access.discord !== false || !!store.identity.config.plexSignIn || !!access.accounts || jellyfin.length;
         ways.close();
         showJellyfin(jellyfin);
-        // uburoom accounts and the server password are buttons in the list; their forms open on demand.
+        // Local accounts and the server password are buttons in the list; their forms open on demand.
         $('account-sign-in-open').hidden = !access.accounts || admission.activityOnly;
         $('entry-password-open').hidden = !access.password || admission.activityOnly;
         $('empty-title').textContent = admission.activityOnly

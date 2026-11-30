@@ -40,7 +40,7 @@ async function freePort() {
   return port;
 }
 
-function makeConfigYaml({ port, keyFile, mediaDir, operatorIdentity = 'uburoom:op-sub-1' }) {
+function makeConfigYaml({ port, keyFile, mediaDir, operatorIdentity = 'local:op-sub-1' }) {
   const quote = v => `'${String(v).replace(/'/g, "''")}'`;
   return [
     'operator:',
@@ -363,8 +363,8 @@ test('round-trip: operator backup download streams with security headers and res
   const app = createApp(fixture.config, { logger: silentLogger, tls });
   await new Promise(resolve => app.server.listen(port, '127.0.0.1', resolve));
 
-  // Populate live server state: operator uburoom account, encrypted Plex credential, and a saved room.
-  const opUser = app.registry.resolve('uburoom', 'op-sub-1', 'Operator');
+  // Populate live server state: operator local account, encrypted Plex credential, and a saved room.
+  const opUser = app.registry.resolve('local', 'op-sub-1', 'Operator');
   app.registry.credential('plex', '999001', { token: 'roundtrip-secret-token' });
   app.registry.meta('roundtripMarker', 'preserved-across-restore');
 

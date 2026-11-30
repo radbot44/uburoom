@@ -320,7 +320,7 @@ function normalizeConfig(
   )
     throw new Error('access needs at least one entry rule: discord_server, source_members, password or accounts');
   const parseIdentity = (entry, setting) => {
-    const match = /^(discord|plex|uburoom|jellyfin:[0-9a-f]{32}):(.+)$/.exec(entry);
+    const match = /^(discord|plex|local|jellyfin:[0-9a-f]{32}):(.+)$/.exec(entry);
     const valid =
       match &&
       (match[1] === 'discord'
@@ -332,7 +332,7 @@ function normalizeConfig(
             : /^[A-Za-z0-9._@-]{1,100}$/.test(match[2]));
     if (!valid)
       throw new Error(
-        `${setting} entries are quoted 'discord:<id>', 'plex:<id>', 'uburoom:<subject>' or 'jellyfin:<server id>:<user id>' account identities`,
+        `${setting} entries are quoted 'discord:<id>', 'plex:<id>', 'local:<subject>' or 'jellyfin:<server id>:<user id>' account identities`,
       );
     return { provider: match[1], subject: match[2] };
   };

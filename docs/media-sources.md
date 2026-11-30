@@ -8,7 +8,7 @@
 
 ```
 Entry rules the owner picks (any one is enough):
-  Discord server · members of a Plex/Jellyfin source · server password · uburoom accounts · room invite
+  Discord server · members of a Plex/Jellyfin source · server password · local accounts · room invite
                                   │
                                   ▼
                           admitted person
@@ -21,7 +21,7 @@ Media sources (Plex, Plex, Jellyfin, folders…)  ──►  everything, for eve
 1. **All sources are equal.** Plex, Jellyfin, folders and later Emby are each just a source. There's no primary source, no special Plex path and no `kind === 'plex'` decision outside that source's own module. Any number of sources of any type, including several of the same type.
 2. **Entry and media are separate settings.** A source has a connection and a credential that uburoom uses to read media. Whether its members get in is an entry rule the owner turns on in the access settings, per source. Adding a source never lets anyone in by itself, and removing an entry rule never hides any media.
 3. **Admitted means everything.** Anyone admitted can browse and play every library of every source. There's no per-viewer entitlement, so a room can always watch what the group picked. A viewer's own Plex or Jellyfin permissions play no part.
-4. **Admission is the only gate, so it's all in one place.** Sign-in methods prove who someone is (Plex account, Jellyfin account, Discord, uburoom account). Entry rules decide whether they're let in, and any one matching rule is enough. Every rule is listed and switched in one place.
+4. **Admission is the only gate, so it's all in one place.** Sign-in methods prove who someone is (Plex account, Jellyfin account, Discord, local account). Entry rules decide whether they're let in, and any one matching rule is enough. Every rule is listed and switched in one place.
 5. **Source credentials never leave the server.** Browsers get media through uburoom. A token, API key or path never appears in a response, link or page.
 6. **Unavailable is not denied.** If a source is offline or removed, its items show as unavailable. They aren't deleted, and nobody loses admission because of it.
 
@@ -92,7 +92,7 @@ sources:
   - `members`: optional, for sources that have accounts (Plex, Jellyfin, Emby). Answers one question: does this verified identity have access to this server? Only admission calls it, and only for sources the owner picked as an entry rule.
 - **A registry** maps `type` to module. `server/app.js` builds providers from `config.sources` through it, with no source named explicitly.
 - **Three separate layers, each with one job:**
-  - `server/identity/`: sign-in methods that prove who someone is: Plex (plex.tv PIN, no server involved), Jellyfin (against one Jellyfin source's server), Discord, and uburoom accounts. Today's `PlexAuth` splits here: identity moves to this layer, and the server client, pin and sessions stay in the Plex source.
+  - `server/identity/`: sign-in methods that prove who someone is: Plex (plex.tv PIN, no server involved), Jellyfin (against one Jellyfin source's server), Discord, and local accounts. Today's `PlexAuth` splits here: identity moves to this layer, and the server client, pin and sessions stay in the Plex source.
   - `server/admission/`: the entry rules. It asks identity "who is this?" and, for a source member rule, that source's `members` capability. It's the only code that decides entry.
   - `server/sources/`: media only. A source never reads admission settings, and admission never changes what a source serves.
 - **`MediaProviders`** stays the single entry point for rooms and streams. It already selects by server identity and merges libraries; it gains "unavailable" handling for identities with no configured source.
@@ -109,7 +109,7 @@ The owner switches on any combination of entry rules. **Any one matching rule le
 | Members of a Plex source | Sign in with Plex; their plex.tv account can reach that server | Picked per source. Today's "access to the pinned server" check, generalized |
 | Members of a Jellyfin source | Sign in with a Jellyfin account on that server | Picked per source. Signing in to that server is the proof |
 | Server password | Enter the password, then type a name or keep a random ubumfa word | A guest, not an account: the browser keeps the sign-in (S3) |
-| uburoom accounts | Sign in with a username and password that uburoom stores | uburoom's own accounts (S2) |
+| Local accounts | Sign in with a username and password that uburoom stores | Operator-created local accounts (S2) |
 | Room invite | Open `/join/<code>` | Admits a guest to that one room, as today |
 
 Picking a source as an entry rule automatically offers its sign-in button ("Sign in with Plex", "Sign in with Jellyfin — Cabin"). Sign-in methods with no matching rule aren't offered.
@@ -119,13 +119,13 @@ access:
   discord_server: true
   source_members: ['living-room', 'jf'] # source ids whose members may come in
   password: true # uses secrets.server_password
-  accounts: true # uburoom accounts
+  accounts: true # local accounts
   guests: { enabled: true } # room invites
 ```
 
 The exact keys are for implementation. Existing behaviour carries over to every rule: confirmation is rechecked every five minutes, a provider outage doesn't remove someone already admitted, and nobody new gets in while their rule's provider can't answer.
 
-The **server operator** can be any verified identity, including a uburoom account, so an install with only folders still has an owner.
+The **server operator** can be any verified identity, including a local account, so an install with only folders still has an owner.
 
 ## Behaviour details
 
@@ -139,7 +139,7 @@ The **server operator** can be any verified identity, including a uburoom accoun
 
 - An admitted viewer with no linked accounts browses and plays from two Plex sources, one Jellyfin source and one folders source.
 - Adding a source admits nobody until its member rule is switched on; switching the rule off never hides that source's media from people admitted another way.
-- Each entry rule admits on its own: Discord member, Plex source member, Jellyfin source member, server password, uburoom account, room invite. A person matching none is refused.
+- Each entry rule admits on its own: Discord member, Plex source member, Jellyfin source member, server password, local account, room invite. A person matching none is refused.
 - Membership of Plex source A doesn't admit through a rule that names only Plex source B.
 - Changing the server password ends password-admitted sessions.
 - A password guest keeps their name across visits in the same browser and gets a new guest identity in another browser.
@@ -157,7 +157,7 @@ The **server operator** can be any verified identity, including a uburoom accoun
 ## Approved decisions (2026-11-20)
 
 - **S1 — The model:** everyone admitted can use all sources. No personal entitlement and no fallback settings; Plex's per-person limits (ratings, library shares) don't apply in uburoom.
-- **S2 — uburoom accounts:** the operator creates each account in Server settings and sends a one-time link where the person sets their password. Passwords are hashed with scrypt; recovery is the operator issuing a new link. Setup uses this to create the owner's account when they don't sign in with Plex.
+- **S2 — Local accounts:** the operator creates each account in Server settings and sends a one-time link where the person sets their password. Passwords are hashed with scrypt; recovery is the operator issuing a new link. Setup uses this to create the owner's account when they don't sign in with Plex.
 - **S3 — Server password:** knowing it is enough to get in. After entering it, the person types a name or keeps a random ubumfa word offered to them. This is a guest name, not an account: there's no password of their own, the browser keeps the sign-in, and a new browser means a new guest. Changing the server password signs out everyone who got in with it. Wrong guesses are rate limited.
 - **S4 — Personal watch-state sync:** kept as an opt-in, separate from access, for every source type with accounts: Plex and Jellyfin now, Emby when added. A viewer links their own account on that source and uburoom writes watch state only to that account.
 - **S5 — Direct delivery:** v1 streams everything through uburoom. Direct delivery from a source can come back later as a speed-up, never as a way in.

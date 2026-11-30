@@ -117,6 +117,7 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
       { id: '1', title: 'Movies', mediaType: 'movie', serverKind: 'plex', serverName: 'VIGRID' },
       { id: '2', title: 'TV Shows', mediaType: 'show', serverKind: 'jellyfin' },
       { id: 'film', title: 'Film', mediaType: 'movie', source: 'folder', collections: false, serverKind: 'local' },
+      { id: 'yt', title: 'YouTube', mediaType: 'movie', source: 'link', collections: false, serverKind: 'youtube' },
     ]),
     [
       {
@@ -134,6 +135,13 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
         source: { text: 'Jellyfin', logo: '/assets/jellyfin-icon.svg', label: 'Jellyfin' },
       },
       { id: 'film', title: 'Film', icon: 'folder', collections: false, source: { text: 'Local folders' } },
+      {
+        id: 'yt',
+        title: 'YouTube',
+        icon: 'link',
+        collections: false,
+        source: { text: 'YouTube', logo: '/assets/youtube-icon.svg', label: 'YouTube' },
+      },
     ],
   );
   assert.ok(directRoomHtml.includes('<span class="library-home-title">Movies</span>'));

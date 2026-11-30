@@ -25,8 +25,8 @@ const { createHubPorts } = require('./hub-ports');
 const { createSessions } = require('./http/sessions');
 const { createStaticFiles } = require('./http/static');
 const { createHttpServer } = require('./http/server');
-const { createUburoomAccounts } = require('./identity/accounts');
-const { uburoomAccountRoutes } = require('./http/uburoom-accounts');
+const { createLocalAccounts } = require('./identity/accounts');
+const { localAccountRoutes } = require('./http/local-accounts');
 const { sourceSettings } = require('./source-settings');
 const { setupHandoff } = require('./http/setup-handoff');
 const { createLanHandoff } = require('./http/lan-handoff');
@@ -160,8 +160,8 @@ function createApp(config, options = {}) {
     });
     const plexAuth = sources.signIn.plex;
     const providers = new MediaProviders(sources.providers, pipeline);
-    // uburoom accounts: operator-made username/password identities (provider 'uburoom').
-    const uburoomAccounts = createUburoomAccounts({ registry });
+    // Local accounts: operator-made username/password identities (provider 'local').
+    const localAccounts = createLocalAccounts({ registry });
     // Who may enter. The rooms and routes are built last, so earlier services find them when called.
     const rooms = () => watch;
     const guests = createGuests({
@@ -177,7 +177,7 @@ function createApp(config, options = {}) {
     const entryPolicy = new Admission(config, registry, providers, () => access.raw(), {
       logger,
       guests,
-      accounts: uburoomAccounts,
+      accounts: localAccounts,
     });
     const clearPlex = plexAuth.clear.bind(plexAuth);
     plexAuth.clear = () => {
@@ -265,7 +265,7 @@ function createApp(config, options = {}) {
       : undefined;
     const untapLogger = diagnosticLog && logger.tap((level, tag, message) => diagnosticLog.server(level, tag, message));
     // HTTP and sockets.
-    const web = { config, registry, plexAuth, plexIdentity, uburoomAccounts, hub, watch, ...sessions };
+    const web = { config, registry, plexAuth, plexIdentity, localAccounts, hub, watch, ...sessions };
     watchRoutes = watchHttp({ ...web, oauthFetch, entryPolicy, diagnosticLog, accounts, roomUploads });
     const signIn = createDiscordSignIn({ config, demo: () => plexIdentity.demo, sessions, authorizeUrl });
     let lanHandoff;
@@ -289,8 +289,8 @@ function createApp(config, options = {}) {
       setOwnerName,
       files,
     });
-    const uburoomAccountsHttp = uburoomAccountRoutes({
-      ...{ config, registry, uburoomAccounts, sessions, loginStore: accounts, hub, revokeAccountSessions, files },
+    const localAccountsHttp = localAccountRoutes({
+      ...{ config, registry, localAccounts, sessions, loginStore: accounts, hub, revokeAccountSessions, files },
     });
     // Server settings → Sources: saved to config.yaml, applied after a restart.
     const sourceSettingsHttp = sourceSettings({
@@ -310,7 +310,7 @@ function createApp(config, options = {}) {
     });
     // The operator arriving from first-run setup, already signed in (server/setup/).
     const setupHttp = setupHandoff({
-      ...{ handoff: options.setupHandoff, config, registry, uburoomAccounts, sessions, files, logger },
+      ...{ handoff: options.setupHandoff, config, registry, localAccounts, sessions, files, logger },
       accountRoutes: () => accountRoutes,
     });
     downloads = createDownloads({
@@ -341,7 +341,7 @@ function createApp(config, options = {}) {
           ...sessions,
         }),
       },
-      uburoomAccountRoutes: uburoomAccountsHttp.routes,
+      localAccountRoutes: localAccountsHttp.routes,
       sourceSettingsRoutes: sourceSettingsHttp.routes,
       setupRoutes: setupHttp.routes,
       lanHandoff: () => lanHandoff,
@@ -369,7 +369,7 @@ function createApp(config, options = {}) {
         accountRoutes,
         signIn,
         sessions,
-        uburoomAccountsHttp,
+        localAccountsHttp,
         sourceSettingsHttp,
         lanHandoff,
         roomUploads,
@@ -434,7 +434,7 @@ function createApp(config, options = {}) {
         registry,
         plexAuth,
         setOwnerName,
-        uburoomAccounts,
+        localAccounts,
         roomUploads,
         downloads,
       },

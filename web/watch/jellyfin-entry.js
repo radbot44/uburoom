@@ -2,7 +2,7 @@ import { mount } from '../account-sign-in.js';
 import { $ } from './page.js';
 import { reveal } from './entry-ways.js';
 
-/* Jellyfin sign-in on the entry page: one "Log in with Jellyfin" button per Jellyfin member source,
+/* Jellyfin sign-in on the entry page: one "Sign in with Jellyfin" button per Jellyfin member source,
  * placed after Plex in the list of ways in. Choosing one opens its panel under it: the Quick Connect
  * code (large, with its expiry and Cancel), or a username and password form when the server has
  * Quick Connect off. Every message is scrolled into view. */
@@ -67,7 +67,7 @@ export function jellyfinEntry(api, ways, { onSignedIn = () => location.reload() 
       button.setAttribute('aria-controls', 'jellyfin-sign-in');
       const logo = document.createElement('img');
       Object.assign(logo, { src: '/assets/jellyfin-icon.svg', alt: '', width: 24, height: 24 });
-      const label = 'Log in with Jellyfin' + (sources.length > 1 ? ' (' + source.name + ')' : '');
+      const label = 'Sign in with Jellyfin' + (sources.length > 1 ? ' (' + source.name + ')' : '');
       button.append(logo, document.createTextNode(label));
       before.before(button);
       buttons.push(button);

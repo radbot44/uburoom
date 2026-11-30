@@ -4,7 +4,7 @@ Private pre-release layouts have no supported automatic upgrade path. Published 
 
 ## Current storage contract
 
-SQLite baseline **15** adds `folder_uploads` for writable folder library upload attribution and deletion eligibility (files placed on disk outside uburoom stay strictly read-only). Baseline 14 added `watch_room_journal` for bounded room activity history, baseline 13 added `uburoom_accounts`, and baseline 12 added the nullable per-room buffering override, which follows server configuration when unset. The runtime creates the current layout for an empty installation and reopens compatible databases with their existing UUIDs and ciphertext. Earlier private pre-release installations require an explicit offline transfer or reset.
+SQLite baseline **15** adds `folder_uploads` for writable folder library upload attribution and deletion eligibility (files placed on disk outside uburoom stay strictly read-only). Baseline 14 added `watch_room_journal` for bounded room activity history, baseline 13 added `local_accounts`, and baseline 12 added the nullable per-room buffering override, which follows server configuration when unset. The runtime creates the current layout for an empty installation and reopens compatible databases with their existing UUIDs and ciphertext. Earlier private pre-release installations require an explicit offline transfer or reset.
 
 Older private, incomplete, unversioned or newer layouts fail unchanged. Legacy JSON is not imported. Startup and deployment neither reset state nor run private migrations.
 

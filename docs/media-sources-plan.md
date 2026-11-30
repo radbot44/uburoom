@@ -13,7 +13,7 @@ Seven phases. Each one leaves the full suite passing, is deployable to Vigrid on
 | 1 | Admitted means everything | Removes fallback and `require_plex` keys | — | — |
 | 2 | Any number of sources | `sources:` list replaces `plex:`, `jellyfin:`, `local_media:` | Folder `serverId` rewrite (O2) | Source names in the library |
 | 3 | Identity, admission and entry rules | New `access:` shape | — | Entry page, password guest name |
-| 4 | uburoom accounts | `access.accounts` | **Schema bump** | Account management, sign-in form |
+| 4 | Local accounts | `access.accounts` | **Schema bump** | Account management, sign-in form |
 | 5 | Jellyfin sign-in, members and watch sync | Per-source member rule | — | Jellyfin sign-in |
 | 6 | Manage sources in Server settings | Writes `sources:` | — | Sources panel |
 | 7 | First-run setup | Writes a whole config | — | Revised wizard |
@@ -60,16 +60,16 @@ Docs and rules (`AGENTS.md`, `SPEC.md`, `docs/accounts-and-access.md`, `docs/sel
 - **Tests:** each rule admits on its own; nobody matching no rule gets in; Plex source A's members don't get in through a rule naming only source B; switching a member rule off hides no media; changing the password ends password sessions; a password guest keeps their name in the same browser.
 - **Vigrid:** new `access:` shape, so the config-rename order again.
 
-## Phase 4 — uburoom accounts
+## Phase 4 — Local accounts
 
 **Goal:** the operator creates accounts; people sign in with a username and password (S2).
 
 - **One schema bump for the whole plan** (13 → new baseline):
-  - a table for uburoom account passwords (username, scrypt hash and parameters, one-time link token hash and expiry);
+  - a table for local account passwords (username, scrypt hash and parameters, one-time link token hash and expiry);
   - `credentials` keyed by `(provider, subject)` instead of `subject` alone, which phase 5 needs for Jellyfin tokens. Today it assumes every stored credential is Plex.
 - Server settings: Accounts section (create, issue a new link, disable). Set-password page from the one-time link. Sign-in form. Rate-limited.
 - **UI approval first:** account management, the set-password page and the sign-in form.
-- **Tests:** link single use and expiry; wrong passwords rate-limited; disabled accounts lose admission; hashes and tokens never in responses or logs; operator can be a uburoom account.
+- **Tests:** link single use and expiry; wrong passwords rate-limited; disabled accounts lose admission; hashes and tokens never in responses or logs; operator can be a local account.
 - **Vigrid:** schema bump procedure: stop uburoom, `deploy-vigrid.ps1 -ManualLifecycle -BackupState`, run the reviewed database migration, rerun the deploy.
 
 ## Phase 5 — Jellyfin sign-in, members and watch sync
@@ -92,7 +92,7 @@ Docs and rules (`AGENTS.md`, `SPEC.md`, `docs/accounts-and-access.md`, `docs/sel
 
 ## Phase 7 — First-run setup
 
-Build the approved setup mode on top of phases 1–6. The mockup is revised first for: Your account (Plex or uburoom account), Media sources (add any number, reusing the phase 6 connectors), Who can get in (entry rules), Where people watch, Check, Ready (already signed in). Then UI approval, then the build.
+Build the approved setup mode on top of phases 1–6. The mockup is revised first for: Your account (Plex or local account), Media sources (add any number, reusing the phase 6 connectors), Who can get in (entry rules), Where people watch, Check, Ready (already signed in). Then UI approval, then the build.
 
 ## Later
 
@@ -104,4 +104,4 @@ Emby source (module, identity, members, watch sync), live source changes, mergin
   - (a) accept proxy-only on Vigrid until a later phase;
   - **(b, approved)** keep direct delivery in phase 1 as a per-source option with today's safety rule: it only works when the source's credential is a dedicated non-owner Plex account, because the browser receives a token derived from it.
 - **O2 — Folders queue history on Vigrid.** Phase 2 gives each folders source its own server identity, so Vigrid's existing folder queue entries and resume positions point at the old fixed identity. **Approved:** the private migration script rewrites those rows to the new identity. Alternative: let them show as unavailable.
-- **O3 — Order of phases 3–5.** **Approved:** as listed. If you'd rather have uburoom accounts early, phase 4 can come before phase 3, at the cost of building it against the old admission code.
+- **O3 — Order of phases 3–5.** **Approved:** as listed. If you'd rather have local accounts early, phase 4 can come before phase 3, at the cost of building it against the old admission code.

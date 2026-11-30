@@ -48,7 +48,7 @@
         <p class="hint setup-step">Restore backup</p>
         <h1 id="h-restore" tabindex="-1">Restore from a backup</h1>
         <p>
-          Upload a uburoom backup ZIP archive. uburoom verifies the manifest, file hashes, database integrity, and
+          Upload an uburoom backup ZIP archive. uburoom verifies the manifest, file hashes, database integrity, and
           encryption key before restoring.
         </p>
         <form id="restore-form" class="setup-body">
@@ -81,7 +81,7 @@
               <img src="/assets/plex-icon.png" alt="" width="24" height="24" />Sign in with Plex
             </button>
             <p class="setup-or">or</p>
-            <button id="account-create-open" class="quiet" type="button">Create a uburoom account</button>
+            <button id="account-create-open" class="quiet" type="button">Create a local account</button>
           </div>
           <div class="setup-panel" data-part="plex-waiting" hidden>
             <div class="setup-waiting" role="status">
@@ -156,7 +156,7 @@
               <span data-icon="folder"></span>Add a folder
             </button>
             <button class="quiet setup-type" type="button" data-add="youtube">
-              <span data-icon="brand-youtube"></span>Add YouTube
+              <img src="/assets/youtube-icon.svg" alt="" width="28" height="28" />Add YouTube
             </button>
           </div>
 
@@ -351,7 +351,7 @@
             <div class="setup-rule" id="rule-accounts-row">
               <label class="form-checkbox">
                 <input type="checkbox" id="rule-accounts" />
-                <span>uburoom accounts you create</span>
+                <span>Local accounts you create</span>
               </label>
               <p class="hint" id="rule-accounts-hint">Create them in Server settings.</p>
             </div>

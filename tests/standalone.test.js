@@ -169,7 +169,7 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
     publicUrl: `https://localhost:${port}`,
     accountFile: path.join(dir, 'data', 'accounts.sqlite'),
     credentialKeyFile: path.join(dir, 'keys', 'credentials.key'),
-    serverOperator: { identities: [{ provider: 'uburoom', subject: 'op-1' }] },
+    serverOperator: { identities: [{ provider: 'local', subject: 'op-1' }] },
     accessPolicy: { discordServer: false, sourceMembers: [], password: false, accounts: true, publicWeb: true },
     guests: { enabled: false },
     sources: [],
@@ -189,7 +189,7 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
   try {
     assert.equal(runningSettings(config, { canRestart: false }).canRestart, false);
 
-    const op = await app.uburoomAccounts.createFirst({
+    const op = await app.localAccounts.createFirst({
       username: 'operator',
       name: 'Operator',
       password: 'operator password 1',
@@ -202,7 +202,7 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
 
     const browser = client(config.publicUrl);
     assert.equal(
-      (await browser.post('/api/uburoom-accounts/sign-in', { username: 'operator', password: 'operator password 1' }))
+      (await browser.post('/api/local-accounts/sign-in', { username: 'operator', password: 'operator password 1' }))
         .status,
       200,
     );
@@ -222,18 +222,18 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
     assert.equal(running.canRestart, false);
 
     // Non-operator returns 403
-    const createdViewer = app.uburoomAccounts.create({
+    const createdViewer = app.localAccounts.create({
       username: 'viewer',
       name: 'Viewer',
       actor: op.userId,
     });
-    await app.uburoomAccounts.setPassword(createdViewer.link.token, 'viewer password 1');
+    await app.localAccounts.setPassword(createdViewer.link.token, 'viewer password 1');
     const guestUser = createdViewer.account;
     await app.registry.flush();
     const viewerBrowser = client(config.publicUrl);
     assert.equal(
       (
-        await viewerBrowser.post('/api/uburoom-accounts/sign-in', {
+        await viewerBrowser.post('/api/local-accounts/sign-in', {
           username: 'viewer',
           password: 'viewer password 1',
         })
@@ -426,7 +426,7 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
       '  discord_server: false',
       '  accounts: true',
       'operator:',
-      "  identities: ['uburoom:op-launch']",
+      "  identities: ['local:op-launch']",
       'logging:',
       "  level: 'info'",
       '  requests: false',
@@ -435,11 +435,11 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
     ].join('\n'),
   );
 
-  // Seed operator uburoom account via temporary createApp before launching supervisor
+  // Seed operator local account via temporary createApp before launching supervisor
   const { loadConfig } = require('../server/config');
   const seededConfig = loadConfig(configFile, []);
   const seedApp = createApp(seededConfig, { logger: silentLogger, tls: { cert: certPem, key: keyPem } });
-  await seedApp.uburoomAccounts.createFirst({
+  await seedApp.localAccounts.createFirst({
     username: 'alex',
     name: 'Alex',
     password: 'launch password 1',
@@ -473,7 +473,7 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
 
     const browser = client(appBase);
     assert.equal(
-      (await browser.post('/api/uburoom-accounts/sign-in', { username: 'alex', password: 'launch password 1' })).status,
+      (await browser.post('/api/local-accounts/sign-in', { username: 'alex', password: 'launch password 1' })).status,
       200,
     );
     const running = (await browser.request('/api/operator/settings')).body;
@@ -628,7 +628,7 @@ test('launcher.js --tray-pipe reports active setup/server URLs and handles clean
       '  discord_server: false',
       '  accounts: true',
       'operator:',
-      "  identities: ['uburoom:op-tray']",
+      "  identities: ['local:op-tray']",
       'logging:',
       "  level: 'info'",
       '  requests: false',
@@ -790,7 +790,7 @@ test('startServer() supports unsupervised in-process restart with config validat
         "  tls_cert: 'certs/cert.pem'",
         "  tls_key: 'certs/key.pem'",
         'operator:',
-        "  identities: ['uburoom:op-inproc']",
+        "  identities: ['local:op-inproc']",
         'access:',
         '  accounts: true',
         '  discord_server: false',
@@ -828,7 +828,7 @@ test('startServer() supports unsupervised in-process restart with config validat
     },
   });
 
-  await activeServer.app.uburoomAccounts.createFirst({
+  await activeServer.app.localAccounts.createFirst({
     username: 'operator',
     name: 'Operator',
     password: 'operator password 1',
@@ -838,7 +838,7 @@ test('startServer() supports unsupervised in-process restart with config validat
 
   const browser = client(`https://localhost:${port}`);
   assert.equal(
-    (await browser.post('/api/uburoom-accounts/sign-in', { username: 'operator', password: 'operator password 1' }))
+    (await browser.post('/api/local-accounts/sign-in', { username: 'operator', password: 'operator password 1' }))
       .status,
     200,
   );
@@ -879,7 +879,7 @@ test('startServer() supports unsupervised in-process restart with config validat
   const afterBrowser = client(`https://localhost:${port}`);
   assert.equal(
     (
-      await afterBrowser.post('/api/uburoom-accounts/sign-in', {
+      await afterBrowser.post('/api/local-accounts/sign-in', {
         username: 'operator',
         password: 'operator password 1',
       })

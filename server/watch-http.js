@@ -654,7 +654,7 @@ function watchHttp({
         if (identity?.activity) auth = { identity, actor: webActor(identity), pending: true };
       }
       if (!auth) {
-        json(res, 401, { error: 'Log in with Discord' });
+        json(res, 401, { error: 'Sign in with Discord' });
         return true;
       }
       if (url.pathname === '/api/watch/handoff' && req.method === 'POST') {

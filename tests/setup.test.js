@@ -222,7 +222,7 @@ test('each step is checked by the server', async t => {
     400,
   );
   const created = await post('/setup/api/account/create', { username: 'Alex', password: 'setup password 1' });
-  assert.deepEqual(created.body.account, { provider: 'uburoom', name: 'alex' });
+  assert.deepEqual(created.body.account, { provider: 'local', name: 'alex' });
   // 3. Sources: a folder through the folders module's own steps.
   assert.equal((await post('/setup/api/sources/setup', { type: 'nothing' })).status, 400);
   const { flow } = (await post('/setup/api/sources/setup', { type: 'folders' })).body;
@@ -244,7 +244,7 @@ test('each step is checked by the server', async t => {
   const rules = { sourceMembers: [], password: null, accounts: true, guests: true, discord: false };
   assert.match(
     (await post('/setup/api/access', { ...rules, accounts: false, password: 'server pass 1' })).body.error,
-    /uburoom accounts/,
+    /local accounts/,
   );
   assert.match((await post('/setup/api/access', { ...rules, password: 'short' })).body.error, /8 characters/);
   assert.match((await post('/setup/api/access', { ...rules, discord: true })).body.error, /Discord/);
@@ -482,7 +482,7 @@ test('setup saves the latest checked Plex machine even when two servers share a 
   assert.deepEqual(saved.libraries, ['1']);
 });
 
-test('a uburoom account is created when the app starts, ticket or not', async t => {
+test('a local account is created when the app starts, ticket or not', async t => {
   const f = await setupFixture(t);
   await signIn(f);
   const { post } = f.browser;
@@ -496,18 +496,18 @@ test('a uburoom account is created when the app starts, ticket or not', async t 
   assert.equal(finished.status, 200, finished.text);
   const { app } = await f.started;
   const config = loadConfig(f.configFile, []);
-  assert.equal(config.serverOperator.identities[0].provider, 'uburoom');
+  assert.equal(config.serverOperator.identities[0].provider, 'local');
   assert.equal(config.accessPolicy.accounts, true);
   assert.equal(config.guests.enabled, false);
   // Signs in with the password chosen in setup, without using the ticket.
   const browser = client('https://localhost:' + f.port);
   assert.equal(
-    (await browser.post('/api/uburoom-accounts/sign-in', { username: 'alex', password: 'setup password 1' })).status,
+    (await browser.post('/api/local-accounts/sign-in', { username: 'alex', password: 'setup password 1' })).status,
     200,
   );
   const account = (await browser.request('/api/account')).body;
   assert.equal(account.serverOperator, true);
-  assert.equal(app.uburoomAccounts.list()[0].username, 'alex');
+  assert.equal(app.localAccounts.list()[0].username, 'alex');
 });
 
 test('in a container: an empty config folder, HTTPS setup and a server reachable through its published port', async t => {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible builder for Uburoom's custom single-threaded libav.js WebAssembly bundle.
+# Reproducible builder for uburoom's custom single-threaded libav.js WebAssembly bundle.
 # Requires: git, node (>=22), npm, python3, make, pkg-config, m4, and Emscripten (emcc >= 4.0).
 # Outputs:
 #   web/vendor/libav/libav-uburoom.mjs

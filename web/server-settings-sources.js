@@ -10,6 +10,11 @@ import { mountFolderBrowser } from './folder-browser.js';
 import { renderFolderUploadFields, uploadPayload } from './folder-upload-fields.js';
 
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
+const TYPE_PICTURE = {
+  plex: '/assets/plex-icon.png',
+  jellyfin: '/assets/jellyfin-icon.svg',
+  youtube: '/assets/youtube-icon.svg',
+};
 const ADD_LABEL = { plex: 'Add Plex', jellyfin: 'Add Jellyfin', folders: 'Add a folder', youtube: 'Add YouTube' };
 const POLL_MS = 2000,
   POLL_LIMIT = 150;
@@ -38,17 +43,15 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   };
   const typeIcon = (parent, type) => {
     const holder = node('span', parent, null, 'server-source-icon');
-    if (type === 'folders') holder.append(uburoomIcons.icon(doc, 'folder'));
-    else if (type === 'youtube') holder.append(uburoomIcons.icon(doc, 'brand-youtube'));
-    else {
+    if (TYPE_PICTURE[type]) {
       const image = node('img', holder);
       Object.assign(image, {
-        src: type === 'plex' ? '/assets/plex-icon.png' : '/assets/jellyfin-icon.svg',
+        src: TYPE_PICTURE[type],
         alt: '',
         width: 28,
         height: 28,
       });
-    }
+    } else holder.append(uburoomIcons.icon(doc, 'folder'));
     return holder;
   };
   const status = node('p', panel, null, 'hint server-settings-status');

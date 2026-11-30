@@ -1,4 +1,4 @@
-/* Server settings → Accounts: uburoom accounts the operator creates. Owned by web/server-settings.js,
+/* Server settings → Accounts: local accounts the operator creates. Owned by web/server-settings.js,
  * which gives it a panel. Unlike the other sections nothing here waits for Save or a restart: each
  * action applies at once. A one-time link is shown only in the answer that created it. */
 import * as uburoomControls from './watch-controls.js';
@@ -189,7 +189,7 @@ export function mount(panel, { request, onOpenAccess }) {
         if (id === generation) setBusy(false);
       }
     },
-    /** Updates the banner explaining whether uburoom accounts can currently sign in. */
+    /** Updates the banner explaining whether local accounts can currently sign in. */
     updateAccess({ running, saved } = {}) {
       accessNotice.replaceChildren();
       if (running === undefined || (running && saved !== false)) {
@@ -200,7 +200,7 @@ export function mount(panel, { request, onOpenAccess }) {
         node(
           'p',
           accessNotice,
-          'uburoom account sign-in is turned off. People you add here cannot sign in until you enable it in Access and restart uburoom.',
+          'Local account sign-in is turned off. People you add here cannot sign in until you enable it in Access and restart uburoom.',
           'server-source-problem',
         );
         if (onOpenAccess) {
@@ -213,14 +213,14 @@ export function mount(panel, { request, onOpenAccess }) {
         node(
           'p',
           accessNotice,
-          'uburoom account sign-in is enabled in saved settings. Restart uburoom before these accounts can sign in.',
+          'Local account sign-in is enabled in saved settings. Restart uburoom before these accounts can sign in.',
           'server-source-problem',
         );
       } else if (running && saved === false) {
         node(
           'p',
           accessNotice,
-          'uburoom account sign-in is turned off in saved settings and will stop working after the next restart.',
+          'Local account sign-in is turned off in saved settings and will stop working after the next restart.',
           'hint',
         );
       }

@@ -1,10 +1,10 @@
-/* The uburoom account sign-in form: username and password, for the entry page.
+/* The local account sign-in form: username and password, for the entry page.
  * Self-contained: mount(container) fills the container with the form and handles submission.
  * The server answers every failure the same way and rate-limits them; on success it sets the
  * ordinary browser session cookie, and `onSignedIn` (default: reload) takes over. */
 
 async function authenticateAccount(username, password) {
-  const response = await fetch('/api/uburoom-accounts/sign-in', {
+  const response = await fetch('/api/local-accounts/sign-in', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
@@ -26,7 +26,7 @@ export function mount(
   {
     onSignedIn = () => location.reload(),
     idPrefix = 'account-sign-in',
-    label = 'Sign in with a uburoom account',
+    label = 'Sign in with a local account',
     authenticate = authenticateAccount,
     usernameMaxLength = 32,
   } = {},

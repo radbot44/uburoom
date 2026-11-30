@@ -191,7 +191,7 @@ function watchOperations({
     try {
       context.signal?.throwIfAborted();
       const auth = await authorized(context, !!context.controlSocket || write);
-      if (!auth) return result(401, { error: 'Log in with Discord' });
+      if (!auth) return result(401, { error: 'Sign in with Discord' });
       context.signal?.throwIfAborted();
       watch.roomState.people.enter(auth.actor.userId);
       if (context.controlSocket) hub.directory.connected(context.controlSocket, auth.actor.userId);
@@ -598,7 +598,7 @@ function watchOperations({
     try {
       context.signal?.throwIfAborted();
       const auth = await authorized(context, true);
-      if (!auth) return result(401, { error: 'Log in with Discord' });
+      if (!auth) return result(401, { error: 'Sign in with Discord' });
       context.signal?.throwIfAborted();
       if (foreignRoom(roomId)) return result(403, ONLY_SHARED);
       const room = watch.rooms.get(roomId),
@@ -756,7 +756,7 @@ function watchOperations({
     try {
       context.signal?.throwIfAborted();
       const auth = await authorized(context, true);
-      if (!auth) return result(401, { error: 'Log in with Discord' });
+      if (!auth) return result(401, { error: 'Sign in with Discord' });
       const current = async () => !context.signal?.aborted && (await login(context))?.userId === auth.actor.userId;
       return result(200, { identity: identity(auth), rooms: await listRooms(auth, current) });
     } catch (error) {

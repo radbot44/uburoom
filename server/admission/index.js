@@ -17,7 +17,7 @@ const RECHECK_MS = 5 * 60000,
  * - `sourceMembers`: a verified identity the named source says is its member (that source
  *   module's `members`, e.g. a Plex account that can reach a Plex source's server);
  * - `password`: a server-wide guest who entered `secrets.server_password` (its current revision);
- * - `accounts`: a verified uburoom account;
+ * - `accounts`: a verified local account;
  * - room invites: a guest session for its own room, as before.
  * Sign-in methods (server/identity/) only prove who someone is. Admitted means every source's
  * media; no rule changes what a source serves.
@@ -30,8 +30,8 @@ class Admission {
    *   `members` vouch for their members.
    * @param {() => any} [discordAccess] - The live Discord membership view.
    * @param {{logger?: any, guests?: {admits(roomId: string, userId: string): boolean},
-   *   accounts?: {admits(userId: string): boolean}}} [services] - `accounts` is uburoom's own accounts
-   *   (server/identity/accounts.js); without it, a verified uburoom identity is the answer.
+   *   accounts?: {admits(userId: string): boolean}}} [services] - `accounts` is local accounts
+   *   (server/identity/accounts.js); without it, a verified local identity is the answer.
    */
   constructor(
     config,
@@ -229,11 +229,11 @@ class Admission {
         if (!oauthReady) return false;
         return this.settings.discord !== false || identity.subject === this.config.ownerId;
       }
-      if (identity.provider === 'uburoom') return !!this.settings.accounts;
+      if (identity.provider === 'local') return !!this.settings.accounts;
       return this.memberSources().some(source => this.sourceMatchesIdentity(source, identity));
     };
     const configuredEligible = usable.some(
-      i => providerEnabled(i) && (i.provider !== 'uburoom' || !this.accounts || this.accounts.admits(account.id)),
+      i => providerEnabled(i) && (i.provider !== 'local' || !this.accounts || this.accounts.admits(account.id)),
     );
     if (!live) return configuredEligible;
     const enabled = usable.filter(providerEnabled);
@@ -245,16 +245,16 @@ class Admission {
           ? 'Plex'
           : remaining.provider === 'discord'
             ? 'Discord'
-            : remaining.provider === 'uburoom'
-              ? 'uburoom account'
+            : remaining.provider === 'local'
+              ? 'Local account'
               : 'Jellyfin';
       throw new Error(label + ' sign-in is disabled on this server; keep your connected account');
     }
     let lastError;
     for (const remaining of enabled) {
-      if (remaining.provider === 'uburoom') {
+      if (remaining.provider === 'local') {
         if (!this.accounts || this.accounts.admits(account.id)) return true;
-        lastError = new Error('Set a password for your uburoom account before removing this sign-in');
+        lastError = new Error('Set a password for your local account before removing this sign-in');
         continue;
       }
       if (remaining.provider === 'discord') {
@@ -304,10 +304,10 @@ class Admission {
       this.registry.isGuest(account.id)
     )
       return { allowed: true, via: 'password' };
-    // uburoom's own accounts: enabled, with a password, signed in as that account.
+    // Local accounts: enabled, with a password, signed in as that account.
     if (
       this.settings.accounts &&
-      (this.accounts ? this.accounts.admits(account.id) : identities.some(identity => identity.provider === 'uburoom'))
+      (this.accounts ? this.accounts.admits(account.id) : identities.some(identity => identity.provider === 'local'))
     )
       return { allowed: true, via: 'accounts' };
     let unanswered = false;

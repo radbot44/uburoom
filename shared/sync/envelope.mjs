@@ -1,6 +1,6 @@
 // @ts-check
 /* Server-visible coordination envelope vs. content/media payload separation.
- * Designed so self-hosted Uburoom continues plaintext validation today while future
+ * Designed so self-hosted uburoom continues plaintext validation today while future
  * Cephalopod rooms can carry opaque/client-encrypted content payloads without changing
  * routing, epoch/revision fencing, or playback timeline coordination.
  */
@@ -128,7 +128,7 @@ export function validateCommandEnvelope(
 
 /**
  * Compute bounded admission and execution deadlines for a command.
- * Preserves Uburoom's rule that stale `expiresAt` timestamps never execute.
+ * Preserves uburoom's rule that stale `expiresAt` timestamps never execute.
  * @param {{acceptedAt?: number, expiresAt?: number, commandTtlMs?: number, extendedTtlMs?: number}} [input]
  */
 export function resolveCommandDeadlines({

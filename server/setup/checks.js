@@ -108,7 +108,7 @@ function storage(config, { newAccount = false } = {}) {
         title,
         detail: 'A config.yaml appeared in ' + folder + '; nothing was changed',
       };
-    // Setup's uburoom account is made in a new database; existing data has accounts of its own.
+    // Setup's local account is made in a new database; existing data has accounts of its own.
     if (newAccount && fs.existsSync(config.accountFile))
       return {
         id: 'storage',
@@ -152,7 +152,7 @@ function key(config) {
  * @param {{port: number}} setup - where setup itself listens
  * @param {string[]} names - the names people open uburoom at
  * @param {{newAccount?: boolean, tools?: {plexFetch?: typeof fetch, jellyfinFetch?: typeof fetch}}} [options] -
- *   `newAccount`: setup creates a uburoom account; `tools`: how sources are reached
+ *   `newAccount`: setup creates a local account; `tools`: how sources are reached
  */
 async function runChecks(config, setup, names, options = {}) {
   const storageRow = storage(config, options);

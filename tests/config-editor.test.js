@@ -317,7 +317,7 @@ test('YAML editor saves access rules, write-only server password, and source mem
     { code: 'CONFIG_INVALID' },
   );
 
-  // Enabling Plex members, uburoom accounts, server password and guests succeeds.
+  // Enabling Plex members, local accounts, server password and guests succeeds.
   const secret = 'correct-horse-battery-staple';
   let saved = await editor.save({
     revision: current.revision,

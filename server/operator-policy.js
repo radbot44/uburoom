@@ -8,7 +8,7 @@ function isServerOperator(registry, config, userId) {
   if (typeof userId !== 'string' || !userId) return false;
   const account = registry.canonical(userId);
   if (!account || account.id !== userId) return false;
-  // Exact verified identities from operator.identities, of any sign-in method (discord, plex, uburoom).
+  // Exact verified identities from operator.identities, of any sign-in method (discord, plex, local).
   const operators = config.serverOperator?.identities || [];
   if (!operators.length) return false;
   return registry

@@ -63,7 +63,7 @@ Filled in automatically from the URL fragment, otherwise typed. One line explain
 
 ### 2. Your account
 
-"Sign in with Plex" (the plex.tv PIN flow, with the account step split out of `server/plex-auth.js` so it needs no configured server) or "Create a uburoom account" (username and a password of at least 10 characters). The result becomes the server operator. Tokens and passwords stay on the server.
+"Sign in with Plex" (the plex.tv PIN flow, with the account step split out of `server/plex-auth.js` so it needs no configured server) or "Create a local account" (username and a password of at least 10 characters). The result becomes the server operator. Tokens and passwords stay on the server.
 
 ### 3. Media sources
 
@@ -82,7 +82,7 @@ One checkbox per entry rule, with a one-line hint each:
 | --- | --- |
 | People with access to each Plex source / an account on each Jellyfin source (one row per source) | On |
 | Anyone who knows the server password (shows a password field when ticked) | Off |
-| uburoom accounts you create | On |
+| Local accounts you create | On |
 | Guests with a room invite | On |
 | Members of your Discord servers. Setup shows the OAuth2 redirect, bot credentials and joined servers. Uncheck a server to exclude it. Servers with more than 500 members show a warning. | Off |
 
@@ -169,13 +169,13 @@ Where the build differs from the text above, or decides something it left open. 
 
 - **Default config location (D4) unchanged.** The default stays `config.yaml` beside the code. `run-uburoom.bat` and Vigrid's scheduled task pass no `--config`, so moving the default would start setup mode on Vigrid after an update. The owner decided on 2026-11-21 to keep it there; D4's first bullet is withdrawn. Docker still uses `/config`.
 - **Setup's own certificate** (when bound beyond loopback) is made in memory each time setup starts and never written. The installation's certificate goes in `data/certs/` and its paths are written as `data/certs/server-cert.pem` and `data/certs/server-key.pem`.
-- **Hand-off link instead of a form POST.** Open uburoom goes to `<public_url>/auth/setup#ticket=…`; that page posts the ticket from the app's own origin. A form POST does not survive the browser's certificate warning for the new self-signed certificate, and the fragment never reaches a log. The ticket is single-use and lasts two minutes. A uburoom account is created when the app starts, so it exists even if the link is never used.
-- **The operator's own way in stays on (step 4).** Admission does not let the operator in by being the operator, so the rule that admits the operator's account cannot be turned off: "uburoom accounts you create" for a uburoom account, or the Plex source when there is one (checkbox shown on and disabled, "Your account gets in this way."). With several Plex sources, at least one must stay on. A Plex operator with no Plex source is asked to add one or use a uburoom account.
+- **Hand-off link instead of a form POST.** Open uburoom goes to `<public_url>/auth/setup#ticket=…`; that page posts the ticket from the app's own origin. A form POST does not survive the browser's certificate warning for the new self-signed certificate, and the fragment never reaches a log. The ticket is single-use and lasts two minutes. A local account is created when the app starts, so it exists even if the link is never used.
+- **The operator's own way in stays on (step 4).** Admission does not let the operator in by being the operator, so the rule that admits the operator's account cannot be turned off: "Local accounts you create" for a local account, or the Plex source when there is one (checkbox shown on and disabled, "Your account gets in this way."). With several Plex sources, at least one must stay on. A Plex operator with no Plex source is asked to add one or use a local account.
 - **Server password:** at least 8 characters.
 - **Discord (step 4):** setup verifies the pasted Application ID, client secret and bot token with Discord and records the application's owner or team's owner in `discord.owner_id`. The joined server list refreshes when the page regains focus. Servers that the operator unchecks go into `discord.excluded_guild_ids`. The redirect uses `/auth/callback`.
 - **Discord (step 6):** use the final URL shown under Check and finish to update OAuth2 Redirects in the Developer Portal, especially if the address or port changed. Verify the registration in the portal before testing Discord sign-in.
 - **Step 6 media sources** uses each source module's connection check (an unreachable server is a fix, not a warning) and then its full check (a failure is a fix).
-- **Existing data:** a uburoom account from setup needs a data folder without a database; with existing data, step 6 asks to move it aside or sign in with Plex.
+- **Existing data:** a local account from setup needs a data folder without a database; with existing data, step 6 asks to move it aside or sign in with Plex.
 - **Remote access guide:** named as `docs/remote-access.md` in the uburoom folder; there is no published address to link to.
 - **The setup code** is 26 characters (seven groups); the field's text shrinks to fit narrow screens.
 - **YouTube in step 3 (2026-11-25):** Step 3 also offers **Add YouTube** (and Edit YouTube), matching Server settings and defaulting to `auto` (with IFrame embed fallback when `yt-dlp` is not installed).

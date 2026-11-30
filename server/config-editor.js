@@ -187,7 +187,7 @@ function accessContext(config, { verifiedIdentities, pinnedSourceId } = {}) {
     context.operatorSignIn = {
       discord: matching.some(identity => identity.provider === 'discord'),
       plex: matching.some(identity => identity.provider === 'plex'),
-      accounts: matching.some(identity => identity.provider === 'uburoom'),
+      accounts: matching.some(identity => identity.provider === 'local'),
       jellyfinSourceIds: [...scopedSourceIds],
     };
   }

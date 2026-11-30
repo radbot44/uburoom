@@ -68,7 +68,7 @@ sources:
     url: 'http://127.0.0.1:32400'
     token: 'token:#with punctuation'
 operator:
-  identities: ['discord:456789012345678901', 'plex:102', 'uburoom:alice']
+  identities: ['discord:456789012345678901', 'plex:102', 'local:alice']
 discord:
   client_id: '123456789012345678'
   command_channel_ids: ['234567890123456789']
@@ -95,7 +95,7 @@ rooms:
   assert.deepEqual(config.serverOperator.identities, [
     { provider: 'discord', subject: '456789012345678901' },
     { provider: 'plex', subject: '102' },
-    { provider: 'uburoom', subject: 'alice' },
+    { provider: 'local', subject: 'alice' },
   ]);
   assert.deepEqual(config.channels, ['234567890123456789']);
   assert.deepEqual(config.roomAdministrators.plex, ['101']);
@@ -288,20 +288,20 @@ test('malformed YAML and unsupported structures never echo secret source text', 
   const identityLeader = normalizeConfig({
     rooms: {
       single_room: true,
-      single_room_leader: 'uburoom:alice',
-      admin_identities: ['uburoom:alice', 'jellyfin:' + 'a'.repeat(32) + ':' + 'b'.repeat(32)],
+      single_room_leader: 'local:alice',
+      admin_identities: ['local:alice', 'jellyfin:' + 'a'.repeat(32) + ':' + 'b'.repeat(32)],
       trusted_identities: ['discord:100000000000000002'],
     },
   });
-  assert.deepEqual(identityLeader.singleRoomLeader, { provider: 'uburoom', subject: 'alice' });
+  assert.deepEqual(identityLeader.singleRoomLeader, { provider: 'local', subject: 'alice' });
   assert.deepEqual(identityLeader.roomAdministrators.identities, [
-    { provider: 'uburoom', subject: 'alice' },
+    { provider: 'local', subject: 'alice' },
     { provider: 'jellyfin:' + 'a'.repeat(32), subject: 'b'.repeat(32) },
   ]);
   assert.deepEqual(identityLeader.trustedMembers.identities, [{ provider: 'discord', subject: '100000000000000002' }]);
   assert.equal(
     normalizeConfig({
-      operator: { identities: ['uburoom:alice'] },
+      operator: { identities: ['local:alice'] },
       rooms: { single_room: true },
     }).singleRoom,
     true,

@@ -1,7 +1,7 @@
-/** A library's icon: a folder for local folders, a link or YouTube mark for link sources. */
+/** A library's icon: a folder for local folders, a link for link sources. */
 export function sectionIcon(section) {
   if (section.source === 'folder') return 'folder';
-  if (section.source === 'link') return section.serverKind === 'youtube' ? 'brand-youtube' : 'link';
+  if (section.source === 'link') return 'link';
   return section.mediaType === 'show' ? 'tv' : 'film';
 }
 
@@ -11,6 +11,7 @@ export const libraryKey = ({ id, serverId }) => JSON.stringify([serverId ?? null
 const SERVER_MARKS = {
   plex: { label: 'Plex', logo: '/assets/plex-icon.png' },
   jellyfin: { label: 'Jellyfin', logo: '/assets/jellyfin-icon.svg' },
+  youtube: { label: 'YouTube', logo: '/assets/youtube-icon.svg' },
 };
 /**
  * One card per library on Libraries home, described once for the server's first paint and the page's own
@@ -25,10 +26,10 @@ function homeCards(items = []) {
     const source =
       section.source === 'folder'
         ? { text: section.serverName || 'Local folders' }
-        : section.source === 'link'
-          ? { text: section.serverName || 'YouTube' }
-          : mark
-            ? { text: section.serverName || mark.label, logo: mark.logo, label: mark.label }
+        : mark
+          ? { text: section.serverName || mark.label, logo: mark.logo, label: mark.label }
+          : section.source === 'link'
+            ? { text: section.serverName || 'YouTube' }
             : undefined;
     return {
       id: section.id,

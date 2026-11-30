@@ -152,8 +152,8 @@ class UserDirectory {
                   ? 'Discord'
                   : p === 'plex'
                     ? 'Plex'
-                    : p === 'uburoom'
-                      ? 'uburoom'
+                    : p === 'local'
+                      ? 'Local'
                       : p.startsWith('jellyfin:')
                         ? 'Jellyfin'
                         : p,

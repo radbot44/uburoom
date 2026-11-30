@@ -1103,12 +1103,11 @@ test('single-room leadership resolves single_room_leader and serverOperator.iden
     singleRoom: true,
     ownerId: '',
     accessPolicy: { ...accessPolicy({ accounts: true }), plex: true },
-    serverOperator: { identities: [{ provider: 'uburoom', subject: 'op-sub' }] },
-    roomAdministrators: Policy.configuration({ admin_identities: ['uburoom:admin-sub', 'plex:102'] })
-      .roomAdministrators,
+    serverOperator: { identities: [{ provider: 'local', subject: 'op-sub' }] },
+    roomAdministrators: Policy.configuration({ admin_identities: ['local:admin-sub', 'plex:102'] }).roomAdministrators,
   });
-  const op = f.app.registry.resolve('uburoom', 'op-sub', 'Operator');
-  const adminUser = f.app.registry.resolve('uburoom', 'admin-sub', 'AdminUser');
+  const op = f.app.registry.resolve('local', 'op-sub', 'Operator');
+  const adminUser = f.app.registry.resolve('local', 'admin-sub', 'AdminUser');
   const plexAdmin = f.app.registry.resolve('plex', '102', 'PlexAdmin');
   const caller = f.app.registry.resolve('discord', f.provider.subjects.guest, 'Caller');
   const roomId = await f.app.watch.roomState.ensureSingle({ userId: caller.id });
@@ -1119,10 +1118,10 @@ test('single-room leadership resolves single_room_leader and serverOperator.iden
 
   const f2 = await fixture(t, {
     singleRoom: true,
-    singleRoomLeader: { provider: 'uburoom', subject: 'explicit-leader' },
-    serverOperator: { identities: [{ provider: 'uburoom', subject: 'op-sub' }] },
+    singleRoomLeader: { provider: 'local', subject: 'explicit-leader' },
+    serverOperator: { identities: [{ provider: 'local', subject: 'op-sub' }] },
   });
-  const explicit = f2.app.registry.resolve('uburoom', 'explicit-leader', 'Explicit Leader');
+  const explicit = f2.app.registry.resolve('local', 'explicit-leader', 'Explicit Leader');
   const caller2 = f2.app.registry.resolve('discord', f2.provider.subjects.guest, 'Caller');
   const roomId2 = await f2.app.watch.roomState.ensureSingle({ userId: caller2.id });
   const ensured2 = f2.app.watch.roomState.store.get(roomId2);
@@ -1138,13 +1137,13 @@ test('explicit legacy Plex single-room leader is not replaced by a verified oper
     singleRoom: true,
     ownerId: '',
     singleRoomLeaderPlexId: '102',
-    serverOperator: { identities: [{ provider: 'uburoom', subject: 'verified-op' }] },
+    serverOperator: { identities: [{ provider: 'local', subject: 'verified-op' }] },
     accessPolicy: { ...accessPolicy({ accounts: true }), plex: true },
   });
   const legacyLeader = f.app.registry.resolve('plex', '102', 'Legacy Plex Leader', true);
-  const verifiedOp = f.app.registry.resolve('uburoom', 'verified-op', 'Verified Operator', true);
+  const verifiedOp = f.app.registry.resolve('local', 'verified-op', 'Verified Operator', true);
   assert.notEqual(legacyLeader.id, verifiedOp.id, 'legacy Plex leader and verified operator are distinct identities');
-  assert.ok(f.app.registry.identity('uburoom', 'verified-op')?.verified);
+  assert.ok(f.app.registry.identity('local', 'verified-op')?.verified);
 
   // Persist an existing single room owned by the legacy Plex leader before upgrade/ensureSingle.
   const persisted = await f.app.watch.roomState.store.create(legacyLeader.id, { name: 'Room', visibility: 'public' });
