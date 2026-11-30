@@ -330,7 +330,11 @@ export function mount(host, deps) {
     const mismatchBox = $('local-file-mismatch');
     if (chooseBtn) {
       chooseBtn.disabled = !canUseLocal || !ubuAllowed || localProbePending || store.room.pending;
-      chooseBtn.textContent = activeLocal ? 'Change local file…' : 'Choose local file…';
+      chooseBtn.textContent = activeLocal?.fromDownload
+        ? 'Choose another file…'
+        : activeLocal
+          ? 'Change local file…'
+          : 'Choose local file…';
     }
     if (clearBtn) {
       clearBtn.hidden = !activeLocal;
@@ -365,6 +369,9 @@ export function mount(host, deps) {
         else if (!uburoomPlayback.supportsUbuPlayer({ localFile: true }))
           statusEl.textContent = 'Local file playback is unavailable in this browser.';
         else if (!ubuAllowed) statusEl.textContent = 'Enable Use UbuPlayer above to play a local file.';
+        else if (activeLocal?.fromDownload)
+          statusEl.textContent =
+            'Playing from your download' + (activeLocal.downloadLabel ? ' · ' + activeLocal.downloadLabel : '') + '.';
         else if (activeLocal) statusEl.textContent = 'Playing local file: ' + activeLocal.name;
         else statusEl.textContent = 'Streaming from room. Pick a downloaded copy on this device to play locally.';
         statusEl.classList.remove('error');
@@ -402,6 +409,7 @@ export function mount(host, deps) {
       file: candidate.file,
       name: candidate.file.name,
       fromDownload: Boolean(candidate.fromDownload),
+      downloadLabel: candidate.downloadLabel || '',
       probed: candidate.probed,
       prepared: candidate.prepared || null,
       mediaVersion: state.mediaVersion,
@@ -534,7 +542,7 @@ export function mount(host, deps) {
       renderLocalSourceControls();
     }
   }
-  async function attachDownloadedFile(file, mediaVersion) {
+  async function attachDownloadedFile(file, mediaVersion, downloadLabel = '') {
     const state = store.room.state;
     const ubuAllowed = localPlayerAllowed();
     if (!file || !state?.mediaVersion || state.mediaVersion !== mediaVersion || !ubuAllowed) return false;
@@ -549,7 +557,7 @@ export function mount(host, deps) {
         prepared?.dispose?.();
         return false;
       }
-      await commitLocalFile({ file, probed, prepared, mediaVersion, fromDownload: true });
+      await commitLocalFile({ file, probed, prepared, mediaVersion, fromDownload: true, downloadLabel });
       return true;
     } catch {
       return false;

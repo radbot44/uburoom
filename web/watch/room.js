@@ -512,7 +512,9 @@ export function mount(host, deps) {
             const opened = await deps.downloads.openFile(rec);
             if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
             if (opened.file) {
-              const attached = await deps.attachDownloadedFile(opened.file, version);
+              const dlLabel =
+                rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
+              const attached = await deps.attachDownloadedFile(opened.file, version, dlLabel);
               if (attached) return;
             } else if (opened.needsPermission) {
               deps.toasts.show('local-download-permission', {
@@ -527,7 +529,9 @@ export function mount(host, deps) {
                     if (perm !== 'granted' || store.room.state?.mediaVersion !== version) return;
                     const retry = await deps.downloads.openFile(rec);
                     if (retry.file && store.room.state?.mediaVersion === version) {
-                      await deps.attachDownloadedFile(retry.file, version);
+                      const dlLabel =
+                        rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
+                      await deps.attachDownloadedFile(retry.file, version, dlLabel);
                     }
                   },
                 },
@@ -569,7 +573,8 @@ export function mount(host, deps) {
           const opened = await deps.downloads.openFile(rec);
           if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
           if (opened.file) {
-            const attached = await deps.attachDownloadedFile(opened.file, version);
+            const dlLabel = rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
+            const attached = await deps.attachDownloadedFile(opened.file, version, dlLabel);
             if (attached) {
               deps.toasts.show('local-download-active', {
                 title: 'Playing from your download',
@@ -597,7 +602,9 @@ export function mount(host, deps) {
                   if (perm !== 'granted' || store.room.state?.mediaVersion !== version) return;
                   const retry = await deps.downloads.openFile(rec);
                   if (retry.file && store.room.state?.mediaVersion === version) {
-                    await deps.attachDownloadedFile(retry.file, version);
+                    const dlLabel =
+                      rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
+                    await deps.attachDownloadedFile(retry.file, version, dlLabel);
                   }
                 },
               },
@@ -1063,7 +1070,7 @@ export function mount(host, deps) {
     );
     const isLocalFile = next.format === 'local';
     $('quality-detail').textContent = isLocalFile
-      ? 'Playing local file' + (next.localFileName ? ' · ' + next.localFileName : '')
+      ? 'Picking a quality switches back to the room stream.'
       : next.fallbackActive
         ? 'Using fallback · ' + next.fallbackStream.height + 'p · ' + next.fallbackStream.bitrate + ' Mbps'
         : maximum
