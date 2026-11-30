@@ -1,3 +1,4 @@
+// @ts-check
 /* Opt-in watch controls. Panel modules retain state, permissions and actions. */
 import * as uburoomIcons from './icons.js';
 
@@ -5,6 +6,10 @@ const groups = new WeakMap();
 const tablists = new WeakMap();
 const busyStates = new WeakMap();
 const reconciledLists = new WeakMap();
+/**
+ * @param {HTMLElement} control
+ * @param {{ label: string, icon?: string, iconOnly?: boolean, responsive?: boolean }} options
+ */
 function content(control, { label, icon, iconOnly = false, responsive }) {
   const doc = typeof control.ownerDocument?.createElementNS === 'function' ? control.ownerDocument : document;
   const isResponsive = responsive !== undefined ? responsive : !!icon && !iconOnly;
@@ -44,6 +49,17 @@ function content(control, { label, icon, iconOnly = false, responsive }) {
   if (control.title !== label) control.title = label;
   return control;
 }
+/**
+ * @param {Document} doc
+ * @param {{
+ *   label: string,
+ *   icon?: string,
+ *   iconOnly?: boolean,
+ *   responsive?: boolean,
+ *   action?: EventListener,
+ *   disabled?: boolean,
+ * }} options
+ */
 function button(doc, { label, icon, iconOnly = false, responsive, action, disabled = false }) {
   const control = doc.createElement('button');
   control.type = 'button';
@@ -234,6 +250,11 @@ function bindSelect(select, group) {
   select.addEventListener('change', refresh);
   refresh();
 }
+/**
+ * @param {any} control
+ * @param {boolean} active
+ * @param {{ label?: string }} [options]
+ */
 function busy(control, active, { label } = {}) {
   if (!control) return control;
   const isBusy = Boolean(active);
@@ -293,6 +314,10 @@ function busy(control, active, { label } = {}) {
   }
   return control;
 }
+/**
+ * @param {any} tablist
+ * @param {{ onSelect?: (target: HTMLElement) => void, selector?: string }} [options]
+ */
 function tabs(tablist, { onSelect, selector = 'button' } = {}) {
   if (!tablist) return;
   if (tablists.has(tablist)) {

@@ -2,8 +2,179 @@
 /* Page state shared between the watch modules, by area. Each area is a plain object; modules read
  * and write its fields directly. State owned by one module stays inside that module. */
 
+/**
+ * @typedef {{
+ *   transport: any,
+ *   roomLanes: any,
+ *   reconnecting: boolean,
+ *   disconnectGraceTimer: ReturnType<typeof setTimeout> | undefined,
+ *   disconnectExtended: boolean,
+ *   hlsLoading: Promise<any> | undefined,
+ *   discordSdkLoading: Promise<any> | undefined,
+ *   sdk: any,
+ *   stateRequestSequence: number,
+ * }} ConnectionSlice
+ */
+
+/**
+ * @typedef {{
+ *   viewerId: string | undefined,
+ *   token: string | undefined,
+ *   me: any,
+ *   config: any,
+ *   directRoomEntry: boolean,
+ *   pageBootstrap: any,
+ *   identityExpiresAt: number,
+ *   identityRenewAt: number,
+ *   identityRetryAt: number,
+ *   identityRenewal: Promise<any> | undefined,
+ *   identityGeneration: number,
+ *   identityTimer: ReturnType<typeof setTimeout> | undefined,
+ *   browserHandoff: any,
+ *   browserHandoffTimer: ReturnType<typeof setTimeout> | undefined,
+ *   browserVerification: any,
+ * }} IdentitySlice
+ */
+
+/**
+ * @typedef {{
+ *   creating: boolean,
+ *   switchingRoom: boolean,
+ *   knownRooms: any[],
+ *   waitingRoom: any,
+ *   roomNameDraft: string | undefined,
+ *   roomVisibilityDraft: string | undefined,
+ *   roomPresetDraft: string | undefined,
+ * }} LobbySlice
+ */
+
+/**
+ * @typedef {{
+ *   selected: string | undefined,
+ *   state: any,
+ *   receivedAt: number | undefined,
+ *   pending: boolean,
+ *   seekPendingValue: number | undefined,
+ *   seekPendingUntil: number,
+ *   seekPendingToken: number,
+ *   voluntarilyPausedFor: string | null,
+ * }} RoomSlice
+ */
+
+/**
+ * @typedef {{
+ *   hls: any,
+ *   mediaVersion: number | undefined,
+ *   mediaSource: any,
+ *   probing: boolean,
+ *   readyVersion: number | undefined,
+ *   readyPending: boolean,
+ *   readyQueued: boolean,
+ *   readinessSent: any,
+ *   fallbackPending: boolean,
+ *   fallbackRetryTimer: ReturnType<typeof setTimeout> | undefined,
+ *   hlsRecoveryTimer: ReturnType<typeof setTimeout> | undefined,
+ *   hlsRecoveryCount: number,
+ *   hlsRecoveryAt: number,
+ *   hlsNetworkRetries: number,
+ *   hlsNetworkFailure: any,
+ *   hlsNetworkInterrupted: boolean,
+ *   hlsRefreshPending: boolean,
+ *   hlsRefreshVersion: number | undefined,
+ *   hlsRefreshTimes: number[],
+ *   providerNoticeTimer: ReturnType<typeof setTimeout> | undefined,
+ *   providerNoticeShown: boolean,
+ *   av1: any,
+ *   ubuplayer: any,
+ *   localFile: any,
+ *   localSidecarSubtitle: any,
+ *   localState: {
+ *     autoCheckedVersion: number | undefined,
+ *     optOutVersion: number | undefined,
+ *     autoResetVersion: number | undefined,
+ *   },
+ *   ubuplayerFailed: any,
+ *   localFallbackVersion: number | undefined,
+ *   localFallbackAttempts: Set<any>,
+ *   fallbackDetail: any,
+ *   directProbe: any,
+ *   directStartupTimer: ReturnType<typeof setTimeout> | undefined,
+ *   directStallTimer: ReturnType<typeof setTimeout> | undefined,
+ *   directRecovery: any,
+ *   qualityPending: boolean,
+ *   heldStream: any,
+ *   preparedStream: any,
+ *   lastQualityRequest: any,
+ * }} StreamSlice
+ */
+
+/**
+ * @typedef {{
+ *   seekDragging: boolean,
+ *   playbackError: string,
+ *   autoplayBlocked: boolean,
+ *   volumeWanted: number | undefined,
+ *   volumeDraft: number | undefined,
+ *   volumeTimer: ReturnType<typeof setTimeout> | undefined,
+ *   lastVolumeAt: number,
+ *   volumeDragging: boolean,
+ *   volumePending: boolean,
+ *   theater: boolean | undefined,
+ *   layout: 'phone' | 'wide' | undefined,
+ *   immersive: boolean,
+ *   layoutMode: string | undefined,
+ *   frameStartedAt: number | undefined,
+ *   videoFrames: number,
+ *   frameCallback: number | undefined,
+ *   pipWindow: Window | null,
+ *   observationPending: number,
+ *   observationQueued: boolean,
+ *   observationSequence: number,
+ *   observationBreak: number,
+ *   observing: boolean,
+ *   playerWaiting: boolean,
+ *   syncQualityContext: any,
+ *   syncQualityClockRevision: number | undefined,
+ *   syncQualityBuffering: boolean,
+ *   publishedSyncQualityStatus: string,
+ *   publishedSyncQualityConfidence: any,
+ *   publishedSyncQualityReason: string | undefined,
+ *   lastSyncQualityPublishAt: number,
+ *   syncQualitySettleUntil: number,
+ *   lastQualityDiagnosticAt: number,
+ *   sync: any,
+ *   observationClockRevision: number,
+ *   lastPresentationBreak: number | undefined,
+ *   trackNotice: string,
+ *   trackNoticeError: boolean,
+ *   trackActionError: string,
+ *   trackContext: any,
+ *   playerUI: any,
+ *   subtitleErrorNotice: any,
+ *   subtitleLayout: any,
+ *   playbackHealth: any,
+ *   lastSyncErrorMs: number | undefined,
+ *   choppyToastActive: any,
+ *   capabilityProbeVersion: number | undefined,
+ *   capabilityProbeKey: string | undefined,
+ * }} PlayerSlice
+ */
+
+/**
+ * @typedef {{
+ *   preferredQuality: string,
+ *   playerPreferences: any,
+ *   syncCorrectionMode: string,
+ *   syncPreferenceKey: string | undefined,
+ *   syncPreferenceStored: boolean,
+ * }} PreferencesSlice
+ */
+
 export const store = {
-  /** The room connection and its reconnect state. */
+  /**
+   * The room connection and its reconnect state.
+   * @type {ConnectionSlice}
+   */
   connection: {
     transport: undefined,
     roomLanes: undefined,
@@ -15,7 +186,10 @@ export const store = {
     sdk: undefined,
     stateRequestSequence: 0,
   },
-  /** Who this tab is: viewer id, sign-in, account and page bootstrap. */
+  /**
+   * Who this tab is: viewer id, sign-in, account and page bootstrap.
+   * @type {IdentitySlice}
+   */
   identity: {
     viewerId: undefined,
     token: undefined,
@@ -33,7 +207,10 @@ export const store = {
     browserHandoffTimer: undefined,
     browserVerification: undefined,
   },
-  /** Room lists, the room chooser and drafts outside a room. */
+  /**
+   * Room lists, the room chooser and drafts outside a room.
+   * @type {LobbySlice}
+   */
   lobby: {
     creating: false,
     switchingRoom: false,
@@ -43,7 +220,10 @@ export const store = {
     roomVisibilityDraft: undefined,
     roomPresetDraft: undefined,
   },
-  /** The selected room and its last received view. */
+  /**
+   * The selected room and its last received view.
+   * @type {RoomSlice}
+   */
   room: {
     selected: undefined,
     state: undefined,
@@ -54,7 +234,10 @@ export const store = {
     seekPendingToken: 0,
     voluntarilyPausedFor: null,
   },
-  /** This viewer's stream: source, delivery, readiness and recovery. */
+  /**
+   * This viewer's stream: source, delivery, readiness and recovery.
+   * @type {StreamSlice}
+   */
   stream: {
     hls: undefined,
     mediaVersion: undefined,
@@ -99,7 +282,10 @@ export const store = {
     preparedStream: undefined,
     lastQualityRequest: undefined,
   },
-  /** The local player, its layout and what it reports. */
+  /**
+   * The local player, its layout and what it reports.
+   * @type {PlayerSlice}
+   */
   player: {
     seekDragging: false,
     playbackError: '',
@@ -150,7 +336,10 @@ export const store = {
     capabilityProbeVersion: undefined,
     capabilityProbeKey: undefined,
   },
-  /** Saved viewer choices. */
+  /**
+   * Saved viewer choices.
+   * @type {PreferencesSlice}
+   */
   preferences: {
     preferredQuality: '720p4',
     playerPreferences: undefined,

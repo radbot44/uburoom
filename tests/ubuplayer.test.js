@@ -591,7 +591,7 @@ test('Dolby Vision RPU parser, NAL 62/63 inspector, BT.2390 tonemap uniforms, an
     assert.equal(wrapped.inputMode, 'bt709-override');
     assert.deepEqual(constructedOpts.colorSpace, {
       primaries: 'bt709',
-      transfer: 'srgb',
+      transfer: 'iec61966-2-1',
       matrix: 'bt709',
       fullRange: true,
     });

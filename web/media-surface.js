@@ -120,7 +120,11 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
   }
 
   /**
-   * @template T
+   * @template {{
+   *   addEventListener?: (type: string, listener: (ev: any) => void) => void,
+   *   removeEventListener?: (type: string, listener: (ev: any) => void) => void,
+   *   destroy?: () => void,
+   * } | null | undefined} T
    * @param {(canvas: HTMLCanvasElement | null) => T} factory
    * @returns {T}
    */

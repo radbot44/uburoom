@@ -8,11 +8,27 @@ import * as Wire from '../shared/wire-protocol.mjs';
 
 const CLOCK_TIMEOUT_MS = 5000,
   HEARTBEAT_TIMEOUT_MS = 30000;
+/**
+ * @typedef {{
+ *   url?: string,
+ *   identity?: () => WatchSocketIdentity,
+ *   onReady?: () => any,
+ *   onClose?: (detail: any) => void,
+ *   onMessage?: (message: any) => void,
+ *   beginClock?: () => any,
+ *   onClock?: (message: any, exchange: any) => void,
+ *   clockTimeoutMs?: number,
+ *   heartbeatTimeoutMs?: number,
+ *   clockIntervalMs?: number,
+ *   WebSocket?: typeof WebSocket,
+ * }} WatchTransportOptions
+ */
 class WatchTransport {
+  /** @param {WatchTransportOptions} [options] */
   constructor(options = {}) {
     const {
       url,
-      identity,
+      identity = () => ({}),
       onReady = () => {},
       onClose = () => {},
       onMessage = () => {},
@@ -20,12 +36,20 @@ class WatchTransport {
       onClock = () => {},
       clockTimeoutMs = CLOCK_TIMEOUT_MS,
       heartbeatTimeoutMs = HEARTBEAT_TIMEOUT_MS,
+      clockIntervalMs,
+      WebSocket: WebSocketCtor,
     } = options;
-    Object.assign(
-      this,
-      { url, identity, onReady, onClose, onMessage, beginClock, onClock, clockTimeoutMs, heartbeatTimeoutMs },
-      options,
-    );
+    this.url = url;
+    this.identity = identity;
+    this.onReady = onReady;
+    this.onClose = onClose;
+    this.onMessage = onMessage;
+    this.beginClock = beginClock;
+    this.onClock = onClock;
+    this.clockTimeoutMs = clockTimeoutMs;
+    this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+    this.clockIntervalMs = clockIntervalMs;
+    this.WebSocket = WebSocketCtor;
     this.pending = new Map();
     this.clockPending = undefined;
     this.queue = [];
@@ -44,123 +68,127 @@ class WatchTransport {
     clearTimeout(this.retry);
     this.retry = undefined;
     this.stopped = false;
-    this.connecting = new Promise((resolve, reject) => {
-      this.authResolve = resolve;
-      this.authReject = reject;
-      const socket = (this.socket = new (this.WebSocket || WebSocket)(this.url));
-      const connectionAttempt = ++this.connectionAttempt,
-        openedAt = Date.now();
-      this.connectionId = undefined;
-      this.closeInitiator = undefined;
-      this.authTimer = setTimeout(() => {
-        if (socket === this.socket) {
-          this.closeInitiator = 'auth-timeout';
-          socket.close();
-        }
-      }, 5000);
-      socket.onopen = () => this.hello(socket);
-      socket.onerror = () => {};
-      socket.onmessage = event => {
-        if (socket !== this.socket) return;
-        this.lastReceivedAt = Date.now();
-        if (this.ready) this.scheduleHeartbeat();
-        try {
-          const message = JSON.parse(event.data);
-          if (message.type === 'welcome') {
-            this.connectionId =
-              Number.isSafeInteger(message.connectionId) && message.connectionId > 0 ? message.connectionId : undefined;
-            const initial = !this.ready;
-            clearTimeout(this.authTimer);
-            this.ready = true;
-            this.attempt = 0;
-            this.connecting = undefined;
-            this.authResolve?.();
-            this.authResolve = this.authReject = undefined;
-            if (initial) {
-              this.scheduleClock();
-              this.clock();
-              this.scheduleHeartbeat();
-              Promise.resolve(this.onReady()).catch(() => {});
+    this.connecting = /** @type {Promise<void>} */ (
+      new Promise((resolve, reject) => {
+        this.authResolve = resolve;
+        this.authReject = reject;
+        const socket = (this.socket = new (this.WebSocket || WebSocket)(this.url));
+        const connectionAttempt = ++this.connectionAttempt,
+          openedAt = Date.now();
+        this.connectionId = undefined;
+        this.closeInitiator = undefined;
+        this.authTimer = setTimeout(() => {
+          if (socket === this.socket) {
+            this.closeInitiator = 'auth-timeout';
+            socket.close();
+          }
+        }, 5000);
+        socket.onopen = () => this.hello(socket);
+        socket.onerror = () => {};
+        socket.onmessage = event => {
+          if (socket !== this.socket) return;
+          this.lastReceivedAt = Date.now();
+          if (this.ready) this.scheduleHeartbeat();
+          try {
+            const message = JSON.parse(event.data);
+            if (message.type === 'welcome') {
+              this.connectionId =
+                Number.isSafeInteger(message.connectionId) && message.connectionId > 0
+                  ? message.connectionId
+                  : undefined;
+              const initial = !this.ready;
+              clearTimeout(this.authTimer);
+              this.ready = true;
+              this.attempt = 0;
+              this.connecting = undefined;
+              this.authResolve?.();
+              this.authResolve = this.authReject = undefined;
+              if (initial) {
+                this.scheduleClock();
+                this.clock();
+                this.scheduleHeartbeat();
+                Promise.resolve(this.onReady()).catch(() => {});
+              }
+              return;
             }
-            return;
+            if (message.type === 'clock') {
+              const pending = this.clockPending?.id === message.id ? this.clockPending : undefined;
+              if (!pending) return;
+              this.clockPending = undefined;
+              clearTimeout(pending.timer);
+              this.onClock(message, pending.exchange);
+              return;
+            }
+            if (message.type === 'ack' || (message.type === 'error' && message.id >= 0)) {
+              const pending = this.pending.get(message.id);
+              if (!pending) return;
+              this.pending.delete(message.id);
+              clearTimeout(pending.timer);
+              pending.cleanup?.();
+              if (message.type === 'error') pending.reject(refusal(message));
+              else pending.resolve(message.value);
+              this.drainQueue();
+              return;
+            }
+            // A server that speaks another protocol version will not change its mind:
+            // stop reconnecting and let the page say so.
+            if (message.type === 'error' && message.code === 'protocol') {
+              this.stopped = true;
+              this.protocolError = refusal(message);
+            }
+            this.onMessage(message);
+          } catch {
+            this.closeInitiator = 'protocol-error';
+            socket.close(4002, 'Invalid server message');
           }
-          if (message.type === 'clock') {
-            const pending = this.clockPending?.id === message.id ? this.clockPending : undefined;
-            if (!pending) return;
-            this.clockPending = undefined;
-            clearTimeout(pending.timer);
-            this.onClock(message, pending.exchange);
-            return;
-          }
-          if (message.type === 'ack' || (message.type === 'error' && message.id >= 0)) {
-            const pending = this.pending.get(message.id);
-            if (!pending) return;
-            this.pending.delete(message.id);
+        };
+        socket.onclose = event => {
+          if (socket !== this.socket) return;
+          const wasReady = this.ready;
+          this.ready = false;
+          this.connecting = undefined;
+          clearTimeout(this.authTimer);
+          clearTimeout(this.heartbeat);
+          clearTimeout(this.heartbeatTimer);
+          const error = this.protocolError || new TypeError('Room connection lost; reconnecting');
+          this.authReject?.(error);
+          this.authResolve = this.authReject = undefined;
+          clearTimeout(this.clockPending?.timer);
+          this.clockPending = undefined;
+          for (const pending of this.pending.values()) {
             clearTimeout(pending.timer);
             pending.cleanup?.();
-            if (message.type === 'error') pending.reject(refusal(message));
-            else pending.resolve(message.value);
-            this.drainQueue();
-            return;
+            pending.reject(error);
           }
-          // A server that speaks another protocol version will not change its mind:
-          // stop reconnecting and let the page say so.
-          if (message.type === 'error' && message.code === 'protocol') {
-            this.stopped = true;
-            this.protocolError = refusal(message);
+          this.pending.clear();
+          for (const queued of this.queue.splice(0)) {
+            clearTimeout(queued.timer);
+            queued.cleanup?.();
+            queued.reject(error);
           }
-          this.onMessage(message);
-        } catch {
-          this.closeInitiator = 'protocol-error';
-          socket.close(4002, 'Invalid server message');
-        }
-      };
-      socket.onclose = event => {
-        if (socket !== this.socket) return;
-        const wasReady = this.ready;
-        this.ready = false;
-        this.connecting = undefined;
-        clearTimeout(this.authTimer);
-        clearTimeout(this.heartbeat);
-        clearTimeout(this.heartbeatTimer);
-        const error = this.protocolError || new TypeError('Room connection lost; reconnecting');
-        this.authReject?.(error);
-        this.authResolve = this.authReject = undefined;
-        clearTimeout(this.clockPending?.timer);
-        this.clockPending = undefined;
-        for (const pending of this.pending.values()) {
-          clearTimeout(pending.timer);
-          pending.cleanup?.();
-          pending.reject(error);
-        }
-        this.pending.clear();
-        for (const queued of this.queue.splice(0)) {
-          clearTimeout(queued.timer);
-          queued.cleanup?.();
-          queued.reject(error);
-        }
-        this.onClose({
-          code: event?.code,
-          reason: event?.reason,
-          clean: event?.wasClean,
-          connectionAttempt,
-          connectionId: this.connectionId,
-          connectionAgeMs: Date.now() - openedAt,
-          closeInitiator: this.closeInitiator || 'none',
-          wasReady,
-        });
-        if (!this.stopped) {
-          const delay = Math.max(
-            this.resumeAt - Date.now() || 0,
-            Math.min(15000, 500 * 2 ** Math.min(this.attempt++, 5)),
-          );
-          this.retry = setTimeout(() => {
-            this.retry = undefined;
-            if (!this.stopped) void this.connect().catch(() => {});
-          }, delay);
-        }
-      };
-    });
+          this.onClose({
+            code: event?.code,
+            reason: event?.reason,
+            clean: event?.wasClean,
+            connectionAttempt,
+            connectionId: this.connectionId,
+            connectionAgeMs: Date.now() - openedAt,
+            closeInitiator: this.closeInitiator || 'none',
+            wasReady,
+          });
+          if (!this.stopped) {
+            const delay = Math.max(
+              this.resumeAt - Date.now() || 0,
+              Math.min(15000, 500 * 2 ** Math.min(this.attempt++, 5)),
+            );
+            this.retry = setTimeout(() => {
+              this.retry = undefined;
+              if (!this.stopped) void this.connect().catch(() => {});
+            }, delay);
+          }
+        };
+      })
+    );
     return this.connecting;
   }
   /** States the protocol version this client speaks, with its sign-in. */
@@ -217,17 +245,17 @@ class WatchTransport {
     this.socket.send(JSON.stringify({ type: 'quality', ...value }));
     return true;
   }
-  /**
-   * Sends one request and resolves with its `ack` value, or rejects with its `error`.
-   * @param {{type: string} & Record<string, any>} message
-   * @param {WatchRequestOptions} options
-   */
   drainQueue() {
     while (this.ready && this.socket?.readyState === 1 && this.pending.size < 8 && this.queue.length) {
       const entry = this.queue.shift();
       entry.send();
     }
   }
+  /**
+   * Sends one request and resolves with its `ack` value, or rejects with its `error`.
+   * @param {{type: string} & Record<string, any>} message
+   * @param {WatchRequestOptions} [options]
+   */
   request(message, { timeoutMs = 12000, signal } = {}) {
     if (!this.ready || this.socket?.readyState !== 1)
       return Promise.reject(new TypeError('Room connection unavailable; retry after reconnecting'));
@@ -279,7 +307,12 @@ class WatchTransport {
   observe(roomId, viewerId, observation, options) {
     return this.request({ type: 'observe', roomId, viewerId, observation }, options);
   }
-  /** One named request (`CALLS` in shared/wire-protocol.mjs). */
+  /**
+   * One named request (`CALLS` in shared/wire-protocol.mjs).
+   * @param {string} op
+   * @param {{ roomId?: string, args?: any }} [params]
+   * @param {WatchRequestOptions} [options]
+   */
   call(op, { roomId, args } = {}, options) {
     return this.request({ type: 'call', op, roomId, args }, options);
   }

@@ -1,0 +1,24 @@
+{
+  // Type checking only for browser Window scripts and ES modules in web/.
+  // tsc never emits or transpiles; files opt in with `// @ts-check`.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": []
+  },
+  "include": ["web/**/*.js", "shared/**/*.mjs"],
+  "exclude": [
+    "web/vendor/**",
+    "web/service-worker.js",
+    "web/ubuplayer-worklet.js",
+    "web/ubuplayer-worker.js",
+    "web/download-worker.js"
+  ]
+}

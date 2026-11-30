@@ -178,8 +178,8 @@ export function formatJournalEntry(entry) {
  *   badge: HTMLElement,
  *   menuDot?: HTMLElement | null,
  *   panel: HTMLDialogElement,
- *   journal: ReturnType<import('./watch/journal.js').createClientJournal>,
- *   attention: ReturnType<import('./watch-attention.js').createAttention>,
+ *   journal: ReturnType<typeof import('./watch/journal.js').createClientJournal>,
+ *   attention: ReturnType<typeof import('./watch-attention.js').createAttention>,
  *   getState: () => any,
  *   getSelfId: () => string | undefined,
  *   getServerNow: () => number | undefined,
@@ -332,7 +332,7 @@ export function mountActivityHub({
   function captureAnchor(survives, visibleOnly = false) {
     const bounds = viewport.getBoundingClientRect();
     for (const row of listEl.children) {
-      if (!survives(Number(row.dataset.seq))) continue;
+      if (!(row instanceof HTMLElement) || !survives(Number(row.dataset.seq))) continue;
       const rect = row.getBoundingClientRect();
       if (visibleOnly && rect.top >= bounds.bottom) break;
       if (rect.bottom > bounds.top) return { row, offset: rect.top - bounds.top };

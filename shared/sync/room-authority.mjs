@@ -1582,6 +1582,7 @@ export function createRoomCoordinator(options) {
   const setTimer =
     options.setTimer ||
     ((action, ms) => {
+      /** @type {any} */
       const timer = setTimeout(action, ms);
       timer.unref?.();
       return timer;

@@ -4,6 +4,10 @@
  * leaking state updates to subscribers in unrelated rooms or tenants.
  */
 
+const nativeSetImmediate = /** @type {{ setImmediate?: (fn: () => void) => void }} */ (globalThis).setImmediate;
+/** @type {(fn: () => void) => void} */
+const defaultSchedule = typeof nativeSetImmediate === 'function' ? fn => nativeSetImmediate(fn) : queueMicrotask;
+
 /**
  * Create a coalescing subscription broker that delivers room-local changes only
  * to clients subscribed to that `(tenantId, roomId)`, while lobby/global changes
@@ -21,7 +25,7 @@ export function createSubscriptionBroker({
   getRoomId = client => client?.roomId,
   getTenantId = client => client?.tenantId || 'default',
   onError = () => {},
-  schedule = typeof setImmediate === 'function' ? setImmediate : queueMicrotask,
+  schedule = defaultSchedule,
 }) {
   const clients = new Set();
   const dirtyTenants = new Set();

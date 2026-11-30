@@ -139,6 +139,10 @@ export class HybridRangeReader {
 }
 
 export class HttpRangeReader {
+  /**
+   * @param {string} url
+   * @param {{ direct?: boolean, fileSize?: number, signal?: AbortSignal }} [options]
+   */
   constructor(url, { direct = false, fileSize, signal } = {}) {
     this.url = url;
     this.direct = direct;
@@ -149,6 +153,11 @@ export class HttpRangeReader {
     this.inflight = new Map();
     this.inflightControllers = new Set();
   }
+  /**
+   * @param {string} rangeHeader
+   * @param {AbortSignal} [extraSignal]
+   * @returns {RequestInit}
+   */
   fetchInit(rangeHeader, extraSignal) {
     const signals = [this.signal, extraSignal, AbortSignal.timeout(this.direct ? 10000 : 35000)].filter(Boolean);
     return {
@@ -169,6 +178,7 @@ export class HttpRangeReader {
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
+      /** @type {Error & { status?: number, kind?: string }} */
       const error = new Error('Media stream byte range could not load.');
       error.status = response.status;
       if (this.direct) error.kind = 'direct-failed';
@@ -193,6 +203,7 @@ export class HttpRangeReader {
       const len = Number(response.headers.get('content-length'));
       if (start > 0 || (Number.isFinite(len) && len > HTTP_CHUNK_BYTES)) {
         await response.body?.cancel().catch(() => {});
+        /** @type {Error & { kind?: string }} */
         const error = new Error('Media server does not support HTTP byte-range requests.');
         if (this.direct) error.kind = 'direct-failed';
         throw error;
@@ -209,6 +220,7 @@ export class HttpRangeReader {
             received += value.byteLength;
             if (received > HTTP_CHUNK_BYTES) {
               await reader.cancel().catch(() => {});
+              /** @type {Error & { kind?: string }} */
               const error = new Error('Media server does not support HTTP byte-range requests.');
               if (this.direct) error.kind = 'direct-failed';
               throw error;
@@ -229,6 +241,7 @@ export class HttpRangeReader {
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (bytes.byteLength > HTTP_CHUNK_BYTES) {
+        /** @type {Error & { kind?: string }} */
         const error = new Error('Media server does not support HTTP byte-range requests.');
         if (this.direct) error.kind = 'direct-failed';
         throw error;

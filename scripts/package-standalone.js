@@ -54,6 +54,7 @@ const ROOT_WHITELIST = new Set([
   '.dockerignore',
   'eslint.config.mjs',
   'tsconfig.json',
+  'tsconfig.web.json',
   'run-uburoom.bat',
   'install-uburoom.bat',
   'test-uburoom.bat',

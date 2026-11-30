@@ -26,7 +26,7 @@
     "format": "prettier --write server shared web scripts tests",
     "format:check": "prettier --check server shared web scripts tests",
     "lint": "eslint server shared web scripts tests",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.web.json",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {

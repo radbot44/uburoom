@@ -1348,6 +1348,7 @@ function isBt709SrgbOverride(cs) {
  * @param {any} frame
  * @param {{hdr?: boolean, hdrKind?: string, fullRange?: boolean}} colorMeta
  * @param {{allowPlanar10?: boolean}} [options]
+ * @returns {{ frame: any, owned: boolean, inputMode: 'bt709-override'|'planar10'|'passthrough', rangeAlreadyExpanded: boolean }}
  */
 export function wrapFramePreventingSdrClamp(frame, colorMeta = {}, options = {}) {
   const fmt = String(frame?.format || '');
@@ -1373,16 +1374,23 @@ export function wrapFramePreventingSdrClamp(frame, colorMeta = {}, options = {})
     return { frame, owned: false, inputMode: 'passthrough', rangeAlreadyExpanded: false };
   }
   try {
-    const wrapped = new globalThis.VideoFrame(frame, {
-      timestamp: frame.timestamp,
-      duration: frame.duration ?? undefined,
-      colorSpace: {
-        primaries: 'bt709',
-        transfer: 'srgb',
-        matrix: 'bt709',
-        fullRange: true,
-      },
-    });
+    /** @type {VideoColorSpaceInit} */
+    const colorSpace = {
+      primaries: 'bt709',
+      transfer: 'iec61966-2-1',
+      matrix: 'bt709',
+      fullRange: true,
+    };
+    const wrapped = new globalThis.VideoFrame(
+      frame,
+      /** @type {VideoFrameInit} */ (
+        /** @type {unknown} */ ({
+          timestamp: frame.timestamp,
+          duration: frame.duration ?? undefined,
+          colorSpace,
+        })
+      ),
+    );
     if (!isBt709SrgbOverride(wrapped?.colorSpace)) {
       try {
         wrapped.close?.();
@@ -2443,6 +2451,10 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 `;
 }
 
+/**
+ * @param {{ peakDetect?: boolean, debandMode?: string, scalingMode?: string }} [opts]
+ * @returns {{ peakDetect: boolean, debandMode: 'auto'|'on'|'off', scalingMode: 'high'|'standard' }}
+ */
 function normalizeVideoOptions(opts = {}) {
   return {
     peakDetect: opts.peakDetect !== false,

@@ -14,7 +14,7 @@ const PRIORITY = Object.freeze({
 /**
  * @param {{
  *   isSystemCardVisible: () => boolean,
- *   attention: ReturnType<import('./watch-attention.js').createAttention>,
+ *   attention: ReturnType<typeof import('./watch-attention.js').createAttention>,
  * }} options
  */
 export function createStageCardManager({ isSystemCardVisible, attention }) {

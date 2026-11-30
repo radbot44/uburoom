@@ -24,7 +24,7 @@ function formatSpeed(bps) {
 /**
  * @param {Document} doc
  * @param {{
- *   downloads: ReturnType<import('./downloads.js').createDownloadManager>,
+ *   downloads: ReturnType<typeof import('./downloads.js').createDownloadManager>,
  *   isOffline: () => boolean,
  *   isGuest: () => boolean,
  *   isSignedIn: () => boolean,
