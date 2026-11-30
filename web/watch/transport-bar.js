@@ -242,8 +242,9 @@ export function mount(host, deps) {
       deps.toasts.dismiss('choppy', false);
       store.player.choppyToastActive = false;
     }
-    // Choosing a quality starts over, so a fallback from earlier cannot pin this viewer.
+    // Choosing a quality starts over, so a fallback or local file from earlier cannot pin this viewer.
     store.stream.localFallbackAttempts = new Set();
+    if (store.room.state?.format === 'local' || store.stream.localFile) deps.leaveLocalPlayback?.();
     deps
       .execute({
         action: 'media.quality.set',

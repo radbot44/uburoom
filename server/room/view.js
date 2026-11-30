@@ -252,9 +252,9 @@ module.exports = {
       viewer.subtitleOffset,
       viewer.plexReporting,
       viewer.plexWatchState,
-      viewer.localDelivery,
-      viewer.localDeliveryNative,
-      viewer.localDeliveryVersion,
+      viewer.delivery && viewer.delivery !== 'stream'
+        ? `local:${viewer.delivery.mediaVersion || ''}:${viewer.delivery.native ? 1 : 0}`
+        : 'stream',
       viewer.ubuplayer,
       viewer.gpuTonemap,
       viewer.clientRemux,

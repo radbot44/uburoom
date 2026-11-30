@@ -433,7 +433,7 @@ export function mount(host, deps) {
       renderTracks();
     }
   }
-  async function useRoomStream() {
+  function leaveLocalPlayback() {
     const state = store.room.state;
     if (state?.mediaVersion) store.stream.localStreamOptOutVersion = state.mediaVersion;
     rememberLocalFile(undefined);
@@ -443,6 +443,10 @@ export function mount(host, deps) {
     if ($('local-file-mismatch')) $('local-file-mismatch').hidden = true;
     clearStoredLocalFile();
     renderLocalSourceControls();
+  }
+  async function useRoomStream() {
+    const state = store.room.state;
+    leaveLocalPlayback();
     if (!state?.mediaVersion) return;
     try {
       await deps.execute({
@@ -1114,6 +1118,7 @@ export function mount(host, deps) {
     renderMediaInformation,
     renderTracks,
     setSubtitleLoading,
+    leaveLocalPlayback,
     useRoomStream,
     attachDownloadedFile,
     videoCheck,

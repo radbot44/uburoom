@@ -608,7 +608,7 @@ test(
     assert.equal(localState.mediaUrl, undefined, 'delivery=local skips media grant allocation');
     assert.equal(localState.format, 'local', 'local delivery returns local format');
     assert.equal(localState.mediaId, 'demo');
-    assert.equal(app.watch.rooms.get(id).viewers.get(localViewerId).localDelivery, true);
+    assert.equal(app.watch.rooms.get(id).viewers.get(localViewerId).delivery?.mode, 'local');
 
     const localReady = await request(
       `/api/watch/rooms/${id}/ready`,
@@ -646,7 +646,7 @@ test(
       await request(`/api/watch/rooms/${id}?viewer=${localViewerId}&delivery=auto`, 'GET', undefined, guest)
     ).body;
     assert.ok(autoSwitched.mediaUrl, 'switching to auto allocates stream URL');
-    assert.equal(app.watch.rooms.get(id).viewers.get(localViewerId).localDelivery, false);
+    assert.equal(app.watch.rooms.get(id).viewers.get(localViewerId).delivery, 'stream');
     assert.equal((await request(guestState.mediaUrl)).status, 200, 'preserved media grant remains accessible');
     assert.equal((await request(replacementState.mediaUrl)).status, 200);
     await command('room.visibility', { visibility: 'private' });

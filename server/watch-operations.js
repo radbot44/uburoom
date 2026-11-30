@@ -17,6 +17,7 @@ const { REJOIN } = require('./watch');
 const { waitFor } = require('./operation');
 const { CALLS, splitView } = require('../shared/wire-protocol.mjs');
 const { roomSyncHistory } = require('./room/sync-history');
+const { wantsLocalDelivery } = require('./room/common');
 const { libraryProgress } = require('../shared/library-progress.mjs');
 
 function roomProgress(watch, roomId, items = null) {
@@ -350,19 +351,9 @@ function watchOperations({
           viewer.gpuTonemap = Boolean(allowUbu && (viewer.ubuplayer ?? viewer.clientRemux) && preferences.gpuTonemap);
         }
         if (preferences.delivery !== undefined) {
-          viewer.localDelivery = preferences.delivery === 'local' && allowUbu;
-          viewer.localDeliveryNative = false;
-          viewer.localDeliveryVersion = undefined;
-        } else if (!allowUbu && viewer.localDelivery && !viewer.localDeliveryNative) {
-          viewer.localDelivery = false;
-          viewer.localDeliveryVersion = undefined;
-        } else if (
-          viewer.localDelivery &&
-          viewer.localDeliveryVersion &&
-          viewer.localDeliveryVersion !== liveRoom.mediaVersion
-        ) {
-          viewer.localDelivery = false;
-          viewer.localDeliveryVersion = undefined;
+          viewer.delivery = preferences.delivery === 'local' && allowUbu ? { mode: 'local' } : 'stream';
+        } else if (!wantsLocalDelivery(viewer, liveRoom.mediaVersion, allowUbu)) {
+          viewer.delivery = 'stream';
         }
         viewer.browserLoginHash = loginHash;
       },
@@ -418,9 +409,7 @@ function watchOperations({
         state.embed = { ...viewer.media.embed };
       } else {
         const grant =
-          !viewer.localDelivery && viewer.media?.format !== 'local'
-            ? mediaGrant(room, auth, context, viewerId, false, renew)
-            : undefined;
+          viewer.media?.format !== 'local' ? mediaGrant(room, auth, context, viewerId, false, renew) : undefined;
         if (grant) {
           state.mediaUrl = `/api/watch/media/${grant}/start`;
           if (viewer.media.bootstrapFallback) state.mediaUrl = undefined;

@@ -54,10 +54,6 @@ module.exports = {
         viewer.clientRemux = viewer.ubuplayer;
         if (!viewer.ubuplayer) {
           viewer.gpuTonemap = false;
-          if (viewer.localDelivery && !viewer.localDeliveryNative) {
-            viewer.localDelivery = false;
-            viewer.localDeliveryVersion = undefined;
-          }
         }
       }
       if (typeof args.gpuTonemap === 'boolean') {
@@ -65,14 +61,11 @@ module.exports = {
       }
       if (!args.compatible && !args.fallback && args.quality) {
         viewer.preferredQuality = Engine.qualityId(args.quality);
-        if (viewer.localDelivery && args.ubuplayer === undefined && args.gpuTonemap === undefined && !args.reset) {
-          viewer.localDelivery = false;
-          viewer.localDeliveryNative = false;
-          viewer.localDeliveryVersion = undefined;
-        }
       }
-      if (!room.media || room.media.kind === 'demo' || room.media.format === 'youtube-embed')
+      if (!room.media || room.media.kind === 'demo' || room.media.format === 'youtube-embed') {
+        if (!args.compatible && !args.fallback && args.quality) viewer.delivery = 'stream';
         return { status: 'applied', message: 'Preferred quality updated for future videos.' };
+      }
       if (viewer.preparing || viewer.change)
         return { status: 'unavailable', message: 'Wait for your stream to finish loading.' };
       if (args.reset) {
@@ -187,7 +180,7 @@ module.exports = {
       const allowUbu = this.ubuplayerEnabled();
       const canUbuPlayer = allowUbu && Boolean(viewer.ubuplayer ?? viewer.clientRemux);
       const clientHandlesAudio =
-        (current.format === 'local' && (allowUbu || viewer.localDeliveryNative)) ||
+        (current.format === 'local' && (allowUbu || (viewer.delivery !== 'stream' && viewer.delivery?.native))) ||
         (current.format === 'file' && canUbuPlayer && !viewer.compatible && !viewer.fallback);
       if (
         (!clientHandlesAudio && selection.audio?.id !== current.selection.audio?.id) ||
@@ -295,9 +288,9 @@ module.exports = {
           )
             return false;
           if (wantLocal && !this.ubuplayerEnabled() && args.native !== true) return 'disabled';
-          viewer.localDelivery = wantLocal;
-          viewer.localDeliveryNative = wantLocal && args.native === true;
-          viewer.localDeliveryVersion = wantLocal ? version : undefined;
+          viewer.delivery = wantLocal
+            ? { mode: 'local', mediaVersion: version, native: args.native === true }
+            : 'stream';
           if (!wantLocal && viewer.media?.format === 'local') {
             this.tracking.end(viewer, 'stream-changed');
             void this.reporting?.end(viewer, 'stream-changed');

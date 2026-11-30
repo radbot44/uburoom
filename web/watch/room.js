@@ -283,7 +283,7 @@ export function mount(host, deps) {
         ? store.stream.localFile
         : null;
     if (view.format === 'local' && !localFile) {
-      // Tab reloaded (or UbuPlayer was disabled) while server held localDelivery: switch back to room stream cleanly without setting video.src = 'local://selected'.
+      // Tab reloaded (or UbuPlayer was disabled) while server held local delivery: switch back to room stream cleanly without setting video.src = 'local://selected'.
       if (view.mediaVersion && !store.stream.localAutoResetVersion?.includes(view.mediaVersion)) {
         store.stream.localAutoResetVersion = [view.mediaVersion];
         queueMicrotask(() => {

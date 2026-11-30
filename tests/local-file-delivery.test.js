@@ -7,6 +7,8 @@ const { test } = require('node:test');
 const { planDelivery } = require('../server/delivery-plan');
 const { createStaticFiles } = require('../server/http/static');
 const { pageBootstrap } = require('../server/http/watch/bootstrap');
+const personalCommands = require('../server/room/personal-commands');
+const viewerStreams = require('../server/room/viewer-streams');
 const Engine = require('../shared/engine.mjs');
 const PlaybackPolicy = require('../shared/playback-policy.mjs');
 const WireProtocol = require('../shared/wire-protocol.mjs');
@@ -233,4 +235,53 @@ test('static file server gates wasm-unsafe-eval CSP on ubuplayer-worker.js by co
   const wrapperDisabled = await serveWithConfig({ ubuplayer: false }, '/vendor/libav/libav-uburoom.mjs');
   assert.equal(wrapperDisabled.status, 200);
   assert.doesNotMatch(wrapperDisabled.headers['content-security-policy'] || '', /wasm-unsafe-eval/);
+});
+
+test('switching quality from local delivery atomically switches viewer.delivery to stream via replaceViewer', async () => {
+  const viewerId = randomUUID();
+  const userId = randomUUID();
+  const viewer = {
+    userId,
+    name: 'Viewer',
+    quality: 'direct',
+    preferredQuality: 'direct',
+    delivery: { mode: 'local', mediaVersion: 'mv-1', native: false },
+    volume: 100,
+    muted: false,
+    media: { format: 'local', quality: 'direct' },
+    streamVersion: 'sv-1',
+  };
+  const room = {
+    roomId: 'room-1',
+    mediaVersion: 'mv-1',
+    media: { id: 'm-1', kind: 'movie', format: 'file' },
+    state: { paused: false, position: 10, duration: 100, revision: 1, epoch: 1 },
+    viewers: new Map([[viewerId, viewer]]),
+  };
+  const ctx = {
+    ...personalCommands,
+    replaceViewer: viewerStreams.replaceViewer,
+    ubuplayerEnabled: () => true,
+    hub: { logger: { info() {}, warn() {} }, current: () => true },
+    canView: async () => true,
+    inRoom: async (_room, fn) => fn(),
+    tracking: { end() {} },
+    maybeStartLazyMediaCheck() {},
+    coordinator: { dispatch() {} },
+    changed() {},
+    providers: { stop() {} },
+    streamScope: async () => ({}),
+    prepareQuality: async () => ({ format: 'file', quality: 'direct' }),
+  };
+  const run = ctx.personal(
+    room,
+    { action: 'media.quality.set', args: { quality: 'direct', ubuplayer: true, gpuTonemap: true, reset: true } },
+    { handler: 'quality' },
+    { userId, watchViewerId: viewerId },
+    {},
+  );
+  const res = typeof run === 'function' ? await run() : run;
+  assert.equal(res.status, 'applied');
+  assert.equal(viewer.delivery, 'stream');
+  assert.equal(viewer.media.format, 'file');
 });

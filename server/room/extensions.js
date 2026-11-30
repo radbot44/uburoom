@@ -101,9 +101,7 @@ module.exports = {
         ubuplayer: viewer.ubuplayer,
         gpuTonemap: viewer.gpuTonemap,
         clientRemux: viewer.clientRemux,
-        localDelivery: viewer.localDelivery,
-        localDeliveryNative: viewer.localDeliveryNative,
-        localDeliveryVersion: viewer.localDeliveryVersion,
+        delivery: viewer.delivery,
       }),
       /** @type {(saved: any, event: {quality?: string | null, preferences?: any}) => any} */
       admit: (saved, { quality = '720p', preferences = {} }) => {
@@ -112,7 +110,8 @@ module.exports = {
           allowUbu &&
           Boolean(saved?.ubuplayer ?? preferences.ubuplayer ?? saved?.clientRemux ?? preferences.clientRemux ?? false);
         const wantGpuTonemap = wantUbu && Boolean(saved?.gpuTonemap ?? preferences.gpuTonemap ?? false);
-        const savedLocalAllowed = Boolean(saved?.localDelivery && (allowUbu || saved?.localDeliveryNative));
+        const savedDelivery =
+          saved?.delivery?.mode === 'local' && (allowUbu || saved.delivery.native) ? { ...saved.delivery } : 'stream';
         return {
           quality: saved?.quality || (Engine.validQuality(quality) ? quality : '720p4'),
           preferredQuality:
@@ -131,9 +130,7 @@ module.exports = {
           ubuplayer: wantUbu,
           gpuTonemap: wantGpuTonemap,
           clientRemux: wantUbu,
-          localDelivery: savedLocalAllowed,
-          localDeliveryNative: saved?.localDeliveryNative ?? false,
-          localDeliveryVersion: savedLocalAllowed ? saved?.localDeliveryVersion : undefined,
+          delivery: savedDelivery,
         };
       },
       capacity: (room, userId) => {

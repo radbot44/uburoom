@@ -333,7 +333,7 @@ test(
     };
     room.mediaVersion = randomUUID();
     const viewer = room.viewers.get(viewerId);
-    viewer.localDelivery = true;
+    viewer.delivery = { mode: 'local' };
 
     // Case 1: A is available, B is unavailable -> current item (A) stays available, only B is listed unavailable
     // once the background queue availability probe finishes.

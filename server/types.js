@@ -72,9 +72,7 @@
  * @property {boolean} [ubuplayer] - Whether viewer tab enables UbuPlayer WebCodecs/AudioWorklet playback.
  * @property {boolean} [gpuTonemap] - Whether viewer's UbuPlayer OffscreenCanvas supports GPU HDR/DoVi tonemapping.
  * @property {boolean} [clientRemux] - Legacy alias for UbuPlayer container/audio demux capability.
- * @property {boolean} [localDelivery] - Whether viewer plays a local file from disk instead of room media bytes.
- * @property {boolean} [localDeliveryNative] - Whether active local file plays directly in native video without UbuPlayer.
- * @property {string} [localDeliveryVersion] - Room mediaVersion to which personal local-file playback is scoped.
+ * @property {'stream' | {mode: 'local', mediaVersion?: string, native?: boolean}} [delivery] - Viewer's chosen delivery mode: room stream or a local file on the viewer's device.
  * @property {boolean} [activity] - Server-verified Activity identity; excludes direct Plex delivery.
  * @property {string} [directProxyVersion] - Media generation pinned to proxy recovery for this viewer.
  * @property {any} [directDelivery] - Current personal media object using direct delivery.

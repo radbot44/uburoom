@@ -252,7 +252,7 @@ module.exports = {
       source => {
         if (!source || preload.dropped || room.mediaVersion !== preload.fromMediaVersion) return;
         for (const [viewerId, viewer] of room.viewers)
-          if (!viewer.localDelivery)
+          if (!(viewer.delivery?.mode === 'local' && !viewer.delivery.mediaVersion))
             preload.viewers.set(viewerId, this.preloadViewer(room, preload, source, viewerId, viewer));
       },
       () => {},

@@ -23,8 +23,7 @@ const PERSONAL_KEYS = [
   'ubuplayer',
   'gpuTonemap',
   'clientRemux',
-  'localDelivery',
-  'localDeliveryNative',
+  'delivery',
   'browserLoginHash',
 ];
 // The access a viewer's republish relies on is rechecked this often from their own presence.
@@ -49,6 +48,14 @@ function sourceMediaKey(serverId, mediaId) {
   return String(serverId || '') + '\0' + String(mediaId || '');
 }
 
+/** True when the viewer's chosen delivery is a local file that still applies to `mediaVersion` and server config. */
+function wantsLocalDelivery(viewer, mediaVersion, allowUbu) {
+  const delivery = viewer?.delivery;
+  if (!delivery || delivery === 'stream' || delivery.mode !== 'local') return false;
+  if (delivery.mediaVersion && mediaVersion && delivery.mediaVersion !== mediaVersion) return false;
+  return Boolean(allowUbu || delivery.native);
+}
+
 module.exports = {
   REJOIN,
   ROOM_KEYS,
@@ -59,4 +66,5 @@ module.exports = {
   later,
   formatEntrySubtitle,
   sourceMediaKey,
+  wantsLocalDelivery,
 };

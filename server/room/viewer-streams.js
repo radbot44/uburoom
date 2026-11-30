@@ -16,7 +16,7 @@ const Engine = require('../../shared/engine.mjs');
 const { PlaybackError } = require('../errors');
 const { PlaybackTracking } = require('../playback-tracking');
 const SubtitleResources = require('../subtitle-resources');
-const { TRANSCODE_PING_MS, expired } = require('./common');
+const { TRANSCODE_PING_MS, expired, wantsLocalDelivery } = require('./common');
 const queueProbes = new WeakMap();
 
 /**
@@ -50,7 +50,7 @@ module.exports = {
     if (!owner?.direct?.enabled) return false;
     if (room.fallbackStream?.active) return false;
     for (const viewer of room.viewers.values()) {
-      if (!viewer.media || viewer.localDelivery || viewer.media.unavailable) continue;
+      if (!viewer.media || viewer.media.format === 'local' || viewer.media.unavailable) continue;
       if (viewer.media.av1Lease || viewer.media.remuxLease) return false;
       if (viewer.media.format === 'hls' && !viewer.media.directHls) return false;
       if (viewer.directProxyVersion === room.mediaVersion) return false;
@@ -351,17 +351,10 @@ module.exports = {
       }
       if (available === true && viewer.media?.unavailable) viewer.media = undefined;
     }
-    if (
-      viewer.localDelivery &&
-      ((viewer.localDeliveryVersion && viewer.localDeliveryVersion !== version) ||
-        (!this.ubuplayerEnabled() && !viewer.localDeliveryNative))
-    ) {
-      viewer.localDelivery = false;
-      viewer.localDeliveryNative = false;
-      viewer.localDeliveryVersion = undefined;
-    }
+    const wantLocal = wantsLocalDelivery(viewer, version, this.ubuplayerEnabled());
+    if (!wantLocal && viewer.delivery !== 'stream') viewer.delivery = 'stream';
     if (!room.media) return;
-    if (viewer.localDelivery) {
+    if (wantLocal) {
       if (
         viewer.media &&
         viewer.mediaVersion === version &&
@@ -382,7 +375,11 @@ module.exports = {
         }
       }
       return this.inRoom(room, () => {
-        if (room.mediaVersion !== version || room.viewers.get(viewerId) !== viewer || !viewer.localDelivery) {
+        if (
+          room.mediaVersion !== version ||
+          room.viewers.get(viewerId) !== viewer ||
+          !wantsLocalDelivery(viewer, version, this.ubuplayerEnabled())
+        ) {
           if (preparedLocal && typeof preparedLocal.provider?.stop === 'function')
             void this.providers.stop(preparedLocal);
           return;
@@ -423,7 +420,7 @@ module.exports = {
         return viewer.media;
       });
     }
-    const leavingLocal = !viewer.localDelivery && viewer.media?.format === 'local';
+    const leavingLocal = !wantLocal && viewer.media?.format === 'local';
     const background =
       !!this.fallbackFor(room, viewer) && (viewer.media?.bootstrapFallback || viewer.media?.playbackError);
     if (
@@ -610,6 +607,7 @@ module.exports = {
         this.tracking.end(viewer, 'stream-changed');
         void this.reporting?.end(viewer, 'stream-changed');
         viewer.media = media;
+        if (media.format !== 'local') viewer.delivery = 'stream';
         viewer.mediaVersion = version;
         viewer.streamVersion = randomUUID();
         viewer.directDelivery = undefined;
@@ -808,7 +806,8 @@ module.exports = {
     const media = room.fallbackStream?.media;
     return media &&
       !media.av1Lease?.released &&
-      !viewer.localDelivery &&
+      viewer.media?.format !== 'local' &&
+      !wantsLocalDelivery(viewer, room.mediaVersion, this.ubuplayerEnabled()) &&
       !viewer.media?.unavailable &&
       viewer.media?.selection?.subtitle?.delivery !== 'burn' &&
       viewer.localCodecs?.includes(media.format)
