@@ -38,13 +38,24 @@ const GLOBALS = new Set([
 ]);
 
 /** An element stand-in: records listeners, accepts any property, answers queries with more stand-ins. */
-function element(tag = 'div') {
+function element(tag = 'div', ownerDoc = null) {
   const listeners = {};
   const multiListeners = new Map();
+  let proxy;
+  const detach = node => {
+    const siblings = node?.parentNode?.children;
+    if (Array.isArray(siblings)) {
+      const index = siblings.indexOf(node);
+      if (index >= 0) siblings.splice(index, 1);
+    }
+    if (node && typeof node === 'object') node.parentNode = null;
+  };
   const own = {
     tagName: tag.toUpperCase(),
     listeners,
     children: [],
+    parentNode: null,
+    ownerDocument: ownerDoc,
     options: [],
     dataset: {},
     style: { setProperty() {}, removeProperty() {} },
@@ -53,6 +64,78 @@ function element(tag = 'div') {
     disabled: false,
     textContent: '',
     value: '',
+    get firstChild() {
+      return own.children[0] ?? null;
+    },
+    get firstElementChild() {
+      return own.children[0] ?? null;
+    },
+    get childElementCount() {
+      return own.children.length;
+    },
+    get nextSibling() {
+      const siblings = own.parentNode?.children;
+      if (!Array.isArray(siblings)) return null;
+      const index = siblings.indexOf(proxy);
+      return index >= 0 && index + 1 < siblings.length ? siblings[index + 1] : null;
+    },
+    append(...nodes) {
+      for (const node of nodes) {
+        if (node == null) continue;
+        detach(node);
+        own.children.push(node);
+        if (typeof node === 'object') node.parentNode = proxy;
+      }
+    },
+    prepend(...nodes) {
+      const inserted = [];
+      for (const node of nodes) {
+        if (node == null) continue;
+        detach(node);
+        if (typeof node === 'object') node.parentNode = proxy;
+        inserted.push(node);
+      }
+      if (inserted.length) own.children.unshift(...inserted);
+    },
+    insertBefore(node, referenceNode = null) {
+      if (node == null) return node;
+      if (node === referenceNode) return node;
+      detach(node);
+      const index = referenceNode == null ? -1 : own.children.indexOf(referenceNode);
+      if (index >= 0) own.children.splice(index, 0, node);
+      else own.children.push(node);
+      if (typeof node === 'object') node.parentNode = proxy;
+      return node;
+    },
+    replaceChildren(...nodes) {
+      for (const child of own.children) {
+        if (child && typeof child === 'object' && child.parentNode === proxy) child.parentNode = null;
+      }
+      own.children.length = 0;
+      own.append(...nodes);
+    },
+    remove() {
+      detach(proxy);
+    },
+    removeChild(child) {
+      const index = own.children.indexOf(child);
+      if (index >= 0) {
+        own.children.splice(index, 1);
+        if (child && typeof child === 'object' && child.parentNode === proxy) child.parentNode = null;
+      }
+      return child;
+    },
+    contains(node) {
+      let current = node;
+      while (current) {
+        if (current === proxy || current === own) return true;
+        current = current.parentNode;
+      }
+      return false;
+    },
+    focus() {
+      if (own.ownerDocument) own.ownerDocument.activeElement = proxy;
+    },
     addEventListener: (type, run) => {
       if (!multiListeners.has(type)) multiListeners.set(type, new Set());
       multiListeners.get(type).add(run);
@@ -65,46 +148,49 @@ function element(tag = 'div') {
     removeEventListener: (type, run) => {
       multiListeners.get(type)?.delete(run);
     },
-    querySelector: () => element(),
+    querySelector: () => element('div', own.ownerDocument),
     querySelectorAll: () => [],
     closest: () => null,
-    contains: () => false,
     getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }),
     getAttribute: () => null,
     getClientRects: () => [],
   };
-  return new Proxy(own, {
+  proxy = new Proxy(own, {
     get(target, key) {
       if (key in target) return target[key];
       if (typeof key === 'symbol') return undefined;
       return (...args) =>
         /^(append|prepend|replaceChildren|before|after|remove|focus|blur|set|toggle|scroll)/.test(key)
           ? undefined
-          : element(String(args[0] || 'div'));
+          : element(String(args[0] || 'div'), own.ownerDocument);
     },
     set(target, key, value) {
       target[key] = value;
       return true;
     },
   });
+  return proxy;
 }
 
 function stubDocument(overrides = {}) {
   const byId = new Map();
   const doc = {
     visibilityState: 'visible',
-    body: element('body'),
-    documentElement: element('html'),
-    getElementById: id => byId.get(id) || byId.set(id, element()).get(id),
-    createElement: tag => element(tag),
-    createElementNS: (ns, tag) => element(tag),
-    createTextNode: text => ({ textContent: text }),
-    querySelector: () => element(),
+    activeElement: null,
+    body: null,
+    documentElement: null,
+    getElementById: id => byId.get(id) || byId.set(id, element('div', doc)).get(id),
+    createElement: tag => element(tag, doc),
+    createElementNS: (ns, tag) => element(tag, doc),
+    createTextNode: text => ({ textContent: text, parentNode: null }),
+    querySelector: () => element('div', doc),
     querySelectorAll: () => [],
     addEventListener() {},
     removeEventListener() {},
     ...overrides,
   };
+  if (!doc.body) doc.body = element('body', doc);
+  if (!doc.documentElement) doc.documentElement = element('html', doc);
   return doc;
 }
 

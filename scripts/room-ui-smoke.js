@@ -291,6 +291,23 @@ async function main() {
       quality(0.94);
       await run('refreshState()');
       await until(shown('#room-participants [data-quality=excellent]'), 'Room sync indicator');
+      // Capture roster row & focused sync button to verify in-place patching across background updates.
+      await run(
+        'window.__rosterRow=document.querySelector("#room-participants .room-person");window.__rosterSyncBtn=window.__rosterRow.querySelector(".room-roster-sync-quality");window.__rosterSyncBtn.focus({preventScroll:true})',
+      );
+      quality(0.78);
+      await run('refreshState()');
+      await until(attr(icon, 'data-quality') + '==="good"', 'Roster sync patched to good');
+      assert.equal(
+        await run(
+          'document.querySelector("#room-participants .room-person") === window.__rosterRow && document.activeElement === window.__rosterSyncBtn',
+        ),
+        true,
+        'Background roster sync update preserves .room-person DOM identity and activeElement',
+      );
+      quality(0.94);
+      await run('refreshState()');
+      await until(shown('#room-participants [data-quality=excellent]'), 'Room sync indicator restored');
       assert.equal(
         await run(attr('#room-participants [data-quality=excellent]', 'aria-label')),
         'Sync details for Demo host: Sync quality: 94% (Excellent)',
@@ -513,10 +530,17 @@ async function main() {
       );
       await run(pressId('poll-cancel'));
       await shot('queue');
-      await run('document.querySelectorAll(".queue-action-down")[0].click()');
+      await run(
+        'window.__reorderedQueueRow=document.querySelectorAll("#queue-upcoming-list .queue-entry")[0];window.__reorderedQueueBtn=window.__reorderedQueueRow.querySelector(".queue-action-down");window.__reorderedQueueBtn.focus({preventScroll:true});window.__reorderedQueueBtn.click()',
+      );
       await until(
         'document.querySelectorAll("#queue-upcoming-list .queue-entry-title")[0]?.textContent.includes("Second queued item")',
         'Queue reordered',
+      );
+      assert.equal(
+        await run('document.querySelectorAll("#queue-upcoming-list .queue-entry")[1] === window.__reorderedQueueRow'),
+        true,
+        'Queue item reorder preserves <article class="queue-entry"> DOM identity',
       );
       await run('document.querySelectorAll(".queue-action-remove")[1].click()');
       await until(

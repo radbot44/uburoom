@@ -1,4 +1,5 @@
 /* Lobby Upcoming list for watch nights; no playback ownership. */
+import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
@@ -79,65 +80,47 @@ function mount({ request, schedule, join, reopen, changed }) {
       if (button.isConnected) button.disabled = false;
     }
   }
-  function card(event) {
-    const key = event.key;
-    const current = () => latestEvents.get(key) || event;
-    const row = document.createElement('div');
-    row.className = 'saved-room lobby-event';
-    const copy = document.createElement('div'),
-      name = document.createElement('strong'),
-      info = document.createElement('p');
-    name.append(icons.icon(document, 'calendar-event'), event.title);
-    info.className = 'hint';
-    // A room made for the event shares its name; say it once.
-    const details = [
-      event.live ? 'Starting now' : when(event),
-      ...(event.roomName === event.title ? [] : [event.roomName]),
-    ];
-    if (event.discord && Number.isInteger(event.discord.interested))
-      details.push(event.discord.interested + ' interested');
-    info.textContent = details.join(' · ');
-    copy.append(name, info);
-    const actions = document.createElement('div');
-    actions.className = 'room-actions';
-    if (event.active) {
-      actions.append(
-        textButton(
-          'Join',
-          'login',
-          button => guarded(button, () => join(current().roomId)),
-          event.live ? 'primary' : 'quiet',
-        ),
-      );
-    } else if (event.canManage) {
-      actions.append(
-        textButton(
+  function render() {
+    const events = value?.events || [];
+    latestEvents.clear();
+    for (const event of events) latestEvents.set(event.key, event);
+    scheduleButton.hidden = !value?.canSchedule;
+    section.hidden = !events.length;
+    const shownEvents = expanded ? events : events.slice(0, SHOWN);
+    uburoomControls.reconcileList(list, shownEvents, {
+      key: event => event.key,
+      create(entry) {
+        const current = () => latestEvents.get(entry.item.key) || entry.item;
+        const row = document.createElement('div');
+        row.className = 'saved-room lobby-event';
+        const copy = document.createElement('div'),
+          name = document.createElement('strong'),
+          info = document.createElement('p');
+        const iconEl = icons.icon(document, 'calendar-event');
+        name.append(iconEl);
+        info.className = 'hint';
+        copy.append(name, info);
+        const actions = document.createElement('div');
+        actions.className = 'room-actions';
+
+        const joinBtn = textButton('Join', 'login', button => guarded(button, () => join(current().roomId)), 'quiet');
+        const openBtn = textButton(
           'Open room',
           undefined,
           button => guarded(button, () => reopen(current().roomId)),
-          event.live ? 'primary' : 'quiet',
-        ),
-      );
-    } else {
-      const waiting = document.createElement('span');
-      waiting.className = 'hint';
-      waiting.textContent = 'Waiting for host';
-      actions.append(waiting);
-    }
-    if (event.canManage) {
-      if (event.canEdit)
-        actions.append(iconButton('Edit event', 'edit', () => schedule({ event: current(), onChange: refresh })));
-      if (event.invite)
-        actions.append(
-          iconButton('Copy invite', 'copy', button =>
-            guarded(button, async () => {
-              await navigator.clipboard.writeText(current().invite);
-              popover(button, { text: 'Invite link copied', state: 'success' });
-            }),
-          ),
+          'quiet',
         );
-      actions.append(
-        iconButton('Cancel event', 'trash', button =>
+        const waitingEl = document.createElement('span');
+        waitingEl.className = 'hint';
+        waitingEl.textContent = 'Waiting for host';
+        const editBtn = iconButton('Edit event', 'edit', () => schedule({ event: current(), onChange: refresh }));
+        const copyBtn = iconButton('Copy invite', 'copy', button =>
+          guarded(button, async () => {
+            await navigator.clipboard.writeText(current().invite);
+            popover(button, { text: 'Invite link copied', state: 'success' });
+          }),
+        );
+        const cancelBtn = iconButton('Cancel event', 'trash', button =>
           guarded(button, async () => {
             const latest = current();
             const release = button.closest('dialog') ? dialogs.hold(button.closest('dialog')) : () => {};
@@ -156,60 +139,62 @@ function mount({ request, schedule, join, reopen, changed }) {
             await refresh();
             popover(scheduleButton, { text: result.message, state: 'success' });
           }),
-        ),
-      );
-    }
-    row.append(copy, actions);
-    return row;
-  }
-  function eventSignature(event) {
-    return JSON.stringify([
-      event.key,
-      event.title,
-      event.roomName,
-      event.roomId,
-      event.start,
-      event.end,
-      event.live,
-      event.active,
-      event.canManage,
-      event.canEdit,
-      event.invite,
-      event.discord?.interested,
-      event.live ? 'Starting now' : when(event),
-    ]);
-  }
-  function render() {
-    const events = value?.events || [];
-    latestEvents.clear();
-    for (const event of events) latestEvents.set(event.key, event);
-    scheduleButton.hidden = !value?.canSchedule;
-    section.hidden = !events.length;
-    const shownEvents = expanded ? events : events.slice(0, SHOWN);
-    const existingRows = new Map(
-      [...list.querySelectorAll(':scope > .lobby-event')].map(el => [el.dataset.eventKey, el]),
-    );
-    const wantedKeys = new Set(shownEvents.map(e => e.key));
-    for (const [k, el] of existingRows) {
-      if (!wantedKeys.has(k)) el.remove();
-    }
-    let cursor = list.firstChild;
-    for (const event of shownEvents) {
-      const sig = eventSignature(event);
-      let row = existingRows.get(event.key);
-      if (!row || row.dataset.signature !== sig) {
-        const nextRow = card(event);
-        nextRow.dataset.eventKey = event.key;
-        nextRow.dataset.signature = sig;
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          row.replaceWith(nextRow);
+        );
+
+        row.append(copy, actions);
+        return {
+          el: row,
+          refs: { name, iconEl, title: null, info, actions, joinBtn, openBtn, waitingEl, editBtn, copyBtn, cancelBtn },
+        };
+      },
+      patch(entry) {
+        const { el: row, item: event, refs } = entry;
+        if (row.dataset.eventKey !== event.key) row.dataset.eventKey = event.key;
+        if (refs.title !== event.title) {
+          refs.title = event.title;
+          refs.name.textContent = event.title;
+          refs.name.prepend(refs.iconEl);
         }
-        row = nextRow;
-      }
-      if (row !== cursor) list.insertBefore(row, cursor);
-      cursor = row.nextSibling;
-    }
+        // A room made for the event shares its name; say it once.
+        const details = [
+          event.live ? 'Starting now' : when(event),
+          ...(event.roomName === event.title ? [] : [event.roomName]),
+        ];
+        if (event.discord && Number.isInteger(event.discord.interested))
+          details.push(event.discord.interested + ' interested');
+        const infoText = details.join(' · ');
+        if (refs.info.textContent !== infoText) refs.info.textContent = infoText;
+
+        const btnClass = event.live ? 'primary' : 'quiet';
+        if (refs.joinBtn.className !== btnClass) refs.joinBtn.className = btnClass;
+        if (refs.openBtn.className !== btnClass) refs.openBtn.className = btnClass;
+
+        const wanted = [];
+        if (event.active) wanted.push(refs.joinBtn);
+        else if (event.canManage) wanted.push(refs.openBtn);
+        else wanted.push(refs.waitingEl);
+        if (event.canManage) {
+          if (event.canEdit) wanted.push(refs.editBtn);
+          if (event.invite) wanted.push(refs.copyBtn);
+          wanted.push(refs.cancelBtn);
+        }
+        const sameOrder =
+          refs.actions.children.length === wanted.length &&
+          wanted.every((node, idx) => refs.actions.children[idx] === node);
+        if (!sameOrder) {
+          let cursor = refs.actions.firstChild;
+          for (const node of wanted) {
+            if (node === cursor) cursor = cursor.nextSibling;
+            else refs.actions.insertBefore(node, cursor);
+          }
+          while (cursor) {
+            const next = cursor.nextSibling;
+            cursor.remove();
+            cursor = next;
+          }
+        }
+      },
+    });
     more.hidden = events.length <= SHOWN;
     more.textContent = expanded ? 'Show fewer' : 'More (' + (events.length - SHOWN) + ')';
   }

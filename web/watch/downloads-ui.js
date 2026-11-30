@@ -1,6 +1,7 @@
 // @ts-check
 /* Downloads UI (Phase 4): header button, Downloads list dialog (storage status, progress, pause/resume/cancel,
  * play/delete), and Download options dialog (first-time folder choice, original vs converted, quality and tracks). */
+import { reconcileList } from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import { $ } from './page.js';
@@ -228,89 +229,65 @@ export function mount(doc, deps) {
     if (!listDialog?.open || !listContainer) return;
     void renderStorageBar();
     const list = downloads.list();
-    listContainer.replaceChildren();
-    if (!list.length) {
-      const empty = doc.createElement('p');
-      empty.className = 'downloads-empty';
-      empty.textContent =
-        'No downloads yet. Open any movie or episode to download it for offline viewing or local room playback.';
-      listContainer.append(empty);
-      return;
-    }
+    const offline = deps.isOffline();
+    reconcileList(listContainer, list, {
+      key: rec => rec.localId,
+      empty: () => {
+        const empty = doc.createElement('p');
+        empty.className = 'downloads-empty';
+        empty.textContent =
+          'No downloads yet. Open any movie or episode to download it for offline viewing or local room playback.';
+        return empty;
+      },
+      create(entry) {
+        const row = doc.createElement('div');
+        row.className = 'download-row';
 
-    for (const rec of list) {
-      const row = doc.createElement('div');
-      row.className = 'download-row';
-      row.dataset.localId = rec.localId;
+        const top = doc.createElement('div');
+        top.className = 'download-row-top';
 
-      const top = doc.createElement('div');
-      top.className = 'download-row-top';
+        const info = doc.createElement('div');
+        info.className = 'download-row-info';
 
-      const info = doc.createElement('div');
-      info.className = 'download-row-info';
+        const title = doc.createElement('p');
+        title.className = 'download-row-title';
+        info.append(title);
 
-      const title = doc.createElement('p');
-      title.className = 'download-row-title';
-      title.textContent = rec.title || rec.fileName;
-      info.append(title);
+        const meta = doc.createElement('p');
+        meta.className = 'download-row-meta';
+        info.append(meta);
 
-      const meta = doc.createElement('p');
-      meta.className = 'download-row-meta';
-      const kindLabel =
-        rec.kind === 'converted'
-          ? 'Converted' + (rec.qualityLabel ? ' · ' + rec.qualityLabel : rec.quality ? ' · ' + rec.quality : '')
-          : 'Original';
-      meta.textContent = [rec.subtitle, kindLabel, rec.storage === 'fsa' ? 'Folder' : 'Browser storage']
-        .filter(Boolean)
-        .join(' · ');
-      info.append(meta);
+        const statusEl = doc.createElement('p');
+        statusEl.className = 'download-row-status';
+        info.append(statusEl);
 
-      const statusInfo = statusSummary(rec);
-      const statusEl = doc.createElement('p');
-      statusEl.className = 'download-row-status' + (statusInfo.cls ? ' ' + statusInfo.cls : '');
-      statusEl.textContent = statusInfo.text;
-      info.append(statusEl);
+        const actions = doc.createElement('div');
+        actions.className = 'download-row-actions';
 
-      const actions = doc.createElement('div');
-      actions.className = 'download-row-actions';
-
-      if (['queued', 'preparing', 'downloading'].includes(rec.status)) {
         const pauseBtn = doc.createElement('button');
         pauseBtn.type = 'button';
         pauseBtn.className = 'quiet';
         pauseBtn.textContent = 'Pause';
-        pauseBtn.addEventListener('click', () => void downloads.pause(rec.localId));
-        actions.append(pauseBtn);
+        pauseBtn.addEventListener('click', () => void downloads.pause(entry.item.localId));
 
         const cancelBtn = doc.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.className = 'quiet';
         cancelBtn.textContent = 'Cancel';
-        cancelBtn.addEventListener('click', () => void downloads.cancel(rec.localId));
-        actions.append(cancelBtn);
-      } else if (rec.status === 'paused' || rec.status === 'failed') {
+        cancelBtn.addEventListener('click', () => void downloads.cancel(entry.item.localId));
+
         const resumeBtn = doc.createElement('button');
         resumeBtn.type = 'button';
         resumeBtn.className = 'primary';
-        resumeBtn.textContent = rec.status === 'failed' ? 'Retry' : 'Resume';
-        resumeBtn.disabled = deps.isOffline();
         resumeBtn.addEventListener('click', async () => {
           showListError('');
           try {
-            await downloads.resume(rec.localId);
+            await downloads.resume(entry.item.localId);
           } catch (err) {
             showListError(err?.message || 'Could not resume download');
           }
         });
-        actions.append(resumeBtn);
 
-        const removeBtn = doc.createElement('button');
-        removeBtn.type = 'button';
-        removeBtn.className = 'quiet';
-        removeBtn.textContent = 'Cancel';
-        removeBtn.addEventListener('click', () => void downloads.cancel(rec.localId));
-        actions.append(removeBtn);
-      } else if (rec.status === 'ready') {
         const playBtn = doc.createElement('button');
         playBtn.type = 'button';
         playBtn.className = 'primary';
@@ -319,37 +296,93 @@ export function mount(doc, deps) {
           showListError('');
           try {
             listDialog.close();
-            await deps.playDownload(rec);
+            await deps.playDownload(entry.item);
           } catch (err) {
             showListError(err?.message || 'Could not play download');
           }
         });
-        actions.append(playBtn);
 
         const delBtn = doc.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'quiet';
         delBtn.textContent = 'Delete';
-        delBtn.addEventListener('click', () => void downloads.remove(rec.localId, { deleteFile: true }));
-        actions.append(delBtn);
-      }
+        delBtn.addEventListener('click', () => void downloads.remove(entry.item.localId, { deleteFile: true }));
 
-      top.append(info, actions);
-      row.append(top);
+        top.append(info, actions);
+        row.append(top);
 
-      if (['queued', 'preparing', 'downloading', 'verifying', 'paused'].includes(rec.status)) {
         const bar = doc.createElement('div');
         bar.className = 'download-progress';
         const fill = doc.createElement('div');
-        const frac = progressFraction(rec);
-        fill.className = 'download-progress-fill' + (frac === null ? ' is-indeterminate' : '');
-        if (frac !== null) fill.style.width = Math.round(frac * 100) + '%';
+        fill.className = 'download-progress-fill';
         bar.append(fill);
-        row.append(bar);
-      }
 
-      listContainer.append(row);
-    }
+        return {
+          el: row,
+          refs: {
+            title,
+            meta,
+            statusEl,
+            actions,
+            actionGroup: '',
+            pauseBtn,
+            cancelBtn,
+            resumeBtn,
+            playBtn,
+            delBtn,
+            bar,
+            fill,
+          },
+        };
+      },
+      patch(entry) {
+        const { el: row, item: rec, refs } = entry;
+        if (row.dataset.localId !== rec.localId) row.dataset.localId = rec.localId;
+        const titleText = rec.title || rec.fileName;
+        if (refs.title.textContent !== titleText) refs.title.textContent = titleText;
+        const kindLabel =
+          rec.kind === 'converted'
+            ? 'Converted' + (rec.qualityLabel ? ' · ' + rec.qualityLabel : rec.quality ? ' · ' + rec.quality : '')
+            : 'Original';
+        const metaText = [rec.subtitle, kindLabel, rec.storage === 'fsa' ? 'Folder' : 'Browser storage']
+          .filter(Boolean)
+          .join(' · ');
+        if (refs.meta.textContent !== metaText) refs.meta.textContent = metaText;
+        const statusInfo = statusSummary(rec);
+        const statusClass = 'download-row-status' + (statusInfo.cls ? ' ' + statusInfo.cls : '');
+        if (refs.statusEl.className !== statusClass) refs.statusEl.className = statusClass;
+        if (refs.statusEl.textContent !== statusInfo.text) refs.statusEl.textContent = statusInfo.text;
+
+        const isActive = ['queued', 'preparing', 'downloading'].includes(rec.status);
+        const isResumable = rec.status === 'paused' || rec.status === 'failed';
+        const isReady = rec.status === 'ready';
+        const nextGroup = isActive ? 'active' : isResumable ? 'resumable' : isReady ? 'ready' : 'none';
+        if (refs.actionGroup !== nextGroup) {
+          refs.actionGroup = nextGroup;
+          if (nextGroup === 'active') refs.actions.replaceChildren(refs.pauseBtn, refs.cancelBtn);
+          else if (nextGroup === 'resumable') refs.actions.replaceChildren(refs.resumeBtn, refs.cancelBtn);
+          else if (nextGroup === 'ready') refs.actions.replaceChildren(refs.playBtn, refs.delBtn);
+          else refs.actions.replaceChildren();
+        }
+        if (isResumable) {
+          const resumeLabel = rec.status === 'failed' ? 'Retry' : 'Resume';
+          if (refs.resumeBtn.textContent !== resumeLabel) refs.resumeBtn.textContent = resumeLabel;
+          refs.resumeBtn.disabled = offline;
+        }
+
+        const showProgress = ['queued', 'preparing', 'downloading', 'verifying', 'paused'].includes(rec.status);
+        if (showProgress) {
+          if (refs.bar.parentNode !== row) row.append(refs.bar);
+          const frac = progressFraction(rec);
+          const fillClass = 'download-progress-fill' + (frac === null ? ' is-indeterminate' : '');
+          if (refs.fill.className !== fillClass) refs.fill.className = fillClass;
+          const width = frac !== null ? Math.round(frac * 100) + '%' : '';
+          if (refs.fill.style.width !== width) refs.fill.style.width = width;
+        } else if (refs.bar.parentNode === row) {
+          refs.bar.remove();
+        }
+      },
+    });
   }
 
   function openDownloadsDialog() {

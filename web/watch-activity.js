@@ -202,8 +202,8 @@ export function mountActivityHub({
   let unseenWhileScrolled = 0;
   let journalId = journal.journalId;
   let roomId = journal.roomId;
-  /** @type {Map<number, HTMLLIElement>} */
-  const rowNodes = new Map();
+  /** @type {Set<number>} */
+  const renderedSeqs = new Set();
 
   // Build the body once so live updates preserve the controls and scroll viewport.
   const body = panel.querySelector('#activity-body');
@@ -284,19 +284,33 @@ export function mountActivityHub({
     return categoryForKind(entry.kind) === activeFilter;
   }
 
-  function createRow(entry, formatter) {
-    const li = document.createElement('li');
-    li.className = 'activity-row';
-    li.dataset.seq = String(entry.seq);
-    li.dataset.kind = entry.kind;
-    const timeEl = document.createElement('time');
-    timeEl.className = 'activity-time';
-    timeEl.textContent = formatTimestamp(entry.at, formatter);
-    const textEl = document.createElement('span');
-    textEl.className = 'activity-text';
-    textEl.textContent = formatJournalEntry(entry);
-    li.append(timeEl, textEl);
-    return li;
+  function reconcileJournalRows(visible) {
+    const formatter = visible.length ? new Intl.DateTimeFormat([], TIMESTAMP_OPTIONS) : undefined;
+    renderedSeqs.clear();
+    for (const entry of visible) renderedSeqs.add(entry.seq);
+    controls.reconcileList(listEl, visible, {
+      key: entry => entry.seq,
+      create() {
+        const li = document.createElement('li');
+        li.className = 'activity-row';
+        const timeEl = document.createElement('time');
+        timeEl.className = 'activity-time';
+        const textEl = document.createElement('span');
+        textEl.className = 'activity-text';
+        li.append(timeEl, textEl);
+        return { el: li, refs: { timeEl, textEl } };
+      },
+      patch(rec) {
+        const { el: li, item: entry, refs } = rec;
+        const seqStr = String(entry.seq);
+        if (li.dataset.seq !== seqStr) li.dataset.seq = seqStr;
+        if (li.dataset.kind !== entry.kind) li.dataset.kind = entry.kind;
+        const stamp = formatTimestamp(entry.at, formatter);
+        const text = formatJournalEntry(entry);
+        if (refs.timeEl.textContent !== stamp) refs.timeEl.textContent = stamp;
+        if (refs.textEl.textContent !== text) refs.textEl.textContent = text;
+      },
+    });
   }
 
   function updateRoomFilterVisibility() {
@@ -341,28 +355,7 @@ export function mountActivityHub({
     const nextSeqs = new Set(visible.map(e => e.seq));
     const anchor =
       !resetScroll && panel.open && viewport.scrollTop > 0 ? captureAnchor(seq => nextSeqs.has(seq), true) : undefined;
-    for (const [seq, node] of [...rowNodes.entries()]) {
-      if (!nextSeqs.has(seq)) {
-        node.remove();
-        rowNodes.delete(seq);
-      }
-    }
-    const formatter = visible.length ? new Intl.DateTimeFormat([], TIMESTAMP_OPTIONS) : undefined;
-    for (const [index, entry] of visible.entries()) {
-      let node = rowNodes.get(entry.seq);
-      if (!node) {
-        node = createRow(entry, formatter);
-        rowNodes.set(entry.seq, node);
-      } else {
-        const [time, description] = node.children;
-        const stamp = formatTimestamp(entry.at, formatter);
-        const text = formatJournalEntry(entry);
-        if (time.textContent !== stamp) time.textContent = stamp;
-        if (description.textContent !== text) description.textContent = text;
-      }
-      const atIndex = listEl.children[index];
-      if (node !== atIndex) listEl.insertBefore(node, atIndex || null);
-    }
+    reconcileJournalRows(visible);
     emptyEl.hidden = visible.length > 0;
     viewport.hidden = !emptyEl.hidden;
     if (resetScroll) {
@@ -381,8 +374,7 @@ export function mountActivityHub({
       if (reset) {
         journalId = change.journalId;
         roomId = change.roomId;
-        listEl.replaceChildren();
-        rowNodes.clear();
+        reconcileJournalRows([]);
       }
       rebuildList(reset || filterChanged);
       return;
@@ -391,27 +383,22 @@ export function mountActivityHub({
       rebuildList();
       return;
     }
-    const removed = new Set(change.removed.filter(seq => rowNodes.has(seq)));
+    const removed = new Set(change.removed.filter(seq => renderedSeqs.has(seq)));
     const added = change.added.filter(
-      entry => matchesFilter(entry) && (!rowNodes.has(entry.seq) || removed.has(entry.seq)),
+      entry => matchesFilter(entry) && (!renderedSeqs.has(entry.seq) || removed.has(entry.seq)),
     );
     if (!removed.size && !added.length) return;
 
     const wasScrolledDown = panel.open && viewport.scrollTop > 24;
     const anchor = wasScrolledDown ? captureAnchor(seq => !removed.has(seq)) : undefined;
-    for (const oldSeq of removed) {
-      rowNodes.get(oldSeq).remove();
-      rowNodes.delete(oldSeq);
+    const entries = journal.entries;
+    const visible = [];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (matchesFilter(entries[i])) visible.push(entries[i]);
     }
+    reconcileJournalRows(visible);
 
-    const formatter = added.length ? new Intl.DateTimeFormat([], TIMESTAMP_OPTIONS) : undefined;
-    for (const entry of added) {
-      const node = createRow(entry, formatter);
-      rowNodes.set(entry.seq, node);
-      listEl.prepend(node);
-    }
-
-    emptyEl.hidden = listEl.children.length > 0;
+    emptyEl.hidden = visible.length > 0;
     viewport.hidden = !emptyEl.hidden;
     restoreAnchor(anchor);
     if (added.length && wasScrolledDown) {
@@ -431,54 +418,40 @@ export function mountActivityHub({
     if (updateRoomFilterVisibility()) rebuildList();
 
     nowSection.hidden = items.length === 0;
-    if (!items.length) {
-      nowList.replaceChildren();
-      return;
-    }
-    // Preserve existing Now button nodes by activity id where possible.
-    const existing = new Map([...nowList.children].map(el => [el.dataset.activityId, el]));
-    const nextNodes = items.map(item => {
-      let btn = existing.get(item.id);
-      if (!btn) {
-        btn = document.createElement('button');
+    controls.reconcileList(nowList, items, {
+      key: item => item.id,
+      create(entry) {
+        const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'quiet activity-now-item';
-        btn.dataset.activityId = item.id;
         const iconSpan = document.createElement('span');
         iconSpan.className = 'activity-now-icon';
-        const body = document.createElement('span');
-        body.className = 'activity-now-body';
+        const bodyEl = document.createElement('span');
+        bodyEl.className = 'activity-now-body';
         const titleEl = document.createElement('span');
         titleEl.className = 'activity-now-title';
         const metaEl = document.createElement('span');
         metaEl.className = 'activity-now-meta';
-        body.append(titleEl, metaEl);
-        btn.append(iconSpan, body);
+        bodyEl.append(titleEl, metaEl);
+        btn.append(iconSpan, bodyEl);
         btn.addEventListener('click', () => {
-          if (onReopenActivity(item.id)) dialogs.close(panel);
+          if (onReopenActivity(entry.item.id)) dialogs.close(panel);
           else popover.show(btn, { state: 'error', text: 'This activity can’t open right now.' });
         });
-      }
-      btn.classList.toggle('needs-me', item.needsMe);
-      const iconSpan = btn.querySelector('.activity-now-icon');
-      if (iconSpan && iconSpan.dataset.symbol !== item.symbol) {
-        iconSpan.dataset.symbol = item.symbol;
-        iconSpan.replaceChildren(uburoomIcons.icon(document, item.symbol));
-      }
-      const titleEl = btn.querySelector('.activity-now-title');
-      if (titleEl && titleEl.textContent !== item.title) titleEl.textContent = item.title;
-      const metaEl = btn.querySelector('.activity-now-meta');
-      if (metaEl && metaEl.textContent !== item.meta) metaEl.textContent = item.meta;
-      return btn;
+        return { el: btn, refs: { iconSpan, titleEl, metaEl } };
+      },
+      patch(entry) {
+        const { el: btn, item, refs } = entry;
+        if (btn.dataset.activityId !== item.id) btn.dataset.activityId = item.id;
+        btn.classList.toggle('needs-me', item.needsMe);
+        if (refs.iconSpan.dataset.symbol !== item.symbol) {
+          refs.iconSpan.dataset.symbol = item.symbol;
+          refs.iconSpan.replaceChildren(uburoomIcons.icon(document, item.symbol));
+        }
+        if (refs.titleEl.textContent !== item.title) refs.titleEl.textContent = item.title;
+        if (refs.metaEl.textContent !== item.meta) refs.metaEl.textContent = item.meta;
+      },
     });
-    for (const child of [...nowList.children]) {
-      if (!nextNodes.includes(child)) child.remove();
-    }
-    for (let i = 0; i < nextNodes.length; i++) {
-      if (nowList.children[i] !== nextNodes[i]) {
-        nowList.insertBefore(nextNodes[i], nowList.children[i] || null);
-      }
-    }
   }
 
   button.addEventListener('click', () => {

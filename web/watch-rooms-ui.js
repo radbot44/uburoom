@@ -705,71 +705,66 @@ function mount({
     ]);
     if (roster.dataset.signature === signature) return;
     roster.dataset.signature = signature;
-    const focusId = roster.contains(document.activeElement) ? document.activeElement.id : undefined;
     roster.classList.add('room-roster');
     roster.classList.toggle('has-sync', showSync);
     roster.classList.toggle('can-host', canHost);
     roster.classList.toggle('can-kick', canKick);
     const sortedPeople = sortPeople(people, self);
-    const existingRows = new Map(
-      [...roster.querySelectorAll(':scope > .room-person')].map(el => [el.dataset.personId, el]),
-    );
-    const wantedIds = new Set(sortedPeople.map(p => String(p.id)));
-    for (const [id, el] of existingRows) {
-      if (!wantedIds.has(id)) el.remove();
-    }
-    let cursor = roster.firstChild;
-    for (const person of sortedPeople) {
-      const personId = String(person.id);
-      const allowed =
-        person.role !== 'creator' &&
-        !person.passGuest &&
-        (person.explicitHost ? person.id === self || caps.manageHosts : caps.addHosts);
-      const kickable =
-        canKick &&
-        person.present &&
-        person.id !== self &&
-        person.role !== 'creator' &&
-        (person.role !== 'host' || canKickHosts);
-      const answer = humanCheck && person.present && !person.pending ? checkAnswers?.[person.id] : undefined;
-      const showPersonSync = showSync && person.present && !person.pending;
-      const sync =
-        showPersonSync && person.syncQuality && typeof person.syncQuality === 'object'
-          ? person.syncQuality
-          : { status: 'unknown', reason: 'measurements-unavailable', sessions: [] };
-      const personSig = JSON.stringify([
-        person.id,
-        person.name,
-        person.role,
-        person.explicitHost,
-        person.pending,
-        person.provider,
-        person.present,
-        !!person.guest,
-        !!person.passGuest,
-        allowed,
-        kickable,
-        rosterBusy || (inSettings && busy),
-        answer,
-        showPersonSync
-          ? [
-              sync.status,
-              sync.score,
-              sync.level,
-              sync.confidence,
-              sync.reason,
-              sync.lastKnownLevel,
-              sync.issue,
-              sync.sessions?.map(s => [s.score, s.level, s.lastKnownLevel, s.status, s.confidence, s.reason]),
-            ]
-          : null,
-      ]);
-      let row = existingRows.get(personId);
-      if (!row || row.dataset.signature !== personSig) {
-        const nextRow = node('div', null, undefined, 'room-person');
-        nextRow.dataset.personId = personId;
-        nextRow.dataset.signature = personSig;
-        const roleCell = node('span', nextRow, undefined, 'room-roster-role');
+    const controlsDisabled = rosterBusy || (inSettings && busy);
+    const levels = { excellent: 'Excellent', good: 'Good', fair: 'Fair', poor: 'Poor' };
+    const icons = { excellent: 'wifi', good: 'wifi-2', fair: 'wifi-1', poor: 'wifi-0' };
+    controls.reconcileList(roster, sortedPeople, {
+      key: person => String(person.id),
+      create(entry) {
+        const row = node('div', null, undefined, 'room-person');
+        const roleCell = node('span', row, undefined, 'room-roster-role');
+        const nameCell = node('span', row, undefined, 'room-roster-name-cell');
+        const username = node('span', nameCell, '', 'room-roster-name');
+        const roleSmall = inSettings ? node('small', nameCell, '', 'hint') : null;
+        return {
+          el: row,
+          refs: {
+            value,
+            roleCell,
+            roleMode: null,
+            roleActionBtn: null,
+            roleHoverIcon: null,
+            roleStaticGlyph: null,
+            nameCell,
+            username,
+            roleSmall,
+            checkBadge: null,
+            checkStatus: null,
+            qualityBtn: null,
+            qualityIconName: null,
+            kickCell: null,
+            kickBtn: null,
+            kickLabel: null,
+          },
+        };
+      },
+      patch(entry) {
+        const { el: row, item: person, refs } = entry;
+        refs.value = value;
+        const personId = String(person.id);
+        if (row.dataset.personId !== personId) row.dataset.personId = personId;
+        const allowed =
+          person.role !== 'creator' &&
+          !person.passGuest &&
+          (person.explicitHost ? person.id === self || caps.manageHosts : caps.addHosts);
+        const kickable =
+          canKick &&
+          person.present &&
+          person.id !== self &&
+          person.role !== 'creator' &&
+          (person.role !== 'host' || canKickHosts);
+        const answer = humanCheck && person.present && !person.pending ? checkAnswers?.[person.id] : undefined;
+        const showPersonSync = showSync && person.present && !person.pending;
+        const sync =
+          showPersonSync && person.syncQuality && typeof person.syncQuality === 'object'
+            ? person.syncQuality
+            : { status: 'unknown', reason: 'measurements-unavailable', sessions: [] };
+
         const roleName =
           person.role === 'creator'
             ? 'Room Leader'
@@ -786,8 +781,8 @@ function mount({
               : person.guest
                 ? 'user-question'
                 : 'user';
-        roleCell.title = roleName;
-        roleCell.setAttribute('aria-label', roleName);
+        if (refs.roleCell.title !== roleName) refs.roleCell.title = roleName;
+        if (refs.roleCell.getAttribute('aria-label') !== roleName) refs.roleCell.setAttribute('aria-label', roleName);
         if (allowed) {
           const label = person.pending
             ? 'Remove assignment'
@@ -796,42 +791,77 @@ function mount({
                 ? 'Give up host role'
                 : 'Remove host'
               : 'Make host';
-          let action;
-          action = controls.button(document, {
-            label: label + ': ' + person.name,
-            icon: glyph,
-            iconOnly: true,
-            disabled: rosterBusy || (inSettings && busy),
-            action: () => void personAction(person, value, inSettings, false, action),
-          });
-          action.classList.add('room-host-action');
-          if (person.role === 'viewer') {
-            action.classList.add('room-host-promote');
-            const hover = uburoomIcons.icon(document, 'host');
-            hover.classList.add('room-host-hover');
-            action.append(hover);
+          const fullLabel = label + ': ' + person.name;
+          if (refs.roleMode !== 'action' || !refs.roleActionBtn) {
+            const actionBtn = controls.button(document, {
+              label: fullLabel,
+              icon: glyph,
+              iconOnly: true,
+              disabled: controlsDisabled,
+              action: () => void personAction(entry.item, refs.value, inSettings, false, actionBtn),
+            });
+            actionBtn.classList.add('room-host-action');
+            refs.roleCell.replaceChildren(actionBtn);
+            refs.roleActionBtn = actionBtn;
+            refs.roleHoverIcon = null;
+            refs.roleStaticGlyph = null;
+            refs.roleMode = 'action';
+          } else {
+            controls.content(refs.roleActionBtn, { label: fullLabel, icon: glyph, iconOnly: true });
+            refs.roleActionBtn.disabled = controlsDisabled;
           }
-          action.id = (inSettings ? 'room-host-' : 'room-roster-host-') + person.id;
-          roleCell.append(action);
-        } else roleCell.append(uburoomIcons.icon(document, glyph));
-        const nameCell = node('span', nextRow, undefined, 'room-roster-name-cell');
-        const username = node('span', nameCell, person.name, 'room-roster-name');
-        if (inSettings) node('small', nameCell, person.role === 'creator' ? 'Room leader' : roleName, 'hint');
-        if (answer === 'ready' || answer === 'hold') nameCell.append(humanCheckStatus(answer));
-        username.title = person.name;
-        if (person.guest) {
-          username.classList.add('guest-name');
-          username.title += ' · Guest (name not verified)';
-          username.setAttribute('aria-label', username.title);
+          const isPromote = person.role === 'viewer';
+          refs.roleActionBtn.classList.toggle('room-host-promote', isPromote);
+          if (isPromote) {
+            if (!refs.roleHoverIcon || !refs.roleActionBtn.contains(refs.roleHoverIcon)) {
+              const hover = uburoomIcons.icon(document, 'host');
+              hover.classList.add('room-host-hover');
+              refs.roleActionBtn.append(hover);
+              refs.roleHoverIcon = hover;
+            }
+          } else if (refs.roleHoverIcon) {
+            refs.roleHoverIcon.remove();
+            refs.roleHoverIcon = null;
+          }
+          const actionId = (inSettings ? 'room-host-' : 'room-roster-host-') + person.id;
+          if (refs.roleActionBtn.id !== actionId) refs.roleActionBtn.id = actionId;
+        } else if (refs.roleMode !== 'static' || refs.roleStaticGlyph !== glyph) {
+          refs.roleCell.replaceChildren(uburoomIcons.icon(document, glyph));
+          refs.roleActionBtn = null;
+          refs.roleHoverIcon = null;
+          refs.roleStaticGlyph = glyph;
+          refs.roleMode = 'static';
         }
+
+        if (refs.username.textContent !== person.name) refs.username.textContent = person.name;
+        if (refs.roleSmall) {
+          const smallText = person.role === 'creator' ? 'Room leader' : roleName;
+          if (refs.roleSmall.textContent !== smallText) refs.roleSmall.textContent = smallText;
+        }
+        const wantedCheck = answer === 'ready' || answer === 'hold' ? answer : null;
+        if (wantedCheck !== refs.checkStatus) {
+          refs.checkBadge?.remove();
+          refs.checkBadge = wantedCheck ? humanCheckStatus(wantedCheck) : null;
+          if (refs.checkBadge) refs.nameCell.append(refs.checkBadge);
+          refs.checkStatus = wantedCheck;
+        }
+        let userTitle = person.name;
+        refs.username.classList.toggle('guest-name', !!person.guest);
+        if (person.guest) userTitle += ' · Guest (name not verified)';
         if (person.pending) {
-          username.title += ' · Awaiting ' + (person.provider === 'discord' ? 'Discord' : 'Plex') + ' sign-in';
-          username.setAttribute('aria-label', username.title);
+          userTitle += ' · Awaiting ' + (person.provider === 'discord' ? 'Discord' : 'Plex') + ' sign-in';
         }
+        if (refs.username.title !== userTitle) refs.username.title = userTitle;
+        if (person.guest || person.pending) {
+          if (refs.username.getAttribute('aria-label') !== userTitle) {
+            refs.username.setAttribute('aria-label', userTitle);
+          }
+        } else {
+          refs.username.removeAttribute('aria-label');
+        }
+
         if (showPersonSync) {
           const unmeasured = isUnmeasuredSync(sync);
-          const levels = { excellent: 'Excellent', good: 'Good', fair: 'Fair', poor: 'Poor' };
-          const icons = { excellent: 'wifi', good: 'wifi-2', fair: 'wifi-1', poor: 'wifi-0' };
           const score = Number.isFinite(sync.score) && sync.score >= 0 && sync.score <= 1 ? sync.score : 1;
           const level = sync.level || uburoomSyncQuality.level(score, sync.lastKnownLevel) || 'excellent';
           const sessions = Array.isArray(sync.sessions)
@@ -854,72 +884,102 @@ function mount({
                     : Math.round(score * 100) + '% (' + levels[level] + ')'),
               ];
           const tooltip = scoreLines.join('\n');
-          const quality = node('button', nextRow, undefined, 'room-roster-sync-quality');
-          quality.type = 'button';
-          if (!unmeasured) quality.dataset.quality = level;
-          quality.dataset.confidence =
+          if (!refs.qualityBtn) {
+            const quality = node('button', null, undefined, 'room-roster-sync-quality');
+            quality.type = 'button';
+            quality.setAttribute('aria-haspopup', 'dialog');
+            quality.addEventListener('click', event => {
+              event.stopPropagation();
+              if (activeTelemetryPersonId === entry.item.id) closeTelemetryCard();
+              else renderTelemetryCard(entry.item, quality, refs.value);
+            });
+            refs.nameCell.after(quality);
+            refs.qualityBtn = quality;
+            refs.qualityIconName = null;
+          }
+          const quality = refs.qualityBtn;
+          if (!unmeasured) {
+            if (quality.dataset.quality !== level) quality.dataset.quality = level;
+          } else {
+            delete quality.dataset.quality;
+          }
+          const confidence =
             sync.confidence === 'confident'
               ? 'confident'
               : sync.confidence === 'provisional'
                 ? 'provisional'
                 : 'reduced';
-          quality.title = tooltip;
-          quality.setAttribute('aria-label', 'Sync details for ' + person.name + ': ' + tooltip.replace(/\n/g, ', '));
-          quality.setAttribute('aria-haspopup', 'dialog');
-          quality.setAttribute(
-            'aria-expanded',
-            activeTelemetryPersonId === person.id && activeTelemetryRoster === roster ? 'true' : 'false',
-          );
+          if (quality.dataset.confidence !== confidence) quality.dataset.confidence = confidence;
+          const expanded = activeTelemetryPersonId === person.id && activeTelemetryRoster === roster ? 'true' : 'false';
+          if (quality.getAttribute('aria-expanded') !== expanded) quality.setAttribute('aria-expanded', expanded);
+          const nextTitle = sync.issue ? ISSUE_LABELS[sync.issue] + '\n' + tooltip : tooltip;
+          const nextAria = sync.issue
+            ? 'Sync details for ' + person.name + ': ' + ISSUE_LABELS[sync.issue] + ', ' + tooltip.replace(/\n/g, ', ')
+            : 'Sync details for ' + person.name + ': ' + tooltip.replace(/\n/g, ', ');
           if (sync.issue) {
-            quality.dataset.issue = sync.issue === 'error' ? 'error' : 'warning';
-            quality.title = ISSUE_LABELS[sync.issue] + '\n' + tooltip;
-            quality.setAttribute(
-              'aria-label',
-              'Sync details for ' + person.name + ': ' + ISSUE_LABELS[sync.issue] + ', ' + tooltip.replace(/\n/g, ', '),
-            );
+            const issueKind = sync.issue === 'error' ? 'error' : 'warning';
+            if (quality.dataset.issue !== issueKind) quality.dataset.issue = issueKind;
+          } else {
+            delete quality.dataset.issue;
           }
-          const qualityIcon = uburoomIcons.icon(document, sync.issue ? 'alert-triangle' : icons[level] || 'wifi');
-          qualityIcon.setAttribute('aria-hidden', 'true');
-          quality.append(qualityIcon);
-          quality.addEventListener('click', event => {
-            event.stopPropagation();
-            if (activeTelemetryPersonId === person.id) closeTelemetryCard();
-            else renderTelemetryCard(person, quality, value);
-          });
+          if (quality.title !== nextTitle) quality.title = nextTitle;
+          if (quality.getAttribute('aria-label') !== nextAria) quality.setAttribute('aria-label', nextAria);
+          const iconName = sync.issue ? 'alert-triangle' : icons[level] || 'wifi';
+          if (refs.qualityIconName !== iconName) {
+            const qualityIcon = uburoomIcons.icon(document, iconName);
+            qualityIcon.setAttribute('aria-hidden', 'true');
+            quality.replaceChildren(qualityIcon);
+            refs.qualityIconName = iconName;
+          }
+        } else if (refs.qualityBtn) {
+          refs.qualityBtn.remove();
+          refs.qualityBtn = null;
+          refs.qualityIconName = null;
         }
-        nextRow.classList.toggle('has-kick', !!kickable);
+
+        row.classList.toggle('has-kick', !!kickable);
         if (kickable) {
-          const cell = node('span', nextRow, undefined, 'room-roster-action');
-          let action;
-          action = controls.button(document, {
-            label: 'Kick ' + person.name,
-            icon: 'karate',
-            iconOnly: true,
-            disabled: rosterBusy || (inSettings && busy),
-            action: () => void personAction(person, value, inSettings, true, action),
-          });
-          action.classList.add('watch-header-control');
-          action.id = (inSettings ? 'room-settings-kick-' : 'room-kick-') + person.id;
-          cell.append(action);
+          const kickLabel = 'Kick ' + person.name;
+          if (!refs.kickCell || !refs.kickBtn) {
+            const cell = node('span', row, undefined, 'room-roster-action');
+            const kickBtn = controls.button(document, {
+              label: kickLabel,
+              icon: 'karate',
+              iconOnly: true,
+              disabled: controlsDisabled,
+              action: () => void personAction(entry.item, refs.value, inSettings, true, kickBtn),
+            });
+            kickBtn.classList.add('watch-header-control');
+            cell.append(kickBtn);
+            refs.kickCell = cell;
+            refs.kickBtn = kickBtn;
+            refs.kickLabel = kickLabel;
+          } else {
+            if (refs.kickLabel !== kickLabel) {
+              controls.content(refs.kickBtn, { label: kickLabel, icon: 'karate', iconOnly: true });
+              refs.kickLabel = kickLabel;
+            }
+            refs.kickBtn.disabled = controlsDisabled;
+          }
+          const kickId = (inSettings ? 'room-settings-kick-' : 'room-kick-') + person.id;
+          if (refs.kickBtn.id !== kickId) refs.kickBtn.id = kickId;
+        } else if (refs.kickCell) {
+          refs.kickCell.remove();
+          refs.kickCell = null;
+          refs.kickBtn = null;
+          refs.kickLabel = null;
         }
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          row.replaceWith(nextRow);
+
+        if (activeTelemetryPersonId === person.id && (!activeTelemetryRoster || activeTelemetryRoster === roster)) {
+          const quality = refs.qualityBtn;
+          if (quality) {
+            queueMicrotask(() => {
+              if (activeTelemetryPersonId === person.id) renderTelemetryCard(person, quality, value);
+            });
+          }
         }
-        row = nextRow;
-      }
-      if (row !== cursor) roster.insertBefore(row, cursor);
-      cursor = row.nextSibling;
-      if (activeTelemetryPersonId === person.id && (!activeTelemetryRoster || activeTelemetryRoster === roster)) {
-        const quality = row.querySelector('.room-roster-sync-quality');
-        if (quality) {
-          queueMicrotask(() => {
-            if (activeTelemetryPersonId === person.id) renderTelemetryCard(person, quality, value);
-          });
-        }
-      }
-    }
-    if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+      },
+    });
   }
   function renderSettingsPeople(value, liveState = getState()) {
     if (!value) return;
@@ -1011,60 +1071,18 @@ function mount({
       if (ticket !== savedGeneration || !$('room-dialog').open || busy) return;
       total = result.total;
       const savedContainer = $('saved-rooms');
-      const existingSaved = new Map(
-        [...savedContainer.querySelectorAll(':scope > .saved-room')].map(el => [el.dataset.roomId, el]),
-      );
-      const wantedSaved = new Set(result.rooms.map(r => String(r.id)));
-      for (const [id, el] of existingSaved) {
-        if (!wantedSaved.has(id)) el.remove();
-      }
-      let savedCursor = savedContainer.firstChild;
-      for (const room of result.rooms) {
-        const roomId = String(room.id);
-        const currentRoom = room.active && getState()?.id === room.id;
-        const roomSig = JSON.stringify([
-          room.id,
-          room.name,
-          room.recovering,
-          room.active,
-          room.title,
-          room.position,
-          room.retentionReason,
-          room.lastAccessedAt,
-          room.members,
-          room.maxMembers,
-          currentRoom,
-        ]);
-        let row = existingSaved.get(roomId);
-        if (!row || row.dataset.signature !== roomSig) {
-          const nextRow = node('div', null, undefined, 'saved-room');
-          nextRow.dataset.roomId = roomId;
-          nextRow.dataset.signature = roomSig;
-          const copy = node('div', nextRow);
-          node('strong', copy, room.name);
-          node(
-            'p',
-            copy,
-            (room.recovering ? 'Recovering' : room.active ? 'Open' : 'Closed') +
-              ' · ' +
-              (room.title ? room.title + ' · Paused at ' + format(room.position) : 'No video selected'),
-            'hint',
-          );
-          if (room.retentionReason) node('small', copy, room.retentionReason, 'hint');
-          node(
-            'p',
-            copy,
-            'Last active ' +
-              new Date(room.lastAccessedAt).toLocaleString() +
-              ' · ' +
-              room.members +
-              ' / ' +
-              room.maxMembers +
-              ' people',
-            'hint',
-          );
-          const actions = node('div', nextRow, undefined, 'room-actions');
-          button(actions, currentRoom ? 'Cancel' : room.active ? 'Join' : 'Reopen', async () => {
+      controls.reconcileList(savedContainer, result.rooms, {
+        key: room => String(room.id),
+        create(entry) {
+          const row = node('div', null, undefined, 'saved-room');
+          const copy = node('div', row);
+          const nameEl = node('strong', copy, '');
+          const statusEl = node('p', copy, '', 'hint');
+          const lastActiveEl = node('p', copy, '', 'hint');
+          const actions = node('div', row, undefined, 'room-actions');
+          const primaryBtn = button(actions, 'Reopen', async () => {
+            const room = entry.item;
+            const currentRoom = room.active && getState()?.id === room.id;
             if (currentRoom) {
               $('room-dialog').close('cancel');
               return;
@@ -1095,17 +1113,55 @@ function mount({
           button(actions, 'Settings', () => {
             openedFromSaved = true;
             $('room-dialog').close('settings');
-            void open(room.id);
+            void open(entry.item.id);
           });
-          if (row) {
-            if (savedCursor === row) savedCursor = nextRow;
-            row.replaceWith(nextRow);
+          return {
+            el: row,
+            refs: { nameEl, statusEl, retentionEl: null, lastActiveEl, primaryBtn, primaryLabel: 'Reopen' },
+          };
+        },
+        patch(entry) {
+          const { el: row, item: room, refs } = entry;
+          const roomId = String(room.id);
+          const currentRoom = room.active && getState()?.id === room.id;
+          if (row.dataset.roomId !== roomId) row.dataset.roomId = roomId;
+          if (refs.nameEl.textContent !== room.name) refs.nameEl.textContent = room.name;
+          const statusText =
+            (room.recovering ? 'Recovering' : room.active ? 'Open' : 'Closed') +
+            ' · ' +
+            (room.title ? room.title + ' · Paused at ' + format(room.position) : 'No video selected');
+          if (refs.statusEl.textContent !== statusText) refs.statusEl.textContent = statusText;
+          if (room.retentionReason) {
+            if (!refs.retentionEl) {
+              refs.retentionEl = node('small', null, '', 'hint');
+              refs.statusEl.after(refs.retentionEl);
+            }
+            if (refs.retentionEl.textContent !== room.retentionReason) {
+              refs.retentionEl.textContent = room.retentionReason;
+            }
+          } else if (refs.retentionEl) {
+            refs.retentionEl.remove();
+            refs.retentionEl = null;
           }
-          row = nextRow;
-        }
-        if (row !== savedCursor) savedContainer.insertBefore(row, savedCursor);
-        savedCursor = row.nextSibling;
-      }
+          const lastText =
+            'Last active ' +
+            new Date(room.lastAccessedAt).toLocaleString() +
+            ' · ' +
+            room.members +
+            ' / ' +
+            room.maxMembers +
+            ' people';
+          if (refs.lastActiveEl.textContent !== lastText) refs.lastActiveEl.textContent = lastText;
+          const nextLabel = currentRoom ? 'Cancel' : room.active ? 'Join' : 'Reopen';
+          if (refs.primaryLabel !== nextLabel) {
+            controls.content(refs.primaryBtn, {
+              label: nextLabel,
+              icon: nextLabel === 'Join' ? 'login' : nextLabel === 'Reopen' ? 'reopen' : undefined,
+            });
+            refs.primaryLabel = nextLabel;
+          }
+        },
+      });
       $('room-saved-status').textContent =
         total > 50
           ? offset + 1 + '–' + Math.min(offset + 50, total) + ' of ' + total
@@ -1268,12 +1324,50 @@ function mount({
     searchGeneration = 0,
     searchIndex = -1,
     searchButtons = [];
+  function renderSearchResults(results) {
+    searchButtons = [];
+    controls.reconcileList($('room-person-results'), results, {
+      key: person => (person.userId ? 'u:' + person.userId : 'p:' + person.provider + ':' + person.subject),
+      create(entry) {
+        const control = controls.button(document, {
+          label: '',
+          action: async () => {
+            const person = entry.item;
+            if (busy || person.assigned) return;
+            if (!(await confirmHostAddition(person.name, details))) return;
+            clearSearch();
+            $('room-person-search').value = '';
+            await edit(
+              person.userId
+                ? { action: 'host.add', userId: person.userId }
+                : { action: 'host.pending.add', provider: person.provider, subject: person.subject },
+            );
+          },
+        });
+        control.setAttribute('role', 'option');
+        control.setAttribute('aria-selected', 'false');
+        control.tabIndex = -1;
+        const nameEl = node('strong', control, '');
+        const captionEl = node('small', control, '', 'hint');
+        return { el: control, refs: { nameEl, captionEl } };
+      },
+      patch(entry) {
+        const { el: control, item: person, index, refs } = entry;
+        control.id = 'room-person-result-' + index;
+        control.disabled = !!person.assigned;
+        if (refs.nameEl.textContent !== person.name) refs.nameEl.textContent = person.name;
+        const cap =
+          person.caption + (person.assigned ? ' · Already assigned' : person.host ? ' · Host through All hosts' : '');
+        if (refs.captionEl.textContent !== cap) refs.captionEl.textContent = cap;
+        searchButtons.push(control);
+      },
+    });
+  }
   function clearSearch() {
     clearTimeout(searchTimer);
     searchGeneration++;
     searchIndex = -1;
-    searchButtons = [];
-    $('room-person-results').replaceChildren();
+    renderSearchResults([]);
     $('room-person-search').setAttribute('aria-expanded', 'false');
     $('room-person-search').removeAttribute('aria-activedescendant');
     $('room-person-search-status').textContent = '';
@@ -1298,36 +1392,7 @@ function mount({
         const result = await request('room.people', { roomId: target.id, args: { q: query } });
         if (ticket !== searchGeneration || details?.id !== target.id || !dialog.open || !details.capabilities.addHosts)
           return;
-        for (const [index, person] of result.results.entries()) {
-          const control = button(
-            $('room-person-results'),
-            '',
-            async () => {
-              if (busy || person.assigned) return;
-              if (!(await confirmHostAddition(person.name, details))) return;
-              clearSearch();
-              $('room-person-search').value = '';
-              await edit(
-                person.userId
-                  ? { action: 'host.add', userId: person.userId }
-                  : { action: 'host.pending.add', provider: person.provider, subject: person.subject },
-              );
-            },
-            person.assigned,
-          );
-          control.id = 'room-person-result-' + index;
-          control.setAttribute('role', 'option');
-          control.setAttribute('aria-selected', 'false');
-          control.tabIndex = -1;
-          node('strong', control, person.name);
-          node(
-            'small',
-            control,
-            person.caption + (person.assigned ? ' · Already assigned' : person.host ? ' · Host through All hosts' : ''),
-            'hint',
-          );
-          searchButtons.push(control);
-        }
+        renderSearchResults(result.results);
         $('room-person-search').setAttribute('aria-expanded', String(searchButtons.length > 0));
         $('room-person-search-status').textContent = [
           result.results.length
@@ -1357,20 +1422,21 @@ function mount({
     }
   });
   const permissionControls = new Map();
+  const PERMISSION_GROUPS = Object.entries({
+    Playback: ['playPause', 'seek', 'chooseMedia'],
+    Queue: ['addQueue', 'suggestMedia', 'editQueue', 'autoplay'],
+    'Room tools': ['announce', 'runPolls'],
+    'Room management': ['roomSettings', 'closeRoom', 'deleteRoom', 'addHosts', 'kickParticipants', 'allHosts'],
+    Continuity: ['continueWithoutHost'],
+  });
+  const PERMISSION_ROWS = [
+    { kind: 'header', key: 'header' },
+    ...PERMISSION_GROUPS.flatMap(([group, keys]) => [
+      { kind: 'group', key: 'group:' + group, group },
+      ...keys.map(cap => ({ kind: 'perm', key: 'perm:' + cap, cap })),
+    ]),
+  ];
   function ensurePermissionTable() {
-    if ($('room-permissions').childElementCount > 0 && permissionControls.size > 0) return;
-    permissionControls.clear();
-    $('room-permissions').replaceChildren();
-    const header = node('tr', $('room-permissions'));
-    for (const [label, role] of [
-      ['Permission', ''],
-      ['Host', 'host'],
-      ['Viewer', 'viewer'],
-    ]) {
-      const cell = node('th', header, label);
-      cell.scope = 'col';
-      if (role) cell.dataset.permissionRole = role;
-    }
     function permissionTitle(row, key, label) {
       const cell = node('th', row);
       cell.scope = 'row';
@@ -1387,18 +1453,30 @@ function mount({
       cell.append(handle.element);
       return handle;
     }
-    for (const [group, keys] of Object.entries({
-      Playback: ['playPause', 'seek', 'chooseMedia'],
-      Queue: ['addQueue', 'suggestMedia', 'editQueue', 'autoplay'],
-      'Room tools': ['announce', 'runPolls'],
-      'Room management': ['roomSettings', 'closeRoom', 'deleteRoom', 'addHosts', 'kickParticipants', 'allHosts'],
-      Continuity: ['continueWithoutHost'],
-    })) {
-      const heading = node('th', node('tr', $('room-permissions')), group, 'permission-group');
-      heading.colSpan = 3;
-      for (const key of keys) {
+    controls.reconcileList($('room-permissions'), PERMISSION_ROWS, {
+      key: row => row.key,
+      create(entry) {
+        const spec = entry.item;
+        const row = node('tr', null);
+        if (spec.kind === 'header') {
+          for (const [label, role] of [
+            ['Permission', ''],
+            ['Host', 'host'],
+            ['Viewer', 'viewer'],
+          ]) {
+            const cell = node('th', row, label);
+            cell.scope = 'col';
+            if (role) cell.dataset.permissionRole = role;
+          }
+          return { el: row };
+        }
+        if (spec.kind === 'group') {
+          const heading = node('th', row, spec.group, 'permission-group');
+          heading.colSpan = 3;
+          return { el: row };
+        }
+        const key = spec.cap;
         const label = key === 'allHosts' ? 'Everyone is host' : labels[key];
-        const row = node('tr', $('room-permissions'));
         row.dataset.permissionRow = key;
         permissionTitle(row, key, label);
         if (key === 'allHosts') {
@@ -1414,7 +1492,7 @@ function mount({
           handle.element.id = 'room-all-hosts';
           handle.element.setAttribute('aria-describedby', 'permission-description-allHosts');
           permissionControls.set('allHosts', handle);
-          continue;
+          return { el: row };
         }
         for (const role of ['host', 'viewer']) {
           const cell = node('td', row);
@@ -1433,8 +1511,9 @@ function mount({
           if (descriptions[key]) handle.element.setAttribute('aria-describedby', 'permission-description-' + key);
           permissionControls.set(role + ':' + key, handle);
         }
-      }
-    }
+        return { el: row };
+      },
+    });
   }
   function renderSettings() {
     const value = details;
@@ -1669,7 +1748,8 @@ function mount({
     if (!showManage) {
       box.dataset.signature = '';
       box.replaceChildren();
-      if (!invite) $('room-invited').replaceChildren();
+      if (!invite)
+        controls.reconcileList($('room-invited'), [], { key: p => String(p.id), create: () => ({ el: null }) });
       return;
     }
     const inviteSig = JSON.stringify([
@@ -1759,33 +1839,15 @@ function mount({
       }
       if ($('room-remove-guests')) $('room-remove-guests').disabled = busy;
     }
-    const list = $('room-invited');
-    if (!invite.invited.length) {
-      list.replaceChildren();
-      return;
-    }
-    const existingInvited = new Map(
-      [...list.querySelectorAll(':scope > .room-invited-item')].map(el => [el.dataset.personId, el]),
-    );
-    const wantedInvited = new Set(invite.invited.map(p => String(p.id)));
-    for (const [id, el] of existingInvited) {
-      if (!wantedInvited.has(id)) el.remove();
-    }
-    let invitedCursor = list.firstChild;
-    for (const person of invite.invited) {
-      const personId = String(person.id);
-      const itemSig = JSON.stringify([person.id, person.name]);
-      let item = existingInvited.get(personId);
-      if (!item || item.dataset.signature !== itemSig) {
-        const nextItem = node('div', null, undefined, 'room-invited-item');
-        nextItem.dataset.personId = personId;
-        nextItem.dataset.signature = itemSig;
-        node('strong', node('div', nextItem), person.name);
-        const revoke = node('button', node('div', nextItem, undefined, 'room-actions'), 'Revoke', 'danger-button');
+    controls.reconcileList($('room-invited'), invite.invited || [], {
+      key: person => String(person.id),
+      create(entry) {
+        const item = node('div', null, undefined, 'room-invited-item');
+        const nameEl = node('strong', node('div', item), '');
+        const revoke = node('button', node('div', item, undefined, 'room-actions'), 'Revoke', 'danger-button');
         revoke.type = 'button';
-        revoke.disabled = busy;
-        revoke.setAttribute('aria-label', 'Revoke invite for ' + person.name);
         revoke.addEventListener('click', async () => {
+          const person = entry.item;
           if (
             await confirm(
               'Revoke ' +
@@ -1796,18 +1858,18 @@ function mount({
           )
             void edit({ action: 'invite.revoke', userId: person.id });
         });
-        if (item) {
-          if (invitedCursor === item) invitedCursor = nextItem;
-          item.replaceWith(nextItem);
-        }
-        item = nextItem;
-      } else {
-        const revoke = item.querySelector('button');
-        if (revoke) revoke.disabled = busy;
-      }
-      if (item !== invitedCursor) list.insertBefore(item, invitedCursor);
-      invitedCursor = item.nextSibling;
-    }
+        return { el: item, refs: { nameEl, revoke } };
+      },
+      patch(entry) {
+        const { el: item, item: person, refs } = entry;
+        const personId = String(person.id);
+        if (item.dataset.personId !== personId) item.dataset.personId = personId;
+        if (refs.nameEl.textContent !== person.name) refs.nameEl.textContent = person.name;
+        refs.revoke.disabled = busy;
+        const ariaLabel = 'Revoke invite for ' + person.name;
+        if (refs.revoke.getAttribute('aria-label') !== ariaLabel) refs.revoke.setAttribute('aria-label', ariaLabel);
+      },
+    });
   }
   function selectSection(value) {
     const changedSection = section !== value;

@@ -962,17 +962,44 @@ function mount(
     });
   }
 
-  function art(parent, item) {
-    node('div', parent, undefined, 'queue-row-backdrop').setAttribute('aria-hidden', 'true');
+  function createArt(parent, getItem) {
+    const backdrop = node('div', parent, undefined, 'queue-row-backdrop');
+    backdrop.setAttribute('aria-hidden', 'true');
     const box = node('div', parent, undefined, 'queue-art');
+    box.addEventListener('click', () => {
+      const item = getItem();
+      if (item && openLibraryItem && !isRoomUpload(item) && (item.mediaId || item.id)) openInMedia(item);
+    });
+    return { backdrop, box, artKey: '', img: null };
+  }
+
+  function patchArt(refs, item) {
     const roomFile = isRoomUpload(item);
-    // The poster is a pointer shortcut to the title's link, which stays the keyboard and screen reader route.
-    if (openLibraryItem && !roomFile && (item.mediaId || item.id)) {
-      box.classList.add('queue-art-link');
-      box.title = 'View in library: ' + item.title;
-      box.addEventListener('click', () => openInMedia(item));
+    const canLink = Boolean(openLibraryItem && !roomFile && (item.mediaId || item.id));
+    refs.box.classList.toggle('queue-art-link', canLink);
+    if (canLink) {
+      const nextTitle = 'View in library: ' + item.title;
+      if (refs.box.title !== nextTitle) refs.box.title = nextTitle;
+    } else if (refs.box.title.startsWith('View in library:')) {
+      refs.box.removeAttribute('title');
     }
-    box.append(uburoomIcons.icon(doc, item.type === 'episode' ? 'tv' : 'film'));
+    const artKey = JSON.stringify([
+      item.mediaId || item.id || '',
+      item.type || 'movie',
+      item.serverId || '',
+      item.thumb || '',
+      roomFile,
+    ]);
+    if (refs.artKey === artKey) return;
+    refs.artKey = artKey;
+    if (refs.img && observedImages.has(refs.img)) {
+      imageObserver.unobserve(refs.img);
+      observedImages.delete(refs.img);
+    }
+    refs.img = null;
+    refs.backdrop.style.backgroundImage = '';
+    refs.box.classList.remove('queue-art-fill');
+    refs.box.replaceChildren(uburoomIcons.icon(doc, item.type === 'episode' ? 'tv' : 'film'));
     if (
       roomFile ||
       !artwork ||
@@ -980,21 +1007,64 @@ function mount(
       !/^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(item.mediaId || item.id || '')
     )
       return;
-    const img = node('img', box);
+    const img = node('img', refs.box);
     img.alt = '';
     img.decoding = 'async';
     img.dataset.item = item.mediaId || item.id;
     img.dataset.type = item.type || 'movie';
     if (item.serverId) img.dataset.server = item.serverId;
-    img.addEventListener('load', () => syncPosterFill(box, img, { fillClass: 'queue-art-fill' }));
+    img.addEventListener('load', () => syncPosterFill(refs.box, img, { fillClass: 'queue-art-fill' }));
+    refs.img = img;
     const cached = images.get(img.dataset.item + ':' + img.dataset.type);
     if (cached) {
       img.src = cached;
-      if (img.complete && img.naturalWidth > 0) syncPosterFill(box, img, { fillClass: 'queue-art-fill' });
-      parent.querySelector('.queue-row-backdrop').style.backgroundImage = 'url(' + cached + ')';
+      if (img.complete && img.naturalWidth > 0) syncPosterFill(refs.box, img, { fillClass: 'queue-art-fill' });
+      refs.backdrop.style.backgroundImage = 'url(' + cached + ')';
     } else {
       observedImages.add(img);
       imageObserver.observe(img);
+    }
+  }
+
+  function createTitle(parent, className, getItem) {
+    return { parent, className, getItem, target: null, subtitleEl: null, isLink: null };
+  }
+
+  function patchTitle(refs, item) {
+    const targetId = item.mediaId || item.id;
+    const wantLink = Boolean(openLibraryItem && targetId && !isRoomUpload(item));
+    if (!refs.target || refs.isLink !== wantLink) {
+      const nextTarget = doc.createElement(wantLink ? 'button' : 'strong');
+      nextTarget.className = 'queue-title-link ' + refs.className;
+      if (wantLink) {
+        nextTarget.type = 'button';
+        nextTarget.addEventListener('click', () => {
+          const current = refs.getItem();
+          if (current) openInMedia(current);
+        });
+      }
+      if (refs.target) refs.target.replaceWith(nextTarget);
+      else refs.parent.prepend(nextTarget);
+      refs.target = nextTarget;
+      refs.isLink = wantLink;
+    }
+    const text = item.title || 'Unknown title';
+    if (refs.target.textContent !== text) refs.target.textContent = text;
+    if (wantLink) {
+      const nextTitle = 'View in library: ' + item.title;
+      if (refs.target.title !== nextTitle) refs.target.title = nextTitle;
+    }
+    const subtitle = formatSubtitle(item);
+    if (subtitle) {
+      if (!refs.subtitleEl) {
+        refs.subtitleEl = doc.createElement('p');
+        refs.subtitleEl.className = 'hint queue-entry-subtitle';
+        refs.target.after(refs.subtitleEl);
+      }
+      if (refs.subtitleEl.textContent !== subtitle) refs.subtitleEl.textContent = subtitle;
+    } else if (refs.subtitleEl) {
+      refs.subtitleEl.remove();
+      refs.subtitleEl = null;
     }
   }
 
@@ -1014,23 +1084,6 @@ function mount(
       badge.textContent = String(qLen);
       badge.hidden = qLen === 0;
     }
-  }
-
-  function title(parent, item, className) {
-    const targetId = item.mediaId || item.id;
-    const target = node(
-      openLibraryItem && targetId && !isRoomUpload(item) ? 'button' : 'strong',
-      parent,
-      item.title || 'Unknown title',
-      'queue-title-link ' + className,
-    );
-    if (target.tagName === 'BUTTON') {
-      target.type = 'button';
-      target.title = 'View in library: ' + item.title;
-      target.addEventListener('click', () => openInMedia(item));
-    }
-    const subtitle = formatSubtitle(item);
-    if (subtitle) node('p', parent, subtitle, 'hint queue-entry-subtitle');
   }
 
   function updateViewsVisibility() {
@@ -1077,6 +1130,9 @@ function mount(
     return state;
   }
 
+  let nowPlayingRefs = null;
+  let nowPlayingEmptyBrowse = null;
+
   function renderNowPlaying(state) {
     const target = nowPlayingTarget(state);
     if (currentTargetKey !== target) {
@@ -1092,20 +1148,16 @@ function mount(
     updateViewsVisibility();
     if (empty) {
       delete nowPlayingBox.dataset.entryId;
-      const key = JSON.stringify(['empty', state?.id, state ? !!state.canBrowse : !!getMe?.()]);
-      if (currentKey !== key) {
+      if (currentKey !== 'empty' || !nowPlayingEmptyBrowse) {
+        nowPlayingRefs = null;
         nowPlayingBox.replaceChildren();
         node('p', nowPlayingBox, 'No video selected');
-        const browse = button(
-          nowPlayingBox,
-          'Browse media',
-          'media',
-          () => browseMedia(),
-          !state ? !getMe?.() : !state?.canBrowse,
-        );
+        const browse = button(nowPlayingBox, 'Browse media', 'media', () => browseMedia(), false);
         node('span', browse, 'Browse media');
-        currentKey = key;
+        nowPlayingEmptyBrowse = browse;
+        currentKey = 'empty';
       }
+      nowPlayingEmptyBrowse.disabled = !state ? !getMe?.() : !state?.canBrowse;
       if (centerPending) requestAnimationFrame(() => centerCurrent());
       return;
     }
@@ -1113,39 +1165,30 @@ function mount(
     const item = current || { title: state?.title || 'Nothing currently playing', mediaId: state?.mediaId };
     const duration = current?.duration || state?.state?.duration || 0;
     const position = state?.state?.position ?? current?.position ?? 0;
-    const key = JSON.stringify([
-      target,
-      item.mediaId,
-      item.title,
-      item.thumb,
-      formatSubtitle(item),
-      state?.capabilities?.playPause,
-      state?.capabilities?.editQueue,
-      state?.capabilities?.chooseMedia,
-    ]);
-    if (currentKey !== key) {
-      currentKey = key;
+    if (!nowPlayingRefs || currentKey !== target) {
+      currentKey = target;
+      nowPlayingEmptyBrowse = null;
       nowPlayingBox.replaceChildren();
-      nowPlayingBox.dataset.entryId = current?.id || '';
+      const refs = { target, item };
       const top = node('div', nowPlayingBox, undefined, 'queue-now-playing-header');
       node('span', top, 'Now playing', 'queue-section-label');
       const moves = node('div', top, undefined, 'queue-move-actions');
-      action(
+      refs.removeBtn = action(
         moves,
         'Remove current video',
         'close',
-        () => removeCurrent(target, current?.id),
-        !current?.id || !state?.capabilities?.editQueue || !state?.capabilities?.chooseMedia,
+        () => removeCurrent(target, refs.currentId),
+        false,
         'queue-current-remove',
       );
-      art(nowPlayingBox, item);
+      refs.artRefs = createArt(nowPlayingBox, () => refs.item);
       const body = node('div', nowPlayingBox, undefined, 'queue-now-playing-body');
-      title(body, item, 'queue-now-playing-title');
-      node('div', body, '', 'queue-now-playing-meta');
-      const progress = node('progress', body, undefined, 'queue-progress');
-      progress.setAttribute('aria-label', 'Current video progress');
+      refs.meta = node('div', body, '', 'queue-now-playing-meta');
+      refs.progress = node('progress', body, undefined, 'queue-progress');
+      refs.progress.setAttribute('aria-label', 'Current video progress');
+      refs.titleRefs = createTitle(body, 'queue-now-playing-title', () => refs.item);
       const actions = node('div', nowPlayingBox, undefined, 'queue-entry-actions');
-      node('span', actions, '', 'queue-entry-caption queue-playback-state');
+      refs.playbackState = node('span', actions, '', 'queue-entry-caption queue-playback-state');
       const playBtn = button(
         actions,
         'Play',
@@ -1159,10 +1202,11 @@ function mount(
             uburoomPopover.show(playBtn, { text: error.message, state: 'error' });
           }
         },
-        !state?.mediaId || !state?.capabilities?.playPause,
+        false,
         'icon-button quiet queue-current-toggle',
       );
-      action(
+      refs.playBtn = playBtn;
+      refs.skipBtn = action(
         actions,
         'Skip to next video',
         'end',
@@ -1170,24 +1214,33 @@ function mount(
           const latest = requireNowPlaying(target);
           if (latest.hasNext && latest.capabilities?.chooseMedia) return execute({ action: 'media.next' });
         },
-        !state?.hasNext || !state?.capabilities?.chooseMedia,
+        false,
         'queue-current-skip',
       );
+      nowPlayingRefs = refs;
     }
-    nowPlayingBox.querySelector('.queue-playback-state').textContent =
-      current || state?.mediaId ? (state?.state?.paused ? 'Paused' : 'Playing') : '';
-    nowPlayingBox.querySelector('.queue-now-playing-meta').textContent =
-      formatTime(position) + ' / ' + formatTime(duration);
-    const progress = nowPlayingBox.querySelector('progress');
-    progress.max = duration || 1;
-    progress.value = Math.min(position, duration);
-    const toggle = nowPlayingBox.querySelector('.queue-current-toggle');
-    nowPlayingBox.querySelector('.queue-current-skip').disabled = !state?.hasNext || !state?.capabilities?.chooseMedia;
+    nowPlayingRefs.item = item;
+    nowPlayingRefs.currentId = current?.id;
+    nowPlayingBox.dataset.entryId = current?.id || '';
+    nowPlayingRefs.removeBtn.disabled =
+      !current?.id || !state?.capabilities?.editQueue || !state?.capabilities?.chooseMedia;
+    patchArt(nowPlayingRefs.artRefs, item);
+    patchTitle(nowPlayingRefs.titleRefs, item);
+    const playbackLabel = current || state?.mediaId ? (state?.state?.paused ? 'Paused' : 'Playing') : '';
+    if (nowPlayingRefs.playbackState.textContent !== playbackLabel) {
+      nowPlayingRefs.playbackState.textContent = playbackLabel;
+    }
+    const metaText = formatTime(position) + ' / ' + formatTime(duration);
+    if (nowPlayingRefs.meta.textContent !== metaText) nowPlayingRefs.meta.textContent = metaText;
+    nowPlayingRefs.progress.max = duration || 1;
+    nowPlayingRefs.progress.value = Math.min(position, duration);
+    nowPlayingRefs.playBtn.disabled = !state?.mediaId || !state?.capabilities?.playPause;
+    nowPlayingRefs.skipBtn.disabled = !state?.hasNext || !state?.capabilities?.chooseMedia;
     const label = state?.state?.paused ? 'Play' : 'Pause';
-    if (toggle.title !== label) {
-      toggle.title = label;
-      toggle.setAttribute('aria-label', label);
-      toggle.replaceChildren(uburoomIcons.icon(doc, state?.state?.paused ? 'play' : 'pause'));
+    if (nowPlayingRefs.playBtn.title !== label) {
+      nowPlayingRefs.playBtn.title = label;
+      nowPlayingRefs.playBtn.setAttribute('aria-label', label);
+      nowPlayingRefs.playBtn.replaceChildren(uburoomIcons.icon(doc, state?.state?.paused ? 'play' : 'pause'));
     }
     if (centerPending) requestAnimationFrame(() => centerCurrent());
   }
@@ -1221,19 +1274,11 @@ function mount(
     return btn;
   }
 
-  function replaceRowPreservingFocus(row, nextRow) {
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    let focusClass = null;
-    if (active && row.contains(active)) {
-      const classes = [...(active.classList || [])];
-      focusClass = classes.find(c => c.startsWith('queue-action-') || c.startsWith('queue-item-')) || null;
-    }
-    row.replaceWith(nextRow);
-    if (focusClass) {
-      const match = nextRow.querySelector('.' + focusClass);
-      const target = match && !match.disabled ? match : nextRow.querySelector('button:not([disabled])') || nextRow;
-      target?.focus?.();
-    }
+  function setPageActionState(btn, baseDisabled, rowStale) {
+    const base = String(Boolean(baseDisabled));
+    if (btn.dataset.baseDisabled !== base) btn.dataset.baseDisabled = base;
+    const disabled = Boolean(baseDisabled || rowStale);
+    if (btn.disabled !== disabled) btn.disabled = disabled;
   }
 
   function syncPageActionStates(state) {
@@ -1355,197 +1400,202 @@ function mount(
       list = node('div', upcomingView, undefined, 'queue-list queue-upcoming-list');
       list.id = 'queue-upcoming-list';
     }
-    const existingRows = new Map(
-      [...list.querySelectorAll(':scope > .queue-entry')].map(el => [el.dataset.entryId, el]),
-    );
-    const wantedIds = new Set(items.map(item => String(item.id)));
     const showAuto = !!(autoNext && items.length >= (currentQueue.total || items.length));
     const autoEntryId = showAuto ? 'auto:' + autoNext.mediaId : null;
-    if (autoEntryId) wantedIds.add(autoEntryId);
-    for (const [id, el] of existingRows) {
-      if (!wantedIds.has(id)) el.remove();
-    }
-    let cursor = list.firstChild;
     const pageStale = !isPageCurrent(state);
     const currentId = state?.queueSummary?.current?.id || '';
     const pageSnapshot = pageTarget('upcoming');
-    items.forEach((item, i) => {
-      const id = String(item.id);
-      const rowStale = pageStale || (!!currentId && id === String(currentId));
-      const skipLabel = i === 0 ? 'Skip to' : 'Skip ' + i + (i === 1 ? ' item to' : ' items to');
-      const sig = JSON.stringify([
-        item.id,
-        item.mediaId,
-        item.title,
-        item.thumb,
-        item.duration,
-        formatSubtitle(item),
-        item.rank,
-        i,
-        currentQueue.total,
-        canEdit,
-        canChoose,
-        skipLabel,
-        pageSnapshot.roomId,
-        pageSnapshot.revision,
-      ]);
-      let row = existingRows.get(id);
-      if (!row || row.dataset.signature !== sig) {
-        const nextRow = node('article', null, undefined, 'queue-entry');
-        nextRow.dataset.entryId = id;
-        nextRow.dataset.signature = sig;
-        nextRow.dataset.stale = String(rowStale);
-        nextRow.classList.toggle('queue-entry-stale', rowStale);
-        const top = node('div', nextRow, undefined, 'queue-entry-top');
+    const canIdlePlay = !state?.mediaId && !state?.queueSummary?.current && !!state?.capabilities?.playPause;
+    const isShuffle = state?.queueSummary?.autoQueue?.mode === 'random';
+    const rows = items.map((item, i) => ({
+      kind: 'item',
+      key: 'item:' + item.id,
+      item,
+      i,
+      pageSnapshot,
+    }));
+    if (showAuto && autoEntryId) {
+      rows.push({
+        kind: 'auto',
+        key: autoEntryId,
+        item: autoNext,
+        i: items.length,
+        pageSnapshot,
+      });
+    }
+    uburoomControls.reconcileList(list, rows, {
+      key: row => row.key,
+      create(entry) {
+        if (entry.item.kind === 'auto') {
+          const row = node('article', null, undefined, 'queue-entry queue-entry-auto');
+          const top = node('div', row, undefined, 'queue-entry-top');
+          node('span', top, 'AUTO', 'queue-rank queue-rank-auto');
+          const moves = node('div', top, undefined, 'queue-move-actions');
+          const pinBtn = action(
+            moves,
+            'Add to queue',
+            'queue',
+            async () => {
+              await mutate('auto.pin');
+              await changed();
+            },
+            false,
+            'queue-action-pin',
+          );
+          const autoSkipBtn = action(
+            moves,
+            'Skip suggestion',
+            'end',
+            async () => {
+              await mutate('auto.skip');
+              await changed();
+            },
+            false,
+            'queue-action-auto-skip',
+          );
+          autoSkipBtn.dataset.icon = 'end';
+          const artRefs = createArt(row, () => entry.item.item);
+          const info = node('div', row, undefined, 'queue-entry-info');
+          const meta = node('span', info, '', 'queue-meta');
+          const titleRefs = createTitle(info, 'queue-entry-title', () => entry.item.item);
+          const actions = node('div', row, undefined, 'queue-entry-actions');
+          node('span', actions, 'Auto-queue', 'queue-entry-caption');
+          const playBtn = action(
+            actions,
+            'Play now',
+            'play',
+            async () => {
+              await mutate('auto.playNow');
+              await changed();
+            },
+            false,
+            'queue-action-play',
+          );
+          const skipBtn = action(
+            actions,
+            'Skip to',
+            'player-track-next',
+            async () => {
+              if (!(currentQueue.items || []).length) await execute({ action: 'media.next' });
+              else {
+                await mutate('auto.playNow', { skipPrevious: true });
+                await changed();
+              }
+            },
+            false,
+            'queue-action-skip',
+          );
+          return { el: row, refs: { kind: 'auto', pinBtn, autoSkipBtn, artRefs, titleRefs, meta, playBtn, skipBtn } };
+        }
+        const row = node('article', null, undefined, 'queue-entry');
+        const top = node('div', row, undefined, 'queue-entry-top');
         node('span', top, '', 'queue-rank');
         const moves = node('div', top, undefined, 'queue-move-actions');
-        pageAction(
+        const upBtn = pageAction(
           moves,
           'Move earlier',
           'up',
-          () => moveItem(item.id, item.rank - 1, pageSnapshot),
-          !canEdit || i === 0,
-          rowStale,
+          () => moveItem(entry.item.item.id, entry.item.item.rank - 1, entry.item.pageSnapshot),
+          false,
+          false,
           'queue-action-up',
         );
-        pageAction(
+        const downBtn = pageAction(
           moves,
           'Move later',
           'down',
-          () => moveItem(item.id, item.rank + 1, pageSnapshot),
-          !canEdit || item.rank === currentQueue.total - 1,
-          rowStale,
+          () => moveItem(entry.item.item.id, entry.item.item.rank + 1, entry.item.pageSnapshot),
+          false,
+          false,
           'queue-action-down',
         );
-        pageAction(
+        const removeBtn = pageAction(
           moves,
           'Remove from queue',
           'close',
-          () => removeItem(item.id, pageSnapshot),
-          !canEdit,
-          rowStale,
+          () => removeItem(entry.item.item.id, entry.item.pageSnapshot),
+          false,
+          false,
           'queue-action-remove',
         );
-        art(nextRow, item);
-        const info = node('div', nextRow, undefined, 'queue-entry-info');
-        title(info, item, 'queue-entry-title');
-        node('span', info, formatTime(item.duration), 'queue-meta');
-        const actions = node('div', nextRow, undefined, 'queue-entry-actions');
+        const artRefs = createArt(row, () => entry.item.item);
+        const info = node('div', row, undefined, 'queue-entry-info');
+        const meta = node('span', info, '', 'queue-meta');
+        const titleRefs = createTitle(info, 'queue-entry-title', () => entry.item.item);
+        const actions = node('div', row, undefined, 'queue-entry-actions');
         node('span', actions, 'Queue', 'queue-entry-caption');
-        pageAction(
+        const playBtn = pageAction(
           actions,
           'Play now',
           'play',
-          () => playEntry(item.id, false, pageSnapshot),
-          !canChoose,
-          rowStale,
+          () => playEntry(entry.item.item.id, false, entry.item.pageSnapshot),
+          false,
+          false,
           'queue-action-play',
         );
-        pageAction(
+        const skipBtn = pageAction(
           actions,
-          skipLabel,
+          'Skip to',
           'player-track-next',
-          () => playEntry(item.id, true, pageSnapshot),
-          !canChoose,
-          rowStale,
+          () => playEntry(entry.item.item.id, true, entry.item.pageSnapshot),
+          false,
+          false,
           'queue-action-skip',
         );
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          replaceRowPreservingFocus(row, nextRow);
+        return {
+          el: row,
+          refs: { kind: 'item', upBtn, downBtn, removeBtn, artRefs, titleRefs, meta, playBtn, skipBtn },
+        };
+      },
+      patch(entry) {
+        const { el, refs } = entry;
+        if (refs.kind === 'auto') {
+          const next = entry.item.item;
+          const autoSkipLabel =
+            items.length === 0 ? 'Skip to' : 'Skip ' + items.length + (items.length === 1 ? ' item to' : ' items to');
+          if (el.dataset.entryId !== entry.item.key) el.dataset.entryId = entry.item.key;
+          refs.pinBtn.disabled = !state?.capabilities?.addQueue;
+          refs.autoSkipBtn.disabled = !canEdit;
+          const nextIcon = isShuffle ? 'refresh' : 'end';
+          if (refs.autoSkipBtn.dataset.icon !== nextIcon) {
+            refs.autoSkipBtn.dataset.icon = nextIcon;
+            refs.autoSkipBtn.replaceChildren(uburoomIcons.icon(doc, nextIcon));
+          }
+          patchArt(refs.artRefs, next);
+          patchTitle(refs.titleRefs, next);
+          const durText = formatTime(next.duration);
+          if (refs.meta.textContent !== durText) refs.meta.textContent = durText;
+          refs.playBtn.disabled = !canChoose && !canIdlePlay;
+          refs.skipBtn.disabled = !canChoose;
+          if (refs.skipBtn.title !== autoSkipLabel) {
+            refs.skipBtn.title = autoSkipLabel;
+            refs.skipBtn.setAttribute('aria-label', autoSkipLabel);
+          }
+          return;
         }
-        row = nextRow;
-      }
-      if (row !== cursor) list.insertBefore(row, cursor);
-      cursor = row.nextSibling;
+        const item = entry.item.item;
+        const i = entry.item.i;
+        const id = String(item.id);
+        const rowStale = pageStale || (!!currentId && id === String(currentId));
+        const skipLabel = i === 0 ? 'Skip to' : 'Skip ' + i + (i === 1 ? ' item to' : ' items to');
+        if (el.dataset.entryId !== id) el.dataset.entryId = id;
+        if (el.dataset.stale !== String(rowStale)) el.dataset.stale = String(rowStale);
+        el.classList.toggle('queue-entry-stale', rowStale);
+        setPageActionState(refs.upBtn, !canEdit || i === 0, rowStale);
+        setPageActionState(refs.downBtn, !canEdit || item.rank === currentQueue.total - 1, rowStale);
+        setPageActionState(refs.removeBtn, !canEdit, rowStale);
+        patchArt(refs.artRefs, item);
+        patchTitle(refs.titleRefs, item);
+        const durText = formatTime(item.duration);
+        if (refs.meta.textContent !== durText) refs.meta.textContent = durText;
+        setPageActionState(refs.playBtn, !canChoose, rowStale);
+        setPageActionState(refs.skipBtn, !canChoose, rowStale);
+        if (refs.skipBtn.title !== skipLabel) {
+          refs.skipBtn.title = skipLabel;
+          refs.skipBtn.setAttribute('aria-label', skipLabel);
+        }
+      },
     });
-    if (showAuto && autoEntryId) {
-      const canIdlePlay = !state?.mediaId && !state?.queueSummary?.current && !!state?.capabilities?.playPause;
-      const isShuffle = state?.queueSummary?.autoQueue?.mode === 'random';
-      const autoSkipLabel =
-        items.length === 0 ? 'Skip to' : 'Skip ' + items.length + (items.length === 1 ? ' item to' : ' items to');
-      const sig = JSON.stringify([
-        autoEntryId,
-        autoNext.title,
-        autoNext.thumb,
-        autoNext.duration,
-        formatSubtitle(autoNext),
-        !!state?.capabilities?.addQueue,
-        canEdit,
-        canChoose,
-        canIdlePlay,
-        isShuffle,
-        autoSkipLabel,
-      ]);
-      let row = existingRows.get(autoEntryId);
-      if (!row || row.dataset.signature !== sig) {
-        const nextRow = node('article', null, undefined, 'queue-entry queue-entry-auto');
-        nextRow.dataset.entryId = autoEntryId;
-        nextRow.dataset.signature = sig;
-        const top = node('div', nextRow, undefined, 'queue-entry-top');
-        node('span', top, 'AUTO', 'queue-rank queue-rank-auto');
-        const moves = node('div', top, undefined, 'queue-move-actions');
-        action(
-          moves,
-          'Add to queue',
-          'queue',
-          async () => {
-            await mutate('auto.pin');
-            await changed();
-          },
-          !state?.capabilities?.addQueue,
-          'queue-action-pin',
-        );
-        action(
-          moves,
-          'Skip suggestion',
-          isShuffle ? 'refresh' : 'end',
-          async () => {
-            await mutate('auto.skip');
-            await changed();
-          },
-          !canEdit,
-          'queue-action-auto-skip',
-        );
-        art(nextRow, autoNext);
-        const info = node('div', nextRow, undefined, 'queue-entry-info');
-        title(info, autoNext, 'queue-entry-title');
-        node('span', info, formatTime(autoNext.duration), 'queue-meta');
-        const actions = node('div', nextRow, undefined, 'queue-entry-actions');
-        node('span', actions, 'Auto-queue', 'queue-entry-caption');
-        action(
-          actions,
-          'Play now',
-          'play',
-          async () => {
-            await mutate('auto.playNow');
-            await changed();
-          },
-          !canChoose && !canIdlePlay,
-          'queue-action-play',
-        );
-        action(
-          actions,
-          autoSkipLabel,
-          'player-track-next',
-          async () => {
-            if (!items.length) await execute({ action: 'media.next' });
-            else {
-              await mutate('auto.playNow', { skipPrevious: true });
-              await changed();
-            }
-          },
-          !canChoose,
-          'queue-action-skip',
-        );
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          row.replaceWith(nextRow);
-        }
-        row = nextRow;
-      }
-      if (row !== cursor) list.insertBefore(row, cursor);
-    }
     updateUpcomingTimes();
     let actions = footer.querySelector('.queue-footer-actions');
     if (!actions) actions = node('div', footer, undefined, 'queue-footer-actions watch-control-group');
@@ -1709,98 +1759,94 @@ function mount(
       list = node('div', historyView, undefined, 'queue-list queue-history-list');
       list.id = 'queue-history-list';
     }
-    const existingRows = new Map(
-      [...list.querySelectorAll(':scope > .queue-history-entry')].map(el => [el.dataset.entryId, el]),
-    );
     const reversed = [...items].reverse();
-    const wantedIds = new Set(reversed.map(item => String(item.id)));
-    for (const [id, el] of existingRows) {
-      if (!wantedIds.has(id)) el.remove();
-    }
-    let cursor = list.firstChild;
     const pageStale = !isPageCurrent(state);
     const currentId = state?.queueSummary?.current?.id || '';
     const historySnapshot = pageTarget('history');
-    for (const item of reversed) {
-      const id = String(item.id);
-      const rowStale = pageStale || (!!currentId && id === String(currentId));
-      const outcome = item.outcome || 'interrupted';
-      const sig = JSON.stringify([
-        item.id,
-        item.mediaId,
-        item.title,
-        item.thumb,
-        item.duration,
-        item.position,
-        outcome,
-        formatSubtitle(item),
-        !!state?.capabilities?.editQueue,
-        canChoose,
-        historySnapshot.roomId,
-        historySnapshot.revision,
-      ]);
-      let row = existingRows.get(id);
-      if (!row || row.dataset.signature !== sig) {
-        const nextRow = node('article', null, undefined, 'queue-history-entry');
-        nextRow.dataset.entryId = id;
-        nextRow.dataset.signature = sig;
-        nextRow.dataset.stale = String(rowStale);
-        nextRow.classList.toggle('queue-entry-stale', rowStale);
-        const label = outcome === 'completed' ? 'Completed' : outcome === 'skipped' ? 'Skipped' : 'Stopped';
-        const top = node('div', nextRow, undefined, 'queue-entry-top');
-        const status = node('span', top, undefined, 'queue-history-status queue-rank outcome-' + outcome);
+    const canEditHistory = !!state?.capabilities?.editQueue;
+    uburoomControls.reconcileList(list, reversed, {
+      key: item => String(item.id),
+      create(entry) {
+        const row = node('article', null, undefined, 'queue-history-entry');
+        const top = node('div', row, undefined, 'queue-entry-top');
+        const status = node('span', top, undefined, 'queue-history-status queue-rank');
+        const outcomeLabel = node('span', status, '', 'queue-outcome-label');
         const moves = node('div', top, undefined, 'queue-move-actions');
-        pageAction(
+        const removeBtn = pageAction(
           moves,
           'Remove from history',
           'close',
-          () => removeItem(item.id, historySnapshot),
-          !state?.capabilities?.editQueue,
-          rowStale,
+          () => removeItem(entry.item.id, entry.refs.snapshot),
+          false,
+          false,
           'queue-action-remove',
         );
-        status.title = label;
-        node('span', status, label.toUpperCase(), 'queue-outcome-label');
-        art(nextRow, item);
-        const info = node('div', nextRow, undefined, 'queue-entry-info');
-        title(info, item, 'queue-entry-title');
-        node(
-          'span',
-          info,
-          outcome === 'completed'
-            ? formatTime(item.duration)
-            : formatTime(item.position) + ' / ' + formatTime(item.duration),
-          'queue-meta',
-        );
-        const actions = node('div', nextRow, undefined, 'queue-entry-actions');
+        const artRefs = createArt(row, () => entry.item);
+        const info = node('div', row, undefined, 'queue-entry-info');
+        const meta = node('span', info, '', 'queue-meta');
+        const titleRefs = createTitle(info, 'queue-entry-title', () => entry.item);
+        const actions = node('div', row, undefined, 'queue-entry-actions');
         node('span', actions, 'History', 'queue-entry-caption');
-        pageAction(
+        const goBackBtn = pageAction(
           actions,
           'Restart from here',
           'player-track-prev',
-          () => replayHistory(item.id, true, true, historySnapshot),
-          !canChoose,
-          rowStale,
+          () => replayHistory(entry.item.id, true, true, entry.refs.snapshot),
+          false,
+          false,
           'queue-item-go-back',
         );
-        pageAction(
+        const restartBtn = pageAction(
           actions,
           'Restart now',
           'rotate-clockwise',
-          () => replayHistory(item.id, false, false, historySnapshot),
-          !canChoose,
-          rowStale,
+          () => replayHistory(entry.item.id, false, false, entry.refs.snapshot),
+          false,
+          false,
           'queue-item-restart',
         );
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          replaceRowPreservingFocus(row, nextRow);
-        }
-        row = nextRow;
-      }
-      if (row !== cursor) list.insertBefore(row, cursor);
-      cursor = row.nextSibling;
-    }
+        return {
+          el: row,
+          refs: {
+            snapshot: historySnapshot,
+            status,
+            outcomeLabel,
+            removeBtn,
+            artRefs,
+            titleRefs,
+            meta,
+            goBackBtn,
+            restartBtn,
+          },
+        };
+      },
+      patch(entry) {
+        const { el, item, refs } = entry;
+        refs.snapshot = historySnapshot;
+        const id = String(item.id);
+        const rowStale = pageStale || (!!currentId && id === String(currentId));
+        const outcome = item.outcome || 'interrupted';
+        const label = outcome === 'completed' ? 'Completed' : outcome === 'skipped' ? 'Skipped' : 'Stopped';
+        if (el.dataset.entryId !== id) el.dataset.entryId = id;
+        if (el.dataset.stale !== String(rowStale)) el.dataset.stale = String(rowStale);
+        el.classList.toggle('queue-entry-stale', rowStale);
+        const statusClass = 'queue-history-status queue-rank outcome-' + outcome;
+        if (refs.status.className !== statusClass) refs.status.className = statusClass;
+        if (refs.status.title !== label) refs.status.title = label;
+        const upperLabel = label.toUpperCase();
+        if (refs.outcomeLabel.textContent !== upperLabel) refs.outcomeLabel.textContent = upperLabel;
+        setPageActionState(refs.removeBtn, !canEditHistory, rowStale);
+        patchArt(refs.artRefs, item);
+        patchTitle(refs.titleRefs, item);
+        const metaText =
+          outcome === 'completed'
+            ? formatTime(item.duration)
+            : formatTime(item.position) + ' / ' + formatTime(item.duration);
+        if (refs.meta.textContent !== metaText) refs.meta.textContent = metaText;
+        setPageActionState(refs.goBackBtn, !canChoose, rowStale);
+        setPageActionState(refs.restartBtn, !canChoose, rowStale);
+      },
+    });
   }
 
   function renderTab() {
@@ -2191,93 +2237,92 @@ function mount(
     suggestionsToggle.title = suggestionsExpanded ? 'Hide suggestions' : 'Show suggestions';
     suggestionsPollBtn.hidden = !(openPoll && suggestions.length >= 2 && state?.capabilities?.runPolls);
     suggestionsList.hidden = !suggestionsExpanded;
-    if (!suggestionsExpanded) {
-      suggestionsList.replaceChildren();
-    } else {
-      const existingRows = new Map(
-        [...suggestionsList.querySelectorAll(':scope > .queue-entry-suggestion')].map(el => [
-          el.dataset.suggestionId,
-          el,
-        ]),
-      );
-      const wantedIds = new Set(suggestions.map(entry => String(entry.id)));
-      for (const [id, el] of existingRows) {
-        if (!wantedIds.has(id)) el.remove();
-      }
-      let cursor = suggestionsList.firstChild;
-      for (const entry of suggestions) {
-        const id = String(entry.id);
-        const sig = JSON.stringify([entry, state.capabilities]);
-        let row = existingRows.get(id);
-        if (!row || row.dataset.signature !== sig) {
-          const nextRow = suggestionRow(entry, state);
-          nextRow.dataset.signature = sig;
-          if (row) {
-            if (cursor === row) cursor = nextRow;
-            row.replaceWith(nextRow);
-          }
-          row = nextRow;
+    const capabilities = state?.capabilities || {};
+    uburoomControls.reconcileList(suggestionsList, suggestionsExpanded ? suggestions : [], {
+      key: entry => String(entry.id),
+      create(entry) {
+        const row = node('article', null, undefined, 'queue-entry queue-entry-suggestion');
+        const top = node('div', row, undefined, 'queue-entry-top');
+        const supportersEl = node('span', top, '', 'queue-suggestion-supporters');
+        const moves = node('div', top, undefined, 'queue-move-actions');
+        const agreeBtn = action(
+          moves,
+          'Agree with suggestion',
+          'bulb',
+          () => suggestionCommand('agree', entry.item.id, { agree: !entry.item.agreed }),
+          false,
+          'queue-suggestion-agree',
+        );
+        const agreeCount = node('span', agreeBtn, '', 'queue-suggestion-count');
+        const dismissBtn = action(
+          moves,
+          'Dismiss suggestion',
+          'close',
+          () => suggestionCommand('dismiss', entry.item.id),
+          false,
+          'queue-action-remove',
+        );
+        const artRefs = createArt(row, () => entry.item.item || {});
+        const info = node('div', row, undefined, 'queue-entry-info');
+        const meta = node('span', info, '', 'queue-meta');
+        const titleRefs = createTitle(info, 'queue-entry-title', () => entry.item.item || {});
+        const actions = node('div', row, undefined, 'queue-entry-actions');
+        node('span', actions, 'Suggestion', 'queue-entry-caption');
+        const acceptBtn = action(
+          actions,
+          'Add to queue',
+          'queue',
+          () => suggestionCommand('accept', entry.item.id),
+          false,
+          'queue-action-pin',
+        );
+        const playBtn = action(
+          actions,
+          'Play now',
+          'play',
+          () => suggestionCommand('playNow', entry.item.id),
+          false,
+          'queue-action-play',
+        );
+        return {
+          el: row,
+          refs: { supportersEl, agreeBtn, agreeCount, dismissBtn, artRefs, titleRefs, meta, acceptBtn, playBtn },
+        };
+      },
+      patch(entry) {
+        const { el, refs } = entry;
+        const suggestion = entry.item;
+        const item = suggestion.item || {};
+        if (el.dataset.suggestionId !== String(suggestion.id)) el.dataset.suggestionId = String(suggestion.id);
+        const supText = supportersText(suggestion.supporters);
+        if (refs.supportersEl.textContent !== supText) refs.supportersEl.textContent = supText;
+        const count = suggestion.supporters.length;
+        const agreeLabel = suggestion.agreed
+          ? count === 1
+            ? 'Withdraw suggestion'
+            : 'Stop agreeing'
+          : 'Agree with suggestion';
+        const fullAgreeLabel = agreeLabel + ' (' + count + (count === 1 ? ' agrees)' : ' agree)');
+        refs.agreeBtn.disabled = !capabilities.suggestMedia;
+        if (refs.agreeBtn.title !== agreeLabel) refs.agreeBtn.title = agreeLabel;
+        if (refs.agreeBtn.getAttribute('aria-pressed') !== String(!!suggestion.agreed)) {
+          refs.agreeBtn.setAttribute('aria-pressed', String(!!suggestion.agreed));
         }
-        if (row !== cursor) suggestionsList.insertBefore(row, cursor);
-        cursor = row.nextSibling;
-      }
-    }
+        if (refs.agreeBtn.getAttribute('aria-label') !== fullAgreeLabel) {
+          refs.agreeBtn.setAttribute('aria-label', fullAgreeLabel);
+        }
+        if (refs.agreeCount.textContent !== String(count)) refs.agreeCount.textContent = String(count);
+        refs.dismissBtn.disabled = !capabilities.addQueue;
+        patchArt(refs.artRefs, item);
+        patchTitle(refs.titleRefs, item);
+        const durText = formatTime(item.duration);
+        if (refs.meta.textContent !== durText) refs.meta.textContent = durText;
+        refs.acceptBtn.disabled = !capabilities.addQueue;
+        refs.playBtn.disabled = !capabilities.chooseMedia;
+      },
+    });
     updateViewsVisibility();
     if (hadRows !== !suggestionsView.hidden) scheduleNavigation();
-  }
-
-  function suggestionRow(entry, state) {
-    const item = entry.item || {};
-    const capabilities = state.capabilities || {};
-    const row = node('article', null, undefined, 'queue-entry queue-entry-suggestion');
-    row.dataset.suggestionId = entry.id;
-    const top = node('div', row, undefined, 'queue-entry-top');
-    node('span', top, supportersText(entry.supporters), 'queue-suggestion-supporters');
-    const moves = node('div', top, undefined, 'queue-move-actions');
-    const count = entry.supporters.length;
-    const agreeLabel = entry.agreed ? (count === 1 ? 'Withdraw suggestion' : 'Stop agreeing') : 'Agree with suggestion';
-    const agree = action(
-      moves,
-      agreeLabel,
-      'bulb',
-      () => suggestionCommand('agree', entry.id, { agree: !entry.agreed }),
-      !capabilities.suggestMedia,
-      'queue-suggestion-agree',
-    );
-    agree.setAttribute('aria-pressed', String(!!entry.agreed));
-    agree.setAttribute('aria-label', agreeLabel + ' (' + count + (count === 1 ? ' agrees)' : ' agree)'));
-    node('span', agree, String(count), 'queue-suggestion-count');
-    action(
-      moves,
-      'Dismiss suggestion',
-      'close',
-      () => suggestionCommand('dismiss', entry.id),
-      !capabilities.addQueue,
-      'queue-action-remove',
-    );
-    art(row, item);
-    const info = node('div', row, undefined, 'queue-entry-info');
-    title(info, item, 'queue-entry-title');
-    node('span', info, formatTime(item.duration), 'queue-meta');
-    const actions = node('div', row, undefined, 'queue-entry-actions');
-    node('span', actions, 'Suggestion', 'queue-entry-caption');
-    action(
-      actions,
-      'Add to queue',
-      'queue',
-      () => suggestionCommand('accept', entry.id),
-      !capabilities.addQueue,
-      'queue-action-pin',
-    );
-    action(
-      actions,
-      'Play now',
-      'play',
-      () => suggestionCommand('playNow', entry.id),
-      !capabilities.chooseMedia,
-      'queue-action-play',
-    );
-    return row;
   }
 
   function render(queueSummary) {

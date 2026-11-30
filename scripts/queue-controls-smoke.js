@@ -249,7 +249,7 @@ async function queueRefreshRecovery(browser, page, run, until) {
       ...queue.items[0], id:'refresh-item-'+rank, rank, title:'Refresh item '+rank,
     }));
     const probe = globalThis.queueProbe = {
-      reads: [], mode: 'coherent', resyncs: 0,
+      reads: [], mode: 'coherent', resyncs: 0, items,
       snapshot(revision, id = prior.id) {
         state = {...prior, id, queueSummary:{...prior.queueSummary, queueRevision:revision}};
         queueUI.render(state.queueSummary);
@@ -269,7 +269,7 @@ async function queueRefreshRecovery(browser, page, run, until) {
       const queueRevision = revision + (probe.mode === 'ahead' ? 1 :
         probe.mode === 'split' && message.op === 'room.history' ? -1 : 0);
       return message.op === 'room.queue'
-        ? {...queue, items, total:items.length, queueRevision}
+        ? {...queue, items: probe.items, total: probe.items.length, queueRevision}
         : {...history, queueRevision};
     };
     probe.snapshot(probe.base);
@@ -295,7 +295,27 @@ async function queueRefreshRecovery(browser, page, run, until) {
     true,
     'An unchanged render preserves the scrolled queue and focused action, with no reads',
   );
-  await run('queueProbe.mode="split";queueProbe.snapshot(queueProbe.base+1)');
+  // Reorder refresh-item-3 from index 3 to index 1 across a revision bump: DOM node identity and activeElement stay intact.
+  await run(`{
+    const moved = queueProbe.items[3];
+    const reordered = [queueProbe.items[0], moved, queueProbe.items[1], queueProbe.items[2], ...queueProbe.items.slice(4)]
+      .map((item, rank) => ({ ...item, rank }));
+    queueProbe.items = reordered;
+    queueProbe.base += 1;
+    queueProbe.snapshot(queueProbe.base);
+  }`);
+  await until(
+    'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1]?.dataset.entryId === "refresh-item-3"',
+    'Queue reorder reconciled in place',
+  );
+  assert.equal(
+    await run(
+      'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1] === queueProbe.row && queueProbe.focus === document.activeElement && queueProbe.row.contains(queueProbe.focus)',
+    ),
+    true,
+    'Reordering a queue item preserves its <article class="queue-entry"> DOM identity and activeElement',
+  );
+  await run('queueProbe.reads.length=0;queueProbe.mode="split";queueProbe.snapshot(queueProbe.base+1)');
   await until(shown('.queue-sync-retry'), 'Persistent split shows Retry');
   assert.equal(await run('queueProbe.reads.length'), 4, 'Only two page pairs for a persistent mismatch');
   assert.equal(

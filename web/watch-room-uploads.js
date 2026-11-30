@@ -1,4 +1,5 @@
 /* Unified chunked HTTP upload dialog for temporary room uploads and writable folder libraries. */
+import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
@@ -354,78 +355,79 @@ function mount({
     const state = getState?.();
     const items = snapshot.items || [];
     emptyEl.hidden = items.length > 0;
-    const existingRows = new Map(
-      [...listEl.querySelectorAll(':scope > .room-upload-item')].map(el => [el.dataset.uploadId, el]),
-    );
-    const wantedIds = new Set(items.map(item => String(item.id)));
-    for (const [id, el] of existingRows) {
-      if (!wantedIds.has(id)) el.remove();
-    }
-    let cursor = listEl.firstChild;
     const playingId = state?.mediaId;
     const canQueue = Boolean(state?.capabilities?.addQueue);
     const canChoose = Boolean(state?.capabilities?.chooseMedia);
     const disableActions = Boolean(activeUpload || actionBusy);
 
-    for (const item of items) {
-      const id = String(item.id);
-      const isPlaying = playingId === id || Boolean(item.playing);
-      const isQueued = Boolean(item.queued);
-      const metaText = [formatDuration(item.duration), formatBytes(item.sizeBytes), formatRemaining(item.expiresAt)]
-        .filter(Boolean)
-        .join(' · ');
-      const sig = JSON.stringify([id, item.title, metaText, isPlaying, isQueued, canQueue, canChoose, disableActions]);
-      let row = existingRows.get(id);
-      if (!row || row.dataset.signature !== sig) {
-        const nextRow = node('article', null, undefined, 'room-upload-item');
-        nextRow.dataset.uploadId = id;
-        nextRow.dataset.signature = sig;
-
-        const info = node('div', nextRow, undefined, 'room-upload-item-info');
+    uburoomControls.reconcileList(listEl, items, {
+      key: item => String(item.id),
+      create(entry) {
+        const row = node('article', null, undefined, 'room-upload-item');
+        const info = node('div', row, undefined, 'room-upload-item-info');
         const titleRow = node('div', info, undefined, 'room-upload-item-title-row');
-        node('strong', titleRow, item.title, 'room-upload-item-title');
-        if (isPlaying) node('span', titleRow, 'Playing', 'room-upload-playing-badge');
-        node('span', info, metaText, 'hint room-upload-item-meta');
+        const titleNode = node('strong', titleRow, '', 'room-upload-item-title');
+        const metaNode = node('span', info, '', 'hint room-upload-item-meta');
 
-        const actions = node('div', nextRow, undefined, 'room-upload-item-actions');
+        const actions = node('div', row, undefined, 'room-upload-item-actions');
         const queueBtn = node('button', actions, undefined, 'quiet');
         queueBtn.type = 'button';
         queueBtn.dataset.action = 'queue';
-        queueBtn.disabled = disableActions || !canQueue;
         queueBtn.append(uburoomIcons.icon(doc, 'queue'));
         node('span', queueBtn, 'Add to queue');
-        queueBtn.addEventListener('click', () => void handleAddToQueue(queuePayload(item), queueBtn));
+        queueBtn.addEventListener('click', () => void handleAddToQueue(queuePayload(entry.item), queueBtn));
 
         const playBtn = node('button', actions, undefined, 'primary');
         playBtn.type = 'button';
         playBtn.dataset.action = 'play';
-        playBtn.disabled = disableActions || !canChoose;
         playBtn.append(uburoomIcons.icon(doc, 'play'));
         node('span', playBtn, 'Play now');
-        playBtn.addEventListener('click', () => void handlePlayNow(queuePayload(item), playBtn));
+        playBtn.addEventListener('click', () => void handlePlayNow(queuePayload(entry.item), playBtn));
 
         const removeBtn = node('button', actions, undefined, 'icon-button');
         removeBtn.type = 'button';
         removeBtn.dataset.action = 'remove';
-        removeBtn.setAttribute('aria-label', 'Remove ' + item.title);
-        removeBtn.title = isPlaying
+        removeBtn.append(uburoomIcons.icon(doc, 'trash'));
+        removeBtn.addEventListener('click', () => void handleRemove(entry.item, removeBtn));
+
+        return {
+          el: row,
+          refs: { titleRow, titleNode, playingBadge: null, metaNode, queueBtn, playBtn, removeBtn },
+        };
+      },
+      patch(entry) {
+        const { el: row, item, refs } = entry;
+        const id = String(item.id);
+        const isPlaying = playingId === id || Boolean(item.playing);
+        const isQueued = Boolean(item.queued);
+        const metaText = [formatDuration(item.duration), formatBytes(item.sizeBytes), formatRemaining(item.expiresAt)]
+          .filter(Boolean)
+          .join(' · ');
+        if (row.dataset.uploadId !== id) row.dataset.uploadId = id;
+        if (refs.titleNode.textContent !== item.title) refs.titleNode.textContent = item.title;
+        if (isPlaying) {
+          if (!refs.playingBadge)
+            refs.playingBadge = node('span', refs.titleRow, 'Playing', 'room-upload-playing-badge');
+        } else if (refs.playingBadge) {
+          refs.playingBadge.remove();
+          refs.playingBadge = null;
+        }
+        if (refs.metaNode.textContent !== metaText) refs.metaNode.textContent = metaText;
+        refs.queueBtn.disabled = disableActions || !canQueue;
+        refs.playBtn.disabled = disableActions || !canChoose;
+        const removeAria = 'Remove ' + item.title;
+        if (refs.removeBtn.getAttribute('aria-label') !== removeAria) {
+          refs.removeBtn.setAttribute('aria-label', removeAria);
+        }
+        const removeTitle = isPlaying
           ? 'Stop playback before removing this file'
           : isQueued
             ? 'Remove this file from the queue before deleting it'
             : 'Remove file';
-        removeBtn.disabled = disableActions || isPlaying || isQueued;
-        removeBtn.append(uburoomIcons.icon(doc, 'trash'));
-        removeBtn.addEventListener('click', () => void handleRemove(item, removeBtn));
-
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          row.replaceWith(nextRow);
-        }
-        row = nextRow;
-      }
-      if (row !== cursor) listEl.insertBefore(row, cursor);
-      cursor = row.nextSibling;
-    }
+        if (refs.removeBtn.title !== removeTitle) refs.removeBtn.title = removeTitle;
+        refs.removeBtn.disabled = disableActions || isPlaying || isQueued;
+      },
+    });
   }
 
   async function fetchTargets() {

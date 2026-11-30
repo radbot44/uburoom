@@ -4,6 +4,7 @@ import * as uburoomIcons from './icons.js';
 const groups = new WeakMap();
 const tablists = new WeakMap();
 const busyStates = new WeakMap();
+const reconciledLists = new WeakMap();
 function content(control, { label, icon, iconOnly = false, responsive }) {
   const doc = typeof control.ownerDocument?.createElementNS === 'function' ? control.ownerDocument : document;
   const isResponsive = responsive !== undefined ? responsive : !!icon && !iconOnly;
@@ -342,4 +343,133 @@ function tabs(tablist, { onSelect, selector = 'button' } = {}) {
   tablists.set(tablist, refresh);
   refresh();
 }
-export { button, content, switchPill, permissionButton, segmented, bindSelect, busy, tabs };
+/**
+ * Keyed DOM list reconciler. Creates each row once per unique key, patches leaf
+ * properties in place on subsequent updates, and moves nodes minimally while
+ * preserving DOM identity and keyboard focus.
+ *
+ * @template T
+ * @template {Record<string, any>} [R=Record<string, any>]
+ * @typedef {{ key: string | number, item: T, index: number, el: any, refs: R }} ReconcileEntry
+ */
+
+/**
+ * @template T
+ * @template {Record<string, any>} [R=Record<string, any>]
+ * @param {any} parent
+ * @param {readonly T[]} items
+ * @param {{
+ *   key: (item: T, index: number) => string | number,
+ *   create: (entry: ReconcileEntry<T, R>) => { el: any, refs?: R },
+ *   patch?: (entry: ReconcileEntry<T, R>) => void,
+ *   remove?: (entry: ReconcileEntry<T, R>) => void,
+ *   empty?: () => any,
+ * }} options
+ */
+function reconcileList(parent, items, { key, create, patch, remove, empty }) {
+  if (!parent) return;
+  let state = reconciledLists.get(parent);
+  if (!state) {
+    state = { entries: new Map(), emptyNode: null };
+    reconciledLists.set(parent, state);
+  }
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) {
+    if (state.entries.size) {
+      for (const entry of state.entries.values()) {
+        remove?.(entry);
+        entry.el?.remove?.();
+      }
+      state.entries.clear();
+    }
+    if (typeof empty === 'function') {
+      const mounted =
+        state.emptyNode &&
+        state.emptyNode.parentNode === parent &&
+        parent.firstChild === state.emptyNode &&
+        !state.emptyNode.nextSibling;
+      if (!mounted) {
+        const placeholder = empty();
+        if (placeholder) {
+          state.emptyNode = placeholder;
+          if (typeof parent.replaceChildren === 'function') parent.replaceChildren(placeholder);
+          else {
+            while (parent.firstChild) parent.firstChild.remove?.();
+            parent.append?.(placeholder);
+          }
+        } else {
+          state.emptyNode = null;
+          if (parent.firstChild) {
+            if (typeof parent.replaceChildren === 'function') parent.replaceChildren();
+            else while (parent.firstChild) parent.firstChild.remove?.();
+          }
+        }
+      }
+    } else {
+      state.emptyNode = null;
+      if (parent.firstChild) {
+        if (typeof parent.replaceChildren === 'function') parent.replaceChildren();
+        else while (parent.firstChild) parent.firstChild.remove?.();
+      }
+    }
+    return;
+  }
+  if (state.emptyNode) {
+    state.emptyNode.remove?.();
+    state.emptyNode = null;
+  }
+  const seen = new Set();
+  const ordered = [];
+  for (let index = 0; index < list.length; index++) {
+    const item = list[index];
+    const id = key(item, index);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ordered.push({ id, item, index });
+  }
+  for (const [id, entry] of [...state.entries.entries()]) {
+    if (!seen.has(id)) {
+      remove?.(entry);
+      entry.el?.remove?.();
+      state.entries.delete(id);
+    }
+  }
+  const doc = parent.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const canMoveBefore =
+    typeof Element !== 'undefined' && parent instanceof Element && typeof parent.moveBefore === 'function';
+  let cursor = parent.firstChild;
+  for (const { id, item, index } of ordered) {
+    let entry = state.entries.get(id);
+    if (!entry) {
+      entry = { key: id, item, index, el: null, refs: undefined };
+      const created = create(entry);
+      entry.el = created.el;
+      entry.refs = created.refs;
+      state.entries.set(id, entry);
+    }
+    entry.item = item;
+    entry.index = index;
+    patch?.(entry);
+    const el = entry.el;
+    if (!el) continue;
+    if (el === cursor) {
+      cursor = cursor.nextSibling;
+    } else if (canMoveBefore && el.parentNode === parent) {
+      parent.moveBefore(el, cursor);
+    } else {
+      const active = doc?.activeElement;
+      const hadFocus = Boolean(active && (active === el || el.contains?.(active)));
+      parent.insertBefore(el, cursor);
+      if (hadFocus && doc?.activeElement !== active) {
+        active.focus?.({ preventScroll: true });
+      }
+    }
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    if (typeof cursor.remove === 'function') cursor.remove();
+    else parent.removeChild?.(cursor);
+    cursor = next;
+  }
+}
+export { button, content, switchPill, permissionButton, segmented, bindSelect, busy, tabs, reconcileList };

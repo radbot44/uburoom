@@ -112,68 +112,62 @@ export function mount(host, deps) {
     ]);
     if (host.dataset.roomList === key) return;
     host.dataset.roomList = key;
-    if (!rooms.length) {
-      if (host.childElementCount !== 1 || !host.firstElementChild?.classList.contains('hint')) {
+    uburoomControls.reconcileList(host, rooms, {
+      key: room => String(room.id),
+      empty: () => {
         const empty = document.createElement('span');
         empty.className = 'hint';
         empty.textContent = 'No active rooms';
-        host.replaceChildren(empty);
-      }
-      return;
-    }
-    const existing = new Map();
-    for (const child of [...host.children]) {
-      const id = child.dataset?.roomId;
-      if (id) existing.set(id, child);
-      else child.remove();
-    }
-    const wanted = new Set(rooms.map(room => String(room.id)));
-    for (const [id, el] of existing) {
-      if (!wanted.has(id)) el.remove();
-    }
-    let cursor = host.firstChild;
-    for (const room of rooms) {
-      const id = String(room.id);
-      const visibilityIcon = room.visibility === 'private' ? 'lock' : 'website';
-      let button = existing.get(id);
-      if (!button) {
-        button = document.createElement('button');
+        return empty;
+      },
+      create(entry) {
+        const button = document.createElement('button');
         button.type = 'button';
-        button.dataset.roomId = id;
-        button.dataset.visibilityIcon = visibilityIcon;
-        const name = document.createElement('span');
-        name.dataset.part = 'name';
-        const count = document.createElement('span');
-        count.dataset.part = 'count';
-        button.append(uburoomIcons.icon(document, visibilityIcon), name, uburoomIcons.icon(document, 'users'), count);
-        button.addEventListener('click', () => join(room.id).catch(error => deps.fail(error.message)));
-      } else if (button.dataset.visibilityIcon !== visibilityIcon) {
-        button.dataset.visibilityIcon = visibilityIcon;
-        button.firstElementChild?.replaceWith(uburoomIcons.icon(document, visibilityIcon));
-      }
-      button.disabled = !!room.locked;
-      const nameEl = button.querySelector('[data-part="name"]');
-      if (nameEl) nameEl.textContent = room.name || room.hostName;
-      const countEl = button.querySelector('[data-part="count"]');
-      if (countEl)
-        countEl.textContent = room.maxMembers ? room.viewers + ' / ' + room.maxMembers : String(room.viewers);
-      button.title = room.locked
-        ? 'Private - No one can join'
-        : room.members?.length
-          ? room.members.join('\n')
-          : 'No viewers yet';
-      button.setAttribute(
-        'aria-label',
-        (room.name || room.hostName) +
+        const visibilityIcon = entry.item.visibility === 'private' ? 'lock' : 'website';
+        const iconEl = uburoomIcons.icon(document, visibilityIcon);
+        const nameEl = document.createElement('span');
+        nameEl.dataset.part = 'name';
+        const countEl = document.createElement('span');
+        countEl.dataset.part = 'count';
+        button.append(iconEl, nameEl, uburoomIcons.icon(document, 'users'), countEl);
+        button.addEventListener('click', () => entry.refs.join(entry.item.id).catch(error => deps.fail(error.message)));
+        return { el: button, refs: { join, iconEl, visibilityIcon, nameEl, countEl } };
+      },
+      patch(entry) {
+        const { el: button, item: room, refs } = entry;
+        refs.join = join;
+        const id = String(room.id);
+        const visibilityIcon = room.visibility === 'private' ? 'lock' : 'website';
+        if (button.dataset.roomId !== id) button.dataset.roomId = id;
+        if (refs.visibilityIcon !== visibilityIcon) {
+          const nextIcon = uburoomIcons.icon(document, visibilityIcon);
+          refs.iconEl.replaceWith(nextIcon);
+          refs.iconEl = nextIcon;
+          refs.visibilityIcon = visibilityIcon;
+        }
+        if (button.dataset.visibilityIcon !== visibilityIcon) button.dataset.visibilityIcon = visibilityIcon;
+        button.disabled = !!room.locked;
+        const nameText = room.name || room.hostName;
+        if (refs.nameEl.textContent !== nameText) refs.nameEl.textContent = nameText;
+        const countText = room.maxMembers ? room.viewers + ' / ' + room.maxMembers : String(room.viewers);
+        if (refs.countEl.textContent !== countText) refs.countEl.textContent = countText;
+        const nextTitle = room.locked
+          ? 'Private - No one can join'
+          : room.members?.length
+            ? room.members.join('\n')
+            : 'No viewers yet';
+        if (button.title !== nextTitle) button.title = nextTitle;
+        const ariaLabel =
+          (room.name || room.hostName) +
           (room.visibility === 'private' ? ', private' : '') +
           ', ' +
           room.viewers +
-          ' viewers',
-      );
-      button.setAttribute('aria-pressed', String(room.id === store.room.selected));
-      if (button !== cursor) host.insertBefore(button, cursor);
-      cursor = button.nextSibling;
-    }
+          ' viewers';
+        if (button.getAttribute('aria-label') !== ariaLabel) button.setAttribute('aria-label', ariaLabel);
+        const pressed = String(room.id === store.room.selected);
+        if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+      },
+    });
   }
   async function refreshRooms() {
     try {
@@ -291,72 +285,36 @@ export function mount(host, deps) {
     ]);
     if (container.dataset.roomList === key) return;
     container.dataset.roomList = key;
-    const focusedRoom = container.contains(document.activeElement)
-      ? document.activeElement.dataset.joinRoom
-      : undefined;
-    if (!rooms.length && container.id !== 'lobby-rooms') {
-      let empty = container.querySelector(':scope > p.hint');
-      if (!empty) {
-        empty = document.createElement('p');
-        empty.className = 'hint';
-        empty.textContent = 'No active rooms. Create a new room or reopen one of yours.';
-      }
-      container.replaceChildren(empty);
-      return;
-    }
-    container.querySelector(':scope > p.hint')?.remove();
-    const existingRows = new Map(
-      [...container.querySelectorAll(':scope > .saved-room')].map(el => [el.dataset.roomId, el]),
-    );
-    const wantedIds = new Set(rooms.map(r => r.id));
-    for (const [id, el] of existingRows) {
-      if (!wantedIds.has(id)) el.remove();
-    }
-    let cursor = container.firstChild;
-    for (const room of rooms) {
-      const rowSig = JSON.stringify([
-        room.id,
-        room.name,
-        room.hostName,
-        room.visibility,
-        room.title,
-        room.viewers,
-        room.maxMembers,
-        room.recovering,
-        room.locked,
-        container.id === 'room-choices' && room.id === store.room.selected,
-      ]);
-      let row = existingRows.get(room.id);
-      if (!row || row.dataset.signature !== rowSig) {
-        const nextRow = document.createElement('div');
-        nextRow.className = 'saved-room';
-        nextRow.dataset.roomId = room.id;
-        nextRow.dataset.signature = rowSig;
+    uburoomControls.reconcileList(container, rooms, {
+      key: room => String(room.id),
+      empty:
+        container.id !== 'lobby-rooms'
+          ? () => {
+              const empty = document.createElement('p');
+              empty.className = 'hint';
+              empty.textContent = 'No active rooms. Create a new room or reopen one of yours.';
+              return empty;
+            }
+          : undefined,
+      create(entry) {
+        const row = document.createElement('div');
+        row.className = 'saved-room';
         const copy = document.createElement('div'),
           name = document.createElement('strong'),
           info = document.createElement('p');
-        name.textContent = room.name || room.hostName;
-        name.prepend(uburoomIcons.icon(document, room.visibility === 'private' ? 'lock' : 'website'));
+        const visibilityIcon = entry.item.visibility === 'private' ? 'lock' : 'website';
+        const iconEl = uburoomIcons.icon(document, visibilityIcon);
+        name.append(iconEl);
         info.className = 'hint';
-        info.textContent =
-          (room.recovering ? 'Recovering · ' : '') +
-          (room.title || 'No video selected') +
-          ' · ' +
-          room.viewers +
-          ' / ' +
-          (room.maxMembers || 20) +
-          ' people';
         copy.append(name, info);
         const actions = document.createElement('div');
         actions.className = 'room-actions';
-        const currentRoom = container.id === 'room-choices' && room.id === store.room.selected;
         const button = document.createElement('button');
+        button.type = 'button';
         button.className = 'quiet';
-        button.dataset.joinRoom = room.id;
-        button.textContent = currentRoom ? 'Cancel' : 'Join';
-        if (!currentRoom) button.prepend(uburoomIcons.icon(document, 'login'));
-        button.disabled = !currentRoom && !!room.locked;
         button.addEventListener('click', async () => {
+          const room = entry.item;
+          const currentRoom = container.id === 'room-choices' && room.id === store.room.selected;
           if (currentRoom) {
             $('room-dialog').close('cancel');
             return;
@@ -374,24 +332,53 @@ export function mount(host, deps) {
             $(container.id === 'lobby-rooms' ? 'lobby-error' : 'room-dialog-error').textContent = error.message;
           } finally {
             store.lobby.creating = false;
-            button.disabled = !!room.locked;
+            button.disabled = !!entry.item.locked;
           }
         });
         actions.append(button);
-        nextRow.append(copy, actions);
-        if (row) {
-          if (cursor === row) cursor = nextRow;
-          row.replaceWith(nextRow);
+        row.append(copy, actions);
+        return {
+          el: row,
+          refs: { name, iconEl, visibilityIcon, nameVal: null, info, button, btnCurrentRoom: null, loginIcon: null },
+        };
+      },
+      patch(entry) {
+        const { el: row, item: room, refs } = entry;
+        const id = String(room.id);
+        if (row.dataset.roomId !== id) row.dataset.roomId = id;
+        const visibilityIcon = room.visibility === 'private' ? 'lock' : 'website';
+        const nameVal = room.name || room.hostName || '';
+        if (refs.visibilityIcon !== visibilityIcon || refs.nameVal !== nameVal) {
+          if (refs.visibilityIcon !== visibilityIcon) {
+            refs.iconEl = uburoomIcons.icon(document, visibilityIcon);
+            refs.visibilityIcon = visibilityIcon;
+          }
+          refs.nameVal = nameVal;
+          refs.name.replaceChildren(refs.iconEl, nameVal);
         }
-        row = nextRow;
-      }
-      if (row !== cursor) container.insertBefore(row, cursor);
-      cursor = row.nextSibling;
-    }
-    if (focusedRoom)
-      [...container.querySelectorAll('button')]
-        .find(button => button.dataset.joinRoom === focusedRoom)
-        ?.focus({ preventScroll: true });
+        const infoText =
+          (room.recovering ? 'Recovering · ' : '') +
+          (room.title || 'No video selected') +
+          ' · ' +
+          room.viewers +
+          ' / ' +
+          (room.maxMembers || 20) +
+          ' people';
+        if (refs.info.textContent !== infoText) refs.info.textContent = infoText;
+        const currentRoom = container.id === 'room-choices' && room.id === store.room.selected;
+        if (refs.button.dataset.joinRoom !== id) refs.button.dataset.joinRoom = id;
+        if (refs.btnCurrentRoom !== currentRoom) {
+          refs.btnCurrentRoom = currentRoom;
+          if (!currentRoom) {
+            refs.loginIcon ??= uburoomIcons.icon(document, 'login');
+            refs.button.replaceChildren(refs.loginIcon, 'Join');
+          } else {
+            refs.button.replaceChildren('Cancel');
+          }
+        }
+        refs.button.disabled = !currentRoom && !!room.locked;
+      },
+    });
   }
   for (const btn of $('room-create-visibility-group')?.querySelectorAll('button') || []) {
     btn.prepend(uburoomIcons.icon(document, btn.dataset.value === 'private' ? 'lock' : 'website'));
@@ -459,7 +446,6 @@ export function mount(host, deps) {
     openedAsNew = section === 'new';
     $('room-dialog-error').textContent = '';
     delete $('room-choices').dataset.roomList;
-    $('room-choices').replaceChildren();
     $('room-name').value = store.lobby.roomNameDraft;
     $('room-create-visibility').value = store.lobby.roomVisibilityDraft;
     $('room-create-preset').value = store.lobby.roomPresetDraft;
