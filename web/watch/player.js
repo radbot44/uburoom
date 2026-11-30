@@ -1,6 +1,7 @@
 import * as uburoom from '../../shared/engine.mjs';
 import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomTiming from '../../shared/sync/timing.mjs';
+import { createRefreshHint } from './refresh-hint.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -70,12 +71,18 @@ export function mount(host, deps) {
     )
       void deps.proxyDirectFile();
   });
+  const refreshHint = createRefreshHint({
+    toasts: deps.toasts,
+    isPlaying: () => !deps.activePlayer.paused() && !store.player.playerWaiting,
+    getPlaybackRate: () => deps.activePlayer.playbackRate(),
+  });
   function watchFrames() {
     if (!deps.surface.supportsFrameCallback()) return;
     const decoder = store.stream.ubuplayer || store.stream.av1;
     store.player.frameCallback = deps.surface.requestFrame((now, metadata) => {
       store.player.videoFrames++;
       deps.grantFrame(decoder);
+      refreshHint.observeFrame(metadata?.mediaTime);
       try {
         const active = deps.activePlayer;
         const timing = deps.time.clock.read(metadata.expectedDisplayTime);
@@ -339,6 +346,7 @@ export function mount(host, deps) {
     store.connection.disconnectExtended = false;
     deps.hideDisconnectToast();
     resetChoppyPlayback(preserveChoppiness);
+    if (!preserveChoppiness) refreshHint.resetContent();
     deps.toasts.dismiss('participant');
     if (reason !== 'state-change') store.player.playerUI?.reset();
     store.player.sync.reset();

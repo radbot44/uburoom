@@ -64,6 +64,7 @@ A watch night is a room with a time on it: every event belongs to one saved room
 - **Original versus converted:** Original means untouched source media. When Original is selected but the output is converted, the option reads Maximum with the output codec and the badge reads `MAX`. Subtitles burned in without being chosen read "Automatic (burned in)" with a status line.
 - **Automatic fallback:** keeps the viewer's selected quality in the controls and shows "Using fallback · <height>p · <Mbps> Mbps" as status with an `FB` badge. Toasts announce switching to fallback and returning. Fallback is a delivery status, not a selectable quality.
 - **Stream swaps:** a quality change keeps the current stream playing, and its last frame on screen, until the new one is ready.
+- **Refresh-rate cadence hint:** during steady playback, uburoom compares the display's measured `requestAnimationFrame` refresh rate against the rendered video frame rate. Only when they do not divide evenly (such as 24 fps video on a 60 Hz display), it shows a one-time, dismissible toast suggesting an even refresh rate (such as 24 Hz or 120 Hz); dismissing it is remembered per browser for that pair.
 
 ## Subtitles and audio
 

@@ -12,6 +12,7 @@ import {
   patchHvccForRawHdrDecode,
   wrapFramePreventingSdrClamp,
 } from './ubuplayer-gpu.js';
+import { nearestVsyncShouldPresent } from './refresh-rate.js';
 
 export {
   computeTonemapUniforms,
@@ -412,6 +413,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let probedReady = false;
   let renderTimer = null;
   let renderingFrame = false;
+  let lastRafTs = 0;
+  const rafDeltas = [];
+  let displayFrameSec = 1 / 60;
   let opChain = Promise.resolve();
   const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -884,11 +888,29 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     });
   }
 
+  function recordRafTimestamp(ts) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return;
+    if (lastRafTs > 0) {
+      const dt = ts - lastRafTs;
+      if (dt >= 2 && dt <= 100) {
+        rafDeltas.push(dt);
+        if (rafDeltas.length > 32) rafDeltas.shift();
+        if (rafDeltas.length >= 8) {
+          const sorted = rafDeltas.slice().sort((a, b) => a - b);
+          const medianMs = sorted[Math.floor(sorted.length * 0.5)];
+          if (medianMs >= 2.5 && medianMs <= 50) displayFrameSec = medianMs / 1000;
+        }
+      }
+    }
+    lastRafTs = ts;
+  }
+
   function scheduleRenderTick(delayMs = 4) {
     if (closed || renderTimer !== null) return;
     if (delayMs === 0 && typeof globalThis.requestAnimationFrame === 'function') {
-      const id = globalThis.requestAnimationFrame(() => {
+      const id = globalThis.requestAnimationFrame(ts => {
         renderTimer = null;
+        recordRafTimestamp(ts);
         void renderStep();
       });
       renderTimer = { kind: 'raf', id };
@@ -960,9 +982,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
     const head = frameQueue[0];
     const leadSec = head.ptsSec - mediaNow;
-    if (firstFramePresented && !clockPaused && leadSec > 0.006) {
-      const waitMs = Math.min(16, Math.max(1, Math.floor((leadSec * 1000) / Math.max(0.5, clockRate))));
-      scheduleRenderTick(waitMs);
+    if (firstFramePresented && !clockPaused && !nearestVsyncShouldPresent({ leadSec, displayFrameSec, clockRate })) {
+      if (typeof globalThis.requestAnimationFrame === 'function' && leadSec <= 0.1) {
+        scheduleRenderTick(0);
+      } else {
+        const waitMs = Math.min(16, Math.max(1, Math.floor((leadSec * 1000) / Math.max(0.5, clockRate))));
+        scheduleRenderTick(waitMs);
+      }
       return;
     }
 
