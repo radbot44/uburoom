@@ -1,6 +1,6 @@
 import * as uburoom from '../../shared/engine.mjs';
 import { uburoomAV1 } from '../watch-av1.js';
-import { UbuPlayer } from '../ubuplayer.js';
+import { UbuPlayer, HttpRangeReader, HybridRangeReader } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomPlayback from '../playback-policy.js';
@@ -283,15 +283,7 @@ export function mount(host, deps) {
         ? store.stream.localFile
         : null;
     if (view.format === 'local' && !localFile) {
-      // Tab reloaded (or UbuPlayer was disabled) while server held local delivery: switch back to room stream cleanly without setting video.src = 'local://selected'.
-      if (view.mediaVersion && !store.stream.localAutoResetVersion?.includes(view.mediaVersion)) {
-        store.stream.localAutoResetVersion = [view.mediaVersion];
-        queueMicrotask(() => {
-          void deps
-            .execute({ action: 'media.delivery.set', args: { mode: 'auto', mediaVersion: view.mediaVersion } })
-            .catch(() => {});
-        });
-      }
+      // Tab reloaded (or UbuPlayer was disabled) while server held local delivery: omit mediaUrl so the player stays idle until applyState resets delivery to auto.
       return { ...view, mediaUrl: undefined };
     }
     if (!localFile && !sidecar) return view;
@@ -380,6 +372,21 @@ export function mount(host, deps) {
       next = deps.fallbackPlayback.receive(next, store.connection.reconnecting);
     }
     next = enrichLocalView(next);
+    if (
+      !local &&
+      next.format === 'local' &&
+      !next.mediaUrl &&
+      next.mediaVersion &&
+      store.stream.localState.autoResetVersion !== next.mediaVersion
+    ) {
+      store.stream.localState.autoResetVersion = next.mediaVersion;
+      const version = next.mediaVersion;
+      queueMicrotask(() => {
+        void deps
+          .execute({ action: 'media.delivery.set', args: { mode: 'auto', mediaVersion: version } })
+          .catch(() => {});
+      });
+    }
     deps.time.clearTimeout(store.connection.disconnectGraceTimer);
     store.connection.disconnectGraceTimer = undefined;
     const wasExtended = store.connection.disconnectExtended;
@@ -497,12 +504,12 @@ export function mount(host, deps) {
       next.mediaVersion &&
       next.format !== 'local' &&
       next.format !== 'youtube-embed' &&
-      store.stream.localAutoCheckedVersion !== next.mediaVersion &&
-      store.stream.localStreamOptOutVersion !== next.mediaVersion &&
+      store.stream.localState.autoCheckedVersion !== next.mediaVersion &&
+      store.stream.localState.optOutVersion !== next.mediaVersion &&
       typeof deps.downloads?.readyFor === 'function' &&
       typeof deps.attachDownloadedFile === 'function'
     ) {
-      store.stream.localAutoCheckedVersion = next.mediaVersion;
+      store.stream.localState.autoCheckedVersion = next.mediaVersion;
       const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
       const rec = deps.downloads.readyFor(serverId, next.mediaId);
       const ubuAllowed = deps.canUseUbuPlayer
@@ -512,7 +519,7 @@ export function mount(host, deps) {
         const version = next.mediaVersion;
         void (async () => {
           const opened = await deps.downloads.openFile(rec);
-          if (store.room.state?.mediaVersion !== version || store.stream.localStreamOptOutVersion === version) return;
+          if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
           if (opened.file) {
             const attached = await deps.attachDownloadedFile(opened.file, version);
             if (attached) {
@@ -561,287 +568,364 @@ export function mount(host, deps) {
       store.stream.av1.switchStream(next.mediaUrl);
     }
     if (changed) {
-      if (!mediaChanged) deps.holdLastFrame();
-      deps.clearPlayer('state-change', !mediaChanged, preserveChoppiness);
-      store.stream.mediaVersion = next.mediaVersion;
-      store.stream.mediaSource = next.mediaUrl;
-      if (next.mediaUrl) {
-        $('stage').classList.remove('ending-active');
-        $('ending-stage').hidden = true;
-        $('empty-stage').hidden = true;
-        if (next.format === 'youtube-embed') {
-          deps.youtube.attach(next);
-        } else if (next.format === 'local') {
+      const buildUbuSource = (view, existingPlayer) => {
+        if (!view.mediaUrl) return null;
+        if (view.format === 'local') {
           const canUbu = deps.canUseUbuPlayer
             ? deps.canUseUbuPlayer({ localFile: true })
             : store.identity.config?.ubuplayer !== false;
-          if (canUbu && store.stream.localFile?.mediaVersion === next.mediaVersion) {
-            const localFile = store.stream.localFile;
-            const prepared = localFile.prepared || null;
-            localFile.prepared = null;
-            const audioChain = deps.ensureAudioProcessingInput?.();
-            const wantHdr = uburoomPlayback.supportsHdrDisplay(undefined, hdrMode());
-            try {
-              store.stream.ubuplayer = deps.surface.attachUbuPlayer(
-                canvas =>
-                  new UbuPlayer(
-                    canvas,
-                    { file: localFile.file, prepared },
-                    deps.expected,
-                    message => {
-                      store.player.playbackError = message;
-                      deps.toasts.show('local-file-error', {
-                        type: 'error',
-                        title: 'Local file playback stopped',
-                        hint: message,
-                        symbol: 'alert-triangle',
-                        persistent: true,
-                        action: {
-                          label: 'Use room stream',
-                          run: () => {
-                            deps.toasts.dismiss('local-file-error');
-                            void deps.useRoomStream?.();
-                          },
-                        },
-                      });
-                    },
-                    {
-                      duration: localFile.probed.duration || next.state?.duration,
-                      volume: (next.state?.volume ?? store.preferences.playerPreferences?.volume ?? 100) / 100,
-                      muted: Boolean(next.state?.muted ?? store.preferences.playerPreferences?.muted),
-                      targetHdr: wantHdr,
-                      peakDetect: store.preferences.playerPreferences?.videoTonemap !== 'static',
-                      debandMode: store.preferences.playerPreferences?.videoDeband || 'auto',
-                      scalingMode: store.preferences.playerPreferences?.videoScaling || 'high',
-                      audioContext: audioChain?.audioContext,
-                      audioDestination: audioChain?.destination,
-                      downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,
-                      audioId: next.tracks?.audioId,
-                      audioMode: store.preferences.playerPreferences?.audioMode || 'normal',
-                      audioOutput: store.preferences.playerPreferences?.audioOutput || 'auto',
-                      onAudioStateChange: () => {
-                        deps.applyAudioMode?.();
-                        deps.renderTracks?.();
-                      },
-                      subtitleId: String(next.tracks?.subtitleId || '').startsWith('local-s-')
-                        ? next.tracks.subtitleId
-                        : null,
-                      onSubtitleInit: subMsg => {
-                        void deps.captions.setLocalSubtitle({
-                          key: `${localFile.key}:${subMsg.subtitleId}`,
-                          format: subMsg.format,
-                          data: subMsg.header,
-                          fonts: subMsg.fonts,
-                          pushStream: subMsg.format === 'pgs',
-                        });
-                      },
-                      onSubtitleReset: () => deps.captions.resetLocalRenderer?.(),
-                      onSubtitleCues: cues => deps.captions.appendLocalCues(cues),
-                      onSubtitleData: (_fmt, bytes) => void deps.captions.appendLocalData(bytes),
-                    },
-                  ),
-              );
-            } finally {
-              prepared?.dispose?.();
-            }
-            deps.watchFrames();
-          }
-        } else {
+          if (!canUbu || store.stream.localFile?.mediaVersion !== view.mediaVersion) return null;
+          const localFile = store.stream.localFile;
+          const prepared = existingPlayer ? null : localFile.prepared || null;
+          if (!existingPlayer) localFile.prepared = null;
+          const audioChain = deps.ensureAudioProcessingInput?.();
+          const wantHdr = uburoomPlayback.supportsHdrDisplay(undefined, hdrMode());
+          return {
+            prepared,
+            input: { file: localFile.file, prepared },
+            onError: message => {
+              store.player.playbackError = message;
+              deps.toasts.show('local-file-error', {
+                type: 'error',
+                title: 'Local file playback stopped',
+                hint: message,
+                symbol: 'alert-triangle',
+                persistent: true,
+                action: {
+                  label: 'Use room stream',
+                  run: () => {
+                    deps.toasts.dismiss('local-file-error');
+                    void deps.useRoomStream?.();
+                  },
+                },
+              });
+            },
+            options: {
+              duration: localFile.probed.duration || view.state?.duration,
+              volume: (view.state?.volume ?? store.preferences.playerPreferences?.volume ?? 100) / 100,
+              muted: Boolean(view.state?.muted ?? store.preferences.playerPreferences?.muted),
+              targetHdr: wantHdr,
+              peakDetect: store.preferences.playerPreferences?.videoTonemap !== 'static',
+              debandMode: store.preferences.playerPreferences?.videoDeband || 'auto',
+              scalingMode: store.preferences.playerPreferences?.videoScaling || 'high',
+              audioContext: audioChain?.audioContext,
+              audioDestination: audioChain?.destination,
+              downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,
+              audioId: view.tracks?.audioId,
+              serverAudioIds: undefined,
+              audioMode: store.preferences.playerPreferences?.audioMode || 'normal',
+              audioOutput: store.preferences.playerPreferences?.audioOutput || 'auto',
+              onAudioStateChange: () => {
+                deps.applyAudioMode?.();
+                deps.renderTracks?.();
+              },
+              subtitleId: String(view.tracks?.subtitleId || '').startsWith('local-s-') ? view.tracks.subtitleId : null,
+              onSubtitleInit: subMsg => {
+                void deps.captions.setLocalSubtitle({
+                  key: `${localFile.key}:${subMsg.subtitleId}`,
+                  format: subMsg.format,
+                  data: subMsg.header,
+                  fonts: subMsg.fonts,
+                  pushStream: subMsg.format === 'pgs',
+                });
+              },
+              onSubtitleReset: () => deps.captions.resetLocalRenderer?.(),
+              onSubtitleCues: cues => deps.captions.appendLocalCues(cues),
+              onSubtitleData: (_fmt, bytes) => void deps.captions.appendLocalData(bytes),
+            },
+          };
+        }
+        if (view.format === 'file') {
           const canUseUbu =
             (deps.canUseUbuPlayer ? deps.canUseUbuPlayer() : uburoomPlayback.supportsUbuPlayer()) &&
-            store.stream.ubuplayerFailed !== next.mediaVersion;
+            store.stream.ubuplayerFailed !== view.mediaVersion;
           const canGpuTonemap =
             canUseUbu && (deps.canGpuTonemap ? deps.canGpuTonemap() : uburoomPlayback.supportsGpuTonemap());
           const ubuCaps = { ubuplayer: canUseUbu, gpuTonemap: canGpuTonemap };
           if (
-            (next.format === 'file' &&
-              uburoomPlayback.needsCompatible(
+            !canUseUbu ||
+            uburoomPlayback.needsCompatible(
+              view,
+              type => deps.video.canPlayType(type),
+              undefined,
+              hdrMode(),
+              ubuCaps,
+            ) ||
+            !uburoomPlayback.needsUbuPlayer(view, type => deps.video.canPlayType(type), undefined, hdrMode(), ubuCaps)
+          ) {
+            return null;
+          }
+          const audioChain = deps.ensureAudioProcessingInput?.();
+          const wantHdr = uburoomPlayback.supportsHdrDisplay(undefined, hdrMode());
+          const serverId = view.mediaServerId || view.queueSummary?.current?.serverId || '';
+          const mediaId = view.mediaId || '';
+          const buildReader = signal => {
+            const http = new HttpRangeReader(view.mediaUrl, {
+              direct: !!view.directDelivery,
+              fileSize: view.deliveryInfo?.fileSize,
+              signal,
+            });
+            if (!serverId || !mediaId || typeof deps.downloads?.readOriginalRange !== 'function') return http;
+            return new HybridRangeReader({
+              fileSize: view.deliveryInfo?.fileSize,
+              getLocalBytes: () => deps.downloads.localBytesFor(serverId, mediaId),
+              readLocal: (start, end) => deps.downloads.readOriginalRange(serverId, mediaId, start, end),
+              fallback: http,
+            });
+          };
+          return {
+            buildReader,
+            input: {
+              url: view.mediaUrl,
+              direct: !!view.directDelivery,
+              fileSize: view.deliveryInfo?.fileSize,
+            },
+            onError: (message, error, playerRef) => {
+              if (store.stream.ubuplayer !== playerRef || store.room.selected !== view.id) return;
+              if (error?.kind === 'direct-failed') {
+                void deps.proxyDirectFile();
+                return;
+              }
+              if (error?.kind === 'grant-expired') {
+                deps.recoverGrant(playerRef, 'ubuplayer');
+                return;
+              }
+              store.stream.ubuplayerFailed = view.mediaVersion;
+              void deps.compatibleFallback(message, error?.kind !== 'codec-unsupported');
+            },
+            options: {
+              duration: view.state?.duration,
+              volume: (view.state?.volume ?? store.preferences.playerPreferences?.volume ?? 100) / 100,
+              muted: Boolean(view.state?.muted ?? store.preferences.playerPreferences?.muted),
+              targetHdr: wantHdr,
+              peakDetect: store.preferences.playerPreferences?.videoTonemap !== 'static',
+              debandMode: store.preferences.playerPreferences?.videoDeband || 'auto',
+              scalingMode: store.preferences.playerPreferences?.videoScaling || 'high',
+              audioContext: audioChain?.audioContext,
+              audioDestination: audioChain?.destination,
+              downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,
+              audioId: view.tracks?.audioId,
+              subtitleId: null,
+              audioMode: store.preferences.playerPreferences?.audioMode || 'normal',
+              audioOutput: store.preferences.playerPreferences?.audioOutput || 'auto',
+              onAudioStateChange: () => {
+                deps.applyAudioMode?.();
+                deps.renderTracks?.();
+              },
+              serverAudioIds: (view.tracks?.audio || []).map(a => a.id),
+            },
+          };
+        }
+        return null;
+      };
+
+      const activeUbu = store.stream.ubuplayer && !store.stream.ubuplayer.destroyed ? store.stream.ubuplayer : null;
+      const inPlaceUbu = activeUbu ? buildUbuSource(next, activeUbu) : null;
+      if (activeUbu && inPlaceUbu) {
+        // Plug-and-play source swap: keep Worker, libav WASM, GPU renderer, and AudioWorklet alive.
+        store.stream.mediaVersion = next.mediaVersion;
+        store.stream.mediaSource = next.mediaUrl;
+        store.player.sync.reset();
+        deps.resetSyncQuality();
+        store.player.observing = false;
+        store.player.observationBreak++;
+        store.player.playerWaiting = false;
+        if (mediaChanged) {
+          deps.captions.reset();
+          store.player.trackActionError = '';
+          deps.setSubtitleLoading(false);
+          deps.toasts.dismiss('subtitle-error');
+          store.player.subtitleErrorNotice = undefined;
+        }
+        $('stage').classList.remove('ending-active');
+        $('ending-stage').hidden = true;
+        $('empty-stage').hidden = true;
+        const swapInput = inPlaceUbu.buildReader
+          ? { ...inPlaceUbu.input, readerFactory: inPlaceUbu.buildReader }
+          : inPlaceUbu.input;
+        void activeUbu
+          .setSource(swapInput, inPlaceUbu.options, (message, error) => inPlaceUbu.onError(message, error, activeUbu))
+          .catch(err => activeUbu.fail(err));
+        deps.watchFrames();
+      } else {
+        if (!mediaChanged) deps.holdLastFrame();
+        deps.clearPlayer('state-change', !mediaChanged, preserveChoppiness);
+        store.stream.mediaVersion = next.mediaVersion;
+        store.stream.mediaSource = next.mediaUrl;
+        if (next.mediaUrl) {
+          $('stage').classList.remove('ending-active');
+          $('ending-stage').hidden = true;
+          $('empty-stage').hidden = true;
+          const freshUbu = buildUbuSource(next, null);
+          if (next.format === 'youtube-embed') {
+            deps.youtube.attach(next);
+          } else if (freshUbu) {
+            try {
+              const decoder = deps.surface.attachUbuPlayer(canvas => {
+                let player;
+                const input = freshUbu.buildReader
+                  ? { ...freshUbu.input, readerFactory: freshUbu.buildReader }
+                  : freshUbu.input;
+                player = new UbuPlayer(
+                  canvas,
+                  input,
+                  deps.expected,
+                  (message, error) => freshUbu.onError(message, error, player),
+                  freshUbu.options,
+                );
+                return player;
+              });
+              store.stream.ubuplayer = decoder;
+            } finally {
+              freshUbu.prepared?.dispose?.();
+            }
+            deps.watchFrames();
+          } else if (next.format !== 'local') {
+            const canUseUbu =
+              (deps.canUseUbuPlayer ? deps.canUseUbuPlayer() : uburoomPlayback.supportsUbuPlayer()) &&
+              store.stream.ubuplayerFailed !== next.mediaVersion;
+            const canGpuTonemap =
+              canUseUbu && (deps.canGpuTonemap ? deps.canGpuTonemap() : uburoomPlayback.supportsGpuTonemap());
+            const ubuCaps = { ubuplayer: canUseUbu, gpuTonemap: canGpuTonemap };
+            if (
+              (next.format === 'file' &&
+                uburoomPlayback.needsCompatible(
+                  next,
+                  type => deps.video.canPlayType(type),
+                  undefined,
+                  hdrMode(),
+                  ubuCaps,
+                )) ||
+              (next.format === 'hls' &&
+                uburoomPlayback.needsVideoConversion(next, type => deps.video.canPlayType(type), undefined, hdrMode()))
+            ) {
+              const videoUnsupported = uburoomPlayback.needsVideoConversion(
                 next,
                 type => deps.video.canPlayType(type),
                 undefined,
                 hdrMode(),
-                ubuCaps,
-              )) ||
-            (next.format === 'hls' &&
-              uburoomPlayback.needsVideoConversion(next, type => deps.video.canPlayType(type), undefined, hdrMode()))
-          ) {
-            const videoUnsupported = uburoomPlayback.needsVideoConversion(
-              next,
-              type => deps.video.canPlayType(type),
-              undefined,
-              hdrMode(),
-              next.format === 'file' ? ubuCaps : false,
-            );
-            const reason =
-              next.hdrKind === 'dovi-p5' && videoUnsupported
-                ? 'Dolby Vision Profile 5 is not supported directly by this browser.'
-                : next.hdr && videoUnsupported && hdrMode() === 'sdr'
-                  ? 'SDR chosen in Player settings; converting HDR to SDR.'
-                  : next.hdr && videoUnsupported && !uburoomPlayback.supportsHdrDisplay(undefined, hdrMode())
-                    ? 'HDR Original requires an HDR display; converting to SDR.'
-                    : 'The browser does not support the original codecs.';
-            queueMicrotask(() => {
-              if (store.room.state === next) void deps.compatibleFallback(reason, !videoUnsupported);
-            });
-          } else if (uburoomPlayback.localFormat(next.format)) {
-            // With no other codec to try, giving up ends playback, so ride out a slow
-            // or briefly unavailable source for about 40 seconds instead of 7.
-            const alternatives = uburoomPlayback.fallbackCodecs(
-              store.identity.config.localFormats || ['av1'],
-              new Set([next.format]),
-              mime => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(mime),
-            );
-            try {
-              const decoder = new uburoomAV1(
-                deps.video,
-                next.mediaUrl,
-                deps.expected,
-                (message, error) => {
-                  if (store.stream.av1 !== decoder) return;
-                  if (error?.kind === 'grant-expired') {
-                    deps.recoverGrant(decoder, 'av1');
-                    return;
-                  }
-                  void deps.compatibleFallback(message);
-                },
-                alternatives.length ? 3 : 8,
-                {
-                  cache:
-                    store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined,
-                },
+                next.format === 'file' ? ubuCaps : false,
               );
-              store.stream.av1 = decoder;
-              store.stream.preparedStream = undefined;
-            } catch (error) {
-              void deps.compatibleFallback('Converted WebM transport unavailable: ' + error.message);
-            }
-          } else if (next.format === 'hls' && typeof Hls === 'undefined') {
-            store.stream.mediaVersion = store.stream.mediaSource = undefined;
-            void deps
-              .ensureHls()
-              .then(() => {
-                if (store.room.state === next) applyState(next, true);
-              })
-              .catch(error => deps.fail(error.message));
-          } else if (next.format === 'hls' && Hls.isSupported()) {
-            store.player.sync.prepare({ timeline: true });
-            const config = deps.hlsClientConfig(
-              next,
-              store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined,
-            );
-            store.stream.preparedStream = undefined;
-            const client = (store.stream.hls = new Hls(config));
-            client.on(Hls.Events.ERROR, (_, data) => deps.handleHlsError(client, data));
-            client.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-              if (store.stream.hls !== client) return;
-              const level = client.levels[data.level];
-              // Only declared output metadata, never source dimensions or a guessed
-              // profile/frame rate. Single media playlists commonly lack these.
-              void deps.probePlaybackCapabilities(
-                {
-                  type: 'media-source',
-                  video: {
-                    contentType: `video/mp4; codecs="${level?.videoCodec || ''}"`,
-                    width: level?.width,
-                    height: level?.height,
-                    bitrate: level?.bitrate,
-                    framerate: level?.frameRate,
-                  },
-                },
-                client,
+              const reason =
+                next.hdrKind === 'dovi-p5' && videoUnsupported
+                  ? 'Dolby Vision Profile 5 is not supported directly by this browser.'
+                  : next.hdr && videoUnsupported && hdrMode() === 'sdr'
+                    ? 'SDR chosen in Player settings; converting HDR to SDR.'
+                    : next.hdr && videoUnsupported && !uburoomPlayback.supportsHdrDisplay(undefined, hdrMode())
+                      ? 'HDR Original requires an HDR display; converting to SDR.'
+                      : 'The browser does not support the original codecs.';
+              queueMicrotask(() => {
+                if (store.room.state === next) void deps.compatibleFallback(reason, !videoUnsupported);
+              });
+            } else if (uburoomPlayback.localFormat(next.format)) {
+              // With no other codec to try, giving up ends playback, so ride out a slow
+              // or briefly unavailable source for about 40 seconds instead of 7.
+              const alternatives = uburoomPlayback.fallbackCodecs(
+                store.identity.config.localFormats || ['av1'],
+                new Set([next.format]),
+                mime => typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(mime),
               );
-            });
-            // Finish appending the anchor without requesting segment one before
-            // the target seek; aborting that speculative load adds recovery noise.
-            client.on(Hls.Events.FRAG_LOADED, () => {
-              if (store.stream.hls === client && store.player.sync.timelinePending) client.pauseBuffering();
-            });
-            client.on(Hls.Events.FRAG_BUFFERED, () => deps.handleHlsFragmentBuffered(client));
-            client.on(Hls.Events.BUFFER_FLUSHING, (_, data) => {
-              if (store.stream.hls === client)
-                deps.diagnosticSample('hls-buffer-flushing', { target: data.startOffset, position: data.endOffset });
-            });
-            client.loadSource(next.mediaUrl);
-            client.attachMedia(deps.video);
-            if (next.directHls)
-              store.stream.directStartupTimer = deps.time.setTimeout(() => {
-                if (
-                  store.stream.hls === client &&
-                  store.room.state?.streamVersion === next.streamVersion &&
-                  deps.video.readyState < 2
-                )
-                  void deps.proxyDirectFile();
-              }, 12000);
-          } else if (next.directHls)
-            queueMicrotask(() => {
-              if (store.room.state === next) void deps.proxyDirectFile();
-            });
-          else if (
-            next.format === 'file' &&
-            canUseUbu &&
-            uburoomPlayback.needsUbuPlayer(next, type => deps.video.canPlayType(type), undefined, hdrMode(), ubuCaps)
-          ) {
-            const audioChain = deps.ensureAudioProcessingInput?.();
-            const wantHdr = uburoomPlayback.supportsHdrDisplay(undefined, hdrMode());
-            const decoder = deps.surface.attachUbuPlayer(
-              canvas =>
-                new UbuPlayer(
-                  canvas,
-                  {
-                    url: next.mediaUrl,
-                    direct: !!next.directDelivery,
-                    fileSize: next.deliveryInfo?.fileSize,
-                  },
+              try {
+                const decoder = new uburoomAV1(
+                  deps.video,
+                  next.mediaUrl,
                   deps.expected,
                   (message, error) => {
-                    if (store.stream.ubuplayer !== decoder || store.room.selected !== next.id) return;
-                    if (error?.kind === 'direct-failed') {
-                      void deps.proxyDirectFile();
-                      return;
-                    }
+                    if (store.stream.av1 !== decoder) return;
                     if (error?.kind === 'grant-expired') {
-                      deps.recoverGrant(decoder, 'ubuplayer');
+                      deps.recoverGrant(decoder, 'av1');
                       return;
                     }
-                    store.stream.ubuplayerFailed = next.mediaVersion;
-                    void deps.compatibleFallback(message, error?.kind !== 'codec-unsupported');
+                    void deps.compatibleFallback(message);
                   },
+                  alternatives.length ? 3 : 8,
                   {
-                    duration: next.state?.duration,
-                    volume: (next.state?.volume ?? store.preferences.playerPreferences?.volume ?? 100) / 100,
-                    muted: Boolean(next.state?.muted ?? store.preferences.playerPreferences?.muted),
-                    targetHdr: wantHdr,
-                    peakDetect: store.preferences.playerPreferences?.videoTonemap !== 'static',
-                    debandMode: store.preferences.playerPreferences?.videoDeband || 'auto',
-                    scalingMode: store.preferences.playerPreferences?.videoScaling || 'high',
-                    audioContext: audioChain?.audioContext,
-                    audioDestination: audioChain?.destination,
-                    downstreamAudioLatencySec: audioChain?.downstreamAudioLatencySec || 0,
-                    audioId: next.tracks?.audioId,
-                    audioMode: store.preferences.playerPreferences?.audioMode || 'normal',
-                    audioOutput: store.preferences.playerPreferences?.audioOutput || 'auto',
-                    onAudioStateChange: () => {
-                      deps.applyAudioMode?.();
-                      deps.renderTracks?.();
-                    },
-                    serverAudioIds: (next.tracks?.audio || []).map(a => a.id),
+                    cache:
+                      store.stream.preparedStream?.url === next.mediaUrl
+                        ? store.stream.preparedStream.cache
+                        : undefined,
                   },
-                ),
-            );
-            store.stream.ubuplayer = decoder;
-            deps.watchFrames();
-          } else if (next.directDelivery) {
-            deps.watchFrames();
-            void deps.attachDirectFile(next);
-          } else if (!String(next.mediaUrl).startsWith('local:')) {
-            deps.watchFrames();
-            deps.video.removeAttribute('crossorigin');
-            deps.video.src = next.mediaUrl;
+                );
+                store.stream.av1 = decoder;
+                store.stream.preparedStream = undefined;
+              } catch (error) {
+                void deps.compatibleFallback('Converted WebM transport unavailable: ' + error.message);
+              }
+            } else if (next.format === 'hls' && typeof Hls === 'undefined') {
+              store.stream.mediaVersion = store.stream.mediaSource = undefined;
+              void deps
+                .ensureHls()
+                .then(() => {
+                  if (store.room.state === next) applyState(next, true);
+                })
+                .catch(error => deps.fail(error.message));
+            } else if (next.format === 'hls' && Hls.isSupported()) {
+              store.player.sync.prepare({ timeline: true });
+              const config = deps.hlsClientConfig(
+                next,
+                store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined,
+              );
+              store.stream.preparedStream = undefined;
+              const client = (store.stream.hls = new Hls(config));
+              client.on(Hls.Events.ERROR, (_, data) => deps.handleHlsError(client, data));
+              client.on(Hls.Events.LEVEL_LOADED, (_, data) => {
+                if (store.stream.hls !== client) return;
+                const level = client.levels[data.level];
+                // Only declared output metadata, never source dimensions or a guessed
+                // profile/frame rate. Single media playlists commonly lack these.
+                void deps.probePlaybackCapabilities(
+                  {
+                    type: 'media-source',
+                    video: {
+                      contentType: `video/mp4; codecs="${level?.videoCodec || ''}"`,
+                      width: level?.width,
+                      height: level?.height,
+                      bitrate: level?.bitrate,
+                      framerate: level?.frameRate,
+                    },
+                  },
+                  client,
+                );
+              });
+              // Finish appending the anchor without requesting segment one before
+              // the target seek; aborting that speculative load adds recovery noise.
+              client.on(Hls.Events.FRAG_LOADED, () => {
+                if (store.stream.hls === client && store.player.sync.timelinePending) client.pauseBuffering();
+              });
+              client.on(Hls.Events.FRAG_BUFFERED, () => deps.handleHlsFragmentBuffered(client));
+              client.on(Hls.Events.BUFFER_FLUSHING, (_, data) => {
+                if (store.stream.hls === client)
+                  deps.diagnosticSample('hls-buffer-flushing', { target: data.startOffset, position: data.endOffset });
+              });
+              client.loadSource(next.mediaUrl);
+              client.attachMedia(deps.video);
+              if (next.directHls)
+                store.stream.directStartupTimer = deps.time.setTimeout(() => {
+                  if (
+                    store.stream.hls === client &&
+                    store.room.state?.streamVersion === next.streamVersion &&
+                    deps.video.readyState < 2
+                  )
+                    void deps.proxyDirectFile();
+                }, 12000);
+            } else if (next.directHls)
+              queueMicrotask(() => {
+                if (store.room.state === next) void deps.proxyDirectFile();
+              });
+            else if (next.directDelivery) {
+              deps.watchFrames();
+              void deps.attachDirectFile(next);
+            } else if (!String(next.mediaUrl).startsWith('local:')) {
+              deps.watchFrames();
+              deps.video.removeAttribute('crossorigin');
+              deps.video.src = next.mediaUrl;
+            }
+            if (!store.stream.ubuplayer && (uburoomPlayback.localFormat(next.format) || next.format === 'hls')) {
+              deps.watchFrames();
+            }
+            if (next.format === 'file' && !store.stream.ubuplayer)
+              void deps.probePlaybackCapabilities({ type: 'file' });
           }
-          if (!store.stream.ubuplayer && (uburoomPlayback.localFormat(next.format) || next.format === 'hls')) {
-            deps.watchFrames();
-          }
-          if (next.format === 'file' && !store.stream.ubuplayer) void deps.probePlaybackCapabilities({ type: 'file' });
         }
       }
     }

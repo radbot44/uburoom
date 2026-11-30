@@ -435,7 +435,7 @@ export function mount(host, deps) {
   }
   function leaveLocalPlayback() {
     const state = store.room.state;
-    if (state?.mediaVersion) store.stream.localStreamOptOutVersion = state.mediaVersion;
+    if (state?.mediaVersion) store.stream.localState.optOutVersion = state.mediaVersion;
     rememberLocalFile(undefined);
     abortPendingLocalProbe();
     clearPendingLocalCandidate();

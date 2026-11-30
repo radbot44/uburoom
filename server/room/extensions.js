@@ -100,15 +100,13 @@ module.exports = {
         localCodecs: viewer.localCodecs,
         ubuplayer: viewer.ubuplayer,
         gpuTonemap: viewer.gpuTonemap,
-        clientRemux: viewer.clientRemux,
         delivery: viewer.delivery,
       }),
       /** @type {(saved: any, event: {quality?: string | null, preferences?: any}) => any} */
       admit: (saved, { quality = '720p', preferences = {} }) => {
         const allowUbu = this.ubuplayerEnabled();
         const wantUbu =
-          allowUbu &&
-          Boolean(saved?.ubuplayer ?? preferences.ubuplayer ?? saved?.clientRemux ?? preferences.clientRemux ?? false);
+          allowUbu && Boolean(saved?.ubuplayer ?? preferences.ubuplayer ?? preferences.clientRemux ?? false);
         const wantGpuTonemap = wantUbu && Boolean(saved?.gpuTonemap ?? preferences.gpuTonemap ?? false);
         const savedDelivery =
           saved?.delivery?.mode === 'local' && (allowUbu || saved.delivery.native) ? { ...saved.delivery } : 'stream';
@@ -129,7 +127,6 @@ module.exports = {
           localCodecs: saved?.localCodecs,
           ubuplayer: wantUbu,
           gpuTonemap: wantGpuTonemap,
-          clientRemux: wantUbu,
           delivery: savedDelivery,
         };
       },

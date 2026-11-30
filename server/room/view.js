@@ -257,7 +257,6 @@ module.exports = {
         : 'stream',
       viewer.ubuplayer,
       viewer.gpuTonemap,
-      viewer.clientRemux,
       viewer.directProxyVersion,
       media && viewer.directFileResolved?.media === media ? viewer.directFileResolved.url || '' : '',
       JSON.stringify(viewer.trackChoice),

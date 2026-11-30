@@ -22,7 +22,6 @@ const PERSONAL_KEYS = [
   'localCodecs',
   'ubuplayer',
   'gpuTonemap',
-  'clientRemux',
   'delivery',
   'browserLoginHash',
 ];

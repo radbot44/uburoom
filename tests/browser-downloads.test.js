@@ -318,4 +318,50 @@ describe('browser download runner and storage', () => {
     assert.equal((await store.list()).length, 0);
     assert.equal(removedFsa.length, 0);
   });
+
+  it('HybridRangeReader serves downloaded bytes locally and falls back to HTTP for bytes beyond the download', async () => {
+    const { HybridRangeReader } = await import('../web/ubuplayer.js');
+    const full = randomBytes(8192);
+    let localBytes = 2048;
+    const httpCalls = [];
+    const localCalls = [];
+    const reader = new HybridRangeReader({
+      fileSize: full.length,
+      getLocalBytes: () => localBytes,
+      readLocal: async (start, end) => {
+        localCalls.push([start, end]);
+        return new Uint8Array(full.subarray(start, end));
+      },
+      fallback: {
+        size: full.length,
+        async probe() {
+          httpCalls.push(['probe']);
+          return { fileSize: full.length, initialBytes: new Uint8Array(full.subarray(0, 1024)) };
+        },
+        async read(start, end) {
+          httpCalls.push([start, end]);
+          return new Uint8Array(full.subarray(start, end));
+        },
+        abort() {},
+      },
+    });
+
+    // Range within downloaded prefix is served straight from local disk.
+    const a = await reader.read(0, 1024);
+    assert.deepEqual(Buffer.from(a), full.subarray(0, 1024));
+    assert.equal(localCalls.length, 1);
+    assert.equal(httpCalls.length, 0);
+
+    // Range beyond downloaded prefix falls back to HTTP.
+    const b = await reader.read(4096, 6144);
+    assert.deepEqual(Buffer.from(b), full.subarray(4096, 6144));
+    assert.equal(httpCalls.length, 1);
+
+    // Once the download grows past 6144, that same range is served locally with no HTTP call.
+    localBytes = 7000;
+    const c = await reader.read(4096, 6144);
+    assert.deepEqual(Buffer.from(c), full.subarray(4096, 6144));
+    assert.equal(localCalls.length, 2);
+    assert.equal(httpCalls.length, 1);
+  });
 });

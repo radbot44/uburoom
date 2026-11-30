@@ -284,4 +284,21 @@ test('switching quality from local delivery atomically switches viewer.delivery 
   assert.equal(res.status, 'applied');
   assert.equal(viewer.delivery, 'stream');
   assert.equal(viewer.media.format, 'file');
+
+  // When a stream change is already in progress, media.quality.set rejects without mutating preferences or delivery.
+  viewer.delivery = { mode: 'local', mediaVersion: 'mv-1', native: false };
+  viewer.preferredQuality = '720p4';
+  viewer.ubuplayer = true;
+  viewer.preparing = {};
+  const busyRes = ctx.personal(
+    room,
+    { action: 'media.quality.set', args: { quality: 'direct', ubuplayer: false, gpuTonemap: false, reset: true } },
+    { handler: 'quality' },
+    { userId, watchViewerId: viewerId },
+    {},
+  );
+  assert.equal(busyRes.status, 'unavailable');
+  assert.equal(viewer.preferredQuality, '720p4');
+  assert.equal(viewer.ubuplayer, true);
+  assert.equal(viewer.delivery.mode, 'local');
 });

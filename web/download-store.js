@@ -390,6 +390,28 @@ export function createDownloadStore(options = {}) {
     }
   }
 
+  /**
+   * Read a byte range from a ready or in-progress (.part) download on disk without interfering
+   * with the background download worker. Returns null if the bytes are not on disk or unreadable.
+   */
+  async function readRange(record, start, end) {
+    await ensureLoaded();
+    if (!record?.fileName || end <= start) return null;
+    const dir = await directoryFor(record.storage, 'read');
+    if (dir.needsPermission || dir.needsFolder || !dir.handle) return null;
+    const names = record.status === 'ready' ? [record.fileName] : [record.fileName + '.part', record.fileName];
+    for (const name of names) {
+      try {
+        const handle = await dir.handle.getFileHandle(name);
+        const file = await handle.getFile();
+        if (file.size < end) continue;
+        const buf = await file.slice(start, end).arrayBuffer();
+        return new Uint8Array(buf);
+      } catch {}
+    }
+    return null;
+  }
+
   /** Delete the underlying file for a record (used for cancel or explicit user delete). */
   async function deleteFile(record) {
     await ensureLoaded();
@@ -453,6 +475,7 @@ export function createDownloadStore(options = {}) {
     removeRecord,
     findReady,
     openFile,
+    readRange,
     deleteFile,
     forget,
     useAccount,

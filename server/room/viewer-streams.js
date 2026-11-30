@@ -86,7 +86,7 @@ module.exports = {
   },
   streamChoices(viewer) {
     const allowUbu = this.ubuplayerEnabled();
-    const canUbu = allowUbu && Boolean(viewer.ubuplayer ?? viewer.clientRemux);
+    const canUbu = allowUbu && Boolean(viewer.ubuplayer);
     return JSON.stringify([
       viewer.preferredQuality || viewer.quality,
       viewer.compatible,
@@ -155,14 +155,13 @@ module.exports = {
         'No available quality is at or below your preferred setting. Your preference has been kept.',
       );
     const allowUbu = this.ubuplayerEnabled();
-    const canUbu = allowUbu && Boolean(viewer.ubuplayer ?? viewer.clientRemux);
+    const canUbu = allowUbu && Boolean(viewer.ubuplayer);
     const prepare = (value, sharedOnly = false) =>
       this.prepareOutput(room, viewer, provider, source, value, compatible, fallback, {
         ...viewer.trackChoice,
         browserSubtitles: viewer.browserSubtitles,
         localCodecs: viewer.localCodecs,
         ubuplayer: canUbu,
-        clientRemux: canUbu,
         gpuTonemap: canUbu && Boolean(viewer.gpuTonemap),
         shareKey: [room.roomId, room.mediaVersion],
         shareWaitMs: 8000,

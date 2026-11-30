@@ -340,15 +340,13 @@ function watchOperations({
               : undefined;
         if (nextUbu !== undefined) {
           viewer.ubuplayer = allowUbu && nextUbu;
-          viewer.clientRemux = viewer.ubuplayer;
           if (!viewer.ubuplayer) viewer.gpuTonemap = false;
         } else if (!allowUbu) {
           viewer.ubuplayer = false;
-          viewer.clientRemux = false;
           viewer.gpuTonemap = false;
         }
         if (typeof preferences.gpuTonemap === 'boolean') {
-          viewer.gpuTonemap = Boolean(allowUbu && (viewer.ubuplayer ?? viewer.clientRemux) && preferences.gpuTonemap);
+          viewer.gpuTonemap = Boolean(allowUbu && viewer.ubuplayer && preferences.gpuTonemap);
         }
         if (preferences.delivery !== undefined) {
           viewer.delivery = preferences.delivery === 'local' && allowUbu ? { mode: 'local' } : 'stream';

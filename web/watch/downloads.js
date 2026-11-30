@@ -409,6 +409,31 @@ export function createDownloadManager(deps) {
     return cachedList.find(rec => rec.mediaKey === key);
   }
 
+  /** Synchronous lookup of an original download (ready, downloading, or paused) for hybrid playback buffering. */
+  function originalFor(serverId, mediaId) {
+    const key = mediaKey(serverId, mediaId);
+    for (const rec of cachedList) {
+      if (rec.mediaKey !== key || rec.kind !== 'original' || rec.status === 'failed') continue;
+      return rec;
+    }
+    return undefined;
+  }
+
+  /** Bytes currently saved locally for an original download of this item (0 if none). */
+  function localBytesFor(serverId, mediaId) {
+    const rec = originalFor(serverId, mediaId);
+    if (!rec) return 0;
+    if (rec.status === 'ready') return Number(rec.size || rec.bytesDownloaded || 0);
+    return Number(rec.bytesDownloaded || 0);
+  }
+
+  /** Read already-downloaded bytes for an original download of this item, or null if unavailable. */
+  async function readOriginalRange(serverId, mediaId, start, end) {
+    const rec = originalFor(serverId, mediaId);
+    if (!rec) return null;
+    return downloadStore.readRange(rec, start, end);
+  }
+
   async function openFile(record) {
     return downloadStore.openFile(record);
   }
@@ -454,6 +479,9 @@ export function createDownloadManager(deps) {
     remove,
     readyFor,
     latestFor,
+    originalFor,
+    localBytesFor,
+    readOriginalRange,
     openFile,
     useAccount,
     forget,

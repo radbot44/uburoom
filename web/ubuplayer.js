@@ -76,7 +76,7 @@ function parseContentRangeTotal(header) {
   return match ? Number(match[1]) : undefined;
 }
 
-class BlobRangeReader {
+export class BlobRangeReader {
   constructor(file) {
     this.file = file;
     this.size = file.size;
@@ -92,6 +92,50 @@ class BlobRangeReader {
     return new Uint8Array(buf);
   }
   abort() {}
+}
+
+/**
+ * Hybrid range reader: serves byte ranges already downloaded to disk (`end <= getLocalBytes()`)
+ * straight from the local partial file, and falls back to HTTP Range requests for bytes beyond
+ * what has been downloaded so far.
+ */
+export class HybridRangeReader {
+  constructor({ readLocal, getLocalBytes, fallback, fileSize = 0 }) {
+    this.readLocal = readLocal;
+    this.getLocalBytes = getLocalBytes;
+    this.fallback = fallback;
+    this.size = Number(fileSize) > 0 ? Number(fileSize) : fallback?.size;
+  }
+  async probe() {
+    const localBytes = Number(this.getLocalBytes?.()) || 0;
+    const knownSize = Number(this.size) || 0;
+    const probeSpan = knownSize > 0 ? Math.min(knownSize, 1024 * 1024) : 1024 * 1024;
+    if (knownSize > 0 && localBytes >= probeSpan) {
+      const local = await this.readLocal(0, probeSpan).catch(() => null);
+      if (local && local.byteLength >= probeSpan) {
+        return { fileSize: knownSize, initialBytes: local };
+      }
+    }
+    const probed = await this.fallback.probe();
+    if (probed?.fileSize > 0) this.size = probed.fileSize;
+    return probed;
+  }
+  async read(start, end) {
+    if (end <= start) return new Uint8Array(0);
+    const localBytes = Number(this.getLocalBytes?.()) || 0;
+    const clampedEnd = this.size > 0 ? Math.min(this.size, end) : end;
+    if (clampedEnd <= localBytes) {
+      const local = await this.readLocal(start, clampedEnd).catch(() => null);
+      if (local && local.byteLength >= clampedEnd - start) return local;
+    }
+    return this.fallback.read(start, end);
+  }
+  abortSpeculative() {
+    this.fallback?.abortSpeculative?.();
+  }
+  abort() {
+    this.fallback?.abort?.();
+  }
 }
 
 export class HttpRangeReader {
@@ -590,16 +634,117 @@ export class UbuPlayer {
       },
     };
 
+    this.sourceGen = 0;
     this.prepared = input.file && input.prepared ? input.prepared : null;
-    this.reader = input.file
-      ? new BlobRangeReader(input.file)
-      : new HttpRangeReader(input.url, {
-          direct: !!input.direct,
-          fileSize: input.fileSize,
-          signal: this.abort.signal,
-        });
+    this.reader = this.createReader(input);
 
     void this.start().catch(err => this.fail(err));
+  }
+
+  createReader(input) {
+    if (typeof input?.readerFactory === 'function') return input.readerFactory(this.abort.signal);
+    if (input?.reader) return input.reader;
+    if (input?.file) return new BlobRangeReader(input.file);
+    return new HttpRangeReader(input.url, {
+      direct: !!input.direct,
+      fileSize: input.fileSize,
+      signal: this.abort.signal,
+    });
+  }
+
+  /**
+   * Swap the underlying byte reader in place for the exact same file (e.g. upgrading HTTP to a
+   * finished or growing local download). Keeps the worker, demuxer, decoders, GPU, and audio untouched.
+   */
+  swapReader(nextReader) {
+    if (this.destroyed || !nextReader || nextReader === this.reader) return;
+    const prev = this.reader;
+    this.reader = nextReader;
+    prev?.abort?.();
+  }
+
+  /**
+   * Plug-and-play source swap: keeps the Worker, libav WASM, OffscreenCanvas/GPU renderer, and
+   * AudioWorklet alive while reopening the demuxer and decoders on the new source at the current playhead.
+   */
+  async setSource(input, nextOptions = {}, nextOnError) {
+    if (this.destroyed) return;
+    if (typeof nextOnError === 'function') this.onError = nextOnError;
+    this.input = input;
+    this.options = { ...this.options, ...nextOptions };
+    if (nextOptions.duration !== undefined) {
+      this._duration = Number(nextOptions.duration) || 0;
+    }
+    this.selectedAudioId = nextOptions.audioId ?? null;
+    this.selectedSubtitleId = nextOptions.subtitleId ?? null;
+    this.sourceGen++;
+    const gen = this.sourceGen;
+    this.seekGen++;
+    this.audioGen++;
+    this.subGen++;
+    const curSeekGen = this.seekGen;
+    const curAudioGen = this.audioGen;
+    const curSubGen = this.subGen;
+
+    const prevReader = this.reader;
+    this.reader = this.createReader(input);
+    prevReader?.abort?.();
+
+    this.videoEof = false;
+    this.audioEof = false;
+    this._ended = false;
+    this._seeking = true;
+    this.seekFrameReady = false;
+    this.workletClockValid = false;
+    this.workletBufferedSeconds = 0;
+    this.underrunWaiting = false;
+    this._readyState = 1;
+
+    const startPos = Math.max(0, Number(this.target?.()) || 0);
+    this.anchorMediaTime = startPos;
+    this._lastMonotonicMediaTime = null;
+    this.bufferedStart = startPos;
+    this.bufferedEnd = startPos;
+    this.updateBufferedObject();
+    this.workletNode?.port.postMessage({ type: 'pause' });
+
+    const probed = await this.reader.probe();
+    if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen) return;
+
+    const vp = this.measureViewportSize();
+    this._lastViewportW = vp.width;
+    this._lastViewportH = vp.height;
+
+    const initialBytes = probed.initialBytes;
+    const transfers = initialBytes ? [initialBytes.buffer] : [];
+    this.worker?.postMessage(
+      {
+        type: 'setSource',
+        seekGen: curSeekGen,
+        audioGen: curAudioGen,
+        subGen: curSubGen,
+        fileSize: probed.fileSize,
+        initialBytes: initialBytes ? initialBytes.buffer : null,
+        duration: Number.isFinite(this._duration) ? this._duration : 0,
+        audioMode: this.audioMode,
+        outputLayout: this.outputLayout,
+        targetHdr: this.targetHdr,
+        peakDetect: this.peakDetect,
+        debandMode: this.debandMode,
+        scalingMode: this.scalingMode,
+        viewportWidth: vp.width,
+        viewportHeight: vp.height,
+        audioId: this.selectedAudioId,
+        serverAudioIds: this.options.serverAudioIds,
+        startTime: startPos,
+        aheadSeconds: uburoomPlayback.BUFFER.ahead,
+        sampleRate: this.audioContext?.sampleRate || SAMPLE_RATE,
+      },
+      transfers,
+    );
+    if (this.held) {
+      this.worker?.postMessage({ type: 'hold', held: true });
+    }
   }
 
   get readyState() {
@@ -1028,20 +1173,27 @@ export class UbuPlayer {
   handleWorkerMessage(msg) {
     if (!msg || this.destroyed) return;
     if (msg.type === 'read') {
-      void this.reader
-        .read(msg.start, msg.end)
-        .then(bytes => {
-          if (this.destroyed) return;
-          this.worker?.postMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }, [bytes.buffer]);
-        })
-        .catch(err => {
-          if (this.destroyed) return;
-          if (err?.kind === 'direct-failed' || err?.kind === 'grant-expired') {
-            this.fail(err);
-            return;
-          }
-          this.worker?.postMessage({ type: 'readResult', id: msg.id, error: err.message });
-        });
+      const sourceGen = this.sourceGen;
+      const runRead = reader =>
+        reader
+          .read(msg.start, msg.end)
+          .then(bytes => {
+            if (this.destroyed || this.sourceGen !== sourceGen) return;
+            this.worker?.postMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }, [bytes.buffer]);
+          })
+          .catch(err => {
+            if (this.destroyed || this.sourceGen !== sourceGen) return;
+            if (this.reader !== reader) {
+              void runRead(this.reader);
+              return;
+            }
+            if (err?.kind === 'direct-failed' || err?.kind === 'grant-expired') {
+              this.fail(err);
+              return;
+            }
+            this.worker?.postMessage({ type: 'readResult', id: msg.id, error: err.message });
+          });
+      void runRead(this.reader);
       return;
     }
     if (msg.type === 'error') {

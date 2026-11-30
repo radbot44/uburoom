@@ -81,6 +81,11 @@ export const store = {
     ubuplayer: undefined,
     localFile: undefined,
     localSidecarSubtitle: undefined,
+    localState: {
+      autoCheckedVersion: undefined,
+      optOutVersion: undefined,
+      autoResetVersion: undefined,
+    },
     ubuplayerFailed: undefined,
     localFallbackVersion: undefined,
     localFallbackAttempts: new Set(),

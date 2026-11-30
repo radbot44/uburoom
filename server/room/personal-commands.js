@@ -48,26 +48,24 @@ module.exports = {
     if (declared.handler === 'stream') return this.refreshStream(room, viewer, args, actor, ticket);
     if (declared.handler === 'delivery') return this.changeDelivery(room, viewer, args, actor, ticket);
     if (declared.handler === 'quality') {
+      const hasActiveMedia = Boolean(room.media && room.media.kind !== 'demo' && room.media.format !== 'youtube-embed');
+      if (hasActiveMedia && (viewer.preparing || viewer.change))
+        return { status: 'unavailable', message: 'Wait for your stream to finish loading.' };
       const allowUbu = this.ubuplayerEnabled();
       if (typeof args.ubuplayer === 'boolean') {
         viewer.ubuplayer = allowUbu && args.ubuplayer;
-        viewer.clientRemux = viewer.ubuplayer;
-        if (!viewer.ubuplayer) {
-          viewer.gpuTonemap = false;
-        }
+        if (!viewer.ubuplayer) viewer.gpuTonemap = false;
       }
       if (typeof args.gpuTonemap === 'boolean') {
-        viewer.gpuTonemap = Boolean(allowUbu && (viewer.ubuplayer ?? viewer.clientRemux) && args.gpuTonemap);
+        viewer.gpuTonemap = Boolean(allowUbu && viewer.ubuplayer && args.gpuTonemap);
       }
       if (!args.compatible && !args.fallback && args.quality) {
         viewer.preferredQuality = Engine.qualityId(args.quality);
       }
-      if (!room.media || room.media.kind === 'demo' || room.media.format === 'youtube-embed') {
+      if (!hasActiveMedia) {
         if (!args.compatible && !args.fallback && args.quality) viewer.delivery = 'stream';
         return { status: 'applied', message: 'Preferred quality updated for future videos.' };
       }
-      if (viewer.preparing || viewer.change)
-        return { status: 'unavailable', message: 'Wait for your stream to finish loading.' };
       if (args.reset) {
         viewer.fallback = undefined;
         viewer.compatible = false;
@@ -178,7 +176,7 @@ module.exports = {
         (selection.subtitle?.id !== current.selection.subtitle?.id ||
           selection.subtitle?.delivery !== current.selection.subtitle?.delivery);
       const allowUbu = this.ubuplayerEnabled();
-      const canUbuPlayer = allowUbu && Boolean(viewer.ubuplayer ?? viewer.clientRemux);
+      const canUbuPlayer = allowUbu && Boolean(viewer.ubuplayer);
       const clientHandlesAudio =
         (current.format === 'local' && (allowUbu || (viewer.delivery !== 'stream' && viewer.delivery?.native))) ||
         (current.format === 'file' && canUbuPlayer && !viewer.compatible && !viewer.fallback);
@@ -205,7 +203,6 @@ module.exports = {
                 browserSubtitles: viewer.browserSubtitles,
                 localCodecs: viewer.localCodecs,
                 ubuplayer: canUbuPlayer,
-                clientRemux: canUbuPlayer,
                 gpuTonemap: canUbuPlayer && Boolean(viewer.gpuTonemap),
                 shareKey: [room.roomId, version],
                 authorized,

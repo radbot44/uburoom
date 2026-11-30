@@ -1079,7 +1079,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       viewportHeight = Math.round(Number(msg.viewportHeight));
     }
     packetInspectMode = Boolean(msg.packetInspectMode);
-    offscreenCanvas = msg.canvas || null;
+    if (msg.canvas) offscreenCanvas = msg.canvas;
     if (duration <= 0 && Number(msg.duration) > 0) duration = Number(msg.duration);
     if (Array.isArray(msg.serverAudioIds) && audioStreams.length > 0) {
       for (const stream of audioStreams) {
@@ -1090,7 +1090,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     vReadPkt = await libav.av_packet_alloc();
     await configureStreamDiscards(vFmtCtx, [vStream.index]);
 
-    if (offscreenCanvas) {
+    if (offscreenCanvas && !renderer) {
       renderer = await createRendererFn(offscreenCanvas, {
         preferWebGpu: msg.preferWebGpu !== false,
         targetHdr,
@@ -1103,6 +1103,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           kind: 'codec-unsupported',
         });
       }
+      if (viewportWidth > 0 && viewportHeight > 0) {
+        renderer.setViewportSize?.(viewportWidth, viewportHeight);
+      }
+    } else if (renderer) {
+      renderer.resetPeakState?.();
+      renderer.setTargetHdr?.(targetHdr);
+      renderer.setVideoOptions?.({ peakDetect, debandMode, scalingMode });
       if (viewportWidth > 0 && viewportHeight > 0) {
         renderer.setViewportSize?.(viewportWidth, viewportHeight);
       }
@@ -1193,7 +1200,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     deviceLayout = readDeviceLayout(msg);
     targetHdr = Boolean(msg.targetHdr);
     packetInspectMode = Boolean(msg.packetInspectMode);
-    offscreenCanvas = msg.canvas || null;
+    if (msg.canvas) offscreenCanvas = msg.canvas;
 
     blockCache.clear();
     if (msg.initialBytes) {
@@ -1918,14 +1925,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     });
   }
 
-  async function cleanup() {
-    closed = true;
+  async function resetMediaSource() {
     probedReady = false;
     cancelRenderTick();
     blockReadHandlers.delete(vDevName);
     blockReadHandlers.delete(aDevName);
     blockReadHandlers.delete(sDevName);
-    for (const pending of pendingReads.values()) pending.reject(new Error('Worker closed'));
+    for (const pending of pendingReads.values()) pending.reject(new Error('Source changed'));
     pendingReads.clear();
     inflightBlocks.clear();
     blockCache.clear();
@@ -1938,15 +1944,20 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       } catch {}
       videoDecoder = null;
     }
-    renderer?.destroy?.();
-    renderer = null;
-    if (audioPort) {
-      try {
-        audioPort.onmessage = null;
-        audioPort.close?.();
-      } catch {}
-      audioPort = null;
-    }
+    renderer?.resetPeakState?.();
+    videoEof = false;
+    audioEof = false;
+    subEof = false;
+    vStream = null;
+    activeAudioStream = null;
+    activeSubStream = null;
+    audioStreams = [];
+    subtitleStreams = [];
+    chapters = [];
+    audioNextSample = null;
+    audioTrimBeforeSample = null;
+    waitingForAudioSync = false;
+    pendingAudioDiscontinuitySec = null;
     if (!libav) return;
     try {
       await freeAudioDecoder();
@@ -1962,6 +1973,20 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       }
       vFmtCtx = aFmtCtx = sFmtCtx = 0;
     } catch {}
+  }
+
+  async function cleanup() {
+    closed = true;
+    await resetMediaSource();
+    renderer?.destroy?.();
+    renderer = null;
+    if (audioPort) {
+      try {
+        audioPort.onmessage = null;
+        audioPort.close?.();
+      } catch {}
+      audioPort = null;
+    }
   }
 
   function attachAudioPort(port) {
@@ -2055,6 +2080,28 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
               type: 'error',
               kind: err?.kind || 'init-failed',
               message: err?.message || 'Could not open media container.',
+            });
+          }
+        }
+      });
+      return;
+    }
+    if (msg.type === 'setSource') {
+      if (Number.isFinite(msg.seekGen)) seekGen = msg.seekGen;
+      if (Number.isFinite(msg.audioGen)) audioGen = msg.audioGen;
+      if (Number.isFinite(msg.subGen)) subGen = msg.subGen;
+      audioPort?.postMessage({ type: 'reset', seekGen, audioGen });
+      void enqueue(async () => {
+        try {
+          await resetMediaSource();
+          if (!closed) await init(msg);
+        } catch (err) {
+          if (!closed) {
+            postMessageFn({
+              type: 'error',
+              seekGen: msg.seekGen,
+              kind: err?.kind || 'init-failed',
+              message: err?.message || 'Could not switch media source.',
             });
           }
         }
