@@ -1152,3 +1152,70 @@ test('a paused in-place source swap presents the new source first frame', async 
   await eng.cleanup();
   assert.ok(presented.includes(2), 'the new source shows its first frame while paused');
 });
+
+test(
+  'a seek during slow read-ahead runs promptly instead of waiting for the buffer to fill',
+  { skip: !hasFfmpeg },
+  async t => {
+    const repoRoot = path.resolve(__dirname, '../..');
+    const workerMod = await import(pathToFileURL(path.join(repoRoot, 'web/ubuplayer-worker.js')).href);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ubu-seekahead-'));
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const file = path.join(tmpDir, 'long.mkv');
+    execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=640x360:rate=24:duration=120',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:sample_rate=48000:duration=120',
+      // About 37 MB: many 1 MB block reads, more than the 16 MB packet budget holds.
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-b:v',
+      '2500k',
+      '-g',
+      '48',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '64k',
+      file,
+    ]);
+    const buf = fs.readFileSync(file);
+    let reads = 0;
+    let readsAtSeeked = -1;
+    let eng;
+    await new Promise((resolve, reject) => {
+      eng = workerMod.createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          reads++;
+          const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+          // A slow link: reading ahead through the whole file takes many reads.
+          setTimeout(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }), 10);
+        } else if (msg.type === 'seeked' && msg.seekGen === 2) readsAtSeeked = reads;
+        else if (msg.type === 'framePresented') resolve();
+        else if (msg.type === 'error') reject(new Error(msg.message));
+      }, mockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 600, canvas: {}, seekGen: 1 });
+    });
+    // Playing with a read-ahead target past the end of the file: the pump reads until EOF.
+    eng.onMessage({ type: 'clockSync', mediaTime: 0, paused: false, playbackRate: 1 });
+    await new Promise(r => setTimeout(r, 100));
+    const readsAtSeek = reads;
+    eng.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 });
+    for (let i = 0; i < 1000 && readsAtSeeked < 0; i++) await new Promise(r => setTimeout(r, 10));
+    await eng.cleanup();
+    assert.ok(readsAtSeeked >= 0, 'the seek completed');
+    // The step in flight finishes and the seek reads its new position (about 7 reads); waiting for
+    // read-ahead to fill the 16 MB packet budget took about 64.
+    assert.ok(readsAtSeeked - readsAtSeek <= 20, `seek waited behind ${readsAtSeeked - readsAtSeek} read-ahead reads`);
+  },
+);

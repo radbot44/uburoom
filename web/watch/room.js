@@ -1,6 +1,6 @@
 import * as uburoom from '../../shared/engine.mjs';
 import { uburoomAV1 } from '../watch-av1.js';
-import { UbuPlayer, HttpRangeReader, HybridRangeReader } from '../ubuplayer.js';
+import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomPlayback from '../playback-policy.js';
@@ -274,6 +274,8 @@ export function mount(host, deps) {
     const ubuAllowed = deps.canUseUbuPlayer
       ? deps.canUseUbuPlayer({ localFile: isLocalMode })
       : store.identity.config?.ubuplayer !== false;
+    // UbuPlayer may play this (as the fallback when <video> cannot): start WebGPU now, not at its first frame.
+    if (ubuAllowed) warmUbuPlayerGpu();
     if (!ubuAllowed && store.stream.localFile) {
       store.stream.localFile.prepared?.dispose?.();
       store.stream.localFile = undefined;

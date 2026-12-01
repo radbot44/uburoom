@@ -484,6 +484,25 @@ export class HttpRangeReader {
   }
 }
 
+let gpuWarmup = null;
+
+/**
+ * Ask this page for a WebGPU adapter once, ahead of any UbuPlayer. The first adapter request in a
+ * page starts WebGPU in the browser's GPU process (about 400 ms measured on Chrome 158 / Windows),
+ * and the player's worker pays that at every start unless the page already holds an adapter, after
+ * which the worker's request takes about 50 ms. The adapter is kept, so the warm-up lasts.
+ * @returns {Promise<unknown> | null}
+ */
+export function warmUbuPlayerGpu() {
+  if (gpuWarmup) return gpuWarmup;
+  const gpu = typeof navigator === 'undefined' ? null : /** @type {any} */ (navigator).gpu;
+  if (typeof gpu?.requestAdapter !== 'function') return null;
+  gpuWarmup = Promise.resolve()
+    .then(() => gpu.requestAdapter({ powerPreference: 'high-performance' }))
+    .catch(() => null);
+  return gpuWarmup;
+}
+
 async function ensureWorkletModule(audioContext) {
   let pending = workletModulesLoaded.get(audioContext);
   if (!pending) {

@@ -2,7 +2,7 @@
 /* Standalone offline player (Phase 4): plays downloaded local files directly in UbuPlayer (BlobRangeReader)
  * with no server connection, reusing the stage, transport bar, keyboard shortcuts, fullscreen, PiP,
  * audio mode, speakers setting, and embedded audio/subtitle tracks. */
-import { UbuPlayer, probeLocalFile } from '../ubuplayer.js';
+import { UbuPlayer, probeLocalFile, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import { $ } from './page.js';
 import { store } from './store.js';
@@ -72,6 +72,7 @@ export function mount(doc, deps) {
       throw new Error('This downloaded file could not be found. It may have been moved or deleted.');
     }
     const file = opened.file;
+    warmUbuPlayerGpu();
     const probed = await probeLocalFile(file, { ubuplayerEnabled: true, keepPrepared: true });
     const prepared = probed.prepared || null;
     if (!probed.webCodecsSupported) {

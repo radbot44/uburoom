@@ -400,6 +400,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   // Video decode & OffscreenCanvas GPU presentation state
   let offscreenCanvas = null;
   let renderer = null;
+  /** @type {Promise<any> | null} A renderer still being created (beginRenderer). */
+  let rendererPending = null;
   let videoDecoder = null;
   let videoDecoderConfig = null;
   let doviRpuCtx = createDoviRpuContext();
@@ -465,11 +467,15 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     return Math.max(0, clockAnchorMedia + elapsedSec * clockRate);
   }
 
+  // Operations queued behind the one running; the read-ahead loop gives way to them (see pumpLoop).
+  let waitingOps = 0;
   function enqueue(fn) {
-    opChain = opChain.then(
-      () => (closed ? undefined : fn()),
-      () => (closed ? undefined : fn()),
-    );
+    waitingOps++;
+    const run = () => {
+      waitingOps--;
+      return closed ? undefined : fn();
+    };
+    opChain = opChain.then(run, run);
     return opChain;
   }
 
@@ -1112,6 +1118,28 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     }
   }
 
+  /**
+   * Start creating the renderer for the canvas, without waiting: WebGPU setup takes tens to hundreds
+   * of milliseconds, and opening the file and the decoders do not need it. startPlayback awaits it.
+   * Reads the options from msg itself, since startPlayback has not applied them yet.
+   * @param {any} msg
+   */
+  function beginRenderer(msg) {
+    if (msg.canvas) offscreenCanvas = msg.canvas;
+    if (renderer || rendererPending || !offscreenCanvas) return;
+    rendererPending = Promise.resolve(
+      createRendererFn(offscreenCanvas, {
+        preferWebGpu: msg.preferWebGpu !== false,
+        targetHdr: Boolean(msg.targetHdr),
+        peakDetect: typeof msg.peakDetect === 'boolean' ? msg.peakDetect : peakDetect,
+        debandMode: ['on', 'off', 'auto'].includes(msg.debandMode) ? msg.debandMode : debandMode,
+        scalingMode: ['high', 'standard'].includes(msg.scalingMode) ? msg.scalingMode : scalingMode,
+      }),
+    );
+    // Its failure is reported where startPlayback awaits it.
+    rendererPending.catch(() => {});
+  }
+
   async function startPlayback(msg) {
     if (Number(msg.sampleRate) > 0) outSampleRate = Math.round(Number(msg.sampleRate));
     if (Number(msg.maxCachedBlocks) > 0) maxCachedBlocks = Math.max(8, Math.floor(Number(msg.maxCachedBlocks)));
@@ -1149,14 +1177,25 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     vReadPkt = await libav.av_packet_alloc();
     await configureStreamDiscards(vFmtCtx, [vStream.index]);
 
-    if (offscreenCanvas && !renderer) {
-      renderer = await createRendererFn(offscreenCanvas, {
-        preferWebGpu: msg.preferWebGpu !== false,
-        targetHdr,
-        peakDetect,
-        debandMode,
-        scalingMode,
+    if (!offscreenCanvas && !renderer && typeof VideoDecoderCtor === 'function' && !packetInspectMode) {
+      throw Object.assign(new Error('No OffscreenCanvas surface is available for UbuPlayer.'), {
+        kind: 'codec-unsupported',
       });
+    }
+    // Usually already under way since init began (beginRenderer); the decoders set up meanwhile.
+    beginRenderer(msg);
+    await initVideoDecoder();
+
+    const chosenAudio =
+      audioStreams.find(a => a.id === msg.audioId) || audioStreams.find(a => a.default) || audioStreams[0] || null;
+    if (chosenAudio) {
+      await initAudioDecoder(chosenAudio);
+    }
+
+    if (rendererPending) {
+      const pending = rendererPending;
+      rendererPending = null;
+      renderer = await pending;
       if (!renderer) {
         throw Object.assign(new Error('No WebGPU or WebGL2 renderer could be initialized for UbuPlayer.'), {
           kind: 'codec-unsupported',
@@ -1172,17 +1211,6 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       if (viewportWidth > 0 && viewportHeight > 0) {
         renderer.setViewportSize?.(viewportWidth, viewportHeight);
       }
-    } else if (typeof VideoDecoderCtor === 'function' && !packetInspectMode) {
-      throw Object.assign(new Error('No OffscreenCanvas surface is available for UbuPlayer.'), {
-        kind: 'codec-unsupported',
-      });
-    }
-    await initVideoDecoder();
-
-    const chosenAudio =
-      audioStreams.find(a => a.id === msg.audioId) || audioStreams.find(a => a.default) || audioStreams[0] || null;
-    if (chosenAudio) {
-      await initAudioDecoder(chosenAudio);
     }
 
     aheadBudgetSeconds = computeAheadBudget(msg.aheadSeconds);
@@ -1240,6 +1268,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   async function init(msg) {
     probedReady = false;
+    beginRenderer(msg);
     libav = await getSharedLibAV();
     if (typeof libav.av_log_set_level === 'function') {
       await libav.av_log_set_level(libav.AV_LOG_FATAL ?? libav.AV_LOG_QUIET ?? 8);
@@ -1990,6 +2019,12 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           const moreSub = await pumpSubtitleStep();
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;
+          // A seek, track switch or source change is waiting: let it run, then resume reading. Without
+          // this a seek waits until read-ahead fills, which on a link near the file's bitrate is never.
+          if (waitingOps > 0) {
+            pumpRequested = true;
+            break;
+          }
           await new Promise(resolve => setTimeout(resolve, 0));
         }
       } catch (err) {
@@ -2066,6 +2101,12 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     await resetMediaSource();
     renderer?.destroy?.();
     renderer = null;
+    // One still being created is destroyed once it exists.
+    rendererPending?.then(
+      r => r?.destroy?.(),
+      () => {},
+    );
+    rendererPending = null;
     if (audioPort) {
       try {
         audioPort.onmessage = null;
