@@ -1192,6 +1192,8 @@ test(
     const buf = fs.readFileSync(file);
     let reads = 0;
     let readsAtSeeked = -1;
+    /** @type {number[]} */
+    const seekFrames = [];
     let eng;
     await new Promise((resolve, reject) => {
       eng = workerMod.createWorkerEngine(msg => {
@@ -1201,6 +1203,7 @@ test(
           // A slow link: reading ahead through the whole file takes many reads.
           setTimeout(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }), 10);
         } else if (msg.type === 'seeked' && msg.seekGen === 2) readsAtSeeked = reads;
+        else if (msg.type === 'framePresented' && msg.seekGen === 2) seekFrames.push(msg.mediaTime);
         else if (msg.type === 'framePresented') resolve();
         else if (msg.type === 'error') reject(new Error(msg.message));
       }, mockWebCodecs());
@@ -1212,10 +1215,14 @@ test(
     const readsAtSeek = reads;
     eng.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 });
     for (let i = 0; i < 1000 && readsAtSeeked < 0; i++) await new Promise(r => setTimeout(r, 10));
+    for (let i = 0; i < 300 && seekFrames.length === 0; i++) await new Promise(r => setTimeout(r, 10));
     await eng.cleanup();
     assert.ok(readsAtSeeked >= 0, 'the seek completed');
     // The step in flight finishes and the seek reads its new position (about 7 reads); waiting for
     // read-ahead to fill the 16 MB packet budget took about 64.
     assert.ok(readsAtSeeked - readsAtSeek <= 20, `seek waited behind ${readsAtSeeked - readsAtSeek} read-ahead reads`);
+    // Frames decoded for the old position before the seek ran are never shown as the seek's frames.
+    assert.ok(seekFrames.length > 0, 'a frame was presented for the seek');
+    assert.ok(seekFrames[0] >= 98, 'the seek first presents a frame near 100 s, not ' + seekFrames[0]);
   },
 );

@@ -2271,6 +2271,12 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     }
     if (msg.type === 'seek') {
       seekGen = msg.seekGen;
+      // performSeek may wait behind an operation in flight. Until it runs, packets and frames from
+      // the old position must not be presented under the new generation: the page would take one
+      // as the seek's first frame and start the clock before the target frame exists.
+      clearVideoPackets();
+      clearDecodedFrames();
+      waitingForKeyFrame = true;
       renderer?.resetPeakState?.();
       targetUntil = Math.max(0, Number(msg.time) || 0) + (msg.aheadSeconds || aheadBudgetSeconds);
       void enqueue(async () => {
