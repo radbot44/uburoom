@@ -368,12 +368,12 @@ export function mount(host, deps) {
         else if (state.format === 'youtube-embed') statusEl.textContent = 'Unavailable for embedded YouTube videos.';
         else if (!uburoomPlayback.supportsUbuPlayer({ localFile: true }))
           statusEl.textContent = 'Local file playback is unavailable in this browser.';
-        else if (!ubuAllowed) statusEl.textContent = 'Enable Use UbuPlayer above to play a local file.';
+        else if (!ubuAllowed) statusEl.textContent = 'Turn on UbuPlayer to use a local file.';
         else if (activeLocal?.fromDownload)
           statusEl.textContent =
             'Playing from your download' + (activeLocal.downloadLabel ? ' · ' + activeLocal.downloadLabel : '') + '.';
         else if (activeLocal) statusEl.textContent = 'Playing local file: ' + activeLocal.name;
-        else statusEl.textContent = 'Streaming from room. Pick a downloaded copy on this device to play locally.';
+        else statusEl.textContent = 'Streaming from room.';
         statusEl.classList.remove('error');
       }
     }
@@ -854,10 +854,10 @@ export function mount(host, deps) {
           const mode = store.preferences.playerPreferences?.audioMode || 'normal';
           hint.textContent =
             mode === 'dialogue'
-              ? 'Boosts speech clarity and vocal frequencies.'
+              ? 'Brings voices forward.'
               : mode === 'night'
-                ? 'Compresses loud peaks and lifts quiet audio for night listening.'
-                : 'Original dynamic range and audio balance.';
+                ? 'Softens loud sounds and lifts quiet ones.'
+                : 'Original mix.';
         }
       }
     }

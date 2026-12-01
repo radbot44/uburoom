@@ -171,7 +171,7 @@
     --queue-max-height: 572px;
     --queue-line-height: 18px;
     --queue-stuck-shadow: rgb(0 0 0 / 0.6);
-    --tracks-dialog-max-height: 620px;
+    --tracks-dialog-max-height: 820px;
     --subtitle-preview-height: 64px;
   }
   :root[data-theme='light'] {

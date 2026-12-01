@@ -191,7 +191,7 @@ export function mount(host, deps) {
         : !browserSupported
           ? 'This browser does not support all the features UbuPlayer needs. Local files are unavailable.'
           : toggle.checked
-            ? 'Plays additional video formats, surround sound, and HDR directly in your browser. Required for local files.'
+            ? 'Adds format support and enables local files.'
             : 'Off in this browser; uburoom converts unsupported formats on the server instead.';
     }
   }
@@ -347,9 +347,9 @@ export function mount(host, deps) {
   applySubtitleAppearance();
   let audioContext, audioSourceNode, speechFilterNode, compressorNode, makeupGainNode;
   const audioModeHints = {
-    normal: 'Original dynamic range and audio balance.',
-    dialogue: 'Boosts speech clarity and vocal frequencies.',
-    night: 'Compresses loud peaks and lifts quiet audio for night listening.',
+    normal: 'Original mix.',
+    dialogue: 'Brings voices forward.',
+    night: 'Softens loud sounds and lifts quiet ones.',
   };
   function ensureAudioChainNodes() {
     if (speechFilterNode && audioContext) return true;
@@ -476,11 +476,9 @@ export function mount(host, deps) {
     $('sync-correction').value = store.preferences.syncCorrectionMode;
     $('sync-correction-hint').textContent =
       (store.preferences.syncCorrectionMode === 'jumps'
-        ? 'Keep normal speed; occasionally skip or repeat a moment to catch up.'
-        : 'Adjust playback speed to stay together, with jumps for larger gaps.') +
-      (store.preferences.syncPreferenceStored
-        ? ' Only your player in this browser.'
-        : ' This tab only; browser storage is unavailable.');
+        ? 'Skips or repeats a moment to stay in sync.'
+        : 'Adjusts speed and jumps across larger gaps.') +
+      (store.preferences.syncPreferenceStored ? '' : ' Saved for this tab only.');
   }
   function loadSyncPreference() {
     const key = 'uburoom.syncCorrection.' + (store.identity.me?.account?.id || 'browser');
@@ -658,9 +656,7 @@ export function mount(host, deps) {
         ? 'Always HDR; your browser adjusts it for this screen.'
         : mode === 'sdr'
           ? 'uburoom converts HDR to SDR, even on HDR screens.'
-          : 'HDR on HDR screens, SDR on others. This screen: ' +
-            (uburoomPlayback.supportsHdrDisplay() ? 'HDR' : 'SDR') +
-            '.';
+          : 'Screen detected as ' + (uburoomPlayback.supportsHdrDisplay() ? 'HDR' : 'SDR') + '.';
   }
   // An HDR video at Original updates live on UbuPlayer, or requests a new stream when server-delivered.
   function reconsiderHdr() {

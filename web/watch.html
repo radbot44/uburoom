@@ -921,44 +921,6 @@
                   <div class="player-settings-grid" id="player-page-playback">
                     <section class="settings-panel settings-group">
                       <h3>Video</h3>
-                      <div class="settings-field" id="ubuplayer-settings">
-                        <label class="watch-switch-label"
-                          ><input
-                            id="ubuplayer-enabled"
-                            type="checkbox"
-                            role="switch"
-                            class="watch-switch"
-                            aria-label="Use UbuPlayer"
-                            aria-describedby="ubuplayer-hint"
-                            checked
-                          />Use UbuPlayer</label
-                        >
-                        <p id="ubuplayer-hint" class="hint">
-                          Plays additional video formats, surround sound, and HDR directly in your browser. Required for
-                          local files.
-                        </p>
-                      </div>
-                      <div class="settings-field" id="playback-source-field">
-                        <label>Source</label>
-                        <input
-                          id="local-file-input"
-                          type="file"
-                          accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*,audio/*"
-                          hidden
-                        />
-                        <div class="playback-source-actions">
-                          <button id="local-file-choose" type="button" class="quiet">Choose local file…</button
-                          ><button id="local-file-clear" type="button" class="quiet" hidden>Use room stream</button>
-                        </div>
-                        <p id="local-file-status" class="hint" role="status">Streaming from room.</p>
-                        <div id="local-file-mismatch" class="local-file-mismatch" hidden>
-                          <p id="local-file-mismatch-text" class="hint"></p>
-                          <div class="playback-source-actions">
-                            <button id="local-file-confirm" type="button" class="primary">Play anyway</button
-                            ><button id="local-file-cancel" type="button" class="quiet">Cancel</button>
-                          </div>
-                        </div>
-                      </div>
                       <div class="settings-field">
                         <p id="quality-notice" class="quality-notice hint" role="status"></p>
                         <label for="quality">Quality</label
@@ -1117,7 +1079,7 @@
                             Night
                           </button>
                         </div>
-                        <p id="audio-mode-hint" class="hint">Original dynamic range and audio balance.</p>
+                        <p id="audio-mode-hint" class="hint">Original mix.</p>
                       </div>
                       <div class="settings-field">
                         <label for="audio-output">Speakers</label
@@ -1137,6 +1099,43 @@
                           </button>
                         </div>
                         <p id="audio-output-hint" class="hint"></p>
+                      </div>
+                    </section>
+                    <section class="settings-panel settings-group player-source">
+                      <h3>Playback source</h3>
+                      <div class="settings-field" id="ubuplayer-settings">
+                        <label class="watch-switch-label"
+                          ><input
+                            id="ubuplayer-enabled"
+                            type="checkbox"
+                            role="switch"
+                            class="watch-switch"
+                            aria-label="Use UbuPlayer"
+                            aria-describedby="ubuplayer-hint"
+                            checked
+                          />Use UbuPlayer</label
+                        >
+                        <p id="ubuplayer-hint" class="hint">Adds format support and enables local files.</p>
+                      </div>
+                      <div class="settings-field" id="playback-source-field">
+                        <input
+                          id="local-file-input"
+                          type="file"
+                          accept=".mkv,.mp4,.m4v,.mov,.webm,.ts,.m2ts,.avi,video/*,audio/*"
+                          hidden
+                        />
+                        <div class="playback-source-actions">
+                          <button id="local-file-choose" type="button" class="quiet">Choose local file…</button
+                          ><button id="local-file-clear" type="button" class="quiet" hidden>Use room stream</button>
+                        </div>
+                        <p id="local-file-status" class="hint" role="status">Streaming from room.</p>
+                        <div id="local-file-mismatch" class="local-file-mismatch" hidden>
+                          <p id="local-file-mismatch-text" class="hint"></p>
+                          <div class="playback-source-actions">
+                            <button id="local-file-confirm" type="button" class="primary">Play anyway</button
+                            ><button id="local-file-cancel" type="button" class="quiet">Cancel</button>
+                          </div>
+                        </div>
                       </div>
                     </section>
                     <section class="settings-panel settings-group player-activity">
