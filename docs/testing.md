@@ -1,6 +1,6 @@
 # Verification dashboard — M1
 
-**Release status: open.** The Windows full suite passed **663 tests with zero failures or skips** on 2026-11-21 for the code committed as `df1d266`. This includes the certificate serial regression and the artwork test fix. All four `npm run smoke` runners passed in Chrome and Firefox on that commit. Results apply to the recorded revisions and scenarios. [Release gates](../ROADMAP.md#m1--verified-self-hosted-release) · [Verification log](archive/testing-log.md) · [Historical digest through 2026-10-22](archive/testing-2026-10-22.md) · [Historical digest 2026-10-23 to 2026-11-08](archive/testing-2026-11-08.md) · [Commands](development.md#tests).
+**Release status: open.** On Windows on 2026-12-01, `npm run test:full` passed 851 tests and `npm run test:ffmpeg` passed 18 on `95b7a004`, with zero failures or skips. All four `npm run smoke` runners passed in Chrome and Firefox on that revision. [Release gates](../ROADMAP.md#m1--verified-self-hosted-release) · [Verification log](archive/testing-log.md) · [Historical digest through 2026-10-22](archive/testing-2026-10-22.md) · [Historical digest 2026-10-23 to 2026-11-08](archive/testing-2026-11-08.md) · [Commands](development.md#tests).
 
 ---
 
@@ -14,6 +14,16 @@
 | D — Human | Recorded perceptual/usability acceptance | Not numerical/security proof |
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
+
+## Two-viewer recovery and queue transition
+
+**Sustained guest slowdown during conversion (B, 2026-12-01, Windows, working tree based on `95b7a004`).** A headless Chrome host and Firefox guest played a generated three-minute 640×360, 24 fps local film through one software VP8/Opus conversion. FFmpeg input was paced at 1.5× to keep the encoder active. After both browsers presented frames, the fixture capped the guest's combined audio and video chunk responses at 1 KiB/s for 16 seconds. Room controls and host media remained at loopback speed, with pause-on-buffering off.
+
+Before the fix, Firefox's native seek stuck at 13.068 s for over 45 seconds after bandwidth returned. A newer range covering the moving room target had filled while the pending seek still pointed into a gap. The sync controller now retargets that pending seek once the room position has enough buffered media. A focused regression in `tests/watch-recovery.test.js` failed before the change and passed afterward.
+
+In two fixed runs the guest fell 13.4 s and 10.1 s behind and recovered within 2.1 s of lifting the cap (three successive samples within one second of the host, with fresh presented frames). During the caps Chrome presented 395 and 389 frames, with maximum gaps of 71 and 83 ms and no waiting or pause events. Host **Next** stopped the live first-title encoder. A separate run sought to 165 s and ended naturally at 180 s. Each transition produced exactly one history entry (skipped or completed), both viewers presented the successor within its first half-second, all observed first-title video encoder processes exited, and the server reported zero conversion groups and jobs. The Windows Node suite passed 852 tests with zero skips. Live-provider and hardware-encoder behavior remain open.
+
+**B — Pass, 2026-12-01, Windows, `95b7a004`.** In an isolated room, a Chrome host queued the sync test followed by a local-library entry backed by a copy of the file. The fixture held the Firefox guest's media request on joining. Chrome presented the paused 51-second seek at 51.000 seconds and played past 54 seconds while Firefox still had zero decoded frames. Releasing the request let Firefox decode past 50 seconds before the natural ending at 60. Autoplay advanced once and the original queue entry had one completed history record. Both browsers presented the successor near 0.42 seconds. Both prior media URLs returned HTTP 403, and zero conversion jobs were active. At 390 CSS pixels in each browser, **Choose local file…** remained visible and focused through a room refresh after scrolling it into view. This run used direct file playback. Live Plex delivery, active encoder cleanup and sustained bandwidth limits remain open.
 
 ## Windows installer smoke and Edge history
 

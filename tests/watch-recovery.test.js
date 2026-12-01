@@ -157,6 +157,23 @@ test('an unbuffered alignment waits for refill instead of repeatedly cancelling 
   assert.equal(f.seeks(), 3, 'a superseding shared seek can align outside the old buffer');
 });
 
+test('a stalled native seek can retarget once the moving room has buffered beyond the gap', async () => {
+  const f = await alignmentFixture();
+  await f.ctx.synchronize();
+  f.ctx.video.seeking = true;
+  f.ctx.video.readyState = 1;
+  f.set({ target: 78, ranges: [[74, 78.1]] });
+  await f.ctx.synchronize();
+  assert.equal(f.seeks(), 1, 'wait for a playable target');
+  f.set({ ranges: [[74, 85]] });
+  await f.ctx.synchronize();
+  assert.equal(f.seeks(), 2);
+  assert.equal(f.ctx.video.currentTime, 78);
+  f.set({ target: 79 });
+  await f.ctx.synchronize();
+  assert.equal(f.seeks(), 2, 'allow the buffered seek to settle');
+});
+
 test('new HLS playback fills ahead locally with a bounded wait and preserves shared play intent', async () => {
   const f = await alignmentFixture();
   f.ctx.hlsPreparationUntil = 10000;

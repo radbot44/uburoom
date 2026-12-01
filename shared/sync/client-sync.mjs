@@ -296,8 +296,14 @@ export function createSync(host) {
     }
     // Let an in-flight alignment refill before chasing a moving playing target.
     // Repeated out-of-buffer seeks abort the very HLS fragments needed to recover.
+    // A seek into a gap can stay pending even after the moving room target has filled.
+    // Retarget into that buffer once, then let the newly buffered seek finish.
     const canAlign =
-      !syncSeekPending || state.state.paused || (!playerWaiting && player.readyState() >= 3 && targetBuffered);
+      !syncSeekPending ||
+      state.state.paused ||
+      (targetBuffered &&
+        ((!playerWaiting && player.readyState() >= 3) ||
+          (player.seeking() && bufferedTarget && player.bufferedAhead(currentTime) === 0)));
     const jumpContext =
       effectiveSyncMode === 'jumps'
         ? [selected, state.mediaVersion, state.streamVersion, state.epoch, state.readinessVersion].join(':')
