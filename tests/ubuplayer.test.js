@@ -1178,6 +1178,12 @@ test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B U
   const origGpuBufUsage = globalThis.GPUBufferUsage;
   const origGpuTexUsage = globalThis.GPUTextureUsage;
   const origVF = globalThis.VideoFrame;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
+    getContext() {
+      return { fillRect() {} };
+    }
+  };
   globalThis.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 0x04, COPY_DST: 0x02, RENDER_ATTACHMENT: 0x10 };
   globalThis.VideoFrame = class FakeVF {
@@ -1210,6 +1216,8 @@ test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B U
               beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
               finish: () => ({}),
             }),
+            pushErrorScope() {},
+            popErrorScope: async () => null,
             queue: {
               copyExternalImageToTexture() {},
               writeBuffer: (_buf, _off, data) => {
@@ -1334,11 +1342,51 @@ test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B U
     );
     assert.equal(uploadedInternalFormat, 32, 'Uploaded HDR bt709-override VideoFrame at RGBA16F precision');
     gl2Renderer.destroy();
+
+    // Firefox's WebGPU rejects a VideoFrame as a copyExternalImageToTexture source. The renderer must
+    // find that out before taking the canvas's WebGPU context, and fall back to WebGL2.
+    const firefoxGpu = await globalThis.navigator.gpu.requestAdapter();
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        gpu: {
+          getPreferredCanvasFormat: () => 'bgra8unorm',
+          requestAdapter: async () => ({
+            requestDevice: async () => {
+              const device = await firefoxGpu.requestDevice();
+              return {
+                ...device,
+                queue: {
+                  ...device.queue,
+                  copyExternalImageToTexture() {
+                    throw new TypeError("'source' member could not be converted");
+                  },
+                },
+              };
+            },
+          }),
+        },
+      },
+    });
+    const contextKinds = [];
+    const firefoxCanvas = {
+      width: 1920,
+      height: 1080,
+      getContext: (kind, attrs) => {
+        contextKinds.push(kind);
+        return fakeWebGl2Canvas.getContext(kind, attrs);
+      },
+    };
+    const firefoxRenderer = await gpuMod.createOffscreenRenderer(firefoxCanvas, { preferWebGpu: true });
+    assert.equal(firefoxRenderer.backend, 'webgl2');
+    assert.deepEqual(contextKinds, ['webgl2'], 'canvas never handed a WebGPU context it cannot render into');
+    firefoxRenderer.destroy();
   } finally {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
     globalThis.GPUBufferUsage = origGpuBufUsage;
     globalThis.GPUTextureUsage = origGpuTexUsage;
     globalThis.VideoFrame = origVF;
+    globalThis.OffscreenCanvas = origOffscreen;
   }
 
   // 3. Verify UbuPlayer.play() throws immediate NotAllowedError on suspended unmuted AudioContext,
@@ -2390,6 +2438,12 @@ test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband mo
   const origGpuBufUsage = globalThis.GPUBufferUsage;
   const origGpuTexUsage = globalThis.GPUTextureUsage;
   const origVF = globalThis.VideoFrame;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
+    getContext() {
+      return { fillRect() {} };
+    }
+  };
   globalThis.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08, STORAGE: 0x80 };
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 0x04, COPY_DST: 0x02, RENDER_ATTACHMENT: 0x10 };
   globalThis.VideoFrame = class FakeVF {
@@ -2426,6 +2480,8 @@ test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband mo
               beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
               finish: () => ({}),
             }),
+            pushErrorScope() {},
+            popErrorScope: async () => null,
             queue: {
               copyExternalImageToTexture() {},
               writeBuffer: (_buf, _off, data) => {
@@ -2509,6 +2565,7 @@ test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband mo
     globalThis.GPUBufferUsage = origGpuBufUsage;
     globalThis.GPUTextureUsage = origGpuTexUsage;
     globalThis.VideoFrame = origVF;
+    globalThis.OffscreenCanvas = origOffscreen;
   }
 });
 

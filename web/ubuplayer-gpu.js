@@ -2957,6 +2957,38 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
   };
 }
 
+/**
+ * Whether this device accepts a VideoFrame as a copyExternalImageToTexture source.
+ * @param {any} device
+ * @returns {Promise<boolean>}
+ */
+async function canCopyVideoFrameToTexture(device) {
+  if (typeof globalThis.VideoFrame !== 'function' || typeof globalThis.OffscreenCanvas !== 'function') return false;
+  let frame = null;
+  let tex = null;
+  try {
+    const src = new OffscreenCanvas(2, 2);
+    src.getContext('2d')?.fillRect(0, 0, 2, 2);
+    frame = new VideoFrame(src, { timestamp: 0 });
+    tex = device.createTexture({
+      size: [2, 2],
+      format: 'rgba8unorm',
+      usage:
+        globalThis.GPUTextureUsage.COPY_DST |
+        globalThis.GPUTextureUsage.RENDER_ATTACHMENT |
+        globalThis.GPUTextureUsage.TEXTURE_BINDING,
+    });
+    device.pushErrorScope('validation');
+    device.queue.copyExternalImageToTexture({ source: frame }, { texture: tex }, [2, 2]);
+    return !(await device.popErrorScope());
+  } catch {
+    return false;
+  } finally {
+    frame?.close();
+    tex?.destroy();
+  }
+}
+
 async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOptions = {}) {
   if (typeof globalThis.navigator?.gpu?.requestAdapter !== 'function') return null;
   const adapter = await globalThis.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -3010,6 +3042,14 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
       device.destroy?.();
       return null;
     }
+  }
+  // Decoded frames reach the GPU through copyExternalImageToTexture(VideoFrame). Firefox's WebGPU
+  // rejects a VideoFrame source, so probe it before claiming the canvas: once it holds a WebGPU
+  // context it can no longer fall back to WebGL2.
+  if (!(await canCopyVideoFrameToTexture(device))) {
+    peakStateBuffer?.destroy?.();
+    device.destroy?.();
+    return null;
   }
   const ctx = canvas.getContext('webgpu');
   if (!ctx) {
