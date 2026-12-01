@@ -1531,6 +1531,62 @@ test('HttpRangeReader handles 206, bounded small 200, and cancels oversized/chun
     globalThis.fetch = prevFetch;
   }
 });
+test('HttpRangeReader serves probes and reads from a chunk that is still downloading', async () => {
+  const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const { HttpRangeReader, HTTP_CHUNK_BYTES } = ubuMod;
+  const prevFetch = globalThis.fetch;
+  const MiB = 1024 * 1024;
+  const fileSize = 3 * HTTP_CHUNK_BYTES;
+  const byteAt = i => (i * 7 + 3) & 0xff;
+  const span = (start, end) => Uint8Array.from({ length: end - start }, (_, k) => byteAt(start + k));
+  /** @type {Map<number, () => void>} */
+  const releaseRest = new Map();
+  /** @type {number[]} */
+  const requested = [];
+  try {
+    // The first megabyte arrives at once; the rest of the 4 MiB chunk only when released (a slow link).
+    globalThis.fetch = async (_url, init) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range);
+      const start = Number(a);
+      const end = Number(b) + 1;
+      requested.push(start);
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(span(start, start + MiB));
+          releaseRest.set(start, () => {
+            controller.enqueue(span(start + MiB, end));
+            controller.close();
+          });
+        },
+      });
+      return new Response(body, {
+        status: 206,
+        headers: { 'content-range': `bytes ${start}-${end - 1}/${fileSize}`, 'content-length': String(end - start) },
+      });
+    };
+    const reader = new HttpRangeReader('https://example.test/remote.mkv');
+    const timeout = ms =>
+      new Promise((_, reject) => setTimeout(() => reject(new Error('waited for the whole chunk')), ms));
+    const probed = await Promise.race([reader.probe(), timeout(500)]);
+    assert.equal(probed.fileSize, fileSize);
+    assert.equal(probed.initialBytes.length, MiB);
+    assert.deepEqual(probed.initialBytes.subarray(MiB - 4), span(MiB - 4, MiB));
+    const early = await Promise.race([reader.read(4096, 600 * 1024), timeout(500)]);
+    assert.deepEqual(early, span(4096, 600 * 1024), 'bytes already received are served before the chunk completes');
+    assert.equal(reader.hasChunk(0), false, 'the chunk is not cached until it has fully arrived');
+
+    // A read past what has arrived waits for it, then the whole chunk is cached, all from one request.
+    const late = reader.read(3 * MiB, 3 * MiB + 16);
+    releaseRest.get(0)();
+    assert.deepEqual(await late, span(3 * MiB, 3 * MiB + 16));
+    assert.equal((await reader.getChunk(0)).length, HTTP_CHUNK_BYTES);
+    assert.equal(reader.hasChunk(0), true);
+    assert.equal(requested.filter(start => start === 0).length, 1, 'chunk 0 was requested once');
+    for (const [start, release] of releaseRest) if (start !== 0) release();
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
 
 test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fallback, abort, and watch cleanup', async () => {
   const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);

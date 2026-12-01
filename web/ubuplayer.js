@@ -241,6 +241,62 @@ export class HybridRangeReader {
   }
 }
 
+const PROBE_BYTES = 1024 * 1024;
+
+/**
+ * @typedef {{ buf: Uint8Array | null, received: number, waiters: Set<{ need: number, resolve: (b: Uint8Array) => void }>, notify: () => void }} ChunkProgress
+ */
+
+/** @returns {ChunkProgress} */
+function chunkProgress() {
+  return {
+    buf: null,
+    received: 0,
+    waiters: new Set(),
+    notify() {
+      for (const waiter of [...this.waiters]) {
+        if (this.received >= waiter.need && this.buf) {
+          this.waiters.delete(waiter);
+          waiter.resolve(this.buf);
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Read a range response into one buffer, publishing how much has arrived after every piece.
+ * @param {ReadableStream<Uint8Array>} body
+ * @param {number} expected
+ * @param {ChunkProgress} progress
+ */
+async function readBodyInto(body, expected, progress) {
+  const reader = body.getReader();
+  let buf = new Uint8Array(Math.max(1, expected));
+  let received = 0;
+  progress.buf = buf;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      if (received + value.byteLength > buf.length) {
+        const grown = new Uint8Array(Math.max(buf.length * 2, received + value.byteLength));
+        grown.set(buf.subarray(0, received));
+        buf = grown;
+        progress.buf = buf;
+      }
+      buf.set(value, received);
+      received += value.byteLength;
+      progress.received = received;
+      progress.notify();
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+  return received === buf.length ? buf : buf.subarray(0, received);
+}
+
 export class HttpRangeReader {
   /**
    * @param {string} url
@@ -290,7 +346,15 @@ export class HttpRangeReader {
       signal: AbortSignal.any(signals),
     };
   }
-  async fetchSpan(start, endInclusive, extraSignal) {
+  /**
+   * @param {number} start
+   * @param {number} endInclusive
+   * @param {AbortSignal} [extraSignal]
+   * @param {ChunkProgress} [progress] Filled as a range response arrives, so reads need not wait
+   *   for the whole span (see bytesUpTo).
+   * @returns {Promise<Uint8Array>}
+   */
+  async fetchSpan(start, endInclusive, extraSignal, progress) {
     let response;
     try {
       response = await fetch(this.url, this.fetchInit(`bytes=${start}-${endInclusive}`, extraSignal));
@@ -371,19 +435,53 @@ export class HttpRangeReader {
       this.size = bytes.length;
       return bytes;
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const bytes =
+      progress && response.body && typeof response.body.getReader === 'function'
+        ? await readBodyInto(
+            response.body,
+            Number(response.headers.get('content-length')) || endInclusive - start + 1,
+            progress,
+          )
+        : new Uint8Array(await response.arrayBuffer());
     if (!this.size && start === 0 && bytes.length < endInclusive - start + 1) {
       this.size = bytes.length;
     }
     return bytes;
   }
   async probe() {
-    const firstEnd = HTTP_CHUNK_BYTES - 1;
-    const bytes = await this.fetchSpan(0, firstEnd);
+    // Only the first megabyte is needed to open the file; the rest of chunk 0 keeps arriving.
+    const head = await this.bytesUpTo(0, PROBE_BYTES);
     if (!this.size) throw new Error('Could not determine media file byte length for range playback.');
-    this.storeChunk(0, bytes);
-    const initial = bytes.subarray(0, Math.min(bytes.length, 1024 * 1024)).slice();
+    const initial = head.subarray(0, Math.min(this.size, PROBE_BYTES)).slice();
     return { fileSize: this.size, initialBytes: initial };
+  }
+  /**
+   * Chunk chunkIdx once its first `need` bytes have arrived: a read uses a chunk while the rest
+   * of it is still downloading, as a media element does, instead of waiting for all
+   * HTTP_CHUNK_BYTES (about 0.65 s at 50 Mbit/s). Bytes past `need` may not have arrived yet.
+   * @param {number} chunkIdx
+   * @param {number} need
+   * @returns {Promise<Uint8Array>}
+   */
+  async bytesUpTo(chunkIdx, need) {
+    const full = this.getChunk(chunkIdx);
+    const progress = this.inflight.get(chunkIdx)?.progress;
+    if (!progress) return full;
+    if (progress.buf && progress.received >= need) return progress.buf;
+    return new Promise((resolve, reject) => {
+      const waiter = { need, resolve };
+      progress.waiters.add(waiter);
+      full.then(
+        bytes => {
+          progress.waiters.delete(waiter);
+          resolve(bytes);
+        },
+        err => {
+          progress.waiters.delete(waiter);
+          reject(err);
+        },
+      );
+    });
   }
   storeChunk(chunkIdx, bytes) {
     if (this.chunks.has(chunkIdx)) this.chunks.delete(chunkIdx);
@@ -420,9 +518,9 @@ export class HttpRangeReader {
       ? Math.min(this.size - 1, start + HTTP_CHUNK_BYTES - 1)
       : start + HTTP_CHUNK_BYTES - 1;
     const controller = speculative && typeof AbortController === 'function' ? new AbortController() : null;
-    const entry = { promise: null, controller, speculative: Boolean(speculative) };
+    const entry = { promise: null, controller, speculative: Boolean(speculative), progress: chunkProgress() };
     if (controller && entry.speculative) this.inflightControllers.add(controller);
-    const req = this.fetchSpan(start, endInclusive, controller?.signal)
+    const req = this.fetchSpan(start, endInclusive, controller?.signal, entry.progress)
       .then(bytes => {
         this.storeChunk(chunkIdx, bytes);
         return bytes;
@@ -444,8 +542,8 @@ export class HttpRangeReader {
     const parts = [];
     let total = 0;
     for (let idx = firstChunk; idx <= lastChunk; idx++) {
-      const chunk = await this.getChunk(idx);
       const chunkStart = idx * HTTP_CHUNK_BYTES;
+      const chunk = await this.bytesUpTo(idx, Math.min(HTTP_CHUNK_BYTES, clampedEnd - chunkStart));
       const relStart = Math.max(0, start - chunkStart);
       const relEnd = Math.min(chunk.length, clampedEnd - chunkStart);
       if (relEnd > relStart) {
