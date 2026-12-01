@@ -1,6 +1,6 @@
 # Persistent rooms and playback queues
 
-Uburoom persistent rooms and playback queues provide crash-resilient playback state, bounded preparation, sequential history, and configurable auto-queueing backed by SQLite. The room lifecycle enforces shutdown checkpoint capture, retained preload ownership, and bounded preparation and cleanup draining.
+Uburoom persistent rooms and playback queues provide crash-resilient playback state, bounded preparation, sequential history and autoplay backed by SQLite. The room lifecycle enforces shutdown checkpoint capture, retained preload ownership, and bounded preparation and cleanup draining.
 
 ## Room lifecycle
 
@@ -25,7 +25,7 @@ Deletion validates permission and room revision before clearing recovery reserva
 
 Single-room reset validates creator or active Admin authority and room revision, cancels any scheduled Discord events for the room, clears playback, live viewers/guest sessions, queue, history, invites, invite blocks, hosts, and pending host grants, turns guest access off, rerolls the invite code, and restores configured default hosts while keeping the fixed room UUID and operator/account/key identity.
 
-Verified natural completion belongs to the room once accepted: canceling its observation request or disconnecting that viewer does not cancel completion. The completion marker is committed with unloading the finished media, after the durable queue write. An aborted pre-commit attempt leaves the loaded media eligible for a later completion. Configured auto-queue continuation uses the continuing viewer's permitted playback authority and publishes its generated successor even when autoplay is off.
+Verified natural completion belongs to the room once accepted: canceling its observation request or disconnecting that viewer does not cancel completion. The completion marker is committed with unloading the finished media, after the durable queue write. An aborted pre-commit attempt leaves the loaded media eligible for a later completion.
 
 ## Roles and permissions
 
@@ -58,11 +58,11 @@ Use a bounded flat list of concrete playable occurrences, each with its own UUID
 - Reorder/remove by stable IDs and expected queue revision. Removing current requires explicit discard/stop or discard/advance, with both selection and edit authority; discarded current is not archived.
 - Bulk show/season expansion is atomic, paginated and bounded; exclude current/pending duplicates, optionally Specials and room-completed items. Never silently truncate or subscribe to future releases.
 - Bookmarks outrank personal Plex resume for the room occurrence. Room completion/history never claims every viewer watched and never enables Plex reporting.
-- History trimming/clearing preserves compact completion and generation progress. Explicit Reset auto-queue progress clears those separately.
+- History trimming/clearing preserves the compact record of completed items that "Unfinished by this room" uses.
 
-## Auto-queue and autoplay
+## Autoplay
 
-Auto-queue chooses future items; autoplay starts them. Auto-queue is a standing rule (`off`, `continue`, `following` / "In order", or `random` / "Shuffle", defaulting to `off`) that maintains at most one persisted preview item (`autoQueue.next` in `watch_rooms.autoQueue`) at the tail of Upcoming rather than inserting `'pending'` rows into `watch_queue_entries`. `continue` dynamically follows the last TV episode in `[current, ...pending]` (or recent history when idle) to offer its next sequential episode without a fixed source scope; `following` uses a fixed show source in episode order; `random` draws one item without replacement from a show/library/collection source, persists its cycle and used pool, and repeats after exhaustion excluding active occurrences. Manual additions always append to `pending` ahead of `autoQueue.next`; `queue.shuffle`, `queue.clear`, `queue.move`, and `maxPending` apply only to `pending` rows. `autoQueue.next` materializes directly into `'current'` only when advancing (`media.next`, autoplay countdown completion, or `queue.auto.playNow`) with an empty `pending` list, or converts into a regular manual `'pending'` row when pinned (`queue.auto.pin`). Turning auto-queue on in an idle room with Auto-play enabled immediately materializes `autoQueue.next` and starts playback.
+The queue holds only what people add: there is no auto-queue, and nothing is generated or queued automatically. Autoplay only starts the next pending item. When an episode ends with nothing queued, the interstitial offers the show's next episode; starting that offer plays it without queueing anything after it.
 
 Autoplay defaults on with a ten-second cancellable countdown. Natural ending or explicit endpoint seek immediately archives the completed occurrence to history, clears the active bookmark, unloads the stream, and presents the stage interstitial. Queue edits during a countdown preserve the running countdown if the head next item is unaffected, restart the countdown if the head next item changes, and cancel it if no next item remains. Adding to an empty queue while idle at the interstitial starts the added item immediately. Pause/seek, cancellation, role/epoch change, close or an empty room invalidate the countdown. Natural ending requires current-generation decoded sequential progress (two seconds, or half-duration for clips under four seconds), a fresh near-end sample and ended evidence. Clock-at-duration or a stale ended event alone is insufficient.
 

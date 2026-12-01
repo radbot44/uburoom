@@ -94,7 +94,7 @@ export function formatJournalEntry(entry) {
       return `${actor} sought ${from} → ${to}`;
     }
     case 'media.start': {
-      if (data.how === 'autoplay' || data.how === 'auto-queue') return `Now playing: ${mediaTitle} (autoplay)`;
+      if (data.how === 'autoplay') return `Now playing: ${mediaTitle} (autoplay)`;
       if (data.how === 'next') return `${actor} skipped to ${mediaTitle}`;
       if (data.how === 'previous') return `${actor} went back to ${mediaTitle}`;
       return entry.actor ? `${actor} started ${mediaTitle}` : `Now playing: ${mediaTitle}`;

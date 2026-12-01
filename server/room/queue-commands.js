@@ -94,63 +94,10 @@ function duplicateSuggestionReason(queue, roomId, room, item) {
 }
 
 /**
- * Queue commands and the auto-queue they refill.
+ * Queue commands.
  * Methods of Watch (server/watch.js), which composes these modules onto its prototype.
  */
 module.exports = {
-  async autoCorpus(id, actor, config = this.roomState.store.get(id).autoQueue, anchorOverride) {
-    if (!config || config.mode === 'off') return undefined;
-    if (config.mode === 'continue') {
-      const queue = this.roomState.queue;
-      const pending = queue.pending(id),
-        current = queue.current(id),
-        lastHistory = queue.lastHistory(id);
-      const active = [...(current ? [current] : []), ...pending];
-      const anchorItem =
-        anchorOverride !== undefined ? anchorOverride : active.length ? active[active.length - 1] : lastHistory;
-      if (!anchorItem || anchorItem.type !== 'episode' || anchorItem.mediaId === 'demo') return [];
-      const serverId = anchorItem.serverId || (await this.roomState.identify(anchorItem));
-      const provider = await this.hub.mediaFor(actor, serverId);
-      const details = provider.details ? await provider.details(anchorItem.mediaId, 'episode') : null;
-      const showId = details?.showId;
-      if (!showId) return [];
-      const items = await provider.queueItems({ type: 'show', id: String(showId), includeSpecials: false });
-      if ((await this.hub.mediaFor(actor, serverId)).principal !== provider.principal)
-        throw Object.assign(new Error('Media access changed'), { status: 403 });
-      return items.map(item => this.queueItem(item, serverId));
-    }
-    const serverId = config.scope.serverId;
-    if (!(await this.providers.recorded({ serverId })))
-      throw Object.assign(new Error('The auto-queue media server changed'), { status: 409 });
-    const provider = await this.hub.mediaFor(actor, serverId);
-    const items = await provider.queueItems({ ...config.scope, includeSpecials: config.includeSpecials });
-    if ((await this.hub.mediaFor(actor, serverId)).principal !== provider.principal)
-      throw Object.assign(new Error('Media access changed'), { status: 403 });
-    return items.map(item => this.queueItem(item, serverId));
-  },
-  async verifyAutoNext(id, actor, corpus) {
-    const queue = this.roomState.queue;
-    let remaining = corpus;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const currentAuto = this.roomState.store.get(id).autoQueue;
-      const candidate = currentAuto?.mode !== 'off' ? currentAuto?.next : null;
-      if (!candidate || candidate.mediaId === 'demo') return currentAuto;
-      const provider = await this.hub.mediaFor(actor, candidate.serverId);
-      if (!provider?.availability) return currentAuto;
-      const status = await provider.availability([candidate.mediaId]);
-      if ((await this.hub.mediaFor(actor, candidate.serverId)).principal !== provider.principal)
-        throw Object.assign(new Error('Media access changed'), { status: 403 });
-      if (status.get(candidate.mediaId) !== false) return currentAuto;
-      remaining = (remaining || (await this.autoCorpus(id, actor)) || []).filter(
-        item => item.mediaId !== candidate.mediaId,
-      );
-      await queue.generate(id, actor.userId, attempt === 4 ? [] : remaining, {
-        continuation: true,
-        forceAdvance: true,
-      });
-    }
-    return this.roomState.store.get(id).autoQueue;
-  },
   queueItem(item, serverId) {
     let parentTitle = item.parentTitle;
     const epNum = Number.isInteger(item.index)
@@ -575,8 +522,7 @@ module.exports = {
           throw Object.assign(new Error('Media access changed'), { status: 403 });
         }
         await check();
-        const autoConfig = { mode: 'continue', scope: null, includeSpecials: false };
-        await queue.configureAuto(id, actor.userId, autoConfig, { expectedRevision: revision });
+        queue.assertRevision(queue.room(id), revision);
         return this.changeQueueMedia(
           room,
           { action: 'media.load', args: { mediaId: checked.id || args.mediaId, serverId } },
@@ -626,110 +572,6 @@ module.exports = {
             },
           );
         }
-      } else if (action === 'queue.auto') {
-        let scope = null,
-          corpus;
-        if (['following', 'random'].includes(args.mode)) {
-          scope = args.scope;
-          let serverId;
-          if (!scope.id) {
-            if (scope.type !== 'show' || !room?.media || room.media.id === 'demo')
-              throw Object.assign(new Error('Choose a show from the library'), { status: 400 });
-            serverId = await this.roomState.identify(room.media);
-            const details = await (await this.hub.mediaFor(actor, serverId)).details(room.media.id);
-            scope = { ...scope, id: details.showId || (details.type === 'show' ? details.id : undefined) };
-          } else serverId = await this.roomState.identify(scope);
-          if (!scope.id) throw Object.assign(new Error('Choose a show from the library'), { status: 400 });
-          scope = { ...scope, serverId };
-          corpus = await this.autoCorpus(id, actor, { ...args, scope });
-        } else if (args.mode === 'continue') {
-          corpus = await this.autoCorpus(id, actor, { mode: 'continue', scope: null, includeSpecials: false });
-        }
-        await check();
-        value = await queue.configureAuto(id, actor.userId, { ...args, scope }, { expectedRevision: revision });
-        if (corpus) {
-          await check();
-          const generated = await queue.generate(id, actor.userId, corpus, { expectedRevision: value.queueRevision });
-          const verified = await this.verifyAutoNext(id, actor, corpus);
-          value = {
-            ...value,
-            ...generated,
-            autoQueue: verified,
-            next: verified.next,
-            queueRevision: this.roomState.store.get(id).queueRevision,
-          };
-        }
-        if (
-          activeRoom &&
-          !room.media &&
-          !queue.current(id) &&
-          !queue.pending(id).length &&
-          value.autoQueue?.next &&
-          this.roomState.store.get(id).autoplay
-        ) {
-          return this.changeQueueMedia(room, { action: 'media.next', args: {} }, actor, ticket, {
-            initialAdd: true,
-            forcePlay: !!room.endedVersion && !!this.roomState.store.get(id).autoplay,
-            transition: transitionToken,
-          });
-        }
-      } else if (action === 'queue.auto.skip') {
-        const corpus = (await this.autoCorpus(id, actor)) || [];
-        await check();
-        value = await queue.skipAuto(id, actor.userId, corpus, { expectedRevision: revision });
-        const verified = await this.verifyAutoNext(id, actor, corpus);
-        value = {
-          ...value,
-          autoQueue: verified,
-          next: verified.next,
-          queueRevision: this.roomState.store.get(id).queueRevision,
-        };
-      } else if (action === 'queue.auto.pin') {
-        const corpus = (await this.autoCorpus(id, actor)) || [];
-        await check();
-        value = await queue.pinAuto(id, actor.userId, corpus, { expectedRevision: revision });
-        const verified = await this.verifyAutoNext(id, actor, corpus);
-        value = {
-          ...value,
-          autoQueue: verified,
-          next: verified.next,
-          queueRevision: this.roomState.store.get(id).queueRevision,
-        };
-        if (activeRoom && !room.media && wasEmptyQueue && value.added && this.roomState.store.get(id).autoplay) {
-          return this.changeQueueMedia(
-            room,
-            { action: 'queue.playEntry', args: { entryId: value.added.id } },
-            actor,
-            ticket,
-            {
-              initialAdd: true,
-              forcePlay: !!room.endedVersion && !!this.roomState.store.get(id).autoplay,
-              transition: transitionToken,
-            },
-          );
-        }
-      } else if (action === 'queue.auto.playNow') {
-        if (activeRoom) {
-          return this.changeQueueMedia(
-            room,
-            { action: 'queue.auto.playNow', args: { skipPrevious: !!args.skipPrevious } },
-            actor,
-            ticket,
-            { transition: transitionToken },
-          );
-        }
-        const pendingItems = queue.pending(id);
-        const postAnchor =
-          !args.skipPrevious && pendingItems.length > 0 ? pendingItems[pendingItems.length - 1] : undefined;
-        const corpus = await this.autoCorpus(id, actor, this.roomState.store.get(id).autoQueue, postAnchor);
-        await check();
-        value = await queue.playAutoNow(id, actor.userId, {
-          expectedRevision: revision,
-          autoCorpus: corpus,
-          skipPrevious: !!args.skipPrevious,
-        });
-        await this.verifyAutoNext(id, actor, corpus);
-        value = { ...value, queueRevision: this.roomState.store.get(id).queueRevision };
       } else if (action === 'queue.move')
         value = await queue.move(id, actor.userId, args.entryId, args.targetRank, revision);
       else if (action === 'queue.remove') {
@@ -755,20 +597,6 @@ module.exports = {
           restore: action === 'queue.history.goBack',
           expectedRevision: revision,
         });
-      }
-      if (declared.refillsAutoQueue && this.roomState.store.get(id).autoQueue.mode !== 'off') {
-        try {
-          const corpus = await this.autoCorpus(id, actor);
-          if (corpus) {
-            await check();
-            const latestRev = this.roomState.store.get(id).queueRevision;
-            await queue.generate(id, actor.userId, corpus, { expectedRevision: latestRev, continuation: true });
-            const verified = await this.verifyAutoNext(id, actor, corpus);
-            value = { ...value, autoQueue: verified, queueRevision: this.roomState.store.get(id).queueRevision };
-          }
-        } catch (error) {
-          if (room) room.autoQueueError = error.message;
-        }
       }
       // Back in the mailbox: the live room adopts the queue as written.
       const countdown =
@@ -801,7 +629,6 @@ module.exports = {
             void this.refreshEndingMeta(room);
             room.revision++;
             this.changed(room);
-            room.autoQueueError = undefined;
             // The queue changed: check its availability and everyone's stream again.
             if (activeRoom) this.prepareStreams(room);
           },
@@ -825,11 +652,6 @@ module.exports = {
     }
   },
   nextCandidate(roomId) {
-    const queue = this.roomState.queue;
-    const nextPending = queue.peekNext(roomId);
-    if (nextPending) return nextPending;
-    const record = this.roomState.store.get(roomId);
-    const autoNext = record?.autoQueue?.mode !== 'off' ? record?.autoQueue?.next : null;
-    return autoNext ? { ...autoNext, id: autoNext.id || 'auto:' + autoNext.mediaId, source: 'auto' } : null;
+    return this.roomState.queue.peekNext(roomId);
   },
 };

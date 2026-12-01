@@ -161,7 +161,6 @@
     justify-content: flex-start;
   }
   [data-room-section='general'] > .settings-panel,
-  #queue-auto-dialog,
   #room-invite {
     margin-block-start: var(--space-16);
   }

@@ -70,7 +70,7 @@ function button(doc, { label, icon, iconOnly = false, responsive, action, disabl
   return control;
 }
 // A label with a small switch (or an Allowed/Denied thumb) on a button-grey surface. `accent: 'secondary'`
-// colours the switch with the auto-queue accent; `reason` replaces the tooltip while disabled.
+// colours the switch with the secondary accent; `reason` replaces the tooltip while disabled.
 function switchPill(
   doc,
   {

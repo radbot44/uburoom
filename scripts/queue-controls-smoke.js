@@ -39,10 +39,9 @@ async function main() {
         'OverlayScrollbars initializes on the page',
       );
       assert.equal(
-        await run(
-          byId('queue-auto-open') + '.disabled && ' + byId('queue-auto-open') + '.title.includes("Join a room")',
-        ),
+        await run('!document.getElementById("queue-auto-open") && document.getElementById("queue-up-next").hidden'),
         true,
+        'Outside a room the Queue header has no settings button and no count',
       );
       await shot('outside-room');
       await run(byId('create') + '.click();true');
@@ -53,26 +52,41 @@ async function main() {
       await until('state?.mediaId==="demo"', 'Current item');
       await run('queueUI.add({mediaId:"demo",title:"Next video",duration:60})');
       await until('document.querySelector(".queue-entry")', 'Queued item');
-      assert.deepEqual(
-        await run(
-          `(()=>{const ids=['queue-center','queue-auto-open'];return ids.map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),s=getComputedStyle(e);return [r.height,s.borderTopWidth,s.borderRadius]})})()`,
-        ),
-        [
-          [40, '0px', '10px'],
-          [40, '0px', '10px'],
-        ],
+      await until(
+        dom.text('#queue-up-next') + '==="1 up next" && !' + byId('queue-up-next') + '.hidden',
+        'Up next count',
       );
-      assert.deepEqual(
+      assert.equal(
         await run(
-          '(()=>{const r=document.getElementById("queue-auto-open").getBoundingClientRect();return [r.width,r.height]})()',
+          '!document.querySelector("#queue-center, #queue-auto-open, #queue-auto-toggle, #queue-scroll-previous, #queue-scroll-next, .queue-toolbar")',
         ),
-        [40, 40],
+        true,
+        'Jump to Now Playing, Queue settings, Auto-queue and the scroll buttons are gone',
+      );
+      assert.equal(
+        await run(
+          '(()=>{const h=document.querySelector(".queue-header"),pill=document.getElementById("queue-autoplay").closest(".watch-switch-pill"),title=document.querySelector(".queue-heading"),hr=h.getBoundingClientRect(),pr=pill.getBoundingClientRect(),tr=title.getBoundingClientRect();return pill.parentElement.lastElementChild===pill && Math.abs((pr.top+pr.bottom)/2-(tr.top+tr.bottom)/2)<2 && hr.right-pr.right<2})()',
+        ),
+        true,
+        'Auto-play sits at the end of the single header row',
       );
       assert.equal(await run('getComputedStyle(document.querySelector(".queue-heading")).fontSize'), '24px');
       assert.equal(await run('getComputedStyle(document.querySelector(".queue-heading")).gap'), '8px');
-      assert.equal(await run('getComputedStyle(document.querySelector(".queue-quick-controls")).gap'), '8px');
-      assert.equal(await run('getComputedStyle(document.querySelector(".queue-header")).rowGap'), '16px');
       assert.equal(await run('!document.querySelector(".queue-view-switch")'), true, 'Queue has one layout');
+      assert.equal(
+        await run(
+          '[".queue-now-playing .queue-section-label",".queue-now-playing .queue-entry-caption",".queue-entry .queue-rank",".queue-entry .queue-entry-caption"].every(s=>{const e=document.querySelector(s);return e.getBoundingClientRect().height<=18.5 && e.parentElement.getBoundingClientRect().height<=18.5})',
+        ),
+        true,
+        'Row buttons do not make the label or caption lines taller',
+      );
+      assert.equal(
+        await run(
+          '(()=>{const s=document.getElementById("queue-shuffle").getBoundingClientRect(),h=document.getElementById("queue-clear-history").getBoundingClientRect(),f=document.querySelector(".queue-footer").getBoundingClientRect();return s.left-f.left<2 && s.right<h.left})()',
+        ),
+        true,
+        'Shuffle sits at the left of the footer',
+      );
       const footerGeometry = await run(
         `(()=>{const room=getComputedStyle(document.getElementById("room-activity-btn"));return ["queue-clear-history","queue-shuffle","queue-clear-queue"].map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),s=getComputedStyle(e);return [id,e.className,r.height,s.borderRadius,s.backgroundColor,s.borderTopWidth,room.borderRadius,room.backgroundColor]})})()`,
       );
@@ -119,7 +133,7 @@ async function main() {
       );
       assert.equal(
         await run(
-          '["queue-autoplay","queue-auto-toggle"].every(id=>{const input=document.getElementById(id),pill=input.closest(".watch-switch-pill"),label=pill.querySelector(".watch-switch-pill-label");return input.getAttribute("role")==="switch" && Math.round(pill.getBoundingClientRect().height)===40 && label.getBoundingClientRect().width>0 && input.getBoundingClientRect().width===28})',
+          '["queue-autoplay"].every(id=>{const input=document.getElementById(id),pill=input.closest(".watch-switch-pill"),label=pill.querySelector(".watch-switch-pill-label");return input.getAttribute("role")==="switch" && Math.round(pill.getBoundingClientRect().height)===40 && label.getBoundingClientRect().width>0 && input.getBoundingClientRect().width===28})',
         ),
         true,
       );
@@ -129,7 +143,7 @@ async function main() {
         document.getElementById("queue-autoplay").closest("label").click()`);
       assert.equal(
         await run(
-          'document.getElementById("queue-autoplay").disabled && !document.getElementById("queue-auto-open").disabled && document.getElementById("queue-autoplay").closest(".watch-switch-pill").title==="Saving Auto-play…"',
+          'document.getElementById("queue-autoplay").disabled && document.getElementById("queue-autoplay").closest(".watch-switch-pill").title==="Saving Auto-play…"',
         ),
         true,
       );
@@ -140,40 +154,12 @@ async function main() {
       assert.equal(await run('queueWrites'), 1, 'Pending toggle ignores duplicate click');
       assert.equal(await run('state.autoplay.enabled'), !autoplay);
       await run('transport.request=originalQueueRequest');
-      await run(byId('queue-auto-open') + '.click();true');
-      await until(isOpen('#room-settings-dialog') + ' && ' + shown('#queue-auto-mode-group'), 'Queue settings');
-      assert.equal(await run(byId('queue-auto-mode-group') + '.getBoundingClientRect().height'), 46);
-      assert.equal(
-        await run(byId('queue-auto-mode-group') + '.querySelector(".group-button").getBoundingClientRect().height'),
-        40,
-      );
-      assert.equal(
-        await run(
-          '[...document.getElementById("queue-auto-mode-group").querySelectorAll("button")].filter(e=>e.tabIndex===0).length',
-        ),
-        1,
-      );
-      await run(byId('queue-auto-mode-group') + '.querySelector("button").focus()');
-      await browser.key(page, 'ArrowRight');
-      assert.equal(await run('document.activeElement.dataset.value'), 'continue');
-      await browser.key(page, 'ArrowRight');
-      assert.equal(await run('document.activeElement.dataset.value'), 'following');
-      assert.equal(
-        await run(byId('queue-auto-mode-group') + '.querySelector("[aria-pressed=true]").dataset.value'),
-        'off',
-      );
-      await browser.key(page, ' ');
-      assert.equal(
-        await run(byId('queue-auto-mode-group') + '.querySelector("[aria-pressed=true]").dataset.value'),
-        'following',
-      );
-      assert.equal(await run(byId('queue-auto-mode') + '.value'), 'following');
-      assert.equal(
-        await run(
-          '[document.getElementById("room-autoplay"),document.getElementById("queue-auto-specials")].every(e=>e.getAttribute("role")==="switch")',
-        ),
-        true,
-      );
+      await run(byId('room-settings-open') + '.click();true');
+      await until(isOpen('#room-settings-dialog'), 'Room settings');
+      await run('document.querySelector("#room-settings-nav [data-section=playback]").click();true');
+      await until(shown('#room-autoplay'), 'Playback settings');
+      assert.equal(await run('!document.getElementById("queue-auto-dialog")'), true, 'No auto-queue settings');
+      assert.equal(await run(byId('room-autoplay') + '.getAttribute("role")'), 'switch');
       assert.equal(await run(byId('room-autoplay') + '.closest("label").getBoundingClientRect().height'), 44);
       await shot('desktop-settings');
       await run(byId('room-settings-dialog') + '.close()');
@@ -188,12 +174,14 @@ async function main() {
       );
       await shot('desktop');
       const hoverPoint = await run(
-        '(()=>{const r=document.getElementById("queue-center").getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()',
+        '(()=>{const r=document.getElementById("queue-clear-queue").getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()',
       );
-      const normalBackground = await run('getComputedStyle(document.getElementById("queue-center")).backgroundColor');
+      const normalBackground = await run(
+        'getComputedStyle(document.getElementById("queue-clear-queue")).backgroundColor',
+      );
       await browser.move(page, ...hoverPoint);
       assert.notEqual(
-        await run('getComputedStyle(document.getElementById("queue-center")).backgroundColor'),
+        await run('getComputedStyle(document.getElementById("queue-clear-queue")).backgroundColor'),
         normalBackground,
       );
       await shot('hover');
@@ -219,9 +207,10 @@ async function main() {
       );
       assert.equal(
         await run(
-          'document.getElementById("queue-center").getBoundingClientRect().width===40 && getComputedStyle(document.getElementById("queue-center").querySelector(".watch-control-label")).display==="none"',
+          '[...document.querySelectorAll(".queue-header > *")].every(e=>e.getBoundingClientRect().right<=document.querySelector(".queue-header").getBoundingClientRect().right+1)',
         ),
         true,
+        'The Queue header fits a 320px window',
       );
       await shot('narrow-320');
       await run('document.querySelector(".queue-footer").scrollIntoView({block:"end"})');
@@ -295,6 +284,32 @@ async function queueRefreshRecovery(browser, page, run, until) {
     true,
     'An unchanged render preserves the scrolled queue and focused action, with no reads',
   );
+  await until('document.querySelector(".queue-now-playing").dataset.stuck==="top"', 'Now Playing sticks to the top');
+  assert.equal(
+    await run(
+      '(()=>{const l=queueProbe.layout,n=document.querySelector(".queue-now-playing"),lr=l.getBoundingClientRect(),nr=n.getBoundingClientRect(),s=getComputedStyle(n);return Math.abs(nr.top-lr.top)<1 && s.boxShadow.split("rgb").length>2})()',
+    ),
+    true,
+    'Stuck Now Playing stays at the top edge with its shadow',
+  );
+  assert.equal(
+    await run(
+      '(()=>{const l=queueProbe.layout,panel=l.closest(".queue-panel");return l.getBoundingClientRect().height<=572.5 && panel.getBoundingClientRect().height<=innerHeight+1 && l.hasAttribute("data-overlayscrollbars-viewport") === matchMedia("(any-pointer: fine)").matches})()',
+    ),
+    true,
+    'The list is at most four and a half rows, fits the window and uses OverlayScrollbars with a fine pointer',
+  );
+  await run('document.querySelector(".queue-now-playing").click()');
+  await until(
+    'queueProbe.layout.scrollTop===0 && !document.querySelector(".queue-now-playing").dataset.stuck',
+    'Choosing Now Playing brings it to the top',
+  );
+  await run('queueProbe.layout.scrollTop=queueProbe.layout.scrollHeight');
+  await until(
+    'document.querySelector(".queue-now-playing").dataset.stuck==="top"',
+    'Now Playing stays stuck at the end of the list',
+  );
+  await run('queueProbe.layout.scrollTop=queueProbe.scroll;queueProbe.focus.focus({preventScroll:true})');
   // Reorder refresh-item-3 from index 3 to index 1 across a revision bump: DOM node identity and activeElement stay intact.
   await run(`{
     const moved = queueProbe.items[3];
@@ -331,7 +346,7 @@ async function queueRefreshRecovery(browser, page, run, until) {
   assert.equal(await run('queueProbe.reads.length'), 4, 'Same revision keeps the failed refresh parked');
   await browser.key(page, 'Enter');
   await until('!document.querySelector(".queue-sync-status")', 'Keyboard Retry recovers the queue');
-  assert.equal(await run('document.activeElement.id'), 'queue-auto-open', 'Retry returns focus to Queue settings');
+  assert.equal(await run('document.activeElement.id'), 'queue-layout', 'Retry returns focus to the queue list');
   await run('queueProbe.mode="ahead";queueProbe.reads.length=0;queueProbe.snapshot(queueProbe.base+2)');
   await until(shown('.queue-sync-retry'), 'Failed resync shows Retry');
   assert.deepEqual(await run('[queueProbe.reads.length, queueProbe.resyncs]'), [4, 2]);

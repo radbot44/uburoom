@@ -1396,7 +1396,6 @@ function mediaStartHow(cause) {
   if (action === 'media.next') return 'next';
   if (action === 'media.previous') return 'previous';
   if (action === 'media.autoplay') return 'autoplay';
-  if (action === 'media.autoQueue') return 'auto-queue';
   return 'chosen';
 }
 

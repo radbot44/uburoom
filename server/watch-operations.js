@@ -125,10 +125,6 @@ const QUEUE_ACTIONS = [
   'skipTo',
   'bulk',
   'shuffle',
-  'auto',
-  'auto.skip',
-  'auto.pin',
-  'auto.playNow',
 ];
 const HISTORY_ACTIONS = ['clear', 'replay', 'goBack'];
 const LIBRARY_QUERY = [

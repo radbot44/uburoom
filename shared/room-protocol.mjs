@@ -181,14 +181,13 @@ function event(a, action) {
  * - `handler`: the personal player handler that applies it.
  * - `persists`: moves the shared timeline, so it cancels autoplay and saves the room.
  * - `roomLocal`: wakes only the room's subscribers, never the lobby.
- * - `refillsAutoQueue`: changes the queue, so an active auto-queue is regenerated afterwards.
  * - `liveOnly`: requires an open live room (never runs against a closed saved room).
  * @typedef {{args?: (a: any, action: string) => Record<string, any>, scope: 'room'|'personal',
  *   capability: string|null, host?: boolean, idle?: string, also?: string, hostless?: boolean,
  *   prepares?: true|'personal'|'idle', preparesSaved?: boolean, loadsFirstItem?: boolean,
  *   service?: 'publish'|'unpublish'|'event',
  *   handler?: 'quality'|'tracks'|'stream'|'delivery'|'player'|'reporting', persists?: boolean, roomLocal?: boolean,
- *   refillsAutoQueue?: boolean, liveOnly?: boolean}} Command
+ *   liveOnly?: boolean}} Command
  */
 /** @type {Readonly<Record<string, Command>>} */
 const COMMANDS = Object.freeze({
@@ -530,7 +529,6 @@ const COMMANDS = Object.freeze({
   },
   'queue.add': {
     scope: 'room',
-    refillsAutoQueue: true,
     capability: 'addQueue',
     preparesSaved: true,
     loadsFirstItem: true,
@@ -545,7 +543,6 @@ const COMMANDS = Object.freeze({
   },
   'queue.suggestion.accept': {
     scope: 'room',
-    refillsAutoQueue: true,
     capability: 'addQueue',
     loadsFirstItem: true,
     liveOnly: true,
@@ -553,7 +550,6 @@ const COMMANDS = Object.freeze({
   },
   'queue.suggestion.playNow': {
     scope: 'room',
-    refillsAutoQueue: true,
     capability: 'chooseMedia',
     prepares: true,
     liveOnly: true,
@@ -574,7 +570,6 @@ const COMMANDS = Object.freeze({
     args: suggestionAgreement,
   },
   'queue.playNow': {
-    refillsAutoQueue: true,
     scope: 'room',
     capability: 'chooseMedia',
     prepares: true,
@@ -598,7 +593,6 @@ const COMMANDS = Object.freeze({
     },
   },
   'queue.bulk': {
-    refillsAutoQueue: true,
     scope: 'room',
     capability: 'addQueue',
     prepares: true,
@@ -618,52 +612,9 @@ const COMMANDS = Object.freeze({
       );
     },
   },
-  'queue.auto': {
-    scope: 'room',
-    capability: 'editQueue',
-    prepares: true,
-    preparesSaved: true,
-    args(a) {
-      if (!['off', 'continue', 'following', 'random'].includes(a.mode) || typeof a.includeSpecials !== 'boolean')
-        throw new Error('Choose an auto-queue mode');
-      /** @type {Record<string, any>} */
-      const args = { mode: a.mode, includeSpecials: a.includeSpecials };
-      if (['following', 'random'].includes(a.mode)) {
-        if (
-          !a.scope ||
-          !['show', 'library', 'collection'].includes(a.scope.type) ||
-          (a.mode === 'following' && a.scope.type !== 'show') ||
-          (a.scope.id !== undefined && (typeof a.scope.id !== 'string' || !ITEM.test(a.scope.id)))
-        )
-          throw new Error('Choose an auto-queue source');
-        args.scope = withServer({ type: a.scope.type, ...(a.scope.id ? { id: a.scope.id } : {}) }, a.scope);
-      } else {
-        args.scope = null;
-      }
-      return args;
-    },
-  },
-  'queue.auto.skip': { scope: 'room', capability: 'editQueue', prepares: true, preparesSaved: true, args: none },
-  'queue.auto.pin': { scope: 'room', capability: 'addQueue', prepares: true, preparesSaved: true, args: none },
-  'queue.auto.playNow': {
-    scope: 'room',
-    capability: 'chooseMedia',
-    idle: 'playPause',
-    hostless: true,
-    prepares: true,
-    args(a) {
-      const args = {};
-      if (a.skipPrevious !== undefined) {
-        if (typeof a.skipPrevious !== 'boolean') throw new Error('Choose whether to skip upcoming items');
-        args.skipPrevious = a.skipPrevious;
-      }
-      return args;
-    },
-  },
-  'queue.move': { scope: 'room', refillsAutoQueue: true, capability: 'editQueue', args: entry },
-  'queue.remove': { scope: 'room', refillsAutoQueue: true, capability: 'editQueue', args: entry },
+  'queue.move': { scope: 'room', capability: 'editQueue', args: entry },
+  'queue.remove': { scope: 'room', capability: 'editQueue', args: entry },
   'queue.history.replay': {
-    refillsAutoQueue: true,
     scope: 'room',
     capability: 'chooseMedia',
     idle: 'playPause',
@@ -673,22 +624,20 @@ const COMMANDS = Object.freeze({
   },
   'queue.playEntry': {
     scope: 'room',
-    refillsAutoQueue: true,
     capability: 'chooseMedia',
     prepares: true,
     args: entry,
   },
-  'queue.skipTo': { scope: 'room', refillsAutoQueue: true, capability: 'chooseMedia', prepares: true, args: entry },
+  'queue.skipTo': { scope: 'room', capability: 'chooseMedia', prepares: true, args: entry },
   'queue.history.goBack': {
     scope: 'room',
-    refillsAutoQueue: true,
     capability: 'chooseMedia',
     prepares: true,
     args: entry,
   },
-  'queue.clear': { scope: 'room', refillsAutoQueue: true, capability: 'editQueue', args: none },
-  'queue.shuffle': { scope: 'room', refillsAutoQueue: true, capability: 'editQueue', args: none },
-  'queue.history.clear': { scope: 'room', refillsAutoQueue: true, capability: 'editQueue', args: none },
+  'queue.clear': { scope: 'room', capability: 'editQueue', args: none },
+  'queue.shuffle': { scope: 'room', capability: 'editQueue', args: none },
+  'queue.history.clear': { scope: 'room', capability: 'editQueue', args: none },
 });
 /** @param {unknown} action @returns {Command | undefined} */
 function command(action) {

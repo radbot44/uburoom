@@ -94,7 +94,7 @@
     display: none;
   }
   body:not([data-layout='phone']) .options-panel.section-collapsed .options-content,
-  body:not([data-layout='phone']) .queue-panel.section-collapsed :is(.queue-body, .queue-toolbar),
+  body:not([data-layout='phone']) .queue-panel.section-collapsed .queue-body,
   body:not([data-layout='phone'])
     .library-panel.section-collapsed
     :is(.library-content, .library-header-right, .library-header-left > :not(h2)) {
@@ -130,9 +130,6 @@
   }
   #room-settings-dialog [hidden] {
     display: none;
-  }
-  .queue-settings .watch-switch-label {
-    display: flex;
   }
   .idle-player .timeline-row,
   .idle-player .playback-buttons,
@@ -229,13 +226,8 @@
   }
   /* Empty queues show a neutral screen in place of the timeline. */
   .queue-timeline[hidden],
-  .queue-empty-screen[hidden],
-  .queue-toolbar[hidden],
-  .queue-quick-controls[hidden] {
+  .queue-empty-screen[hidden] {
     display: none;
-  }
-  .queue-layout {
-    scrollbar-width: none;
   }
   /* An unavailable title offers no Add to queue or Suggest on its tile or row (a lit bulb still shows that
      it was suggested). */

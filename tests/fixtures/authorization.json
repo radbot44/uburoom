@@ -560,50 +560,6 @@
     "admin": "11111111",
     "adminOff": "00000000"
   },
-  "queue.auto": {
-    "creator": "11111111",
-    "host": "11111111",
-    "viewer": "00000000",
-    "invitee": "00000000",
-    "absent": "00000000",
-    "guest": "00000000",
-    "otherGuest": "00000000",
-    "admin": "11111111",
-    "adminOff": "00000000"
-  },
-  "queue.auto.skip": {
-    "creator": "11111111",
-    "host": "11111111",
-    "viewer": "00000000",
-    "invitee": "00000000",
-    "absent": "00000000",
-    "guest": "00000000",
-    "otherGuest": "00000000",
-    "admin": "11111111",
-    "adminOff": "00000000"
-  },
-  "queue.auto.pin": {
-    "creator": "11111111",
-    "host": "11111111",
-    "viewer": "00000000",
-    "invitee": "00000000",
-    "absent": "00000000",
-    "guest": "00000000",
-    "otherGuest": "00000000",
-    "admin": "11111111",
-    "adminOff": "00000000"
-  },
-  "queue.auto.playNow": {
-    "creator": "11111111",
-    "host": "11111111",
-    "viewer": "10000000",
-    "invitee": "10001000",
-    "absent": "00000000",
-    "guest": "10001000",
-    "otherGuest": "00000000",
-    "admin": "11111111",
-    "adminOff": "00000000"
-  },
   "queue.move": {
     "creator": "11111111",
     "host": "11111111",

@@ -8,7 +8,7 @@ const Policy = require('./room-policy');
 
 /**
  * Options shared by the queue-advancing operations.
- * @typedef {{currentPosition?:number,expectedRevision?:number,autoCorpus?:any[],corpus?:any[],guard?:()=>boolean,
+ * @typedef {{currentPosition?:number,expectedRevision?:number,guard?:()=>boolean,
  *   skipPrevious?:boolean,initialAdd?:boolean,discardCurrent?:boolean,outcome?:string,currentEntryId?:string,
  *   nextEntryId?:string}} QueueAdvanceOptions
  */
@@ -114,41 +114,6 @@ function rowToEntry(row) {
   };
 }
 
-function validateAuto(config) {
-  if (
-    !config ||
-    typeof config !== 'object' ||
-    !['off', 'continue', 'following', 'random'].includes(config.mode) ||
-    (config.includeSpecials !== undefined && typeof config.includeSpecials !== 'boolean')
-  )
-    throw error('Invalid auto-queue settings');
-  let scope = null;
-  if (['following', 'random'].includes(config.mode)) {
-    const selected = config.scope;
-    if (
-      !selected ||
-      !['show', 'library', 'collection'].includes(selected.type) ||
-      (config.mode === 'following' && selected.type !== 'show') ||
-      typeof selected.id !== 'string' ||
-      !/^[A-Za-z0-9_-]{1,64}$/.test(selected.id)
-    )
-      throw error('Invalid auto-queue scope');
-    scope = {
-      type: selected.type,
-      id: selected.id,
-      serverId: cleanText(selected.serverId, 200, 'Media server identity'),
-    };
-  }
-  return {
-    mode: config.mode,
-    scope,
-    includeSpecials: config.mode === 'continue' ? false : !!config.includeSpecials,
-    cycle: 0,
-    used: [],
-    next: null,
-  };
-}
-
 class RoomQueue {
   /**
    * @param {InstanceType<typeof import('./accounts').Accounts>} registry
@@ -201,19 +166,8 @@ class RoomQueue {
     }
   }
 
-  bumpQueueRevision(roomId, at = this.now(), { clearCursor = false } = {}) {
-    const room = this.room(roomId);
-    if (clearCursor && room?.autoQueue && (room.autoQueue.cursor || room.autoQueue.skipped?.length)) {
-      const autoQueue = { ...room.autoQueue, cursor: null, skipped: [] };
-      repositories(this.db).rooms.updateRoomsSetAutoQueueQueueRevisionUpdatedAtLastAccessedAtById(
-        JSON.stringify(autoQueue),
-        at,
-        at,
-        roomId,
-      );
-    } else {
-      repositories(this.db).rooms.updateRoomsSetQueueRevisionUpdatedAtLastAccessedAtById(at, at, roomId);
-    }
+  bumpQueueRevision(roomId, at = this.now()) {
+    repositories(this.db).rooms.updateRoomsSetQueueRevisionUpdatedAtLastAccessedAtById(at, at, roomId);
   }
 
   getEntry(entryId) {
@@ -394,48 +348,6 @@ class RoomQueue {
     return { queueRevision: room.queueRevision + 1 };
   }
 
-  /**
-   * @param {string} roomId
-   * @param {string} userId
-   * @param {any} config
-   * @param {{expectedRevision?:number}} [options]
-   */
-  async configureAuto(roomId, userId, config, { expectedRevision } = {}) {
-    this.healthy();
-    const room = this.room(roomId);
-    this.assertAllowed(room, userId, 'editQueue');
-    this.assertRevision(room, expectedRevision);
-    const { scope, includeSpecials } = validateAuto(config);
-    const same =
-      room.autoQueue.mode === config.mode &&
-      JSON.stringify(room.autoQueue.scope) === JSON.stringify(scope) &&
-      room.autoQueue.includeSpecials === includeSpecials;
-    const current = this.current(roomId);
-    const active = [...this.pending(roomId), ...(current ? [current] : [])];
-    const used =
-      config.mode === 'random'
-        ? [...new Set(active.filter(item => item.serverId === scope.serverId).map(item => item.mediaId))]
-        : [];
-    const autoQueue = same
-      ? {
-          ...room.autoQueue,
-          skipped: Array.isArray(room.autoQueue.skipped) ? [...room.autoQueue.skipped] : [],
-          next: room.autoQueue.next ?? null,
-        }
-      : { mode: config.mode, scope, includeSpecials, cycle: 0, used, skipped: [], next: null };
-    const at = this.now();
-    this.registry.transaction(() => {
-      repositories(this.db).rooms.updateRoomsSetAutoQueueQueueRevisionUpdatedAtLastAccessedAtById(
-        JSON.stringify(autoQueue),
-        at,
-        at,
-        roomId,
-      );
-    });
-    await this.store.commit();
-    return { autoQueue, queueRevision: room.queueRevision + 1 };
-  }
-
   async setAutoplay(roomId, userId, enabled) {
     this.healthy();
     const room = this.room(roomId);
@@ -452,382 +364,6 @@ class RoomQueue {
     });
     await this.store.commit();
     return { autoplay: enabled, revision: room.revision + 1 };
-  }
-
-  // The caller resolves provider access before supplying the full, ordered corpus.
-  // Bolt Optimization: Use Map indexing for O(1) item lookups in 'following'/'continue' modes
-  // and maintain the 'available' array in 'random' mode for O(N) preview selection.
-  computeAutoNext(roomId, corpus, { forceAdvance = false } = {}) {
-    const room = this.room(roomId);
-    const autoQueue = {
-      ...room.autoQueue,
-      used: [...(room.autoQueue.used || [])],
-      skipped: [...(room.autoQueue.skipped || [])],
-      next: room.autoQueue.next ?? null,
-    };
-    const skipped = new Set(autoQueue.skipped);
-    const nextWithId = (item, provenance) => ({
-      ...item,
-      id:
-        room.autoQueue?.next?.id &&
-        room.autoQueue.next.serverId === item.serverId &&
-        room.autoQueue.next.mediaId === item.mediaId
-          ? room.autoQueue.next.id
-          : randomUUID(),
-      position: 0,
-      provenance,
-    });
-    if (autoQueue.mode === 'off') {
-      autoQueue.next = null;
-      const changed = JSON.stringify(room.autoQueue) !== JSON.stringify(autoQueue);
-      if (changed) repositories(this.db).rooms.updateRoomsSetAutoQueueById(JSON.stringify(autoQueue), roomId);
-      return { next: null, autoQueue, changed };
-    }
-    if (!corpus.length) {
-      autoQueue.next = null;
-      const changed = JSON.stringify(room.autoQueue) !== JSON.stringify(autoQueue);
-      if (changed) repositories(this.db).rooms.updateRoomsSetAutoQueueById(JSON.stringify(autoQueue), roomId);
-      return { next: null, autoQueue, changed };
-    }
-    const pending = this.pending(roomId),
-      current = this.current(roomId),
-      lastHistory = this.lastHistory(roomId);
-    const activeEntries = [...(current ? [current] : []), ...pending];
-    if (autoQueue.mode === 'continue') {
-      const anchorItem = activeEntries.length ? activeEntries[activeEntries.length - 1] : lastHistory;
-      if (!anchorItem || anchorItem.type !== 'episode' || !corpus.length) {
-        autoQueue.next = null;
-        autoQueue.cursor = null;
-      } else {
-        const serverId = anchorItem.serverId;
-        const items = corpus.filter(item => item.serverId === serverId);
-        const active = new Set(activeEntries.filter(item => item.serverId === serverId).map(item => item.mediaId));
-        const itemsIndexMap = new Map();
-        for (let i = 0; i < items.length; i++) itemsIndexMap.set(items[i].serverId + ':' + items[i].mediaId, i);
-        let anchor = itemsIndexMap.get(serverId + ':' + anchorItem.mediaId) ?? -1;
-        if (anchor === -1) {
-          autoQueue.next = null;
-          autoQueue.cursor = null;
-        } else {
-          if (autoQueue.cursor) {
-            const cursorIdx = itemsIndexMap.get(serverId + ':' + autoQueue.cursor);
-            if (cursorIdx !== undefined && cursorIdx > anchor) anchor = cursorIdx;
-            else if (cursorIdx === undefined) autoQueue.cursor = null;
-          }
-          let nextItem = null;
-          for (let index = anchor + 1; index < items.length; index++) {
-            const item = items[index];
-            if (!active.has(item.mediaId) && !skipped.has(item.serverId + ':' + item.mediaId)) {
-              nextItem = nextWithId(item, 'continue');
-              break;
-            }
-          }
-          autoQueue.next = nextItem;
-        }
-      }
-    } else if (autoQueue.mode === 'following') {
-      const serverId = autoQueue.scope.serverId;
-      const items = corpus.filter(item => item.serverId === serverId);
-      const active = new Set(activeEntries.filter(item => item.serverId === serverId).map(item => item.mediaId));
-      const itemsIndexMap = new Map();
-      for (let i = 0; i < items.length; i++) itemsIndexMap.set(items[i].serverId + ':' + items[i].mediaId, i);
-      let anchor = autoQueue.cursor ? (itemsIndexMap.get(serverId + ':' + autoQueue.cursor) ?? -1) : -1;
-      for (const item of activeEntries) {
-        const index = itemsIndexMap.get(item.serverId + ':' + item.mediaId);
-        if (index !== undefined && index > anchor) anchor = index;
-      }
-      let nextItem = null;
-      for (let index = anchor + 1; index < items.length; index++) {
-        const item = items[index];
-        if (!active.has(item.mediaId) && !skipped.has(item.serverId + ':' + item.mediaId)) {
-          nextItem = nextWithId(item, 'following');
-          break;
-        }
-      }
-      autoQueue.next = nextItem;
-    } else {
-      const serverId = autoQueue.scope.serverId;
-      const items = corpus.filter(item => item.serverId === serverId);
-      const poolIds = new Set(items.map(item => item.mediaId));
-      const active = new Set(activeEntries.filter(item => item.serverId === serverId).map(item => item.mediaId));
-      if (
-        !forceAdvance &&
-        autoQueue.next &&
-        poolIds.has(autoQueue.next.mediaId) &&
-        !active.has(autoQueue.next.mediaId) &&
-        !skipped.has(serverId + ':' + autoQueue.next.mediaId)
-      ) {
-        const poolItem = items.find(item => item.mediaId === autoQueue.next.mediaId);
-        if (poolItem) autoQueue.next = nextWithId(poolItem, 'random');
-        const used = new Set(autoQueue.used.filter(id => poolIds.has(id)));
-        for (const id of active) if (poolIds.has(id)) used.add(id);
-        used.add(autoQueue.next.mediaId);
-        autoQueue.used = [...used];
-      } else {
-        let used = new Set(autoQueue.used.filter(id => poolIds.has(id)));
-        for (const id of active) if (poolIds.has(id)) used.add(id);
-        if (forceAdvance && autoQueue.next && poolIds.has(autoQueue.next.mediaId)) used.add(autoQueue.next.mediaId);
-        let available = items.filter(
-          item =>
-            !used.has(item.mediaId) && !active.has(item.mediaId) && !skipped.has(item.serverId + ':' + item.mediaId),
-        );
-        if (!available.length && used.size >= poolIds.size) {
-          const unskipped = items.filter(
-            item => !active.has(item.mediaId) && !skipped.has(item.serverId + ':' + item.mediaId),
-          );
-          if (unskipped.length) {
-            autoQueue.cycle++;
-            used = new Set([...active].filter(id => poolIds.has(id)));
-            available = unskipped;
-          }
-        }
-        if (available.length) {
-          const idx = this.randomIndex(available.length);
-          const item = available[idx];
-          autoQueue.next = nextWithId(item, 'random');
-          used.add(item.mediaId);
-        } else {
-          autoQueue.next = null;
-        }
-        autoQueue.used = [...used];
-      }
-    }
-    const changed = JSON.stringify(room.autoQueue) !== JSON.stringify(autoQueue);
-    if (changed) repositories(this.db).rooms.updateRoomsSetAutoQueueById(JSON.stringify(autoQueue), roomId);
-    return { next: autoQueue.next, autoQueue, changed };
-  }
-
-  validateCorpus(rawItems) {
-    if (!Array.isArray(rawItems) || rawItems.length > 20000) throw error('Invalid auto-queue corpus');
-    const seen = new Set();
-    return rawItems.map(validateItem).filter(item => {
-      const key = item.serverId + ':' + item.mediaId;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }
-
-  /**
-   * @param {string} roomId
-   * @param {string} userId
-   * @param {any[]} rawItems
-   * @param {{expectedRevision?:number,continuation?:boolean,forceAdvance?:boolean}} [options]
-   */
-  async generate(roomId, userId, rawItems, { expectedRevision, continuation = false, forceAdvance = false } = {}) {
-    this.healthy();
-    const room = this.room(roomId);
-    if (typeof continuation !== 'boolean') throw error('Invalid auto-queue continuation');
-    if (continuation) {
-      const canonical = this.account(userId);
-      if (
-        this.store.isAdmin(canonical) !== true &&
-        !Policy.allowed(room, canonical, 'chooseMedia') &&
-        !Policy.allowed(room, canonical, 'addQueue') &&
-        !Policy.allowed(room, canonical, 'editQueue') &&
-        !Policy.allowed(room, canonical, 'playPause')
-      ) {
-        throw error('Room queue permission required', 403);
-      }
-    } else {
-      this.assertAllowed(room, userId, 'editQueue');
-    }
-    this.assertRevision(room, expectedRevision);
-    const corpus = this.validateCorpus(rawItems),
-      at = this.now();
-    let result;
-    this.registry.transaction(() => {
-      result = this.computeAutoNext(roomId, corpus, { forceAdvance });
-      if (result.changed) this.bumpQueueRevision(roomId, at);
-    });
-    await this.store.commit();
-    return {
-      added: result.changed && result.next ? [result.next] : [],
-      next: result.next,
-      autoQueue: result.autoQueue,
-      queueRevision: room.queueRevision + (result.changed ? 1 : 0),
-    };
-  }
-
-  /**
-   * @param {string} roomId
-   * @param {string} userId
-   * @param {any[]} rawItems
-   * @param {{expectedRevision?:number}} [options]
-   */
-  async skipAuto(roomId, userId, rawItems, { expectedRevision } = {}) {
-    this.healthy();
-    const room = this.room(roomId);
-    this.assertAllowed(room, userId, 'editQueue');
-    this.assertRevision(room, expectedRevision);
-    const autoNext = room.autoQueue?.mode !== 'off' ? room.autoQueue?.next : null;
-    if (!autoNext) throw error('Auto-queue item unavailable', 404);
-    const corpus = this.validateCorpus(rawItems),
-      at = this.now();
-    let result;
-    this.registry.transaction(() => {
-      const skipKey = autoNext.serverId + ':' + autoNext.mediaId;
-      const nextSkipped = [...new Set([...(room.autoQueue.skipped || []), skipKey])];
-      const updated = {
-        ...room.autoQueue,
-        skipped: nextSkipped,
-        ...(room.autoQueue.mode === 'following' || room.autoQueue.mode === 'continue'
-          ? { cursor: autoNext.mediaId }
-          : {}),
-      };
-      repositories(this.db).rooms.updateRoomsSetAutoQueueById(JSON.stringify(updated), roomId);
-      result = this.computeAutoNext(roomId, corpus, { forceAdvance: true });
-      this.bumpQueueRevision(roomId, at, { clearCursor: false });
-    });
-    await this.store.commit();
-    return { skipped: autoNext, next: result.next, autoQueue: result.autoQueue, queueRevision: room.queueRevision + 1 };
-  }
-
-  /**
-   * @param {string} roomId
-   * @param {string} userId
-   * @param {any[]} rawItems
-   * @param {{expectedRevision?:number}} [options]
-   */
-  async pinAuto(roomId, userId, rawItems, { expectedRevision } = {}) {
-    this.healthy();
-    const room = this.room(roomId);
-    this.assertAllowed(room, userId, 'addQueue');
-    this.assertRevision(room, expectedRevision);
-    const autoNext = room.autoQueue?.mode !== 'off' ? room.autoQueue?.next : null;
-    if (!autoNext) throw error('Auto-queue item unavailable', 404);
-    const pending = this.pending(roomId);
-    if (pending.length >= this.maxPending)
-      throw error('Queue is full (maximum ' + this.maxPending + ' upcoming items)');
-    const corpus = rawItems === undefined ? undefined : this.validateCorpus(rawItems),
-      at = this.now();
-    let addedId, result;
-    this.registry.transaction(() => {
-      [addedId] = this.insertPending(roomId, [{ ...autoNext, position: 0, provenance: 'manual' }], pending.length, at);
-      const pinKey = autoNext.serverId + ':' + autoNext.mediaId;
-      const cleared = {
-        ...room.autoQueue,
-        next: null,
-        skipped: [...new Set([...(room.autoQueue.skipped || []), pinKey])],
-        ...(room.autoQueue.mode === 'following' || room.autoQueue.mode === 'continue'
-          ? { cursor: autoNext.mediaId }
-          : {}),
-        ...(room.autoQueue.mode === 'random'
-          ? { used: [...new Set([...(room.autoQueue.used || []), autoNext.mediaId])] }
-          : {}),
-      };
-      repositories(this.db).rooms.updateRoomsSetAutoQueueById(JSON.stringify(cleared), roomId);
-      if (corpus !== undefined) {
-        result = this.computeAutoNext(roomId, corpus, { forceAdvance: true });
-      } else {
-        result = { next: null, autoQueue: cleared };
-      }
-      this.bumpQueueRevision(roomId, at, { clearCursor: false });
-    });
-    await this.store.commit();
-    return {
-      added: this.getEntry(addedId),
-      next: result.next,
-      autoQueue: result.autoQueue,
-      queueRevision: room.queueRevision + 1,
-    };
-  }
-
-  /**
-   * @param {string} roomId
-   * @param {string} userId
-   * @param {QueueAdvanceOptions} [options]
-   */
-  async playAutoNow(
-    roomId,
-    userId,
-    { currentPosition = 0, expectedRevision, autoCorpus, corpus, guard, skipPrevious = false } = {},
-  ) {
-    this.healthy();
-    const room = this.room(roomId);
-    const current = this.current(roomId);
-    if (!current) {
-      const canonical = this.account(userId);
-      if (
-        this.store.isAdmin(canonical) !== true &&
-        !Policy.allowed(room, canonical, 'chooseMedia') &&
-        !Policy.allowed(room, canonical, 'playPause')
-      ) {
-        throw error('Room queue permission required', 403);
-      }
-    } else {
-      this.assertAllowed(room, userId, 'chooseMedia');
-    }
-    this.assertRevision(room, expectedRevision);
-    if (guard && guard() !== true) throw error('Playback changed before queue advance', 409);
-    const autoNext = room.autoQueue?.mode !== 'off' ? room.autoQueue?.next : null;
-    if (!autoNext) throw error('Auto-queue item unavailable', 404);
-    const generationCorpus = autoCorpus ?? corpus;
-    const validatedCorpus = generationCorpus === undefined ? undefined : this.validateCorpus(generationCorpus);
-    const at = this.now(),
-      id = randomUUID();
-    let generated;
-    this.registry.transaction(() => {
-      if (current) {
-        const clamped = Math.min(Math.max(0, currentPosition || 0), current.duration);
-        repositories(this.db).queue.interruptCurrent(clamped, at, at, current.id);
-      }
-      if (skipPrevious) {
-        repositories(this.db).queue.skipPending(at, at, roomId);
-      }
-      repositories(this.db).queue.insertQueueEntries(
-        id,
-        roomId,
-        'current',
-        null,
-        autoNext.serverId,
-        autoNext.mediaId,
-        autoNext.type,
-        autoNext.title,
-        autoNext.parentTitle || null,
-        autoNext.grandparentTitle || null,
-        autoNext.thumb || null,
-        autoNext.duration,
-        0,
-        null,
-        autoNext.provenance || room.autoQueue.mode,
-        at,
-        at,
-        null,
-        at,
-      );
-      const bookmark = {
-        serverId: autoNext.serverId,
-        mediaId: autoNext.mediaId,
-        type: autoNext.type,
-        title: autoNext.title,
-        duration: autoNext.duration,
-        position: 0,
-      };
-      const cleared = {
-        ...room.autoQueue,
-        next: null,
-        skipped: [],
-        ...(room.autoQueue.mode === 'following' || room.autoQueue.mode === 'continue'
-          ? { cursor: autoNext.mediaId }
-          : {}),
-      };
-      repositories(this.db).rooms.saveQueueAndAutoBookmark(
-        JSON.stringify(bookmark),
-        JSON.stringify(cleared),
-        at,
-        roomId,
-      );
-      if (validatedCorpus) generated = this.computeAutoNext(roomId, validatedCorpus, { forceAdvance: true });
-      this.pruneHistory(roomId);
-    });
-    await this.store.commit();
-    return {
-      current: this.getEntry(id),
-      previous: current,
-      generated: generated?.next ? [generated.next] : [],
-      queueRevision: room.queueRevision + 1,
-    };
   }
 
   async move(roomId, userId, entryId, targetRank, expectedRevision) {
@@ -962,16 +498,7 @@ class RoomQueue {
         duration: item.duration,
         position: item.position || 0,
       };
-      const autoQueue =
-        room.autoQueue && (room.autoQueue.cursor || room.autoQueue.skipped?.length)
-          ? { ...room.autoQueue, cursor: null, skipped: [] }
-          : room.autoQueue;
-      repositories(this.db).rooms.saveQueueAndAutoBookmark(
-        JSON.stringify(bookmark),
-        JSON.stringify(autoQueue),
-        at,
-        roomId,
-      );
+      repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
 
       this.pruneHistory(roomId);
     });
@@ -990,7 +517,7 @@ class RoomQueue {
     roomId,
     userId,
     entryId,
-    { skipPrevious = false, currentPosition = 0, expectedRevision, autoCorpus, corpus, guard, initialAdd = false } = {},
+    { skipPrevious = false, currentPosition = 0, expectedRevision, guard, initialAdd = false } = {},
   ) {
     this.healthy();
     const room = this.room(roomId);
@@ -1006,10 +533,7 @@ class RoomQueue {
     }
 
     const current = this.current(roomId);
-    const generationCorpus = autoCorpus ?? corpus;
-    const validatedCorpus = generationCorpus === undefined ? undefined : this.validateCorpus(generationCorpus);
     const at = this.now();
-    let generated;
 
     this.registry.transaction(() => {
       if (current) {
@@ -1035,18 +559,7 @@ class RoomQueue {
         duration: target.duration,
         position: target.position || 0,
       };
-      const autoQueue =
-        room.autoQueue && (room.autoQueue.cursor || room.autoQueue.skipped?.length)
-          ? { ...room.autoQueue, cursor: null, skipped: [] }
-          : room.autoQueue;
-      repositories(this.db).rooms.saveQueueAndAutoBookmark(
-        JSON.stringify(bookmark),
-        JSON.stringify(autoQueue),
-        at,
-        roomId,
-      );
-
-      if (validatedCorpus) generated = this.computeAutoNext(roomId, validatedCorpus);
+      repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
       this.pruneHistory(roomId);
     });
 
@@ -1054,7 +567,6 @@ class RoomQueue {
     return {
       current: this.getEntry(target.id),
       previous: current,
-      generated: generated?.next ? [generated.next] : [],
       queueRevision: room.queueRevision + 1,
     };
   }
@@ -1091,8 +603,6 @@ class RoomQueue {
       expectedRevision,
       currentEntryId,
       nextEntryId,
-      autoCorpus,
-      corpus,
       guard,
       discardCurrent = false,
       initialAdd = false,
@@ -1118,28 +628,18 @@ class RoomQueue {
     this.assertRevision(room, expectedRevision);
 
     const nextPending = this.peekNext(roomId);
-    const autoNext = !nextPending && room.autoQueue?.mode !== 'off' ? room.autoQueue?.next || null : null;
     if (currentEntryId !== undefined && currentEntryId !== (current?.id || null)) {
       throw error('Queue changed; refresh before advancing', 409);
     }
     if (nextEntryId !== undefined) {
-      const validNextId = nextPending
-        ? nextEntryId === nextPending.id
-        : autoNext
-          ? nextEntryId === autoNext.id ||
-            nextEntryId === 'auto:' + autoNext.mediaId ||
-            nextEntryId === autoNext.mediaId
-          : nextEntryId === null;
+      const validNextId = nextPending ? nextEntryId === nextPending.id : nextEntryId === null;
       if (!validNextId) throw error('Queue changed; refresh before advancing', 409);
     }
     if (guard && guard() !== true) throw error('Playback changed before queue advance', 409);
-    if (!nextPending && !autoNext) return { current: null, previous: null, queueRevision: room.queueRevision };
+    if (!nextPending) return { current: null, previous: null, queueRevision: room.queueRevision };
 
-    const generationCorpus = autoCorpus ?? corpus;
-    const validatedCorpus = generationCorpus === undefined ? undefined : this.validateCorpus(generationCorpus);
     const at = this.now();
     const validOutcome = ['completed', 'skipped', 'interrupted'].includes(outcome) ? outcome : 'skipped';
-    let generated, targetId;
 
     this.registry.transaction(() => {
       if (current && discardCurrent) repositories(this.db).queue.deleteQueueEntriesById(current.id);
@@ -1153,86 +653,24 @@ class RoomQueue {
           repositories(this.db).queue.insertRoomProgress(roomId, current.serverId, current.mediaId);
       }
 
-      if (nextPending) {
-        targetId = nextPending.id;
-        repositories(this.db).queue.startSuccessor(at, at, nextPending.id);
-
-        repositories(this.db).queue.updateQueueEntriesSetRankUpdatedAtByRoomIdState(at, roomId);
-
-        const bookmark = {
-          serverId: nextPending.serverId,
-          mediaId: nextPending.mediaId,
-          type: nextPending.type,
-          title: nextPending.title,
-          duration: nextPending.duration,
-          position: nextPending.position || 0,
-        };
-        if (room.autoQueue && (room.autoQueue.cursor || room.autoQueue.skipped?.length)) {
-          repositories(this.db).rooms.updateRoomsSetAutoQueueById(
-            JSON.stringify({ ...room.autoQueue, cursor: null, skipped: [] }),
-            roomId,
-          );
-        }
-        repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
-
-        if (validatedCorpus) generated = this.computeAutoNext(roomId, validatedCorpus);
-      } else {
-        targetId = randomUUID();
-        repositories(this.db).queue.insertQueueEntries3(
-          targetId,
-          roomId,
-          'current',
-          null,
-          autoNext.serverId,
-          autoNext.mediaId,
-          autoNext.type,
-          autoNext.title,
-          autoNext.parentTitle || null,
-          autoNext.grandparentTitle || null,
-          autoNext.thumb || null,
-          autoNext.duration,
-          0,
-          null,
-          autoNext.provenance || room.autoQueue.mode,
-          at,
-          at,
-          null,
-          at,
-        );
-
-        const bookmark = {
-          serverId: autoNext.serverId,
-          mediaId: autoNext.mediaId,
-          type: autoNext.type,
-          title: autoNext.title,
-          duration: autoNext.duration,
-          position: 0,
-        };
-        const cleared = {
-          ...room.autoQueue,
-          next: null,
-          skipped: [],
-          ...(room.autoQueue.mode === 'following' || room.autoQueue.mode === 'continue'
-            ? { cursor: autoNext.mediaId }
-            : {}),
-        };
-        repositories(this.db).rooms.saveTransitionBookmark(
-          JSON.stringify(bookmark),
-          JSON.stringify(cleared),
-          at,
-          roomId,
-        );
-
-        if (validatedCorpus) generated = this.computeAutoNext(roomId, validatedCorpus, { forceAdvance: true });
-      }
+      repositories(this.db).queue.startSuccessor(at, at, nextPending.id);
+      repositories(this.db).queue.updateQueueEntriesSetRankUpdatedAtByRoomIdState(at, roomId);
+      const bookmark = {
+        serverId: nextPending.serverId,
+        mediaId: nextPending.mediaId,
+        type: nextPending.type,
+        title: nextPending.title,
+        duration: nextPending.duration,
+        position: nextPending.position || 0,
+      };
+      repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
       this.pruneHistory(roomId);
     });
 
     await this.store.commit();
     return {
-      current: this.getEntry(targetId),
+      current: this.getEntry(nextPending.id),
       previous: current,
-      generated: generated?.next ? [generated.next] : [],
       queueRevision: room.queueRevision + 1,
     };
   }
@@ -1307,16 +745,7 @@ class RoomQueue {
         duration: last.duration,
         position: 0,
       };
-      const autoQueue =
-        room.autoQueue && (room.autoQueue.cursor || room.autoQueue.skipped?.length)
-          ? { ...room.autoQueue, cursor: null, skipped: [] }
-          : room.autoQueue;
-      repositories(this.db).rooms.saveQueueAndAutoBookmark(
-        JSON.stringify(bookmark),
-        JSON.stringify(autoQueue),
-        at,
-        roomId,
-      );
+      repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
 
       this.pruneHistory(roomId);
     });
@@ -1431,16 +860,7 @@ class RoomQueue {
         duration: historyEntry.duration,
         position: targetPosition,
       };
-      const autoQueue =
-        room.autoQueue && (room.autoQueue.cursor || room.autoQueue.skipped?.length)
-          ? { ...room.autoQueue, cursor: null, skipped: [] }
-          : room.autoQueue;
-      repositories(this.db).rooms.saveQueueAndAutoBookmark(
-        JSON.stringify(bookmark),
-        JSON.stringify(autoQueue),
-        at,
-        roomId,
-      );
+      repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
 
       this.pruneHistory(roomId);
     });
@@ -1513,12 +933,9 @@ class RoomQueue {
     const currentRow = repositories(this.db).queue.findCurrent(roomId);
     const nextRow = repositories(this.db).queue.findNextPending(roomId);
     const lastHistoryRow = repositories(this.db).queue.findLatestHistory(roomId);
-    const roomRow = /** @type {{queueRevision:number,autoQueue:string|null,autoplay:number}|undefined} */ (
+    const roomRow = /** @type {{queueRevision:number,autoplay:number}|undefined} */ (
       repositories(this.db).rooms.findQueueSettings(roomId)
     );
-    const autoQueue = roomRow?.autoQueue
-      ? { next: null, ...JSON.parse(roomRow.autoQueue) }
-      : { mode: 'off', scope: null, includeSpecials: false, cycle: 0, used: [], next: null };
 
     return {
       queueLength: pendingCount,
@@ -1526,14 +943,6 @@ class RoomQueue {
       pendingCount,
       historyCount,
       queueRevision: roomRow?.queueRevision ?? 0,
-      autoQueue: {
-        mode: autoQueue.mode,
-        scope: autoQueue.scope,
-        includeSpecials: autoQueue.includeSpecials,
-        cycle: autoQueue.cycle,
-        usedCount: (autoQueue.used || []).length,
-        next: autoQueue.next || null,
-      },
       autoplay: roomRow?.autoplay === 1,
       current: currentRow
         ? {
@@ -1577,4 +986,4 @@ class RoomQueue {
   }
 }
 
-module.exports = { RoomQueue, MAX_PENDING, MAX_HISTORY, validateAuto };
+module.exports = { RoomQueue, MAX_PENDING, MAX_HISTORY };

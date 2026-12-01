@@ -424,10 +424,6 @@
     width: 24px;
     height: 24px;
   }
-  .queue-settings .watch-switch-label {
-    align-items: center;
-    gap: var(--watch-control-gap);
-  }
   @media (max-width: 620px) {
     .lobby-rooms .hint {
       font-size: var(--font-size-12);
@@ -854,16 +850,5 @@
   .queue-content .queue-symbol > svg {
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
-  }
-  .queue-center .watch-control-label {
-    white-space: nowrap;
-  }
-  @container queue (max-width:480px) {
-    .queue-center .watch-control-label {
-      display: none;
-    }
-  }
-  .queue-auto-mode-group .group-button[aria-pressed='true']:not([data-value='off']) {
-    color: var(--secondary);
   }
 }

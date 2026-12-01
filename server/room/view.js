@@ -277,21 +277,13 @@ module.exports = {
     if (room.media) return;
     const queueSummary = this.roomState.queue.summary(room.roomId);
     const completed = queueSummary?.lastHistory;
-    const next =
-      queueSummary?.next ||
-      (queueSummary?.autoQueue?.next
-        ? {
-            ...queueSummary.autoQueue.next,
-            id: queueSummary.autoQueue.next.id || 'auto:' + queueSummary.autoQueue.next.mediaId,
-          }
-        : null);
+    const next = queueSummary?.next || null;
     const endingOffer =
       room.endingOffer?.key === completed?.id + ':' + queueSummary?.queueRevision ? room.endingOffer.offer : null;
     if (!(completed || next || endingOffer)) return;
     const needsOffer =
       !next &&
       completed?.type === 'episode' &&
-      queueSummary.autoQueue.mode === 'off' &&
       room.endingOffer?.key !== completed?.id + ':' + queueSummary?.queueRevision;
     const needsSummary = next && !room.endingMeta?.has(sourceMediaKey(next.serverId, next.mediaId));
     if (needsOffer || needsSummary) void this.refreshEndingMeta(room);
@@ -421,15 +413,7 @@ module.exports = {
       ...(() => {
         const queueSummary = this.roomState.queue.summary(room.roomId);
         const completed = queueSummary?.lastHistory;
-        const next =
-          queueSummary?.next ||
-          (queueSummary?.autoQueue?.next
-            ? {
-                ...queueSummary.autoQueue.next,
-                id: queueSummary.autoQueue.next.id || 'auto:' + queueSummary.autoQueue.next.mediaId,
-                source: 'auto',
-              }
-            : null);
+        const next = queueSummary?.next || null;
         const endingOffer =
           room.endingOffer?.key === completed?.id + ':' + queueSummary?.queueRevision ? room.endingOffer.offer : null;
         const hasInterstitial = !room.media && !!(completed || next || endingOffer);
@@ -460,13 +444,7 @@ module.exports = {
                     summary: nextMeta?.summary || '',
                     hasLandscape: Boolean(nextMeta?.hasLandscape ?? next.hasLandscape),
                     hasPoster: Boolean(nextMeta?.hasPoster ?? next.hasPoster),
-                    source:
-                      next.provenance === 'following' ||
-                      next.provenance === 'random' ||
-                      next.provenance === 'continue' ||
-                      next.source === 'auto'
-                        ? 'auto'
-                        : 'queue',
+                    source: 'queue',
                   }
                 : endingOffer
                   ? {
@@ -482,12 +460,12 @@ module.exports = {
                     endsAt: room.autoplayCountdown.endsAt,
                   }
                 : null,
-              error: room.autoplayError || room.autoQueueError || null,
+              error: room.autoplayError || null,
             }
           : null;
         return {
           hasPrevious: this.position(timeline, now) >= 5 || (queueSummary?.historyCount || 0) > 0,
-          hasNext: !!(queueSummary?.next || queueSummary?.autoQueue?.next),
+          hasNext: !!queueSummary?.next,
           queueSummary,
           ending,
         };
@@ -501,7 +479,7 @@ module.exports = {
               endsAt: room.autoplayCountdown.endsAt,
             }
           : null,
-        error: room.autoplayError || room.autoQueueError,
+        error: room.autoplayError,
       },
       readinessVersion: room.readinessVersion,
       pauseOnBuffering: !!(room.saved.pauseOnBuffering ?? this.hub.config.pauseOnBuffering),

@@ -90,35 +90,9 @@ async function roomFixture({ disk = false } = {}) {
     },
   };
 }
-async function fixture(t, { autoLoad = false } = {}) {
+async function fixture(t) {
   const f = await roomFixture();
-  const { registry, watch, hub, room, id, actor } = f,
-    creator = actor.userId;
-  let generationStarted = false,
-    releaseGeneration = () => {};
-  if (autoLoad) {
-    await watch.roomState.queue.configureAuto(id, creator, {
-      mode: 'random',
-      scope: { type: 'library', id: '1', serverId: 'race-fixture' },
-    });
-    watch.autoCorpus = async () =>
-      ['100', '101', '103'].map(mediaId => ({
-        serverId: 'race-fixture',
-        mediaId,
-        type: 'movie',
-        title: 'Video ' + mediaId,
-        duration: 100,
-      }));
-    const generate = watch.roomState.queue.generate.bind(watch.roomState.queue);
-    const heldGeneration = new Promise(resolve => {
-      releaseGeneration = resolve;
-    });
-    watch.roomState.queue.generate = async (...args) => {
-      generationStarted = true;
-      await heldGeneration;
-      return generate(...args);
-    };
-  }
+  const { registry, watch, hub, room, id, actor } = f;
   room.position = 80;
   room.changedAt = watch.clock.now();
   room.initialGate = false;
@@ -133,11 +107,7 @@ async function fixture(t, { autoLoad = false } = {}) {
     await held;
     await originalFlush();
   };
-  const transition = hub.dispatch(actor, {
-    roomId: id,
-    action: autoLoad ? 'media.load' : 'media.next',
-    ...(autoLoad ? { args: { mediaId: '103', quality: 'direct' } } : {}),
-  });
+  const transition = hub.dispatch(actor, { roomId: id, action: 'media.next' });
   const deadline = Date.now() + 1500;
   while (!room.transition?.commit) {
     assert.ok(Date.now() < deadline, 'Transition did not reach writer');
@@ -145,7 +115,6 @@ async function fixture(t, { autoLoad = false } = {}) {
   }
   t.after(async () => {
     release();
-    releaseGeneration();
     registry.flush = originalFlush;
     await transition;
     await f.cleanup();
@@ -159,10 +128,6 @@ async function fixture(t, { autoLoad = false } = {}) {
     actor,
     transition,
     release,
-    releaseGeneration,
-    get generationStarted() {
-      return generationStarted;
-    },
   };
 }
 
@@ -403,23 +368,6 @@ test('shutdown waits for a pending queue commit and the resulting final room sav
   await closing;
   assert.equal(f.watch.rooms.size, 0);
   assert.equal(f.watch.roomState.store.get(f.id).bookmark.mediaId, '101');
-});
-
-test('a deferred checkpoint can finish after media adoption while successor generation is still pending', async t => {
-  const f = await fixture(t, { autoLoad: true });
-  const saving = f.watch.roomState.save(f.room);
-  f.release();
-  const deadline = Date.now() + 1500;
-  while (!f.generationStarted) {
-    assert.ok(Date.now() < deadline, 'Successor generation did not start');
-    await turn();
-  }
-  await saving;
-  assert.equal(f.room.media.id, '103');
-  assert.equal(f.watch.roomState.store.get(f.id).bookmark.mediaId, '103');
-  assert.equal(f.watch.roomState.queue.current(f.id).position, 0);
-  f.releaseGeneration();
-  assert.equal((await f.transition).status, 'applied');
 });
 
 test('upcoming-role remove is rejected once the entry becomes current, while explicit current remove succeeds', async t => {

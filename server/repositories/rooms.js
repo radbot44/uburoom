@@ -20,7 +20,7 @@ class RoomsRepo {
     this.statements.findRoomsBySlugId = db.prepare('SELECT id FROM watch_rooms WHERE slug=? OR id=?');
     this.statements.count = db.prepare('SELECT COUNT(*) AS n FROM watch_rooms');
     this.statements.insertRooms = db.prepare(
-      'INSERT INTO watch_rooms(id,creatorId,name,slug,ubumfaWord,visibility,revision,checkpointRevision,queueRevision,createdAt,updatedAt,permissions,bookmark,autoplay,autoQueue,lastAccessedAt,keepEmpty,maxMembers,inviteCode,allowGuests) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO watch_rooms(id,creatorId,name,slug,ubumfaWord,visibility,revision,checkpointRevision,queueRevision,createdAt,updatedAt,permissions,bookmark,autoplay,lastAccessedAt,keepEmpty,maxMembers,inviteCode,allowGuests) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     );
     this.statements.listRooms = db.prepare('SELECT id FROM watch_rooms ORDER BY lastAccessedAt DESC,id');
     this.statements.findByInviteCode = db.prepare('SELECT id FROM watch_rooms WHERE inviteCode=?');
@@ -42,9 +42,6 @@ class RoomsRepo {
     this.statements.updateRoomsSetKeepEmptyById = db.prepare('UPDATE watch_rooms SET keepEmpty=? WHERE id=?');
     this.statements.updateRoomsSetMaxMembersById = db.prepare('UPDATE watch_rooms SET maxMembers=? WHERE id=?');
     this.statements.setPauseOnBuffering = db.prepare('UPDATE watch_rooms SET pauseOnBuffering=? WHERE id=?');
-    this.statements.updateRoomsSetAutoQueueQueueRevisionById = db.prepare(
-      'UPDATE watch_rooms SET autoQueue=?,queueRevision=queueRevision+1 WHERE id=?',
-    );
     this.statements.updateRoomsSetAutoplayById = db.prepare('UPDATE watch_rooms SET autoplay=? WHERE id=?');
     this.statements.listHosts = db.prepare('SELECT userId FROM watch_room_hosts WHERE roomId=?');
     this.statements.deleteRoomHostsByRoomIdUserId = db.prepare(
@@ -77,21 +74,12 @@ class RoomsRepo {
     this.statements.updateRoomsSetBookmarkCheckpointRevisionUpdatedAtById = db.prepare(
       'UPDATE watch_rooms SET bookmark=?,checkpointRevision=checkpointRevision+1,updatedAt=? WHERE id=?',
     );
-    this.statements.updateRoomsSetAutoQueueQueueRevisionUpdatedAtLastAccessedAtById = db.prepare(
-      'UPDATE watch_rooms SET autoQueue = ?, queueRevision = queueRevision + 1, updatedAt = ?, lastAccessedAt = ? WHERE id = ?',
-    );
     this.statements.updateRoomsSetQueueRevisionUpdatedAtLastAccessedAtById = db.prepare(
       'UPDATE watch_rooms SET queueRevision = queueRevision + 1, updatedAt = ?, lastAccessedAt = ? WHERE id = ?',
     );
     this.statements.updateRoomsSetAutoplayRevisionUpdatedAtLastAccessedAtById = db.prepare(
       'UPDATE watch_rooms SET autoplay = ?, revision = revision + 1, updatedAt = ?, lastAccessedAt = ? WHERE id = ?',
     );
-    this.statements.updateRoomsSetAutoQueueById = db.prepare('UPDATE watch_rooms SET autoQueue = ? WHERE id = ?');
-    this.statements.saveQueueAndAutoBookmark = db.prepare(`
-        UPDATE watch_rooms
-        SET bookmark = ?, autoQueue = ?, checkpointRevision = checkpointRevision + 1, queueRevision = queueRevision + 1, updatedAt = ?
-        WHERE id = ?
-      `);
     this.statements.clearBookmark = db.prepare(
       'UPDATE watch_rooms SET bookmark = NULL, checkpointRevision = checkpointRevision + 1 WHERE id = ?',
     );
@@ -105,17 +93,10 @@ class RoomsRepo {
           SET bookmark = ?, checkpointRevision = checkpointRevision + 1, queueRevision = queueRevision + 1, updatedAt = ?
           WHERE id = ?
         `);
-    this.statements.saveTransitionBookmark = db.prepare(`
-          UPDATE watch_rooms
-          SET bookmark = ?, autoQueue = ?, checkpointRevision = checkpointRevision + 1, queueRevision = queueRevision + 1, updatedAt = ?
-          WHERE id = ?
-        `);
     this.statements.savePositionBookmark = db.prepare(
       'UPDATE watch_rooms SET bookmark = ?, checkpointRevision = checkpointRevision + 1, updatedAt = ? WHERE id = ?',
     );
-    this.statements.findQueueSettings = db.prepare(
-      'SELECT queueRevision,autoQueue,autoplay FROM watch_rooms WHERE id = ?',
-    );
+    this.statements.findQueueSettings = db.prepare('SELECT queueRevision,autoplay FROM watch_rooms WHERE id = ?');
     this.statements.updateRoomsSetQueueRevisionById = db.prepare(
       'UPDATE watch_rooms SET queueRevision=queueRevision+1 WHERE id=?',
     );
@@ -129,7 +110,7 @@ class RoomsRepo {
       "UPDATE watch_rooms SET name='Room',slug='room',keepEmpty=1 WHERE id=?",
     );
     this.statements.resetRoom = db.prepare(
-      "UPDATE watch_rooms SET bookmark=NULL,checkpointRevision=checkpointRevision+1,queueRevision=queueRevision+1,revision=revision+1,autoplay=1,autoQueue=NULL,liveState=NULL,maxMembers=NULL,pauseOnBuffering=NULL,permissions=?,name=?,visibility='public',inviteCode=?,allowGuests=0 WHERE id=?",
+      "UPDATE watch_rooms SET bookmark=NULL,checkpointRevision=checkpointRevision+1,queueRevision=queueRevision+1,revision=revision+1,autoplay=1,liveState=NULL,maxMembers=NULL,pauseOnBuffering=NULL,permissions=?,name=?,visibility='public',inviteCode=?,allowGuests=0 WHERE id=?",
     );
     this.statements.saveLiveState = db.prepare('UPDATE watch_rooms SET liveState=? WHERE id=?');
     this.statements.findRoomEventsById = db.prepare('SELECT * FROM watch_room_events WHERE id=?');
@@ -242,9 +223,6 @@ class RoomsRepo {
   updateRoomsSetMaxMembersById(...values) {
     return this.statements.updateRoomsSetMaxMembersById.run(...values);
   }
-  updateRoomsSetAutoQueueQueueRevisionById(...values) {
-    return this.statements.updateRoomsSetAutoQueueQueueRevisionById.run(...values);
-  }
   updateRoomsSetAutoplayById(...values) {
     return this.statements.updateRoomsSetAutoplayById.run(...values);
   }
@@ -298,20 +276,11 @@ class RoomsRepo {
   updateRoomsSetBookmarkCheckpointRevisionUpdatedAtById(...values) {
     return this.statements.updateRoomsSetBookmarkCheckpointRevisionUpdatedAtById.run(...values);
   }
-  updateRoomsSetAutoQueueQueueRevisionUpdatedAtLastAccessedAtById(...values) {
-    return this.statements.updateRoomsSetAutoQueueQueueRevisionUpdatedAtLastAccessedAtById.run(...values);
-  }
   updateRoomsSetQueueRevisionUpdatedAtLastAccessedAtById(...values) {
     return this.statements.updateRoomsSetQueueRevisionUpdatedAtLastAccessedAtById.run(...values);
   }
   updateRoomsSetAutoplayRevisionUpdatedAtLastAccessedAtById(...values) {
     return this.statements.updateRoomsSetAutoplayRevisionUpdatedAtLastAccessedAtById.run(...values);
-  }
-  updateRoomsSetAutoQueueById(...values) {
-    return this.statements.updateRoomsSetAutoQueueById.run(...values);
-  }
-  saveQueueAndAutoBookmark(...values) {
-    return this.statements.saveQueueAndAutoBookmark.run(...values);
   }
   clearBookmark(...values) {
     return this.statements.clearBookmark.run(...values);
@@ -321,9 +290,6 @@ class RoomsRepo {
   }
   saveQueueBookmark(...values) {
     return this.statements.saveQueueBookmark.run(...values);
-  }
-  saveTransitionBookmark(...values) {
-    return this.statements.saveTransitionBookmark.run(...values);
   }
   savePositionBookmark(...values) {
     return this.statements.savePositionBookmark.run(...values);

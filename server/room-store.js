@@ -4,7 +4,6 @@ const { repositories } = require('./repositories');
 
 const { randomUUID } = require('node:crypto');
 const Policy = require('./room-policy');
-const { validateAuto } = require('./room-queue');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 const ubumfa = require('../shared/ubumfa.mjs');
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -23,9 +22,9 @@ function deduplicateSlug(db, baseSlug, currentRoomId) {
 /** @typedef {{serverId:string,mediaId:string,type:'movie'|'episode',title:string,duration:number,position:number}} RoomBookmark */
 /**
  * A watch_rooms row as node:sqlite returns it.
- * @typedef {{id:string,creatorId:string,name:string,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,permissions:string,bookmark:string|null,autoQueue:string|null,autoplay:number,lastAccessedAt:number,keepEmpty:number,maxMembers:number|null,liveState:string|null,slug:string|null,ubumfaWord:string|null,inviteCode:string|null,allowGuests:number,pauseOnBuffering:number|null}} RoomRow
+ * @typedef {{id:string,creatorId:string,name:string,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,permissions:string,bookmark:string|null,autoplay:number,lastAccessedAt:number,keepEmpty:number,maxMembers:number|null,liveState:string|null,slug:string|null,ubumfaWord:string|null,inviteCode:string|null,allowGuests:number,pauseOnBuffering:number|null}} RoomRow
  */
-/** @typedef {{id:string,creatorId:string,hosts:string[],guests:string[],invited:string[],inviteCode:string,allowGuests:boolean,name:string,slug:string|null,ubumfaWord:string|null,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,lastAccessedAt:number,keepEmpty:boolean,maxMembers:number|null,pauseOnBuffering:boolean|null,liveState:{viewers:string[],wasPlaying:boolean}|null,permissions:Object,bookmark:RoomBookmark|null,autoQueue:Object,autoplay:boolean}} SavedRoom */
+/** @typedef {{id:string,creatorId:string,hosts:string[],guests:string[],invited:string[],inviteCode:string,allowGuests:boolean,name:string,slug:string|null,ubumfaWord:string|null,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,lastAccessedAt:number,keepEmpty:boolean,maxMembers:number|null,pauseOnBuffering:boolean|null,liveState:{viewers:string[],wasPlaying:boolean}|null,permissions:Object,bookmark:RoomBookmark|null,autoplay:boolean}} SavedRoom */
 
 // A room invite is two six-letter ubumfa words. People may type it in any case,
 // with a hyphen, a space or nothing between the words.
@@ -171,10 +170,6 @@ class RoomStore {
       liveState: row.liveState ? JSON.parse(row.liveState) : null,
       permissions: Policy.policy(JSON.parse(row.permissions)),
       bookmark: row.bookmark === null ? null : bookmark(JSON.parse(row.bookmark)),
-      autoQueue:
-        row.autoQueue === null
-          ? { mode: 'off', scope: null, includeSpecials: false, cycle: 0, used: [], next: null }
-          : { next: null, ...JSON.parse(row.autoQueue) },
       autoplay: row.autoplay === 1,
     };
   }
@@ -210,7 +205,7 @@ class RoomStore {
    * @param {string} userId
    * @param {{name?:string,isCustom?:boolean,visibility?:string,fullPermissions?:boolean,permissionPreset?:string,
    *   permissions?:{host?:Record<string,boolean>,viewer?:Record<string,boolean>,allHosts?:boolean},autoplay?:boolean,
-   *   autoQueue?:Object,keepEmpty?:boolean,maxMembers?:number|null,allowGuests?:boolean}} [options]
+   *   keepEmpty?:boolean,maxMembers?:number|null,allowGuests?:boolean}} [options]
    */
   async create(
     userId,
@@ -222,7 +217,6 @@ class RoomStore {
       permissionPreset,
       permissions: customPermissions,
       autoplay = true,
-      autoQueue = { mode: 'off' },
       keepEmpty = false,
       maxMembers = null,
       allowGuests,
@@ -252,7 +246,6 @@ class RoomStore {
       };
     }
     if (typeof autoplay !== 'boolean') throw error('Choose auto-play on or off');
-    const automatic = validateAuto(autoQueue);
     if (name !== undefined) {
       name = text(name, 100, 'room name');
     }
@@ -290,7 +283,6 @@ class RoomStore {
       JSON.stringify(permissions),
       null,
       autoplay ? 1 : 0,
-      JSON.stringify(automatic),
       at,
       keepEmpty ? 1 : 0,
       maxMembers,
@@ -366,7 +358,6 @@ class RoomStore {
       keepEmpty: 'roomSettings',
       maxMembers: 'roomSettings',
       pauseOnBuffering: 'roomSettings',
-      'auto.reset': 'editQueue',
       rename: 'roomSettings',
       visibility: 'roomSettings',
       'host.add': 'addHosts',
@@ -459,12 +450,6 @@ class RoomStore {
           if (change.value !== null && typeof change.value !== 'boolean') throw error('Invalid buffering policy');
           repositories(this.db).rooms.setPauseOnBuffering(change.value === null ? null : Number(change.value), id);
           break;
-        case 'auto.reset': {
-          const auto = { ...room.autoQueue, used: [], cycle: 0, cursor: null, next: null };
-          repositories(this.db).rooms.updateRoomsSetAutoQueueQueueRevisionById(JSON.stringify(auto), id);
-          repositories(this.db).queue.deleteRoomProgressByRoomId(id);
-          break;
-        }
         case 'rename': {
           const trimmed = typeof change.name === 'string' ? change.name.trim() : '';
           const word = room.ubumfaWord || ubumfa.generateWord(6).toLowerCase();

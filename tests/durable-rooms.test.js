@@ -1359,7 +1359,7 @@ test(
 );
 
 test(
-  'live bulk and auto-queue commands normalize Plex episodes, enforce capabilities before catalog access and reject stale revisions',
+  'live bulk commands normalize Plex episodes, enforce capabilities before catalog access and reject stale revisions',
   tls,
   async t => {
     const f = await fixture(t),
@@ -1410,41 +1410,24 @@ test(
     );
     assert.equal(f.app.watch.roomState.queue.current(id).id, current.id);
     assert.equal(room.mediaVersion, originalMedia);
-    for (const action of ['bulk', 'shuffle', 'auto']) {
+    for (const action of ['bulk', 'shuffle']) {
       const response = await creator.call('/api/watch/rooms/' + id + '/queue', {
-        ...(action === 'bulk'
-          ? bulk
-          : action === 'auto'
-            ? { action, mode: 'following', scope: { type: 'show', id: '900' }, includeSpecials: false }
-            : { action }),
+        ...(action === 'bulk' ? bulk : { action }),
         expectedRevision: staleRevision,
       });
       assert.equal(response.status, 409, JSON.stringify(response.body));
       assert.match(response.body.error, /Queue changed/);
     }
-    assert.equal(requests.length, 1, 'stale bulk and auto commands fail before fetching catalog pages');
-    assert.equal(
-      (
-        await creator.call('/api/watch/rooms/' + id + '/queue', {
-          action: 'clear',
-          expectedRevision: listed.queueRevision,
-        })
-      ).status,
-      200,
-    );
-    const automatic = await command(creator, id, a, 'queue.auto', {
+    assert.equal(requests.length, 1, 'stale bulk commands fail before fetching catalog pages');
+    const retired = await creator.call('/api/watch/rooms/' + id + '/queue', {
+      action: 'auto',
       mode: 'following',
       scope: { type: 'show', id: '900' },
       includeSpecials: false,
+      expectedRevision: listed.queueRevision,
     });
-    assert.equal(automatic.body.status, 'applied', JSON.stringify(automatic.body));
-    listed = (await creator.call('/api/watch/rooms/' + id + '/queue')).body;
-    assert.equal(listed.total, 0);
-    assert.equal(f.app.watch.roomState.store.get(id).autoQueue.next.mediaId, '301');
-    assert.equal(f.app.watch.roomState.store.get(id).autoQueue.next.provenance, 'following');
-    assert.equal(f.app.watch.roomState.store.get(id).autoQueue.scope.serverId, 'fixture-plex');
-    assert.equal(f.app.watch.roomState.queue.current(id).id, current.id);
-    assert.equal(room.mediaVersion, originalMedia);
+    assert.equal(retired.status, 400, 'auto-queue is not a queue action');
+    assert.equal(requests.length, 1);
   },
 );
 
@@ -1515,7 +1498,7 @@ test('held bulk expansions recheck a guest capability and active viewer after Pl
 });
 
 test(
-  'closed room shuffle and random auto-queue use the saved Engine branch while ordinary viewers cannot discover or edit it',
+  'closed room shuffle and clear use the saved Engine branch while ordinary viewers cannot discover or edit it',
   tls,
   async t => {
     const f = await fixture(t),
@@ -1557,11 +1540,7 @@ test(
     assert.equal(f.app.watch.rooms.has(id), false);
     assert.equal(f.app.hub.rooms.has(id), false);
     assert.equal((await guest.call('/api/watch/rooms/saved')).body.total, 0);
-    for (const data of [
-      undefined,
-      { action: 'shuffle' },
-      { action: 'auto', mode: 'random', scope: { type: 'collection', id: '901' }, includeSpecials: false },
-    ]) {
+    for (const data of [undefined, { action: 'shuffle' }]) {
       assert.equal((await guest.call('/api/watch/rooms/' + id + '/queue', data)).status, 403);
     }
     assert.equal(requests, 1, 'hidden-room requests do not fetch its catalog');
@@ -1588,21 +1567,8 @@ test(
       200,
     );
     listed = (await creator.call('/api/watch/rooms/' + id + '/queue')).body;
-    const automatic = await creator.call('/api/watch/rooms/' + id + '/queue', {
-      action: 'auto',
-      mode: 'random',
-      scope: { type: 'collection', id: '901' },
-      includeSpecials: false,
-      expectedRevision: listed.queueRevision,
-    });
-    assert.equal(automatic.status, 200, JSON.stringify(automatic.body));
-    listed = (await creator.call('/api/watch/rooms/' + id + '/queue')).body;
     assert.equal(listed.total, 0);
-    assert.equal(f.app.watch.roomState.store.get(id).autoQueue.next.provenance, 'random');
     const saved = f.app.watch.roomState.store.get(id);
-    assert.equal(saved.autoQueue.mode, 'random');
-    assert.deepEqual(saved.autoQueue.scope, { type: 'collection', id: '901', serverId: 'fixture-plex' });
-    assert.ok(saved.autoQueue.used.includes(saved.autoQueue.next.mediaId));
     assert.equal(saved.bookmark.mediaId, 'demo');
     assert.equal(f.app.watch.rooms.has(id), false);
   },

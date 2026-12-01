@@ -166,13 +166,16 @@
     --watch-switch-small-height: 16px;
     --watch-switch-small-knob: 12px;
     --identity-phone-max: 200px;
-    --queue-min-height: 260px;
-    --queue-max-height: 540px;
-    --queue-viewport-offset: 400px;
+    /* Queue list: fallbacks until a row can be measured (four and a half rows; never below one and a half). */
+    --queue-min-height: 188px;
+    --queue-max-height: 572px;
+    --queue-line-height: 18px;
+    --queue-stuck-shadow: rgb(0 0 0 / 0.6);
     --tracks-dialog-max-height: 620px;
     --subtitle-preview-height: 64px;
   }
   :root[data-theme='light'] {
+    --queue-stuck-shadow: rgb(0 0 0 / 0.2);
     --background: #f8f6f2;
     --card: #fffefc;
     --elevated: #f0ece6;

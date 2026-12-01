@@ -347,15 +347,9 @@ test('prospective room settings save atomically and closed autoplay changes enfo
     name: 'Configured before opening',
     permissions,
     autoplay: false,
-    autoQueue: {
-      mode: 'random',
-      scope: { type: 'library', id: '1', serverId: 'fixture-server' },
-      includeSpecials: true,
-    },
   });
   assert.deepEqual(room.permissions, permissions);
   assert.equal(room.autoplay, false);
-  assert.equal(room.autoQueue.mode, 'random');
   await assert.rejects(
     f.store.edit(room.id, f.viewer, room.revision, { action: 'autoplay', enabled: true }),
     status(403),
@@ -369,12 +363,9 @@ test('prospective room settings save atomically and closed autoplay changes enfo
   const saved = f.store.get(room.id);
   assert.equal(saved.autoplay, true);
   assert.deepEqual(saved.permissions, permissions);
-  assert.equal(saved.autoQueue.scope.serverId, 'fixture-server');
   const count = f.store.list(f.creator).total;
   for (const options of [
     { autoplay: 'false' },
-    { autoQueue: { mode: 'unknown' } },
-    { autoQueue: { mode: 'random', scope: { type: 'library', id: 'invalid' } } },
     { permissions: { ...permissions, viewer: { ...permissions.viewer, roomSettings: true } } },
   ]) {
     await assert.rejects(f.store.create(f.creator, options));

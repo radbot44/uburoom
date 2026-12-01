@@ -70,8 +70,6 @@ class WatchRooms {
     if (this.watch.events.upcoming(record.id)) return 'Event scheduled';
     if (record.bookmark && record.bookmark.position < record.bookmark.duration * 0.9) return 'Video in progress';
     if (this.queue.pending(record.id).length) return 'Queue pending';
-    if (record.autoQueue.mode === 'following' || record.autoQueue.mode === 'random' || record.autoQueue.next)
-      return 'Auto-queue enabled';
     return null;
   }
   checkCapacity(room, userId) {
@@ -328,30 +326,7 @@ class WatchRooms {
     this.reserve();
     this.creating++;
     try {
-      let creation = options,
-        initialCorpus;
-      if (options?.autoQueue && ['following', 'random'].includes(options.autoQueue.mode)) {
-        const config = options.autoQueue,
-          scope = config.scope;
-        if (!scope?.id || !['show', 'library', 'collection'].includes(scope.type))
-          throw failure('Choose an auto-queue source');
-        const serverId = await this.identify(scope);
-        const provider = await this.watch.hub.mediaFor(actor, serverId);
-        const items = await provider.queueItems({ ...scope, includeSpecials: !!config.includeSpecials });
-        if ((await this.watch.hub.mediaFor(actor, serverId)).principal !== provider.principal)
-          throw failure('Media access changed', 403);
-        creation = { ...options, autoQueue: { ...config, scope: { type: scope.type, id: scope.id, serverId } } };
-        initialCorpus = items.map(item => this.watch.queueItem(item, serverId));
-        await this.eligible(actor, current);
-      } else if (options?.autoQueue && options.autoQueue.mode === 'continue') {
-        creation = { ...options, autoQueue: { mode: 'continue', scope: null, includeSpecials: false } };
-      }
-      let record = await this.store.create(actor.userId, creation);
-      if (initialCorpus?.length) {
-        await this.queue.generate(record.id, actor.userId, initialCorpus);
-        await this.watch.verifyAutoNext?.(record.id, actor, initialCorpus);
-        record = this.store.get(record.id);
-      }
+      const record = await this.store.create(actor.userId, options);
       await this.eligible(actor, current);
       return this.watch.create(actor, record.visibility, record);
     } finally {
@@ -584,7 +559,6 @@ class WatchRooms {
       if (change?.action === 'reset') return this.resetSingle(id, actor, revision, current);
     }
     const room = this.watch.rooms.get(id);
-    if (change?.action === 'auto.reset' && room?.transition) throw failure('Wait for the current queue operation', 409);
     if (change?.action === 'bookmark.clear' && room) throw failure('Close the room before clearing its saved video');
     await this.metadata(id, actor);
     if (!(await current())) throw failure('Room connection changed', 403);
@@ -652,7 +626,7 @@ class WatchRooms {
         );
         if (change.action === 'visibility') {
           void this.watch.coordinator.dispatch(room, { type: 'visibility' });
-        } else if (!['autoplay', 'rename', 'keepEmpty', 'maxMembers', 'auto.reset'].includes(change.action)) {
+        } else if (!['autoplay', 'rename', 'keepEmpty', 'maxMembers'].includes(change.action)) {
           void this.watch.coordinator.dispatch(room, { type: 'roles' });
         }
       }
@@ -711,7 +685,7 @@ class WatchRooms {
         audience: 'roomSettings',
         data: { ...(change.preset ? { preset: change.preset } : {}) },
       });
-    } else if (['rename', 'keepEmpty', 'maxMembers', 'pauseOnBuffering', 'autoplay', 'auto.reset'].includes(action)) {
+    } else if (['rename', 'keepEmpty', 'maxMembers', 'pauseOnBuffering', 'autoplay'].includes(action)) {
       this.watch.record(room, {
         kind: 'room.settings',
         actor,
@@ -978,7 +952,6 @@ class WatchRooms {
     room.endingOffer = undefined;
     room.endingMeta = undefined;
     room.autoplayError = undefined;
-    room.autoQueueError = undefined;
     room.saveError = undefined;
     this.watch.journal(room)?.clear();
     room.journalSavedSeq = 0;

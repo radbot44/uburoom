@@ -26,7 +26,7 @@ Importing `shared/sync/` has **zero side effects**: it opens no sockets, starts 
 | Command `epoch` / `expiresAt` / `expectedRevision` fencing & coordination/content split | `shared/sync/envelope.mjs` | Enforced in `server/watch-operations.js`, `server/core.js`, and `createRoomCoordinator`. |
 | Authoritative room timeline, `controlLead`, readiness state machine, tenant-isolated coordinator | `shared/sync/room-authority.mjs` | Primitives called directly by `server/room/`; `createRoomCoordinator` provides standalone multi-tenant room management with per-room serialized mutations and authorized snapshots. |
 | Room-scoped & tenant-scoped notification coalescing | `shared/sync/subscriptions.mjs` | Used by `server/watch-socket.js` so room-local playback updates do not wake or leak to unrelated rooms. The self-hosted server's message shapes are its own ([room connection protocol](wire-protocol.md), `shared/wire-protocol.mjs`). |
-| Durable room/queue SQLite persistence & Plex catalog queues | `server/watch-rooms.js`, `server/room-store.js`, `server/room-queue.js` | Intentionally kept in self-hosted uburoom because queue items, bookmarks, and auto-queue continuation are coupled to Plex server/media identities and uburoom's SQLite schema. |
+| Durable room/queue SQLite persistence & Plex catalog queues | `server/watch-rooms.js`, `server/room-store.js`, `server/room-queue.js` | Intentionally kept in self-hosted uburoom because queue items and bookmarks are coupled to Plex server/media identities and uburoom's SQLite schema. |
 
 ---
 

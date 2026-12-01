@@ -132,19 +132,19 @@ import * as uburoomToasts from '/watch-toasts.js';
   for (const [label, options] of [
     ['Switch pill · off', { label: 'Auto-play', checked: false }],
     ['Switch pill · on', { label: 'Auto-play', checked: true }],
-    ['Switch pill · on (secondary)', { label: 'Auto-queue', checked: true, accent: 'secondary' }],
+    ['Switch pill · on (secondary)', { label: 'Highlight', checked: true, accent: 'secondary' }],
     ['Switch pill · read-only', { label: 'Auto-play', checked: true, editable: false }],
     [
       'Switch pill · disabled',
-      { label: 'Auto-queue', checked: false, disabled: true, reason: 'Queue editing is unavailable for your role.' },
+      { label: 'Auto-play', checked: false, disabled: true, reason: 'Auto-play is unavailable for your role.' },
     ],
     [
       'Switch pill · with action',
       {
-        label: 'Auto-queue',
+        label: 'Highlight',
         checked: true,
         accent: 'secondary',
-        action: { label: 'Auto-queue settings', icon: 'settings', onClick: () => {} },
+        action: { label: 'Highlight settings', icon: 'settings', onClick: () => {} },
       },
     ],
   ])

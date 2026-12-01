@@ -22,7 +22,6 @@ function mount(
     getPlayer,
     addToQueue,
     addBulkToQueue,
-    autoQueue,
     suggestMedia,
     agreeSuggestion,
     initialLibrary,
@@ -140,7 +139,7 @@ function mount(
   filterButton.append(node('span', null, 'Filters', 'filter-label watch-control-label'));
   filterButton.setAttribute('aria-expanded', 'false');
   filterButton.setAttribute('aria-controls', 'library-filters');
-  // Set as auto-queue acts on the list being browsed, so it sits with Sort and Filters.
+  // Upload acts on the library being browsed, so it sits with Sort and Filters.
   const scopeActions = node('div', toolControls, undefined, 'library-scope-actions');
   scopeActions.hidden = true;
   const views = node('div', toolControls, undefined, 'library-views view-switch watch-segmented watch-segmented-view');
@@ -618,10 +617,6 @@ function mount(
       b.hidden = !durable;
       b.disabled = b.dataset.unavailable === 'true' || busy || !canAddQueue();
     }
-    for (const b of root.querySelectorAll('[data-auto-queue]')) {
-      b.hidden = !durable;
-      b.disabled = busy || !getPlayer()?.capabilities?.editQueue;
-    }
     for (const b of root.querySelectorAll('[data-library-upload]')) {
       b.disabled = busy;
     }
@@ -840,18 +835,6 @@ function mount(
     b.append(node('span', null, label));
     b.onclick = () => {
       if (!b.disabled) void addBulkToQueue(item, b);
-    };
-    return b;
-  }
-  function autoButton(parent, scope, title) {
-    const b = button(parent, 'Set as auto-queue from ' + title, 'sparkle', 'library-auto-queue');
-    if (parent === scopeActions)
-      b.classList.add('watch-control', 'watch-control-responsive', 'watch-control-solid-disabled');
-    else b.classList.add('quiet');
-    b.dataset.autoQueue = scope.id;
-    node('span', b, 'Set as auto-queue', 'library-auto-queue-label watch-control-label');
-    b.onclick = () => {
-      if (!b.disabled) autoQueue({ scope, title });
     };
     return b;
   }
@@ -1099,20 +1082,11 @@ function mount(
       collectionIndex = screen.kind === 'library' && screen.tab === 'collections';
     const section = screen.library;
     const isLinkSection = !details && !atHome && (section?.source === 'link' || screen.source === 'link');
-    const libraryAutoQueue = !(
-      isLinkSection ||
-      !autoQueue ||
-      screen.kind !== 'library' ||
-      screen.tab !== 'library' ||
-      section?.mediaType !== 'movie' ||
-      section.autoQueue === false
-    );
     const uploadTarget =
       !details && !atHome && screen.kind === 'library' && screen.tab === 'library' && section
         ? uploadTargets.get((section.serverId || '') + '::' + section.id)
         : undefined;
     const scopeSig = JSON.stringify([
-      libraryAutoQueue ? [section.id, section.serverId || '', section.title || ''] : null,
       uploadTarget ? [uploadTarget.serverId, uploadTarget.libraryId, uploadTarget.name] : null,
     ]);
     if (scopeActions.dataset.signature !== scopeSig) {
@@ -1130,12 +1104,6 @@ function mount(
         upBtn.append(node('span', null, 'Upload', 'watch-control-label'));
         upBtn.addEventListener('click', () => openLibraryUpload(uploadTarget, upBtn));
       }
-      if (libraryAutoQueue)
-        autoButton(
-          scopeActions,
-          { type: 'library', id: section.id, ...(section.serverId ? { serverId: section.serverId } : {}) },
-          section.title,
-        );
     }
     tools.hidden = details || (atHome && !showHomeBar && !homeSearching);
     if (toolsScreen !== screen) {
@@ -1608,7 +1576,6 @@ function mount(
       suggest: suggestButton,
       download: downloadButton,
       bulk: bulkButton,
-      auto: autoButton,
       deleteUpload: deleteLibraryItem
         ? async item => {
             await deleteLibraryItem(item.serverId, item.id);
@@ -1635,7 +1602,6 @@ function mount(
       queue: !!addToQueue,
       suggest: !!suggestMedia,
       bulk: !!addBulkToQueue,
-      auto: !!autoQueue,
     },
     openItem: (...args) => openItem(...args),
     openParent: target => openParent(target),

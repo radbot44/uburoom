@@ -176,13 +176,6 @@ async function main() {
         true,
         'Disabled navigation explains its state',
       );
-      assert.equal(
-        await run(
-          '(()=>{const b=document.querySelector(".library-scope-actions .watch-control"),r=b.getBoundingClientRect(),s=getComputedStyle(b);return r.height===40 && s.borderTopWidth==="0px" && b.querySelector("svg").getBoundingClientRect().width===24})()',
-        ),
-        true,
-        'Header auto-queue uses shared controls',
-      );
       await run('document.getElementById("search").focus()');
       assert.equal(
         await run('getComputedStyle(document.getElementById("search")).outlineWidth'),
@@ -391,9 +384,7 @@ async function main() {
         'none',
       );
       assert.equal(
-        await run(
-          'getComputedStyle(document.querySelector("#library-filters-toggle .filter-label")).display==="none" && getComputedStyle(document.querySelector(".library-scope-actions .library-auto-queue-label")).display==="none"',
-        ),
+        await run('getComputedStyle(document.querySelector("#library-filters-toggle .filter-label")).display==="none"'),
         true,
         'Narrow toolbar labels hide with accessible button names',
       );

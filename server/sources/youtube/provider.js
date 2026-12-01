@@ -325,7 +325,6 @@ class YouTubeMedia {
             source: 'link',
             collections: false,
             filters: false,
-            autoQueue: false,
           },
         ],
         total: 1,

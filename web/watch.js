@@ -369,7 +369,6 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   execute: (...args) => deps.execute(...args),
   getSettingsState: () => roomUI.playbackContext(),
   saveSettings: change => roomUI.savePlayback(change),
-  openSettings: () => roomUI.open(store.room.state.id, 'playback'),
   openRoomUploads: trigger => roomUploadsUI.open(trigger),
   openPoll: prefill => deps.openPollDialog?.(prefill),
   browseMedia: (...args) => deps.browseMedia(...args),
@@ -421,7 +420,6 @@ const library = uburoomLibrary.mount($('library-content'), {
   agreeSuggestion: (suggestionId, agree) =>
     deps.execute({ action: 'queue.suggestion.agree', args: { suggestionId, agree } }),
   addBulkToQueue: (item, trigger) => queueUI.bulk(item, trigger),
-  autoQueue: source => queueUI.openAuto(source),
   close: (...args) => deps.returnToVideo(...args),
   getPlayer: () => store.room.state,
   isAdmin: () => !!store.identity.me?.adminMode,

@@ -80,6 +80,10 @@ export function mount() {
     const roster = document.getElementById('room-participants') || document.querySelector('.room-roster');
     toggleInner(roster, useCustom && !!roster && !roster.hidden);
 
+    // The queue list keeps its own scroll position and sticky Now Playing; it only gains the overlay bar.
+    const queueLayout = document.getElementById('queue-layout');
+    toggleInner(queueLayout, useCustom && !!queueLayout);
+
     const serverSettings = document.getElementById('server-settings-dialog');
     const serverSettingsContent = serverSettings?.querySelector('.server-settings-content');
     toggleInner(serverSettingsContent, useDialogScrollbars && !!serverSettings?.open);

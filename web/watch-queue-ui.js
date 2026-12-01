@@ -26,7 +26,6 @@ function mount(
     execute,
     openLibraryItem,
     artwork,
-    openSettings,
     openRoomUploads,
     browseMedia,
     openPoll,
@@ -65,7 +64,6 @@ function mount(
   let busy = false;
   let autoplayPending = false;
   let bulkPending = false;
-  let autoPending = false;
   let lastAutoplayError = '';
   let lastFetchedRevision = -1;
   let lastFetchedRoomId = null;
@@ -108,6 +106,9 @@ function mount(
   symbol.append(uburoomIcons.icon(doc, 'player-track-next'));
   const queueTitle = node('span', heading, 'Queue', 'watch-panel-title');
   queueTitle.id = 'queue-title';
+  const upNext = node('span', header, '', 'queue-up-next');
+  upNext.id = 'queue-up-next';
+  upNext.hidden = true;
   const headerActions = node('div', header, undefined, 'queue-header-actions watch-control-group watch-header-actions');
   const uploadOpen = button(
     headerActions,
@@ -121,38 +122,16 @@ function mount(
   uploadOpen.id = 'queue-upload-open';
   uploadOpen.classList.add('queue-upload-open', 'watch-header-control');
   uploadOpen.hidden = true;
-  const autoOpen = button(headerActions, 'Queue settings', 'settings', () => openSettings(), false, 'icon-button');
-  uburoomControls.content(autoOpen, { label: 'Queue settings', icon: 'settings', iconOnly: true });
-  autoOpen.id = 'queue-auto-open';
-  autoOpen.classList.add('queue-auto-open', 'watch-header-control');
-  const body = node('div', host);
-  body.id = 'queue-body';
-  // Second header row: the continuation switches, then Jump to Now Playing.
-  const toolbar = node('div', header, undefined, 'queue-toolbar watch-toolbar');
-  const continuation = node('div', toolbar, undefined, 'queue-continuation queue-quick-controls watch-control-group');
   const autoplayPill = uburoomControls.switchPill(doc, { label: 'Auto-play' });
   const autoplayLabel = autoplayPill.element,
     autoplayToggle = autoplayPill.input;
   autoplayToggle.id = 'queue-autoplay';
-  const autoPill = uburoomControls.switchPill(doc, { label: 'Auto-queue', accent: 'secondary' });
-  const autoLabel = autoPill.element,
-    autoToggle = autoPill.input;
-  autoToggle.id = 'queue-auto-toggle';
-  autoToggle.classList.add('queue-auto-toggle');
-  continuation.append(autoplayLabel, autoLabel);
-  const centerButton = button(toolbar, 'Jump to Now Playing', 'center', () => centerCurrent(true));
-  uburoomControls.content(centerButton, { label: 'Jump to Now Playing', icon: 'center' });
-  centerButton.id = 'queue-center';
-  centerButton.classList.add('queue-center');
+  headerActions.append(autoplayLabel);
+  const body = node('div', host);
+  body.id = 'queue-body';
   const timeline = node('div', body, undefined, 'queue-timeline');
-  const navigation = node('div', timeline, undefined, 'queue-navigation');
-  const previousButton = button(navigation, 'Scroll toward history', 'up', () => scrollEntries(-1));
-  previousButton.id = 'queue-scroll-previous';
-  const previousCount = node('span', previousButton, '', 'queue-navigation-count');
-  const nextButton = button(navigation, 'Scroll toward upcoming videos', 'down', () => scrollEntries(1));
-  const nextCount = node('span', nextButton, '', 'queue-navigation-count');
-  nextButton.id = 'queue-scroll-next';
   const layout = node('div', timeline, undefined, 'queue-layout');
+  layout.id = 'queue-layout';
   layout.tabIndex = 0;
   layout.setAttribute('role', 'region');
   layout.setAttribute('aria-label', 'Playback queue timeline');
@@ -216,33 +195,10 @@ function mount(
   node('span', emptyUpload, 'Add file');
   const footer = node('div', body, undefined, 'queue-footer');
 
-  let rememberedAuto = null,
-    rememberedRoom,
-    lastAutoNextKey = '';
-  autoToggle.addEventListener('change', async () => {
-    if (autoPending) return;
-    autoPending = true;
-    renderContinuation();
-    uburoomPopover.show(autoLabel, { text: 'Saving…', state: 'loading' });
-    const targetAuto = autoToggle.checked
-      ? rememberedAuto || { mode: 'continue', scope: null, includeSpecials: false }
-      : { mode: 'off', scope: null, includeSpecials: false };
-    try {
-      await mutate('auto', targetAuto);
-      await changed();
-      uburoomPopover.show(autoLabel, { text: 'Auto-queue saved.', state: 'success' });
-    } catch (error) {
-      uburoomPopover.show(autoLabel, { text: error.message, state: 'error' });
-    } finally {
-      autoPending = false;
-      renderContinuation();
-    }
-  });
-
   autoplayToggle.addEventListener('change', async () => {
     if (autoplayPending) return;
     autoplayPending = true;
-    renderContinuation();
+    renderAutoplay();
     uburoomPopover.show(autoplayLabel, { text: 'Saving…', state: 'loading' });
     try {
       await execute({ action: 'media.autoplay.set', args: { enabled: autoplayToggle.checked } });
@@ -251,11 +207,11 @@ function mount(
       uburoomPopover.show(autoplayLabel, { text: error.message, state: 'error' });
     } finally {
       autoplayPending = false;
-      renderContinuation();
+      renderAutoplay();
     }
   });
 
-  function renderContinuation() {
+  function renderAutoplay() {
     const state = getState();
     autoplayPill.update({
       checked: autoplayPending ? autoplayToggle.checked : state?.autoplay?.enabled !== false,
@@ -266,30 +222,12 @@ function mount(
           ? 'Auto-play is unavailable for your role.'
           : '',
     });
-    autoOpen.disabled = !state?.durable;
-    autoOpen.title = autoOpen.disabled ? 'Join a room to change queue settings.' : 'Queue settings';
-    const auto = state?.queueSummary?.autoQueue;
-    if (rememberedRoom !== state?.id) {
-      rememberedAuto = null;
-      rememberedRoom = state?.id;
-    }
-    if (auto?.mode && auto.mode !== 'off')
-      rememberedAuto = { mode: auto.mode, scope: auto.scope, includeSpecials: auto.includeSpecials };
-    autoPill.update({
-      checked: autoPending ? autoToggle.checked : !!auto?.mode && auto.mode !== 'off',
-      disabled: autoPending || !state?.capabilities?.editQueue,
-      reason: autoPending
-        ? 'Saving Auto-queue…'
-        : !state?.capabilities?.editQueue
-          ? 'Queue editing is unavailable for your role.'
-          : '',
-    });
     if (state?.autoplay?.error && state.autoplay.error !== lastAutoplayError) {
       uburoomPopover.show(autoplayLabel, { text: state.autoplay.error, state: 'error' });
     }
     lastAutoplayError = state?.autoplay?.error || '';
   }
-  renderContinuation();
+  renderAutoplay();
 
   const bulkDialog = node('dialog', doc.body, undefined, 'watch-dialog queue-dialog');
   bulkDialog.id = 'queue-bulk-dialog';
@@ -414,354 +352,64 @@ function mount(
   settingsAutoplayLabel.append(doc.createTextNode('Auto-play next video'));
   settingsAutoplay.addEventListener('change', async () => {
     settingsAutoplay.disabled = true;
-    setAutoNotice('Saving…');
+    uburoomPopover.show(settingsAutoplayLabel, { text: 'Saving…', state: 'loading' });
     try {
       await saveSettings({ autoplay: settingsAutoplay.checked });
-      setAutoNotice('Saved', true);
+      uburoomPopover.show(settingsAutoplayLabel, { text: 'Auto-play saved.', state: 'success' });
     } catch (error) {
-      setAutoNotice(error.message);
+      uburoomPopover.show(settingsAutoplayLabel, { text: error.message, state: 'error' });
     } finally {
-      settingsAutoplay.checked = getSettingsState()?.autoplay?.enabled !== false;
-      settingsAutoplay.disabled = !getSettingsState()?.capabilities?.autoplay;
+      syncSettingsAutoplay();
     }
   });
-  const autoDialog = node('section', playbackControls, undefined, 'queue-settings settings-panel');
-  autoDialog.id = 'queue-auto-dialog';
-  autoDialog.setAttribute('aria-labelledby', 'queue-auto-title');
-  node('h3', autoDialog, 'Auto-queue').id = 'queue-auto-title';
-  const autoMode = node('select', autoDialog);
-  autoMode.id = 'queue-auto-mode';
-  autoMode.hidden = true;
-  for (const [value, label] of [
-    ['off', 'Off'],
-    ['continue', 'Continue'],
-    ['following', 'In order'],
-    ['random', 'Shuffle'],
-  ]) {
-    const option = node('option', autoMode, label);
-    option.value = value;
+  function syncSettingsAutoplay() {
+    const state = getSettingsState();
+    settingsAutoplay.checked = state?.autoplay?.enabled !== false;
+    settingsAutoplay.disabled = !state?.capabilities?.autoplay;
   }
-  const autoModeGroup = node('div', autoDialog, undefined, 'button-group watch-segmented');
-  autoModeGroup.id = 'queue-auto-mode-group';
-  autoModeGroup.classList.add('queue-auto-mode-group');
-  autoModeGroup.setAttribute('role', 'group');
-  autoModeGroup.setAttribute('aria-labelledby', 'queue-auto-title');
-  const modeButtons = new Map();
-  for (const [value, label] of [
-    ['off', 'Off'],
-    ['continue', 'Continue'],
-    ['following', 'In order'],
-    ['random', 'Shuffle'],
-  ]) {
-    const btn = node('button', autoModeGroup, label, 'group-button');
-    btn.type = 'button';
-    btn.dataset.value = value;
-    btn.title =
-      value === 'off'
-        ? 'Do not generate queued videos automatically.'
-        : value === 'continue'
-          ? 'Automatically queue the next episode of the last TV show in the queue.'
-          : value === 'following'
-            ? 'Queue episodes in order from the selected show.'
-            : 'Shuffle videos from the selected source.';
-    btn.setAttribute('aria-pressed', String(value === 'off'));
-    btn.addEventListener('click', () => {
-      if (autoMode.value !== value) {
-        autoMode.value = value;
-        autoMode.dispatchEvent(new Event('change', { bubbles: true }));
-        syncAutoModeButtons();
-      }
-    });
-    modeButtons.set(value, btn);
-  }
-  function syncAutoModeButtons() {
-    for (const [val, btn] of modeButtons) {
-      btn.setAttribute('aria-pressed', String(autoMode.value === val));
-      btn.disabled = autoMode.disabled || (val === 'following' && draftScope.type !== 'show');
-    }
-  }
-  uburoomControls.segmented(autoModeGroup);
-  const autoSource = node('p', autoDialog, '', 'hint');
-  autoSource.id = 'queue-auto-source';
-  const sourceChange = button(autoDialog, 'Change source', undefined, () => {
-    sourcePicker.hidden = false;
-    void browseSources();
-  });
-  sourceChange.id = 'queue-source-change';
-  sourceChange.classList.add('queue-source-change');
-  const sourcePicker = node('section', autoDialog, undefined, 'queue-source-picker');
-  sourcePicker.id = 'queue-source-picker';
-  sourcePicker.hidden = true;
-  const sourceTitle = node('strong', sourcePicker, 'Choose source');
-  const sourceNotice = node('p', sourcePicker, '', 'hint');
-  sourceNotice.setAttribute('role', 'status');
-  const sourceRows = node('div', sourcePicker);
-  const sourceNav = node('div', sourcePicker, undefined, 'dialog-actions');
-  button(sourceNav, 'Libraries', undefined, () => void browseSources());
-  button(sourceNav, 'Close picker', 'close', () => {
-    sourcePicker.hidden = true;
-  });
-  let draftScope = { type: 'show' },
-    sourceTicket = 0,
-    autoRoom,
-    autoTicket = 0,
-    hasAutoDraft = false,
-    autoNoticeTimer;
-  popups.register(doc.getElementById('room-settings-dialog'), { dirty: () => hasAutoDraft, busy: () => autoPending });
-  const sourceNames = new Map();
-  function setAutoNotice(text, transient = false) {
-    clearTimeout(autoNoticeTimer);
-    autoNotice.textContent = text;
-    if (transient)
-      autoNoticeTimer = setTimeout(() => {
-        if (autoNotice.textContent === text) autoNotice.textContent = '';
-      }, 2500);
-  }
-  function sourceKey(scope, state = getSettingsState()) {
-    return (
-      scope.type +
-      ':' +
-      (scope.id || 'current:' + (state?.queueSummary?.current?.grandparentTitle || state?.mediaId || 'none'))
-    );
-  }
-  function chooseSource(scope, title) {
-    ++autoTicket;
-    draftScope = scope;
-    sourceNames.set(sourceKey(scope), title);
-    autoSource.textContent = title;
-    if (scope.type !== 'show' && autoMode.value === 'following') autoMode.value = 'random';
-    sourcePicker.hidden = true;
-    sourceChange.focus();
-    autoDraftChanged();
-  }
-  async function browseSources(query = {}, title = 'Libraries') {
-    const ticket = ++sourceTicket,
-      roomId = getSettingsState()?.id;
-    sourceTitle.textContent = title;
-    sourceRows.replaceChildren();
-    sourceNotice.textContent = 'Loading…';
-    try {
-      const data = await request('library.browse', { args: query });
-      if (ticket !== sourceTicket || roomId !== getSettingsState()?.id || sourcePicker.hidden) return;
-      sourceNotice.textContent = data.items.length ? '' : 'No sources available.';
-      for (const item of data.items) {
-        const row = node('div', sourceRows, undefined, 'source-row');
-        node('span', row, item.title);
-        if (item.type === 'library') {
-          if (item.mediaType === 'movie')
-            button(row, 'Use library', undefined, () => chooseSource({ type: 'library', id: item.id }, item.title));
-          else button(row, 'Shows', undefined, () => void browseSources({ section: item.id }, item.title));
-          button(
-            row,
-            'Collections',
-            undefined,
-            () => void browseSources({ section: item.id, tab: 'collections' }, item.title + ' collections'),
-          );
-        } else if (['show', 'collection'].includes(item.type))
-          button(row, 'Use source', undefined, () => chooseSource({ type: item.type, id: item.id }, item.title));
-      }
-      if (data.nextOffset !== null && data.nextOffset !== undefined)
-        button(
-          sourceRows,
-          'Next page',
-          undefined,
-          () => void browseSources({ ...query, offset: data.nextOffset }, title),
-        );
-      if (Number(query.offset) > 0)
-        button(
-          sourceRows,
-          'Previous page',
-          undefined,
-          () => void browseSources({ ...query, offset: Math.max(0, Number(query.offset) - 48) }, title),
-        );
-    } catch (error) {
-      if (ticket === sourceTicket) sourceNotice.textContent = error.message;
-    }
-  }
-  async function sourceName(scope, state, ticket) {
-    const key = sourceKey(scope, state);
-    if (sourceNames.has(key)) {
-      if (ticket === autoTicket && draftScope === scope) autoSource.textContent = sourceNames.get(key);
-      return;
-    }
-    autoSource.textContent = 'Loading source…';
-    try {
-      let title;
-      if (!scope.id) title = state.queueSummary?.current?.grandparentTitle;
-      else if (scope.type === 'library')
-        title = (await request('library.browse')).items.find(item => item.id === scope.id)?.title;
-      else title = (await request('library.item', { args: { item: scope.id, type: scope.type } })).item.title;
-      if (ticket !== autoTicket || getSettingsState()?.id !== state.id || draftScope !== scope) return;
-      autoSource.textContent = title || 'Choose a source';
-      if (title) sourceNames.set(key, title);
-    } catch (error) {
-      if (ticket === autoTicket && draftScope === scope)
-        autoSource.textContent = 'Source unavailable: ' + error.message;
-    }
-  }
-  function updateAutoFields() {
-    autoActions.hidden = !hasAutoDraft;
-    const hideSource = autoMode.value === 'off' || autoMode.value === 'continue';
-    autoSource.hidden = sourceChange.hidden = hideSource;
-    autoSpecialLabel.hidden = hideSource || draftScope.type !== 'show';
-    autoMode.querySelector('[value=following]').disabled = draftScope.type !== 'show';
-    if (hideSource) sourcePicker.hidden = true;
-    syncAutoModeButtons();
-  }
-  function autoDraftChanged() {
-    const saved = getSettingsState()?.queueSummary?.autoQueue;
-    const usesSource = ['following', 'random'].includes(autoMode.value);
-    hasAutoDraft =
-      autoMode.value !== (saved?.mode || 'off') ||
-      (usesSource &&
-        (draftScope.type !== (saved?.scope?.type || 'show') ||
-          draftScope.id !== saved?.scope?.id ||
-          (draftScope.type === 'show' && autoSpecials.checked !== !!saved?.includeSpecials)));
-    updateAutoFields();
-  }
-  autoMode.addEventListener('change', autoDraftChanged);
-  const autoSpecialLabel = node('label', autoDialog, undefined, 'watch-switch-label');
-  const autoSpecials = node('input', autoSpecialLabel);
-  autoSpecials.type = 'checkbox';
-  autoSpecials.id = 'queue-auto-specials';
-  autoSpecials.className = 'queue-auto-specials watch-switch';
-  autoSpecials.setAttribute('role', 'switch');
-  autoSpecialLabel.append(doc.createTextNode('Include Specials (Season 0)'));
-  autoSpecials.addEventListener('change', autoDraftChanged);
-  const autoNotice = node('p', autoDialog, '', 'hint');
-  autoNotice.setAttribute('role', 'status');
-  const autoActions = node('div', autoDialog, undefined, 'dialog-actions queue-settings-footer');
-  const autoCancel = button(autoActions, 'Discard changes', undefined, () => {
-    hasAutoDraft = false;
-    void openAuto();
-    modeButtons.get(autoMode.value)?.focus();
-  });
-  const autoSave = button(autoActions, 'Save auto-queue', undefined, undefined, false, 'primary');
-  autoSave.id = 'queue-auto-save';
-  const progressRow = node('div', autoDialog, undefined, 'queue-progress-row');
-  const autoReset = button(progressRow, 'Reset auto-queue progress', undefined, async () => {
-    if (
-      !(await confirm(
-        'Reset auto-queue progress? Episode progress and repeat prevention will restart. Upcoming items and visible history stay unchanged.',
-      ))
-    )
-      return;
-    autoReset.disabled = true;
-    setAutoNotice('Resetting…');
-    try {
-      await saveSettings({ resetProgress: true });
-      setAutoNotice('Auto-queue progress reset', true);
-      await changed();
-    } catch (error) {
-      setAutoNotice(error.message);
-    } finally {
-      autoReset.disabled = !getSettingsState()?.capabilities?.editQueue;
-    }
-  });
-  autoReset.id = 'queue-auto-progress-reset';
-  doc.addEventListener('room-playback-settings', () => {
-    if (!autoPending && (!hasAutoDraft || autoRoom !== getSettingsState()?.id)) void openAuto();
-  });
-  async function openAuto(source) {
-    const state = getSettingsState(),
-      roomId = state?.id;
-    if (!roomId) return;
-    if (source) await openSettings();
-    if (getSettingsState()?.id !== roomId) return;
-    const config = state.queueSummary?.autoQueue;
-    if (autoRoom !== roomId) {
-      hasAutoDraft = false;
-      sourceNames.clear();
-    }
-    autoRoom = roomId;
-    if (!hasAutoDraft || source) {
-      autoMode.value = source ? 'random' : config?.mode || 'off';
-      autoSpecials.checked = !!config?.includeSpecials;
-      draftScope = source?.scope || config?.scope || { type: 'show' };
-      if (source) hasAutoDraft = true;
-    }
-    const ticket = ++autoTicket;
-    if (source?.title) sourceNames.set(sourceKey(draftScope, state), source.title);
-    void sourceName(draftScope, state, ticket);
-    sourcePicker.hidden = true;
-    progressRow.hidden = autoReset.hidden = !!state.draft;
-    autoReset.disabled = !state.capabilities?.editQueue;
-    setAutoNotice('');
-    autoSave.disabled = autoMode.disabled = autoSpecials.disabled = !state.capabilities?.editQueue;
-    settingsAutoplay.checked = state.autoplay?.enabled !== false;
-    settingsAutoplay.disabled = !state.capabilities?.autoplay;
-    sourceChange.disabled = !state.capabilities?.editQueue;
-    updateAutoFields();
-
-    autoSave.onclick = async () => {
-      if (getSettingsState()?.id !== roomId || !getSettingsState()?.capabilities?.editQueue) {
-        return;
-      }
-      autoPending = true;
-      autoSave.disabled =
-        autoCancel.disabled =
-        autoMode.disabled =
-        autoSpecials.disabled =
-        sourceChange.disabled =
-          true;
-      setAutoNotice('Saving…');
-      try {
-        const hasScope = ['following', 'random'].includes(autoMode.value);
-        const selectedScope = hasScope ? { ...draftScope } : null;
-        await saveSettings({
-          autoQueue: {
-            mode: autoMode.value,
-            scope: selectedScope,
-            includeSpecials: hasScope && draftScope.type === 'show' && autoSpecials.checked,
-          },
-        });
-        hasAutoDraft = false;
-        updateAutoFields();
-        setAutoNotice('Saved', true);
-        await changed();
-      } catch (error) {
-        setAutoNotice(error.message);
-      } finally {
-        autoPending = false;
-        autoSave.disabled =
-          autoCancel.disabled =
-          autoMode.disabled =
-          autoSpecials.disabled =
-          sourceChange.disabled =
-            !getSettingsState()?.capabilities?.editQueue;
-        syncAutoModeButtons();
-        if (!hasAutoDraft && [doc.body, autoSave].includes(doc.activeElement)) modeButtons.get(autoMode.value)?.focus();
-      }
-    };
-  }
-
+  doc.addEventListener('room-playback-settings', syncSettingsAutoplay);
   function motion() {
     return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
   }
 
-  function nowPlayingScrollOffset() {
-    return Math.max(
-      0,
-      Math.round(layout.scrollTop + nowPlayingBox.getBoundingClientRect().top - layout.getBoundingClientRect().top),
-    );
+  // Where Now Playing sits in the list, ignoring any sticking: just below the last history row.
+  function nowPlayingTop() {
+    const above = [...historyView.querySelectorAll('.queue-history-older, .queue-history-entry')].pop();
+    if (!above) return 0;
+    return above.offsetTop + above.offsetHeight + (parseFloat(getComputedStyle(layout).rowGap) || 0);
   }
 
+  // The list shows four and a half rows, never more than leaves the whole panel inside the window. Rows fit
+  // their text (an episode's show line makes it taller), so the tallest row on screen sets the measure.
   function syncQueueViewportHeight() {
     hadHistory = Boolean(layout.querySelector('.queue-history-entry'));
-    layout.style.paddingBlock = '';
+    const styles = getComputedStyle(layout);
+    const gap = parseFloat(styles.rowGap) || 0;
+    const rowHeight = Math.max(
+      0,
+      ...[...layout.querySelectorAll('.queue-entry, .queue-history-entry')].map(row => row.offsetHeight),
+      sticks() ? nowPlayingBox.offsetHeight : 0,
+    );
+    const rowsHeight = rowHeight
+      ? Math.ceil(4.5 * rowHeight + 4 * gap)
+      : parseFloat(styles.getPropertyValue('--queue-max-height')) || 572;
+    const minBoxHeight = rowHeight
+      ? Math.ceil(1.5 * rowHeight + gap)
+      : parseFloat(styles.getPropertyValue('--queue-min-height')) || 188;
+    const panel = host.closest('.queue-panel') || host;
+    const chrome = panel.offsetHeight - layout.offsetHeight;
+    const maxBoxHeight = Math.max(minBoxHeight, Math.min(rowsHeight, innerHeight - chrome));
+    const maxText = maxBoxHeight + 'px';
+    if (layout.style.maxHeight !== maxText) layout.style.maxHeight = maxText;
     if (!hadHistory) {
       layout.style.height = '';
       return 0;
     }
     const prevScroll = layout.scrollTop;
     layout.style.height = '';
-    layout.scrollTop = 0;
-    const historyOffset = nowPlayingScrollOffset();
+    const historyOffset = nowPlayingTop();
     const naturalTotal = layout.scrollHeight;
     const visibleTail = Math.max(nowPlayingBox.offsetHeight || 120, naturalTotal - historyOffset);
-    const styles = getComputedStyle(layout);
-    const maxBoxHeight = parseFloat(styles.maxHeight) || 540;
-    const minBoxHeight = parseFloat(styles.getPropertyValue('--queue-min-height')) || 260;
     layout.style.height = Math.min(maxBoxHeight, naturalTotal, Math.max(minBoxHeight, visibleTail)) + 'px';
     layout.scrollTop = prevScroll;
     return historyOffset;
@@ -777,19 +425,22 @@ function mount(
       behavior: smooth ? motion() : 'instant',
     });
     centerPending = false;
-    updateNavigation();
+    updateStuck();
   }
 
+  const sticks = () => !host.classList.contains('queue-no-current');
   function entries() {
     return [...layout.querySelectorAll('.queue-entry,.queue-history-entry,.queue-now-playing')].filter(
       row => row.dataset.entryId,
     );
   }
+  // The row nearest the top of the list, not counting Now Playing while it is stuck over the list.
   function nearestEntry() {
     const bounds = layout.getBoundingClientRect();
     let closest,
       distance = Infinity;
     for (const row of entries()) {
+      if (row === nowPlayingBox && nowPlayingBox.dataset.stuck) continue;
       const rect = row.getBoundingClientRect();
       const delta = Math.abs(rect.top - bounds.top);
       if (delta < distance) {
@@ -801,13 +452,13 @@ function mount(
   }
   function centerEntry(target, smooth = true) {
     if (!target || timeline.hidden) return;
-    const rect = target.getBoundingClientRect(),
-      bounds = layout.getBoundingClientRect();
-    layout.scrollTo({
-      top: Math.max(0, layout.scrollTop + rect.top - bounds.top),
-      behavior: smooth ? motion() : 'instant',
-    });
-    updateNavigation();
+    if (target === nowPlayingBox) return centerCurrent(smooth);
+    let top = target.offsetTop;
+    // A row below Now Playing goes just under it, since Now Playing sticks to the top above it.
+    if (sticks() && top > nowPlayingTop())
+      top -= nowPlayingBox.offsetHeight + (parseFloat(getComputedStyle(layout).rowGap) || 0);
+    layout.scrollTo({ top: Math.max(0, top), behavior: smooth ? motion() : 'instant' });
+    updateStuck();
   }
   function directionTarget(direction) {
     const rows = entries(),
@@ -819,23 +470,34 @@ function mount(
   function scrollEntries(direction) {
     centerEntry(directionTarget(direction));
   }
-  function updateNavigation() {
-    if (!layout.clientWidth) return;
-    const atTop = layout.scrollTop <= 2;
-    const atBottom = layout.scrollTop >= layout.scrollHeight - layout.clientHeight - 2;
-    previousButton.disabled = atTop || !directionTarget(-1);
-    nextButton.disabled = atBottom || !directionTarget(1);
+  // Marks Now Playing as stuck to the top or bottom edge, where it casts a shadow over the rows scrolling past.
+  function updateStuck() {
+    let stuck = '';
+    if (sticks() && layout.clientHeight) {
+      const top = nowPlayingTop();
+      if (layout.scrollTop > top + 1) stuck = 'top';
+      else if (top + nowPlayingBox.offsetHeight > layout.scrollTop + layout.clientHeight + 1) stuck = 'bottom';
+    }
+    if ((nowPlayingBox.dataset.stuck || '') !== stuck) {
+      if (stuck) nowPlayingBox.dataset.stuck = stuck;
+      else delete nowPlayingBox.dataset.stuck;
+    }
   }
-  let navFrame;
-  function scheduleNavigation() {
-    if (navFrame) return;
-    navFrame = requestAnimationFrame(() => {
-      navFrame = undefined;
-      updateNavigation();
+  let stuckFrame;
+  function scheduleStuck() {
+    if (stuckFrame) return;
+    stuckFrame = requestAnimationFrame(() => {
+      stuckFrame = undefined;
+      updateStuck();
     });
   }
 
-  layout.addEventListener('scroll', scheduleNavigation, { passive: true });
+  layout.addEventListener('scroll', scheduleStuck, { passive: true });
+  // Choosing Now Playing brings it to the top, with what plays next below it.
+  nowPlayingBox.addEventListener('click', event => {
+    if (!sticks() || event.target.closest('button, a, input, .queue-art-link')) return;
+    centerCurrent(true);
+  });
   layout.addEventListener('keydown', event => {
     if (event.target !== layout) return;
     if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
@@ -854,7 +516,13 @@ function mount(
     const resized = measuredWidth !== layout.clientWidth;
     measuredWidth = layout.clientWidth;
     if (resized || centerPending) centerCurrent();
+    else updateStuck();
   }).observe(layout);
+  addEventListener('resize', () => {
+    if (!layout.clientWidth) return;
+    syncQueueViewportHeight();
+    updateStuck();
+  });
   renderHeaderBadge(getState()?.queueSummary);
   requestAnimationFrame(() => centerCurrent());
 
@@ -1070,15 +738,9 @@ function mount(
 
   function renderHeaderBadge(summary) {
     const qLen = summary?.pendingCount ?? currentQueue.total ?? 0;
-    const hLen = summary?.historyCount ?? currentHistory.total ?? 0;
-    previousCount.textContent = hLen ? hLen + ' past' : '';
-    // Without history the button has nothing to scroll to and would cover Now Playing.
-    previousButton.classList.toggle('queue-navigation-idle', !hLen);
-    timeline.classList.toggle('queue-has-history', hLen > 0);
-    nextCount.textContent = qLen ? qLen + ' queued' : '';
-    // Nothing queued leaves nothing below to scroll to.
-    nextButton.classList.toggle('queue-navigation-idle', !qLen);
-    timeline.classList.toggle('queue-has-upcoming', qLen > 0);
+    const upNextText = qLen + ' up next';
+    if (upNext.textContent !== upNextText) upNext.textContent = upNextText;
+    upNext.hidden = !getState()?.durable || !qLen;
     const badge = doc.getElementById('queue-count-badge');
     if (badge) {
       badge.textContent = String(qLen);
@@ -1095,13 +757,12 @@ function mount(
         state.queueSummary?.current ||
         state.queueSummary?.pendingCount ||
         currentQueue.items.length ||
-        state.queueSummary?.autoQueue?.next ||
         state.queueSummary?.historyCount ||
         currentHistory.items.length ||
         state.suggestions?.length
       );
-    timeline.hidden = centerButton.hidden = noEntries;
-    toolbar.hidden = autoOpen.hidden = !state;
+    timeline.hidden = noEntries;
+    autoplayLabel.hidden = !state;
     const canUpload = Boolean(openRoomUploads && state?.durable && state?.canUploadFiles);
     uploadOpen.hidden = emptyUpload.hidden = !canUpload;
     emptyScreen.hidden = !noEntries;
@@ -1143,7 +804,7 @@ function mount(
     host.classList.toggle('queue-no-current', empty);
     host.classList.toggle(
       'queue-no-entries',
-      !(state?.queueSummary?.pendingCount || state?.queueSummary?.autoQueue?.next || state?.queueSummary?.historyCount),
+      !(state?.queueSummary?.pendingCount || state?.queueSummary?.historyCount),
     );
     updateViewsVisibility();
     if (empty) {
@@ -1293,9 +954,7 @@ function mount(
     ];
     for (const list of lists) {
       if (!list) continue;
-      for (const row of list.querySelectorAll(
-        ':scope > .queue-entry:not(.queue-entry-auto), :scope > .queue-history-entry',
-      )) {
+      for (const row of list.querySelectorAll(':scope > .queue-entry, :scope > .queue-history-entry')) {
         const rowStale = pageStale || (!!currentId && row.dataset.entryId === currentId);
         row.dataset.stale = String(rowStale);
         row.classList.toggle('queue-entry-stale', rowStale);
@@ -1328,7 +987,7 @@ function mount(
         retryHadFocus = false;
         banner.remove();
         if (restoreFocus && (!doc.activeElement || doc.activeElement === doc.body)) {
-          if (!autoOpen.disabled) autoOpen.focus({ preventScroll: true });
+          layout.focus({ preventScroll: true });
         }
       }
       return;
@@ -1381,17 +1040,11 @@ function mount(
       if (captions[i]) captions[i].textContent = 'Up in ' + formatTime(remaining);
       remaining += Math.max(0, item.duration - (item.position || 0));
     });
-    const autoRow = upcomingView.querySelector('.queue-entry-auto');
-    if (autoRow) {
-      const autoCaption = autoRow.querySelector('.queue-entry-caption');
-      if (autoCaption) autoCaption.textContent = 'Auto · Up in ' + formatTime(remaining);
-    }
   }
 
   function renderUpcoming() {
     const state = getState(),
       items = currentQueue.items || [];
-    const autoNext = state?.queueSummary?.autoQueue?.mode !== 'off' ? state?.queueSummary?.autoQueue?.next : null;
     const canEdit = !!state?.capabilities?.editQueue,
       canChoose = !!state?.capabilities?.chooseMedia;
     let list = upcomingView.querySelector(':scope > #queue-upcoming-list');
@@ -1400,93 +1053,13 @@ function mount(
       list = node('div', upcomingView, undefined, 'queue-list queue-upcoming-list');
       list.id = 'queue-upcoming-list';
     }
-    const showAuto = !!(autoNext && items.length >= (currentQueue.total || items.length));
-    const autoEntryId = showAuto ? 'auto:' + autoNext.mediaId : null;
     const pageStale = !isPageCurrent(state);
     const currentId = state?.queueSummary?.current?.id || '';
     const pageSnapshot = pageTarget('upcoming');
-    const canIdlePlay = !state?.mediaId && !state?.queueSummary?.current && !!state?.capabilities?.playPause;
-    const isShuffle = state?.queueSummary?.autoQueue?.mode === 'random';
-    const rows = items.map((item, i) => ({
-      kind: 'item',
-      key: 'item:' + item.id,
-      item,
-      i,
-      pageSnapshot,
-    }));
-    if (showAuto && autoEntryId) {
-      rows.push({
-        kind: 'auto',
-        key: autoEntryId,
-        item: autoNext,
-        i: items.length,
-        pageSnapshot,
-      });
-    }
+    const rows = items.map((item, i) => ({ key: 'item:' + item.id, item, i, pageSnapshot }));
     uburoomControls.reconcileList(list, rows, {
       key: row => row.key,
       create(entry) {
-        if (entry.item.kind === 'auto') {
-          const row = node('article', null, undefined, 'queue-entry queue-entry-auto');
-          const top = node('div', row, undefined, 'queue-entry-top');
-          node('span', top, 'AUTO', 'queue-rank queue-rank-auto');
-          const moves = node('div', top, undefined, 'queue-move-actions');
-          const pinBtn = action(
-            moves,
-            'Add to queue',
-            'queue',
-            async () => {
-              await mutate('auto.pin');
-              await changed();
-            },
-            false,
-            'queue-action-pin',
-          );
-          const autoSkipBtn = action(
-            moves,
-            'Skip suggestion',
-            'end',
-            async () => {
-              await mutate('auto.skip');
-              await changed();
-            },
-            false,
-            'queue-action-auto-skip',
-          );
-          autoSkipBtn.dataset.icon = 'end';
-          const artRefs = createArt(row, () => entry.item.item);
-          const info = node('div', row, undefined, 'queue-entry-info');
-          const meta = node('span', info, '', 'queue-meta');
-          const titleRefs = createTitle(info, 'queue-entry-title', () => entry.item.item);
-          const actions = node('div', row, undefined, 'queue-entry-actions');
-          node('span', actions, 'Auto-queue', 'queue-entry-caption');
-          const playBtn = action(
-            actions,
-            'Play now',
-            'play',
-            async () => {
-              await mutate('auto.playNow');
-              await changed();
-            },
-            false,
-            'queue-action-play',
-          );
-          const skipBtn = action(
-            actions,
-            'Skip to',
-            'player-track-next',
-            async () => {
-              if (!(currentQueue.items || []).length) await execute({ action: 'media.next' });
-              else {
-                await mutate('auto.playNow', { skipPrevious: true });
-                await changed();
-              }
-            },
-            false,
-            'queue-action-skip',
-          );
-          return { el: row, refs: { kind: 'auto', pinBtn, autoSkipBtn, artRefs, titleRefs, meta, playBtn, skipBtn } };
-        }
         const row = node('article', null, undefined, 'queue-entry');
         const top = node('div', row, undefined, 'queue-entry-top');
         node('span', top, '', 'queue-rank');
@@ -1544,35 +1117,11 @@ function mount(
         );
         return {
           el: row,
-          refs: { kind: 'item', upBtn, downBtn, removeBtn, artRefs, titleRefs, meta, playBtn, skipBtn },
+          refs: { upBtn, downBtn, removeBtn, artRefs, titleRefs, meta, playBtn, skipBtn },
         };
       },
       patch(entry) {
         const { el, refs } = entry;
-        if (refs.kind === 'auto') {
-          const next = entry.item.item;
-          const autoSkipLabel =
-            items.length === 0 ? 'Skip to' : 'Skip ' + items.length + (items.length === 1 ? ' item to' : ' items to');
-          if (el.dataset.entryId !== entry.item.key) el.dataset.entryId = entry.item.key;
-          refs.pinBtn.disabled = !state?.capabilities?.addQueue;
-          refs.autoSkipBtn.disabled = !canEdit;
-          const nextIcon = isShuffle ? 'refresh' : 'end';
-          if (refs.autoSkipBtn.dataset.icon !== nextIcon) {
-            refs.autoSkipBtn.dataset.icon = nextIcon;
-            refs.autoSkipBtn.replaceChildren(uburoomIcons.icon(doc, nextIcon));
-          }
-          patchArt(refs.artRefs, next);
-          patchTitle(refs.titleRefs, next);
-          const durText = formatTime(next.duration);
-          if (refs.meta.textContent !== durText) refs.meta.textContent = durText;
-          refs.playBtn.disabled = !canChoose && !canIdlePlay;
-          refs.skipBtn.disabled = !canChoose;
-          if (refs.skipBtn.title !== autoSkipLabel) {
-            refs.skipBtn.title = autoSkipLabel;
-            refs.skipBtn.setAttribute('aria-label', autoSkipLabel);
-          }
-          return;
-        }
         const item = entry.item.item;
         const i = entry.item.i;
         const id = String(item.id);
@@ -1627,12 +1176,13 @@ function mount(
     } else if (more) {
       more.remove();
     }
-    let shuffle = actions.querySelector('#queue-shuffle');
+    let shuffle = footer.querySelector('#queue-shuffle');
     if (!shuffle) {
-      shuffle = action(actions, 'Shuffle queue', 'shuffle', () => mutate('shuffle'), !canEdit || items.length < 2);
+      shuffle = action(null, 'Shuffle queue', 'shuffle', () => mutate('shuffle'), !canEdit || items.length < 2);
       uburoomControls.content(shuffle, { label: 'Shuffle queue', icon: 'shuffle', iconOnly: true });
-      shuffle.classList.add('watch-control-solid-disabled');
+      shuffle.classList.add('watch-control-solid-disabled', 'queue-shuffle');
       shuffle.id = 'queue-shuffle';
+      footer.insertBefore(shuffle, actions);
     }
     shuffle.disabled = !canEdit || items.length < 2;
     shuffle.title = shuffle.disabled
@@ -1866,6 +1416,8 @@ function mount(
     if (Boolean(layout.querySelector('.queue-history-entry')) !== hadHistory) centerPending = true;
     if (centerPending) requestAnimationFrame(() => centerCurrent());
     else {
+      // New rows can be taller or shorter (an episode's show line), so the list's measure may change.
+      if (layout.clientWidth) syncQueueViewportHeight();
       if (anchorId && anchorTop !== undefined) {
         const retained = entries().find(row => row.dataset.entryId === anchorId);
         if (retained) {
@@ -1873,9 +1425,9 @@ function mount(
           if (Math.abs(delta) > 1) layout.scrollTop += delta;
         }
       }
-      updateNavigation();
+      updateStuck();
     }
-    scheduleNavigation();
+    scheduleStuck();
   }
 
   function fetchData(force = false) {
@@ -2017,9 +1569,7 @@ function mount(
     const result = await request(
       'room.queue.command',
       { roomId: state.id, args: { action, ...args, expectedRevision } },
-      ['bulk', 'auto', 'auto.skip', 'auto.pin', 'auto.playNow', 'playEntry', 'skipTo', 'remove'].includes(action)
-        ? { timeoutMs: 35000 }
-        : {},
+      ['bulk', 'playEntry', 'skipTo', 'remove'].includes(action) ? { timeoutMs: 35000 } : {},
     );
     await fetchData(true);
     return result;
@@ -2322,7 +1872,7 @@ function mount(
       },
     });
     updateViewsVisibility();
-    if (hadRows !== !suggestionsView.hidden) scheduleNavigation();
+    if (hadRows !== !suggestionsView.hidden) scheduleStuck();
   }
 
   function render(queueSummary) {
@@ -2339,7 +1889,7 @@ function mount(
       retryHadFocus = false;
     }
     panel.hidden = !visible;
-    renderContinuation();
+    renderAutoplay();
     if (!visible) {
       if (lastFetchedRoomId) {
         clearArtwork();
@@ -2347,7 +1897,6 @@ function mount(
         lastFetchedRevision = -1;
       }
       if (bulkDialog.open) bulkDialog.close();
-      autoNotice.textContent = '';
       return;
     }
     if (!state) {
@@ -2375,16 +1924,7 @@ function mount(
       lastFetchedRevision = -1;
       renderTab();
     }
-    if (lastFetchedRevision < 0 || lastFetchedRevision === queueSummary?.queueRevision) {
-      const autoNextKey = JSON.stringify(
-        queueSummary?.autoQueue?.mode !== 'off' ? queueSummary?.autoQueue?.next || null : null,
-      );
-      if (autoNextKey !== lastAutoNextKey) {
-        lastAutoNextKey = autoNextKey;
-        renderTab();
-      }
-      updateUpcomingTimes();
-    }
+    if (lastFetchedRevision < 0 || lastFetchedRevision === queueSummary?.queueRevision) updateUpcomingTimes();
     const permissions = JSON.stringify(state.capabilities);
     if (permissions !== capabilityKey) {
       capabilityKey = permissions;
@@ -2412,14 +1952,13 @@ function mount(
         requestAnimationFrame(() => {
           if (!layout.clientWidth) return;
           layout.scrollTo({ top: saved.top, behavior: 'instant' });
-          updateNavigation();
+          updateStuck();
         });
     },
     render,
     add,
     playNow,
     bulk,
-    openAuto,
     suggestionPollOptions,
     fetchData,
     get selectedEntryId() {

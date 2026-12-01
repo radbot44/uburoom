@@ -100,12 +100,6 @@ export function libraryDetails(ui) {
     } else {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       if (can.bulk && ['show', 'season'].includes(item.type)) actions.bulk(actionRow, item);
-      if (can.auto && ['show', 'collection'].includes(item.type))
-        actions.auto(
-          actionRow,
-          { type: item.type, id: item.id, ...(item.serverId ? { serverId: item.serverId } : {}) },
-          item.title,
-        );
     }
     const body = node('div', copy, undefined, 'library-detail-body');
     if (item.summary) node('p', body, item.summary, 'library-summary');

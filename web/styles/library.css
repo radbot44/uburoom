@@ -400,13 +400,6 @@
     gap: var(--space-8);
     margin: 0;
   }
-  /* Set as auto-queue is the shared quiet button on details pages and the toolbar control in the tools row;
-   only its secondary-accent icon is its own. */
-  .library-auto-queue svg {
-    color: var(--secondary);
-    width: 20px;
-    height: 20px;
-  }
   .library-toolbar {
     display: flex;
     align-items: center;
@@ -1541,14 +1534,8 @@
       min-width: 40px;
       padding: 0;
     }
-    .library-filters-toggle .filter-label,
-    .library-scope-actions .library-auto-queue-label {
+    .library-filters-toggle .filter-label {
       display: none;
-    }
-    .library-panel .library-scope-actions .library-auto-queue {
-      width: 40px;
-      min-width: 40px;
-      padding: 0;
     }
     .library-views {
       margin-left: auto;

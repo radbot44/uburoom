@@ -231,7 +231,7 @@ export function mount(host, deps) {
       }
     }
 
-    const isSecondary = ending.next?.source === 'auto' || ending.next?.source === 'offer';
+    const isSecondary = ending.next?.source === 'offer';
     const playBtn = $('ending-play');
     if (playBtn) {
       playBtn.hidden = false;
@@ -273,9 +273,9 @@ export function mount(host, deps) {
     if (kicker) {
       kicker.classList.toggle('is-secondary', isSecondary);
       if (ending.state === 'upNext') {
-        kicker.textContent = isSecondary ? 'Auto-queue · Up next' : 'Up next';
+        kicker.textContent = 'Up next';
       } else if (ending.state === 'offer') {
-        kicker.textContent = 'Next episode · Auto-queue';
+        kicker.textContent = 'Next episode';
       } else if (ending.state === 'finished') {
         kicker.textContent = 'Just ended';
       }

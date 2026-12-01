@@ -791,7 +791,7 @@ test('reopen persistence: reopening after video finishes restores ending interst
   assert.equal(snapshot.ending.countdown, null, 'timers are never started on reopen');
 });
 
-test('next-episode offer: ending episode with empty queue and autoQueue off offers next episode and queue.offer.start starts it', async t => {
+test('next-episode offer: ending episode with empty queue offers next episode and queue.offer.start starts it', async t => {
   const f = await fixture(t);
   const id = await f.watch.roomState.create(f.creator, { name: 'Offer room' });
   const room = f.watch.rooms.get(id),
@@ -831,10 +831,6 @@ test('next-episode offer: ending episode with empty queue and autoQueue off offe
   // Load episode 201 into room
   assert.equal((await command('media.load', { mediaId: '201', quality: 'direct' })).status, 'applied');
   await f.watch.prepareViewer(room, actor, actor.watchViewerId);
-
-  // Verify autoQueue is off
-  assert.equal(f.store.get(id).autoQueue.mode, 'off');
-  f.plex.queueItems = async () => [];
 
   // Let episode finish via endpoint seek
   assert.equal((await command('media.seek.end')).status, 'applied');
@@ -877,40 +873,8 @@ test('next-episode offer: ending episode with empty queue and autoQueue off offe
   const startResult = await command('queue.offer.start', { mediaId: '202', showId: '50' }, actor);
   assert.equal(startResult.status, 'applied');
   assert.equal(room.media.id, '202');
-  assert.equal(f.store.get(id).autoQueue.mode, 'continue');
-  assert.equal(f.store.get(id).autoQueue.scope, null);
-  assert.equal(f.store.get(id).autoQueue.next?.mediaId, '203');
-});
-
-test('turning auto-queue on in an idle room with autoplay enabled immediately materializes autoQueue.next and starts playback', async t => {
-  const f = await fixture(t);
-  const id = await f.watch.roomState.create(f.creator, { name: 'Idle auto-queue start' });
-  const room = f.watch.rooms.get(id),
-    actor = f.creator;
-  f.watch.join(room, actor, actor.watchViewerId, { alive: async () => true, quality: 'direct' });
-  const command = (action, args) => f.hub.dispatch(actor, { roomId: id, action, ...(args ? { args } : {}) });
-  const origPrepare = f.plex.prepare;
-  f.plex.prepare = async (mediaId, ...args) => {
-    const res = await origPrepare(mediaId, ...args);
-    res.type = 'episode';
-    return res;
-  };
-  f.plex.availability = async ids => new Map(ids.map(itemId => [itemId, itemId !== '300']));
-  f.plex.queueItems = async () => [
-    { id: '300', type: 'episode', title: 'Missing Episode', duration: 100 },
-    { id: '301', type: 'episode', title: 'Episode 1', duration: 100 },
-    { id: '302', type: 'episode', title: 'Episode 2', duration: 100 },
-  ];
-  const applied = await command('queue.auto', {
-    mode: 'following',
-    scope: { type: 'show', id: '50' },
-    includeSpecials: false,
-  });
-  assert.equal(applied.status, 'applied');
-  assert.equal(room.media.id, '301');
-  assert.equal(f.queue.current(id).mediaId, '301');
-  assert.equal(f.queue.pending(id).length, 0);
-  assert.equal(f.store.get(id).autoQueue.next?.mediaId, '302');
+  assert.equal(f.queue.current(id).mediaId, '202');
+  assert.equal(f.queue.pending(id).length, 0, 'starting the offer queues nothing after it');
 });
 
 for (const interrupted of ['cancel', 'disconnect']) {
@@ -979,60 +943,6 @@ test('an owned completion aborted before commit does not latch endedVersion or p
   await f.watch.finishQueueMedia(f.room);
   assert.equal(f.room.media, undefined);
   assert.equal(f.queue.history(f.id).total, 1);
-});
-
-test('a continuing viewer without queue-edit permission generates and publishes post-end auto-queue with autoplay off', async t => {
-  const { splitView } = require('../shared/wire-protocol.mjs');
-  const f = await fixture(t);
-  await f.command('queue.clear');
-  await f.command('media.autoplay.set', { enabled: false });
-  const prepare = f.plex.prepare;
-  f.plex.prepare = async (...args) => ({ ...(await prepare(...args)), type: 'episode' });
-  f.plex.details = async () => ({ showId: '50' });
-  const corpus = gate();
-  t.after(() => corpus.release());
-  f.plex.queueItems = async () => {
-    corpus.enter();
-    await corpus.held;
-    return ['200', '201', '202'].map(id => ({ id, type: 'episode', title: 'Episode ' + id, duration: 100 }));
-  };
-  assert.equal((await f.command('media.load', { mediaId: '200', quality: 'direct' })).status, 'applied');
-  await f.queue.configureAuto(f.id, f.creator.userId, { mode: 'continue' });
-  const record = f.store.get(f.id);
-  f.watch.roomState.apply(
-    f.room,
-    await f.store.edit(f.id, f.creator.userId, record.revision, {
-      action: 'permissions',
-      role: 'viewer',
-      permissions: { continueWithoutHost: true, editQueue: false },
-    }),
-  );
-  f.watch.join(f.room, f.guest, f.guest.watchViewerId, { alive: async () => true, quality: 'direct' });
-  await f.watch.prepareViewer(f.room, f.guest, f.guest.watchViewerId);
-  await f.watch.leave(f.room, f.creator, f.creator.watchViewerId);
-  f.useController(f.guest);
-  assert.equal(f.hub.authorize(f.guest, f.room, 'editQueue').ok, false);
-  assert.equal(f.hub.authorize(f.guest, f.room, 'continueWithoutHost').ok, true);
-  const published = [];
-  f.watch.onPublish = room => {
-    if (room === f.room && !f.watch.shuttingDown && room.viewers.has(f.guest.watchViewerId))
-      published.push(splitView(f.watch.view(room, f.guest, f.guest.watchViewerId)).room);
-  };
-  const completing = f.end();
-  await waitFor(() => corpus.started);
-  const boundary = published.length;
-  corpus.release();
-  await completing;
-  assert.equal(f.store.get(f.id).autoQueue.next.mediaId, '201');
-  assert.equal(f.room.autoplayCountdown, undefined);
-  assert.equal(f.room.media, undefined);
-  assert.ok(
-    published.slice(boundary).some(lane => lane.ending?.next?.mediaId === '201'),
-    'the generated successor must publish after the earlier ending frame',
-  );
-  const ending = f.watch.view(f.room, f.guest, f.guest.watchViewerId).ending;
-  assert.equal(ending.state, 'upNext');
-  assert.equal(ending.next.mediaId, '201');
 });
 
 test('transcodesInUse tracks room.preload and room.adoptable media and viewer streams', async t => {

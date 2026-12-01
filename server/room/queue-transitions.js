@@ -50,7 +50,7 @@ module.exports = {
         const summary = this.roomState.queue.summary(record.id);
         if (!summary) return;
         room.endingMeta ||= new Map();
-        const nextItem = summary.next || summary.autoQueue?.next;
+        const nextItem = summary.next;
         const needed = [summary.lastHistory, nextItem].filter(Boolean);
         const viewer = [...room.viewers.values()][0];
         let changed = false;
@@ -102,7 +102,7 @@ module.exports = {
             undefined,
           );
         }
-        if (!nextItem && summary.lastHistory?.type === 'episode' && record.autoQueue?.mode === 'off') {
+        if (!nextItem && summary.lastHistory?.type === 'episode') {
           const offerKey = summary.lastHistory.id + ':' + record.queueRevision;
           if (!room.endingOffer || room.endingOffer.key !== offerKey) {
             await this.resolveEndingOffer(room, summary.lastHistory);
@@ -116,7 +116,7 @@ module.exports = {
   async resolveEndingOffer(room, completed) {
     if (!completed || completed.type !== 'episode') return;
     const record = this.roomState.store.get(room.roomId);
-    if (!record || record.autoQueue?.mode !== 'off') return;
+    if (!record) return;
     const epoch = room.epoch;
     const revision = record.queueRevision;
     const key = completed.id + ':' + revision;
@@ -324,41 +324,13 @@ module.exports = {
       await this.refreshEndingMeta(room);
       latestRecord = this.roomState.store.get(record.id);
       next = this.nextCandidate(record.id);
-      if (!next && latestRecord.autoQueue.mode !== 'off') {
-        try {
-          const actor = room.viewers.get(room.hostViewerId)?.actor || [...room.viewers.values()][0]?.actor;
-          if (actor) {
-            const corpus = await this.autoCorpus(record.id, actor);
-            if (corpus) {
-              await this.roomState.queue.generate(record.id, actor.userId, corpus, {
-                expectedRevision: latestRecord.queueRevision,
-                continuation: true,
-              });
-              await this.verifyAutoNext(record.id, actor, corpus);
-              latestRecord = this.roomState.store.get(record.id);
-              await this.inRoom(
-                room,
-                () => {
-                  this.roomState.apply(room, latestRecord);
-                  if (!latestRecord.autoplay) {
-                    room.revision++;
-                    this.changed(room);
-                  }
-                },
-                undefined,
-              );
-              next = this.nextCandidate(record.id);
-            }
-          }
-        } catch {}
-      }
     } finally {
       delete token.commit;
       if (room.transition === token) room.transition = undefined;
     }
     if (next && latestRecord?.autoplay) {
       await this.startAutoplayCountdown(room, { intent: room.playbackIntent || 0, data });
-    } else if (!next && current?.type === 'episode' && latestRecord?.autoQueue.mode === 'off') {
+    } else if (!next && current?.type === 'episode' && latestRecord) {
       await this.resolveEndingOffer(room, current);
     }
   },
@@ -535,8 +507,7 @@ module.exports = {
         oldPosition = this.position(room),
         restore = action === 'queue.history.goBack',
         replay = action === 'queue.history.replay' || restore,
-        playEntry = action === 'queue.playEntry',
-        playAuto = action === 'queue.auto.playNow';
+        playEntry = action === 'queue.playEntry';
       if (replay) {
         target = queue.getEntry(args.entryId);
         if (!target || target.roomId !== id || target.state !== 'history')
@@ -545,9 +516,6 @@ module.exports = {
         target = queue.getEntry(args.entryId);
         if (!target || target.roomId !== id || target.state !== 'pending')
           throw Object.assign(new Error('Queue entry unavailable'), { status: 404 });
-      } else if (playAuto) {
-        target = record?.autoQueue?.mode !== 'off' ? record?.autoQueue?.next : null;
-        if (!target) throw Object.assign(new Error('Auto-queue item unavailable'), { status: 404 });
       } else if (action === 'media.next' || advance) {
         target = record ? next : old?.nextId && { mediaId: old.nextId };
         if (!target) return { status: 'unsupported', message: 'No next video is available.' };
@@ -590,22 +558,6 @@ module.exports = {
         if ((await this.hub.mediaFor(actor, target.serverId, { roomId: room.roomId })).principal !== provider.principal)
           return { status: 'unavailable', message: 'Media access changed.' };
       }
-      let corpus;
-      if (record && (action === 'media.next' || advance || playEntry || playAuto)) {
-        const pendingItems = queue.pending(id);
-        let postAnchor = target;
-        if (action === 'media.next' || advance) {
-          if (queue.peekNext(id) && pendingItems.length > 1) postAnchor = pendingItems[pendingItems.length - 1];
-        } else if (playAuto) {
-          if (!args.skipPrevious && pendingItems.length > 0) postAnchor = pendingItems[pendingItems.length - 1];
-        } else if (playEntry) {
-          const remaining = pendingItems.filter(item =>
-            args.skipPrevious ? item.rank > target.rank : item.id !== target.id,
-          );
-          if (remaining.length > 0) postAnchor = remaining[remaining.length - 1];
-        }
-        corpus = await this.autoCorpus(id, actor, record.autoQueue, postAnchor);
-      }
       const person = room.viewers.get(actor.watchViewerId);
       if (
         (countdown && (!person || (person.alive && !(await person.alive())))) ||
@@ -629,18 +581,9 @@ module.exports = {
             expectedRevision: record.queueRevision,
             currentEntryId: current?.id,
             nextEntryId: target.id,
-            autoCorpus: corpus,
             guard: valid,
             discardCurrent: !!advance,
             initialAdd,
-          });
-        else if (playAuto)
-          saving = queue.playAutoNow(id, actor.userId, {
-            currentPosition: countdown || room.endedVersion === version ? old?.duration || 0 : position,
-            expectedRevision: record.queueRevision,
-            autoCorpus: corpus,
-            guard: valid,
-            skipPrevious: !!args.skipPrevious,
           });
         else if (removing)
           saving = queue.remove(id, actor.userId, args.entryId, record.queueRevision, { allowCurrent: true });
@@ -657,7 +600,6 @@ module.exports = {
             skipPrevious: !!args.skipPrevious,
             currentPosition: position,
             expectedRevision: record.queueRevision,
-            autoCorpus: corpus,
             guard: valid,
             initialAdd,
           });
@@ -708,19 +650,6 @@ module.exports = {
         false,
       );
       if (!committed) return expired();
-      if (record && this.roomState.store.get(id).autoQueue.mode !== 'off') {
-        try {
-          let postCorpus = corpus;
-          if (!['media.next', 'queue.playEntry', 'queue.auto.playNow'].includes(action) && !advance) {
-            postCorpus = await this.autoCorpus(id, actor);
-            if (postCorpus) await queue.generate(id, actor.userId, postCorpus, { continuation: true });
-          }
-          await this.verifyAutoNext(id, actor, postCorpus);
-          this.roomState.apply(room, this.roomState.store.get(id));
-        } catch (error) {
-          room.autoQueueError = error.message;
-        }
-      }
       // New media (or a restart of the current one): prepare everyone's stream now.
       this.prepareStreams(room);
       this.warmQueue(record.id);

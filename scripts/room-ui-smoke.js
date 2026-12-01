@@ -57,13 +57,7 @@ async function main() {
       const until = (expression, label, timeout) => browser.until(host, expression, label, timeout);
       const closeSettings = async () => {
         await until(
-          '!(' +
-            shown('#queue-auto-save') +
-            ' && ' +
-            byId('queue-auto-save') +
-            '.disabled) && ' +
-            byId('room-settings-panels') +
-            '.getAttribute("aria-busy")!=="true"',
+          byId('room-settings-panels') + '.getAttribute("aria-busy")!=="true"',
           'Settings idle before closing',
         );
         await run(pressId('room-settings-dismiss'));
@@ -397,14 +391,7 @@ async function main() {
       await until(isOpen('#room-settings-dialog') + ' && ' + shown('#room-settings-content'), 'Room settings');
       await run(settingsSection('playback'));
       await until(shown('#room-buffering-policy'), 'Room buffering setting');
-      assert.equal(await run(hidden('#queue-auto-save')), true);
-      await run(press('#queue-auto-mode-group [data-value=continue]'));
-      await until(shown('#queue-auto-save'), 'Auto-queue draft shows Save');
-      await run(press('#queue-auto-mode-group [data-value=off]'));
-      await until(
-        hidden('#queue-auto-save') + ' && ' + shown('#queue-auto-progress-reset'),
-        'Reverting auto-queue hides only the draft actions',
-      );
+      assert.equal(await run(count('#queue-auto-dialog')), 0, 'Playback settings have no auto-queue section');
       await shot('buffering-settings');
       await browser.viewport(host, 390, 844);
       assert.equal(
@@ -508,17 +495,17 @@ async function main() {
 
       await until(shown('#queue-panel'), 'Queue panel visible');
       await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Nothing queued');
-      assert.equal(await run(text('#queue-scroll-next .queue-navigation-count')), '');
+      assert.equal(await run(hidden('#queue-up-next')), true, 'Nothing up next shows no count');
       await run('queueUI.add({mediaId:"demo",title:"First queued item",subtitle:"Ep 1",duration:60})');
       await until(
-        count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-scroll-next', '1 queued'),
+        count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-up-next', '1 up next'),
         'First queue item added',
       );
       assert.equal(queueOf(id).pendingCount, 1);
       assert.equal(await run(enabled('#next')), true);
       await run('queueUI.add({mediaId:"demo",title:"Second queued item",subtitle:"Ep 2",duration:60})');
       await until(
-        count('#queue-upcoming-list .queue-entry') + '===2 && ' + hasText('#queue-scroll-next', '2 queued'),
+        count('#queue-upcoming-list .queue-entry') + '===2 && ' + hasText('#queue-up-next', '2 up next'),
         'Second queue item added',
       );
       await run(pressId('room-poll-btn'));
@@ -544,15 +531,15 @@ async function main() {
       );
       await run('document.querySelectorAll(".queue-action-remove")[1].click()');
       await until(
-        count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-scroll-next', '1 queued'),
+        count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-up-next', '1 up next'),
         'Queue item removed',
       );
       await run(pressId('next'));
-      await until(text('#queue-scroll-next .queue-navigation-count') + '===""', 'Transport next plays queued item');
+      await until(hidden('#queue-up-next'), 'Transport next plays queued item');
       assert.equal(queueOf(id).pendingCount, 0);
       assert.ok(queueOf(id).historyCount >= 1);
-      await run(pressId('queue-scroll-previous'));
-      await until(count('#queue-history-list .queue-history-entry') + '>=1', 'History tab visible');
+      await run(byId('queue-layout') + '.scrollTo({top:0,behavior:"instant"})');
+      await until(count('#queue-history-list .queue-history-entry') + '>=1', 'History visible');
       await shot('history');
       await run(press('#queue-history-list .queue-item-restart'));
       await until(text('#title') + '==="uburoom synchronization test"', 'History restart loaded demo');
@@ -560,13 +547,13 @@ async function main() {
       await run(pressId('player-play'));
       await run(seekTo(17));
       await until(pausedAt('0:17'), 'Saved position restored to 17');
-      await run(pressId('queue-scroll-previous'));
+      await run(byId('queue-layout') + '.scrollTo({top:0,behavior:"instant"})');
       await until(enabled('#queue-clear-history'), 'Clear history button enabled');
       await run(pressId('queue-clear-history'));
       await until(isOpen('#room-confirm-dialog'), 'Clear history confirmation');
       await run(pressId('room-confirm-yes'));
       await until('!document.querySelector("#queue-history-view .queue-history-entry")', 'History cleared');
-      await run(pressId('queue-scroll-next'));
+      await run(press('.queue-now-playing'));
       await until(byId('queue-autoplay') + '.checked', 'Autoplay default on');
       const autoplay = () => app.watch.roomState.store.get(app.watch.rooms.get(id).roomId).autoplay;
       await until(enabled('#queue-autoplay'), 'Autoplay toggle ready');
@@ -617,7 +604,8 @@ async function main() {
       await run(
         '[...document.querySelectorAll(".library-detail-parent-link")].find(item=>item.textContent==="Queue fixture show").click()',
       );
-      await until(shown('.library-detail-actions [data-auto-queue]'), 'Show random source restored');
+      await until(hasText('.library-detail-actions [data-queue]', 'Add show'), 'Show details restored');
+      assert.equal(await run(count('[data-auto-queue]')), 0, 'Media offers no auto-queue source');
       const upcomingIds =
         '[...document.querySelectorAll("#queue-upcoming-list .queue-entry")].map(item=>item.dataset.entryId).sort().join()';
       const bulkIds = await run(upcomingIds);
@@ -626,76 +614,24 @@ async function main() {
       await until(enabled('#queue-shuffle'), 'Shuffle completes');
       assert.equal(await run(upcomingIds), bulkIds);
       assert.equal(queueOf(id).current.id, currentBeforeShuffle);
-      await run(press('.library-detail-actions [data-auto-queue]'));
-      await until(
-        isOpen('#room-settings-dialog') + ' && ' + byId('queue-auto-mode') + '.value==="random"',
-        'Random show source',
-      );
-      await run(pressId('queue-auto-save'));
-      await waitFor(() => queueOf(id).autoQueue?.mode === 'random', 'Random configuration saved');
-      assert.equal(queueOf(id).autoQueue.scope.type, 'show');
-      await closeSettings();
-      await until(
-        enabled('#queue-auto-toggle') + ' && ' + byId('queue-auto-toggle') + '.checked',
-        'Auto-queue toggle ready',
-      );
-      await run(pressId('queue-auto-toggle'));
-      await until(
-        hasText('.watch-popover', 'Auto-queue saved.') + ' && !' + byId('queue-auto-toggle') + '.checked',
-        'Quick Auto-queue off',
-      );
-      await waitFor(() => queueOf(id).autoQueue.mode === 'off', 'Quick Auto-queue off saved');
-      await until(
-        enabled('#queue-auto-toggle') + ' && !' + byId('queue-auto-toggle') + '.checked',
-        'Auto-queue toggle ready again',
-      );
-      await run(pressId('queue-auto-toggle'));
-      await until(
-        hasText('.watch-popover', 'Auto-queue saved.') + ' && ' + byId('queue-auto-toggle') + '.checked',
-        'Quick Auto-queue on',
-      );
-      await waitFor(() => queueOf(id).autoQueue.mode === 'random', 'Quick Auto-queue restores source');
       await browser.viewport(host, 390, 844);
       await until(shown('#section-tab-queue'), 'Phone section tabs');
       await run(pressId('section-tab-queue'));
       await until(
-        attr('#section-tab-queue', 'aria-selected') + '==="true" && ' + shown('#queue-auto-open'),
+        attr('#section-tab-queue', 'aria-selected') + '==="true" && ' + shown('#queue-autoplay'),
         'Phone queue tab',
       );
-      await run(pressId('queue-auto-open'));
-      await until(isOpen('#room-settings-dialog'), 'Phone auto-queue dialog');
-      await shot('phone-auto');
+      await shot('phone-queue');
       assert.equal(
-        await run(byId('queue-auto-dialog') + '.scrollWidth <= ' + byId('queue-auto-dialog') + '.clientWidth'),
+        await run(
+          '[...document.querySelectorAll("#queue-content > .queue-header > *")].every(el => el.getBoundingClientRect().right <= ' +
+            byId('queue-content') +
+            '.getBoundingClientRect().right + 1)',
+        ),
         true,
+        'the queue header fits at phone width',
       );
-      await run(choose('queue-auto-mode', 'off') + ';' + pressId('queue-auto-save'));
-      await waitFor(() => queueOf(id).autoQueue?.mode === 'off', 'Auto-queue disabled');
-      await closeSettings();
       await browser.viewport(host, 1360, 1000);
-      await run(pressId('library-home') + ';' + press('.library-home-card[data-section="1"][data-tab=library]'));
-      await until(shown('.library-scope-actions [data-auto-queue]'), 'Movie library random source');
-      await run(press('.library-scope-actions [data-auto-queue]'));
-      await until(
-        isOpen('#room-settings-dialog') + ' && ' + hasText('#queue-auto-source', 'Movies'),
-        'Movie random source selected',
-      );
-      await run(
-        pressId('room-settings-dismiss') +
-          ';' +
-          pressId('library-home') +
-          ';' +
-          press('.library-home-collections[data-section="1"]'),
-      );
-      await until(text('.library-title') + '==="Queue fixture collection"', 'Collection catalog');
-      await run(press('.library-open'));
-      await until(shown('.library-detail-actions [data-auto-queue]'), 'Collection random source');
-      await run(press('.library-detail-actions [data-auto-queue]'));
-      await until(
-        isOpen('#room-settings-dialog') + ' && ' + hasText('#queue-auto-source', 'Queue fixture collection'),
-        'Collection random source selected',
-      );
-      await closeSettings();
       await run(pressId('queue-clear-queue'));
       await until(isOpen('#room-confirm-dialog'), 'Bulk cleanup confirmation');
       await run(pressId('room-confirm-yes'));
@@ -832,13 +768,7 @@ async function main() {
         true,
         'a viewer with play-pause sees only Readiness check in Tools, not Schedule or Room sync',
       );
-      assert.equal(
-        await browser.evaluate(
-          guest,
-          byId('queue-autoplay') + '.disabled && !' + byId('queue-auto-open') + '.disabled',
-        ),
-        true,
-      );
+      assert.equal(await browser.evaluate(guest, byId('queue-autoplay') + '.disabled'), true);
       await browser.evaluate(guest, pressId('room-people-open'));
       await browser.until(
         guest,
@@ -1223,7 +1153,7 @@ async function main() {
       }
       console.log(
         name +
-          ': named create, queue add/reorder/remove/next/history/clear, bulk show/Specials, shuffle, random configuration, autoplay toggle, real natural end/countdown/cancel/advance, viewer policy, host/creator transfer, private cohosts, Admin mode, close/reopen paused at 17s, delete, queue preset without deletion and rendered desktop/phone/theater passed',
+          ': named create, queue add/reorder/remove/next/history/clear, bulk show/Specials, shuffle, autoplay toggle, real natural end/countdown/cancel/advance, viewer policy, host/creator transfer, private cohosts, Admin mode, close/reopen paused at 17s, delete, queue preset without deletion and rendered desktop/phone/theater passed',
       );
     } catch (error) {
       console.error(

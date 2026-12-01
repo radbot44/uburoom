@@ -338,7 +338,6 @@ class LocalMedia {
         collections: false,
         // Release years come from names, so a library that keeps its file names has nothing to filter by.
         filters: library.parseNames !== false || library.type === 'shows',
-        autoQueue: false,
       }));
       return { items, total: items.length, offset: 0, nextOffset: null };
     }

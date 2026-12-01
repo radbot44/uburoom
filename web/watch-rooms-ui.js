@@ -14,7 +14,7 @@ const labels = {
   addQueue: 'Add to queue',
   suggestMedia: 'Suggest media',
   editQueue: 'Reorder or remove queued videos',
-  autoplay: 'Manage auto-play and auto-queue',
+  autoplay: 'Manage auto-play',
   roomSettings: 'Room settings',
   closeRoom: 'Close room for everyone',
   deleteRoom: 'Permanently delete room',
@@ -1222,7 +1222,6 @@ function mount({
       visibility: draftRecord.visibility,
       permissions: structuredClone(draftRecord.permissions),
       autoplay: draftRecord.autoplay.enabled,
-      autoQueue: structuredClone(draftRecord.queueSummary.autoQueue),
     };
   }
   function openDraft(options) {
@@ -1245,7 +1244,7 @@ function mount({
       revision: 0,
       permissions: presetPolicy(options.permissionPreset || 'host-control'),
       autoplay: { enabled: true },
-      queueSummary: { queueRevision: 0, autoQueue: { mode: 'off', includeSpecials: false } },
+      queueSummary: { queueRevision: 0 },
       capabilities: Object.fromEntries(
         [...Object.keys(labels), 'manageHosts', 'managePermissions', 'transferCreator'].map(key => [
           key,
@@ -1274,42 +1273,20 @@ function mount({
         id = target.id;
       if (target.draft) {
         if (change.autoplay !== undefined) target.autoplay.enabled = change.autoplay;
-        if (change.autoQueue) {
-          if (['following', 'random'].includes(change.autoQueue.mode) && !change.autoQueue.scope?.id)
-            throw new Error('Choose an auto-queue source');
-          target.queueSummary.autoQueue = structuredClone(change.autoQueue);
-        }
         draftRecord = target;
         draftChanged?.(draftOptions());
         renderSettings();
         return target;
       }
       let result;
-      if (change.resetProgress)
+      if (getState()?.id === id && target.active) {
+        await execute({ action: 'media.autoplay.set', args: { enabled: change.autoplay } });
+        result = await request('room.settings', { roomId: id });
+      } else
         result = await request('room.settings.edit', {
           roomId: id,
-          args: { revision: target.revision, change: { action: 'auto.reset' } },
+          args: { revision: target.revision, change: { action: 'autoplay', enabled: change.autoplay } },
         });
-      else if (change.autoplay !== undefined) {
-        if (getState()?.id === id && target.active) {
-          await execute({ action: 'media.autoplay.set', args: { enabled: change.autoplay } });
-          result = await request('room.settings', { roomId: id });
-        } else
-          result = await request('room.settings.edit', {
-            roomId: id,
-            args: { revision: target.revision, change: { action: 'autoplay', enabled: change.autoplay } },
-          });
-      } else {
-        await request(
-          'room.queue.command',
-          {
-            roomId: id,
-            args: { action: 'auto', ...change.autoQueue, expectedRevision: target.queueSummary.queueRevision },
-          },
-          { timeoutMs: 35000 },
-        );
-        result = await request('room.settings', { roomId: id });
-      }
       if (details?.id === id && dialog.open) {
         details = result;
         renderSettings();
@@ -1921,7 +1898,7 @@ function mount({
     if (
       !enabled &&
       !(await confirm(
-        'When everyone leaves and there is no unfinished video, upcoming queue or auto-queue source, this room and its hosts, permissions and history will be deleted. Allow this?',
+        'When everyone leaves and there is no unfinished video or upcoming queue, this room and its hosts, permissions and history will be deleted. Allow this?',
         { destructive: true },
       ))
     ) {

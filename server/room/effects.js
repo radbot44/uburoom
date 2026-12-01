@@ -171,11 +171,10 @@ module.exports = {
   warmQueue(roomId) {
     if (this.shuttingDown || !roomId || !this.providers) return;
     if (this.hub?.rooms?.get(roomId)?.closed) return;
-    const pending = this.roomState.queue.pending(roomId).slice(0, 2);
-    const autoNext = this.roomState.store.get(roomId)?.autoQueue?.next;
-    const items = [...pending, ...(autoNext ? [autoNext] : [])].filter(
-      item => item?.mediaId && item.mediaId !== 'demo',
-    );
+    const items = this.roomState.queue
+      .pending(roomId)
+      .slice(0, 2)
+      .filter(item => item?.mediaId && item.mediaId !== 'demo');
     if (!items.length) return;
     const byServer = new Map();
     for (const item of items) {

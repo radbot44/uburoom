@@ -88,9 +88,6 @@ class QueueRepo {
           SET rank = rank - 1, updatedAt = ?
           WHERE roomId = ? AND state = 'pending'
         `);
-    this.statements.insertQueueEntries3 = db.prepare(`
-          INSERT INTO watch_queue_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        `);
     this.statements.updateQueueEntriesSetPositionUpdatedAtById = db.prepare(
       'UPDATE watch_queue_entries SET position = 0, updatedAt = ? WHERE id = ?',
     );
@@ -228,9 +225,6 @@ class QueueRepo {
   }
   updateQueueEntriesSetRankUpdatedAtByRoomIdState(...values) {
     return this.statements.updateQueueEntriesSetRankUpdatedAtByRoomIdState.run(...values);
-  }
-  insertQueueEntries3(...values) {
-    return this.statements.insertQueueEntries3.run(...values);
   }
   updateQueueEntriesSetPositionUpdatedAtById(...values) {
     return this.statements.updateQueueEntriesSetPositionUpdatedAtById.run(...values);
