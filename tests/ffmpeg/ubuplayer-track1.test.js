@@ -1194,6 +1194,7 @@ test(
     let readsAtSeeked = -1;
     /** @type {number[]} */
     const seekFrames = [];
+    let readsAtSeekFrame = -1;
     let eng;
     await new Promise((resolve, reject) => {
       eng = workerMod.createWorkerEngine(msg => {
@@ -1203,8 +1204,10 @@ test(
           // A slow link: reading ahead through the whole file takes many reads.
           setTimeout(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }), 10);
         } else if (msg.type === 'seeked' && msg.seekGen === 2) readsAtSeeked = reads;
-        else if (msg.type === 'framePresented' && msg.seekGen === 2) seekFrames.push(msg.mediaTime);
-        else if (msg.type === 'framePresented') resolve();
+        else if (msg.type === 'framePresented' && msg.seekGen === 2) {
+          if (!seekFrames.length) readsAtSeekFrame = reads;
+          seekFrames.push(msg.mediaTime);
+        } else if (msg.type === 'framePresented') resolve();
         else if (msg.type === 'error') reject(new Error(msg.message));
       }, mockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 600, canvas: {}, seekGen: 1 });
@@ -1224,5 +1227,11 @@ test(
     // Frames decoded for the old position before the seek ran are never shown as the seek's frames.
     assert.ok(seekFrames.length > 0, 'a frame was presented for the seek');
     assert.ok(seekFrames[0] >= 98, 'the seek first presents a frame near 100 s, not ' + seekFrames[0]);
+    // Audio reads no further than the video until that frame is shown: its read-ahead (once 256 KiB
+    // of 64 kbit/s audio, about 30 s of the file) took 11 reads before the frame, now about 4.
+    assert.ok(
+      readsAtSeekFrame - readsAtSeek <= 7,
+      `${readsAtSeekFrame - readsAtSeek} reads before the seek's first frame`,
+    );
   },
 );

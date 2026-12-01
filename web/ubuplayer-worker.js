@@ -52,6 +52,12 @@ const SURROUND_LAYOUTS = new Map([
 const DEFAULT_MAX_VIDEO_PACKET_BYTES = 160 * 1024 * 1024;
 const MAX_DECODER_INFLIGHT = 18;
 const MAX_AUDIO_AHEAD_SECONDS = 18;
+// Media time one audio read step covers. Audio sits between the video in the file, so a step that
+// collects N seconds of audio downloads N seconds of the whole file: a fixed 256 KiB of low-bitrate
+// audio was about 30 s, roughly 28 MB of a 1080p file, before video could read again.
+const AUDIO_STEP_SECONDS = 0.5;
+const MIN_AUDIO_STEP_BYTES = 16 * 1024;
+const MAX_AUDIO_STEP_BYTES = 256 * 1024;
 
 const DISPOSITION_DEFAULT = 0x0001;
 const DISPOSITION_COMMENT = 0x0008;
@@ -424,6 +430,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let subEof = false;
   let videoDemuxUntil = 0;
   let audioDemuxUntil = 0;
+  /** Audio packet bytes per second of media, measured as it is read; sizes audio read steps. */
+  let audioBytesPerSec = 0;
   let subDemuxUntil = 0;
   let bufferedStart = 0;
   let targetUntil = 30;
@@ -660,6 +668,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   async function initAudioDecoder(streamInfo) {
     await freeAudioDecoder();
     activeAudioStream = streamInfo;
+    // Another track has its own bitrate: measure it again.
+    audioBytesPerSec = 0;
     if (!streamInfo) {
       if (aReadPkt) {
         await libav.av_packet_free_js(aReadPkt);
@@ -1083,7 +1093,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       );
       if (closed || drawSeekGen !== seekGen) return;
       totalVideoFrames++;
+      const firstOfSeek = !firstFramePresented;
       firstFramePresented = true;
+      if (firstOfSeek) pumpLoop();
       postMessageFn({
         type: 'framePresented',
         seekGen: drawSeekGen,
@@ -1717,17 +1729,37 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   async function pumpAudioStep() {
     if (closed || !aFmtCtx || !activeAudioStream || !decCtx || audioEof) return false;
     const mediaNow = currentMediaTime();
-    const audioWindowTarget = Math.min(targetUntil, mediaNow + MAX_AUDIO_AHEAD_SECONDS);
-    if (audioDemuxUntil >= audioWindowTarget && workletBufferedSeconds >= MAX_AUDIO_AHEAD_SECONDS * 0.75) {
+    // Until the first frame of a start or seek is shown, audio reads no further than the video: its
+    // read-ahead would otherwise take the link while that frame waits for its bytes.
+    const holdForVideo = !firstFramePresented && Boolean(vFmtCtx) && !videoEof;
+    const audioWindowTarget = Math.min(
+      targetUntil,
+      mediaNow + MAX_AUDIO_AHEAD_SECONDS,
+      holdForVideo ? videoDemuxUntil + AUDIO_STEP_SECONDS : Infinity,
+    );
+    if (
+      audioDemuxUntil >= audioWindowTarget &&
+      (holdForVideo || workletBufferedSeconds >= MAX_AUDIO_AHEAD_SECONDS * 0.75)
+    ) {
       return false;
     }
 
     const curSeekGen = seekGen;
     const curAudioGen = audioGen;
-    const [readRes, packetsByStream] = await libav.ff_read_frame_multi(aFmtCtx, aReadPkt, { limit: 262144 });
+    // Until the rate is measured, read one full step: tiny steps before that stalled the audio
+    // demuxer at startup (file A over a throttled link: playback started at 2.5 s instead of 0.5 s).
+    const stepBytes = audioBytesPerSec
+      ? Math.round(
+          Math.min(MAX_AUDIO_STEP_BYTES, Math.max(MIN_AUDIO_STEP_BYTES, audioBytesPerSec * AUDIO_STEP_SECONDS)),
+        )
+      : MAX_AUDIO_STEP_BYTES;
+    const demuxedBefore = audioDemuxUntil;
+    const [readRes, packetsByStream] = await libav.ff_read_frame_multi(aFmtCtx, aReadPkt, { limit: stepBytes });
     if (closed || curSeekGen !== seekGen || curAudioGen !== audioGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
     let aPkts = packetsByStream[activeAudioStream.index] || [];
+    let stepPacketBytes = 0;
+    for (const p of aPkts) stepPacketBytes += p.data?.length || 0;
 
     if (waitingForAudioSync && aPkts.length) {
       const syncIdx = aPkts.findIndex(p => hasAudioSyncHeader(activeAudioStream, p));
@@ -1907,6 +1939,12 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       } else {
         for (const fPtr of decodedFrames) await libav.av_frame_free_js(fPtr);
       }
+    }
+
+    const stepSeconds = audioDemuxUntil - demuxedBefore;
+    if (stepSeconds > 0.05 && stepPacketBytes > 0) {
+      const rate = stepPacketBytes / stepSeconds;
+      audioBytesPerSec = audioBytesPerSec ? audioBytesPerSec * 0.7 + rate * 0.3 : rate;
     }
 
     if (isEof) {
