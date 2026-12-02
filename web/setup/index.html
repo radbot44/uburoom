@@ -317,6 +317,9 @@
         </div>
         <footer class="setup-footer" data-part="empty list">
           <button class="quiet" type="button" data-go="account">Back</button>
+          <button id="sources-return-to-check" class="quiet" type="button" data-go="check" hidden>
+            Back to review
+          </button>
           <button id="sources-next" class="primary setup-next" type="button" data-go="access" disabled>Next</button>
         </footer>
       </section>
@@ -532,6 +535,7 @@
         <p class="hint setup-step">Step 6 of 6</p>
         <h1 id="h-check" tabindex="-1">Check and finish</h1>
         <div class="setup-body">
+          <section id="setup-sharing-preview"></section>
           <p class="hint" id="check-running" role="status">Checking…</p>
           <ul class="setup-panel setup-checks" id="check-list" hidden></ul>
           <p class="hint" id="check-discord" hidden>

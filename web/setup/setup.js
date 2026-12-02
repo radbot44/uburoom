@@ -6,6 +6,7 @@ import { spriteMarkup } from '/shared/icons-data.mjs';
 import { createGrip, attachDragReorder } from '/drag-reorder.js';
 import { mountFolderBrowser } from '/folder-browser.js';
 import { renderFolderUploadFields, uploadPayload } from '/folder-upload-fields.js';
+import { mountSharingPreview } from '/sharing-preview.js';
 
 const POLL_MS = 2000;
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
@@ -334,6 +335,41 @@ let sources = [],
   editFolderBrowser = null,
   reorderingSources = false;
 const totals = new Map();
+const sharingDetails = new Map();
+const renderSharing = mountSharingPreview($('setup-sharing-preview'), () => {
+  $('sources-return-to-check').hidden = false;
+  return run('check', undefined, async () => {
+    await open('sources');
+    $('source-list').querySelector('button')?.focus();
+  });
+});
+let sharingRequest = 0;
+async function loadSharing() {
+  const request = ++sharingRequest;
+  const [catalog, access] = await Promise.all([api('/setup/api/sources'), api('/setup/api/access')]);
+  if (request !== sharingRequest) return;
+  sharingDetails.clear();
+  const update = () =>
+    renderSharing({
+      sources: catalog.sources,
+      details: sharingDetails,
+      access,
+      discordServers: access.discordSetup?.servers
+        .filter(server => !access.excludedGuildIds.includes(server.id))
+        .map(server => server.name),
+    });
+  update();
+  await Promise.all(
+    catalog.sources
+      .filter(source => source.selectLibraries)
+      .map(async source => {
+        const result = await api('/setup/api/sources/details?id=' + encodeURIComponent(source.id)).catch(() => ({}));
+        if (request !== sharingRequest || current !== 'check') return;
+        sharingDetails.set(source.id, result);
+        update();
+      }),
+  );
+}
 const libraries = count => count + (count === 1 ? ' library' : ' libraries');
 function librariesHint(source) {
   if (!source.selectLibraries) return source.address;
@@ -445,7 +481,7 @@ function updateAddButtons(list) {
 for (const panel of card('sources').querySelectorAll('[data-cancel]')) panel.addEventListener('click', closePanel);
 
 /** Library checkboxes, all on for a new source; drag to reorder how they appear in Media. */
-function libraryChoices(fieldset, libraries, offered = () => true) {
+function libraryChoices(fieldset, libraries, offered = () => true, all = false) {
   fieldset.hidden = false;
   const list = el(
     'div',
@@ -471,9 +507,23 @@ function libraryChoices(fieldset, libraries, offered = () => true) {
       onReorder: () => {},
     });
   }
-  fieldset.replaceChildren(el('legend', {}, 'Libraries to offer'), list);
+  const every = el('input', { type: 'checkbox', checked: all, 'data-all-libraries': true });
+  const update = () => {
+    list.inert = every.checked;
+    list.hidden = every.checked;
+  };
+  every.addEventListener('change', update);
+  fieldset.replaceChildren(
+    el('legend', {}, 'Libraries to offer'),
+    el('label', { class: 'form-checkbox' }, every, el('span', {}, 'All current and future libraries')),
+    list,
+  );
+  update();
 }
-const chosenLibraries = fieldset => [...fieldset.querySelectorAll('input:checked')].map(input => input.value);
+const chosenLibraries = fieldset =>
+  fieldset.querySelector('[data-all-libraries]').checked
+    ? null
+    : [...fieldset.querySelectorAll('.server-source-library-list input:checked')].map(input => input.value);
 function serverChoice(name, server, { value = server.id, disabled = false, detail, onchoose }) {
   return el(
     'label',
@@ -1395,7 +1445,7 @@ function editSource(source) {
     $('edit-loading').hidden = true;
     if (!details.libraries) throw new Error(details.librariesError);
     totals.set(source.id, details.libraries.length);
-    libraryChoices($('edit-libraries'), details.libraries, library => library.offered);
+    libraryChoices($('edit-libraries'), details.libraries, library => library.offered, source.offered === null);
   });
 }
 $('edit-form').addEventListener('submit', event => {
@@ -1864,7 +1914,7 @@ async function runChecks() {
   $('check-proxy-note').hidden = true;
   await run('check', $('check-again'), async () => {
     try {
-      const { checks, discordRedirect, httpProxy } = await api('/setup/api/check', {});
+      const [{ checks, discordRedirect, httpProxy }] = await Promise.all([api('/setup/api/check', {}), loadSharing()]);
       renderChecks(checks);
       if (discordRedirect) {
         $('check-discord').querySelector('strong').textContent = discordRedirect;

@@ -205,7 +205,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
           'empty-hint',
           initial.rooms.value.rooms.length
             ? 'Choose an active room or create your own.'
-            : 'No active rooms right now. Create a room or reopen a saved one.',
+            : 'No active rooms. Start one to watch together.',
         )
         .content('id', 'lobby-rooms', rows);
     } else if (initial.targetRoom?.name) {

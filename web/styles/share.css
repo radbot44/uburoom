@@ -1,5 +1,17 @@
 /* Share dialog: invite link bar and Discord room post. Owned by web/watch-share.js. */
 @layer components {
+  .room-share-qr {
+    margin-block-start: var(--space-8);
+  }
+  .room-share-qr summary {
+    cursor: pointer;
+  }
+  .room-share-qr img {
+    display: block;
+    max-inline-size: 100%;
+    margin-block-start: var(--space-8);
+    image-rendering: pixelated;
+  }
   /* Video chrome stays dark; its sibling dialogs and menus inherit the page palette. */
   .room-share-label {
     display: block;

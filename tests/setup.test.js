@@ -27,6 +27,7 @@ const { createConfigFile } = require('../server/config-editor');
 const { loadConfig } = require('../server/config');
 const { silentLogger } = require('../server/logger');
 const { plexFake, jellyfinFake, discordFake, DISCORD } = require('./helpers/setup-fakes');
+const { controlClient } = require('./helpers/control-client');
 
 const SECRETS =
   /fixture-living-room-token|fixture-plex-account|jf-new-key|jf-admin-token|jf-password|fixture-discord-secret|fixture-discord-bot-token|setup password 1|server pass 1/;
@@ -323,6 +324,9 @@ test('finishing writes one valid private config and hands over, signed in, on th
   assert.equal(chosen.body.libraries.length, 4);
   const added = await post('/setup/api/sources', { action: 'add', flow, libraries: ['1', '2'] });
   assert.equal(added.body.sources[0].id, 'living-room');
+  const all = await post('/setup/api/sources', { action: 'update', id: 'living-room', libraries: null });
+  assert.equal(all.status, 200);
+  assert.equal(all.body.sources[0].offered, null);
   const renamed = await post('/setup/api/sources', {
     action: 'update',
     id: 'living-room',
@@ -330,6 +334,15 @@ test('finishing writes one valid private config and hands over, signed in, on th
     libraries: ['1'],
   });
   assert.deepEqual(renamed.body.sources[0].offered, ['1']);
+  const folderFlow = (await post('/setup/api/sources/setup', { type: 'folders' })).body.flow;
+  assert.equal(
+    (await step(f, folderFlow, 'choose', { path: path.join(f.directory, 'Films'), type: 'movies' })).status,
+    200,
+  );
+  assert.equal(
+    (await post('/setup/api/sources', { action: 'add', flow: folderFlow, name: 'Family Films' })).status,
+    200,
+  );
   // 4. The operator's own way in is their Plex source.
   const access = (await f.browser.request('/setup/api/access')).body;
   assert.deepEqual(access.operator, { accounts: false, sources: ['living-room'] });
@@ -400,6 +413,16 @@ test('finishing writes one valid private config and hands over, signed in, on th
   assert.equal(account.serverOperator, true);
   // Admitted through the Plex source's members rule, with the Plex sign-in setup stored.
   assert.equal(await app.access.refreshWatch(account.account.id), true);
+  const catalog = await controlClient(t, config, fs.readFileSync(config.tlsCert)).request(
+    '/api/watch/library',
+    undefined,
+    { Cookie: browser.cookie(), 'X-CSRF-Token': me.csrf },
+  );
+  assert.equal(catalog.status, 200, JSON.stringify(catalog.body));
+  assert.deepEqual(
+    catalog.body.items.map(({ title }) => title),
+    ['Movies', 'Family Films'],
+  );
 });
 
 test('setup saves the latest checked Plex machine even when two servers share a library ID', async t => {

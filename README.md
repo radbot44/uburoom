@@ -23,6 +23,8 @@ Use a computer you can leave on while people watch. uburoom is currently a pre-r
 3. Your browser opens [first-time setup](#first-time-setup). After setup, you can reopen uburoom from its system tray icon.
 
 **Prefer a portable copy?** Download the release file ending in `-win-x64.zip`, unzip it, and run `uburoom-tray.exe`.
+On Windows the encryption key lives outside the portable folder, normally at `%LOCALAPPDATA%\uburoom\credentials.key`.
+Before switching computers, choose **Server settings → Backup → Back up this server** and keep the backup ZIP private. [Move and restore guide](docs/upgrading.md#restore-on-another-computer)
 
 ### Docker or source
 

@@ -97,6 +97,8 @@ A **Port** field defaults to the setup listener's port (normally 5756) and sets 
 
 ### 6. Check and finish
 
+- **Who can watch what** shows the draft entry rules alongside shared sources and libraries. Admit someone through one Plex server and they can watch selected libraries from other sources too. The preview names sources whose libraries are unavailable and identifies sources that share all current and future libraries.
+- **Edit libraries** opens the current source draft. Cancel returns to the source list. **Back to review** returns to the preview with the other setup answers preserved.
 - Run the doctor checks in-process against the proposed config: port, every media source's `check`, certificate, settings and data folder, encryption key (with a back-up reminder). `scripts/doctor.js` already has `runDoctor(options)`; the checks get a function form that takes a config object.
 - Show pass or fix for each. Finish is enabled only when all pass.
 - Write the config from `config.example.yaml` as the template, using the `yaml` library's document API so comments stay, and validate it with `normalizeConfig` before writing.
@@ -104,6 +106,8 @@ A **Port** field defaults to the setup listener's port (normally 5756) and sets 
 ### 7. Ready, already signed in
 
 "uburoom is ready. You're signed in." On Finish, setup creates a single-use ticket (about a minute) bound to the setup session. **Open uburoom** submits it by form POST to the new app, which hands the already-verified identity to the same sign-in completion code a normal sign-in uses, sets the normal session and opens the lobby. No second sign-in, and no setup-only account path.
+
+Select **New room** in the lobby. When you are ready to invite someone, open **Share room**. Computer-only links work on the host computer. To use a phone, configure a reachable address first. [Remote access](remote-access.md)
 
 ### Mockup
 

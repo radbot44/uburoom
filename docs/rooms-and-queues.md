@@ -2,6 +2,8 @@
 
 A room has its own invite link, queue, and place in the video. Leave when you're done watching on your device. Close the room when you want to end the watch party for everyone and come back to it later.
 
+Use **Share room** to copy the current invite. For network addresses, **Show QR code** offers the same link. After rerolling an invite, reopen Share room for the new link. The viewer list shows who joined. Confirm picture and sound on the viewing device.
+
 ## Room lifecycle
 
 | Action | What happens |

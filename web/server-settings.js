@@ -4,6 +4,7 @@ import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomServerAccounts from './server-settings-accounts.js';
 import * as uburoomServerSources from './server-settings-sources.js';
+import { mountSharingPreview } from './sharing-preview.js';
 import { CAPABILITIES, VIEWER_BLOCKED } from '../shared/sync/policy.mjs';
 
 function mount({ request, trigger, getCsrf }) {
@@ -150,6 +151,7 @@ function mount({ request, trigger, getCsrf }) {
   });
   function state() {
     updateAccessUi();
+    updateSharingPreview();
     updateDownloadsUi();
     const isDirty = dirty();
     const needsRestart = restartPending || sourcesPending;
@@ -220,10 +222,9 @@ function mount({ request, trigger, getCsrf }) {
     sourcesDirty = false;
     void load(dirty());
   }
-  function selectSection(key) {
+  function selectSection(key, { focusLibraries = false } = {}) {
     if (section !== key) content.scrollTop = 0;
     if (key === 'accounts' && section !== key && dialog.open) void accountsPanel.load();
-    if (key === 'sources' && section !== key && dialog.open) void sourcesPanel.load();
     if (section === 'backup' && key !== 'backup') resetBackupPanel();
     section = key;
     // Accounts, Sources and Backup do not depend on the saved settings, so they show even before (or without) them.
@@ -234,6 +235,7 @@ function mount({ request, trigger, getCsrf }) {
       tabs[name].setAttribute('aria-selected', String(name === key));
       tabs[name].tabIndex = name === key ? 0 : -1;
     }
+    if ((key === 'sources' || key === 'access') && dialog.open) void sourcesPanel.load(focusLibraries);
     state();
     refreshAfterSourceSave();
   }
@@ -319,8 +321,10 @@ function mount({ request, trigger, getCsrf }) {
     request,
     onOpenAccess: () => selectSection('access'),
   });
+  const sourcePreviewHost = node('section', null);
   const sourcesPanel = uburoomServerSources.mount(panels.sources, {
     request,
+    previewHost: sourcePreviewHost,
     canWrite: () => !saving && !restarting,
     onWriting: writing => {
       sourcesWriting = writing;
@@ -332,20 +336,76 @@ function mount({ request, trigger, getCsrf }) {
       if (typeof pending === 'boolean') sourcesPending = pending;
       state();
     },
+    onPreview: value => {
+      sharingCatalog = value;
+      updateSharingPreview();
+    },
     onPendingChange: pending => {
       sourcesPending = Boolean(pending);
       state();
     },
   });
-  node('h3', panels.backup, 'Server backup');
+  let sharingCatalog;
+  const editLibraries = () => {
+    if (section === 'sources') sourcesPanel.focusLibraries();
+    else selectSection('sources', { focusLibraries: true });
+  };
+  const sourceSharing = mountSharingPreview(sourcePreviewHost, editLibraries);
+  const accessSharing = mountSharingPreview(node('section', panels.access), editLibraries);
+  function updateSharingPreview() {
+    const { sources, details, change, savedSources, savedDetails, memberSources } = sharingCatalog || {};
+    const access = draft && {
+      sourceMembers: !same(sourceMembersKey, draft[sourceMembersKey], base[sourceMembersKey])
+        ? draft[sourceMembersKey]
+        : (memberSources ?? draft[sourceMembersKey]),
+      accounts: draft['access.accounts'],
+      password: accessMeta?.publicWeb !== false && draft['access.password'],
+      discord: draft['access.discord_server'],
+      guests: accessMeta?.publicWeb !== false && draft['guests.enabled'],
+    };
+    const discordServers = joinedGuilds
+      ?.filter(server => !draft?.[excludedGuilds]?.includes(server.id))
+      .map(server => server.name);
+    const timing = restartPending || sourcesPending ? 'Saved changes take effect after restart.' : '';
+    accessSharing({
+      sources: savedSources,
+      details: savedDetails,
+      access,
+      discordServers,
+      timing: dirty() ? 'Preview of your settings draft. Changes take effect after saving and restarting.' : timing,
+    });
+    sourceSharing({
+      sources,
+      details,
+      discordServers,
+      access:
+        access && change
+          ? {
+              ...access,
+              sourceMembers: [
+                ...access.sourceMembers.filter(id => id !== change.id || change.source),
+                ...(change.allowMembers ? [change.id] : []),
+              ],
+            }
+          : access,
+      timing: change || dirty() ? 'Preview of your choices. Changes take effect after saving and restarting.' : timing,
+    });
+  }
+  node('h3', panels.backup, 'Move or upgrade this server');
   node(
     'p',
     panels.backup,
-    'Download a snapshot of config.yaml, your accounts and rooms database, TLS certificates (if present), and your private encryption key. Restore this archive during first-run setup on a clean installation.',
+    'The ZIP includes settings, accounts, saved rooms, the original encryption key, and certificates stored in data/certs. Store it privately because it contains server credentials.',
+    'hint',
+  );
+  node(
+    'p',
+    panels.backup,
+    'Copy your media, uploaded files and certificates at custom paths separately. On a clean, compatible installation, enter the first-run setup code and choose Restore from a backup.',
     'hint',
   );
   const backupActions = node('div', panels.backup, null, 'server-backup-actions');
-  const backupDownloadButton = node('button', backupActions, 'Download backup', 'primary');
+  const backupDownloadButton = node('button', backupActions, 'Back up this server', 'primary');
   backupDownloadButton.type = 'button';
   backupDownloadButton.id = 'server-settings-backup-download';
   const backupConfirmBox = node('div', panels.backup, null, 'server-source-confirm server-backup-confirm');
@@ -442,7 +502,6 @@ function mount({ request, trigger, getCsrf }) {
     }
   });
   node('h3', panels.access, 'Who can sign in');
-  node('p', panels.access, 'Anyone matching at least one enabled method can sign in and watch every library.', 'hint');
   const sourceMembersKey = 'access.source_members';
   labels[sourceMembersKey] = 'Media server members';
   const sourceMemberRows = node('div', panels.access);
@@ -565,6 +624,7 @@ function mount({ request, trigger, getCsrf }) {
     'server-source-problem server-access-warning',
   );
   operatorLockoutWarning.id = 'server-access-lockout-warning';
+  panels.access.append(panels.access.querySelector('.sharing-preview'));
   operatorLockoutWarning.hidden = true;
   function hasEntryRule() {
     return !!(

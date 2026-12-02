@@ -241,6 +241,15 @@ test('editing renames a source and saves the libraries it offers, waiting for a 
   const stale = await f.call('/api/operator/sources', { revision, action: 'update', id: 'plex', name: 'Other' });
   assert.equal(stale.status, 409);
   assert.equal(f.read().sources[0].name, 'Living Room');
+  const all = await f.call('/api/operator/sources', {
+    revision: saved.body.revision,
+    action: 'update',
+    id: 'plex',
+    libraries: null,
+  });
+  assert.equal(all.status, 200);
+  assert.equal(all.body.sources[0].offered, null);
+  assert.equal(f.read().sources[0].libraries, undefined);
 });
 
 test('adding Plex: PIN sign-in, servers tested from here without relays, then libraries', tls, async t => {

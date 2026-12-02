@@ -2,6 +2,8 @@
 
 As the server operator, open **Server settings → Access** to choose who can join. A person only needs to meet one enabled entry rule. **Everyone you admit can watch every library you share**, even if their own Plex or Jellyfin account normally sees less. Choose the shared libraries under **Server settings → Sources**.
 
+The **Who can watch what** preview in both tabs shows how the current draft combines entry rules and shared libraries. This includes adding a source and allowing its members to sign in. **Edit libraries** opens Sources while keeping the Access draft. Saved changes take effect after a restart.
+
 | Who are you inviting? | What to do |
 | --- | --- |
 | A friend for one room | Enable room guests on the server. An eligible host can then turn on **Allow guests** in **Room settings → Viewers** and send the link from **Share**. Guests can enter a display name if guest sign-in is optional. They stay in that room and cannot become hosts. |

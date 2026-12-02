@@ -14,6 +14,7 @@ const path = require('node:path');
 const http = require('node:http');
 const https = require('node:https');
 const { createHash, randomBytes } = require('node:crypto');
+const { controlClient } = require('./helpers/control-client');
 
 const { MANIFEST_NAME, createZip, readZip, createBackupArchive, inspectAndRestoreBackup } = require('../server/backup');
 const { Accounts, credentialVault } = require('../server/accounts');
@@ -40,7 +41,7 @@ async function freePort() {
   return port;
 }
 
-function makeConfigYaml({ port, keyFile, mediaDir, operatorIdentity = 'local:op-sub-1' }) {
+function makeConfigYaml({ port, keyFile, mediaDir, dataDir = 'data', operatorIdentity = 'local:op-sub-1' }) {
   const quote = v => `'${String(v).replace(/'/g, "''")}'`;
   return [
     'operator:',
@@ -50,10 +51,10 @@ function makeConfigYaml({ port, keyFile, mediaDir, operatorIdentity = 'local:op-
     `  host: '127.0.0.1'`,
     `  port: ${port}`,
     `  public_url: ${quote('https://127.0.0.1:' + port)}`,
-    `  tls_cert: 'data/certs/server-cert.pem'`,
-    `  tls_key: 'data/certs/server-key.pem'`,
+    `  tls_cert: ${quote(dataDir + '/certs/server-cert.pem')}`,
+    `  tls_key: ${quote(dataDir + '/certs/server-key.pem')}`,
     'storage:',
-    `  data_directory: 'data'`,
+    `  data_directory: ${quote(dataDir)}`,
     ...(keyFile ? [`  credential_key_file: ${quote(keyFile)}`] : []),
     'access:',
     '  discord_server: false',
@@ -74,7 +75,7 @@ function makeConfigYaml({ port, keyFile, mediaDir, operatorIdentity = 'local:op-
 }
 
 /** Creates an installation fixture on disk with active WAL writes, encrypted credentials, and TLS certs. */
-function createInstallation(t, { port, includeKeyInConfig = false } = {}) {
+function createInstallation(t, { port, includeKeyInConfig = false, dataDir = 'data' } = {}) {
   const root = tempDir(t, 'uburoom-src-');
   const installDir = path.join(root, 'install');
   const keyDir = path.join(root, 'key-store');
@@ -85,14 +86,15 @@ function createInstallation(t, { port, includeKeyInConfig = false } = {}) {
 
   const keyFile = path.join(keyDir, 'credentials.key');
   const configFile = path.join(installDir, 'config.yaml');
-  const certsDir = path.join(installDir, 'data', 'certs');
+  const certsDir = path.join(installDir, dataDir, 'certs');
   writeCertificate({ directory: certsDir, dnsNames: ['localhost'], ipAddresses: ['127.0.0.1'] });
 
   const resolvedPort = port || 5756;
   const yaml = makeConfigYaml({
     port: resolvedPort,
-    keyFile: includeKeyInConfig ? keyFile : undefined,
+    keyFile: includeKeyInConfig ? path.relative(installDir, keyFile) : undefined,
     mediaDir,
+    dataDir,
   });
   writePrivateFileSync(configFile, yaml);
 
@@ -307,6 +309,49 @@ test('missing or mismatched credentials.key, corrupt DB, hash mismatch, and exis
   assert.equal(fs.existsSync(targetConfigFile), false);
 });
 
+test('restore places state and the original key in separate destinations for custom paths and Docker mount layout', t => {
+  for (const custom of [true, false]) {
+    const source = createInstallation(t, custom ? { includeKeyInConfig: true, dataDir: 'custom-state' } : {});
+    const accounts = new Accounts(source.config.accountFile, credentialVault(source.keyFile));
+    try {
+      accounts.resolve('plex', '1001', 'Fixture');
+      accounts.credential('plex', '1001', { token: 'fixture-credential' });
+      const archive = createBackupArchive({ config: source.config, db: accounts.db });
+      try {
+        const target = tempDir(t, 'uburoom-split-restore-');
+        const configMount = path.join(target, 'config');
+        const keyMount = path.join(target, custom ? 'key-store' : 'secrets');
+        const result = inspectAndRestoreBackup({
+          zipPath: archive.archivePath,
+          configFile: path.join(configMount, 'config.yaml'),
+          platform: 'linux',
+          environment: { XDG_DATA_HOME: keyMount },
+        });
+        assert.equal(
+          result.config.accountFile,
+          path.join(configMount, custom ? 'custom-state' : 'data', 'accounts.sqlite'),
+        );
+        assert.equal(
+          result.config.credentialKeyFile,
+          custom ? path.join(keyMount, 'credentials.key') : path.join(keyMount, 'uburoom', 'credentials.key'),
+        );
+        assert.deepEqual(fs.readFileSync(result.config.credentialKeyFile), fs.readFileSync(source.keyFile));
+        assert.deepEqual(fs.readFileSync(result.config.tlsCert), fs.readFileSync(source.config.tlsCert));
+        const restored = new Accounts(result.config.accountFile, credentialVault(result.config.credentialKeyFile));
+        try {
+          assert.deepEqual(restored.credential('plex', '1001'), { token: 'fixture-credential' });
+        } finally {
+          restored.close();
+        }
+      } finally {
+        archive.cleanup();
+      }
+    } finally {
+      accounts.close();
+    }
+  }
+});
+
 test('path-traversal, absolute-path, unexpected files, and symlink entries inside ZIPs are rejected', t => {
   const targetRoot = tempDir(t, 'uburoom-traversal-');
   const targetConfigFile = path.join(targetRoot, 'install', 'config.yaml');
@@ -364,7 +409,17 @@ test('round-trip: operator backup download streams with security headers and res
   await new Promise(resolve => app.server.listen(port, '127.0.0.1', resolve));
 
   // Populate live server state: operator local account, encrypted Plex credential, and a saved room.
-  const opUser = app.registry.resolve('local', 'op-sub-1', 'Operator');
+  const { userId } = await app.localAccounts.createFirst({
+    username: 'operator',
+    name: 'Operator',
+    password: 'fixture operator password',
+    subject: 'op-sub-1',
+  });
+  const opUser = app.registry.canonical(userId);
+  const savedRoom = await app.watch.roomState.store.create(opUser.id, {
+    name: 'Saved fixture room',
+    visibility: 'private',
+  });
   app.registry.credential('plex', '999001', { token: 'roundtrip-secret-token' });
   app.registry.meta('roundtripMarker', 'preserved-across-restore');
 
@@ -533,6 +588,27 @@ test('round-trip: operator backup download streams with security headers and res
     assert.deepEqual(running.app.registry.credential('plex', '999001'), { token: 'roundtrip-secret-token' });
     assert.equal(running.app.registry.meta('roundtripMarker'), 'preserved-across-restore');
     assert.equal(running.app.registry.meta('liveWalWrite'), 'captured-while-running');
+    assert.deepEqual(
+      fs.readFileSync(loadConfig(restoreConfigFile, []).credentialKeyFile),
+      fs.readFileSync(fixture.keyFile),
+    );
+
+    const signedIn = await rawRequest(baseUrl + '/api/local-accounts/sign-in', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: baseUrl },
+      body: JSON.stringify({ username: 'operator', password: 'fixture operator password' }),
+    });
+    assert.equal(signedIn.status, 200, JSON.stringify(signedIn.json));
+    const cookie = signedIn.headers['set-cookie'].map(line => line.split(';')[0]).join('; ');
+    const me = await rawRequest(baseUrl + '/api/me', { headers: { cookie } });
+    const opened = await controlClient(t, { publicUrl: baseUrl }, tls.cert).request(
+      '/api/watch/rooms/' + savedRoom.id + '/reopen',
+      {},
+      { Cookie: cookie, 'X-CSRF-Token': me.json.csrf },
+    );
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    assert.equal(opened.body.id, savedRoom.id);
+    assert.equal(running.app.watch.rooms.get(savedRoom.id).name, savedRoom.name);
   } finally {
     if (running) await running.stop();
     if (setup) await setup.close().catch(() => {});

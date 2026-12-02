@@ -14,6 +14,7 @@ First-party source code is **GPL-3.0-only** (Copyright © 2026 radbot44); preser
 | libbitsub | 1.13.0 | MIT | `web/vendor/subtitles/libbitsub*` |
 | libav.js (`uburoom` variant, FFmpeg 9.0.2 + zlib 1.3.2 + emfiberthreads 1.3) | 6.11.9.0.2 | LGPL-2.1-or-later AND 0BSD AND Zlib | `web/vendor/libav/libav*`; notice in `web/vendor/libav/THIRD_PARTY_NOTICES.txt` |
 | Liberation Sans Bold (`default.woff2`) | 2.5.21 bundle | OFL-1.1 | `web/vendor/subtitles/default.woff2`; full text in `web/vendor/licenses/OFL-1.1.txt` |
+| qrcode-generator | 2.0.4 | MIT | Server runtime for room invite QR codes. Package pinned in `package-lock.json`. [License notice](../web/vendor/licenses/qrcode-generator-MIT.txt). |
 | ws | 8.22.0 | MIT | Server WebSocket runtime (`package-lock.json`) |
 | yaml | 2.9.1 | ISC | Server configuration parser (`package-lock.json`) |
 | esbuild | 0.28.2 | MIT | Development-only vendor bundler |

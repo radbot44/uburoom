@@ -230,7 +230,7 @@ export function mount(host, deps) {
       $('empty-title').textContent = 'Join or create a room';
       $('empty-hint').textContent = rooms.length
         ? 'Choose an active room or create your own.'
-        : 'No active rooms right now. Create a room or reopen a saved one.';
+        : 'No active rooms. Start one to watch together.';
       const opened =
         store.lobby.waitingRoom && rooms.find(room => room.id === store.lobby.waitingRoom.id && !room.locked);
       if (opened) {

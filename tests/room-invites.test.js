@@ -6,6 +6,26 @@ const { RoomStore, inviteCode } = require('../server/room-store');
 const Policy = require('../server/room-policy');
 const { repositories } = require('../server/repositories');
 
+const { invitePresentation } = require('../server/room/invite-presentation');
+
+test('computer-only invites never produce a QR, including normalized loopback aliases', () => {
+  for (const host of [
+    'localhost.',
+    'host.localhost',
+    '127.8.9.10',
+    '127.1',
+    '[::1]',
+    '[::ffff:127.0.0.1]',
+    '0.0.0.0',
+    '[::]',
+  ]) {
+    assert.deepEqual(invitePresentation('https://' + host + '/join/example'), { computerOnly: true }, host);
+  }
+  const image = code => invitePresentation('https://192.168.1.2/join/' + code).inviteQr;
+  assert.match(image('example'), /^data:image\/gif;base64,/);
+  assert.notEqual(image('example'), image('rerolled'));
+});
+
 function fixture(t) {
   const registry = new Accounts(undefined, credentialVault());
   const guests = new Set();

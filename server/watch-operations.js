@@ -13,6 +13,7 @@ const { localFormat } = require('../shared/playback-policy.mjs');
 const { ObservationError } = require('./playback-tracking');
 const { clientAddress } = require('./client-address');
 const { COOKIES } = require('./http/sessions');
+const { invitePresentation } = require('./room/invite-presentation');
 const { REJOIN } = require('./watch');
 const { waitFor } = require('./operation');
 const { CALLS, splitView } = require('../shared/wire-protocol.mjs');
@@ -1062,7 +1063,7 @@ function watchOperations({
       const value = await watch.publications.summary(roomId, auth.actor);
       await savedRoom(roomId, auth, current);
       if (!(await current())) return result(403, { error: 'Room access changed' });
-      return result(200, value);
+      return result(200, { ...value, ...invitePresentation(value.invite.url) });
     },
     async 'room.share.command'({ auth, current, roomId, args }) {
       if (!watch.publications) return result(404, { error: 'Sharing is unavailable' });

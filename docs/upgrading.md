@@ -4,7 +4,7 @@ Before changing versions, read the [release notes](https://github.com/radbot44/u
 
 ## Retaining state
 
-As the server operator, open **Server settings → Backup → Download backup**, then confirm **Download backup archive**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
+As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
 
 The archive includes your settings, a consistent snapshot of the accounts and rooms database, the **original credential encryption key**, and certificate files from the server's `data/certs/` folder. Back up your media, uploaded library files, and any certificates or other files stored at custom paths separately. Anyone who can read the ZIP can read your private server credentials.
 
@@ -28,9 +28,11 @@ Follow custom paths even on Windows or Docker. Copy the entire stopped database 
 
 ## Restore on another computer
 
+Before moving a Windows portable installation, use **Back up this server** on the old computer. The portable folder holds the configuration and database. Windows keeps the original key under the server operator's Windows profile by default, at `%LOCALAPPDATA%\uburoom\credentials.key`. The backup ZIP carries the key along with the database.
+
 On a clean installation of a compatible version, open the first-run setup link, enter the setup code, and choose **Restore from a backup**. Select the backup ZIP and choose **Restore and start**. Restore verifies the archive hashes, database integrity, schema version, and encryption key before writing. It requires unused destination paths for the config, database, key and included certificates.
 
-If you backed up by hand, restore the matched files to their configured locations with the server stopped. Check media mounts, certificate paths, the public address, and which user can read the key on the new host. A portable Windows folder alone leaves the key on the old computer. Verify sign-in and playback on the restored installation before retiring the original.
+Copy media, uploaded library files and external certificates to the locations in the restored settings. For Docker, keep the two writable mounts for `/config` and `/var/lib/uburoom`. Check the configured paths and public address before handing out new invites. If you backed up by hand, restore the matched files to their configured locations with the server stopped. Sign in to your existing account, open a saved room and play something before retiring the original server.
 
 ## Rollback
 

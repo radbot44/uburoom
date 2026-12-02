@@ -4,6 +4,10 @@ This reference holds owner-approved, feature-specific UI decisions moved from th
 
 ## First-run setup
 
+Approved follow-up behavior (December 2, 2026): preview the selected libraries and entry rules together before Finish and on later Sources or Access edits. Offer **Edit libraries** with draft preservation. Open the ordinary lobby after setup. Use Share room for the invite and optional QR. Computer-only addresses show local guidance and have no QR. Keep backup discoverable for moves and upgrades, and place optional direct Plex delivery in advanced source settings with account validation and per-viewer route feedback.
+
+The sharing preview labels saved changes awaiting restart and shows library names as they arrive. Updating those names leaves the current control, scroll position, and draft in place. Room membership and browser playback diagnostics remain separate. **Server settings → Backup** leads with **Move or upgrade this server** and uses the existing backup confirmation.
+
 The owner accepted the implemented wizard on 2026-11-21. See [first-run setup](first-run-setup.md#implementation-notes-2026-11-21). Each card shows the wordmark, the current step and Back and Next controls where applicable.
 
 - **1 Setup code:** one large field, filled in and submitted automatically from the link's `#code=`; otherwise typed. A wrong code says so; the tenth says a new code is shown.

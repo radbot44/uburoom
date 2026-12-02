@@ -162,6 +162,7 @@ function sourceSettings({
     return {
       revision,
       sources: described,
+      memberSources: state.memberSources,
       // Running sources that are no longer saved: they go at the next restart.
       removed,
       orderChanged,

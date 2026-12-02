@@ -23,10 +23,11 @@ const STEP_TIMEOUT = 25000;
 /**
  * @param {HTMLElement} panel
  * @param {{request: (path: string, data?: any, options?: any) => Promise<any>,
- *   onSaved?: (revision: string) => void, onWriting?: (writing: boolean) => void, canWrite?: () => boolean}} services
- * @returns {{load: () => Promise<void>, reset: () => void, hasDraft: () => boolean, setRevision: (next: string) => void}}
+ *   onSaved?: (revision: string, pending: boolean) => void, onWriting?: (writing: boolean) => void,
+ *   onPendingChange?: (pending: boolean) => void, canWrite?: () => boolean,
+ *   previewHost: HTMLElement, onPreview: (value: any) => void}} services
  */
-export function mount(panel, { request, onSaved, onWriting, onPendingChange, canWrite }) {
+export function mount(panel, { request, onSaved, onWriting, onPendingChange, canWrite, onPreview, previewHost }) {
   const doc = panel.ownerDocument;
   const node = (tag, parent, text, style) => {
     const value = doc.createElement(tag);
@@ -70,10 +71,36 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     sources = [],
     removed = [],
     types = [],
+    memberSources = [],
     activeBrowser = null,
+    previewDraft,
     view = { name: 'list' };
   /** @type {Map<string, any>} Each source's status and libraries, as the server last told them. */
   const details = new Map();
+  function updatePreview() {
+    const change = previewDraft?.();
+    const currentDetails = new Map(details);
+    let catalog = revision ? sources : undefined;
+    if (change) {
+      catalog = change.existing
+        ? sources.flatMap(source => (source.id !== change.id ? [source] : change.source ? [change.source] : []))
+        : [...sources, change.source];
+      if (change.libraries) currentDetails.set(change.id, { libraries: change.libraries });
+    }
+    onPreview?.({
+      sources: catalog,
+      details: currentDetails,
+      change,
+      memberSources,
+      savedSources: revision ? sources : undefined,
+      savedDetails: details,
+    });
+  }
+  function previewEdit(source, fields) {
+    previewDraft = () => ({ id: source.id, existing: true, source: { ...source, ...fields() } });
+  }
+  body.addEventListener('input', updatePreview);
+  body.addEventListener('change', updatePreview);
 
   function setBusy(value) {
     busy = value;
@@ -114,6 +141,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   function accept(result, saved = false) {
     revision = result.revision;
     sources = result.sources;
+    memberSources = result.memberSources || [];
     removed = result.removed || [];
     types = result.types || types;
     const pending = Boolean(result.restartPending);
@@ -227,7 +255,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   }
   /** Reads every source's status and libraries, updating rows in place as answers arrive. */
   function checkAll() {
-    const id = generation;
+    const checkedSources = sources;
     for (const source of sources)
       request('/api/operator/sources/details?id=' + encodeURIComponent(source.id), undefined, {
         timeoutMs: STEP_TIMEOUT,
@@ -237,8 +265,10 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           failure => ({ status: { status: 'warn', message: failure.message || 'Could not check this source' } }),
         )
         .then(result => {
-          if (id !== generation) return;
+          if (sources !== checkedSources) return;
           details.set(source.id, result);
+          updatePreview();
+          if (view.name === 'edit' && view.source.id === source.id) view.updateLibraries?.(result);
           const row = body.querySelector(`[data-source="${CSS.escape(source.id)}"]`);
           if (!row || view.name !== 'list') return;
           row.querySelector('.server-source-summary').textContent =
@@ -250,10 +280,21 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   }
 
   // ----- Libraries fieldset (edit and add) -----
-  function librariesField(parent, libraries, offered) {
+  function librariesField(parent, libraries, offered, all = false) {
     const set = node('fieldset', parent, null, 'server-source-libraries');
     node('legend', set, 'Libraries to offer');
+    const label = node('label', set, null, 'form-checkbox');
+    const every = node('input', label);
+    every.type = 'checkbox';
+    every.checked = all;
+    node('span', label, 'All current and future libraries');
     const list = node('div', set, null, 'server-source-library-list');
+    const update = () => {
+      list.hidden = every.checked;
+      list.inert = every.checked;
+    };
+    every.addEventListener('change', update);
+    update();
     for (const library of libraries) {
       const item = node('div', list, null, 'server-source-library-row');
       if (libraries.length > 1) item.append(createGrip(doc, 'Reorder ' + library.name));
@@ -269,11 +310,11 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       attachDragReorder(list, {
         itemSelector: '.server-source-library-row',
         disabled: () => busy,
-        onReorder: () => {},
+        onReorder: updatePreview,
       });
     }
     if (!libraries.length) node('p', set, 'This server has no movie or show libraries.', 'hint');
-    return () => [...list.querySelectorAll('input:checked')].map(box => box.value);
+    return () => (every.checked ? null : [...list.querySelectorAll('input:checked')].map(box => box.value));
   }
   function nameField(parent, value, placeholder) {
     const wrapper = node('label', parent, null, 'server-settings-field');
@@ -304,14 +345,6 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   // ----- Edit -----
   function editSource(source) {
     show({ name: 'edit', source });
-    const known = details.get(source.id);
-    if (!known)
-      void act(async current => {
-        const result = await request('/api/operator/sources/details?id=' + encodeURIComponent(source.id));
-        if (!current()) return;
-        details.set(source.id, result);
-        render();
-      });
   }
   function youtubeFormFields(parent, draft, { editing = false, source = null } = {}) {
     const name = nameField(parent, draft.sourceName ?? '', 'YouTube');
@@ -477,6 +510,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     state.clearApiKey ??= false;
     node('h3', body, 'Edit ' + sourceLabel(source));
     youtubeFormFields(body, state, { editing: true, source });
+    previewEdit(source, () => ({ name: state.sourceName?.trim() || source.id }));
     inlineActions(body, 'Save source', () =>
       act(async current => {
         const result = await writeSources({
@@ -507,17 +541,22 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   function renderEdit({ source }) {
     if (source.folders) return renderEditFolders(view);
     if (source.type === 'youtube') return renderEditYouTube(view);
-    const known = details.get(source.id);
     node('h3', body, 'Edit ' + sourceLabel(source));
     const name = nameField(body, source.name, source.id);
     node('p', body, TYPE_LABEL[source.type] + ' at ' + source.address, 'hint');
     let chosen;
-    if (source.selectLibraries) {
-      if (known?.libraries) chosen = librariesField(body, known.libraries, library => library.offered);
-      else if (known) node('p', body, known.librariesError, 'server-source-problem');
-      else node('p', body, 'Reading libraries…', 'hint');
-    }
-    const save = inlineActions(body, 'Save source', () =>
+    const fields = node('div', body);
+    let listed;
+    previewDraft = () => {
+      const offered = chosen ? chosen() : source.offered;
+      return {
+        id: source.id,
+        existing: true,
+        source: { ...source, name: name.value.trim() || source.id, offered },
+        libraries: listed?.map(library => ({ ...library, offered: offered === null || offered.includes(library.id) })),
+      };
+    };
+    inlineActions(body, 'Save source', () =>
       act(async current => {
         const result = await writeSources({
           revision,
@@ -534,7 +573,17 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         checkAll();
       }),
     );
-    if (source.selectLibraries && !chosen && save) save.dataset.blocked = 'true';
+    if (source.selectLibraries) {
+      view.updateLibraries = known => {
+        if (chosen) return;
+        fields.replaceChildren();
+        listed = known?.libraries;
+        if (listed) chosen = librariesField(fields, listed, library => library.offered, source.offered === null);
+        else node('p', fields, known ? 'Library names unavailable.' : 'Reading libraries…', 'hint');
+        updatePreview();
+      };
+      view.updateLibraries(details.get(source.id));
+    }
   }
 
   // ----- Edit a folders source: its libraries, each with a name, Movies or Shows and its folders -----
@@ -629,6 +678,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       upload: library.upload?.enabled ? { ...library.upload } : null,
     }));
     const libraries = state.libraries;
+    previewEdit(source, () => ({ name: state.sourceName?.trim() || source.id, folders: state.libraries }));
     if (state.picking !== undefined) return renderPicker(libraries);
     node('h3', body, 'Edit ' + sourceLabel(source));
     state.sourceName ??= source.name;
@@ -720,6 +770,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           const ordered = items.map(el => libraries[Number(el.dataset.libraryIndex)]);
           state.libraries = ordered;
           items.forEach((el, idx) => (el.dataset.libraryIndex = String(idx)));
+          updatePreview();
         },
       });
     }
@@ -847,6 +898,19 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           : 'Allow users of this Jellyfin server to sign in',
       );
     }
+    previewDraft = () => {
+      const offered = chosen();
+      const id = '@new';
+      return {
+        id,
+        source: { id, name: name.value.trim() || name.placeholder, selectLibraries: true, offered },
+        allowMembers: allowMembers?.checked,
+        libraries: view.ready.libraries.map(library => ({
+          ...library,
+          offered: offered === null || offered.includes(library.id),
+        })),
+      };
+    };
     inlineActions(parent, label, () =>
       act(current => add(current, name.value, chosen(), allowMembers ? allowMembers.checked : false)),
     );
@@ -1178,6 +1242,10 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     const browserHost = node('div', body);
     const detailsWrap = node('div', body, null, 'server-source-folder-options');
     const name = nameField(detailsWrap, view.sourceName || '', folderName(view.listing.path || ''));
+    previewDraft = () => {
+      const label = name.value.trim() || name.placeholder;
+      if (label) return { id: '@new', source: { id: '@new', name: label, folders: [{ name: label }] } };
+    };
     name.addEventListener('input', () => {
       view.sourceName = name.value;
       view.nameEdited = Boolean(name.value.trim());
@@ -1203,6 +1271,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         addBtn.dataset.blocked = canAdd ? '' : 'true';
         addBtn.disabled = busy || !canAdd;
       }
+      updatePreview();
     };
 
     activeBrowser = mountFolderBrowser(browserHost, {
@@ -1242,6 +1311,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       'hint',
     );
     youtubeFormFields(body, view);
+    previewDraft = () => ({ id: '@new', source: { id: '@new', type: 'youtube', name: view.sourceName || 'YouTube' } });
     inlineActions(body, 'Add YouTube', () =>
       act(async current => {
         await step(view.flow, 'configure', {
@@ -1260,6 +1330,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
 
   function render() {
     destroyBrowser();
+    previewDraft = undefined;
     body.replaceChildren();
     body.dataset.view = view.name === 'add' ? 'add-' + view.type : view.name;
     if (view.name === 'list') renderList();
@@ -1269,6 +1340,11 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     else if (view.type === 'jellyfin') renderAddJellyfin();
     else if (view.type === 'youtube') renderAddYouTube();
     else renderAddFolder();
+    if (view.name === 'remove') previewDraft = () => ({ id: view.source.id, existing: true });
+    const actions = previewDraft && body.querySelector('.server-source-actions');
+    if (actions) actions.before(previewHost);
+    else panel.append(previewHost);
+    updatePreview();
     setBusy(busy);
     if (view.name !== 'list') body.querySelector('h3')?.scrollIntoView?.({ block: 'nearest' });
   }
@@ -1278,20 +1354,32 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     setRevision(next) {
       if (next) revision = next;
     },
-    async load() {
+    focusLibraries() {
+      const target =
+        view.name === 'list'
+          ? body.querySelector('.server-account-actions button, .server-sources-add button')
+          : body.querySelector('.server-source-libraries input:not([disabled])') ||
+            body.querySelector('.server-settings-field input, button');
+      target?.focus();
+    },
+    async load(focus = false) {
       // Switching tabs must not discard an open editor or an in-flight operation.
-      if (busy || view.name !== 'list') return;
-      view = { name: 'list' };
-      generation++;
-      details.clear();
-      body.replaceChildren();
+      if (busy || view.name !== 'list') {
+        if (focus) this.focusLibraries();
+        return;
+      }
       await act(async current => {
         const result = await request('/api/operator/sources');
         if (!current()) return;
+        const changed = revision !== result.revision || !body.firstChild;
         accept(result);
-        render();
+        if (changed) {
+          details.clear();
+          render();
+        }
         checkAll();
       });
+      if (focus) this.focusLibraries();
     },
     /** Forgets everything shown when the dialog closes, and closes a Plex sign-in window. */
     reset() {
@@ -1300,9 +1388,12 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       generation++;
       setBusy(false);
       view = { name: 'list' };
+      revision = undefined;
       sources = [];
+      previewDraft = undefined;
       details.clear();
       body.replaceChildren();
+      updatePreview();
       error.textContent = status.textContent = '';
     },
   };

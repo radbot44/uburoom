@@ -17,6 +17,8 @@ function mount({ request, share, openLink, canNativeShare = false }) {
   const urlInput = $('room-share-url-input');
   const copyBtn = $('room-share-copy');
   const personalBtn = $('room-share-personal');
+  const qr = $('room-share-qr');
+  const qrImage = qr.querySelector('img');
   const hintEl = $('room-share-hint');
   if (personalBtn) personalBtn.hidden = !canNativeShare;
 
@@ -47,29 +49,24 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     titleEl.textContent = 'Share room';
 
     const rawUrl = value?.invite?.url || '';
-    const isLocalhost = (() => {
-      try {
-        const host = new URL(rawUrl).hostname;
-        return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
-      } catch {
-        return false;
-      }
-    })();
+    qr.hidden = !value?.inviteQr;
+    if (value?.inviteQr && qrImage.getAttribute('src') !== value.inviteQr) qrImage.src = value.inviteQr;
     urlInput.value = rawUrl.replace(/^https?:\/\//i, '');
     copyBtn.disabled = personalBtn.disabled = busy || !value;
-    if (personalBtn) personalBtn.hidden = !canNativeShare;
+    personalBtn.hidden = !canNativeShare || !value?.invite || value.computerOnly;
     if (hintEl) {
       hintEl.textContent = !value?.invite
         ? ''
-        : isLocalhost
-          ? 'This link uses localhost and only works on this computer. Switch to Home network or The internet in Server settings to invite friends on other devices.'
+        : value.computerOnly
+          ? 'This link opens on this computer only. To invite another device, set a home network or internet address for the server.'
           : value.invite.guestsAllowed
             ? value.invite.signInRequired
-              ? 'Guests can join with this link after signing in with Discord or Plex.'
+              ? 'Guests must sign in before joining this room.'
               : 'Anyone with this link can join, including guests.'
             : 'Members of this server can join with this link.';
     }
 
+    if (value?.networkHint) hintEl.textContent += ' ' + value.networkHint;
     errorEl.textContent = value?.error || '';
 
     const publishing = !!value?.configured && !!value?.canManage;
@@ -145,6 +142,10 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     errorEl.textContent = '';
     if (hintEl) hintEl.textContent = '';
     pubSection.hidden = true;
+    personalBtn.hidden = true;
+    qr.open = false;
+    qr.hidden = true;
+    qrImage.removeAttribute('src');
     urlInput.value = 'Loading…';
     copyBtn.disabled = personalBtn.disabled = true;
     dialogs.open(dialog);

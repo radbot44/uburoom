@@ -98,6 +98,7 @@ async function details(entry, tools) {
 
 /** The libraries an owner chose to offer: ids, each on the server when `allowed` is given. */
 function offeredList(value, allowed) {
+  if (value === null) return null;
   if (!Array.isArray(value) || value.length > 500 || value.some(id => typeof id !== 'string'))
     throw fail('Choose the libraries to offer');
   const ids = [...new Set(value)];

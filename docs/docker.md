@@ -41,7 +41,9 @@ chmod 700 config secrets
 
 > [!IMPORTANT]
 > **Preserve `secrets/` and `config/`:**
-> `credentials.key` is a 32-byte encryption key generated automatically on first startup inside `secrets/` (persisted from `/var/lib/uburoom/uburoom/credentials.key`) and used to protect stored provider tokens in `config/data/accounts.sqlite`. If you lose this key, encrypted credentials cannot be decrypted and will need to be re-authenticated. Back up `secrets/` and `config/` together.
+> `credentials.key` is generated automatically on first startup inside `secrets/` (persisted from `/var/lib/uburoom/uburoom/credentials.key`). It protects provider credentials in `config/data/accounts.sqlite`. Keep the original key with the matching database. For a manual backup, stop the container and copy both `secrets/` and `config/`.
+
+Before moving or upgrading, choose **Server settings → Backup → Back up this server**. To restore the ZIP on a compatible installation, start first-run setup with both destination mounts empty and choose **Restore from a backup** after entering the setup code. Copy media, uploads and external TLS files separately. [Backup and restore guide](upgrading.md)
 
 ### 2. First run
 

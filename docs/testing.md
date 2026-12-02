@@ -15,6 +15,22 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Approved self-hosting decisions 1 to 3
+
+**A/B, 2026-12-02.** Windows, Node 22.22.2, working tree based on `c8740ff`. Provider responses and media were local fixtures.
+
+- **Library sharing.** The wizard preview showed entry through the fake Plex source alongside a folder library from another source. A Plex-admitted fixture account browsed both sources through the running server and saw only the selected Plex library. The settings checks exercised all current and future libraries, unavailable names, guest entry, saving an added source and its membership rule for restart, and returning from Edit libraries with the other draft choices intact.
+- **First room.** At 1220 × 850 and 390 × 780, the setup handoff opened the lobby and New room opened the normal creation form. On loopback, Share offered Copy and hid the QR and device share actions. A guest-disabled room refused a separate profile, a rerolled invite refused the old code, and an eligible guest appeared in the ordinary viewer count. With a LAN address supplied by the fixture, the displayed QR decoded to the exact copied room invite. No external address was contacted.
+- **Backup and restore.** Chrome and Firefox downloaded the confirmed ZIP, uploaded it via **Restore from a backup** on a clean compatible target, signed in from a fresh profile and reopened the saved room. Each target used the original key bytes and read the encrypted Plex fixture credential. The round-trip tests also checked the account UUID and reopening a private room. Missing and mismatched keys, damaged ZIPs and occupied targets were refused. Separate fixtures restored custom paths and the two-directory Docker layout. `docker compose config --format json` confirmed the bind targets at `/config` and `/var/lib/uburoom`.
+
+The disposable browser rehearsal used `node personal/review-first-room-20261202.cjs chrome` and `node personal/review-first-room-20261202.cjs firefox`. Delayed library responses preserved draft, focus, and scroll during edits.
+
+`npm run format:check`, `npm run lint`, `npx --no-install tsc -p tsconfig.json`, and the local diff whitespace check passed. The combined `npm run typecheck` still reports TS2339 on the existing `Navigator.deviceMemory` reference in `web/ubuplayer.js`.
+
+`npm run doctor -- --config config.example.yaml` returned 20 passes and the example configuration's two warnings for missing media sources and Discord credentials.
+
+**Open C/D.** Confirm the invite and audible, visible playback on a separate physical device over the supported route. Human review of the revised setup, sharing, and move instructions remains open. An actual Docker restore was blocked because the Docker Desktop Linux engine was stopped. The mount layout passed the local fixture checks.
+
 ## Repeat seeks after local alignment
 
 **B — Isolated Chrome and Firefox, 2026-12-01.** In a two-player foreground room, a guest playhead that fell behind again after each seek produced seven writes per 6.5-second trial before the change and one afterward in both browsers, across two runs each. With native frame delivery slowed instead, Chrome issued two or three seeks and Firefox issued seven. The reference player issued zero seeks in all eight updated trials. Guest diagnostics retained frame timestamps paired to the issuing seek. The affected iPhone and its delivery path remain unverified.
