@@ -15,6 +15,10 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Repeat seeks after local alignment
+
+**B — Isolated Chrome and Firefox, 2026-12-01.** In a two-player foreground room, a guest playhead that fell behind again after each seek produced seven writes per 6.5-second trial before the change and one afterward in both browsers, across two runs each. With native frame delivery slowed instead, Chrome issued two or three seeks and Firefox issued seven. The reference player issued zero seeks in all eight updated trials. Guest diagnostics retained frame timestamps paired to the issuing seek. The affected iPhone and its delivery path remain unverified.
+
 ## Two-viewer recovery and queue transition
 
 **Sustained guest slowdown during conversion (B, 2026-12-01, Windows, working tree based on `95b7a004`).** A headless Chrome host and Firefox guest played a generated three-minute 640×360, 24 fps local film through one software VP8/Opus conversion. FFmpeg input was paced at 1.5× to keep the encoder active. After both browsers presented frames, the fixture capped the guest's combined audio and video chunk responses at 1 KiB/s for 16 seconds. Room controls and host media remained at loopback speed, with pause-on-buffering off.

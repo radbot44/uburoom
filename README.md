@@ -1,94 +1,48 @@
 # uburoom
 
-Watch together, in sync. uburoom is a server you run yourself: friends join a room in their browser (or as a Discord Activity) and everyone sees the same moment of the same video, with shared pause, seek and queue. It plays from the media you already have in Plex, Jellyfin or a folder on your disk. There is no subscription and no hosted service.
+Host a watch party from your Plex or Jellyfin library, a folder of videos, or a YouTube link. When you pause, everyone pauses. Friends who join halfway through land at the same moment as everyone else.
 
-**Pre-release:** Real Plex, Discord, browser/device and distribution verification is still open. See the [testing status](docs/testing.md) and [roadmap](ROADMAP.md) for evidence and release gates. A first-run setup wizard configures uburoom in the browser, and a per-user Windows installer is available alongside the portable ZIP.
+uburoom is free and open source. Only the host installs it. If a friend sent you a room link, open it in your browser. You can also watch inside a Discord voice channel when the host has set up the uburoom Activity. Viewers don't need Plex Pass or a media server of their own.
+
+[See a room on uburoom.com](https://uburoom.com/#showcase) · [Host your first room](#install)
+
+## Watching together
+
+- **Pick what plays next.** Browse movies and episodes or add a YouTube link to the shared queue. The host chooses who can add videos, pause, or skip ahead.
+- **Set up your own player.** Turn on subtitles, switch audio tracks, or lower the quality on a slow connection. Your choices and volume affect only you.
+- **Plan another watch night.** Keep the room and its queue for next time, schedule a watch night, and optionally post it to Discord.
 
 ## Install
 
-You need a computer that stays on and a media source: a Plex server, a Jellyfin server, a folder of videos, or YouTube.
+Use a computer you can leave on while people watch. uburoom is currently a pre-release. The [release notes and downloads](https://github.com/radbot44/uburoom/releases) list known issues for each version.
 
-**Windows installer (recommended)**
+### Windows
 
-The per-user Windows installer (`uburoom-…-setup.exe`) includes Node.js, FFmpeg, and the system-tray launcher — no administrator prompt or separate runtime install needed.
+1. Open [GitHub Releases](https://github.com/radbot44/uburoom/releases) and download the Windows installer ending in `-setup.exe`.
+2. Run the installer, then open **uburoom** from the finish screen or Start Menu. The installer includes everything you need and runs without administrator access.
+3. Your browser opens [first-time setup](#first-time-setup). After setup, you can reopen uburoom from its system tray icon.
 
-1. Download and run `uburoom-…-setup.exe` from [Releases](https://github.com/radbot44/uburoom/releases). It installs to `%LOCALAPPDATA%\Programs\uburoom`, adds Start Menu shortcuts (**uburoom**, **uburoom Doctor**, **uburoom Console**), and optionally starts uburoom when Windows starts.
-2. Launch **uburoom** from the finish screen or Start Menu. It runs quietly in the system tray (right-click the tray icon to open uburoom, view logs, run doctor, restart, or quit).
-3. The first time, your browser opens the setup link automatically; follow [first-time setup](#first-time-setup).
-4. Upgrading or uninstalling preserves your `config/` folder and `%LOCALAPPDATA%\uburoom\credentials.key` by default.
+**Prefer a portable copy?** Download the release file ending in `-win-x64.zip`, unzip it, and run `uburoom-tray.exe`.
 
-**Windows portable ZIP**
+### Docker or source
 
-The Windows portable ZIP (`uburoom-…-win-x64.zip`) bundles Node.js, FFmpeg, and `uburoom-tray.exe` with no installation step.
-
-1. Download and unzip `uburoom-…-win-x64.zip` from [Releases](https://github.com/radbot44/uburoom/releases).
-2. Run `uburoom-tray.exe` to run in the system tray (or `start-uburoom.bat` for a visible console window).
-3. The first time, your browser opens the setup link; follow [first-time setup](#first-time-setup).
-4. Run `doctor.bat` any time to check your configuration and media tools.
-
-**Windows, from source**
-
-Requires [Node.js](https://nodejs.org/) **22.13.0 or later**, plus FFmpeg for subtitles and converting video a browser cannot play.
-
-1. Download or clone this repository.
-2. Run `install-uburoom.bat` once. It installs dependencies.
-3. Run `run-uburoom.bat` to start the server. Keep its window open.
-4. The first time, the window shows a setup link. Open it and follow [first-time setup](#first-time-setup).
-
-**Linux or macOS, from source**
-
-Requires [Node.js](https://nodejs.org/) **22.13.0 or later** and FFmpeg.
-
-```sh
-npm ci
-npm start
-```
-
-The first time, open the setup link it prints and follow [first-time setup](#first-time-setup).
-
-**Docker**
-
-Follow the [Docker guide](docs/docker.md). It mounts one `config/` folder for your settings, certificates and data, and a `secrets/` folder for the encryption key. Start it with an empty `config/` folder, run `docker logs uburoom` for the setup code, and open `https://<Docker host address>:<published port>/setup`.
+- **Docker Compose** — Follow the [Docker guide](docs/docker.md) to start the container and open setup with the code from `docker logs uburoom`.
+- **From source** — Install Node.js 22.13.0 or later and FFmpeg, then clone or download this repository. From its folder, run `npm ci` followed by `npm start` and open the setup link it prints. On Windows you can use `install-uburoom.bat` and `run-uburoom.bat` for those two steps.
 
 ## First-time setup
 
-When uburoom starts and finds no config file, it starts **first-run setup** instead of the server. Its window shows a setup code and a local link such as `http://localhost:5756/setup#code=ABCD-…`. In Docker, open setup at the published port and enter the code from `docker logs uburoom`. A new code appears after ten wrong tries.
-
-The wizard has six steps:
-
-1. **Setup code.** Filled in from the link.
-2. **Your account.** Sign in with Plex, or create a local account. This account becomes the server operator.
-3. **Media sources.** Add any number of Plex servers, Jellyfin servers, folders, and YouTube, and choose which libraries each offers.
-4. **Who can get in.** Members of your Plex or Jellyfin servers, a server password, local accounts, room invites, and members of your Discord servers.
-5. **Where people watch.** This computer, or your home network, and the port.
-6. **Check and finish.** uburoom checks the port, sources, certificate, data folder and encryption key, writes `config.yaml` (with a self-signed certificate in its `data/certs` folder) and opens uburoom with you signed in. Browsers warn about the certificate the first time; accept it once.
-
-To add more local accounts after setup, open your profile menu → **Server settings** → **Accounts** and send each person their one-time password link (or share a room invite link for guests).
-
-Setup runs only while the config file is missing. A config that exists but has a mistake stops startup with the reason instead. To set up again, stop uburoom and move `config.yaml` away. Everything the wizard sets, and much more, can also be changed by hand: [`config.example.yaml`](config.example.yaml) lists every setting, and `doctor.bat` (or `npm run doctor`) checks a config you edited.
-
-To invite people from outside your home network, you need a public HTTPS address. [Self-hosting](docs/self-hosting.md#network-and-deployment) covers reverse proxies and trusted proxies.
-
-> [!WARNING]
-> Never commit or share configuration, tokens, databases or encryption keys. Preserve the **original encryption key** when restoring or moving existing state; see [upgrading](docs/upgrading.md).
-
-## What you get
-
-- Rooms where everyone watches in sync. Late joiners catch up. Rooms can be public or private, with host permissions and a shared queue that can last between sessions.
-- Plex, Jellyfin and local folders, browsed from one library view. uburoom converts video a browser cannot play. Everyone you let in can watch every library.
-- Sign in with Plex or Discord, or invite guests to a room. Each viewer chooses their own volume, quality, audio and subtitles without affecting the room.
-- Use it in a browser, or as an Activity inside a Discord voice channel. Optionally post rooms and watch nights to Discord.
-- Each person's watch history and, if they opt in, their own Plex watch state.
+1. **Choose your account.** Sign in with Plex or create a local account. You'll use this account to manage uburoom.
+2. **Choose what to share and who can join.** Add your media sources and select the libraries you want people to watch. **Everyone you let in can watch every library you share through uburoom.** Turn on guest access if you want friends to join a room by link without an account.
+3. **Choose where people will watch.** For a first watch party at home, select your home network. For friends outside your home, the [remote access guide](docs/remote-access.md) covers public HTTPS links and private browser access with Tailscale.
+4. **Invite a friend.** Finish setup, select **Open uburoom**, and open a room. For friends joining as guests, enable **Allow guests** in that room. Choose **Share → Copy invite link**, then send the link to your friends.
 
 ## Documentation
 
-- [Self-hosting](docs/self-hosting.md): configuration, access, Discord, backups, troubleshooting.
-- [Docker](docs/docker.md) and [upgrading](docs/upgrading.md).
-- [Accounts and access](docs/accounts-and-access.md) and [rooms and queues](docs/rooms-and-queues.md).
-- [Product spec](SPEC.md), [roadmap](ROADMAP.md) and [testing status](docs/testing.md).
-
-Developers: build, tests and a local demo with disposable accounts and synthetic media are in [development](docs/development.md#local-demo).
+- [Self-hosting guide](docs/self-hosting.md) — manage your server, connect Discord, or troubleshoot setup.
+- [Accounts and access](docs/accounts-and-access.md) · [Rooms and queues](docs/rooms-and-queues.md)
+- [Backups and upgrades](docs/upgrading.md) — keep your original encryption key with your backups when moving or restoring a server.
+- [Development and local demo](docs/development.md#local-demo) · [Product spec](SPEC.md) · [Roadmap](ROADMAP.md) · [Testing status](docs/testing.md)
 
 ## License
 
-Original source code is **GPL-3.0-only**; see [LICENSE](LICENSE). Third-party components retain their own licenses and [notices](web/vendor/THIRD_PARTY_NOTICES.txt). First-party branding artwork is dual-licensed under **GPL-3.0-only OR CC-BY-4.0** and `Uburoom Sans` is licensed under **SIL OFL-1.1** ([OFL.txt](web/assets/fonts/OFL.txt)), with trademark terms in [docs/third-party.md](docs/third-party.md).
+Original source code is licensed under [GPL-3.0-only](LICENSE). First-party branding artwork is dual-licensed under GPL-3.0-only or CC-BY-4.0. Uburoom Sans uses the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt). See the [third-party notices](web/vendor/THIRD_PARTY_NOTICES.txt) and [trademark terms](docs/third-party.md).

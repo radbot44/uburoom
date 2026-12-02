@@ -700,6 +700,35 @@ test('controlSignal selects presentation, blend, or position based on 90/180 ms 
   assert.equal(sigIneligible.source, 'position');
   assert.equal(sigIneligible.reason, 'ineligible');
 });
+test('ordinary seek diagnostics retain bounded frame checkpoints paired to the latest seek', () => {
+  let t = 200;
+  const d = create({ monotonic: () => t });
+  const record = (event, ms, fields = {}) => {
+    t = ms;
+    d.record(event, { timelineRevision: 2, frameDisplayMonoMs: t, frameMediaTime: t / 1000, ...fields });
+  };
+  record('sync-seek', 300);
+  record('frame', 310, { frameDisplayMonoMs: 299 });
+  for (const ms of [315, 380, 800, 1290, 1310, 1600]) record('frame', ms);
+  record('sync-seek', 1700);
+  record('sync-seek', 1720);
+  record('frame', 1740);
+  record('frame', 2300, { timelineRevision: 3 });
+  const rows = d.entries();
+  const seeks = rows.filter(r => r.event === 'sync-seek');
+  const frames = rows.filter(r => r.event === 'post-seek-frame');
+  assert.deepEqual(
+    frames.map(r => [r.seekSequence, r.elapsedMs]),
+    [
+      [seeks[0].sequence, 15],
+      [seeks[0].sequence, 500],
+      [seeks[0].sequence, 1010],
+      [seeks[2].sequence, 20],
+    ],
+  );
+  assert.equal(frames[0].frameMediaTime, 0.315);
+});
+
 test('frame diagnostics have their own bounded sanitized ring', () => {
   const d = create();
   for (let i = 0; i < 7300; i++)

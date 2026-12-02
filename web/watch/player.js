@@ -89,9 +89,11 @@ export function mount(host, deps) {
           clockRevision: timing.clockRevision,
         });
         const presentationErrorMs = frame?.presentationErrorMs;
-        if (frame)
+        if (frame) {
+          const position = active.currentTime();
           deps.diagnostics.record('frame', {
             ...frame,
+            position,
             ...timing,
             clockValid: timing.valid,
             frameServerTime: timing.serverTime,
@@ -108,8 +110,9 @@ export function mount(host, deps) {
             syncMode: store.preferences.syncCorrectionMode,
             settling: deps.time.mono() - store.player.lastPresentationBreak < 2000,
             visibility: document.visibilityState,
-            bufferAhead: active.bufferedAhead(active.currentTime()),
+            bufferAhead: active.bufferedAhead(position),
           });
+        }
       } catch {
         /* Diagnostics cannot stop the decoded-frame evidence loop. */
       }

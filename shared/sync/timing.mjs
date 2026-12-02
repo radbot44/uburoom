@@ -405,6 +405,11 @@ export function createTimingApi() {
         }
         sample = {
           at: now,
+          // Only advancing frames close to the room target can corroborate a completed seek.
+          alignedSince:
+            Math.abs(currentErrorMs) + Math.abs(now - expectedDisplayTime) <= 180
+              ? ((!reinit && advancing ? sample?.alignedSince : undefined) ?? now)
+              : undefined,
           errorMs: currentErrorMs,
           smoothedErrorMs,
           samples: sampleCount,
@@ -432,6 +437,7 @@ export function createTimingApi() {
       const currentCadence = cadence();
       if (!sample)
         return {
+          alignedFrameSpanMs: 0,
           valid: false,
           interrupted: false,
           errorMs: undefined,
@@ -443,6 +449,7 @@ export function createTimingApi() {
         };
       const ageMs = at - sample.at;
       const base = {
+        alignedFrameSpanMs: sample.alignedSince === undefined ? 0 : sample.at - sample.alignedSince,
         errorMs: sample.errorMs,
         smoothedErrorMs: sample.smoothedErrorMs,
         ageMs: ageMs >= 0 ? ageMs : undefined,

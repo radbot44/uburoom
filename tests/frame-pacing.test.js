@@ -116,6 +116,52 @@ test('cadence estimate needs contiguous frames and resets across source/seek bou
   }
 });
 
+test('repeat speed-mode seek requires position correction unless advancing post-seek frames corroborate recovery', async () => {
+  let now = 0;
+  const p = presentation();
+  const ctx = {
+    state: { mediaUrl: 'fixture', state: { paused: false, duration: 60 } },
+    expected: () => 10 + now / 1000,
+    performance: { now: () => now },
+    playbackClock: { read: () => ({ valid: true, clockRevision: 1 }) },
+    presentationTiming: p,
+    syncCorrectionMode: 'speed',
+    video: {
+      currentTime: 9,
+      paused: false,
+      readyState: 4,
+      seeking: false,
+      playbackRate: 1,
+      buffered: { length: 1, start: () => 0, end: () => 60 },
+    },
+  };
+  const sync = await install(ctx);
+  const frames = () => {
+    for (let i = 0; i < 9; i++) {
+      now += 40;
+      p.frame(
+        now,
+        { mediaTime: ctx.expected() - 0.04, expectedDisplayTime: now, presentedFrames: now / 40 },
+        { target: ctx.expected(), context: sync.contextKey(), clockRevision: 1 },
+      );
+    }
+    ctx.video.currentTime = ctx.expected() - 0.8;
+  };
+  await sync.synchronize();
+  assert.equal(ctx.video.currentTime, 10);
+  frames();
+  const misreading = ctx.video.currentTime;
+  await sync.synchronize();
+  assert.equal(ctx.video.currentTime, misreading);
+  now += 200;
+  await sync.synchronize();
+  assert.equal(ctx.video.currentTime, ctx.expected(), 'stale frames cannot veto recovery');
+  frames();
+  sync.sharedSeek();
+  await sync.synchronize();
+  assert.equal(ctx.video.currentTime, ctx.expected(), 'a room seek supersedes local evidence');
+});
+
 test('pause, buffering, seek, teardown, offline and hidden events immediately restore native speed', async () => {
   const f = fixture();
   for (let i = 0; i < 3; i++) f.step();

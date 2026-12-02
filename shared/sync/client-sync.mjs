@@ -111,6 +111,7 @@ export function createSync(host) {
     hlsPreparationUntil = 0,
     hlsTimelinePending = false;
   let correctionSuppressionUntil = 0,
+    localSeekContext,
     lastControl;
 
   const hasLoadedMedia = snapshot =>
@@ -329,6 +330,14 @@ export function createSync(host) {
         const seekDeltaMs = (destination - player.currentTime()) * 1000;
         const frames = effectiveSyncMode === 'jumps' ? decodedFrames() : undefined;
         player.seek(destination);
+        localSeekContext =
+          eventName === 'sync-seek' &&
+          effectiveSyncMode === 'speed' &&
+          !sharedSeekPending &&
+          !paused &&
+          !state.waitingForReady
+            ? startKey()
+            : undefined;
         syncSeekPending = true;
         sharedSeekPending = false;
         if (effectiveSyncMode === 'jumps')
@@ -350,7 +359,23 @@ export function createSync(host) {
       (!player.seeking() || bufferedTarget || sharedSeekPending) &&
       Math.abs(alignTarget - currentTime) > seekThreshold
     ) {
-      align();
+      // After a local seek, currentTime can fall behind again while the picture keeps pace.
+      // A stale frame or a single frame at the destination cannot establish recovery.
+      const frame =
+        localSeekContext !== undefined &&
+        localSeekContext === startKey() &&
+        effectiveSyncMode === 'speed' &&
+        !sharedSeekPending &&
+        !paused &&
+        !state.waitingForReady &&
+        clockValid &&
+        !playerWaiting &&
+        !player.paused() &&
+        !player.seeking() &&
+        player.readyState() >= 3 &&
+        host.visibility() === 'visible' &&
+        presentationTiming.read?.(now(), { context: localSeekContext, clockRevision: timing.clockRevision });
+      if (!(frame?.valid && frame.alignedFrameSpanMs >= 250 && frame.ageMs <= 150)) align();
     }
     const postAlignTime = player.currentTime();
     const difference = alignTarget - postAlignTime;
@@ -476,6 +501,7 @@ export function createSync(host) {
     hlsPreparationUntil = 0;
     hlsTimelinePending = false;
     lastControl = undefined;
+    localSeekContext = undefined;
     presentationTiming.reset?.();
   }
 
@@ -516,6 +542,7 @@ export function createSync(host) {
   }
 
   function sharedSeek() {
+    localSeekContext = undefined;
     syncSeekPending = false;
     sharedSeekPending = true;
     jumpDriftCorrection.reset();

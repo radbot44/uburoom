@@ -208,6 +208,7 @@ const events = new Set([
   'clock-sample',
   'ratechange',
   'sync-seek',
+  'post-seek-frame',
   'sync-jump',
   'sync-mode',
   'sync-quality',
@@ -296,6 +297,7 @@ const numbers = new Set([
   'presentationErrorMs',
   'frameServerTime',
   'seekDeltaMs',
+  'seekSequence',
   'aheadMs',
   'socketCloseCode',
   'smoothedPresentationErrorMs',
@@ -418,6 +420,7 @@ function create({ now = Date.now, monotonic = () => performance.now(), soak = fa
     discardedSamples = 0,
     discardedFrames = 0,
     frameCursor = 0;
+  let seekTrace;
   function record(event, fields = {}) {
     if (!events.has(event)) return;
     const row = {
@@ -432,6 +435,21 @@ function create({ now = Date.now, monotonic = () => performance.now(), soak = fa
       frame = event === 'frame',
       bucket = frame ? buckets.frames : sample ? buckets.samples : buckets.events,
       limit = frame ? limits.frames : sample ? limits.samples : limits.events;
+    if (event === 'sync-seek' || event === 'sync-jump') {
+      seekTrace = { sequence: row.sequence, ms: row.ms, revision: row.timelineRevision, nextMs: 0 };
+    } else if (event === 'state-change' || event === 'emptied' || event === 'hls-anchor') {
+      seekTrace = undefined;
+    } else if (frame && seekTrace) {
+      const elapsedMs = row.ms - seekTrace.ms;
+      if (elapsedMs > 2000 || row.timelineRevision !== seekTrace.revision) {
+        seekTrace = undefined;
+      } else if (elapsedMs >= seekTrace.nextMs && row.frameDisplayMonoMs >= start + seekTrace.ms) {
+        // Retain three callbacks in the ordinary upload alongside the issuing seek.
+        record('post-seek-frame', { ...fields, elapsedMs, seekSequence: seekTrace.sequence });
+        if (elapsedMs >= 1000) seekTrace = undefined;
+        else seekTrace.nextMs = elapsedMs >= 500 ? 1000 : 500;
+      }
+    }
     if (frame && bucket.length === limit) {
       bucket[frameCursor] = row;
       frameCursor = (frameCursor + 1) % limit;
