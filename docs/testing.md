@@ -142,6 +142,23 @@ On 2026-11-21, a Docker build of `df1d266` passed Jellyfin 12.4.0 operator recov
 
 P5/P6 human check: watch together ~3 minutes, pause/resume/seek, background one tab ~10 seconds and return. Technical timing remains separate. Design authorization is not visual acceptance; neither permits deployment.
 
+### v0.8.0 source upgrade and rollback rehearsal
+
+On 2026-12-02, one disposable Windows source rehearsal tested the local `v0.8.0` tag as a candidate baseline for decision 4. The forward upgrade was refused and the matched rollback passed (B). Both checkouts reported application version `0.8.0`.
+
+| Build | Commit | Config example | SQLite schema |
+| --- | --- | --- | --- |
+| Local `v0.8.0` tag and rollback build | `e8a236bad3d5bb4a606549c02e124bd46fb09d20` | `v2zg` | 15 |
+| Reviewer target | `c62fb9ab12ea191d55c60dd61745533a37ac0c48` | `v2zi` | 16 |
+
+1. Installed dependencies from the lockfile with offline `npm ci` and Node.js 22.22.2. Seeded two local accounts, a synthetic linked Plex credential, a private room, two ordered queue entries, and a saved bookmark at 73.25 seconds using the baseline's account and room interfaces. The server listened on loopback and used a local folders source. Started the source launcher (`server/index.js --config <fixture-config>`), signed in through `/api/uburoom-accounts/sign-in`, and took the matched ZIP through the confirmed `POST /api/operator/backup` request. Its manifest declared schema 15 and every listed file passed its SHA-256 check. Stopped the server gracefully before switching revisions.
+2. Checked out the target in the same source directory, ran `npm ci`, then ran `npm start -- --config <fixture-config>` against the original stopped state. Startup exited 1 with `Unsupported pre-release database; review a manual state transfer before starting`. The database, config, key and TLS file hashes matched the baseline, SQLite still reported schema 15 and integrity `ok`, and startup released the database lock. A separate YAML validation probe rejected an old `uburoom:<subject>` operator selector. The main fixture used a Plex identity selector accepted by both config parsers so it reached the storage check. The target's setup restore endpoint returned HTTP 400 for the schema 15 ZIP, left the destination files absent and kept setup healthy.
+3. Checked the source directory back out at the tag, ran `npm ci`, and launched the old version against unused config, data and key paths. Exchanged the setup code and submitted the original ZIP through `POST /setup/api/restore`. Restore, HTTPS health and existing local-account sign-in returned HTTP 200. The restored SQLite database passed integrity checks at schema 15. The canonical account UUID, original key bytes, encrypted credential and its decrypted fixture value, YAML and TLS bytes, running settings, private room, both ordered queue entries and 73.25-second bookmark matched. Before backup and after rollback, operator settings returned 401 when signed out, 403 for a signed-in member and 200 for the operator. The saved room page exposed its name to the operator and withheld it from the member.
+
+At the target revision, `node --test --test-reporter=dot tests/backup.test.js tests/database.test.js tests/room-store.test.js` passed all 38 tests after `node scripts/new-dev-cert.js --if-missing` generated the disposable TLS fixtures. The first direct run skipped that setup and the process-kill test failed to read its certificate.
+
+This run covered the source launcher and the HTTP requests used by sign-in, backup and setup restore. Browser rendering, playback and resume on a decoded stream, Windows installer and portable packages, Docker, and live provider sign-in remain outside this result. A supported forward upgrade from schema 15 is still an open release gate. See [rollback instructions](upgrading.md#rollback).
+
 ---
 
 ## Outstanding M2 capability register

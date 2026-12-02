@@ -36,11 +36,15 @@ Copy media, uploaded library files and external certificates to the locations in
 
 ## Rollback
 
-Stop the newer server. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. This returns accounts, rooms, permissions, and sign-in state to the moment of backup. Review later access changes, including revoked accounts and sign-outs, before inviting viewers back.
+Stop the newer server and keep its files separately. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. For a ZIP, start the previous version with unused config, data, key and certificate paths and choose **Restore from a backup** in setup. For a manual backup, restore the matched files to their configured paths while the server is stopped.
+
+After startup, sign in with an existing account and check the saved settings, room, queue and playback position. A matched restore returns accounts, rooms, permissions and sign-in state to the moment of backup. Review later access changes, including revoked accounts and sign-outs, before inviting viewers back.
 
 ## Current storage contract
 
-This checkout expects SQLite schema **16**. Use the release notes for packaged versions. Startup checks an existing database before use and refuses an incompatible layout. Restoring an archive checks compatibility too. Never reset a database or generate another key to work around a startup error.
+This checkout expects SQLite schema **16**. The local `v0.8.0` tag uses schema **15**. This checkout rejects that tag's database at startup and its backup ZIP in setup. Keep the matched version and backup for recovery. An upgrade from that baseline needs a reviewed forward path before it can be supported. Configurations that use `uburoom:<subject>` in operator identities also fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
+
+Startup checks an existing database before use and refuses an incompatible layout. Restoring an archive checks compatibility too. Never reset a database or generate another key to work around a startup error.
 
 Writes use one direct SQLite connection with WAL, synchronous=NORMAL and foreign keys enabled. Short statements and transactions commit before successful responses; a storage failure must not report successful persistence. A process crash preserves acknowledged writes; sudden power loss can lose recent commits with synchronous=NORMAL. Graceful shutdown checkpoints with wal_checkpoint(TRUNCATE) before closing, returning the database to a single file.
 
