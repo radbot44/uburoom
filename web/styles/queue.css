@@ -41,6 +41,56 @@
     display: flex;
     align-items: center;
   }
+  /* The night a live room opened for, as one slim row at the top of the Queue panel. */
+  .queue-night {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-2) var(--space-4) var(--space-2) var(--space-12);
+    margin-bottom: var(--space-8);
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+    border-radius: var(--radius-8);
+    background: color-mix(in srgb, var(--primary) 6%, transparent);
+    min-height: calc(var(--watch-control-height) + var(--space-4));
+  }
+  .queue-night-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-14);
+    color: var(--text);
+  }
+  .queue-night .icon-button {
+    flex: none;
+  }
+  .queue-night .icon-button svg {
+    width: 18px;
+    height: 18px;
+  }
+  /* A Mystery lineup's hidden titles: one card with their count and runtime. */
+  .queue-mystery {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-8) var(--space-12);
+    margin-bottom: var(--space-8);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-8);
+    background: var(--elevated);
+  }
+  .queue-mystery strong {
+    font-size: var(--font-size-14);
+    color: var(--text);
+  }
+  .queue-mystery .hint {
+    font-size: var(--font-size-12);
+  }
+  .queue-night[hidden],
+  .queue-night .icon-button[hidden],
+  .queue-mystery[hidden] {
+    display: none;
+  }
   .queue-header {
     flex-wrap: wrap;
     gap: var(--watch-group-gap);

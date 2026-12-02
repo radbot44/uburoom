@@ -179,6 +179,8 @@ class Accounts {
         for (const id of unused) {
           repositories(this.db).history.deleteForUser(id);
           repositories(this.db).rooms.deleteRoomInvitesByUserId(id);
+          // A removed guest's agreement goes; a suggestion nobody else agrees with goes with it.
+          repositories(this.db).suggestions.removeAccount(id);
           repositories(this.db).accounts.deleteUsersById(id);
         }
       });
@@ -291,6 +293,8 @@ class Accounts {
       // A retry from either browser still finds what it already did.
       rooms.moveReceiptsOnMerge(survivor, retired);
       rooms.deleteReceiptsByActorId(retired);
+      // One agreement per suggestion survives; nobody votes twice.
+      repos.suggestions.mergeSupporters(survivor, retired);
       repos.history.updateUserIdOnMerge(survivor, retired);
       rooms.copyRoomInviteBlocksOnMerge('user:' + survivor, 'user:' + retired);
       rooms.deleteRoomInviteBlocksBySubject('user:' + retired);

@@ -19,7 +19,8 @@ class QueueRepo {
       "SELECT COUNT(*) AS count FROM watch_queue_entries WHERE roomId = ? AND state = 'pending'",
     );
     this.statements.insertQueueEntries = db.prepare(`
-        INSERT INTO watch_queue_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO watch_queue_entries(id,roomId,state,rank,serverId,mediaId,type,title,parentTitle,grandparentTitle,thumb,duration,position,outcome,provenance,createdAt,startedAt,endedAt,updatedAt)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       `);
     this.statements.listPending = db.prepare(
       "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'pending' ORDER BY rank ASC",
@@ -62,6 +63,10 @@ class QueueRepo {
           SET rank = rank - 1, updatedAt = ?
           WHERE roomId = ? AND state = 'pending' AND rank > ?
         `);
+    // An occurrence's accepted start reveals it once (server/room-mystery.js).
+    this.statements.reveal = db.prepare(
+      'UPDATE watch_queue_entries SET revealedAt=? WHERE id=? AND revealedAt IS NULL',
+    );
     this.statements.startEntry = db.prepare(`
         UPDATE watch_queue_entries
         SET state = 'current', rank = NULL, startedAt = ?, updatedAt = ?
@@ -159,6 +164,9 @@ class QueueRepo {
   }
   findEntry(...values) {
     return this.statements.findEntry.get(...values);
+  }
+  reveal(id, at) {
+    return this.statements.reveal.run(at, id);
   }
   findCurrent(...values) {
     return this.statements.findCurrent.get(...values);

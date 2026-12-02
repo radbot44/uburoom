@@ -42,6 +42,7 @@ class RoomsRepo {
     this.statements.updateRoomsSetKeepEmptyById = db.prepare('UPDATE watch_rooms SET keepEmpty=? WHERE id=?');
     this.statements.updateRoomsSetMaxMembersById = db.prepare('UPDATE watch_rooms SET maxMembers=? WHERE id=?');
     this.statements.setPauseOnBuffering = db.prepare('UPDATE watch_rooms SET pauseOnBuffering=? WHERE id=?');
+    this.statements.setMystery = db.prepare('UPDATE watch_rooms SET mystery=? WHERE id=?');
     this.statements.updateRoomsSetAutoplayById = db.prepare('UPDATE watch_rooms SET autoplay=? WHERE id=?');
     this.statements.listHosts = db.prepare('SELECT userId FROM watch_room_hosts WHERE roomId=?');
     this.statements.deleteRoomHostsByRoomIdUserId = db.prepare(
@@ -110,7 +111,7 @@ class RoomsRepo {
       "UPDATE watch_rooms SET name='Room',slug='room',keepEmpty=1 WHERE id=?",
     );
     this.statements.resetRoom = db.prepare(
-      "UPDATE watch_rooms SET bookmark=NULL,checkpointRevision=checkpointRevision+1,queueRevision=queueRevision+1,revision=revision+1,autoplay=1,liveState=NULL,maxMembers=NULL,pauseOnBuffering=NULL,permissions=?,name=?,visibility='public',inviteCode=?,allowGuests=0 WHERE id=?",
+      "UPDATE watch_rooms SET bookmark=NULL,checkpointRevision=checkpointRevision+1,queueRevision=queueRevision+1,revision=revision+1,autoplay=1,liveState=NULL,maxMembers=NULL,pauseOnBuffering=NULL,mystery=0,permissions=?,name=?,visibility='public',inviteCode=?,allowGuests=0 WHERE id=?",
     );
     this.statements.saveLiveState = db.prepare('UPDATE watch_rooms SET liveState=? WHERE id=?');
     this.statements.findRoomEventsById = db.prepare('SELECT * FROM watch_room_events WHERE id=?');
@@ -121,9 +122,9 @@ class RoomsRepo {
       'SELECT 1 FROM watch_room_events WHERE roomId=? AND end>? LIMIT 1',
     );
     this.statements.insertRoomEvents =
-      db.prepare(`INSERT INTO watch_room_events(id,roomId,creatorId,title,description,start,end,timeZone,state,createdAt,updatedAt,discord) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+      db.prepare(`INSERT INTO watch_room_events(id,roomId,creatorId,title,description,start,end,timeZone,state,createdAt,updatedAt,discord,mystery) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET title=excluded.title,description=excluded.description,start=excluded.start,end=excluded.end,timeZone=excluded.timeZone,
-      state=excluded.state,updatedAt=excluded.updatedAt,discord=excluded.discord`);
+      state=excluded.state,updatedAt=excluded.updatedAt,discord=excluded.discord,mystery=excluded.mystery`);
     this.statements.deleteRoomEventsById = db.prepare('DELETE FROM watch_room_events WHERE id=?');
     this.statements.listRoomEventsByEndState = db.prepare(
       "SELECT * FROM watch_room_events WHERE end>? AND state='scheduled' ORDER BY start,id",
@@ -331,6 +332,9 @@ class RoomsRepo {
   }
   setPauseOnBuffering(value, roomId) {
     this.statements.setPauseOnBuffering.run(value, roomId);
+  }
+  setMystery(value, roomId) {
+    this.statements.setMystery.run(value, roomId);
   }
   saveLiveState(...values) {
     return this.statements.saveLiveState.run(...values);

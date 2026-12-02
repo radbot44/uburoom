@@ -251,6 +251,15 @@
                   </div>
                   <ol id="lounge-lineup" class="lounge-lineup"></ol>
                   <p id="lounge-empty" class="hint" hidden>Nothing in the lineup yet.</p>
+                  <section
+                    id="lounge-suggestions"
+                    class="lounge-suggestions"
+                    aria-labelledby="lounge-suggestions-label"
+                    hidden
+                  >
+                    <h3 id="lounge-suggestions-label">Suggestions</h3>
+                    <ol id="lounge-suggestion-list" class="lounge-lineup"></ol>
+                  </section>
                   <div class="lounge-actions">
                     <button id="lounge-open" class="primary" type="button" hidden>Open room</button
                     ><button id="lounge-browse" class="quiet" type="button" hidden>Add media</button
@@ -2383,6 +2392,36 @@
             <label for="event-room">Room</label
             ><select id="event-room"></select>
           </div>
+          <details id="event-room-options" class="event-room-options" hidden>
+            <summary>Room options</summary>
+            <div class="dialog-field">
+              <label for="event-host-search">Hosts</label
+              ><input
+                id="event-host-search"
+                class="room-person-search"
+                type="search"
+                autocomplete="off"
+                placeholder="Search by name"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="event-host-results"
+              />
+              <div
+                id="event-host-results"
+                class="room-person-results"
+                role="listbox"
+                aria-label="People matching your search"
+              ></div>
+              <p id="event-host-status" class="hint" role="status"></p>
+              <ul id="event-host-list" class="event-host-list" aria-label="Hosts"></ul>
+            </div>
+            <label class="watch-switch-label" id="event-guests-row" hidden
+              ><input id="event-allow-guests" type="checkbox" role="switch" class="watch-switch" /><span
+                >Allow guests</span
+              ></label
+            >
+          </details>
           <div class="event-lineup dialog-field" id="event-lineup" hidden>
             <div class="dialog-field-header">
               <label id="event-lineup-label">Lineup</label><span id="event-lineup-note" class="hint"></span>
@@ -2471,6 +2510,24 @@
               <label for="event-custom-duration">Custom duration</label
               ><select id="event-custom-duration" aria-label="Custom duration"></select>
             </div>
+          </div>
+          <div class="event-mystery dialog-field">
+            <label class="watch-switch-label"
+              ><input
+                id="event-mystery"
+                type="checkbox"
+                role="switch"
+                class="watch-switch"
+                aria-describedby="event-mystery-hint"
+              /><span>Mystery night</span></label
+            >
+            <p id="event-mystery-hint" class="hint">
+              Guests see a count and runtime, not titles. Each title shows when it starts.
+            </p>
+            <p id="event-mystery-warning" class="event-mystery-warning" hidden>
+              <span>Guests can already see this room’s lineup.</span
+              ><button id="event-mystery-new-room" class="quiet" type="button">Use a new room</button>
+            </p>
           </div>
           <label class="event-discord-row form-checkbox" id="event-discord-row" hidden
             ><input id="event-discord" type="checkbox" checked /><span>Post to Discord</span></label
@@ -2654,6 +2711,21 @@
                     role="switch"
                     class="watch-switch"
                     aria-describedby="room-keep-hint"
+                  />
+                </div>
+                <div class="settings-row" id="room-mystery-row" hidden>
+                  <div>
+                    <label for="room-mystery">Mystery lineup</label>
+                    <p id="room-mystery-hint" class="hint">
+                      Guests see a count and runtime, not titles. Each title shows when it starts.
+                    </p>
+                  </div>
+                  <input
+                    id="room-mystery"
+                    type="checkbox"
+                    role="switch"
+                    class="watch-switch"
+                    aria-describedby="room-mystery-hint"
                   />
                 </div>
               </div>

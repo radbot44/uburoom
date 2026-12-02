@@ -128,6 +128,9 @@ const QUEUE_ACTIONS = [
   'shuffle',
 ];
 const HISTORY_ACTIONS = ['clear', 'replay', 'goBack'];
+// A closed room's lounge takes suggestions and agreement from anyone who may see the room, not only
+// its hosts; the command checks the room's grant itself (server/room/queue-commands.js).
+const LOUNGE_ACTIONS = new Set(['suggest', 'suggestion.agree']);
 const LIBRARY_QUERY = [
   'section',
   'parent',
@@ -496,9 +499,11 @@ function watchOperations({
       const journal = watch.journal(room);
       if (journal) {
         const visible = entry => !entry.audience || hub.authorize(auth.actor, room, entry.audience).ok;
+        const hidden = watch.roomState.mystery.hiddenFor(room.roomId, auth.actor, { room });
         const audienceKey = [
           hub.authorize(auth.actor, room, 'kickParticipants').ok ? 1 : 0,
           hub.authorize(auth.actor, room, 'roomSettings').ok ? 1 : 0,
+          hidden ? 1 : 0,
         ].join(':');
         const reset =
           wantJournal.full || wantJournal.journalId !== journal.journalId || wantJournal.audienceKey !== audienceKey;
@@ -507,7 +512,9 @@ function watchOperations({
           journalId: journal.journalId,
           full: delta.full,
           head: journal.head,
-          entries: delta.entries.filter(visible),
+          entries: delta.entries
+            .filter(visible)
+            .map(entry => (hidden ? watch.roomState.mystery.journalEntry(room.roomId, entry) : entry)),
           removed: delta.removed.filter(visible).map(entry => entry.seq),
           audienceKey,
         };
@@ -913,17 +920,24 @@ function watchOperations({
   async function queued(kind, write, { auth, current, roomId, args }) {
     if (auth.actor.guestRoomId && auth.actor.guestRoomId !== roomId)
       return result(403, { error: 'Room unavailable or private' });
-    await savedRoom(roomId, auth, current);
+    const lounge = write && kind === 'queue' && LOUNGE_ACTIONS.has(args.action);
+    if (lounge) await watch.roomState.eligible(auth.actor, current);
+    else await savedRoom(roomId, auth, current);
     if (!(await current())) return result(403, { error: 'Room access changed' });
     const room = watch.rooms.get(roomId);
-    if (write && auth.actor.guestRoomId && !room) return result(403, { error: 'Room unavailable or private' });
+    if (write && !lounge && auth.actor.guestRoomId && !room)
+      return result(403, { error: 'Room unavailable or private' });
     if (room && !(await watch.canView(room, auth.actor))) return result(403, { error: 'Room unavailable or private' });
     if (!write) {
       const page = { offset: Number(args.offset || 0), limit: Number(args.limit || 50) };
-      return result(
-        200,
-        kind === 'queue' ? watch.roomState.queue.list(roomId, page) : watch.roomState.queue.history(roomId, page),
-      );
+      const mystery = watch.roomState.mystery,
+        hidden = mystery.hiddenFor(roomId, auth.actor, { room });
+      if (kind === 'queue') {
+        const value = watch.roomState.queue.list(roomId, page);
+        return result(200, hidden ? mystery.queuePage(roomId, value) : value);
+      }
+      const value = watch.roomState.queue.history(roomId, page);
+      return result(200, hidden ? mystery.historyPage(value) : value);
     }
     if (!throttle('room-queue:' + auth.actor.userId, 60)) return result(429, { error: 'Too many queue operations' });
     if (!(kind === 'queue' ? QUEUE_ACTIONS : HISTORY_ACTIONS).includes(args.action))
@@ -993,6 +1007,20 @@ function watchOperations({
         return result(429, { error: 'Too many event changes. Try again shortly.' });
       return result(200, await watch.events.schedule(auth.actor, args, current));
     },
+    // People a new room's draft can name as hosts: whoever may schedule searches the same directory
+    // the room's Settings dialog does, for a room they would lead.
+    async 'events.people'({ auth, current, args }) {
+      if (!watch.events) return result(404, { error: 'Events are unavailable' });
+      if (!throttle('room-people:' + auth.actor.userId, 120)) return result(429, { error: 'Too many searches' });
+      await watch.roomState.eligible(auth.actor, current);
+      if (!watch.events.canSchedule(auth.actor))
+        return result(403, { error: 'Scheduling events is limited on this server.' });
+      const found = await hub.directory.search(String(args.q || ''), {
+        creatorId: watch.roomState.store.account(auth.actor.userId),
+      });
+      if (!(await current())) return result(403, { error: 'Room access changed' });
+      return result(200, found);
+    },
     // A closed room as someone waiting in it sees it (the lounge). Reads only local state.
     async 'room.staged'({ auth, current, roomId, args }) {
       if (!watch.events) return result(404, { error: 'Events are unavailable' });
@@ -1003,8 +1031,12 @@ function watchOperations({
       if (!(await current())) return result(403, { error: 'Room access changed' });
       return result(200, value);
     },
-    'room.reopen': async ({ auth, current, roomId }) =>
-      result(200, { id: await watch.roomState.reopen(roomId, auth.actor, current) }),
+    async 'room.reopen'({ auth, current, roomId, args }) {
+      const eventKey = args?.eventKey;
+      if (eventKey !== undefined && (typeof eventKey !== 'string' || !UUID.test(eventKey)))
+        return result(400, { error: 'Choose a watch night' });
+      return result(200, { id: await watch.roomState.reopen(roomId, auth.actor, current, { eventKey }) });
+    },
     async 'room.close'({ auth, current, roomId, args }) {
       const room = watch.rooms.get(roomId);
       if (!room) return result(403, { error: 'Room unavailable or private' });

@@ -109,7 +109,7 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
         const openBtn = textButton(
           'Open room',
           undefined,
-          button => guarded(button, () => reopen(current().roomId)),
+          button => guarded(button, () => reopen(current().roomId, current().key)),
           'quiet',
         );
         // Before the room opens, its lounge shows the night's lineup; hosts stage it there.

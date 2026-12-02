@@ -60,6 +60,7 @@ const CALLS = Object.freeze({
   'rooms.create': { write: true },
   'events.list': {},
   'events.schedule': { write: true },
+  'events.people': {},
   'room.staged': { room: true },
   'room.reopen': { room: true, write: true },
   'room.close': { room: true, write: true },

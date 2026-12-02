@@ -386,7 +386,7 @@ test(
     let view = (await staged(guest, roomId)).body;
     assert.equal(view.night.key, second.eventKey, 'the next night');
     assert.equal(view.lineup.items.length, 1);
-    assert.deepEqual(view.capabilities, { stage: false, open: false, schedule: false });
+    assert.deepEqual(view.capabilities, { suggest: true, curate: false, stage: false, open: false, schedule: false });
     assert.equal(view.night.invite, undefined, 'only managers get the invite');
     db.prepare('UPDATE watch_room_events SET start=? WHERE id=?').run(
       new Date(Date.now() - 60000).toISOString(),
@@ -397,7 +397,7 @@ test(
     assert.equal(view.night.live, true);
     assert.equal((await staged(guest, roomId, { eventKey: second.eventKey })).body.night.key, second.eventKey);
     const hostView = (await staged(host, roomId)).body;
-    assert.deepEqual(hostView.capabilities, { stage: true, open: true, schedule: true });
+    assert.deepEqual(hostView.capabilities, { suggest: true, curate: true, stage: true, open: true, schedule: true });
     assert.equal(hostView.nights.length, 2);
 
     // All hosts gives no say over a closed room.
@@ -1068,6 +1068,45 @@ async function command(client, id, viewer, action, args) {
   assert.equal(applied.status, 200, JSON.stringify(applied.body));
   return applied;
 }
+
+test('suggestions keep a closed room and survive a restart, readable from its lounge', tls, async t => {
+  const f = await fixture(t, true);
+  let creator = await f.login('host');
+  const id = (await creator.call('/api/watch/rooms', { name: 'Suggested night' })).body.id,
+    route = '/api/watch/rooms/' + id,
+    viewer = randomUUID();
+  const state = (await creator.call(route + '?viewer=' + viewer)).body;
+  const item = { serverId: 'local-demo', mediaId: 'demo', type: 'movie', title: 'Demo', duration: 60 };
+  const suggested = await creator.call(route + '/queue', { action: 'suggest', item });
+  assert.equal(suggested.status, 200, JSON.stringify(suggested.body));
+  assert.equal(suggested.body.status, 'applied');
+  await creator.call(route + '/close', { epoch: state.epoch });
+  const roomState = () => f.app.watch.roomState;
+  assert.equal(roomState().reason(roomState().store.get(id)), 'Suggestions pending');
+  await f.restart();
+  await roomState().deleteEmpty(id);
+  assert.ok(roomState().store.get(id), 'A room with suggestions waiting is kept');
+  creator = await f.login('host');
+  const guest = await f.login('guest');
+  const lounge = (await creator.call(route + '/staged', { watch: true })).body;
+  assert.equal(lounge.suggestions.length, 1);
+  assert.deepEqual(lounge.suggestions[0].supporters, ['Demo host']);
+  assert.equal(lounge.suggestions[0].agreed, true);
+  assert.deepEqual(
+    { suggest: lounge.capabilities.suggest, curate: lounge.capabilities.curate },
+    { suggest: true, curate: true },
+  );
+  const seen = (await guest.call(route + '/staged')).body;
+  assert.equal(seen.capabilities.curate, false, 'Only managers accept or dismiss');
+  assert.equal(seen.suggestions[0].agreed, false);
+  const agreed = await guest.call(route + '/queue', {
+    action: 'suggestion.agree',
+    suggestionId: seen.suggestions[0].id,
+    agree: true,
+  });
+  assert.equal(agreed.status, 200, JSON.stringify(agreed.body));
+  assert.equal((await guest.call(route + '/staged')).body.suggestions[0].supporters.length, 2);
+});
 
 test('reopen is authorized, and the join that follows it admits only a valid viewer', tls, async t => {
   const f = await fixture(t),

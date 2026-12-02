@@ -158,6 +158,10 @@ function event(a, action) {
       if (typeof a.discord !== 'boolean') throw new Error('Choose whether to post to Discord');
       args.discord = a.discord;
     }
+    if (a.mystery !== undefined) {
+      if (typeof a.mystery !== 'boolean') throw new Error('Choose whether this is a Mystery night');
+      args.mystery = a.mystery;
+    }
   }
   return args;
 }
@@ -538,14 +542,12 @@ const COMMANDS = Object.freeze({
     scope: 'room',
     capability: 'suggestMedia',
     roomLocal: true,
-    liveOnly: true,
     args: suggestItem,
   },
   'queue.suggestion.accept': {
     scope: 'room',
     capability: 'addQueue',
     loadsFirstItem: true,
-    liveOnly: true,
     args: suggestion,
   },
   'queue.suggestion.playNow': {
@@ -559,14 +561,12 @@ const COMMANDS = Object.freeze({
     scope: 'room',
     capability: 'addQueue',
     roomLocal: true,
-    liveOnly: true,
     args: suggestion,
   },
   'queue.suggestion.agree': {
     scope: 'room',
     capability: 'suggestMedia',
     roomLocal: true,
-    liveOnly: true,
     args: suggestionAgreement,
   },
   'queue.playNow': {

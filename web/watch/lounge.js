@@ -7,7 +7,9 @@ import { store } from './store.js';
 
 /* A closed room's lounge (docs/ui-behavior.md "Watch nights"): whoever arrives for its watch
    night waits here, sees the night and its lineup, and joins as soon as a host opens the room.
-   Its hosts stage the lineup from the library and open the room. No player, no playback. */
+   Its hosts stage the lineup from the library and open the room; anyone the room lets suggest
+   suggests and agrees from the library, and its hosts accept or dismiss. Under Mystery everyone
+   else sees the hidden titles as one summary card. No player, no playback. */
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 // setTimeout's longest wait; a later boundary is checked again when this one fires.
 const LONGEST_WAIT = 2 ** 31 - 1;
@@ -15,6 +17,8 @@ const LONGEST_WAIT = 2 ** 31 - 1;
 export function mount(host, deps) {
   const section = $('lounge'),
     list = $('lounge-lineup'),
+    suggestionsSection = $('lounge-suggestions'),
+    suggestionList = $('lounge-suggestion-list'),
     runtime = $('lounge-runtime'),
     empty = $('lounge-empty'),
     openButton = $('lounge-open'),
@@ -112,6 +116,7 @@ export function mount(host, deps) {
     store.lobby.lounge = undefined;
     section.hidden = true;
     uburoomControls.reconcileList(list, [], { key: item => item.id, create: createRow, patch: patchRow });
+    uburoomControls.reconcileList(suggestionList, [], suggestionRows);
     deps.library.refreshSuggestions();
   }
   /** Back to the lobby, telling the server this tab stopped watching. */
@@ -189,6 +194,19 @@ export function mount(host, deps) {
       row.className = 'lounge-more hint';
       return { el: row, refs: {} };
     }
+    // Hidden titles collapse into one card: how many, and for how long.
+    if (entry.item.mystery) {
+      row.className = 'lounge-item lounge-mystery';
+      const copy = document.createElement('div'),
+        name = document.createElement('strong'),
+        detail = document.createElement('span');
+      copy.className = 'lounge-item-copy';
+      detail.className = 'hint';
+      name.textContent = 'Mystery lineup';
+      copy.append(name, detail);
+      row.append(uburoomIcons.icon(document, 'sparkles'), copy);
+      return { el: row, refs: { detail } };
+    }
     row.className = 'lounge-item';
     const copy = document.createElement('div'),
       name = document.createElement('strong'),
@@ -223,6 +241,14 @@ export function mount(host, deps) {
   };
   function patchRow({ el, item, refs }) {
     if (item.more) return setText(el, '+' + item.more + ' more');
+    if (item.mystery)
+      return setText(
+        refs.detail,
+        item.mystery.count +
+          (item.mystery.count === 1 ? ' title' : ' titles') +
+          (item.mystery.runtime ? ' · ' + minutes(item.mystery.runtime) : '') +
+          ' · Each shows when it starts',
+      );
     setText(refs.name, item.title);
     setText(
       refs.detail,
@@ -242,6 +268,53 @@ export function mount(host, deps) {
     setLabel(refs.down, 'Move ' + item.title + ' down');
     setLabel(refs.remove, 'Remove ' + item.title);
   }
+  const suggestionRows = {
+    key: item => item.id,
+    create(entry) {
+      const row = document.createElement('li');
+      row.className = 'lounge-item';
+      const copy = document.createElement('div'),
+        name = document.createElement('strong'),
+        detail = document.createElement('span'),
+        actions = document.createElement('div');
+      copy.className = 'lounge-item-copy';
+      detail.className = 'hint';
+      actions.className = 'lounge-item-actions';
+      const current = () => entry.item;
+      const agree = iconButton('Agree', 'thumb-up', () =>
+          suggestion({ action: 'suggestion.agree', suggestionId: current().id, agree: !current().agreed }),
+        ),
+        accept = iconButton('Add to lineup', 'playlist-add', () =>
+          suggestion({ action: 'suggestion.accept', suggestionId: current().id }),
+        ),
+        dismiss = iconButton('Dismiss', 'x', () =>
+          suggestion({ action: 'suggestion.dismiss', suggestionId: current().id }),
+        );
+      actions.append(agree, accept, dismiss);
+      copy.append(name, detail);
+      row.append(copy, actions);
+      return { el: row, refs: { name, detail, agree, accept, dismiss } };
+    },
+    patch({ item, refs }) {
+      const title = item.item.title || 'Untitled';
+      setText(refs.name, title);
+      setText(
+        refs.detail,
+        [item.item.grandparentTitle, 'Suggested by ' + item.supporters.join(', ')].filter(Boolean).join(' · '),
+      );
+      refs.agree.hidden = !item.canSuggest;
+      refs.agree.setAttribute('aria-pressed', String(!!item.agreed));
+      setLabel(
+        refs.agree,
+        item.agreed
+          ? (item.supporters.length === 1 ? 'Withdraw suggestion of ' : 'Stop agreeing with ') + title
+          : 'Agree with suggesting ' + title,
+      );
+      refs.accept.hidden = refs.dismiss.hidden = !item.canCurate;
+      setLabel(refs.accept, 'Add ' + title + ' to the lineup');
+      setLabel(refs.dismiss, 'Dismiss ' + title);
+    },
+  };
   /**
    * Draws the lounge into the empty stage. Returns whether it did, so the lobby leaves the
    * stage's title and hint alone while someone waits.
@@ -261,16 +334,32 @@ export function mount(host, deps) {
       ' · ' +
       (can.open ? 'Open the room when everyone’s ready' : 'Waiting for host');
     const items = view.lineup.items,
-      pending = items.filter(item => !item.current).length;
+      pending = items.filter(item => !item.current).length,
+      hidden = view.lineup.mystery;
     let rank = 0;
     const rows = items.map(item => ({ ...item, rank: item.current ? -1 : rank++, pending, stage: can.stage }));
-    if (view.lineup.total > items.length) rows.push({ id: 'more', more: view.lineup.total - items.length });
+    if (hidden?.count) rows.push({ id: 'mystery', mystery: hidden });
+    else if (view.lineup.total > items.length) rows.push({ id: 'more', more: view.lineup.total - items.length });
     uburoomControls.reconcileList(list, rows, { key: item => item.id, create: createRow, patch: patchRow });
-    empty.hidden = items.length > 0;
+    empty.hidden = rows.length > 0;
     empty.textContent = can.stage ? 'Nothing in the lineup yet. Add media to stage it.' : 'Nothing in the lineup yet.';
-    runtime.textContent = items.length
-      ? view.lineup.total + (view.lineup.total === 1 ? ' video' : ' videos') + ' · ' + minutes(view.lineup.runtime)
-      : '';
+    // The Mystery card already says how many and how long.
+    runtime.textContent =
+      view.lineup.total && !hidden?.count
+        ? view.lineup.total +
+          (view.lineup.total === 1 ? ' video' : ' videos') +
+          ' · ' +
+          minutes(view.lineup.runtime) +
+          // Its curators see the whole lineup and are reminded who doesn't.
+          (view.mystery?.active && !view.mystery.hidden ? ' · Mystery for guests' : '')
+        : '';
+    const suggestions = (view.suggestions || []).map(entry => ({
+      ...entry,
+      canSuggest: can.suggest,
+      canCurate: can.curate,
+    }));
+    uburoomControls.reconcileList(suggestionList, suggestions, suggestionRows);
+    suggestionsSection.hidden = !suggestions.length;
     openButton.hidden = !can.open;
     browseButton.hidden = !can.stage;
     section.hidden = false;
@@ -281,11 +370,48 @@ export function mount(host, deps) {
     return true;
   }
 
-  /** What the library treats as the room while a host stages a closed one: adding queues, Play stages first. */
+  /**
+   * What the library treats as the room while someone waits in a closed one: a host stages it (adding
+   * queues, Play puts a video first); anyone the room lets suggest suggests and agrees.
+   */
   function player() {
     const lounge = store.lobby.lounge;
-    if (!lounge?.view.capabilities.stage || store.room.selected) return undefined;
-    return { id: lounge.roomId, durable: true, staging: true, capabilities: { addQueue: true }, suggestions: [] };
+    if (!lounge || store.room.selected) return undefined;
+    const can = lounge.view.capabilities;
+    if (!can.stage && !can.suggest) return undefined;
+    return {
+      id: lounge.roomId,
+      durable: true,
+      staging: !!can.stage,
+      capabilities: { addQueue: !!can.stage, suggestMedia: !!can.suggest },
+      suggestions: lounge.view.suggestions || [],
+    };
+  }
+  /** A suggestion, agreement, acceptance or dismissal in the closed room. */
+  async function suggestion(args) {
+    const result = await queueCommand(args, { timeoutMs: 35000 });
+    if (result?.status && result.status !== 'applied') throw new Error(result.message || 'Try again.');
+    return result;
+  }
+  /** Stages every episode of a show or a season. */
+  async function bulk(item, trigger) {
+    try {
+      const result = await queueCommand(
+        {
+          action: 'bulk',
+          type: item.type,
+          mediaId: String(item.id),
+          ...(item.serverId ? { serverId: item.serverId } : {}),
+          unfinished: false,
+          includeSpecials: false,
+        },
+        { timeoutMs: 35000 },
+      );
+      if (result?.status && result.status !== 'applied') throw new Error(result.message || 'Try again.');
+      if (trigger) popover(trigger, { text: 'Added the episodes to the lineup.', state: 'success' });
+    } catch (error) {
+      if (trigger) popover(trigger, { text: error.message, state: 'error' });
+    }
   }
   /** Adds a library video to the staged lineup, or puts it first. */
   async function stage(item, { first = false, trigger } = {}) {
@@ -301,7 +427,13 @@ export function mount(host, deps) {
       void guarded(openButton, async () => {
         const lounge = store.lobby.lounge;
         if (!lounge) return;
-        const opened = await deps.call('room.reopen', { roomId: lounge.roomId }, { timeoutMs: 35000 });
+        // Opening for the night this lounge shows keeps that night's Mystery in the live room.
+        const eventKey = lounge.eventKey || lounge.view.night?.key;
+        const opened = await deps.call(
+          'room.reopen',
+          { roomId: lounge.roomId, args: eventKey ? { eventKey } : {} },
+          { timeoutMs: 35000 },
+        );
         await deps.selectRoom(opened.id);
         if (store.room.selected === opened.id) close();
       }),
@@ -310,6 +442,6 @@ export function mount(host, deps) {
   backButton.addEventListener('click', () => leave());
 
   return {
-    lounge: { enter, resolve, receive, rewatch, render, player, stage, leave, close },
+    lounge: { enter, resolve, receive, rewatch, render, player, stage, suggestion, bulk, leave, close },
   };
 }

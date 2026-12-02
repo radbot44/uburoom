@@ -361,6 +361,92 @@
     width: 18px;
     height: 18px;
   }
+  .lounge-item-actions .icon-button[aria-pressed='true'] {
+    color: var(--accent-text);
+  }
+  /* Hidden titles as one card: how many and for how long, never which. */
+  .lounge-mystery {
+    border-style: dashed;
+  }
+  .lounge-mystery > svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    color: var(--accent-text);
+  }
+  .lounge-suggestions {
+    margin-top: var(--space-12);
+  }
+  .lounge-suggestions[hidden] {
+    display: none;
+  }
+  .lounge-suggestions h3 {
+    margin: 0;
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    color: var(--chrome-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  /* The scheduler's room options and Mystery switch. */
+  .event-room-options {
+    margin-bottom: var(--space-12);
+  }
+  .event-room-options[hidden],
+  .event-mystery-warning[hidden],
+  #event-guests-row[hidden] {
+    display: none;
+  }
+  .event-room-options > summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: var(--font-size-14);
+    min-height: var(--watch-control-height);
+    display: flex;
+    align-items: center;
+  }
+  .event-room-options[open] > summary {
+    margin-bottom: var(--space-8);
+  }
+  .event-host-list {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-4);
+  }
+  .event-host-list:empty {
+    display: none;
+  }
+  .event-host-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-10);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-8);
+    min-width: 0;
+  }
+  .event-host-list li > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .event-mystery .hint {
+    margin: var(--space-4) 0 0;
+    font-size: var(--font-size-12);
+  }
+  .event-mystery-warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-4) var(--space-8);
+    margin: var(--space-6) 0 0;
+    font-size: var(--font-size-12);
+    color: var(--warning);
+  }
   @media (max-width: 620px) {
     /* Three lobby buttons fit one row only when Schedule collapses to its icon. */
     .lobby-schedule .lobby-schedule-label {

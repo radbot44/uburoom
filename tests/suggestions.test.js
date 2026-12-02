@@ -12,6 +12,9 @@ const { validate } = require('../shared/room-protocol.mjs');
 const { watchOperations } = require('../server/watch-operations');
 const { wireRooms } = require('./helpers/live-room');
 
+// The room's durable suggestions, as stored (server/room-suggestions.js).
+const suggestionsOf = f => f.watch.roomState.suggestions.list(f.roomId);
+
 async function fixture(t, { config = {}, plexOverrides = {} } = {}) {
   let now = 1000000;
   const clock = { now: () => now, advance: ms => (now += ms) };
@@ -88,7 +91,7 @@ async function fixture(t, { config = {}, plexOverrides = {} } = {}) {
   return { clock, registry, hub, watch, room, roomId, host, viewer, other, guest, catalog, plex };
 }
 
-test('viewers and guests can suggest on live rooms, projecting onto the v2 room lane and rejecting closed rooms', async t => {
+test('viewers and guests can suggest, projecting onto the v2 room lane; suggestions outlive the room closing', async t => {
   const f = await fixture(t);
   const viewerView = f.watch.view(f.room, f.viewer, f.viewer.watchViewerId);
   const guestView = f.watch.view(f.room, f.guest, f.guest.watchViewerId);
@@ -118,14 +121,18 @@ test('viewers and guests can suggest on live rooms, projecting onto the v2 room 
   assert.equal(viewerLane.suggestions, undefined);
   assert.equal(f.watch.roomState.queue.pending(f.roomId).length, 0);
 
-  // Saved/closed rooms reject ephemeral suggestions cleanly.
+  // Suggestions are durable: closing keeps them, and a closed room's lounge takes new ones.
   await f.watch.remove(f.roomId);
   const closedRes = await f.hub.dispatch(f.host, {
     roomId: f.roomId,
     action: 'queue.suggest',
     args: { item: { id: '102' } },
   });
-  assert.equal(closedRes.status, 'unavailable');
+  assert.equal(closedRes.status, 'applied', closedRes.message);
+  assert.deepEqual(
+    suggestionsOf(f).map(entry => entry.item.mediaId),
+    ['101', '102'],
+  );
 });
 
 test('permissions, duplicates, serverId spoofing, per-viewer/room bounds, dismiss, and agreement are enforced', async t => {
@@ -180,7 +187,7 @@ test('permissions, duplicates, serverId spoofing, per-viewer/room bounds, dismis
   assert.equal(dupSug.status, 'applied', dupSug.message);
   assert.equal(dupSug.suggestion.id, s1.suggestion.id);
   assert.deepEqual(dupSug.suggestion.supporters, ['Viewer', 'Guest']);
-  assert.equal(f.room.suggestions.length, 2);
+  assert.equal(suggestionsOf(f).length, 2);
 
   const overPerViewer = await f.hub.dispatch(f.viewer, {
     roomId: f.roomId,
@@ -233,7 +240,7 @@ test('permissions, duplicates, serverId spoofing, per-viewer/room bounds, dismis
   assert.equal(guestLeaves.status, 'applied');
   assert.equal(guestLeaves.suggestion, undefined);
   assert.deepEqual(
-    f.room.suggestions.map(entry => entry.id),
+    suggestionsOf(f).map(entry => entry.id),
     [s2.suggestion.id, s3.suggestion.id],
   );
   const otherAgrees = await agree(f.other, s3.suggestion.id, true);
@@ -264,7 +271,7 @@ test('permissions, duplicates, serverId spoofing, per-viewer/room bounds, dismis
     args: { suggestionId: s3.suggestion.id },
   });
   assert.equal(dismissed.status, 'applied');
-  assert.equal(f.room.suggestions.length, 1);
+  assert.equal(suggestionsOf(f).length, 1);
 });
 
 test('playing a suggestion loads it for everyone and settles it', async t => {
@@ -284,7 +291,7 @@ test('playing a suggestion loads it for everyone and settles it', async t => {
   });
   assert.equal(played.status, 'applied', played.message);
   assert.equal(f.room.media.id, '101');
-  assert.equal(f.room.suggestions.length, 0);
+  assert.equal(suggestionsOf(f).length, 0);
 });
 
 test('accepting behaves like queue.add (idle initialAdd and normal append), rechecks media/authority, and prevents double insertion', async t => {
@@ -327,7 +334,7 @@ test('accepting behaves like queue.add (idle initialAdd and normal append), rech
   assert.equal(f.room.media.id, '100');
   assert.equal(f.watch.roomState.queue.current(f.roomId).mediaId, '100');
   assert.equal(f.watch.roomState.queue.pending(f.roomId).length, 0);
-  assert.equal(f.room.suggestions.length, 0);
+  assert.equal(suggestionsOf(f).length, 0);
   assert.equal(f.room.manualPaused, true);
 
   // Non-empty room: TOCTOU deletion on Plex fails accept without consuming suggestion.
@@ -345,8 +352,7 @@ test('accepting behaves like queue.add (idle initialAdd and normal append), rech
   });
   assert.equal(failedDeleted.status, 'failed');
   assert.match(failedDeleted.message, /Deleted on Plex/);
-  assert.equal(f.room.suggestions.length, 1);
-  assert.equal(f.room.suggestions[0].status, 'pending');
+  assert.equal(suggestionsOf(f).length, 1);
   assert.equal(f.watch.roomState.queue.pending(f.roomId).length, 0);
 
   // Concurrent double-accept race inserts only once.
@@ -380,18 +386,11 @@ test('accepting behaves like queue.add (idle initialAdd and normal append), rech
   assert.equal(firstResult.status, 'applied', firstResult.message);
   assert.equal(f.watch.roomState.queue.pending(f.roomId).length, 1);
   assert.equal(f.watch.roomState.queue.pending(f.roomId)[0].mediaId, '101');
-  assert.equal(f.room.suggestions.length, 0);
+  assert.equal(suggestionsOf(f).length, 0);
 });
 
-test('viewer leave, reconnect grace expiry, room reset, and room close clear ephemeral suggestions', async t => {
+test('suggestions outlive leaving and closing; closed rooms limit dismiss and accept to managers; merges keep one vote', async t => {
   const f = await fixture(t);
-
-  // Multi-tab viewer keeps suggestion while one tab stays; clears when last tab leaves.
-  const viewerTab2 = randomUUID();
-  f.watch.join(f.room, { ...f.viewer, watchViewerId: viewerTab2 }, viewerTab2, {
-    alive: async () => true,
-    quality: 'direct',
-  });
   const sv = await f.hub.dispatch(f.viewer, {
     roomId: f.roomId,
     action: 'queue.suggest',
@@ -402,47 +401,110 @@ test('viewer leave, reconnect grace expiry, room reset, and room close clear eph
     action: 'queue.suggest',
     args: { item: { id: '102' } },
   });
-  const sw = await f.hub.dispatch(f.viewer, {
-    roomId: f.roomId,
-    action: 'queue.suggest',
-    args: { item: { id: '103' } },
-  });
   assert.equal(sv.status, 'applied');
   assert.equal(sg.status, 'applied');
-  assert.equal(sw.status, 'applied');
-  // The guest agrees with the viewer's 103, which keeps it alive after the viewer leaves.
+  // The guest agrees with the viewer's 101.
   assert.equal(
-    (await f.hub.dispatch(f.guest, { roomId: f.roomId, action: 'queue.suggest', args: { item: { id: '103' } } }))
+    (await f.hub.dispatch(f.guest, { roomId: f.roomId, action: 'queue.suggest', args: { item: { id: '101' } } }))
       .status,
     'applied',
   );
 
+  // Leaving and reconnect-grace expiry no longer withdraw anything.
   await f.watch.leave(f.room, f.viewer, f.viewer.watchViewerId);
-  assert.equal(f.room.suggestions.length, 3);
-  await f.watch.leave(f.room, f.viewer, viewerTab2);
-  assert.deepEqual(
-    f.room.suggestions.map(s => s.id),
-    [sg.suggestion.id, sw.suggestion.id],
-  );
-  assert.deepEqual(
-    f.room.suggestions[1].supporters.map(s => s.name),
-    ['Guest'],
-  );
-
-  // Reconnect grace retains suggestion until grace expires, then clears it.
   f.watch.coordinator.run(f.room, { type: 'disconnect', viewerId: f.guest.watchViewerId, planned: true });
-  assert.equal(f.room.suggestions.length, 2);
   f.clock.advance(RECONNECT_GRACE_MS + 1000);
   f.watch.touch(f.room, f.room.viewers.get(f.host.watchViewerId));
   f.watch.review(f.room);
-  assert.equal(f.room.suggestions.length, 0);
+  assert.equal(suggestionsOf(f).length, 2);
 
-  // Room reset clears all suggestions.
-  const sh = await f.hub.dispatch(f.host, { roomId: f.roomId, action: 'queue.suggest', args: { item: { id: '103' } } });
-  assert.equal(sh.status, 'applied');
-  assert.equal(f.room.suggestions.length, 1);
-  f.watch.dropMedia(f.room, 'room-reset');
-  assert.equal(f.room.suggestions.length, 0);
+  // Closed: the lounge still sees them; a viewer may agree, only a manager dismisses or accepts.
+  await f.watch.remove(f.roomId);
+  assert.equal(f.watch.rooms.get(f.roomId), undefined);
+  assert.deepEqual(
+    suggestionsOf(f).map(entry => entry.supporters.map(supporter => supporter.name)),
+    [['Viewer', 'Guest'], ['Guest']],
+  );
+  const notHost = await f.hub.dispatch(f.viewer, {
+    roomId: f.roomId,
+    action: 'queue.suggestion.dismiss',
+    args: { suggestionId: sg.suggestion.id },
+  });
+  assert.equal(notHost.status, 'forbidden', notHost.message);
+  const viewerAccept = await f.hub.dispatch(f.viewer, {
+    roomId: f.roomId,
+    action: 'queue.suggestion.accept',
+    args: { suggestionId: sv.suggestion.id },
+  });
+  assert.notEqual(viewerAccept.status, 'applied');
+  const withdraw = await f.hub.dispatch(f.guest, {
+    roomId: f.roomId,
+    action: 'queue.suggestion.agree',
+    args: { suggestionId: sg.suggestion.id, agree: false },
+  });
+  assert.equal(withdraw.status, 'applied', withdraw.message);
+  assert.deepEqual(
+    suggestionsOf(f).map(entry => entry.item.mediaId),
+    ['101'],
+    'the last supporter withdrawing removes the suggestion',
+  );
+  const closedPlay = await f.hub.dispatch(f.host, {
+    roomId: f.roomId,
+    action: 'queue.suggestion.playNow',
+    args: { suggestionId: sv.suggestion.id },
+  });
+  assert.equal(closedPlay.status, 'unavailable', 'playing stays a live-room operation');
+  const staged = await f.hub.dispatch(f.host, {
+    roomId: f.roomId,
+    action: 'queue.suggestion.accept',
+    args: { suggestionId: sv.suggestion.id },
+  });
+  assert.equal(staged.status, 'applied', staged.message);
+  assert.deepEqual(
+    f.watch.roomState.queue.pending(f.roomId).map(entry => entry.mediaId),
+    ['101'],
+  );
+  assert.equal(suggestionsOf(f).length, 0, 'accepting removes the suggestion with the queue write');
+
+  // An account merge keeps one agreement per suggestion.
+  const again = await f.hub.dispatch(f.viewer, {
+    roomId: f.roomId,
+    action: 'queue.suggest',
+    args: { item: { id: '103' } },
+  });
+  assert.equal(again.status, 'applied', again.message);
+  assert.equal(
+    (await f.hub.dispatch(f.other, { roomId: f.roomId, action: 'queue.suggest', args: { item: { id: '103' } } }))
+      .status,
+    'applied',
+  );
+  const { repositories } = require('../server/repositories');
+  f.registry.transaction(() =>
+    repositories(f.registry.db).suggestions.mergeSupporters(f.viewer.userId, f.other.userId),
+  );
+  assert.deepEqual(
+    suggestionsOf(f)[0].supporters.map(supporter => supporter.accountId),
+    [f.viewer.userId],
+  );
+  // A removed guest's agreement goes, and a suggestion nobody else supports goes with it.
+  const guestOnly = await f.hub.dispatch(f.guest, {
+    roomId: f.roomId,
+    action: 'queue.suggest',
+    args: { item: { id: '104' } },
+  });
+  assert.equal(guestOnly.status, 'applied', guestOnly.message);
+  f.registry.transaction(() => repositories(f.registry.db).suggestions.removeAccount(f.guest.userId));
+  assert.deepEqual(
+    suggestionsOf(f).map(entry => entry.item.mediaId),
+    ['103'],
+  );
+
+  // Reopening shows them in the room again; a reset purges them.
+  await f.watch.roomState.reopen(f.roomId, f.host, async () => true);
+  const reopened = f.watch.rooms.get(f.roomId);
+  f.watch.join(reopened, f.host, f.host.watchViewerId, { alive: async () => true, quality: 'direct' });
+  assert.equal(f.watch.view(reopened, f.host, f.host.watchViewerId).suggestions.length, 1);
+  f.room = reopened;
 
   // Protocol validation enforces expected shape without note.
   assert.throws(() => validate({ action: 'queue.suggest', args: { item: { id: 'bad/id' } } }), /library item/);
@@ -476,5 +538,8 @@ test('viewer leave, reconnect grace expiry, room reset, and room close clear eph
     args: { action: 'suggestion.dismiss', suggestionId: opSuggest.value.suggestion.id },
   });
   assert.equal(opDismiss.status, 200);
-  assert.equal(f.room.suggestions.length, 0);
+  assert.deepEqual(
+    suggestionsOf(f).map(entry => entry.item.mediaId),
+    ['103'],
+  );
 });

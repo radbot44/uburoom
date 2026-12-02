@@ -79,9 +79,10 @@ class Watch extends WatchParts {
       onPublish: (room, change) => this.announce(room, change),
       // A room event reaches the lobby too when it changed what the lobby lists.
       onChange: room => {
-        if (this.pruneSuggestions(room)) room.revision++;
+        // An occurrence whose accepted start has passed is revealed before anyone reads the change.
+        const revealed = this.roomState.mystery.observe(room);
         const stamp = this.lobbyStamp(room),
-          lobby = stamp !== this.lobbyStamps.get(room);
+          lobby = revealed || stamp !== this.lobbyStamps.get(room);
         this.lobbyStamps.set(room, stamp);
         this.changed(room, { lobby });
       },
@@ -162,7 +163,6 @@ class Watch extends WatchParts {
       hadViewers: false,
       activities: new Map(),
       humanCheck: undefined,
-      suggestions: [],
     };
     room.execute = (command, actor, ticket) => this.execute(room, command, actor, ticket);
     this.roomState.apply(room, saved);
@@ -179,34 +179,6 @@ class Watch extends WatchParts {
   /** Records a declared journal entry inside the room's mailbox. @param {Room} room @param {any} entry @param {any} [mergeOptions] */
   record(room, entry, mergeOptions = undefined) {
     return this.coordinator.record(room, entry, mergeOptions);
-  }
-  /**
-   * Withdraws the agreement of viewers who have left beyond reconnect grace, and the suggestions
-   * nobody present agrees with any more. @param {any} room
-   */
-  pruneSuggestions(room) {
-    if (!room?.suggestions?.length) return false;
-    const active = new Set();
-    for (const viewer of room.viewers?.values() || []) active.add(viewer.userId);
-    for (const saved of room.disconnectedViewers?.values() || []) active.add(saved.userId);
-    let changed = false;
-    room.suggestions = room.suggestions.filter(entry => {
-      if (entry.status === 'accepting') return true;
-      const supporters = entry.supporters.filter(
-        supporter => supporter.requiresPresence === false || active.has(supporter.userId),
-      );
-      if (supporters.length !== entry.supporters.length) {
-        entry.supporters = supporters;
-        changed = true;
-      }
-      return supporters.length > 0;
-    });
-    return changed;
-  }
-  /** Clears ephemeral suggestions on room reset or close in addition to standard media teardown. @param {any} room */
-  dropMedia(room, reason = 'media-changed') {
-    if (reason === 'room-reset' || reason === 'room-closed') room.suggestions = [];
-    return super.dropMedia(room, reason);
   }
   async leave(room, actor, viewerId, reason = 'left') {
     if (room.transition?.commit) await room.transition?.commit.catch(() => {});
@@ -406,7 +378,6 @@ class Watch extends WatchParts {
     );
     room.state.paused = true;
     room.epoch = randomUUID();
-    room.suggestions = [];
     this.dropMedia(room, 'room-closed');
     this.hub.rooms.delete(id);
     this.coordinator.delete(id);

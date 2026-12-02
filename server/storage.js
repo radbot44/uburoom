@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 17;
+const SCHEMA_VERSION = 18;
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
   identities: ['provider', 'subject', 'userId', 'name', 'verified', 'assigned'],
@@ -47,6 +47,7 @@ const COLUMNS = Object.freeze({
     'inviteCode',
     'allowGuests',
     'pauseOnBuffering',
+    'mystery',
   ],
   watch_room_hosts: ['roomId', 'userId'],
   watch_room_host_grants: ['roomId', 'provider', 'subject', 'name', 'issuerId', 'createdAt'],
@@ -71,6 +72,7 @@ const COLUMNS = Object.freeze({
     'startedAt',
     'endedAt',
     'updatedAt',
+    'revealedAt',
   ],
   watch_room_invites: ['roomId', 'userId', 'createdAt'],
   watch_room_invite_blocks: ['roomId', 'subject', 'createdAt'],
@@ -87,8 +89,11 @@ const COLUMNS = Object.freeze({
     'createdAt',
     'updatedAt',
     'discord',
+    'mystery',
   ],
   watch_room_journal: ['roomId', 'seq', 'at', 'entry'],
+  watch_room_suggestions: ['id', 'roomId', 'serverId', 'mediaId', 'item', 'createdAt'],
+  watch_suggestion_supporters: ['suggestionId', 'accountId', 'name', 'agreedAt'],
   watch_request_receipts: ['actorId', 'requestId', 'operation', 'fingerprint', 'result', 'createdAt', 'expiresAt'],
   folder_uploads: [
     'sourceId',
@@ -111,7 +116,7 @@ const INVITE_SQL = `CREATE UNIQUE INDEX watch_rooms_invite ON watch_rooms(invite
 // A scheduled watch night belongs to one saved room and leaves with it. Times are
 // ISO UTC strings, so text order is time order. discord holds the optional
 // Discord scheduled-event projection (JSON) or NULL.
-const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,creatorId TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,description TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,timeZone TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('scheduled','canceling')),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,discord TEXT);
+const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,creatorId TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,description TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,timeZone TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('scheduled','canceling')),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,discord TEXT,mystery INTEGER NOT NULL DEFAULT 0 CHECK(mystery IN (0,1)));
     CREATE INDEX watch_room_events_room ON watch_room_events(roomId,start);
     CREATE INDEX watch_room_events_end ON watch_room_events(end);`;
 // What a retried request already did. A browser keeps one request ID across a timeout
@@ -120,6 +125,12 @@ const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TE
 // answers with its terminal outcome) and are pruned once expiresAt passes.
 const RECEIPTS_SQL = `CREATE TABLE watch_request_receipts(actorId TEXT NOT NULL,requestId TEXT NOT NULL,operation TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL,createdAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,PRIMARY KEY(actorId,requestId));
     CREATE INDEX watch_request_receipts_expiry ON watch_request_receipts(expiresAt);`;
+// A room's suggestions survive close and restart. One row per room and video; each account
+// agrees once (supporters). item is the server-described display metadata (JSON, no secrets).
+// The first supporter by agreedAt is the one who suggested it.
+const SUGGESTIONS_SQL = `CREATE TABLE watch_room_suggestions(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,item TEXT NOT NULL,createdAt INTEGER NOT NULL,UNIQUE(roomId,serverId,mediaId));
+    CREATE TABLE watch_suggestion_supporters(suggestionId TEXT NOT NULL REFERENCES watch_room_suggestions(id) ON DELETE CASCADE,accountId TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,agreedAt INTEGER NOT NULL,PRIMARY KEY(suggestionId,accountId));
+    CREATE INDEX watch_suggestion_supporters_account ON watch_suggestion_supporters(accountId);`;
 // A local account's password and its one-time link. The account's identity is
 // identities('local', subject); the subject is a stable id, never the username.
 // Usernames are stored lowercased (ASCII only), so uniqueness ignores case. The
@@ -166,7 +177,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     CREATE TABLE browser_logins(id TEXT PRIMARY KEY,record TEXT NOT NULL);
     CREATE TABLE playback_history(id TEXT PRIMARY KEY,userId TEXT NOT NULL,at INTEGER NOT NULL,record TEXT NOT NULL);
     CREATE INDEX playback_history_user ON playback_history(userId,at);
-    CREATE TABLE watch_rooms(id TEXT PRIMARY KEY,creatorId TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,visibility TEXT NOT NULL,revision INTEGER NOT NULL,checkpointRevision INTEGER NOT NULL,queueRevision INTEGER NOT NULL DEFAULT 0,createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,permissions TEXT NOT NULL,bookmark TEXT,autoplay INTEGER NOT NULL DEFAULT 1 CHECK(autoplay IN (0,1)),lastAccessedAt INTEGER NOT NULL,keepEmpty INTEGER NOT NULL DEFAULT 0 CHECK(keepEmpty IN (0,1)),maxMembers INTEGER,liveState TEXT,slug TEXT,ubumfaWord TEXT,inviteCode TEXT,allowGuests INTEGER NOT NULL DEFAULT 0 CHECK(allowGuests IN (0,1)),pauseOnBuffering INTEGER CHECK(pauseOnBuffering IN (0,1)));
+    CREATE TABLE watch_rooms(id TEXT PRIMARY KEY,creatorId TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,visibility TEXT NOT NULL,revision INTEGER NOT NULL,checkpointRevision INTEGER NOT NULL,queueRevision INTEGER NOT NULL DEFAULT 0,createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,permissions TEXT NOT NULL,bookmark TEXT,autoplay INTEGER NOT NULL DEFAULT 1 CHECK(autoplay IN (0,1)),lastAccessedAt INTEGER NOT NULL,keepEmpty INTEGER NOT NULL DEFAULT 0 CHECK(keepEmpty IN (0,1)),maxMembers INTEGER,liveState TEXT,slug TEXT,ubumfaWord TEXT,inviteCode TEXT,allowGuests INTEGER NOT NULL DEFAULT 0 CHECK(allowGuests IN (0,1)),pauseOnBuffering INTEGER CHECK(pauseOnBuffering IN (0,1)),mystery INTEGER NOT NULL DEFAULT 0 CHECK(mystery IN (0,1)));
     CREATE INDEX watch_rooms_accessed ON watch_rooms(lastAccessedAt,id);
     CREATE UNIQUE INDEX watch_rooms_slug ON watch_rooms(slug);
     CREATE TABLE watch_room_progress(roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,PRIMARY KEY(roomId,serverId,mediaId));
@@ -174,7 +185,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     CREATE INDEX watch_room_hosts_user ON watch_room_hosts(userId,roomId);
     CREATE TABLE watch_room_host_grants(roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,provider TEXT NOT NULL,subject TEXT NOT NULL,name TEXT NOT NULL,issuerId TEXT NOT NULL REFERENCES users(id),createdAt INTEGER NOT NULL,PRIMARY KEY(roomId,provider,subject));
     CREATE INDEX watch_room_host_grants_subject ON watch_room_host_grants(provider,subject,roomId);
-    CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL);
+    CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL,revealedAt INTEGER);
     CREATE INDEX watch_queue_room_state_rank ON watch_queue_entries(roomId, state, rank);
     CREATE INDEX watch_queue_room_history ON watch_queue_entries(roomId, state, endedAt DESC);
     CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';
@@ -182,6 +193,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     ${EVENTS_SQL}
     ${JOURNAL_SQL}
     ${RECEIPTS_SQL}
+    ${SUGGESTIONS_SQL}
     ${FOLDER_UPLOADS_SQL}
     PRAGMA user_version=${SCHEMA_VERSION};
     COMMIT;`);
@@ -247,6 +259,7 @@ module.exports = {
   INVITE_SQL,
   EVENTS_SQL,
   RECEIPTS_SQL,
+  SUGGESTIONS_SQL,
   LOCAL_ACCOUNTS_SQL,
   JOURNAL_SQL,
   FOLDER_UPLOADS_SQL,

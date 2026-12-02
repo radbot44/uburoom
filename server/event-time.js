@@ -19,6 +19,8 @@ function eventDetails(args, previous) {
     start,
     end: args.durationMinutes === undefined && args.endLocal === undefined ? previous.end : end.toISOString(),
     timeZone: args.timeZone === undefined ? previous.timeZone : formatter(args.timeZone).resolvedOptions().timeZone,
+    // A night's own Mystery preference; the room's is separate (server/room-mystery.js).
+    mystery: args.mystery === undefined ? !!previous?.mystery : args.mystery,
   };
 }
 module.exports = { eventTime, eventDetails, wallTime, formatter, MAX_EVENT_MINUTES };

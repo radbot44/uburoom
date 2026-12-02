@@ -102,6 +102,9 @@ export function libraryDetails(ui) {
     } else {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       if (can.bulk && ['show', 'season'].includes(item.type)) actions.bulk(actionRow, item);
+      // A show or a season schedules a night that lines up its episodes.
+      if (actions.schedule && can.schedule?.() && ['show', 'season'].includes(item.type))
+        actions.schedule(actionRow, item);
     }
     const body = node('div', copy, undefined, 'library-detail-body');
     if (item.summary) node('p', body, item.summary, 'library-summary');

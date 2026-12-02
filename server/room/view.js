@@ -156,7 +156,11 @@ module.exports = {
         visibility: room.visibility,
         viewers: members.length,
         ...(accessible
-          ? { title: room.media?.title || '', members, canManage: this.hub.authorize(actor, room, 'roomSettings').ok }
+          ? {
+              title: this.roomState.mystery.lobbyTitle(room, actor, room.media?.title || ''),
+              members,
+              canManage: this.hub.authorize(actor, room, 'roomSettings').ok,
+            }
           : { locked: true }),
       });
     }
@@ -324,7 +328,8 @@ module.exports = {
           }
         : undefined,
     );
-    return {
+    /** @type {Record<string, any>} */
+    const view = {
       id: room.roomId,
       epoch: room.epoch,
       revision: timeline.revision,
@@ -549,9 +554,15 @@ module.exports = {
       visibility: room.visibility,
       canPlayback: this.hub.authorize(actor, room, 'media.play').ok,
       viewers: new Set([...room.viewers.values()].map(x => x.userId)).size,
-      suggestions: (room.suggestions || [])
-        .filter(entry => entry.status === 'pending' || entry.status === 'accepting')
-        .map(entry => this.suggestionView(entry, this.roomState.queue.account(actor.userId))),
+      // Durable suggestions (server/room-suggestions.js), read for this viewer's agreement.
+      suggestions: this.roomState?.suggestions.views(room.roomId, this.roomState.queue.account(actor.userId)) || [],
     };
+    const mystery = this.roomState.mystery,
+      record = this.roomState.store.get(room.roomId),
+      night = mystery.night(room.roomId, { room });
+    view.night = night ? { key: night.id, title: night.title, start: night.start, end: night.end } : null;
+    if (!mystery.hides(record, actor, night))
+      return { ...view, mystery: mystery.active(record, night) ? { curator: true } : null };
+    return mystery.view(room, view);
   },
 };

@@ -76,19 +76,20 @@ function sameMedia(a, b) {
   return !aServer || !bServer || aServer === bServer;
 }
 
-function duplicateSuggestionReason(queue, roomId, room, item) {
-  if (sameMedia(room.media, item) || sameMedia(queue.current(roomId), item)) {
+// Why a video cannot be suggested: it is already playing or queued. Suggesting a video that is
+// already suggested agrees with it instead (server/room-suggestions.js). Under Mystery a suggester
+// who can't see the lineup is never told a hidden title is in it, so a refusal can't reveal one:
+// only a title that has shown counts, and its curators dismiss a suggestion they already have.
+function duplicateSuggestionReason(queue, roomId, room, item, hidden) {
+  const current = queue.current(roomId);
+  if (hidden) {
+    return current?.revealedAt && sameMedia(current, item) ? 'This item is already playing' : null;
+  }
+  if (sameMedia(room?.media, item) || sameMedia(current, item)) {
     return 'This item is already playing';
   }
   if (queue.pending(roomId).some(entry => sameMedia(entry, item))) {
     return 'This item is already in the queue';
-  }
-  if (
-    (room.suggestions || []).some(
-      entry => ['pending', 'accepting'].includes(entry.status) && sameMedia(entry.item, item),
-    )
-  ) {
-    return 'This item has already been suggested';
   }
   return null;
 }
@@ -140,148 +141,77 @@ module.exports = {
       throw Object.assign(new Error('Media access changed'), { status: 403 });
     return this.queueItem(checked, serverId);
   },
-  /** Removes a suggestion once it is accepted, played, dismissed or abandoned. @param {any} room @param {string} suggestionId */
-  settleSuggestion(room, suggestionId) {
-    const index = room.suggestions?.findIndex(entry => entry.id === suggestionId) ?? -1;
-    if (index === -1) return false;
-    room.suggestions.splice(index, 1);
-    room.revision++;
-    room.lastActivity = this.clock.now();
-    this.changed(room);
-    return true;
-  },
-  /** One suggestion as a viewer sees it. @param {any} entry @param {string} canonical */
-  suggestionView(entry, canonical) {
-    return {
-      id: entry.id,
-      item: { ...entry.item },
-      supporters: entry.supporters.map(supporter => supporter.name),
-      agreed: entry.supporters.some(supporter => supporter.userId === canonical),
-      createdAt: entry.createdAt,
-    };
-  },
   /**
-   * Suggesting, agreeing and dismissing. A suggestion lives while at least one viewer agrees with it:
-   * whoever suggested it is its first supporter, and suggesting a video already suggested agrees with it.
+   * Suggesting, agreeing and dismissing, in an open room or a closed room's lounge. Suggestions are
+   * durable (server/room-suggestions.js): they survive close and restart, and live while at least
+   * one account agrees. In a closed room anyone who may see it and suggest there may suggest or
+   * agree; only its creator, assigned hosts and Admin mode dismiss.
    * @param {string} id @param {EngineCommand} command @param {any} actor @param {import('../core').Ticket} ticket
    */
   async suggestionCommand(id, command, actor, ticket) {
     if (!this.roomState) throw Object.assign(new Error('Saved rooms are unavailable'), { status: 400 });
-    const room = this.rooms.get(id),
-      { action, args } = command,
+    const { action, args } = command,
       declared = /** @type {NonNullable<ReturnType<typeof Engine.command>>} */ (Engine.command(action)),
-      queue = this.roomState.queue;
-    if (!room) throw Object.assign(new Error('Suggestions require an open room'), { status: 409 });
+      queue = this.roomState.queue,
+      suggestions = this.roomState.suggestions;
+    const room = this.rooms.get(id);
     const currentRequest = async () =>
       this.hub.current(ticket) && (!actor.watchCurrent || (await actor.watchCurrent())) && this.hub.current(ticket);
     await this.roomState.eligible(actor, currentRequest);
-    await this.roomState.metadata(id, actor);
+    const canonical = queue.account(actor.userId);
     const permitted = () => {
-      if (!this.hub.authorize(actor, room, action).ok) {
-        throw Object.assign(new Error('Room queue permission required'), { status: 403 });
+      if (this.rooms.get(id) !== room) throw Object.assign(new Error('Room opened or closed; retry'), { status: 409 });
+      if (room) {
+        if (!this.hub.authorize(actor, room, action).ok)
+          throw Object.assign(new Error('Room queue permission required'), { status: 403 });
+        if (!actor.guestRoomId) queue.assertAllowed(queue.room(id), actor.userId, declared.capability);
+        return;
       }
-      if (!actor.guestRoomId) queue.assertAllowed(queue.room(id), actor.userId, declared.capability);
+      const record = this.roomState.store.get(id);
+      if (!this.events.visible(record, actor)) throw Object.assign(new Error('Room unavailable'), { status: 403 });
+      const allowed =
+        action === 'queue.suggestion.dismiss'
+          ? this.events.manager(record, actor)
+          : this.events.mayClosed(record, actor, declared.capability);
+      if (!allowed) throw Object.assign(new Error('Room queue permission required'), { status: 403 });
     };
     const check = async () => {
-      if (
-        !(await currentRequest()) ||
-        this.rooms.get(id) !== room ||
-        !(await this.canView(room, actor)) ||
-        !(await currentRequest())
-      ) {
+      if (!(await currentRequest()) || (room && !(await this.canView(room, actor))) || !(await currentRequest()))
         throw Object.assign(new Error('Room access changed; retry manually'), { status: 403 });
-      }
       permitted();
     };
-    // One change in the room's mailbox, after rechecking that the request is still current and allowed.
-    const change = run =>
-      this.inRoom(room, () => {
-        if (!this.hub.current(ticket)) {
-          throw Object.assign(new Error('Room access changed; retry manually'), { status: 403 });
-        }
-        permitted();
-        this.pruneSuggestions(room);
-        room.suggestions ||= [];
-        return run();
-      });
-    const canonical = queue.account(actor.userId);
-    const supporter = () => ({
-      userId: canonical,
-      name: Engine.senderName(actor.name),
-      requiresPresence: [...room.viewers.values()].some(v => v.userId === canonical),
-    });
-    const touched = () => {
-      room.revision++;
-      room.lastActivity = this.clock.now();
-      this.changed(room);
+    // A live room republishes its view; a closed room's lounge hears through its write call.
+    const touched = async () => {
+      if (!room) return;
+      await this.inRoom(
+        room,
+        () => {
+          room.revision++;
+          room.lastActivity = this.clock.now();
+          this.changed(room);
+        },
+        undefined,
+      );
     };
+    const supporter = { accountId: canonical, name: Engine.senderName(actor.name) };
     await check();
     if (action === 'queue.suggest') {
       const item = validateSuggestionItem(
         await this.resolvePlayableQueueItem(actor, args.item, { verifyServer: true, roomId: id }),
       );
       await check();
-      const maxPending = this.roomState.limits?.maxSuggestions ?? 25;
-      const maxPerViewer = this.roomState.limits?.maxSuggestionsPerViewer ?? 3;
-      const suggestion = await change(() => {
-        const existing = room.suggestions.find(entry => entry.status === 'pending' && sameMedia(entry.item, item));
-        if (existing) {
-          if (!existing.supporters.some(entry => entry.userId === canonical)) {
-            existing.supporters.push(supporter());
-            touched();
-          }
-          return existing;
-        }
-        const duplicate = duplicateSuggestionReason(queue, id, room, item);
-        if (duplicate) throw Object.assign(new Error(duplicate), { status: 409 });
-        if (room.suggestions.length >= maxPending) {
-          throw Object.assign(new Error(`Suggestion limit reached (maximum ${maxPending} pending items)`), {
-            status: 409,
-          });
-        }
-        // Only suggestions a viewer leads count toward their limit; agreeing is free.
-        const led = room.suggestions.filter(entry => entry.supporters[0]?.userId === canonical).length;
-        if (led >= maxPerViewer) {
-          throw Object.assign(new Error(`You already have ${maxPerViewer} pending suggestions in this room`), {
-            status: 409,
-          });
-        }
-        const created = {
-          id: randomUUID(),
-          status: 'pending',
-          item,
-          supporters: [supporter()],
-          createdAt: this.clock.now(),
-        };
-        room.suggestions.push(created);
-        touched();
-        return created;
-      });
-      return { status: 'applied', suggestion: this.suggestionView(suggestion, canonical) };
+      const hidden = this.roomState.mystery.hiddenFor(id, actor, { room });
+      const suggestion = suggestions.suggest(id, item, supporter, () =>
+        duplicateSuggestionReason(queue, id, room, item, hidden),
+      );
+      await touched();
+      return { status: 'applied', suggestion: suggestions.view(suggestion, canonical) };
     }
-    const suggestion = await change(() => {
-      const target = room.suggestions.find(entry => entry.id === args.suggestionId);
-      if (!target) throw Object.assign(new Error('Suggestion not found'), { status: 404 });
-      if (target.status !== 'pending') {
-        throw Object.assign(new Error('Suggestion is already being accepted'), { status: 409 });
-      }
-      if (action === 'queue.suggestion.dismiss') {
-        this.settleSuggestion(room, target.id);
-        return undefined;
-      }
-      const index = target.supporters.findIndex(entry => entry.userId === canonical);
-      if (args.agree && index === -1) target.supporters.push(supporter());
-      else if (!args.agree && index !== -1) target.supporters.splice(index, 1);
-      else return target;
-      // The last viewer to stop agreeing takes the suggestion away.
-      if (!target.supporters.length) {
-        this.settleSuggestion(room, target.id);
-        return undefined;
-      }
-      touched();
-      return target;
-    });
-    return { status: 'applied', ...(suggestion ? { suggestion: this.suggestionView(suggestion, canonical) } : {}) };
+    let suggestion;
+    if (action === 'queue.suggestion.dismiss') suggestions.dismiss(id, args.suggestionId);
+    else suggestion = suggestions.agree(id, args.suggestionId, supporter, !!args.agree);
+    await touched();
+    return { status: 'applied', ...(suggestion ? { suggestion: suggestions.view(suggestion, canonical) } : {}) };
   },
   async queueCommand(id, command, actor, ticket) {
     if (!this.roomState) throw Object.assign(new Error('Saved rooms are unavailable'), { status: 400 });
@@ -303,8 +233,8 @@ module.exports = {
       return this.suggestionCommand(id, command, actor, ticket);
     }
     const accepting = action === 'queue.suggestion.accept' || action === 'queue.suggestion.playNow';
-    if (accepting && !room) {
-      throw Object.assign(new Error('Suggestions require an open room'), { status: 409 });
+    if (action === 'queue.suggestion.playNow' && !room) {
+      throw Object.assign(new Error('Open the room to play a suggestion'), { status: 409 });
     }
     if (room?.transition) throw Object.assign(new Error('Wait for the current queue operation'), { status: 409 });
     const currentRequest = async () =>
@@ -355,21 +285,18 @@ module.exports = {
       const wasEmptyQueue = !priorCountdown && !queue.current(id) && !queue.pending(id).length;
       let acceptedSuggestion;
       if (accepting) {
-        acceptedSuggestion = (room.suggestions || []).find(entry => entry.id === args.suggestionId);
+        // Read here; removed in the same transaction that queues its video (within, below).
+        acceptedSuggestion = this.roomState.suggestions.get(id, args.suggestionId);
         if (!acceptedSuggestion) throw Object.assign(new Error('Suggestion not found'), { status: 404 });
-        if (acceptedSuggestion.status !== 'pending') {
-          throw Object.assign(new Error('Suggestion is already being accepted'), { status: 409 });
-        }
         if (
           action === 'queue.suggestion.accept' &&
-          !(!room.media && wasEmptyQueue) &&
+          !(room && !room.media && wasEmptyQueue) &&
           queue.pending(id).length >= queue.maxPending
         ) {
           throw Object.assign(new Error('Queue limit reached (maximum ' + queue.maxPending + ' upcoming items)'), {
             status: 400,
           });
         }
-        acceptedSuggestion.status = 'accepting';
       }
       if (room) {
         if (!activeRoom && room.retainedEntryId === undefined) room.retainedEntryId = queue.current(id)?.id || null;
@@ -384,7 +311,11 @@ module.exports = {
     const reserved = room ? await this.inRoom(room, reserve, undefined) : reserve();
     if (!reserved) throw Object.assign(new Error('Room access changed; retry manually'), { status: 403 });
     const { priorCountdown, wasEmptyQueue, acceptedSuggestion } = reserved;
-    let suggestionSettled = false;
+    // Accepting removes the suggestion inside the queue write, so a concurrent accept or a
+    // dismissal rolls this one back and the video is queued once.
+    const within = acceptedSuggestion
+      ? () => void this.roomState.suggestions.takeWithin(id, acceptedSuggestion.id)
+      : undefined;
     /** @type {Array<{kind: string, actor?: any, data?: Record<string, any>}>} */
     const journalEvents = [];
     const describeQueueEntry = entry =>
@@ -438,33 +369,27 @@ module.exports = {
         queue.assertRevision(queue.room(id), revision);
         const playNow = action === 'queue.playNow' || action === 'queue.suggestion.playNow';
         const mediaDesc = describeQueueEntry(item);
-        // An accepted suggestion leaves the list once its video has played or joined the queue.
+        // The accepted suggestion left with the queue write; the room says who suggested it.
+        const accepted = {
+          kind: 'suggestion.accepted',
+          actor,
+          data: {
+            media: mediaDesc,
+            playNow,
+            ...(acceptedSuggestion?.supporters?.[0]
+              ? {
+                  suggestedBy: {
+                    id: acceptedSuggestion.supporters[0].accountId,
+                    name: acceptedSuggestion.supporters[0].name,
+                  },
+                }
+              : {}),
+          },
+        };
         const settle = async () => {
           if (!acceptedSuggestion) return;
-          suggestionSettled = true;
-          await this.inRoom(
-            room,
-            () => {
-              this.settleSuggestion(room, acceptedSuggestion.id);
-              this.record(room, {
-                kind: 'suggestion.accepted',
-                actor,
-                data: {
-                  media: mediaDesc,
-                  playNow,
-                  ...(acceptedSuggestion.supporters?.[0]
-                    ? {
-                        suggestedBy: {
-                          id: acceptedSuggestion.supporters[0].userId,
-                          name: acceptedSuggestion.supporters[0].name,
-                        },
-                      }
-                    : {}),
-                },
-              });
-            },
-            undefined,
-          );
+          if (!room) return void journalEvents.push(accepted);
+          await this.inRoom(room, () => this.record(room, accepted), undefined);
         };
         if (activeRoom && (playNow || (!room.media && wasEmptyQueue))) {
           const outcome = await this.changeQueueMedia(
@@ -474,6 +399,7 @@ module.exports = {
             ticket,
             {
               transition: transitionToken,
+              within,
               ...(playNow
                 ? {}
                 : { initialAdd: true, forcePlay: !!room.endedVersion && !!this.roomState.store.get(id).autoplay }),
@@ -494,8 +420,8 @@ module.exports = {
           return outcome;
         }
         value = playNow
-          ? await queue.playNow(id, actor.userId, item, queue.current(id)?.position || 0)
-          : await queue.add(id, actor.userId, item, { expectedRevision: revision });
+          ? await queue.playNow(id, actor.userId, item, queue.current(id)?.position || 0, { within })
+          : await queue.add(id, actor.userId, item, { expectedRevision: revision, within });
         await settle();
         if (!acceptedSuggestion) {
           journalEvents.push({
@@ -639,15 +565,6 @@ module.exports = {
     } finally {
       if (room && transitionToken && room.transition === transitionToken && transitionToken.kind === 'queue') {
         room.transition = undefined;
-      }
-      if (acceptedSuggestion && !suggestionSettled && room) {
-        await this.inRoom(
-          room,
-          () => {
-            if (acceptedSuggestion.status === 'accepting') acceptedSuggestion.status = 'pending';
-          },
-          undefined,
-        );
       }
     }
   },

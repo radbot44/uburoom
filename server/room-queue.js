@@ -111,6 +111,7 @@ function rowToEntry(row) {
     startedAt: row.startedAt || null,
     endedAt: row.endedAt || null,
     updatedAt: row.updatedAt,
+    revealedAt: row.revealedAt || null,
   };
 }
 
@@ -202,9 +203,9 @@ class RoomQueue {
    * @param {string} roomId
    * @param {string} userId
    * @param {any} rawItem
-   * @param {{expectedRevision?:number}} [options]
+   * @param {{expectedRevision?:number, within?: () => void}} [options] within runs inside the write's transaction
    */
-  async add(roomId, userId, rawItem, { expectedRevision } = {}) {
+  async add(roomId, userId, rawItem, { expectedRevision, within } = {}) {
     this.healthy();
     const room = this.room(roomId);
     this.assertAllowed(room, userId, 'addQueue');
@@ -241,6 +242,7 @@ class RoomQueue {
         at,
       );
       this.bumpQueueRevision(roomId, at);
+      within?.();
     });
 
     await this.store.commit();
@@ -489,7 +491,11 @@ class RoomQueue {
     return { cleared: true, queueRevision: room.queueRevision + 1 };
   }
 
-  async playNow(roomId, userId, rawItem, currentPosition = 0, { initialAdd = false } = {}) {
+  /**
+   * @param {string} roomId @param {string} userId @param {any} rawItem @param {number} [currentPosition]
+   * @param {{initialAdd?: boolean, within?: () => void}} [options] within runs inside the write's transaction
+   */
+  async playNow(roomId, userId, rawItem, currentPosition = 0, { initialAdd = false, within } = {}) {
     this.healthy();
     const room = this.room(roomId);
     this.assertAllowed(room, userId, initialAdd ? 'addQueue' : 'chooseMedia');
@@ -540,6 +546,7 @@ class RoomQueue {
       repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
 
       this.pruneHistory(roomId);
+      within?.();
     });
 
     await this.store.commit();
@@ -989,6 +996,7 @@ class RoomQueue {
             ...mediaFields(currentRow),
             position: currentRow.position,
             startedAt: currentRow.startedAt || null,
+            revealedAt: currentRow.revealedAt || null,
           }
         : null,
       next: nextRow ? { id: nextRow.id, ...mediaFields(nextRow) } : null,
@@ -999,6 +1007,7 @@ class RoomQueue {
             position: lastHistoryRow.position,
             outcome: lastHistoryRow.outcome || null,
             endedAt: lastHistoryRow.endedAt || null,
+            revealedAt: lastHistoryRow.revealedAt || null,
           }
         : null,
     };

@@ -22,9 +22,9 @@ function deduplicateSlug(db, baseSlug, currentRoomId) {
 /** @typedef {{serverId:string,mediaId:string,type:'movie'|'episode',title:string,duration:number,position:number}} RoomBookmark */
 /**
  * A watch_rooms row as node:sqlite returns it.
- * @typedef {{id:string,creatorId:string,name:string,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,permissions:string,bookmark:string|null,autoplay:number,lastAccessedAt:number,keepEmpty:number,maxMembers:number|null,liveState:string|null,slug:string|null,ubumfaWord:string|null,inviteCode:string|null,allowGuests:number,pauseOnBuffering:number|null}} RoomRow
+ * @typedef {{id:string,creatorId:string,name:string,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,permissions:string,bookmark:string|null,autoplay:number,lastAccessedAt:number,keepEmpty:number,maxMembers:number|null,liveState:string|null,slug:string|null,ubumfaWord:string|null,inviteCode:string|null,allowGuests:number,pauseOnBuffering:number|null,mystery:number}} RoomRow
  */
-/** @typedef {{id:string,creatorId:string,hosts:string[],guests:string[],invited:string[],inviteCode:string,allowGuests:boolean,name:string,slug:string|null,ubumfaWord:string|null,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,lastAccessedAt:number,keepEmpty:boolean,maxMembers:number|null,pauseOnBuffering:boolean|null,liveState:{viewers:string[],wasPlaying:boolean}|null,permissions:Object,bookmark:RoomBookmark|null,autoplay:boolean}} SavedRoom */
+/** @typedef {{id:string,creatorId:string,hosts:string[],guests:string[],invited:string[],inviteCode:string,allowGuests:boolean,name:string,slug:string|null,ubumfaWord:string|null,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,lastAccessedAt:number,keepEmpty:boolean,maxMembers:number|null,pauseOnBuffering:boolean|null,mystery:boolean,liveState:{viewers:string[],wasPlaying:boolean}|null,permissions:Object,bookmark:RoomBookmark|null,autoplay:boolean}} SavedRoom */
 
 // A room invite is two six-letter ubumfa words. People may type it in any case,
 // with a hyphen, a space or nothing between the words.
@@ -167,6 +167,7 @@ class RoomStore {
       keepEmpty: !!row.keepEmpty,
       maxMembers: row.maxMembers,
       pauseOnBuffering: row.pauseOnBuffering === null ? null : row.pauseOnBuffering === 1,
+      mystery: row.mystery === 1,
       liveState: row.liveState ? JSON.parse(row.liveState) : null,
       permissions: Policy.policy(JSON.parse(row.permissions)),
       bookmark: row.bookmark === null ? null : bookmark(JSON.parse(row.bookmark)),
@@ -360,6 +361,45 @@ class RoomStore {
     // never includes elapsed downtime or an autoplay intent.
     return { ...room, paused: true };
   }
+  /**
+   * Makes an account an assigned host, inside a transaction the caller owns.
+   * @param {SavedRoom} room @param {string} userId
+   */
+  addHostWithin(room, userId) {
+    const target = this.account(userId);
+    if (target === room.creatorId) throw error('The room leader is already a host');
+    if (room.guests.includes(target)) throw error('Guests cannot be hosts', 403);
+    for (const ident of this.registry.identities(target))
+      repositories(this.db).rooms.deleteRoomHostGrantsByRoomIdProviderSubject(room.id, ident.provider, ident.subject);
+    repositories(this.db).rooms.insertRoomHosts(room.id, target);
+  }
+  /**
+   * Makes a directory member a host: at once when they have signed in, otherwise when they
+   * first do. Inside a transaction the caller owns; the caller resolved the member's name.
+   * @param {SavedRoom} room @param {{provider: string, subject: string, name: string}} person
+   * @param {string} issuerId @param {number} at
+   */
+  addPendingHostWithin(room, person, issuerId, at) {
+    if (
+      !['discord', 'plex'].includes(person.provider) ||
+      typeof person.subject !== 'string' ||
+      !(person.provider === 'discord' ? /^\d{17,20}$/ : /^\d{1,20}$/).test(person.subject)
+    )
+      throw error('Invalid provider account');
+    const identity = this.registry.identity(person.provider, person.subject);
+    if (identity?.verified) {
+      const target = this.account(identity.userId);
+      if (target !== room.creatorId) repositories(this.db).rooms.insertRoomHosts(room.id, target);
+    } else
+      repositories(this.db).rooms.insertRoomHostGrants(
+        room.id,
+        person.provider,
+        person.subject,
+        text(person.name, 100, 'host name'),
+        issuerId,
+        at,
+      );
+  }
   checkEdit(id, userId, revision, change) {
     const room = this.get(id);
     userId = this.account(userId);
@@ -368,6 +408,8 @@ class RoomStore {
       keepEmpty: 'roomSettings',
       maxMembers: 'roomSettings',
       pauseOnBuffering: 'roomSettings',
+      // Only the people who curate a room's lineup can hide it (server/room-mystery.js).
+      mystery: 'curator',
       rename: 'roomSettings',
       visibility: 'roomSettings',
       'host.add': 'addHosts',
@@ -397,7 +439,9 @@ class RoomStore {
           ? !room.hosts.includes(userId)
           : capability === 'host'
             ? !host
-            : this.isAdmin(userId) !== true && !Policy.allowed(room, userId, capability)
+            : capability === 'curator'
+              ? this.isAdmin(userId) !== true && !Policy.assigned(room, userId)
+              : this.isAdmin(userId) !== true && !Policy.allowed(room, userId, capability)
     )
       throw error('Room permission required', 403);
     if (!Number.isSafeInteger(revision) || revision !== room.revision)
@@ -419,28 +463,9 @@ class RoomStore {
           if (typeof change.enabled !== 'boolean') throw error('Choose All hosts on or off');
           room.permissions.allHosts = change.enabled;
           break;
-        case 'host.pending.add': {
-          if (
-            !['discord', 'plex'].includes(change.provider) ||
-            typeof change.subject !== 'string' ||
-            !(change.provider === 'discord' ? /^\d{17,20}$/ : /^\d{1,20}$/).test(change.subject)
-          )
-            throw error('Invalid provider account');
-          const identity = this.registry.identity(change.provider, change.subject);
-          if (identity?.verified) {
-            const target = this.account(identity.userId);
-            if (target !== room.creatorId) repositories(this.db).rooms.insertRoomHosts(id, target);
-          } else
-            repositories(this.db).rooms.insertRoomHostGrants(
-              id,
-              change.provider,
-              change.subject,
-              text(change.name, 100, 'host name'),
-              userId,
-              at,
-            );
+        case 'host.pending.add':
+          this.addPendingHostWithin(room, change, userId, at);
           break;
-        }
         case 'host.pending.remove':
           repositories(this.db).rooms.deleteRoomHostGrantsByRoomIdProviderSubject(
             id,
@@ -455,6 +480,10 @@ class RoomStore {
         case 'maxMembers':
           this.validateMembers(change.value);
           repositories(this.db).rooms.updateRoomsSetMaxMembersById(change.value, id);
+          break;
+        case 'mystery':
+          if (typeof change.enabled !== 'boolean') throw error('Choose Mystery lineup on or off');
+          repositories(this.db).rooms.setMystery(change.enabled ? 1 : 0, id);
           break;
         case 'pauseOnBuffering':
           if (change.value !== null && typeof change.value !== 'boolean') throw error('Invalid buffering policy');
@@ -499,14 +528,9 @@ class RoomStore {
           }
           break;
         }
-        case 'host.add': {
-          const target = this.account(change.userId);
-          if (target === room.creatorId) throw error('The room leader is already a host');
-          if (room.guests.includes(target)) throw error('Guests cannot be hosts', 403);
-          clearPendingForUser(target);
-          repositories(this.db).rooms.insertRoomHosts(id, target);
+        case 'host.add':
+          this.addHostWithin(room, change.userId);
           break;
-        }
         case 'host.leave':
         case 'host.remove': {
           const target = change.action === 'host.leave' ? userId : this.account(change.userId);

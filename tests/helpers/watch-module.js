@@ -282,6 +282,7 @@ function mountModule(module, values = {}) {
     isBufferedAt: (position, tolerance) => currentAdapter().isBufferedAt(position, tolerance),
   };
   deps.every ??= () => () => {};
+  deps.nightStrip ??= { render() {} };
   const depsView = new Proxy(deps, {
     get: (target, key) => (key in target ? target[key] : typeof key === 'string' ? () => undefined : undefined),
   });

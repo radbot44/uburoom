@@ -450,7 +450,8 @@ module.exports = {
     delete room.transition?.commit;
   },
   async changeQueueMediaOwned(room, command, actor, ticket, options = {}, work) {
-    const { initialAdd = false, forcePlay = false, transition: expectedToken } = options;
+    // within runs inside the queue write's transaction: an accepted suggestion leaves with it.
+    const { initialAdd = false, forcePlay = false, transition: expectedToken, within } = options;
     if (expectedToken ? room.transition !== expectedToken : room.transition)
       return { status: 'unavailable', message: 'Wait for the current queue operation.' };
     const token = expectedToken || { kind: 'media', id: randomUUID() };
@@ -613,7 +614,7 @@ module.exports = {
               prepared.roomServerId,
             ),
             position,
-            { initialAdd },
+            { initialAdd, within },
           );
         token.commit = saving;
         work.committing = true;

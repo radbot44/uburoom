@@ -3,6 +3,8 @@
 const { repositories } = require('./repositories');
 const { RoomStore, newInviteCode } = require('./room-store');
 const { RoomQueue } = require('./room-queue');
+const { RoomSuggestions } = require('./room-suggestions');
+const { RoomMystery } = require('./room-mystery');
 const Policy = require('./room-policy');
 const { canWatch } = require('./core');
 const { aggregateParticipantSyncQuality: syncQualityParticipants, applyTimelineCommand } = require('../shared/sync');
@@ -34,6 +36,8 @@ class WatchRooms {
       defaultAllowGuests: !!(watch.hub.config.guests?.enabled && watch.hub.config.guests?.defaultAllow !== false),
     });
     this.queue = new RoomQueue(registry, this.store);
+    this.mystery = new RoomMystery(this);
+    this.suggestions = new RoomSuggestions(registry, { now: () => watch.clock.now(), limits: this.limits });
     registry.transaction(() => {
       for (const { roomId } of repositories(this.store.db).queue.listOverHistoryLimit(this.limits.maxHistory)) {
         this.queue.pruneHistory(roomId);
@@ -73,6 +77,7 @@ class WatchRooms {
     const current = this.queue.current(record.id);
     if (current && current.position < current.duration * 0.9) return 'Queue pending';
     if (this.queue.pending(record.id).length) return 'Queue pending';
+    if (this.suggestions.repo.count(record.id)) return 'Suggestions pending';
     return null;
   }
   checkCapacity(room, userId) {
@@ -125,6 +130,7 @@ class WatchRooms {
           room.state.seekable = !!room.media;
           room.manualPaused = !recovery.wasPlaying;
           room.recovery = recovery;
+          if (recovery.night) room.night = recovery.night;
           room.hostId = record.creatorId;
           room.hostName = this.registry.canonical(record.creatorId)?.name || 'Room leader';
           room.initialGate = !!room.media;
@@ -366,7 +372,8 @@ class WatchRooms {
       };
     }
   }
-  async reopen(id, actor, current) {
+  /** @param {string} id @param {any} actor @param {any} current @param {{eventKey?: string}} [options] */
+  async reopen(id, actor, current, { eventKey } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot reopen rooms', 403);
     if (this.watch.hub.config.singleRoom) {
       const selected = await this.ensureSingle(actor, current);
@@ -413,6 +420,9 @@ class WatchRooms {
           const opened = this.watch.create(actor, latest.visibility, latest),
             room = this.watch.rooms.get(opened);
           room.media = media || null;
+          // The night this opening is for, when the host opened it from that night.
+          const night = eventKey && this.watch.events?.get(eventKey);
+          if (night && night.roomId === id && night.state === 'scheduled') room.night = night.id;
           room.position = Math.min(saved?.position || 0, media?.duration || 0);
           room.state.seekable = !!media;
           room.state.paused = true;
@@ -512,6 +522,8 @@ class WatchRooms {
       keepEmpty: record.keepEmpty,
       maxMembers: record.maxMembers,
       pauseOnBuffering: !!(record.pauseOnBuffering ?? this.watch.hub.config.pauseOnBuffering),
+      mystery: record.mystery,
+      canMystery: !actor.guestRoomId && (this.watch.hub.isAdmin(actor) || Policy.assigned(record, actor.userId)),
       serverMaxMembers: this.limits.maxMembers,
       retentionReason: this.reason(record),
       singleRoom: !!this.watch.hub.config.singleRoom,
@@ -629,7 +641,7 @@ class WatchRooms {
         );
         if (change.action === 'visibility') {
           void this.watch.coordinator.dispatch(room, { type: 'visibility' });
-        } else if (!['autoplay', 'rename', 'keepEmpty', 'maxMembers'].includes(change.action)) {
+        } else if (!['autoplay', 'rename', 'keepEmpty', 'maxMembers', 'mystery'].includes(change.action)) {
           void this.watch.coordinator.dispatch(room, { type: 'roles' });
         }
       }
@@ -688,7 +700,7 @@ class WatchRooms {
         audience: 'roomSettings',
         data: { ...(change.preset ? { preset: change.preset } : {}) },
       });
-    } else if (['rename', 'keepEmpty', 'maxMembers', 'pauseOnBuffering', 'autoplay'].includes(action)) {
+    } else if (['rename', 'keepEmpty', 'maxMembers', 'pauseOnBuffering', 'autoplay', 'mystery'].includes(action)) {
       this.watch.record(room, {
         kind: 'room.settings',
         actor,
@@ -916,6 +928,7 @@ class WatchRooms {
       this.registry.transaction(() => {
         const repos = repositories(this.store.db);
         repos.rooms.deleteRoomEventsByRoomId(id);
+        this.suggestions.purgeWithin(id);
         repos.rooms.deleteRoomInvitesByRoomId(id);
         repos.rooms.deleteRoomInviteBlocksByRoomId(id);
         repos.queue.deleteRoomProgressByRoomId(id);
@@ -1128,7 +1141,11 @@ class WatchRooms {
           const roomsRepo = repositories(this.store.db).rooms;
           roomsRepo.saveLiveState(
             live
-              ? JSON.stringify({ viewers: live.viewers.map(id => this.store.account(id)), wasPlaying: live.wasPlaying })
+              ? JSON.stringify({
+                  viewers: live.viewers.map(id => this.store.account(id)),
+                  wasPlaying: live.wasPlaying,
+                  ...(room.night ? { night: room.night } : {}),
+                })
               : null,
             record.id,
           );

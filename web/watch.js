@@ -38,6 +38,7 @@ import * as recovery from './watch/recovery.js';
 import * as transportBar from './watch/transport-bar.js';
 import * as lobby from './watch/lobby.js';
 import * as lounge from './watch/lounge.js';
+import * as nightStrip from './watch/night-strip.js';
 import * as account from './watch/account.js';
 import * as offline from './watch/offline.js';
 import { createOfflineCatalog } from './watch/offline-catalog.js';
@@ -281,8 +282,13 @@ const lobbyEvents = uburoomLobbyEvents.mount({
     deps.lounge.resolve();
   },
   wait: (roomId, eventKey) => deps.lounge.enter(roomId, { eventKey }),
-  reopen: async id => {
-    const opened = await deps.call('room.reopen', { roomId: id }, { timeoutMs: 35000 });
+  // Opening from a night's card opens the room for that night (its Mystery applies while it is live).
+  reopen: async (id, eventKey) => {
+    const opened = await deps.call(
+      'room.reopen',
+      { roomId: id, args: eventKey ? { eventKey } : {} },
+      { timeoutMs: 35000 },
+    );
     await deps.selectRoom(opened.id);
     if (!store.room.state) throw new Error('Room unavailable');
   },
@@ -409,24 +415,28 @@ const library = uburoomLibrary.mount($('library-content'), {
   syncRoomLocation: () => syncRoomUrl(store.room.selected),
   // Staging a closed room's lineup, Play puts the video first and Add queues it; playback waits for the room.
   load: (item, options) =>
-    deps.lounge.player()
+    deps.lounge.player()?.staging
       ? deps.lounge.stage(item, { first: true })
       : store.room.selected
         ? deps.loadLibraryItem(item, options)
         : deps.chooseRoom(item, 'active', options),
   addToQueue: async (item, trigger) => {
-    if (deps.lounge.player()) return void (await deps.lounge.stage(item, { trigger }));
+    if (deps.lounge.player()?.staging) return void (await deps.lounge.stage(item, { trigger }));
     if (!store.room.selected || !store.room.state?.durable) return;
     await queueUI.add(item, trigger);
   },
-  suggestMedia: item =>
-    deps.execute({
-      action: 'queue.suggest',
-      args: { item: { id: String(item.mediaId || item.id), ...(item.serverId ? { serverId: item.serverId } : {}) } },
-    }),
+  suggestMedia: item => {
+    const ref = { id: String(item.mediaId || item.id), ...(item.serverId ? { serverId: item.serverId } : {}) };
+    return deps.lounge.player()
+      ? deps.lounge.suggestion({ action: 'suggest', item: ref })
+      : deps.execute({ action: 'queue.suggest', args: { item: ref } });
+  },
   agreeSuggestion: (suggestionId, agree) =>
-    deps.execute({ action: 'queue.suggestion.agree', args: { suggestionId, agree } }),
-  addBulkToQueue: (item, trigger) => queueUI.bulk(item, trigger),
+    deps.lounge.player()
+      ? deps.lounge.suggestion({ action: 'suggestion.agree', suggestionId, agree })
+      : deps.execute({ action: 'queue.suggestion.agree', args: { suggestionId, agree } }),
+  addBulkToQueue: (item, trigger) =>
+    deps.lounge.player()?.staging ? deps.lounge.bulk(item, trigger) : queueUI.bulk(item, trigger),
   close: (...args) => deps.returnToVideo(...args),
   getPlayer: () => store.room.state || deps.lounge?.player(),
   isAdmin: () => !!store.identity.me?.adminMode,
@@ -524,6 +534,7 @@ Object.assign(deps, commands.mount(document, deps));
 Object.assign(deps, roomResync.mount(document, deps));
 Object.assign(deps, lobby.mount($('room-lobby'), deps));
 Object.assign(deps, lounge.mount($('lounge'), deps));
+Object.assign(deps, nightStrip.mount(deps));
 Object.assign(deps, offline.mount(document, deps));
 deps.offlinePlayer = offlinePlayerModule.mount(document, deps);
 deps.downloadsUI = downloadsUIModule.mount(document, {

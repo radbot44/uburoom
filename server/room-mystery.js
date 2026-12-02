@@ -1,0 +1,216 @@
+// @ts-check
+'use strict';
+const { repositories } = require('./repositories');
+const { sourceMediaKey } = require('./room/common');
+
+/** What a hidden title reads as wherever a title would show. */
+const MYSTERY_TITLE = 'Mystery title';
+
+/**
+ * Mystery lineups (docs/rooms-and-queues.md). A room's own preference and each watch night's are
+ * separate inputs; for one night, Mystery is on when either is. People who curate the room (its
+ * creator, assigned hosts, active administrators) always see the whole lineup. Everyone else sees
+ * hidden titles only as a count and a runtime, until each occurrence's accepted start reveals it.
+ * Reveal is recorded on the queue occurrence, so pause, seeking back, reconnecting and restarting
+ * never hide it again, and advancing never reveals the next title early.
+ */
+class RoomMystery {
+  /** @param {any} rooms the server's WatchRooms */
+  constructor(rooms) {
+    this.rooms = rooms;
+    /** @type {WeakMap<any, {at: number, timer: any}>} a future accepted start to reveal at */
+    this.pending = new WeakMap();
+  }
+  get watch() {
+    return this.rooms.watch;
+  }
+  get events() {
+    return this.watch.events;
+  }
+  get repo() {
+    return repositories(this.rooms.store.db).queue;
+  }
+  /**
+   * The night whose preference applies: a live room's associated night, or the night a closed
+   * room's lounge shows. A live room opened without a night uses the room preference alone.
+   * @param {string} roomId @param {{room?: any, eventKey?: string}} [context]
+   */
+  night(roomId, { room, eventKey } = {}) {
+    if (!this.events) return null;
+    if (room) {
+      if (!room.night) return null;
+      const event = this.events.get(room.night);
+      return event && event.roomId === roomId && event.state === 'scheduled' ? event : null;
+    }
+    return this.events.selected(roomId, eventKey);
+  }
+  /** Whether Mystery is on for this room and night. */
+  active(record, night) {
+    return !!record?.mystery || !!night?.mystery;
+  }
+  /** Whether this person sees the lineup hidden. */
+  hides(record, actor, night) {
+    return this.active(record, night) && !this.events?.manager(record, actor);
+  }
+  /**
+   * Whether this person sees a room's lineup hidden, in the context it is read in.
+   * @param {string} roomId @param {any} actor @param {{room?: any, eventKey?: string}} [context]
+   */
+  hiddenFor(roomId, actor, context = {}) {
+    const record = this.rooms.store.get(roomId);
+    return this.hides(record, actor, this.night(roomId, context));
+  }
+  /** Hidden titles as everyone else sees them: how many, and their runtime in whole minutes. */
+  summary(entries) {
+    const hidden = entries.filter(entry => entry && !entry.revealedAt);
+    return {
+      count: hidden.length,
+      runtime: Math.round(hidden.reduce((sum, entry) => sum + (entry.duration || 0), 0) / 60),
+    };
+  }
+  /** Every pending occurrence of a room, for its summary. */
+  pendingEntries(roomId) {
+    return this.rooms.queue.pending(roomId);
+  }
+  /** A closed room's staged lineup for someone who sees it hidden. */
+  lineup(roomId, items) {
+    const current = items.find(item => item.current);
+    return {
+      items: current?.revealedAt ? [current] : [],
+      mystery: this.summary([...(current && !current.revealedAt ? [current] : []), ...this.pendingEntries(roomId)]),
+    };
+  }
+  /** A live queue summary as someone who sees it hidden reads it. */
+  queueSummary(roomId, summary) {
+    if (!summary) return summary;
+    const current = summary.current?.revealedAt ? summary.current : null;
+    return {
+      ...summary,
+      current:
+        current ||
+        (summary.current ? { hidden: true, title: MYSTERY_TITLE, position: summary.current.position } : null),
+      next: summary.next ? { hidden: true, title: MYSTERY_TITLE } : null,
+      lastHistory: summary.lastHistory?.revealedAt ? summary.lastHistory : null,
+      mystery: this.summary([
+        ...(summary.current && !summary.current.revealedAt ? [summary.current] : []),
+        ...this.pendingEntries(roomId),
+      ]),
+    };
+  }
+  /** Whether the live room's video is the queue's current occurrence, still hidden. */
+  currentHidden(room) {
+    const current = this.rooms.queue.current(room.roomId);
+    return !!current && !current.revealedAt && this.playing(room, current);
+  }
+  /** Whether the room's video is this occurrence. */
+  playing(room, entry) {
+    const media = room.media;
+    return (
+      !!media &&
+      !!entry &&
+      sourceMediaKey(entry.serverId, entry.mediaId) ===
+        sourceMediaKey(media.roomServerId || media.serverId || 'local-demo', String(media.id))
+    );
+  }
+  /**
+   * A live room's view, redacted for someone who sees the lineup hidden. Playback still needs
+   * the current video's stream, so its identity stays; its title and artwork wait for its start.
+   */
+  view(room, view) {
+    const hiddenNow = this.currentHidden(room);
+    const masked = { ...view, queueSummary: this.queueSummary(room.roomId, view.queueSummary) };
+    if (hiddenNow) {
+      masked.title = MYSTERY_TITLE;
+      masked.subtitle = '';
+      masked.chapters = [];
+    }
+    if (view.ending) {
+      const { completed, next } = view.ending;
+      // A continuation offer is not part of the lineup; the queue's next title is.
+      masked.ending = {
+        ...view.ending,
+        completed:
+          completed && !this.revealedEntry(room.roomId, completed.entryId)
+            ? { hidden: true, title: MYSTERY_TITLE, subtitle: '', outcome: completed.outcome }
+            : completed,
+        next: next?.source === 'queue' ? { hidden: true, source: 'queue', title: MYSTERY_TITLE, subtitle: '' } : next,
+      };
+    }
+    if (view.autoplay?.countdown)
+      masked.autoplay = { ...view.autoplay, countdown: { ...view.autoplay.countdown, title: MYSTERY_TITLE } };
+    masked.unavailableMedia = (view.unavailableMedia || []).map(item => ({ ...item, title: MYSTERY_TITLE }));
+    masked.mystery = { ...masked.queueSummary?.mystery, current: !hiddenNow };
+    return masked;
+  }
+  revealedEntry(roomId, entryId) {
+    const entry = entryId && this.rooms.queue.getEntry(entryId);
+    return !!entry && entry.roomId === roomId && !!entry.revealedAt;
+  }
+  /** A queue page for someone who sees it hidden: nothing but the summary. */
+  queuePage(roomId, page) {
+    return {
+      items: [],
+      total: page.total,
+      queueRevision: page.queueRevision,
+      mystery: this.summary(this.pendingEntries(roomId)),
+    };
+  }
+  /** A history page for someone who sees it hidden: only what was revealed. */
+  historyPage(page) {
+    return { ...page, items: page.items.filter(entry => entry.revealedAt) };
+  }
+  /** A journal entry for someone who sees the lineup hidden. */
+  journalEntry(roomId, entry) {
+    const media = entry?.data?.media;
+    if (!media || (media.entryId && this.revealedEntry(roomId, media.entryId))) return entry;
+    return { ...entry, data: { ...entry.data, media: { title: MYSTERY_TITLE, subtitle: '' } } };
+  }
+  /** The title a lobby card shows for a live room. */
+  lobbyTitle(room, actor, title) {
+    if (!title || !this.hiddenFor(room.roomId, actor, { room })) return title;
+    return this.currentHidden(room) ? MYSTERY_TITLE : title;
+  }
+  /**
+   * After every room change: once the current occurrence's accepted start has passed, it is
+   * revealed for good. A start still ahead (a synchronized countdown) is checked again then.
+   * Returns whether the reveal changed what anyone sees, which only a Mystery lineup does.
+   */
+  observe(room) {
+    if (!room.media || room.closed || room.frozen || room.state?.paused || room.initialGate) return false;
+    const current = this.rooms.queue.current(room.roomId);
+    if (!current || current.revealedAt || !this.playing(room, current)) return false;
+    const now = this.watch.clock.now();
+    if (room.startAt > now) {
+      this.later(room, room.startAt);
+      return false;
+    }
+    if (!this.repo.reveal(current.id, now).changes) return false;
+    return this.active(this.rooms.store.get(room.roomId), this.night(room.roomId, { room }));
+  }
+  later(room, at) {
+    const pending = this.pending.get(room);
+    if (pending?.at === at) return;
+    if (pending) clearTimeout(pending.timer);
+    const timer = setTimeout(
+      () => {
+        this.pending.delete(room);
+        if (this.watch.rooms.get(room.roomId) !== room) return;
+        void this.watch
+          .inRoom(
+            room,
+            () => {
+              if (!this.observe(room)) return;
+              room.revision++;
+              this.watch.changed(room, { lobby: true });
+            },
+            undefined,
+          )
+          .catch(() => {});
+      },
+      Math.max(0, at - this.watch.clock.now()),
+    );
+    timer.unref?.();
+    this.pending.set(room, { at, timer });
+  }
+}
+module.exports = { RoomMystery, MYSTERY_TITLE };

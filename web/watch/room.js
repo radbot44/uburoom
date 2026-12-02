@@ -65,6 +65,7 @@ export function mount(host, deps) {
     deps.roomUI.render();
     renderHumanCheckPrompt();
     deps.queueUI.render(store.room.state?.queueSummary);
+    deps.nightStrip.render();
     deps.roomUploadsUI?.syncRoomState?.(store.room.state);
     deps.library?.refreshSuggestions?.();
     for (const id of ['options-panel', 'queue-panel', 'library-panel']) $(id).inert = !store.identity.me;

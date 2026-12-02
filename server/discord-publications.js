@@ -5,6 +5,7 @@ const { randomBytes } = require('node:crypto');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const { discordRequest, retryDelay } = require('./discord-request');
 const { waitFor } = require('./operation');
+const { MYSTERY_TITLE } = require('./room-mystery');
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
 const PREFIX = 'discordPublication:';
 const clean = (value, length = 256) =>
@@ -104,14 +105,23 @@ class DiscordPublications {
         .filter(v => !v.watchSocket || v.watchSocket.readyState === 1)
         .map(v => v.userId),
     ).size;
+    // A posted card is public: under Mystery it shows a title only once its start revealed it.
+    const mystery = this.watch.roomState.mystery,
+      masked =
+        mystery.active(record, live ? mystery.night(record.id, { room }) : null) &&
+        (!live || !room.media || mystery.currentHidden(room));
     return {
       name: record.name,
-      title: live
-        ? room.media?.title || 'Nothing selected'
-        : recovering
-          ? record.bookmark?.title || 'Nothing selected'
-          : 'Nothing selected',
-      subtitle: live ? room.media?.subtitle || '' : '',
+      title: masked
+        ? (live && room.media) || (recovering && record.bookmark)
+          ? MYSTERY_TITLE
+          : 'Nothing selected'
+        : live
+          ? room.media?.title || 'Nothing selected'
+          : recovering
+            ? record.bookmark?.title || 'Nothing selected'
+            : 'Nothing selected',
+      subtitle: live && !masked ? room.media?.subtitle || '' : '',
       status:
         !live && !recovering
           ? 'Closed'
@@ -130,7 +140,7 @@ class DiscordPublications {
       revision: record.revision,
       epoch: room?.epoch,
       invite: this.config.publicUrl + '/join/' + record.inviteCode,
-      posterUrl: this.posterUrl(record.id),
+      posterUrl: masked ? undefined : this.posterUrl(record.id),
     };
   }
   posterKey(room) {

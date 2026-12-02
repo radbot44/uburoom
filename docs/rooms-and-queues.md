@@ -51,6 +51,8 @@ Use **Add** to put a video at the end of the queue while the current one plays. 
 - **Go back to** returns to an item in history. An unfinished video resumes at the room's saved position. A completed video starts again. Items played since then go back into Upcoming in order.
 - Removing the current video lets you stop playback or advance to the next item. The discarded video stays out of history.
 - Adding a show or season queues its available episodes together. You can choose whether to include specials or episodes the room already finished. Episodes released later need to be added separately.
+- Suggestions are saved with the room: they survive closing and restarts, keep a closed room from cleanup while any are pending, and leave with the last person agreeing. Anyone the room lets suggest can suggest in its lounge while it is closed; its creator, assigned hosts and Admin mode accept or dismiss them there.
+- A **Mystery lineup** hides queued titles from everyone but the room's curators (creator, assigned hosts, Admin mode). Turn it on in Room settings, or schedule a Mystery night: the night's Mystery applies while the room is open for it. Others see how many titles remain and their total runtime; each title shows once it starts playing, and stays shown.
 - The room remembers its own progress. Clearing the visible history preserves the completion record used by **Unfinished by this room**. Personal watch-state reporting is a [separate viewer choice](accounts-and-access.md#plex-activity-and-viewer-attribution).
 
 ## Autoplay

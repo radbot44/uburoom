@@ -4,6 +4,10 @@ import * as uburoomPopover from './watch-popover.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
 const NEW_ROOM = 'new';
+// The neutral title a Mystery night suggests in place of the title it was scheduled from.
+const MYSTERY_TITLE = 'Mystery night';
+// Hosts a new room's draft can name (server/room-events.js).
+const MAX_DRAFT_HOSTS = 10;
 // How much of a room's current lineup the preview lists before summarizing the rest.
 const LINEUP_SHOWN = 6;
 function mount({ request }) {
@@ -35,9 +39,30 @@ function mount({ request }) {
     customSelect = $('event-custom-duration');
   const discordRow = $('event-discord-row'),
     discord = $('event-discord');
+  const roomOptions = $('event-room-options'),
+    hostSearch = $('event-host-search'),
+    hostResults = $('event-host-results'),
+    hostStatus = $('event-host-status'),
+    hostList = $('event-host-list'),
+    guestsRow = $('event-guests-row'),
+    allowGuests = $('event-allow-guests');
+  const mystery = $('event-mystery'),
+    mysteryWarning = $('event-mystery-warning');
   const discard = $('event-discard'),
     save = $('event-save');
-  const fields = [roomSelect, title, description, zone, date, time, customSelect, discord];
+  const fields = [
+    roomSelect,
+    title,
+    description,
+    zone,
+    date,
+    time,
+    customSelect,
+    discord,
+    mystery,
+    hostSearch,
+    allowGuests,
+  ];
   let generation = 0,
     busy = false,
     dirty = false,
@@ -52,6 +77,12 @@ function mount({ request }) {
     media,
     // The chosen existing room's lineup revision, which an append must match.
     preview,
+    // The title the night was suggested from, which Mystery swaps for a neutral one.
+    suggestedTitle,
+    // A new room's hosts: people found in the directory, saved with the night.
+    draftHosts = [],
+    searchTimer,
+    searchGeneration = 0,
     lineupGeneration = 0,
     // The request ID of the last submission, kept while its payload is unchanged so a retry
     // after a timeout or reconnect returns the night it already made.
@@ -111,6 +142,24 @@ function mount({ request }) {
       const value = pill.dataset.duration;
       setDuration(value === 'custom' || value === 'runtime' ? value : Number(value));
     });
+  mystery.addEventListener('change', () => {
+    dirty = true;
+    if (mystery.checked && title.value === suggestedTitle) title.value = MYSTERY_TITLE;
+    else if (!mystery.checked && title.value === MYSTERY_TITLE && suggestedTitle) title.value = suggestedTitle;
+    titleCount.textContent = title.value.length + ' / 100';
+    renderMystery();
+  });
+  $('event-mystery-new-room').addEventListener('click', () => {
+    dirty = true;
+    roomSelect.value = NEW_ROOM;
+    void updateLineup();
+  });
+  hostSearch.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const query = hostSearch.value.trim();
+    if (!query) return void showResults([]);
+    searchTimer = setTimeout(() => void searchHosts(query), 250);
+  });
   customSelect.addEventListener('change', () => {
     customMinutes = Number(customSelect.value) || 90;
     updateEnd();
@@ -303,6 +352,88 @@ function mount({ request }) {
     runtimePill.hidden = !runtime;
     if (runtime) runtimePill.title = 'Runtime ' + durationLabel(videoMinutes()) + ' + 15m = ' + durationLabel(runtime);
   }
+  // Room options belong to a new room; an existing room changes in its own Settings.
+  function renderRoomOptions() {
+    roomOptions.hidden = !!editing || roomRow.hidden || roomSelect.value !== NEW_ROOM;
+  }
+  // A Mystery night on a room whose lineup guests can already see would keep no secret.
+  function renderMystery() {
+    mysteryWarning.hidden = !(
+      mystery.checked &&
+      !editing &&
+      roomSelect.value !== NEW_ROOM &&
+      preview?.roomId === roomSelect.value &&
+      preview.visible
+    );
+  }
+  const personKey = person => (person.userId ? 'u:' + person.userId : 'p:' + person.provider + ':' + person.subject);
+  function showResults(results) {
+    hostSearch.setAttribute('aria-expanded', String(!!results.length));
+    hostResults.replaceChildren(
+      ...results.map(person => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('role', 'option');
+        const chosen = draftHosts.some(host => personKey(host) === personKey(person));
+        button.disabled = chosen || !!person.assigned;
+        const name = document.createElement('strong');
+        name.textContent = person.name;
+        const caption = document.createElement('small');
+        caption.className = 'hint';
+        caption.textContent = person.caption + (chosen ? ' · Added' : person.assigned ? ' · Already the leader' : '');
+        button.append(name, caption);
+        button.addEventListener('click', () => {
+          if (draftHosts.length >= MAX_DRAFT_HOSTS) {
+            hostStatus.textContent = 'A room can start with up to ' + MAX_DRAFT_HOSTS + ' hosts.';
+            return;
+          }
+          dirty = true;
+          draftHosts.push(person);
+          hostSearch.value = '';
+          showResults([]);
+          hostStatus.textContent = '';
+          renderHosts();
+          hostSearch.focus();
+        });
+        return button;
+      }),
+    );
+  }
+  async function searchHosts(query) {
+    const ticket = ++searchGeneration;
+    hostStatus.textContent = 'Searching…';
+    try {
+      const found = await request('events.people', { args: { q: query } });
+      if (ticket !== searchGeneration || !dialog.open) return;
+      showResults(found.results);
+      hostStatus.textContent = found.results.length ? '' : found.notices?.[0] || 'No one found.';
+    } catch (error) {
+      if (ticket === searchGeneration && dialog.open) hostStatus.textContent = error.message;
+    }
+  }
+  function renderHosts() {
+    hostList.replaceChildren(
+      ...draftHosts.map(person => {
+        const row = document.createElement('li');
+        const name = document.createElement('span');
+        name.textContent = person.name;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'quiet';
+        remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', 'Remove ' + person.name);
+        remove.disabled = busy;
+        remove.addEventListener('click', () => {
+          dirty = true;
+          draftHosts = draftHosts.filter(host => host !== person);
+          renderHosts();
+          hostSearch.focus();
+        });
+        row.append(name, remove);
+        return row;
+      }),
+    );
+  }
   function lineupEntry(item, adding) {
     const row = document.createElement('li');
     row.className = 'event-lineup-item' + (adding ? ' event-lineup-add' : '');
@@ -320,7 +451,8 @@ function mount({ request }) {
     if (adding) {
       const badge = document.createElement('span');
       badge.className = 'event-lineup-badge';
-      badge.textContent = 'Adds';
+      // A show or a season adds its episodes in order.
+      badge.textContent = item.type === 'show' || item.type === 'season' ? 'Adds every episode' : 'Adds';
       row.append(badge);
     }
     return row;
@@ -344,6 +476,8 @@ function mount({ request }) {
       room = roomSelect.value,
       adding = media ? [media] : [];
     preview = undefined;
+    renderRoomOptions();
+    renderMystery();
     if (editing) {
       lineupRow.hidden = true;
       return;
@@ -358,7 +492,13 @@ function mount({ request }) {
     try {
       const view = await request('room.staged', { roomId: room });
       if (ticket !== lineupGeneration || !dialog.open) return;
-      preview = { roomId: room, queueRevision: view.lineup.queueRevision };
+      // Guests already see this lineup unless the room's own Mystery hides it.
+      preview = {
+        roomId: room,
+        queueRevision: view.lineup.queueRevision,
+        visible: view.lineup.total > 0 && !view.mystery?.room,
+      };
+      renderMystery();
       const present = new Set(view.lineup.items.map(mediaKey));
       const adds = adding.filter(item => !present.has(mediaKey(item)));
       if (!view.lineup.items.length && !adds.length) {
@@ -396,6 +536,16 @@ function mount({ request }) {
     if (media && !suggested)
       suggested =
         media.type === 'episode' && media.grandparentTitle ? media.grandparentTitle + ': ' + media.title : media.title;
+    suggestedTitle = suggested;
+    draftHosts = [];
+    hostSearch.value = '';
+    hostStatus.textContent = '';
+    showResults([]);
+    renderHosts();
+    roomOptions.open = false;
+    guestsRow.hidden = true;
+    mystery.checked = !!event?.mystery;
+    mysteryWarning.hidden = true;
     getDuration = currentDuration;
     changed = onChange;
     dirty = false;
@@ -420,6 +570,9 @@ function mount({ request }) {
       fillRooms(saved.rooms, selected, event?.roomName || roomName);
       discordRow.hidden = !lobby.discord?.configured;
       discord.checked = event ? !!event.discord : true;
+      guestsRow.hidden = !lobby.draft?.canAllowGuests;
+      allowGuests.checked = !!lobby.draft?.allowGuests;
+      renderRoomOptions();
       if (!event && !lobby.canSchedule) errorEl.textContent = 'Scheduling events is limited on this server.';
       void updateLineup();
     } catch (error) {
@@ -449,8 +602,20 @@ function mount({ request }) {
     } else if (durationMinutes() !== originalDuration) args.durationMinutes = durationMinutes();
     if (!editing || (!discordRow.hidden && discord.checked !== !!editing.discord))
       args.discord = !discordRow.hidden && discord.checked;
+    if (!editing || mystery.checked !== !!editing.mystery) args.mystery = mystery.checked;
+    if (!editing && !roomOptions.hidden) {
+      if (draftHosts.length)
+        args.hosts = draftHosts.map(person =>
+          person.userId ? { userId: person.userId } : { provider: person.provider, subject: person.subject },
+        );
+      if (!guestsRow.hidden) args.allowGuests = allowGuests.checked;
+    }
     if (!editing && media) {
-      args.seed = [{ serverId: media.serverId, mediaId: media.mediaId }];
+      args.seed = [
+        media.type === 'show' || media.type === 'season'
+          ? { serverId: media.serverId, mediaId: media.mediaId, type: media.type }
+          : { serverId: media.serverId, mediaId: media.mediaId },
+      ];
       if (!roomRow.hidden && room !== NEW_ROOM) {
         if (preview?.roomId !== room) {
           popover(save, { text: 'Wait for the lineup to load.', state: 'error' });
@@ -520,6 +685,9 @@ function mount({ request }) {
     preview = undefined;
     submission = undefined;
     lineupGeneration++;
+    searchGeneration++;
+    clearTimeout(searchTimer);
+    draftHosts = [];
   });
   return { open };
 }

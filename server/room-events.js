@@ -12,11 +12,16 @@ const iso = at => new Date(at).toISOString();
 const MAX_UPCOMING = 20;
 // What one scheduling request may seed into the lineup.
 const MAX_SEED = 1;
+// Hosts a new room's draft can name: the same people the room's Settings dialog could add.
+const MAX_DRAFT_HOSTS = 10;
+const SNOWFLAKE = { discord: /^\d{17,20}$/, plex: /^\d{1,20}$/ };
 // How long a scheduling receipt answers a retry: well past any reconnect or timeout.
 const RECEIPT_MS = 24 * 3600000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const version = ({ title, description, start, end }) =>
-  createHash('sha256').update(JSON.stringify({ title, description, start, end })).digest('hex');
+const version = ({ title, description, start, end, mystery }) =>
+  createHash('sha256')
+    .update(JSON.stringify({ title, description, start, end, mystery: !!mystery }))
+    .digest('hex');
 const applied = message => ({ status: 'applied', message });
 const refusal = (message, httpStatus, status = httpStatus === 403 ? 'forbidden' : 'failed') => ({
   status,
@@ -54,7 +59,7 @@ class RoomEvents {
     return this.watch.roomState.queue;
   }
   decode(row) {
-    return row && { ...row, discord: row.discord ? JSON.parse(row.discord) : null };
+    return row && { ...row, mystery: row.mystery === 1, discord: row.discord ? JSON.parse(row.discord) : null };
   }
   get(key) {
     return this.decode(repositories(this.db).rooms.findRoomEventsById(key));
@@ -82,6 +87,7 @@ class RoomEvents {
       event.createdAt,
       event.updatedAt,
       event.discord ? JSON.stringify(event.discord) : null,
+      event.mystery ? 1 : 0,
     );
   }
   async save(event) {
@@ -138,6 +144,25 @@ class RoomEvents {
       return false;
     }
   }
+  // What someone may do with a closed room's lineup: its managers curate; anyone else needs the
+  // room's grant for that capability (a guest counts as admitted to their own room).
+  mayClosed(record, actor, capability) {
+    if (this.manager(record, actor)) return true;
+    const account = this.store.account(actor.userId);
+    return RoomPolicy.allowed(actor.guestRoomId ? { ...record, guests: [account] } : record, account, capability);
+  }
+  // What a new room's draft offers this person: whether they may let guests in, and the default.
+  draftOptions(actor) {
+    try {
+      const draft = { creatorId: this.store.account(actor.userId), hosts: [], guests: [] };
+      return {
+        canAllowGuests: !!this.hub.guestsEnabled() && !!this.hub.canAllowGuests(draft, actor),
+        allowGuests: !!this.store.defaultAllowGuests,
+      };
+    } catch {
+      return { canAllowGuests: false, allowGuests: false };
+    }
+  }
   canSchedule(actor) {
     return !actor.guestRoomId && !!this.hub.canScheduleEvents(actor);
   }
@@ -170,6 +195,7 @@ class RoomEvents {
       start: event.start,
       end: event.end,
       timeZone: event.timeZone,
+      mystery: !!event.mystery,
       live: Date.parse(event.start) <= now,
       active: this.open(record.id),
       canceling: event.state === 'canceling',
@@ -201,6 +227,7 @@ class RoomEvents {
       events,
       canSchedule: this.canSchedule(actor),
       singleRoom: !!this.config.singleRoom,
+      draft: this.draftOptions(actor),
       discord: { configured: this.discord.configured(), available: this.discord.ready() },
       serverNow: now,
     };
@@ -233,12 +260,21 @@ class RoomEvents {
       grandparentTitle: entry.grandparentTitle || null,
       thumb: entry.thumb || null,
       duration: entry.duration,
-      ...(entry.current ? { current: true, position: entry.position || 0 } : {}),
+      ...(entry.current ? { current: true, position: entry.position || 0, revealedAt: entry.revealedAt || null } : {}),
     }));
+    const mystery = this.watch.roomState.mystery,
+      hidden = mystery.hides(record, actor, night),
+      shown = hidden ? mystery.lineup(id, lineup) : { items: lineup, mystery: null };
     const nights = manage
       ? this.forRoom(id, now)
           .filter(event => event.state === 'scheduled')
-          .map(event => ({ key: event.id, title: event.title, start: event.start, end: event.end }))
+          .map(event => ({
+            key: event.id,
+            title: event.title,
+            start: event.start,
+            end: event.end,
+            mystery: !!event.mystery,
+          }))
       : [];
     return {
       room: { id: record.id, name: record.name, slug: record.slug, visibility: record.visibility, open },
@@ -246,11 +282,17 @@ class RoomEvents {
       nights,
       lineup: {
         queueRevision: record.queueRevision,
-        items: lineup,
+        items: shown.items,
         total: page.total + (summary.current ? 1 : 0),
         runtime: Math.round(lineup.reduce((sum, item) => sum + (item.duration || 0), 0) / 60),
+        // Hidden titles, for everyone who doesn't curate a Mystery lineup (server/room-mystery.js).
+        mystery: shown.mystery,
       },
+      mystery: { active: mystery.active(record, night), room: record.mystery, hidden },
+      suggestions: this.watch.roomState.suggestions.views(id, this.store.account(actor.userId)),
       capabilities: {
+        suggest: this.mayClosed(record, actor, 'suggestMedia'),
+        curate: manage,
         stage: manage && !open,
         open: manage && !actor.guestRoomId,
         schedule: manage && this.canSchedule(actor),
@@ -449,8 +491,26 @@ class RoomEvents {
         if (!['public', 'private'].includes(data.visibility)) throw fail('Choose who can see the room.');
         options.visibility = data.visibility;
       }
-    } else if (data.roomName !== undefined || data.visibility !== undefined)
+      if (data.allowGuests !== undefined) {
+        if (typeof data.allowGuests !== 'boolean') throw fail('Choose whether the room allows guests.');
+        options.allowGuests = data.allowGuests;
+      }
+    } else if (
+      data.roomName !== undefined ||
+      data.visibility !== undefined ||
+      data.allowGuests !== undefined ||
+      data.hosts !== undefined
+    )
       throw fail('Change an existing room in its settings.');
+    const rawHosts = data.hosts ?? [];
+    if (!Array.isArray(rawHosts) || rawHosts.length > MAX_DRAFT_HOSTS)
+      throw fail(`Choose up to ${MAX_DRAFT_HOSTS} hosts.`);
+    const hosts = rawHosts.map(person => {
+      if (person && typeof person.userId === 'string' && person.userId.length <= 100) return { userId: person.userId };
+      if (person && SNOWFLAKE[person.provider]?.test(person.subject))
+        return { provider: person.provider, subject: person.subject };
+      throw fail('Search for the host again.');
+    });
     const raw = data.seed ?? [];
     if (!Array.isArray(raw) || raw.length > MAX_SEED) throw fail('Choose one movie or episode for the lineup.');
     const seed = raw.map(ref => {
@@ -459,6 +519,13 @@ class RoomEvents {
       if (!mediaId || (mediaId === 'demo' && ref.serverId !== 'local-demo')) throw fail('Choose a movie or episode.');
       if (typeof ref.serverId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(ref.serverId))
         throw fail('Choose a movie or episode.');
+      // A show or a season seeds its episodes in the server's order (server/room/queue-commands.js bulk).
+      if (ref.type !== undefined) {
+        if (!['show', 'season'].includes(ref.type) || mediaId === 'demo') throw fail('Choose a show or a season.');
+        if (ref.includeSpecials !== undefined && typeof ref.includeSpecials !== 'boolean')
+          throw fail('Choose whether to include specials.');
+        return { serverId: ref.serverId, mediaId, type: ref.type, includeSpecials: !!ref.includeSpecials };
+      }
       return { serverId: ref.serverId, mediaId };
     });
     let expectedQueueRevision;
@@ -470,9 +537,9 @@ class RoomEvents {
     if (room !== 'new' && seed.length && expectedQueueRevision === undefined)
       throw fail('Refresh the lineup and try again.');
     const fingerprint = createHash('sha256')
-      .update(JSON.stringify({ room, options, seed, expectedQueueRevision, event }))
+      .update(JSON.stringify({ room, options, hosts, seed, expectedQueueRevision, event }))
       .digest('hex');
-    return { requestId: data.requestId, room, options, seed, expectedQueueRevision, event, fingerprint };
+    return { requestId: data.requestId, room, options, hosts, seed, expectedQueueRevision, event, fingerprint };
   }
   // Scheduling from the lobby, a room or a media page. The same request ID always answers
   // with the night it made; concurrent retries wait for the first.
@@ -499,6 +566,14 @@ class RoomEvents {
       run.finally(() => this.submissions.delete(key)).catch(() => {});
     }
     return this.submissions.get(key);
+  }
+  // A show's or season's episodes, as its media server orders them.
+  async episodes(scope, ref) {
+    const serverId = await this.watch.roomState.identify({ id: ref.mediaId, serverId: ref.serverId });
+    const provider = await this.hub.mediaFor(scope, serverId);
+    const found = await provider.queueItems({ type: ref.type, id: ref.mediaId, includeSpecials: ref.includeSpecials });
+    if (!found.length) throw fail('That ' + ref.type + ' has no episodes to add.', 409);
+    return found.map(item => this.watch.queueItem(item, serverId));
   }
   // The built-in test video, described by the server rather than the request.
   demoItem() {
@@ -568,10 +643,20 @@ class RoomEvents {
     // Only the media provider says what a seeded item is; the request names it and nothing more.
     const items = [];
     for (const ref of input.seed)
-      items.push(
-        ref.mediaId === 'demo'
-          ? this.demoItem()
-          : await this.watch.resolvePlayableQueueItem(scope, ref, { verifyServer: true, roomId }),
+      if (ref.type) items.push(...(await this.episodes(scope, ref)));
+      else
+        items.push(
+          ref.mediaId === 'demo'
+            ? this.demoItem()
+            : await this.watch.resolvePlayableQueueItem(scope, ref, { verifyServer: true, roomId }),
+        );
+    // A new room's hosts, named as the directory knows them now.
+    const hosts = [];
+    for (const person of input.hosts)
+      hosts.push(
+        person.userId
+          ? person
+          : { ...person, name: (await this.hub.directory.candidate(person.provider, person.subject)).name },
       );
     await authorized();
     let guild;
@@ -602,6 +687,15 @@ class RoomEvents {
         const id = record
           ? record.id
           : this.store.insert(actorId, { name: planned.title, isCustom: true, ...input.options });
+        // The draft's room options, with the same authority the room's Settings dialog checks.
+        if (!record) {
+          const draft = this.store.get(id);
+          if (draft.allowGuests && !this.hub.canAllowGuests(draft, actor))
+            throw fail('You can’t let guests into rooms on this server.', 403);
+          for (const person of hosts)
+            if (person.userId) this.store.addHostWithin(draft, person.userId);
+            else this.store.addPendingHostWithin(draft, person, actorId, at);
+        }
         if (record && this.forRoom(id, at).length >= MAX_UPCOMING)
           throw fail(`A room can have at most ${MAX_UPCOMING} upcoming events.`, 409);
         const appended = this.queue.appendWithin(id, items, {

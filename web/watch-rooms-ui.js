@@ -1503,6 +1503,10 @@ function mount({
     $('room-name-fields').hidden = !!value.singleRoom;
     $('room-keep-empty').checked = !!value.keepEmpty || !!value.singleRoom;
     $('room-keep-empty').disabled = busy || !!value.singleRoom || !value.capabilities.roomSettings;
+    // Only the people who curate the lineup can hide it; a draft room has no lineup yet.
+    $('room-mystery-row').hidden = !!value.draft || !value.canMystery;
+    $('room-mystery').checked = !!value.mystery;
+    $('room-mystery').disabled = busy;
     $('room-member-limit').max = value.serverMaxMembers || getMe()?.roomLimits?.maxMembers || 20;
     if (document.activeElement !== $('room-member-limit'))
       $('room-member-limit').value = capacityDraft ?? value.maxMembers ?? $('room-member-limit').max;
@@ -1907,6 +1911,10 @@ function mount({
     }
     void edit({ action: 'keepEmpty', enabled });
   });
+  $('room-mystery').addEventListener(
+    'change',
+    () => void edit({ action: 'mystery', enabled: $('room-mystery').checked }),
+  );
   $('room-member-limit-save').addEventListener(
     'click',
     () => void edit({ action: 'maxMembers', value: Number($('room-member-limit').value) }),

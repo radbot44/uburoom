@@ -405,8 +405,7 @@ module.exports = {
       }
       const playNow = poll.onClose === 'playNow';
       const suggestionId = winner.media?.suggestionId;
-      const hasPendingSuggestion =
-        !!suggestionId && (room.suggestions || []).some(s => s.id === suggestionId && s.status === 'pending');
+      const hasPendingSuggestion = !!suggestionId && !!this.roomState?.suggestions.get(room.roomId, suggestionId);
       const command = hasPendingSuggestion
         ? {
             action: playNow ? 'queue.suggestion.playNow' : 'queue.suggestion.accept',
