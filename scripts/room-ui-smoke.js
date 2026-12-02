@@ -99,15 +99,17 @@ async function main() {
       await checkActivityHistory(browser, host);
       console.log(name + ': Activity history resync passed at 390 and 1050 px');
       if (activityOnly) continue;
-      assert.equal(await run(text('#room-participants-heading')), 'Viewers (1/20)');
-      assert.equal(await run(hidden('#room-participants-expand')), true, 'expand chevron hidden when roster fits');
+      assert.equal(await run(text('#room-people-open')), '1/20');
+      assert.equal(await run(hidden('#room-participants-less')), true, 'show less button hidden when roster fits');
       assert.equal(
         await run(
-          '(()=>{const v=document.querySelector(".room-participant-column")?.getBoundingClientRect(),t=document.getElementById("room-tools-column")?.getBoundingClientRect();const ids=[...document.querySelectorAll("#room-tools-column .room-tools-list > button")].map(b=>b.id);return !!v&&!!t&&t.left>=v.right-1&&ids.join(",")==="room-schedule,room-human-check-ask,room-announce-btn,room-poll-btn,room-sync-spread";})()',
+          '(()=>{const a=document.getElementById("room-activity-btn")?.getBoundingClientRect(),t=document.getElementById("room-tools-btn")?.getBoundingClientRect();const ids=[...document.querySelectorAll("#room-tools-menu > button")].map(b=>b.id);return !!a&&!!t&&t.left>=a.right-1&&ids.join(",")==="room-schedule,room-human-check-ask,room-announce-btn,room-poll-btn,room-sync-spread";})()',
         ),
         true,
-        'Tools column sits right of Viewers with Schedule, Readiness check, Announce, Poll, Room sync order',
+        'Tools button sits beside Activity with Schedule, Readiness check, Announce, Poll, Room sync menu order',
       );
+      await run(pressId('room-tools-btn'));
+      await until('document.getElementById("room-tools-menu").matches(":popover-open")', 'Tools popover opens');
       await run(pressId('room-human-check-ask'));
       await until(isOpen('#break-dialog'), 'Readiness check dialog opens');
       await run(press('#break-dialog [data-minutes="5"]'));
@@ -124,6 +126,8 @@ async function main() {
       await until(text('#break-card-title') + ' !== ' + JSON.stringify(initialBreakTitle), 'Break countdown advances');
       await run(pressId('break-end'));
       await until(hidden('#break-card'), 'Ending the break clears its stage card');
+      await run(pressId('room-tools-btn'));
+      await until('document.getElementById("room-tools-menu").matches(":popover-open")', 'Tools popover reopens');
       await run(pressId('room-human-check-ask'));
       await until(isOpen('#break-dialog'), 'Readiness check can reopen after a break');
       await run(pressId('break-ask-now'));
@@ -133,6 +137,11 @@ async function main() {
       );
       await run(pressId('human-check-clear'));
       await until(hidden('#human-check-prompt'), 'Readiness check cleared');
+      await run(pressId('room-tools-btn'));
+      await until(
+        'document.getElementById("room-tools-menu").matches(":popover-open")',
+        'Tools popover opens for Poll',
+      );
       await run(pressId('room-poll-btn'));
       await until(isOpen('#poll-dialog'), 'Poll composer opens');
       await run(pressId('poll-submit'));
@@ -452,6 +461,11 @@ async function main() {
       await run('refreshState()');
       if (process.argv.includes('--sync-quality-only')) {
         seedRoomSyncHistory(app.watch, room);
+        await run(pressId('room-tools-btn'));
+        await until(
+          'document.getElementById("room-tools-menu").matches(":popover-open")',
+          'Tools popover opens for Room sync',
+        );
         await run(pressId('room-sync-spread'));
         await until(shown('#room-sync-chart') + ' && ' + count('#room-sync-viewers li') + '===4', 'Room sync history');
         await shot('room-sync-spread');
@@ -507,6 +521,11 @@ async function main() {
       await until(
         count('#queue-upcoming-list .queue-entry') + '===2 && ' + hasText('#queue-up-next', '2 up next'),
         'Second queue item added',
+      );
+      await run(pressId('room-tools-btn'));
+      await until(
+        'document.getElementById("room-tools-menu").matches(":popover-open")',
+        'Tools popover opens for queue poll',
       );
       await run(pressId('room-poll-btn'));
       await run(pressId('poll-fill-queue'));
@@ -762,7 +781,7 @@ async function main() {
             '.hidden && !' +
             byId('room-human-check-ask') +
             '.hidden && !' +
-            byId('room-tools-column') +
+            byId('room-tools-btn') +
             '.hidden',
         ),
         true,

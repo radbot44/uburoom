@@ -442,14 +442,28 @@ function mount({
   }
   let rosterBusy = false,
     humanCheckBusy = false,
+    panelRosterExpanded = false,
     rosterRoom;
-  const expand = $('room-participants-expand'),
-    rosterFrame = $('room-roster-frame'),
-    toolsColumn = $('room-tools-column'),
+  const lessButton = $('room-participants-less'),
+    toolsButton = $('room-tools-btn'),
+    toolsMenu = $('room-tools-menu'),
     humanCheckButton = $('room-human-check-ask'),
     announceButton = $('room-announce-btn'),
     pollButton = $('room-poll-btn');
-  // Starting and cancelling a ready check lives in the Tools column; answering happens on the video.
+  const moreButton = node('button', null, '', 'room-roster-more');
+  moreButton.id = 'room-participants-more';
+  moreButton.type = 'button';
+  moreButton.addEventListener('click', event => {
+    panelRosterExpanded = true;
+    renderLivePeople();
+    if (event.detail === 0) lessButton?.focus();
+  });
+  lessButton?.addEventListener('click', event => {
+    panelRosterExpanded = false;
+    renderLivePeople();
+    if (event.detail === 0) moreButton.focus();
+  });
+  // Starting and cancelling a ready check lives in the Tools menu; answering happens on the video.
   controls.content(humanCheckButton, { icon: 'users-check', label: 'Readiness check' });
   if (announceButton) controls.content(announceButton, { icon: 'speakerphone', label: 'Announce' });
   if (pollButton) controls.content(pollButton, { icon: 'chart-bar', label: 'Poll' });
@@ -463,11 +477,71 @@ function mount({
     }
     uburoomDialogs.open($('break-dialog'), humanCheckButton);
   });
-  function syncToolsVisibility() {
-    if (!toolsColumn) return;
-    toolsColumn.hidden = !toolsColumn.querySelector('.room-tools-list > button:not([hidden])');
+  function toolsMenuItems() {
+    return toolsMenu ? [...toolsMenu.querySelectorAll('button:not([hidden])')] : [];
   }
-  controls.content(expand, { icon: 'chevron', label: 'Expand viewers', iconOnly: true });
+  function placeToolsMenu() {
+    if (!toolsButton || !toolsMenu) return;
+    const anchor = toolsButton.getBoundingClientRect();
+    const width = parseFloat(getComputedStyle(toolsMenu).width) || 220;
+    const height = toolsMenu.offsetHeight || 220;
+    const x = Math.max(8, Math.min(innerWidth - width - 8, anchor.left));
+    const spaceBelow = innerHeight - anchor.bottom - 8;
+    const spaceAbove = anchor.top - 8;
+    const y =
+      spaceBelow >= height || spaceBelow >= spaceAbove
+        ? Math.min(innerHeight - height - 8, anchor.bottom + 6)
+        : Math.max(8, anchor.top - height - 6);
+    toolsMenu.style.setProperty('--x', x + 'px');
+    toolsMenu.style.setProperty('--y', Math.max(8, y) + 'px');
+  }
+  if (toolsMenu) {
+    toolsMenu.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open') placeToolsMenu();
+    });
+    toolsMenu.addEventListener('toggle', event => {
+      const open = event.newState === 'open';
+      toolsButton?.setAttribute('aria-expanded', String(open));
+      if (!open) return;
+      placeToolsMenu();
+      toolsMenuItems()[0]?.focus();
+    });
+    toolsMenu.addEventListener('keydown', event => {
+      const items = toolsMenuItems();
+      if (!items.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const index = items.indexOf(document.activeElement);
+      const nextIndex =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? items.length - 1
+            : event.key === 'ArrowDown'
+              ? (index + 1) % items.length
+              : index <= 0
+                ? items.length - 1
+                : index - 1;
+      items[nextIndex].focus();
+    });
+    toolsMenu.addEventListener(
+      'click',
+      event => {
+        if (event.target.closest('button') && toolsMenu.matches(':popover-open')) toolsMenu.hidePopover();
+      },
+      true,
+    );
+    document.addEventListener('scroll', () => toolsMenu.matches(':popover-open') && placeToolsMenu(), {
+      capture: true,
+      passive: true,
+    });
+    addEventListener('resize', () => toolsMenu.matches(':popover-open') && toolsMenu.hidePopover());
+  }
+  function syncToolsVisibility() {
+    if (!toolsButton || !toolsMenu) return;
+    const visible = Boolean(getState() && toolsMenu.querySelector('button:not([hidden])'));
+    toolsButton.hidden = !visible;
+    if (!visible && toolsMenu.matches(':popover-open')) toolsMenu.hidePopover();
+  }
   const settingsRoster = $('room-current-people'),
     settingsFrame = document.createElement('div');
   settingsFrame.className = 'room-roster-frame';
@@ -477,37 +551,31 @@ function mount({
   settingsExpand.id = 'room-settings-participants-expand';
   settingsExpand.hidden = true;
   settingsFrame.append(settingsExpand);
-  const rosterViews = [
-    { roster: $('room-participants'), frame: rosterFrame, button: expand },
-    { roster: settingsRoster, frame: settingsFrame, button: settingsExpand },
-  ];
-  for (const view of rosterViews) {
-    view.button.classList.add('room-roster-expand');
-    view.button.setAttribute('aria-controls', view.roster.id);
-    view.button.addEventListener('click', () => {
-      view.frame.classList.toggle('expanded');
-      updateRosterSize();
-    });
-    new ResizeObserver(updateRosterSize).observe(view.roster);
-  }
+  const settingsRosterView = { roster: settingsRoster, frame: settingsFrame, button: settingsExpand };
+  settingsRosterView.button.classList.add('room-roster-expand');
+  settingsRosterView.button.setAttribute('aria-controls', settingsRosterView.roster.id);
+  settingsRosterView.button.addEventListener('click', () => {
+    settingsRosterView.frame.classList.toggle('expanded');
+    updateRosterSize();
+  });
+  new ResizeObserver(updateRosterSize).observe(settingsRosterView.roster);
   function updateRosterSize() {
-    for (const { roster, frame, button } of rosterViews) {
-      // Measure only viewer rows so OverlayScrollbars helpers and bottom expand padding do not trigger false overflow.
-      const style = getComputedStyle(roster);
-      const innerHeight =
-        roster.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
-      const rowsHeight = [...roster.querySelectorAll(':scope > .room-person')].reduce(
-        (height, row) => height + row.offsetHeight,
-        0,
-      );
-      const overflow = rowsHeight > innerHeight + 1;
-      const expanded = frame.classList.contains('expanded');
-      button.hidden = !overflow && !expanded;
-      frame.classList.toggle('has-overflow', overflow || expanded);
-      button.setAttribute('aria-expanded', String(expanded));
-      button.setAttribute('aria-label', expanded ? 'Show fewer viewers' : 'Expand viewers');
-      button.title = button.getAttribute('aria-label');
-    }
+    const { roster, frame, button } = settingsRosterView;
+    // Measure only viewer rows so OverlayScrollbars helpers and bottom expand padding do not trigger false overflow.
+    const style = getComputedStyle(roster);
+    const innerHeight =
+      roster.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+    const rowsHeight = [...roster.querySelectorAll(':scope > .room-person')].reduce(
+      (height, row) => height + row.offsetHeight,
+      0,
+    );
+    const overflow = rowsHeight > innerHeight + 1;
+    const expanded = frame.classList.contains('expanded');
+    button.hidden = !overflow && !expanded;
+    frame.classList.toggle('has-overflow', overflow || expanded);
+    button.setAttribute('aria-expanded', String(expanded));
+    button.setAttribute('aria-label', expanded ? 'Show fewer viewers' : 'Expand viewers');
+    button.title = button.getAttribute('aria-label');
   }
   async function confirmHostAddition(name, value) {
     return (
@@ -686,6 +754,9 @@ function mount({
     const showSync = !inSettings || !!(value.active || (getState()?.id === value.id && !value.draft));
     const humanCheck = !inSettings ? value.humanCheck || null : null;
     const checkAnswers = humanCheck?.answers && typeof humanCheck.answers === 'object' ? humanCheck.answers : null;
+    if (!inSettings && people.length <= 10) panelRosterExpanded = false;
+    const hasOverflow = !inSettings && people.length > 10;
+    const collapsedOverflow = hasOverflow && !panelRosterExpanded;
     const signature = JSON.stringify([
       value.id,
       showSync,
@@ -695,6 +766,7 @@ function mount({
       rosterBusy,
       inSettings && busy,
       canKickHosts,
+      !inSettings && panelRosterExpanded,
       humanCheck ? [humanCheck.id, checkAnswers] : null,
     ]);
     if (roster.dataset.signature === signature) return;
@@ -704,10 +776,11 @@ function mount({
     roster.classList.toggle('can-host', canHost);
     roster.classList.toggle('can-kick', canKick);
     const sortedPeople = sortPeople(people, self);
+    const displayedPeople = collapsedOverflow ? sortedPeople.slice(0, 9) : sortedPeople;
     const controlsDisabled = rosterBusy || (inSettings && busy);
     const levels = { excellent: 'Excellent', good: 'Good', fair: 'Fair', poor: 'Poor' };
     const icons = { excellent: 'wifi', good: 'wifi-2', fair: 'wifi-1', poor: 'wifi-0' };
-    controls.reconcileList(roster, sortedPeople, {
+    controls.reconcileList(roster, displayedPeople, {
       key: person => String(person.id),
       create(entry) {
         const row = node('div', null, undefined, 'room-person');
@@ -974,6 +1047,25 @@ function mount({
         }
       },
     });
+    if (!inSettings) {
+      roster.dataset.columns = sortedPeople.length > 5 ? '2' : '1';
+      const rowCount =
+        sortedPeople.length <= 5
+          ? Math.max(1, sortedPeople.length)
+          : collapsedOverflow
+            ? 5
+            : Math.ceil(sortedPeople.length / 2);
+      roster.style.setProperty('--roster-rows', String(rowCount));
+      if (collapsedOverflow) {
+        const hiddenCount = sortedPeople.length - 9;
+        moreButton.textContent = '+' + hiddenCount + ' more';
+        moreButton.setAttribute('aria-label', 'Show ' + hiddenCount + ' more viewers');
+        roster.append(moreButton);
+      } else {
+        moreButton.remove();
+      }
+      if (lessButton) lessButton.hidden = !(hasOverflow && panelRosterExpanded);
+    }
   }
   function renderSettingsPeople(value, liveState = getState()) {
     if (!value) return;
@@ -1029,7 +1121,7 @@ function mount({
     const state = getState();
     if (rosterRoom !== state?.id) {
       rosterRoom = state?.id;
-      rosterFrame.classList.remove('expanded');
+      panelRosterExpanded = false;
     }
     renderHumanCheckButton();
     renderPeople($('room-participants'), state?.participants || [], state || {});

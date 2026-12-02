@@ -353,7 +353,9 @@ export function mount(host, deps) {
       !event
         .composedPath()
         .some(
-          node => node instanceof HTMLDialogElement || node.matches?.('.player-settings-menu, .viewer-telemetry-card'),
+          node =>
+            node instanceof HTMLDialogElement ||
+            node.matches?.('.player-settings-menu, .viewer-telemetry-card, .room-tools-menu'),
         )
     ) {
       toggleDrawer(false);

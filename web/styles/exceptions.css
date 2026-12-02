@@ -103,7 +103,8 @@
   .outside-room .pip,
   .outside-room .theater,
   .outside-room .fullscreen,
-  .outside-room .room-activity-btn {
+  .outside-room .room-activity-btn,
+  .outside-room .room-tools-btn {
     display: none;
   }
   .outside-room .title-bar {

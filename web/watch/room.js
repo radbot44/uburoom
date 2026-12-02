@@ -54,13 +54,17 @@ export function mount(host, deps) {
         $('room-schedule').title = 'Schedule event';
       }
       const viewersCount = store.room.state.viewers + '/' + (store.room.state.maxMembers || 20);
-      if ($('room-participants-heading')) $('room-participants-heading').textContent = 'Viewers (' + viewersCount + ')';
-      $('room-people-open')?.setAttribute('aria-label', 'Viewers (' + viewersCount + ')');
-      if ($('room-people-open')) $('room-people-open').title = store.room.state.durable ? 'Room settings: Viewers' : '';
-    } else if ($('room-participants-heading')) {
-      $('room-participants-heading').textContent = 'Viewers';
-      $('room-people-open')?.setAttribute('aria-label', 'Viewers');
-      if ($('room-people-open')) $('room-people-open').title = '';
+      if ($('room-people-open')) {
+        $('room-people-open').textContent = viewersCount;
+        $('room-people-open').hidden = false;
+        $('room-people-open').setAttribute('aria-label', 'Viewers (' + viewersCount + ')');
+        $('room-people-open').title = store.room.state.durable ? 'Room settings: Viewers' : '';
+      }
+    } else if ($('room-people-open')) {
+      $('room-people-open').textContent = '';
+      $('room-people-open').hidden = true;
+      $('room-people-open').setAttribute('aria-label', 'Viewers');
+      $('room-people-open').title = '';
     }
     deps.roomUI.render();
     renderHumanCheckPrompt();

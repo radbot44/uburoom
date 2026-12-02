@@ -1644,6 +1644,13 @@
                     <use href="#icon-armchair-2"></use></svg></span
                 ><span id="options-title" class="options-title watch-panel-title">Room</span>
               </h2>
+              <button
+                id="room-people-open"
+                class="room-viewer-count"
+                type="button"
+                aria-label="Viewers"
+                hidden
+              ></button>
               <div class="room-header-actions watch-control-group watch-header-actions">
                 <button id="room-share" class="quiet" aria-label="Share room invite" hidden></button
                 ><button
@@ -1659,22 +1666,6 @@
               <div id="current-room" class="room-content-columns" hidden>
                 <section class="room-participant-column" aria-label="Viewers">
                   <div class="room-panel-roster-frame room-roster-frame" id="room-roster-frame">
-                    <h3 class="room-control-row room-roster-heading">
-                      <button id="room-people-open" class="room-people-open" type="button" aria-label="Viewers">
-                        <svg
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          aria-hidden="true"
-                          data-tabler-icon="users"
-                        >
-                          <use href="#icon-users"></use></svg
-                        ><span id="room-participants-heading">Viewers</span>
-                      </button>
-                    </h3>
                     <div
                       id="room-participants"
                       class="room-participants room-roster"
@@ -1682,76 +1673,13 @@
                       aria-label="Viewers"
                     ></div>
                     <button
-                      id="room-participants-expand"
-                      class="icon-button watch-control watch-control-icon watch-header-control"
+                      id="room-participants-less"
+                      class="quiet watch-control room-roster-less"
                       type="button"
-                      aria-label="Expand viewers"
-                      title="Expand viewers"
-                      aria-expanded="false"
                       hidden
-                    ></button>
-                  </div>
-                </section>
-                <section class="room-tools-column" id="room-tools-column" aria-label="Tools" hidden>
-                  <h3 class="room-control-row room-tools-heading">
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                      data-tabler-icon="tool"
                     >
-                      <use href="#icon-tool"></use></svg
-                    ><span>Tools</span>
-                  </h3>
-                  <div class="room-tools-list" role="group" aria-label="Room tools">
-                    <button
-                      id="room-schedule"
-                      class="quiet watch-control"
-                      type="button"
-                      aria-label="Schedule event"
-                      title="Schedule event"
-                      hidden
-                    ></button
-                    ><button
-                      id="room-human-check-ask"
-                      aria-haspopup="dialog"
-                      aria-controls="break-dialog"
-                      class="quiet watch-control room-human-check-ask"
-                      type="button"
-                      aria-label="Ask if everyone is ready"
-                      title="Ask if everyone is ready"
-                      hidden
-                    ></button
-                    ><button
-                      id="room-announce-btn"
-                      aria-haspopup="dialog"
-                      aria-controls="announce-dialog"
-                      class="quiet watch-control"
-                      type="button"
-                      aria-label="Send announcement"
-                      title="Send announcement"
-                      hidden
-                    ></button
-                    ><button
-                      id="room-poll-btn"
-                      aria-haspopup="dialog"
-                      aria-controls="poll-dialog"
-                      class="quiet watch-control"
-                      type="button"
-                      aria-label="Start a poll"
-                      title="Start a poll"
-                      hidden
-                    ></button
-                    ><button
-                      id="room-sync-spread"
-                      class="room-sync-spread quiet watch-control"
-                      type="button"
-                      hidden
-                    ></button>
+                      Show less
+                    </button>
                   </div>
                 </section>
               </div>
@@ -1785,6 +1713,82 @@
                   ><span class="watch-control-label">Activity</span
                   ><span id="room-activity-badge" class="activity-badge" hidden></span>
                 </button>
+                <button
+                  id="room-tools-btn"
+                  class="quiet watch-control watch-control-responsive room-tools-btn"
+                  type="button"
+                  popovertarget="room-tools-menu"
+                  aria-label="Tools"
+                  title="Tools"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="room-tools-menu"
+                  hidden
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    data-tabler-icon="tools"
+                  >
+                    <use href="#icon-tools"></use></svg
+                  ><span class="watch-control-label">Tools</span>
+                </button>
+                <div id="room-tools-menu" class="room-tools-menu" popover="auto" role="menu" aria-label="Room tools">
+                  <button
+                    id="room-schedule"
+                    class="room-tools-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="Schedule event"
+                    title="Schedule event"
+                    hidden
+                  ></button
+                  ><button
+                    id="room-human-check-ask"
+                    aria-haspopup="dialog"
+                    aria-controls="break-dialog"
+                    class="room-tools-item room-human-check-ask"
+                    type="button"
+                    role="menuitem"
+                    aria-label="Ask if everyone is ready"
+                    title="Ask if everyone is ready"
+                    hidden
+                  ></button
+                  ><button
+                    id="room-announce-btn"
+                    aria-haspopup="dialog"
+                    aria-controls="announce-dialog"
+                    class="room-tools-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="Send announcement"
+                    title="Send announcement"
+                    hidden
+                  ></button
+                  ><button
+                    id="room-poll-btn"
+                    aria-haspopup="dialog"
+                    aria-controls="poll-dialog"
+                    class="room-tools-item"
+                    type="button"
+                    role="menuitem"
+                    aria-label="Start a poll"
+                    title="Start a poll"
+                    hidden
+                  ></button
+                  ><button
+                    id="room-sync-spread"
+                    class="room-tools-item room-sync-spread"
+                    type="button"
+                    role="menuitem"
+                    hidden
+                  ></button>
+                </div>
                 <div id="rooms" class="chips" role="group" aria-label="Active rooms" hidden></div>
                 <button
                   id="refresh"

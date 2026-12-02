@@ -1,9 +1,5 @@
 /* Activity hub, attention badges, and stage activity cards */
 @layer components {
-  .room-activity-btn {
-    margin-inline-end: auto;
-  }
-
   .activity-badge {
     display: inline-flex;
     align-items: center;
