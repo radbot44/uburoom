@@ -1722,7 +1722,7 @@ export function createRoomCoordinator(options) {
         activeRoom = prevActive;
       }
       arm(room);
-      changed(room, 'step');
+      if (!event.quiet) changed(room, 'step');
       return { value, effects: [] };
     }
     const action = event.type === 'command' ? event.command?.action : EVENT_ACTIONS[event.type];
@@ -1867,12 +1867,12 @@ export function createRoomCoordinator(options) {
      * free, otherwise a promise of it.
      * @param {any} idOrRoom
      * @param {(room: any) => any} step
-     * @param {{cause?: {actor?: any, action?: string, how?: string, reason?: string, mediaEndReason?: string}}} [options]
+     * @param {{cause?: {actor?: any, action?: string, how?: string, reason?: string, mediaEndReason?: string}, quiet?: boolean}} [options]
      */
     step(idOrRoom, step, options = undefined) {
       const room = resolveRoom(idOrRoom);
       if (!room || rooms.get(room.roomId) !== room) return refused('Room unavailable');
-      const entry = submit(room, { type: STEP, step, cause: options?.cause });
+      const entry = submit(room, { type: STEP, step, cause: options?.cause, quiet: !!options?.quiet });
       return entry.done ? entry.result : entry.promise;
     },
     /** Returns the room's bounded journal, or undefined if the room is not registered. */

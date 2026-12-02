@@ -108,18 +108,71 @@ function suggestionAgreement(a) {
   if (typeof a.agree !== 'boolean') throw new Error('Choose to agree or not');
   return { ...suggestion(a), agree: a.agree };
 }
+const SNOWFLAKE = /^\d{17,20}$/;
+function publishArgs(a = {}) {
+  if (a.guildId === undefined && a.channelId === undefined) return {};
+  if (
+    typeof a.guildId !== 'string' ||
+    !SNOWFLAKE.test(a.guildId) ||
+    typeof a.channelId !== 'string' ||
+    !SNOWFLAKE.test(a.channelId)
+  )
+    throw new Error('Choose an approved Discord text channel');
+  return { guildId: a.guildId, channelId: a.channelId };
+}
+function discordDestination(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === false) return false;
+  if (value === true) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Choose a Discord event destination');
+  if (value.kind === 'external') {
+    if (typeof value.guildId !== 'string' || !SNOWFLAKE.test(value.guildId))
+      throw new Error('Choose a Discord server for the External event');
+    if (value.channelId !== undefined && value.channelId !== '')
+      throw new Error('External events do not take a voice channel');
+    return { kind: 'external', guildId: value.guildId };
+  }
+  if (value.kind === 'voice') {
+    if (
+      typeof value.guildId !== 'string' ||
+      !SNOWFLAKE.test(value.guildId) ||
+      typeof value.channelId !== 'string' ||
+      !SNOWFLAKE.test(value.channelId)
+    )
+      throw new Error('Choose a Discord server and voice channel');
+    return { kind: 'voice', guildId: value.guildId, channelId: value.channelId };
+  }
+  throw new Error('Choose a Discord event destination');
+}
+function cardDestination(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === false) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Choose a Discord text channel for the room card');
+  if (
+    typeof value.guildId !== 'string' ||
+    !SNOWFLAKE.test(value.guildId) ||
+    typeof value.channelId !== 'string' ||
+    !SNOWFLAKE.test(value.channelId)
+  )
+    throw new Error('Choose a Discord server and text channel for the room card');
+  if (value.autoPublish !== undefined && typeof value.autoPublish !== 'boolean')
+    throw new Error('Choose whether to post the room card at showtime');
+  return { guildId: value.guildId, channelId: value.channelId, autoPublish: value.autoPublish !== false };
+}
 function event(a, action) {
   const args = {};
   if (action !== 'room.event.create') {
     if (typeof a.eventKey !== 'string' || !/^[0-9a-f-]{36}$/i.test(a.eventKey)) throw new Error('Choose the event');
     args.eventKey = a.eventKey;
-    if (action === 'room.event.edit') {
+    if (action === 'room.event.edit' || action === 'room.event.start') {
       if (typeof a.eventVersion !== 'string' || !/^[0-9a-f]{64}$/.test(a.eventVersion))
         throw new Error('Refresh the event');
       args.eventVersion = a.eventVersion;
     }
   }
-  if (action !== 'room.event.cancel') {
+  if (action !== 'room.event.cancel' && action !== 'room.event.start') {
     if (
       typeof a.title !== 'string' ||
       !a.title.trim() ||
@@ -154,10 +207,10 @@ function event(a, action) {
         throw new Error('Choose the event end time');
       args.endLocal = a.endLocal;
     }
-    if (a.discord !== undefined) {
-      if (typeof a.discord !== 'boolean') throw new Error('Choose whether to post to Discord');
-      args.discord = a.discord;
-    }
+    const discord = discordDestination(a.discord);
+    if (discord !== undefined) args.discord = discord;
+    const cardTarget = cardDestination(a.cardTarget);
+    if (cardTarget !== undefined) args.cardTarget = cardTarget;
     if (a.mystery !== undefined) {
       if (typeof a.mystery !== 'boolean') throw new Error('Choose whether this is a Mystery night');
       args.mystery = a.mystery;
@@ -197,11 +250,19 @@ function event(a, action) {
 const COMMANDS = Object.freeze({
   'room.kick': { scope: 'room', capability: 'kickParticipants' },
   'room.visibility': { scope: 'room', capability: 'roomSettings' },
-  'room.publish': { scope: 'room', capability: null, host: true, prepares: true, service: 'publish', args: none },
+  'room.publish': {
+    scope: 'room',
+    capability: null,
+    host: true,
+    prepares: true,
+    service: 'publish',
+    args: publishArgs,
+  },
   'room.unpublish': { scope: 'room', capability: null, host: true, service: 'unpublish', args: none },
   'room.event.create': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
   'room.event.edit': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
   'room.event.cancel': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
+  'room.event.start': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
   'media.play': {
     scope: 'room',
     capability: 'playPause',

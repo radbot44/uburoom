@@ -104,18 +104,43 @@ function hold(dialog) {
     holds.set(dialog, holds.get(dialog) - 1);
   };
 }
-function confirm(message, { destructive = false } = {}) {
+function confirmWithOption(message, { destructive = false, checkboxLabel = '', defaultChecked = false } = {}) {
   const dialog = document.getElementById('room-confirm-dialog');
-  if (dialog.open) return Promise.resolve(false);
+  if (dialog.open) return Promise.resolve({ confirmed: false, checked: false });
   document.getElementById('room-confirm-message').textContent = message;
+  const optionRow = document.getElementById('room-confirm-option');
+  const checkbox = document.getElementById('room-confirm-checkbox');
+  const label = document.getElementById('room-confirm-checkbox-label');
+  if (optionRow && checkbox && label) {
+    if (checkboxLabel) {
+      label.textContent = checkboxLabel;
+      checkbox.checked = !!defaultChecked;
+      optionRow.hidden = false;
+    } else {
+      checkbox.checked = false;
+      optionRow.hidden = true;
+    }
+  }
   document.getElementById('room-confirm-yes').className = destructive ? 'danger-button' : 'primary';
   dialog.dataset.destructive = String(destructive);
   const result = new Promise(resolve =>
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }),
+    dialog.addEventListener(
+      'close',
+      () => {
+        const confirmed = dialog.returnValue === 'yes';
+        const checked = Boolean(checkboxLabel && checkbox?.checked);
+        if (optionRow) optionRow.hidden = true;
+        resolve({ confirmed, checked });
+      },
+      { once: true },
+    ),
   );
   open(dialog);
   return result;
 }
-export { register, open, close, hold, confirm };
+function confirm(message, { destructive = false } = {}) {
+  return confirmWithOption(message, { destructive }).then(result => result.confirmed);
+}
+export { register, open, close, hold, confirm, confirmWithOption };
 // Every dialog in the page is registered on load; Node imports this module without a document.
 if (typeof document !== 'undefined') for (const dialog of document.querySelectorAll('dialog')) register(dialog);

@@ -16,8 +16,31 @@
     display: none;
   }
   .event-discord-row[hidden],
+  .event-discord-section[hidden],
+  .event-card-row[hidden],
+  .event-discord-status[hidden],
   .event-room-row[hidden] {
     display: none;
+  }
+  .event-discord-section {
+    display: grid;
+    gap: var(--space-8);
+    margin-top: var(--space-8);
+  }
+  .event-card-row {
+    display: grid;
+    gap: var(--space-6);
+    padding: var(--space-8) var(--space-10);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-8);
+  }
+  .event-card-channel[hidden] {
+    display: none;
+  }
+  .event-discord-status {
+    margin: 0;
+    font-size: var(--font-size-12);
   }
   .event-zone-btn {
     background: none;
@@ -352,10 +375,38 @@
     flex: none;
   }
   .lounge-actions button[hidden],
+  .lounge-night-select[hidden],
+  .activity-chooser[hidden],
   .lounge-item-actions[hidden],
   .lounge-item-actions button[hidden],
   .lounge-badge[hidden] {
     display: none;
+  }
+  .lounge-night-select {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+  .activity-chooser {
+    flex-basis: 100%;
+    width: 100%;
+    margin-top: var(--space-8);
+    padding: var(--space-12);
+    text-align: left;
+  }
+  .activity-chooser-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    margin-bottom: var(--space-8);
+  }
+  .activity-chooser-head h2 {
+    margin: 0;
+    font-size: var(--font-size-14);
+  }
+  .activity-chooser-list {
+    display: grid;
+    gap: var(--space-6);
   }
   .lounge-item-actions .icon-button svg {
     width: 18px;

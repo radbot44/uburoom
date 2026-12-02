@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 18;
+const SCHEMA_VERSION = 19;
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
   identities: ['provider', 'subject', 'userId', 'name', 'verified', 'assigned'],
@@ -90,6 +90,28 @@ const COLUMNS = Object.freeze({
     'updatedAt',
     'discord',
     'mystery',
+    'cardTarget',
+    'autoPublishActorId',
+  ],
+  watch_discord_publications: [
+    'id',
+    'kind',
+    'roomId',
+    'eventId',
+    'actorId',
+    'state',
+    'remoteGuildId',
+    'remoteId',
+    'intended',
+    'confirmed',
+    'previous',
+    'lastVersion',
+    'coverKey',
+    'pendingOp',
+    'attempts',
+    'nextRetryAt',
+    'lastError',
+    'updatedAt',
   ],
   watch_room_journal: ['roomId', 'seq', 'at', 'entry'],
   watch_room_suggestions: ['id', 'roomId', 'serverId', 'mediaId', 'item', 'createdAt'],
@@ -116,9 +138,16 @@ const INVITE_SQL = `CREATE UNIQUE INDEX watch_rooms_invite ON watch_rooms(invite
 // A scheduled watch night belongs to one saved room and leaves with it. Times are
 // ISO UTC strings, so text order is time order. discord holds the optional
 // Discord scheduled-event projection (JSON) or NULL.
-const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,creatorId TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,description TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,timeZone TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('scheduled','canceling')),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,discord TEXT,mystery INTEGER NOT NULL DEFAULT 0 CHECK(mystery IN (0,1)));
+const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,creatorId TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,description TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,timeZone TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('scheduled','active','completed','canceling','canceled')),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,discord TEXT,mystery INTEGER NOT NULL DEFAULT 0 CHECK(mystery IN (0,1)),cardTarget TEXT,autoPublishActorId TEXT);
     CREATE INDEX watch_room_events_room ON watch_room_events(roomId,start);
     CREATE INDEX watch_room_events_end ON watch_room_events(end);`;
+// Durable Discord publication intents and remote ownership for scheduled events and room cards.
+// Retained independently of room/event deletion until remote cleanup reaches a terminal outcome.
+const PUBLICATIONS_SQL = `CREATE TABLE watch_discord_publications(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('event','card')),roomId TEXT,eventId TEXT,actorId TEXT,state TEXT NOT NULL,remoteGuildId TEXT,remoteId TEXT,intended TEXT,confirmed TEXT,previous TEXT,lastVersion TEXT,coverKey TEXT,pendingOp TEXT,attempts INTEGER NOT NULL DEFAULT 0,nextRetryAt INTEGER NOT NULL DEFAULT 0,lastError TEXT,updatedAt INTEGER NOT NULL);
+    CREATE INDEX watch_discord_pub_room ON watch_discord_publications(roomId,kind);
+    CREATE INDEX watch_discord_pub_event ON watch_discord_publications(eventId);
+    CREATE INDEX watch_discord_pub_remote ON watch_discord_publications(remoteGuildId,remoteId);
+    CREATE INDEX watch_discord_pub_pending ON watch_discord_publications(pendingOp,nextRetryAt);`;
 // What a retried request already did. A browser keeps one request ID across a timeout
 // or reconnect; the receipt returns the original result for the same payload and
 // refuses a different one. Receipts outlive the rows they name (a deleted room still
@@ -191,6 +220,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';
     ${INVITE_SQL}
     ${EVENTS_SQL}
+    ${PUBLICATIONS_SQL}
     ${JOURNAL_SQL}
     ${RECEIPTS_SQL}
     ${SUGGESTIONS_SQL}
@@ -258,6 +288,7 @@ module.exports = {
   COLUMNS,
   INVITE_SQL,
   EVENTS_SQL,
+  PUBLICATIONS_SQL,
   RECEIPTS_SQL,
   SUGGESTIONS_SQL,
   LOCAL_ACCOUNTS_SQL,

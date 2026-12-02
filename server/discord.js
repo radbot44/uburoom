@@ -77,7 +77,7 @@ async function startBot(config, link, { createClient = options => new Client(opt
   if (!config.ownerId) throw new Error('Configure the Discord owner');
   const client = createClient({
     rest: { timeout: 10000, retries: 0, rejectOnRateLimit: () => true },
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildScheduledEvents],
   });
   if (client.rest?.setToken && client.options?.intents?.add) {
     try {

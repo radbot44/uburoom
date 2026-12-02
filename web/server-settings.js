@@ -103,17 +103,33 @@ function mount({ request, trigger, getCsrf }) {
   const labels = {},
     writers = new Map(),
     permissionControls = [];
+  const normGuildDefaults = value => {
+    const out = {};
+    for (const guildId of Object.keys(value || {}).sort()) {
+      const entry = value[guildId] || {};
+      out[guildId] = {
+        externalEvents: !!entry.externalEvents,
+        textChannels: [...(entry.textChannels || [])].sort(),
+        voiceChannels: [...(entry.voiceChannels || [])].sort(),
+        defaultTextChannel: entry.defaultTextChannel || '',
+        defaultVoiceChannel: entry.defaultVoiceChannel || '',
+      };
+    }
+    return out;
+  };
   const same = (key, a, b) =>
-    JSON.stringify(
-      key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
-        ? [...a].sort()
-        : a,
-    ) ===
-    JSON.stringify(
-      key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
-        ? [...b].sort()
-        : b,
-    );
+    key === 'discord.guild_defaults'
+      ? JSON.stringify(normGuildDefaults(a)) === JSON.stringify(normGuildDefaults(b))
+      : JSON.stringify(
+          key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
+            ? [...a].sort()
+            : a,
+        ) ===
+        JSON.stringify(
+          key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
+            ? [...b].sort()
+            : b,
+        );
   const changes = () => {
     if (!base) return {};
     const patch = Object.fromEntries(
@@ -615,6 +631,180 @@ function mount({ request, trigger, getCsrf }) {
     'Allow room hosts to let guests in with an invite link',
   );
   const guestsHint = node('p', panels.access, 'Guests only see the room they were invited to.', 'hint');
+  const TIER_OPTIONS = [
+    ['operator', 'Operator only'],
+    ['admins', 'Admins and operator'],
+    ['trusted', 'Trusted members and above'],
+    ['members', 'Any admitted member'],
+  ];
+  const guestIssuersGrid = node('div', panels.access, null, 'server-access-subgroup');
+  field(guestIssuersGrid, 'guests.issuers', 'Who may allow guests in rooms they host', 'select', TIER_OPTIONS);
+  node('h3', panels.access, 'Watch nights');
+  field(panels.access, 'events.schedulers', 'Who may schedule watch nights', 'select', TIER_OPTIONS);
+  const discordPublishKey = 'discord.guild_defaults';
+  labels[discordPublishKey] = 'Discord publishing destinations';
+  const discordPublishGroup = node('div', panels.access, null, 'server-access-subgroup');
+  node('h3', discordPublishGroup, 'Discord publishing destinations');
+  node(
+    'p',
+    discordPublishGroup,
+    'Choose which Discord servers and channels hosts may schedule events and publish room cards to.',
+    'hint',
+  );
+  const discordPublishRows = node('div', discordPublishGroup, null, 'server-discord-destinations');
+  const renderDiscordDestinations = defaults => {
+    discordPublishRows.replaceChildren();
+    const servers = new Map((joinedGuilds || []).map(server => [server.id, server]));
+    for (const id of Object.keys(defaults || {})) {
+      if (!servers.has(id))
+        servers.set(id, { id, name: `Saved server (${id})`, textChannels: [], voiceChannels: [], offline: true });
+    }
+    if (!servers.size) {
+      node(
+        'p',
+        discordPublishRows,
+        joinedGuilds ? 'The bot hasn’t joined a Discord server.' : 'Discord server list unavailable.',
+        'hint',
+      );
+      return;
+    }
+    const excludedSet = new Set(draft?.['discord.excluded_guild_ids'] || []);
+    const updateGuild = (guildId, mutate) => {
+      const nextAll = structuredClone(draft?.[discordPublishKey] || {});
+      const current = nextAll[guildId] || {
+        externalEvents: false,
+        textChannels: [],
+        voiceChannels: [],
+        defaultTextChannel: '',
+        defaultVoiceChannel: '',
+      };
+      mutate(current);
+      if (current.defaultTextChannel && !current.textChannels.includes(current.defaultTextChannel))
+        current.defaultTextChannel = current.textChannels[0] || '';
+      if (current.defaultVoiceChannel && !current.voiceChannels.includes(current.defaultVoiceChannel))
+        current.defaultVoiceChannel = current.voiceChannels[0] || '';
+      nextAll[guildId] = current;
+      set(discordPublishKey, nextAll);
+      return current;
+    };
+    for (const guild of servers.values()) {
+      const id = guild.id;
+      const saved = (defaults || {})[id] || {
+        externalEvents: false,
+        textChannels: [],
+        voiceChannels: [],
+        defaultTextChannel: '',
+        defaultVoiceChannel: '',
+      };
+      const isExcluded = excludedSet.has(id);
+      const card = node('div', discordPublishRows, null, 'server-discord-guild');
+      card.dataset.guildId = id;
+      const head = node('div', card, null, 'server-discord-guild-head');
+      node('strong', head, guild.name || id);
+      if (isExcluded) node('span', head, 'Excluded', 'hint');
+      else if (guild.offline) node('span', head, 'Offline', 'hint');
+
+      const extLabel = node('label', card, null, 'form-checkbox');
+      const extInput = node('input', extLabel);
+      extInput.type = 'checkbox';
+      extInput.checked = !!saved.externalEvents;
+      extInput.disabled = isExcluded;
+      node('span', extLabel, 'Allow External watch-night events');
+      if (guild.canCreateEvents === false) node('span', extLabel, '(bot lacks Create Events)', 'hint');
+
+      const textChannels = new Map((guild.textChannels || []).map(ch => [ch.id, ch]));
+      for (const cid of saved.textChannels || [])
+        if (!textChannels.has(cid)) textChannels.set(cid, { id: cid, name: cid, missing: true });
+      const voiceChannels = new Map((guild.voiceChannels || []).map(ch => [ch.id, ch]));
+      for (const cid of saved.voiceChannels || [])
+        if (!voiceChannels.has(cid)) voiceChannels.set(cid, { id: cid, name: cid, missing: true });
+
+      const textBox = node('div', card, null, 'server-discord-channel-group');
+      node('span', textBox, 'Allowed text channels (room cards)', 'server-discord-group-label');
+      const defaultTextWrap = node('label', textBox, null, 'server-settings-field');
+      node('span', defaultTextWrap, 'Default text channel');
+      const defaultTextSelect = node('select', defaultTextWrap);
+      const syncDefaultSelect = (selectEl, selectedIds, byId, currentDefault) => {
+        selectEl.replaceChildren();
+        const none = node('option', selectEl, 'None');
+        none.value = '';
+        for (const cid of selectedIds) {
+          const ch = byId.get(cid);
+          const opt = node('option', selectEl, '#' + (ch?.name || cid));
+          opt.value = cid;
+        }
+        selectEl.value = selectedIds.includes(currentDefault) ? currentDefault : '';
+        selectEl.disabled = isExcluded || selectedIds.length === 0;
+      };
+      if (!textChannels.size) node('p', textBox, 'No text channels found.', 'hint');
+      for (const ch of textChannels.values()) {
+        const chLabel = node('label', textBox, null, 'form-checkbox');
+        const chInput = node('input', chLabel);
+        chInput.type = 'checkbox';
+        chInput.checked = saved.textChannels.includes(ch.id);
+        chInput.disabled = isExcluded;
+        node(
+          'span',
+          chLabel,
+          '#' + ch.name + (ch.missing ? ' (not found)' : ch.canPublish === false ? ' (missing permissions)' : ''),
+        );
+        chInput.addEventListener('change', () => {
+          const next = updateGuild(id, g => {
+            g.textChannels = chInput.checked
+              ? [...new Set([...g.textChannels, ch.id])]
+              : g.textChannels.filter(item => item !== ch.id);
+          });
+          syncDefaultSelect(defaultTextSelect, next.textChannels, textChannels, next.defaultTextChannel);
+        });
+      }
+      syncDefaultSelect(defaultTextSelect, saved.textChannels, textChannels, saved.defaultTextChannel);
+      defaultTextSelect.addEventListener('change', () => {
+        updateGuild(id, g => {
+          g.defaultTextChannel = defaultTextSelect.value;
+        });
+      });
+
+      const voiceBox = node('div', card, null, 'server-discord-channel-group');
+      node('span', voiceBox, 'Allowed voice channels (Voice events)', 'server-discord-group-label');
+      const defaultVoiceWrap = node('label', voiceBox, null, 'server-settings-field');
+      node('span', defaultVoiceWrap, 'Default voice channel');
+      const defaultVoiceSelect = node('select', defaultVoiceWrap);
+      if (!voiceChannels.size) node('p', voiceBox, 'No voice channels found.', 'hint');
+      for (const ch of voiceChannels.values()) {
+        const chLabel = node('label', voiceBox, null, 'form-checkbox');
+        const chInput = node('input', chLabel);
+        chInput.type = 'checkbox';
+        chInput.checked = saved.voiceChannels.includes(ch.id);
+        chInput.disabled = isExcluded;
+        node(
+          'span',
+          chLabel,
+          ch.name + (ch.missing ? ' (not found)' : ch.canCreateEvents === false ? ' (missing permissions)' : ''),
+        );
+        chInput.addEventListener('change', () => {
+          const next = updateGuild(id, g => {
+            g.voiceChannels = chInput.checked
+              ? [...new Set([...g.voiceChannels, ch.id])]
+              : g.voiceChannels.filter(item => item !== ch.id);
+          });
+          syncDefaultSelect(defaultVoiceSelect, next.voiceChannels, voiceChannels, next.defaultVoiceChannel);
+        });
+      }
+      syncDefaultSelect(defaultVoiceSelect, saved.voiceChannels, voiceChannels, saved.defaultVoiceChannel);
+      defaultVoiceSelect.addEventListener('change', () => {
+        updateGuild(id, g => {
+          g.defaultVoiceChannel = defaultVoiceSelect.value;
+        });
+      });
+
+      extInput.addEventListener('change', () => {
+        updateGuild(id, g => {
+          g.externalEvents = extInput.checked;
+        });
+      });
+    }
+  };
+  writers.set(discordPublishKey, defaults => renderDiscordDestinations(defaults));
   const accessEmptyWarning = node('p', panels.access, 'Turn on at least one sign-in method.', 'server-settings-error');
   accessEmptyWarning.id = 'server-access-empty-warning';
   accessEmptyWarning.hidden = true;
@@ -657,8 +847,13 @@ function mount({ request, trigger, getCsrf }) {
       : 'Required to enable server password entry.';
     discordConfigHint.hidden = accessMeta?.discordConfigured !== false;
     discordServersGroup.hidden = !draft?.['access.discord_server'];
+    discordPublishGroup.hidden =
+      accessMeta?.discordConfigured === false &&
+      !Object.keys(draft?.['discord.guild_defaults'] || {}).length &&
+      !(joinedGuilds || []).length;
     const publicWebOff = accessMeta?.publicWeb === false;
     guestsEnabledInput.dataset.fixed = publicWebOff ? 'true' : '';
+    guestIssuersGrid.hidden = !draft?.['guests.enabled'];
     guestsHint.textContent = publicWebOff
       ? 'Requires the public web app (server.public_web_app: true).'
       : 'Guests only see the room they were invited to.';
@@ -1048,7 +1243,7 @@ function mount({ request, trigger, getCsrf }) {
       if (id !== generation || !dialog.open) return;
       canRestart = !!running?.canRestart;
       restartPending = Boolean(value.restartPending);
-      joinedGuilds = guilds?.servers;
+      joinedGuilds = Array.isArray(guilds?.servers) ? guilds.servers : undefined;
       accessMeta = value.access;
       sourcesDirty = false;
       const keepPassword = rebase ? patch['secrets.server_password'] : undefined;

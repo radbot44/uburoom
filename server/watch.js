@@ -442,9 +442,9 @@ function roomPorts(rooms) {
       const hadMedia = Boolean(roomId && watch.rooms.get(roomId)?.media);
       return action => watch.published(roomId, action, hadMedia);
     },
-    publicationExecute: (id, actor, ticket) => {
+    publicationExecute: (id, actor, ticket, args) => {
       const watch = rooms();
-      return watch.publications.command(watch.rooms.get(id), 'room.publish', actor, ticket);
+      return watch.publications.command(watch.rooms.get(id), 'room.publish', actor, ticket, args);
     },
     savedPublicationExecute: (id, actor, ticket) => rooms().publications.removeSaved(id, actor, ticket),
     scheduledEventExecute: (id, command, actor, ticket) => rooms().events.command(id, command, actor, ticket),

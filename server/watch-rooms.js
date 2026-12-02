@@ -228,6 +228,7 @@ class WatchRooms {
           )
             continue;
           await this.watch.events?.cancelForRoom?.(id);
+          await this.watch.publications?.removeForDeletedRoom?.(id);
           this.watch.onRoomClosed?.(id);
           await this.store.destroy(id);
           count--;
@@ -248,7 +249,7 @@ class WatchRooms {
     }
     if (!this.reason(record)) {
       await this.watch.events?.cancelForRoom?.(id);
-      this.watch.publications?.roomClosed?.(id);
+      await this.watch.publications?.removeForDeletedRoom?.(id);
       this.watch.onRoomClosed?.(id);
       await this.store.destroy(id);
     }
@@ -372,8 +373,8 @@ class WatchRooms {
       };
     }
   }
-  /** @param {string} id @param {any} actor @param {any} current @param {{eventKey?: string}} [options] */
-  async reopen(id, actor, current, { eventKey } = {}) {
+  /** @param {string} id @param {any} actor @param {any} current @param {{eventKey?: string, eventVersion?: string}} [options] */
+  async reopen(id, actor, current, { eventKey, eventVersion } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot reopen rooms', 403);
     if (this.watch.hub.config.singleRoom) {
       const selected = await this.ensureSingle(actor, current);
@@ -385,8 +386,22 @@ class WatchRooms {
     await this.closedLocks.get(id);
     if (this.recoveries.has(id)) await this.recover(id, actor, current);
     this.store.restore(id, actor.userId);
+    if (eventKey) {
+      const { version: eventVersionHash } = require('./room-events');
+      const night = this.watch.events?.get(eventKey);
+      if (!night || night.roomId !== id) throw failure('That watch night does not belong to this room', 404);
+      if (!['scheduled', 'active'].includes(night.state)) throw failure('That watch night is no longer scheduled', 409);
+      if (eventVersion && eventVersionHash(night) !== eventVersion)
+        throw failure('The watch night changed; refresh before opening', 409);
+      if (!this.watch.events.withinShowtimeWindow(night))
+        throw failure('You can open a room for a watch night up to 60 minutes before its scheduled start', 409);
+    }
     const existing = this.watch.rooms.get(id);
-    if (existing && !existing.frozen) return id;
+    if (existing && !existing.frozen) {
+      if (eventKey)
+        await this.watch.events?.activateForShowtime?.(id, eventKey, { expectedVersion: eventVersion, actor });
+      return id;
+    }
     if (!this.opening.has(id)) {
       this.reserve(!!existing);
       const opening = (async () => {
@@ -420,9 +435,6 @@ class WatchRooms {
           const opened = this.watch.create(actor, latest.visibility, latest),
             room = this.watch.rooms.get(opened);
           room.media = media || null;
-          // The night this opening is for, when the host opened it from that night.
-          const night = eventKey && this.watch.events?.get(eventKey);
-          if (night && night.roomId === id && night.state === 'scheduled') room.night = night.id;
           room.position = Math.min(saved?.position || 0, media?.duration || 0);
           room.state.seekable = !!media;
           room.state.paused = true;
@@ -432,6 +444,9 @@ class WatchRooms {
             this.watch.beginReadiness(room);
           }
           adopted = true;
+          if (eventKey) {
+            await this.watch.events?.activateForShowtime?.(opened, eventKey, { expectedVersion: eventVersion, actor });
+          }
           return opened;
         } finally {
           if (media && !adopted) await this.watch.providers.stop(media);
@@ -598,7 +613,7 @@ class WatchRooms {
       if (room) await this.watch.remove(id, false);
       await this.eligible(actor, current);
       await this.watch.events?.cancelForRoom?.(id);
-      this.watch.publications?.roomClosed?.(id);
+      await this.watch.publications?.removeForDeletedRoom?.(id);
       this.watch.onRoomClosed?.(id);
     }
     const runEdit = async () => {
@@ -753,7 +768,14 @@ class WatchRooms {
     const room = this.watch.rooms.get(id);
     if (!room || !(await this.watch.canView(room, actor))) throw failure('Room unavailable', 403);
   }
-  async closeRoom(id, actor, epoch, current) {
+  /**
+   * @param {string} id
+   * @param {any} actor
+   * @param {number} epoch
+   * @param {() => Promise<boolean>} current
+   * @param {{completeEvent?: boolean, eventKey?: string, eventVersion?: string}} [options]
+   */
+  async closeRoom(id, actor, epoch, current, { completeEvent = false, eventKey, eventVersion } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot close rooms', 403);
     if (this.watch.hub.config.singleRoom) throw failure('Use Reset room in single-room mode', 403);
     await this.eligible(actor, current);
@@ -763,6 +785,12 @@ class WatchRooms {
     if (!this.watch.hub.authorize(actor, room, 'closeRoom').ok) throw failure('Room close permission required', 403);
     if (!(await current()) || this.watch.rooms.get(id) !== room || room.epoch !== epoch)
       throw failure('Room connection changed');
+    if (completeEvent) {
+      const targetKey = eventKey || room.night;
+      if (!targetKey || (room.night && room.night !== targetKey))
+        throw failure('No matching active watch night to complete', 409);
+      await this.watch.events?.completeForClose?.(id, { eventKey: targetKey, eventVersion });
+    }
     await this.watch.remove(id);
     return { ok: true };
   }
@@ -907,9 +935,9 @@ class WatchRooms {
     };
     if (room && !(await this.watch.inRoom(room, reserve, false)))
       throw failure('Room changed; refresh before resetting');
-    this.watch.publications?.roomClosed?.(id);
     try {
       await this.watch.events?.cancelForRoom?.(id);
+      await this.watch.publications?.removeForDeletedRoom?.(id);
       this.watch.onRoomClosed?.(id);
       if (room) await room.saving?.catch(() => {});
       const hosts = [
@@ -955,6 +983,7 @@ class WatchRooms {
     const old = room.media;
     this.watch.dropMedia(room, 'room-reset');
     room.media = null;
+    room.night = undefined;
     void this.watch.providers.stop(old);
     room.position = 0;
     room.mediaVersion = require('node:crypto').randomUUID();

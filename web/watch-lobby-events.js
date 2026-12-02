@@ -109,7 +109,14 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
         const openBtn = textButton(
           'Open room',
           undefined,
-          button => guarded(button, () => reopen(current().roomId, current().key)),
+          button =>
+            guarded(button, () =>
+              reopen(
+                current().roomId,
+                current().qualifiesShowtime ? current().key : undefined,
+                current().qualifiesShowtime ? current().eventVersion : undefined,
+              ),
+            ),
           'quiet',
         );
         // Before the room opens, its lounge shows the night's lineup; hosts stage it there.
@@ -166,6 +173,12 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
           event.live ? 'Starting now' : when(event),
           ...(event.roomName === event.title ? [] : [event.roomName]),
         ];
+        if (event.discord?.conflict) details.push('Discord conflict');
+        else if (event.discord?.failed) details.push('Discord refused');
+        else if (event.discord?.ended) details.push('Discord event ended');
+        else if (event.discord?.movePending) details.push('Moving in Discord');
+        else if (event.discord?.pending) details.push('Discord sync pending');
+        else if (event.discord?.kind === 'voice') details.push('Discord voice');
         if (event.discord && Number.isInteger(event.discord.interested))
           details.push(event.discord.interested + ' interested');
         const infoText = details.join(' · ');

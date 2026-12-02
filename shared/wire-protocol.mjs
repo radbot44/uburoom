@@ -61,6 +61,8 @@ const CALLS = Object.freeze({
   'events.list': {},
   'events.schedule': { write: true },
   'events.people': {},
+  'discord.targets': {},
+  'activity.resolve': {},
   'room.staged': { room: true },
   'room.reopen': { room: true, write: true },
   'room.close': { room: true, write: true },

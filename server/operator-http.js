@@ -41,7 +41,14 @@ function operatorHttp({
     await registry.flush();
     if (!current()) return reply(401, { error: 'Sign in to read operator settings' });
     if (!isServerOperator(registry, config, login.userId)) return reply(403, { error: 'Server operator required' });
-    return reply(200, value());
+    let result = value();
+    if (result && typeof result.then === 'function') {
+      result = await result;
+      await registry.flush();
+      if (!current()) return reply(401, { error: 'Sign in to read operator settings' });
+      if (!isServerOperator(registry, config, login.userId)) return reply(403, { error: 'Server operator required' });
+    }
+    return reply(200, result);
   }
   async function route(req, res, url, reply) {
     if (req.method === 'GET' && url.pathname === '/api/operator/settings') {
@@ -49,7 +56,7 @@ function operatorHttp({
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/operator/discord/servers') {
-      await running(req, res, reply, () => ({ servers: discordServers?.() ?? null }));
+      await running(req, res, reply, async () => ({ servers: (await discordServers?.()) ?? null }));
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/operator/restart') {

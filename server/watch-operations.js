@@ -1021,6 +1021,15 @@ function watchOperations({
       if (!(await current())) return result(403, { error: 'Room access changed' });
       return result(200, found);
     },
+    async 'discord.targets'({ auth, current, args }) {
+      if (!watch.events) return result(404, { error: 'Events are unavailable' });
+      return result(200, await watch.events.targets(auth.actor, current, args));
+    },
+    async 'activity.resolve'({ auth, current, args }) {
+      if (!watch.events) return result(200, { action: 'lobby' });
+      if (args && Object.keys(args).length > 0) return result(400, { error: 'Unsupported activity parameters' });
+      return result(200, await watch.events.resolveActivity(auth, current));
+    },
     // A closed room as someone waiting in it sees it (the lounge). Reads only local state.
     async 'room.staged'({ auth, current, roomId, args }) {
       if (!watch.events) return result(404, { error: 'Events are unavailable' });
@@ -1033,14 +1042,35 @@ function watchOperations({
     },
     async 'room.reopen'({ auth, current, roomId, args }) {
       const eventKey = args?.eventKey;
+      const eventVersion = args?.eventVersion;
       if (eventKey !== undefined && (typeof eventKey !== 'string' || !UUID.test(eventKey)))
         return result(400, { error: 'Choose a watch night' });
-      return result(200, { id: await watch.roomState.reopen(roomId, auth.actor, current, { eventKey }) });
+      if (eventVersion !== undefined && (typeof eventVersion !== 'string' || !/^[0-9a-f]{64}$/.test(eventVersion)))
+        return result(400, { error: 'Refresh the watch night' });
+      return result(200, {
+        id: await watch.roomState.reopen(roomId, auth.actor, current, { eventKey, eventVersion }),
+      });
     },
     async 'room.close'({ auth, current, roomId, args }) {
       const room = watch.rooms.get(roomId);
       if (!room) return result(403, { error: 'Room unavailable or private' });
-      return result(200, await watch.roomState.closeRoom(roomId, auth.actor, args.epoch, current));
+      if (args.completeEvent !== undefined && typeof args.completeEvent !== 'boolean')
+        return result(400, { error: 'Choose whether to mark tonight’s event complete' });
+      if (args.eventKey !== undefined && (typeof args.eventKey !== 'string' || !UUID.test(args.eventKey)))
+        return result(400, { error: 'Choose a watch night' });
+      if (
+        args.eventVersion !== undefined &&
+        (typeof args.eventVersion !== 'string' || !/^[0-9a-f]{64}$/.test(args.eventVersion))
+      )
+        return result(400, { error: 'Refresh the watch night' });
+      return result(
+        200,
+        await watch.roomState.closeRoom(roomId, auth.actor, args.epoch, current, {
+          completeEvent: args.completeEvent === true,
+          eventKey: args.eventKey,
+          eventVersion: args.eventVersion,
+        }),
+      );
     },
     async 'room.people'({ auth, current, roomId, args }) {
       if (!throttle('room-people:' + auth.actor.userId, 120)) return result(429, { error: 'Too many searches' });
@@ -1119,7 +1149,14 @@ function watchOperations({
         return result(400, { error: 'Unsupported sharing action' });
       return result(
         200,
-        await hub.dispatch({ ...auth.actor, watchCurrent: current }, { roomId, action: args.action, args: {} }),
+        await hub.dispatch(
+          { ...auth.actor, watchCurrent: current },
+          {
+            roomId,
+            action: args.action,
+            args: args.guildId || args.channelId ? { guildId: args.guildId, channelId: args.channelId } : {},
+          },
+        ),
       );
     },
     'room.queue': input => queued('queue', false, input),

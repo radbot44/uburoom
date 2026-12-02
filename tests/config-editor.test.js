@@ -442,3 +442,48 @@ test('Windows ACL preservation keeps the protected DACL when original owner cann
     assert.equal(actualDacl, expectedDacl);
   }
 });
+
+test('YAML editor validates and round-trips guests.issuers, events.schedulers and discord.guild_defaults', async t => {
+  const { editor, file } = await editingFixture(t);
+  const initial = await editor.readEditable();
+  assert.equal(initial.settings['guests.issuers'], 'admins');
+  assert.equal(initial.settings['events.schedulers'], 'trusted');
+  assert.deepEqual(initial.settings['discord.guild_defaults'], {});
+
+  const guildA = '100000000000000010';
+  const textA = '200000000000000010';
+  const voiceA = '300000000000000010';
+  const nextDefaults = {
+    [guildA]: {
+      externalEvents: true,
+      textChannels: [textA],
+      voiceChannels: [voiceA],
+      defaultTextChannel: textA,
+      defaultVoiceChannel: voiceA,
+    },
+  };
+  const saved = await editor.save({
+    revision: initial.revision,
+    changes: {
+      'guests.issuers': 'trusted',
+      'events.schedulers': 'members',
+      'discord.guild_defaults': nextDefaults,
+    },
+  });
+  const editableAfter = await editor.readEditable();
+  assert.equal(editableAfter.settings['guests.issuers'], 'trusted');
+  assert.equal(editableAfter.settings['events.schedulers'], 'members');
+  assert.deepEqual(editableAfter.settings['discord.guild_defaults'], nextDefaults);
+  const loaded = loadConfig(file);
+  assert.equal(loaded.guests.issuers, 'trusted');
+  assert.equal(loaded.events.schedulers, 'members');
+  assert.equal(loaded.discordGuildDefaults[guildA].defaultVoiceChannel, voiceA);
+
+  await assert.rejects(
+    editor.save({
+      revision: saved.revision,
+      changes: { 'discord.guild_defaults': { bad: { externalEvents: true } } },
+    }),
+    { code: 'CONFIG_INVALID' },
+  );
+});

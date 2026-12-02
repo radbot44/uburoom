@@ -31,6 +31,13 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
   const withQuery = (base, query) => base + (query ? '?' + query : '');
   const redirects = [
     {
+      name: 'short invite redirect',
+      methods: ['GET'],
+      path: /^\/j\/([a-z]{6}-[a-z]{6})$/i,
+      handle: ({ res, url }, match) =>
+        redirect(res, withQuery('/join/' + match[1].toLowerCase(), url.searchParams.toString())),
+    },
+    {
       name: 'Activity entry',
       methods: ['GET'],
       match: ({ route, activity }) =>

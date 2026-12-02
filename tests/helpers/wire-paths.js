@@ -16,6 +16,8 @@ const GLOBAL = {
   '/api/watch/rooms': ['rooms.list', 'rooms.create'],
   '/api/watch/rooms/saved': ['rooms.saved'],
   '/api/watch/events': ['events.list', 'events.schedule'],
+  '/api/watch/discord/targets': ['discord.targets'],
+  '/api/watch/activity/resolve': ['activity.resolve', 'activity.resolve'],
   '/api/watch/profile': [undefined, 'profile.rename'],
   '/api/watch/admin-mode': [undefined, 'admin.mode'],
 };
@@ -80,10 +82,14 @@ function translate(path, data) {
   if (!op) return;
   // Reopening with a viewer also joined it: the reopen, then the join.
   if (op === 'room.reopen' && data.viewerId !== undefined) {
-    const { viewerId, ...preferences } = data;
+    const { viewerId, eventKey, eventVersion, ...preferences } = data;
+    const reopenArgs = {
+      ...(eventKey !== undefined ? { eventKey } : {}),
+      ...(eventVersion !== undefined ? { eventVersion } : {}),
+    };
     return {
       messages: [
-        { type: 'call', op, roomId },
+        { type: 'call', op, roomId, ...(Object.keys(reopenArgs).length ? { args: reopenArgs } : {}) },
         { type: 'join', roomId, viewerId, preferences },
       ],
       body: ([opened, joined]) => ({ id: opened.id, state: joinedState(joined) }),

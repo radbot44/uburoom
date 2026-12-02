@@ -116,22 +116,52 @@ class RoomsRepo {
     this.statements.saveLiveState = db.prepare('UPDATE watch_rooms SET liveState=? WHERE id=?');
     this.statements.findRoomEventsById = db.prepare('SELECT * FROM watch_room_events WHERE id=?');
     this.statements.listRoomEventsByRoomIdEnd = db.prepare(
-      'SELECT * FROM watch_room_events WHERE roomId=? AND end>? ORDER BY start,id',
+      "SELECT * FROM watch_room_events WHERE roomId=? AND end>? AND state IN ('scheduled','active','canceling') ORDER BY start,id",
     );
     this.statements.findRoomEventsByRoomIdEnd = db.prepare(
-      'SELECT 1 FROM watch_room_events WHERE roomId=? AND end>? LIMIT 1',
+      "SELECT 1 FROM watch_room_events WHERE roomId=? AND end>? AND state IN ('scheduled','active','canceling') LIMIT 1",
     );
     this.statements.insertRoomEvents =
-      db.prepare(`INSERT INTO watch_room_events(id,roomId,creatorId,title,description,start,end,timeZone,state,createdAt,updatedAt,discord,mystery) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      db.prepare(`INSERT INTO watch_room_events(id,roomId,creatorId,title,description,start,end,timeZone,state,createdAt,updatedAt,discord,mystery,cardTarget,autoPublishActorId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET title=excluded.title,description=excluded.description,start=excluded.start,end=excluded.end,timeZone=excluded.timeZone,
-      state=excluded.state,updatedAt=excluded.updatedAt,discord=excluded.discord,mystery=excluded.mystery`);
+      state=excluded.state,updatedAt=excluded.updatedAt,discord=excluded.discord,mystery=excluded.mystery,cardTarget=excluded.cardTarget,autoPublishActorId=excluded.autoPublishActorId`);
     this.statements.deleteRoomEventsById = db.prepare('DELETE FROM watch_room_events WHERE id=?');
     this.statements.listRoomEventsByEndState = db.prepare(
-      "SELECT * FROM watch_room_events WHERE end>? AND state='scheduled' ORDER BY start,id",
+      "SELECT * FROM watch_room_events WHERE end>? AND state IN ('scheduled','active') ORDER BY start,id",
     );
     this.statements.listRoomEventsByEnd = db.prepare('SELECT id,roomId FROM watch_room_events WHERE end<=?');
     this.statements.listRoomEventsByDiscordEnd = db.prepare(
-      'SELECT DISTINCT roomId FROM watch_room_events WHERE discord IS NOT NULL AND end>?',
+      "SELECT DISTINCT roomId FROM watch_room_events WHERE discord IS NOT NULL AND end>? AND state IN ('scheduled','active','canceling')",
+    );
+    this.statements.findPublicationById = db.prepare('SELECT * FROM watch_discord_publications WHERE id=?');
+    this.statements.findPublicationByEventId = db.prepare(
+      "SELECT * FROM watch_discord_publications WHERE kind='event' AND eventId=?",
+    );
+    this.statements.findCardPublicationByRoomId = db.prepare(
+      "SELECT * FROM watch_discord_publications WHERE kind='card' AND roomId=?",
+    );
+    this.statements.listPublicationsByRoomId = db.prepare('SELECT * FROM watch_discord_publications WHERE roomId=?');
+    this.statements.listPublicationsByRemote = db.prepare(
+      'SELECT * FROM watch_discord_publications WHERE remoteGuildId=? AND remoteId=?',
+    );
+    this.statements.listPendingPublications = db.prepare(
+      'SELECT * FROM watch_discord_publications WHERE pendingOp IS NOT NULL AND nextRetryAt<=? ORDER BY nextRetryAt ASC',
+    );
+    this.statements.listAllPublications = db.prepare('SELECT * FROM watch_discord_publications');
+    this.statements.upsertPublication = db.prepare(
+      `INSERT INTO watch_discord_publications(id,kind,roomId,eventId,actorId,state,remoteGuildId,remoteId,intended,confirmed,previous,lastVersion,coverKey,pendingOp,attempts,nextRetryAt,lastError,updatedAt)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(id) DO UPDATE SET roomId=excluded.roomId,eventId=excluded.eventId,actorId=excluded.actorId,state=excluded.state,
+       remoteGuildId=excluded.remoteGuildId,remoteId=excluded.remoteId,intended=excluded.intended,confirmed=excluded.confirmed,
+       previous=excluded.previous,lastVersion=excluded.lastVersion,coverKey=excluded.coverKey,pendingOp=excluded.pendingOp,
+       attempts=excluded.attempts,nextRetryAt=excluded.nextRetryAt,lastError=excluded.lastError,updatedAt=excluded.updatedAt`,
+    );
+    this.statements.deletePublicationById = db.prepare('DELETE FROM watch_discord_publications WHERE id=?');
+    this.statements.updateRoomEventsAutoPublishActorOnMerge = db.prepare(
+      'UPDATE watch_room_events SET autoPublishActorId=? WHERE autoPublishActorId=?',
+    );
+    this.statements.updatePublicationsActorOnMerge = db.prepare(
+      'UPDATE watch_discord_publications SET actorId=? WHERE actorId=?',
     );
     this.statements.findReceipt = db.prepare(
       'SELECT * FROM watch_request_receipts WHERE actorId=? AND requestId=? AND expiresAt>?',
@@ -362,6 +392,39 @@ class RoomsRepo {
   }
   listRoomEventsByDiscordEnd(...values) {
     return this.statements.listRoomEventsByDiscordEnd.all(...values);
+  }
+  findPublicationById(...values) {
+    return this.statements.findPublicationById.get(...values);
+  }
+  findPublicationByEventId(...values) {
+    return this.statements.findPublicationByEventId.get(...values);
+  }
+  findCardPublicationByRoomId(...values) {
+    return this.statements.findCardPublicationByRoomId.get(...values);
+  }
+  listPublicationsByRoomId(...values) {
+    return this.statements.listPublicationsByRoomId.all(...values);
+  }
+  listPublicationsByRemote(...values) {
+    return this.statements.listPublicationsByRemote.all(...values);
+  }
+  listPendingPublications(...values) {
+    return this.statements.listPendingPublications.all(...values);
+  }
+  listAllPublications(...values) {
+    return this.statements.listAllPublications.all(...values);
+  }
+  upsertPublication(...values) {
+    return this.statements.upsertPublication.run(...values);
+  }
+  deletePublicationById(...values) {
+    return this.statements.deletePublicationById.run(...values);
+  }
+  updateRoomEventsAutoPublishActorOnMerge(...values) {
+    return this.statements.updateRoomEventsAutoPublishActorOnMerge.run(...values);
+  }
+  updatePublicationsActorOnMerge(...values) {
+    return this.statements.updatePublicationsActorOnMerge.run(...values);
   }
   copyRoomInvitesOnMerge(...values) {
     return this.statements.copyRoomInvitesOnMerge.run(...values);

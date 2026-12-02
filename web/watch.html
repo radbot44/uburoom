@@ -459,6 +459,18 @@
                       >New room
                     </button>
                     <p id="lobby-error" class="lobby-error" role="alert"></p>
+                    <section
+                      id="activity-chooser"
+                      class="activity-chooser card"
+                      aria-labelledby="activity-chooser-title"
+                      hidden
+                    >
+                      <div class="activity-chooser-head">
+                        <h2 id="activity-chooser-title">Choose a room or watch night</h2>
+                        <button id="activity-chooser-dismiss" class="quiet" type="button">Stay in lobby</button>
+                      </div>
+                      <div id="activity-chooser-list" class="activity-chooser-list"></div>
+                    </section>
                     <section id="lobby-events" class="lobby-events" aria-labelledby="lobby-events-title" hidden>
                       <h2 id="lobby-events-title">Upcoming</h2>
                       <div id="lobby-event-list" class="lobby-event-list lobby-rooms"></div>
@@ -2348,6 +2360,12 @@
             <div class="room-share-heading-row">
               <h3 id="room-share-destination">Publish to</h3>
               <span id="room-share-channel-badge" class="room-share-channel-pill" hidden></span>
+              <select
+                id="room-share-channel-select"
+                class="room-share-channel-select"
+                aria-label="Discord channel"
+                hidden
+              ></select>
             </div>
             <div class="room-share-preview">
               <strong id="room-share-preview-name"></strong>
@@ -2532,6 +2550,17 @@
           <label class="event-discord-row form-checkbox" id="event-discord-row" hidden
             ><input id="event-discord" type="checkbox" checked /><span>Post to Discord</span></label
           >
+          <div id="event-discord-section" class="event-discord-section dialog-field" hidden>
+            <label for="event-discord-dest">Discord destination</label>
+            <select id="event-discord-dest"></select>
+            <div id="event-card-row" class="event-card-row" hidden>
+              <label class="form-checkbox"
+                ><input id="event-card-auto" type="checkbox" /><span>Post live room card at showtime</span></label
+              >
+              <select id="event-card-channel" class="event-card-channel" aria-label="Showtime card channel"></select>
+            </div>
+            <p id="event-discord-status" class="hint event-discord-status" hidden></p>
+          </div>
           <p id="event-error" class="event-error" role="alert"></p>
           <div class="dialog-footer event-form-actions">
             <button id="event-discard" class="quiet" type="button">Cancel</button
@@ -2891,6 +2920,10 @@
       <dialog id="room-confirm-dialog" class="watch-dialog dialog-small" aria-labelledby="room-confirm-title">
         <header><h2 id="room-confirm-title">Confirm room change</h2></header>
         <p id="room-confirm-message"></p>
+        <label id="room-confirm-option" class="form-checkbox" hidden>
+          <input id="room-confirm-checkbox" type="checkbox" />
+          <span id="room-confirm-checkbox-label"></span>
+        </label>
         <form method="dialog" class="dialog-footer">
           <button class="quiet" value="cancel" autofocus>Cancel</button
           ><button id="room-confirm-yes" class="primary" value="yes">Continue</button>

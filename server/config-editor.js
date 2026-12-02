@@ -8,6 +8,7 @@ const { configPath, parseConfig, normalizeConfig } = require('./config');
 const { runningSettings } = require('./operator-settings');
 const { sourceType } = require('./sources');
 const { powershell, protectDirectory, protectFile } = require('./local-tls');
+const { serializeGuildDefaults } = require('./discord-policy');
 
 // Explicit YAML paths allowed in the saved operator settings dialog.
 const EDITABLE = new Set([
@@ -17,7 +18,10 @@ const EDITABLE = new Set([
   'access.accounts',
   'access.password',
   'guests.enabled',
+  'guests.issuers',
+  'events.schedulers',
   'discord.excluded_guild_ids',
+  'discord.guild_defaults',
   'directory.expose_discord_members',
   'rooms.max_saved',
   'rooms.max_open',
@@ -94,7 +98,10 @@ function editableSettings(config) {
     'access.accounts': !!config.accessPolicy.accounts,
     'access.password': !!config.accessPolicy.password,
     'guests.enabled': !!config.guests.enabled,
+    'guests.issuers': config.guests?.issuers || 'admins',
+    'events.schedulers': config.events?.schedulers || 'trusted',
     'discord.excluded_guild_ids': config.discordExcludedGuildIds,
+    'discord.guild_defaults': structuredClone(config.discordGuildDefaults || {}),
     'directory.expose_discord_members': config.directory.discord,
     'rooms.host_permissions': Object.keys(config.roomPermissions.host).filter(key => config.roomPermissions.host[key]),
     'rooms.viewer_permissions': Object.keys(config.roomPermissions.viewer).filter(
@@ -138,15 +145,32 @@ function editableSettings(config) {
   );
 }
 
+function normalizeGuildDefaultsForCompare(value) {
+  const out = {};
+  for (const guildId of Object.keys(value || {}).sort()) {
+    const entry = value[guildId] || {};
+    out[guildId] = {
+      externalEvents: !!entry.externalEvents,
+      textChannels: [...(entry.textChannels || [])].sort(),
+      voiceChannels: [...(entry.voiceChannels || [])].sort(),
+      defaultTextChannel: entry.defaultTextChannel || '',
+      defaultVoiceChannel: entry.defaultVoiceChannel || '',
+    };
+  }
+  return out;
+}
+
 /** Whether saved editable settings and sources match the currently running server config. */
 function sameRuntime(runningConfig, savedConfig) {
   if (!runningConfig || !savedConfig) return true;
   const a = editableSettings(runningConfig);
   const b = editableSettings(savedConfig);
   const norm = (key, value) =>
-    key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
-      ? [...value].sort()
-      : value;
+    key === 'discord.guild_defaults'
+      ? normalizeGuildDefaultsForCompare(value)
+      : key.endsWith('_permissions') || key === 'access.source_members' || key === 'discord.excluded_guild_ids'
+        ? [...value].sort()
+        : value;
   for (const key of EDITABLE) {
     if (JSON.stringify(norm(key, a[key])) !== JSON.stringify(norm(key, b[key]))) return false;
   }
@@ -318,9 +342,33 @@ function proposed(original, requested, file) {
       continue;
     }
     const old = doc.getIn(parts, true),
-      node = doc.createNode(value);
-    if (['secrets.server_password', 'server.name', 'downloads.directory'].includes(key) && YAML.isScalar(node))
+      rawValue = key === 'discord.guild_defaults' ? serializeGuildDefaults(value || {}) : value,
+      node = doc.createNode(rawValue);
+    if (
+      ['secrets.server_password', 'server.name', 'downloads.directory', 'guests.issuers', 'events.schedulers'].includes(
+        key,
+      ) &&
+      YAML.isScalar(node)
+    )
       node.type = 'QUOTE_SINGLE';
+    if (key === 'discord.guild_defaults' && YAML.isMap(node)) {
+      node.flow = node.items.length === 0;
+      for (const guildPair of node.items) {
+        if (YAML.isScalar(guildPair.key)) guildPair.key.type = 'QUOTE_SINGLE';
+        if (YAML.isMap(guildPair.value)) {
+          for (const fieldPair of guildPair.value.items) {
+            const fieldKey = YAML.isScalar(fieldPair.key) ? fieldPair.key.value : fieldPair.key;
+            if (['default_text_channel', 'default_voice_channel'].includes(fieldKey) && YAML.isScalar(fieldPair.value))
+              fieldPair.value.type = 'QUOTE_SINGLE';
+            if (['text_channels', 'voice_channels'].includes(fieldKey) && YAML.isSeq(fieldPair.value)) {
+              fieldPair.value.flow = true;
+              for (const item of fieldPair.value.items)
+                if (YAML.isScalar(item) && typeof item.value === 'string') item.type = 'QUOTE_SINGLE';
+            }
+          }
+        }
+      }
+    }
     if (key === 'downloads.libraries' && YAML.isMap(node)) {
       node.flow = true;
       for (const pair of node.items) {

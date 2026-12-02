@@ -82,6 +82,7 @@ module.exports = {
     room.fallbackStream = undefined;
     this.cancelAutoplay(room);
     this.dropPreload(room, room.adoptable);
+    this.roomState?.mystery?.clear?.(room);
     this.onRoomMediaDropped?.(room);
     clearPlaybackEnd(room);
     RoomAuthority.clearHumanCheck(room);

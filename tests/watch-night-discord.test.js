@@ -1,0 +1,757 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const EventEmitter = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const https = require('node:https');
+const { randomUUID } = require('node:crypto');
+const { ChannelType, Events, GuildScheduledEventEntityType, GuildScheduledEventStatus } = require('discord.js');
+const { createApp } = require('../server/app');
+const { controlClient } = require('./helpers/control-client');
+
+const certFile = path.join(__dirname, '../certs/server-cert.pem');
+const tls = { skip: !fs.existsSync(certFile) };
+
+function makeMultiGuildDiscord() {
+  const client = new EventEmitter();
+  let seq = 100;
+  const state = {
+    client,
+    offline: false,
+    guilds: new Map(),
+    channels: new Map(),
+    calls: [],
+    membersByGuild: new Map(),
+    failNextCreate: new Map(),
+    failNextEdit: new Map(),
+    failNextSend: new Map(),
+    loseNextCreate: new Map(),
+    rateLimitNextEdit: new Map(),
+  };
+
+  function addGuild(id, name, { canManageEvents = true } = {}) {
+    const channels = new Map();
+    const remotes = new Map();
+    const messages = new Map();
+    const guild = {
+      id,
+      name,
+      available: true,
+      members: {
+        me: { permissions: { has: () => canManageEvents } },
+        fetchMe: async () => ({ permissions: { has: () => canManageEvents } }),
+      },
+      channels: {
+        cache: channels,
+        fetch: async chId => {
+          if (chId) {
+            const ch = channels.get(chId);
+            if (!ch) throw Object.assign(new Error('Unknown channel'), { code: 10003, status: 404 });
+            return ch;
+          }
+          return channels;
+        },
+      },
+      scheduledEvents: {
+        async fetch(options = {}) {
+          if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+          if (options.guildScheduledEvent) {
+            const found = remotes.get(options.guildScheduledEvent);
+            if (!found) throw Object.assign(new Error('Unknown event'), { code: 10070, status: 404 });
+            return found;
+          }
+          return new Map(remotes);
+        },
+        async create(payload) {
+          state.calls.push({ guildId: id, method: 'event-create', payload: structuredClone(payload) });
+          if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+          const failErr = state.failNextCreate.get(id);
+          if (failErr) {
+            state.failNextCreate.delete(id);
+            throw failErr;
+          }
+          const evId = 'ev-' + ++seq;
+          const ev = {
+            id: evId,
+            guildId: id,
+            name: payload.name,
+            description: payload.description || '',
+            scheduledStartTimestamp: Date.parse(payload.scheduledStartTime),
+            scheduledEndTimestamp: Date.parse(payload.scheduledEndTime),
+            entityMetadata: payload.entityMetadata ? structuredClone(payload.entityMetadata) : null,
+            channelId: payload.channel || null,
+            entityType: payload.entityType,
+            status: GuildScheduledEventStatus.Scheduled,
+            userCount: 0,
+            image: payload.image || null,
+            creatorId: client.user.id,
+          };
+          remotes.set(evId, ev);
+          if (state.loseNextCreate.get(id)) {
+            state.loseNextCreate.delete(id);
+            throw new TypeError('Fixture lost HTTP response after create');
+          }
+          return { ...ev };
+        },
+        async edit(evId, payload) {
+          state.calls.push({ guildId: id, method: 'event-edit', evId, payload: structuredClone(payload) });
+          if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+          const rl = state.rateLimitNextEdit.get(id);
+          if (rl) {
+            state.rateLimitNextEdit.delete(id);
+            throw Object.assign(new Error('Rate limited'), { name: 'RateLimitError', status: 429, retryAfter: rl });
+          }
+          const failErr = state.failNextEdit.get(evId) || state.failNextEdit.get(id);
+          if (failErr) {
+            state.failNextEdit.delete(evId);
+            state.failNextEdit.delete(id);
+            throw failErr;
+          }
+          const existing = remotes.get(evId);
+          if (!existing) throw Object.assign(new Error('Unknown event'), { code: 10070, status: 404 });
+          for (const [k, v] of Object.entries(payload)) {
+            if (k === 'scheduledStartTime') existing.scheduledStartTimestamp = Date.parse(v);
+            else if (k === 'scheduledEndTime') existing.scheduledEndTimestamp = Date.parse(v);
+            else if (k === 'channel') existing.channelId = v || null;
+            else existing[k] = structuredClone(v);
+          }
+          return { ...existing };
+        },
+      },
+    };
+    state.guilds.set(id, { guild, channels, remotes, messages });
+    client.guilds.cache.set(id, guild);
+    state.membersByGuild.set(id, new Set());
+    return guild;
+  }
+
+  function addChannel(guildId, chId, name, type, { permitted = true } = {}) {
+    const g = state.guilds.get(guildId);
+    const messages = g.messages;
+    const ch = {
+      id: chId,
+      guildId,
+      name,
+      type,
+      permitted,
+      permissionsFor: () => ({ has: () => ch.permitted }),
+      async send(payload) {
+        state.calls.push({ guildId, chId, method: 'send', payload: structuredClone(payload) });
+        if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+        const failErr = state.failNextSend.get(chId) || state.failNextSend.get(guildId);
+        if (failErr) {
+          state.failNextSend.delete(chId);
+          state.failNextSend.delete(guildId);
+          throw failErr;
+        }
+        const mId = 'msg-' + ++seq;
+        const msg = { ...structuredClone(payload), id: mId, channelId: chId, author: { id: client.user.id } };
+        messages.set(mId, msg);
+        return msg;
+      },
+      messages: {
+        async fetch() {
+          return messages;
+        },
+        async edit(mId, payload) {
+          state.calls.push({ guildId, chId, method: 'msg-edit', mId, payload: structuredClone(payload) });
+          const msg = messages.get(mId);
+          if (!msg || msg.channelId !== chId)
+            throw Object.assign(new Error('Unknown message'), { code: 10008, status: 404 });
+          Object.assign(msg, structuredClone(payload));
+          return msg;
+        },
+        async delete(mId) {
+          state.calls.push({ guildId, chId, method: 'msg-delete', mId });
+          if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+          const msg = messages.get(mId);
+          if (!msg || msg.channelId !== chId)
+            throw Object.assign(new Error('Unknown message'), { code: 10008, status: 404 });
+          messages.delete(mId);
+        },
+      },
+    };
+    g.channels.set(chId, ch);
+    state.channels.set(chId, ch);
+    return ch;
+  }
+
+  client.user = { id: 'fixture-bot' };
+  client.isReady = () => !state.offline;
+  client.guilds = {
+    cache: new Map(),
+    fetch: async id => {
+      const g = state.guilds.get(id)?.guild;
+      if (!g) throw Object.assign(new Error('Unknown guild'), { status: 404 });
+      return g;
+    },
+  };
+  client.channels = {
+    cache: state.channels,
+    fetch: async id => {
+      if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+      const ch = state.channels.get(id);
+      if (!ch) throw Object.assign(new Error('Unknown channel'), { code: 10003, status: 404 });
+      return ch;
+    },
+  };
+
+  return {
+    ...state,
+    addGuild,
+    addChannel,
+    setMember(guildId, subject, present = true) {
+      if (!state.membersByGuild.has(guildId)) state.membersByGuild.set(guildId, new Set());
+      if (present) state.membersByGuild.get(guildId).add(subject);
+      else state.membersByGuild.get(guildId).delete(subject);
+    },
+  };
+}
+
+async function createMultiFixture(t, { disk = false, settings = {}, mockDiscord = makeMultiGuildDiscord() } = {}) {
+  const cert = fs.readFileSync(certFile);
+  const directory = disk ? fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-wn-discord-')) : undefined;
+  const subjects = {
+    owner: '100000000000000001',
+    host: '100000000000000002',
+    guest: '100000000000000003',
+  };
+  const config = {
+    cert,
+    key: fs.readFileSync(path.join(__dirname, '../certs/server-key.pem')),
+    publicUrl: 'https://localhost',
+    ownerId: subjects.owner,
+    guildId: '100000000000000010',
+    channels: ['fixture'],
+    demo: true,
+    unifiedAccounts: true,
+    demoSubjects: subjects,
+    ...settings,
+    ...(disk
+      ? {
+          accountFile: path.join(directory, 'accounts.sqlite'),
+          credentialKeyFile: path.join(directory, 'original.key'),
+        }
+      : {}),
+  };
+
+  let app;
+  async function start() {
+    app = createApp(config);
+    app.access.connect({
+      isMember: () => true,
+      refresh: async () => true,
+      checkGuildMember: async (guildId, discordId) => mockDiscord.membersByGuild.get(guildId)?.has(discordId) ?? false,
+      voiceChannel: () => undefined,
+      validVoiceChannel: () => false,
+      hasRole: () => false,
+      options: () => ({ available: true }),
+    });
+    app.hub.discord.client = mockDiscord.client;
+    clearInterval(app.watch.roomState.timer);
+    clearInterval(app.watch.events.timer);
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    config.publicUrl = 'https://localhost:' + app.server.address().port;
+    app.watch.events.config.publicUrl = config.publicUrl;
+    app.watch.publications.config.publicUrl = config.publicUrl;
+  }
+  await start();
+  const controls = controlClient(t, config, cert);
+  t.after(async () => {
+    await app.close();
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  async function login(persona) {
+    const identity = await new Promise((resolve, reject) => {
+      const req = https.request(
+        config.publicUrl + '/api/watch/demo-login',
+        { method: 'POST', ca: cert, headers: { Origin: config.publicUrl, 'Content-Type': 'application/json' } },
+        res => {
+          let raw = '';
+          res.on('data', b => (raw += b));
+          res.on('end', () => resolve(JSON.parse(raw)));
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ persona }));
+    });
+    return {
+      identity,
+      call: (route, data) => controls.request(route, data, { Authorization: 'Bearer ' + identity.token }),
+    };
+  }
+
+  return {
+    get app() {
+      return app;
+    },
+    config,
+    cert,
+    subjects,
+    discord: mockDiscord,
+    login,
+    async restart() {
+      await app.close();
+      await start();
+    },
+  };
+}
+
+function futureNight(hoursAhead = 48, extra = {}) {
+  const start = new Date(Date.now() + hoursAhead * 3600000).toISOString().slice(0, 16);
+  return {
+    title: 'Multi-Guild Night',
+    description: 'Doors open',
+    startLocal: start,
+    durationMinutes: 120,
+    timeZone: 'UTC',
+    ...extra,
+  };
+}
+
+test(
+  'two fixture guilds enforce allowlists, refuse bot-writable unapproved, Stage, and excluded guilds, and preserve legacy share_channel_id',
+  tls,
+  async t => {
+    const GUILD_A = '100000000000000010';
+    const GUILD_B = '100000000000000020';
+    const TEXT_APPROVED = '200000000000000011';
+    const TEXT_UNAPPROVED = '200000000000000012';
+    const VOICE_APPROVED = '300000000000000011';
+    const VOICE_UNAPPROVED = '300000000000000012';
+    const STAGE_CHANNEL = '400000000000000011';
+    const TEXT_EXCLUDED = '200000000000000021';
+    const VOICE_EXCLUDED = '300000000000000021';
+
+    const discord = makeMultiGuildDiscord();
+    discord.addGuild(GUILD_A, 'Alpha Guild');
+    discord.addGuild(GUILD_B, 'Excluded Guild');
+    discord.addChannel(GUILD_A, TEXT_APPROVED, 'watch-cards', ChannelType.GuildText);
+    discord.addChannel(GUILD_A, TEXT_UNAPPROVED, 'bot-writable-unapproved', ChannelType.GuildText);
+    discord.addChannel(GUILD_A, VOICE_APPROVED, 'Theater Voice', ChannelType.GuildVoice);
+    discord.addChannel(GUILD_A, VOICE_UNAPPROVED, 'Unapproved Voice', ChannelType.GuildVoice);
+    discord.addChannel(GUILD_A, STAGE_CHANNEL, 'Stage Auditorium', ChannelType.GuildStageVoice);
+    discord.addChannel(GUILD_B, TEXT_EXCLUDED, 'excluded-text', ChannelType.GuildText);
+    discord.addChannel(GUILD_B, VOICE_EXCLUDED, 'excluded-voice', ChannelType.GuildVoice);
+
+    const f = await createMultiFixture(t, {
+      mockDiscord: discord,
+      settings: {
+        events: { schedulers: 'members' },
+        discordExcludedGuildIds: [GUILD_B],
+        discordGuildDefaults: {
+          [GUILD_A]: {
+            externalEvents: true,
+            textChannels: [TEXT_APPROVED],
+            voiceChannels: [VOICE_APPROVED, STAGE_CHANNEL], // Stage must still be refused by channel type check
+            defaultTextChannel: TEXT_APPROVED,
+            defaultVoiceChannel: VOICE_APPROVED,
+          },
+          [GUILD_B]: {
+            externalEvents: true,
+            textChannels: [TEXT_EXCLUDED],
+            voiceChannels: [VOICE_EXCLUDED],
+          },
+        },
+      },
+    });
+    discord.setMember(GUILD_A, f.subjects.host, true);
+    discord.setMember(GUILD_B, f.subjects.host, true);
+    const host = await f.login('host');
+
+    const targetsRes = await host.call('/api/watch/discord/targets');
+    assert.equal(targetsRes.status, 200);
+    assert.equal(targetsRes.body.legacy, false);
+    assert.deepEqual(
+      targetsRes.body.external.map(x => x.guildId),
+      [GUILD_A],
+    );
+    assert.deepEqual(
+      targetsRes.body.voice.map(v => v.channelId),
+      [VOICE_APPROVED],
+      'Stage channels are excluded from targets',
+    );
+    assert.deepEqual(
+      targetsRes.body.text.map(c => c.channelId),
+      [TEXT_APPROVED],
+    );
+
+    // 1. Unapproved bot-writable voice channel is refused.
+    const unapprovedVoice = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_UNAPPROVED },
+    });
+    assert.equal(unapprovedVoice.body.status, 'forbidden');
+
+    // 2. Stage channel is refused even if listed.
+    const stageRes = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: STAGE_CHANNEL },
+    });
+    assert.equal(stageRes.body.status, 'forbidden');
+
+    // 3. Excluded guild always wins over guild_defaults.
+    const excludedRes = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: { kind: 'external', guildId: GUILD_B },
+    });
+    assert.equal(excludedRes.body.status, 'forbidden');
+
+    // 4. Approved voice destination succeeds.
+    const okVoice = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_APPROVED },
+    });
+    assert.equal(okVoice.body.status, 'applied', JSON.stringify(okVoice.body));
+    const roomId = okVoice.body.roomId;
+    const remoteEvents = [...discord.guilds.get(GUILD_A).remotes.values()];
+    assert.equal(remoteEvents.length, 1);
+    assert.equal(remoteEvents[0].entityType, GuildScheduledEventEntityType.Voice);
+    assert.equal(remoteEvents[0].channelId, VOICE_APPROVED);
+    assert.ok(remoteEvents[0].description.includes('Watch in browser:'));
+
+    // 5. Open room and test text channel approval: unapproved bot-writable channel is refused, approved succeeds.
+    const liveRoom = (await host.call('/api/watch/rooms/' + roomId + '/reopen', {})).body.id;
+    const joined = await host.call('/api/watch/rooms/' + liveRoom + '?viewer=' + randomUUID());
+    assert.equal(joined.status, 200);
+    const badCard = await host.call('/api/watch/rooms/' + liveRoom + '/share', {
+      action: 'room.publish',
+      guildId: GUILD_A,
+      channelId: TEXT_UNAPPROVED,
+    });
+    assert.notEqual(badCard.body.status, 'applied');
+    assert.equal(discord.guilds.get(GUILD_A).messages.size, 0);
+    const okCard = await host.call('/api/watch/rooms/' + liveRoom + '/share', {
+      action: 'room.publish',
+      guildId: GUILD_A,
+      channelId: TEXT_APPROVED,
+    });
+    assert.equal(okCard.body.status, 'applied', JSON.stringify(okCard.body));
+    assert.equal(discord.guilds.get(GUILD_A).messages.size, 1);
+
+    // 6. Legacy share_channel_id still works without guild_defaults.
+    const LEGACY_TEXT = '200000000000000099';
+    discord.addChannel(GUILD_A, LEGACY_TEXT, 'legacy-watch', ChannelType.GuildText);
+    const legacyFixture = await createMultiFixture(t, {
+      mockDiscord: discord,
+      settings: { shareChannelId: LEGACY_TEXT, events: { schedulers: 'members' } },
+    });
+    const legacyHost = await legacyFixture.login('host');
+    const legacyTargets = await legacyHost.call('/api/watch/discord/targets');
+    assert.equal(legacyTargets.body.legacy, true);
+    const legacyScheduled = await legacyHost.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: true,
+    });
+    assert.equal(legacyScheduled.body.status, 'applied');
+  },
+);
+
+test(
+  'short /j/ redirect enforces case-insensitive lowercase invite redirect and >100 char External URL refusal, while artwork respects grant loss & Mystery',
+  tls,
+  async t => {
+    const GUILD_A = '100000000000000010';
+    const discord = makeMultiGuildDiscord();
+    discord.addGuild(GUILD_A, 'Alpha');
+    const f = await createMultiFixture(t, {
+      mockDiscord: discord,
+      settings: {
+        events: { schedulers: 'members' },
+        discordGuildDefaults: { [GUILD_A]: { externalEvents: true } },
+      },
+    });
+    discord.setMember(GUILD_A, f.subjects.host, true);
+    const host = await f.login('host');
+
+    const created = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: { kind: 'external', guildId: GUILD_A },
+    });
+    assert.equal(created.body.status, 'applied', JSON.stringify(created.body));
+    const record = f.app.watch.roomState.store.get(created.body.roomId);
+
+    // /j/<code> redirects 302 to lowercase /join/<code>.
+    const redir = await new Promise((resolve, reject) => {
+      const req = https.request(
+        f.config.publicUrl + '/j/' + record.inviteCode.toUpperCase(),
+        { method: 'GET', ca: f.cert },
+        res => resolve({ status: res.statusCode, location: res.headers.location }),
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(redir.status, 302);
+    assert.equal(redir.location, '/join/' + record.inviteCode.toLowerCase());
+
+    // Long public URL pushing even /j/ over 100 chars is refused cleanly without creating an orphaned room.
+    f.app.watch.events.config = { ...f.app.watch.events.config, publicUrl: 'https://' + 'x'.repeat(90) + '.invalid' };
+    const tooLong = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(),
+      discord: { kind: 'external', guildId: GUILD_A },
+    });
+    assert.equal(tooLong.body.status, 'failed');
+    assert.match(tooLong.body.message, /100 characters/);
+
+    // Mystery active returns no cover even if provider artwork is present; grant loss returns no image.
+    const baseEv = f.app.watch.events.forRoom(record.id)[0];
+    const mysteryEv = { ...baseEv, mystery: true };
+    const mysteryArt = await f.app.watch.events.discord.fetchCover(record, mysteryEv, {
+      userId: f.subjects.host,
+      watchCurrent: async () => true,
+    });
+    assert.equal(mysteryArt.coverKey, null);
+
+    let grantActive = true;
+    const mockRecord = { ...record };
+    f.app.watch.roomState.queue.appendWithin(record.id, [
+      {
+        serverId: 'srv',
+        mediaId: 'med-1',
+        title: 'Cover Movie',
+        type: 'movie',
+        duration: 3600,
+      },
+    ]);
+    f.app.watch.streamScope = async () => ({
+      artwork: async () => ({ type: 'image/png', bytes: Buffer.from([1, 2, 3]) }),
+    });
+    grantActive = false;
+    const lostGrant = await f.app.watch.events.discord.fetchCover(
+      mockRecord,
+      { ...baseEv, mystery: false },
+      {
+        userId: f.subjects.host,
+        watchCurrent: async () => grantActive,
+      },
+    );
+    assert.equal(lostGrant.image, undefined);
+    grantActive = true;
+    const gainedGrant = await f.app.watch.events.discord.fetchCover(
+      mockRecord,
+      { ...baseEv, mystery: false },
+      {
+        userId: f.subjects.host,
+        watchCurrent: async () => grantActive,
+      },
+    );
+    assert.match(gainedGrant.image, /^data:image\/png;base64,/);
+  },
+);
+
+test(
+  'Gateway updates, deletes, UserAdd/Remove snapshot reconcile, Ready/Resume, ambiguous create conflict, durable backoff retry, failed & partial guild/card moves, and local expiry cleanup',
+  tls,
+  async t => {
+    const GUILD_A = '100000000000000010';
+    const GUILD_B = '100000000000000020';
+    const TEXT_A = '200000000000000011';
+    const TEXT_B = '200000000000000021';
+    const discord = makeMultiGuildDiscord();
+    discord.addGuild(GUILD_A, 'Guild Alpha');
+    discord.addGuild(GUILD_B, 'Guild Beta');
+    discord.addChannel(GUILD_A, TEXT_A, 'alpha-cards', ChannelType.GuildText);
+    discord.addChannel(GUILD_B, TEXT_B, 'beta-cards', ChannelType.GuildText);
+
+    const f = await createMultiFixture(t, {
+      disk: true,
+      mockDiscord: discord,
+      settings: {
+        events: { schedulers: 'members' },
+        discordGuildDefaults: {
+          [GUILD_A]: { textChannels: [TEXT_A], externalEvents: true },
+          [GUILD_B]: { textChannels: [TEXT_B], externalEvents: true },
+        },
+      },
+    });
+    discord.setMember(GUILD_A, f.subjects.host, true);
+    discord.setMember(GUILD_B, f.subjects.host, true);
+    let host = await f.login('host');
+
+    // 1. Outage while Gateway connected queues durable retry and recovers across server restart without duplicates.
+    discord.failNextCreate.set(GUILD_A, Object.assign(new Error('Upstream timeout'), { status: 503 }));
+    const res1 = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(24, { title: 'Retry Across Restart' }),
+      discord: { kind: 'external', guildId: GUILD_A },
+    });
+    assert.equal(res1.body.status, 'applied', JSON.stringify(res1.body));
+    const room1 = res1.body.roomId;
+    const ev1 = f.app.watch.events.forRoom(room1)[0];
+    const pubRowBeforeRestart = f.app.watch.events.getPub(ev1.id);
+    assert.equal(pubRowBeforeRestart.state, 'pending');
+    assert.equal(pubRowBeforeRestart.pendingOp, 'create');
+
+    await f.restart();
+    host = await f.login('host');
+    // Force retry timer due and reconcile with full=true (simulating Ready/ShardResume).
+    discord.client.emit(Events.ShardResume);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const afterRestartEv = f.app.watch.events.forRoom(room1)[0];
+    assert.ok(afterRestartEv.discord.eventId, 'pending create succeeds after restart');
+    assert.equal(discord.guilds.get(GUILD_A).remotes.size, 1);
+
+    // 2. Gateway GuildScheduledEventUpdate & UserAdd/UserRemove snapshot reconcile.
+    const remote1 = discord.guilds.get(GUILD_A).remotes.get(afterRestartEv.discord.eventId);
+    remote1.name = 'Renamed in Discord';
+    discord.client.emit(Events.GuildScheduledEventUpdate, remote1, remote1);
+    remote1.userCount = 6;
+    discord.client.emit(Events.GuildScheduledEventUserAdd, { id: remote1.id, guildId: GUILD_A }, { id: 'u1' });
+    discord.client.emit(Events.GuildScheduledEventUserAdd, { id: remote1.id, guildId: GUILD_A }, { id: 'u2' });
+    discord.client.emit(Events.GuildScheduledEventUserRemove, { id: remote1.id, guildId: GUILD_A }, { id: 'u1' });
+    await new Promise(resolve => setTimeout(resolve, 260));
+    const afterGateway = f.app.watch.events.forRoom(room1)[0];
+    assert.equal(afterGateway.title, 'Renamed in Discord');
+    assert.equal(afterGateway.discord.interested, 6, 'coalesced snapshot reflects authoritative userCount');
+
+    // 3. Cross-guild move failure leaves original event usable; partial move (delete fails) surfaces movePending and cleans up on retry.
+    const curEv1 = f.app.watch.events.forRoom(room1)[0];
+    discord.failNextCreate.set(GUILD_B, Object.assign(new Error('Missing permissions'), { status: 403 }));
+    const failedMove = await host.call('/api/watch/rooms/' + room1 + '/events', {
+      action: 'room.event.edit',
+      title: curEv1.title,
+      description: curEv1.description || '',
+      eventKey: curEv1.id,
+      eventVersion: (await host.call('/api/watch/rooms/' + room1 + '/events')).body.events[0].eventVersion,
+      discord: { kind: 'external', guildId: GUILD_B },
+    });
+    assert.equal(
+      discord.guilds.get(GUILD_A).remotes.has(afterRestartEv.discord.eventId),
+      true,
+      'old event kept when move create fails',
+    );
+    assert.equal(failedMove.body.status, 'forbidden', JSON.stringify(failedMove.body));
+    assert.equal(f.app.watch.events.forRoom(room1)[0].discord.guildId, GUILD_A);
+
+    // Now fail cleanup of old event in Guild A while creating new in Guild B -> move_pending + dualExists.
+    discord.failNextEdit.set(afterRestartEv.discord.eventId, Object.assign(new Error('503'), { status: 503 }));
+    const evSummary1 = (await host.call('/api/watch/rooms/' + room1 + '/events')).body.events[0];
+    const partialMove = await host.call('/api/watch/rooms/' + room1 + '/events', {
+      action: 'room.event.edit',
+      title: evSummary1.title,
+      description: evSummary1.description || '',
+      eventKey: evSummary1.key,
+      eventVersion: evSummary1.eventVersion,
+      discord: { kind: 'external', guildId: GUILD_B },
+    });
+    assert.equal(partialMove.body.status, 'applied', JSON.stringify(partialMove.body));
+    const summaryDuringMove = (await host.call('/api/watch/rooms/' + room1 + '/events')).body.events[0];
+    assert.equal(summaryDuringMove.discord.movePending, true);
+    await f.app.watch.events.reconcile({ full: true });
+    assert.equal(
+      discord.guilds.get(GUILD_A).remotes.get(afterRestartEv.discord.eventId).status,
+      GuildScheduledEventStatus.Canceled,
+    );
+    const summaryAfterCleanup = (await host.call('/api/watch/rooms/' + room1 + '/events')).body.events[0];
+    assert.equal(summaryAfterCleanup.discord.movePending, undefined);
+    assert.equal(summaryAfterCleanup.discord.guildId, GUILD_B);
+
+    // 4. Local expiry cancels and cleans up retained remote event even after window ends.
+    const movedRemoteId = summaryAfterCleanup.discord.url.split('/').pop();
+    f.app.watch.events.db
+      .prepare('UPDATE watch_room_events SET start=?, end=? WHERE id=?')
+      .run(new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 1000).toISOString(), evSummary1.key);
+    await f.app.watch.events.reconcile();
+    assert.equal(f.app.watch.events.forRoom(room1).length, 0);
+    assert.equal(discord.guilds.get(GUILD_B).remotes.get(movedRemoteId).status, GuildScheduledEventStatus.Canceled);
+
+    // 5. Ambiguous create reconciliation surfaces conflict without duplicating further.
+    const dupRes = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(30, { title: 'Duplicate Lost Create' }),
+      discord: { kind: 'external', guildId: GUILD_A },
+    });
+    const room2 = dupRes.body.roomId;
+    const ev2 = f.app.watch.events.forRoom(room2)[0];
+    const rec2 = f.app.watch.roomState.store.get(room2);
+    const loc2 = f.app.watch.events.discord.location(rec2);
+    // Simulate a lost receipt leaving pending create, plus 2 matching remotes in Discord.
+    for (const dupId of ['dup-a', 'dup-b']) {
+      discord.guilds.get(GUILD_A).remotes.set(dupId, {
+        id: dupId,
+        guildId: GUILD_A,
+        name: 'Duplicate Lost Create',
+        description: ev2.description,
+        scheduledStartTimestamp: Date.parse(ev2.start),
+        scheduledEndTimestamp: Date.parse(ev2.end),
+        entityMetadata: { location: loc2 },
+        entityType: GuildScheduledEventEntityType.External,
+        status: GuildScheduledEventStatus.Scheduled,
+        creatorId: discord.client.user.id,
+      });
+    }
+    const pub2 = f.app.watch.events.getPub(ev2.id);
+    await f.app.watch.events.save({ ...ev2, discord: { kind: 'external', guildId: GUILD_A, invite: loc2 } });
+    await f.app.watch.events.savePub({
+      ...pub2,
+      state: 'pending',
+      remoteId: null,
+      confirmed: null,
+      intended: {
+        kind: 'external',
+        guildId: GUILD_A,
+        title: 'Duplicate Lost Create',
+        description: ev2.description,
+        start: ev2.start,
+        end: ev2.end,
+        invite: loc2,
+      },
+      pendingOp: 'create',
+      nextRetryAt: 0,
+    });
+    await f.app.watch.events.reconcile();
+    const conflictSummary = (await host.call('/api/watch/rooms/' + room2 + '/events')).body.events[0];
+    assert.equal(conflictSummary.discord.conflict, true);
+
+    // 6. Card channel move with failure cleans up old or preserves original.
+    await host.call('/api/watch/rooms/' + room2 + '/reopen', {});
+    await host.call('/api/watch/rooms/' + room2 + '?viewer=' + randomUUID());
+    await host.call('/api/watch/rooms/' + room2 + '/share', {
+      action: 'room.publish',
+      guildId: GUILD_A,
+      channelId: TEXT_A,
+    });
+    assert.equal(discord.guilds.get(GUILD_A).messages.size, 1);
+    discord.failNextSend.set(TEXT_B, Object.assign(new Error('Forbidden'), { status: 403 }));
+    await host.call('/api/watch/rooms/' + room2 + '/share', {
+      action: 'room.publish',
+      guildId: GUILD_B,
+      channelId: TEXT_B,
+    });
+    assert.equal(discord.guilds.get(GUILD_A).messages.size, 1, 'old card remains when move target send fails');
+    await host.call('/api/watch/rooms/' + room2 + '/share', {
+      action: 'room.publish',
+      guildId: GUILD_B,
+      channelId: TEXT_B,
+    });
+    assert.equal(discord.guilds.get(GUILD_A).messages.size, 0, 'old card deleted after successful move');
+    assert.equal(discord.guilds.get(GUILD_B).messages.size, 1);
+
+    // Deleting room deletes associated Discord card and cleans up events.
+    const settings2 = (await host.call('/api/watch/rooms/' + room2 + '/settings')).body;
+    await host.call('/api/watch/rooms/' + room2 + '/settings', {
+      revision: settings2.revision,
+      change: { action: 'delete' },
+    });
+    assert.equal(discord.guilds.get(GUILD_B).messages.size, 0);
+  },
+);

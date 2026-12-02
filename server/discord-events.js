@@ -7,25 +7,49 @@ const {
   GuildScheduledEventStatus,
 } = require('discord.js');
 const { discordRequest } = require('./discord-request');
+const { guildPolicy } = require('./discord-policy');
+const { isServerOperator } = require('./operator-policy');
+const { waitFor } = require('./operation');
+
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
 const iso = at => new Date(at).toISOString();
 const ENDED = [GuildScheduledEventStatus.Completed, GuildScheduledEventStatus.Canceled];
+const FOOTER_DELIMITER = '\n\n───\n';
+const COVER_TIMEOUT_MS = 2500;
+const COVER_MAX_BYTES = 2 * 1024 * 1024;
+const COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
-// Discord's copy of an uburoom watch night: an External scheduled event whose
-// location is the room invite. uburoom owns the event; this reads back details
-// edited in Discord and the interested count, and never decides access.
+function stripManagedFooter(description) {
+  const text = String(description || '');
+  const idx = text.indexOf(FOOTER_DELIMITER);
+  return idx >= 0 ? text.slice(0, idx) : text;
+}
+
+// Discord's copy of an uburoom watch night: an External or Voice scheduled event.
+// uburoom owns the event; this reads back details edited in Discord and the
+// interested count, and never decides access.
 class DiscordEventSync {
   constructor(events) {
     this.events = events;
     this.hub = events.hub;
     this.lifetime = new AbortController();
     this.lists = new Map();
+    this._legacyShareGuild = undefined;
   }
   get config() {
     return this.events.config;
   }
   configured() {
-    return !!(this.config.shareChannelId && (this.config.botToken || this.hub.discord.client));
+    if (this.config.shareChannelId && (this.config.botToken || this.hub.discord.client)) return true;
+    const defaults = this.config.discordGuildDefaults || {};
+    const excluded = new Set(this.config.discordExcludedGuildIds || []);
+    return (
+      Boolean(this.config.botToken || this.hub.discord.client) &&
+      Object.entries(defaults).some(
+        ([guildId, entry]) =>
+          !excluded.has(guildId) && (entry.externalEvents || entry.voiceChannels?.length || entry.textChannels?.length),
+      )
+    );
   }
   ready() {
     return !!this.hub.discord.client?.isReady();
@@ -33,24 +57,253 @@ class DiscordEventSync {
   request(action, current) {
     return discordRequest(action, { signal: this.lifetime.signal, ...(current ? { current } : {}) });
   }
+  async legacyShareGuildId() {
+    const channelId = this.config.shareChannelId;
+    if (!channelId) return undefined;
+    const client = this.hub.discord.client;
+    if (!client) return undefined;
+    if (
+      this._legacyShareGuild?.client === client &&
+      this._legacyShareGuild?.channelId === channelId &&
+      this._legacyShareGuild.guildId
+    ) {
+      return this._legacyShareGuild.guildId;
+    }
+    const cached = client.channels?.cache?.get?.(channelId);
+    if (cached?.guildId) {
+      this._legacyShareGuild = { client, channelId, guildId: cached.guildId };
+      return cached.guildId;
+    }
+    if (!client.isReady()) return undefined;
+    try {
+      const channel = await this.request(() => client.channels.fetch(channelId));
+      if (channel?.guildId && channel.type === ChannelType.GuildText) {
+        this._legacyShareGuild = { client, channelId, guildId: channel.guildId };
+        return channel.guildId;
+      }
+    } catch {
+      /* Missing or unreachable legacy share channel. */
+    }
+    return undefined;
+  }
+  async fetchGuild(guildId) {
+    const client = this.hub.discord.client;
+    if (!client?.isReady()) throw fail('Discord is reconnecting. Try again shortly.');
+    const cached = client.guilds?.cache?.get?.(guildId);
+    if (cached) return cached;
+    if (typeof client.guilds?.fetch === 'function') return this.request(() => client.guilds.fetch(guildId));
+    throw fail('That Discord server is unavailable.');
+  }
+  async fetchChannel(guild, channelId) {
+    const client = this.hub.discord.client;
+    const cached = guild?.channels?.cache?.get?.(channelId) || client?.channels?.cache?.get?.(channelId);
+    if (cached) return cached;
+    if (typeof client?.channels?.fetch === 'function') return this.request(() => client.channels.fetch(channelId));
+    return undefined;
+  }
+  async botMember(guild) {
+    return (
+      guild.members?.me ||
+      (typeof guild.members?.fetchMe === 'function' ? await this.request(() => guild.members.fetchMe()) : undefined)
+    );
+  }
+  isPrivilegedActor(actor) {
+    if (!actor) return false;
+    return !!(this.hub.isAdmin(actor) || isServerOperator(this.events.registry, this.config, actor.userId));
+  }
+  async verifyActorGuildMembership(actor, guildId) {
+    if (!actor) return;
+    if (actor.guestRoomId) throw fail('Guests cannot publish to Discord.', 403);
+    if (this.isPrivilegedActor(actor)) return;
+    const rawAccess = this.hub.access?.raw?.();
+    const hasExplicitDefaults = Object.keys(this.config.discordGuildDefaults || {}).length > 0;
+    if (!rawAccess?.checkGuildMember && !hasExplicitDefaults) {
+      // Legacy share_channel_id-only test fixtures without checkGuildMember rely on ordinary admission.
+      return;
+    }
+    if (!rawAccess?.checkGuildMember) {
+      throw fail('You must be a verified member of that Discord server to publish there.', 403);
+    }
+    const accountId = this.events.store.account(actor.userId);
+    const discordIdentity = this.events.registry
+      .identities(accountId)
+      .find(identity => identity.provider === 'discord' && identity.verified === 1);
+    if (!discordIdentity) throw fail('Connect a Discord account that belongs to that server to publish there.', 403);
+    const member = await rawAccess.checkGuildMember(guildId, discordIdentity.subject);
+    if (member !== true) throw fail('You must be a member of that Discord server to publish there.', 403);
+  }
+  async authorizeDestination(actor, target) {
+    if (!target || !target.guildId) throw fail('Choose an approved Discord destination.', 400);
+    const legacyGuildId = await this.legacyShareGuildId();
+    const policy = guildPolicy(this.config, target.guildId, { legacyShareGuildId: legacyGuildId });
+    if (policy.excluded) throw fail('That Discord server is excluded on this server.', 403);
+    if (target.kind === 'external') {
+      if (!policy.externalEvents) throw fail('External Discord events are not enabled for this server.', 403);
+    } else if (target.kind === 'voice') {
+      if (!target.channelId || !policy.voiceChannels.includes(target.channelId))
+        throw fail('That Discord voice channel is not enabled for watch nights.', 403);
+    } else if (target.kind === 'text') {
+      if (!target.channelId || !policy.textChannels.includes(target.channelId))
+        throw fail('That Discord text channel is not enabled for publishing.', 403);
+    } else {
+      throw fail('Unsupported Discord destination.', 400);
+    }
+    if (actor) await this.verifyActorGuildMembership(actor, target.guildId);
+    const guild = await this.fetchGuild(target.guildId);
+    if (guild.available === false) throw fail('That Discord server is temporarily unavailable.');
+    const me = await this.botMember(guild);
+    if (target.kind === 'external' || target.kind === 'voice') {
+      if (me?.permissions && !me.permissions.has(PermissionFlagsBits.CreateEvents))
+        throw fail('The bot needs Create Events in the Discord server.', 403);
+    }
+    let channel;
+    if (target.kind === 'voice') {
+      channel = await this.fetchChannel(guild, target.channelId);
+      if (!channel || channel.guildId !== guild.id || channel.type !== ChannelType.GuildVoice)
+        throw fail('Choose an ordinary Discord voice channel in that server.', 403);
+      const perms = typeof channel.permissionsFor === 'function' && me ? channel.permissionsFor(me) : null;
+      if (perms && !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect]))
+        throw fail('The bot needs View Channel and Connect in that Discord voice channel.', 403);
+    } else if (target.kind === 'text') {
+      channel = await this.fetchChannel(guild, target.channelId);
+      if (!channel || channel.guildId !== guild.id || channel.type !== ChannelType.GuildText)
+        throw fail('Choose a Discord server text channel the bot can access.', 403);
+      const perms = typeof channel.permissionsFor === 'function' && me ? channel.permissionsFor(me) : null;
+      if (
+        perms &&
+        !perms.has([
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.ReadMessageHistory,
+        ])
+      ) {
+        throw fail(
+          'The bot needs View Channel, Send Messages, Embed Links and Read Message History in the publishing channel.',
+          403,
+        );
+      }
+    }
+    return { guild, channel, policy };
+  }
   async guild(guildId) {
     const client = this.hub.discord.client;
     if (!client?.isReady()) throw fail('Discord is reconnecting. Try again shortly.');
     if (!guildId) {
-      if (!this.config.shareChannelId) throw fail('Set a Discord share channel to post new watch nights.');
+      if (!this.config.shareChannelId) throw fail('Choose a Discord server to post watch nights.');
       const channel = await this.request(() => client.channels.fetch(this.config.shareChannelId));
       if (!channel?.guildId || channel.type !== ChannelType.GuildText)
         throw fail('Choose a Discord server text channel the bot can access.');
       guildId = channel.guildId;
     }
-    const guild = await client.guilds.fetch(guildId);
-    const member = guild.members.me || (await this.request(() => guild.members.fetchMe()));
-    if (!member.permissions.has(PermissionFlagsBits.CreateEvents))
+    const guild = await this.fetchGuild(guildId);
+    const member = await this.botMember(guild);
+    if (member?.permissions && !member.permissions.has(PermissionFlagsBits.CreateEvents))
       throw fail('The bot needs Create Events in the Discord server.');
     return guild;
   }
+  async targets(actor) {
+    const client = this.hub.discord.client;
+    const ready = !!client?.isReady();
+    if (!ready) {
+      return { configured: this.configured(), available: false, external: [], voice: [], text: [], legacy: false };
+    }
+    const legacyGuildId = await this.legacyShareGuildId();
+    const isPrivileged = this.isPrivilegedActor(actor);
+    const rawAccess = this.hub.access?.raw?.();
+    let discordSubject;
+    if (!isPrivileged && rawAccess?.checkGuildMember) {
+      try {
+        const accountId = this.events.store.account(actor.userId);
+        discordSubject = this.events.registry
+          .identities(accountId)
+          .find(identity => identity.provider === 'discord' && identity.verified === 1)?.subject;
+      } catch {
+        discordSubject = undefined;
+      }
+    }
+    const candidateIds = new Set(Object.keys(this.config.discordGuildDefaults || {}));
+    if (legacyGuildId) candidateIds.add(legacyGuildId);
+    const external = [];
+    const voice = [];
+    const text = [];
+    let legacy = false;
+    for (const guildId of candidateIds) {
+      const policy = guildPolicy(this.config, guildId, { legacyShareGuildId: legacyGuildId });
+      if (policy.excluded || !policy.configured) continue;
+      if (!isPrivileged && rawAccess?.checkGuildMember) {
+        if (!discordSubject) continue;
+        const member = await rawAccess.checkGuildMember(guildId, discordSubject).catch(() => undefined);
+        if (member !== true) continue;
+      }
+      let guild;
+      try {
+        guild = await this.fetchGuild(guildId);
+      } catch {
+        continue;
+      }
+      if (!guild || guild.available === false) continue;
+      const me = await this.botMember(guild).catch(() => undefined);
+      const canCreate = !me?.permissions || me.permissions.has(PermissionFlagsBits.CreateEvents);
+      if (policy.legacy) legacy = true;
+      if (policy.externalEvents && canCreate) {
+        external.push({
+          guildId,
+          guildName: guild.name || guildId,
+          legacy: !!policy.legacy,
+        });
+      }
+      for (const cid of policy.voiceChannels) {
+        if (!canCreate) continue;
+        const ch = await this.fetchChannel(guild, cid).catch(() => undefined);
+        if (!ch || ch.guildId !== guildId || ch.type !== ChannelType.GuildVoice) continue;
+        const perms = typeof ch.permissionsFor === 'function' && me ? ch.permissionsFor(me) : null;
+        if (perms && !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect])) continue;
+        voice.push({
+          guildId,
+          guildName: guild.name || guildId,
+          channelId: cid,
+          channelName: ch.name || cid,
+          isDefault: policy.defaultVoiceChannel === cid,
+        });
+      }
+      for (const cid of policy.textChannels) {
+        const ch = await this.fetchChannel(guild, cid).catch(() => undefined);
+        if (!ch || ch.guildId !== guildId || ch.type !== ChannelType.GuildText) continue;
+        const perms = typeof ch.permissionsFor === 'function' && me ? ch.permissionsFor(me) : null;
+        if (
+          perms &&
+          !perms.has([
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.ReadMessageHistory,
+          ])
+        )
+          continue;
+        text.push({
+          guildId,
+          guildName: guild.name || guildId,
+          channelId: cid,
+          channelName: ch.name || cid,
+          isDefault: policy.defaultTextChannel === cid,
+          legacy: !!policy.legacy,
+        });
+      }
+    }
+    return {
+      configured: this.configured(),
+      available: true,
+      external,
+      voice,
+      text,
+      legacy,
+    };
+  }
   location(record) {
-    return this.config.publicUrl + '/join/' + record.inviteCode;
+    const longUrl = this.config.publicUrl + '/join/' + record.inviteCode;
+    if (longUrl.length <= 100) return longUrl;
+    return this.config.publicUrl + '/j/' + record.inviteCode;
   }
   invite(record) {
     const url = this.location(record);
@@ -58,10 +311,106 @@ class DiscordEventSync {
       throw fail('Discord event locations allow at most 100 characters. This server needs a shorter public URL.', 400);
     return url;
   }
+  composeDescription(record, event, { kind = 'external', inviteUrl } = {}) {
+    const hostText = stripManagedFooter(event.description || '').trim();
+    const mystery = this.events.watch.roomState.mystery;
+    const roomMystery = mystery.active(record, event);
+    const footerLines = [];
+    if (kind === 'voice' && inviteUrl) footerLines.push('Watch in browser: ' + inviteUrl);
+    const queue = this.events.queue;
+    const current = queue.current(record.id);
+    const pending = queue.pending(record.id);
+    if (roomMystery) {
+      const hidden = [current, ...pending].filter(entry => entry && !entry.revealedAt);
+      const shown = current?.revealedAt ? [current] : [];
+      if (shown.length || hidden.length) {
+        const parts = [];
+        if (shown.length) parts.push(shown[0].title);
+        if (hidden.length) {
+          const mins = Math.round(hidden.reduce((sum, entry) => sum + (entry.duration || 0), 0) / 60);
+          parts.push(
+            `${hidden.length} ${hidden.length === 1 ? 'mystery title' : 'mystery titles'}` +
+              (mins ? ` (${mins}m)` : ''),
+          );
+        }
+        footerLines.push('Lineup: ' + parts.join(' · '));
+      }
+    } else {
+      const all = [...(current ? [current] : []), ...pending];
+      if (all.length) {
+        const titles = all.slice(0, 3).map(entry => entry.title);
+        const extra = all.length > 3 ? ` (+${all.length - 3} more)` : '';
+        footerLines.push('Lineup: ' + titles.join(', ') + extra);
+      }
+    }
+    if (!footerLines.length) return hostText;
+    const footer = footerLines.join('\n');
+    const maxHost = Math.max(0, 1000 - FOOTER_DELIMITER.length - footer.length);
+    const boundedHost = hostText.length > maxHost ? hostText.slice(0, Math.max(0, maxHost - 1)) + '…' : hostText;
+    return (boundedHost ? boundedHost + FOOTER_DELIMITER : '') + footer.slice(0, 1000);
+  }
+  async fetchCover(record, event, actor, { previousCoverKey } = {}) {
+    const mystery = this.events.watch.roomState.mystery;
+    if (mystery.active(record, event)) {
+      return { image: previousCoverKey ? null : undefined, coverKey: null };
+    }
+    const queue = this.events.queue;
+    const live = this.events.watch.rooms.get(record.id);
+    const targetItem =
+      (live && !live.closed && live.media
+        ? { serverId: live.media.roomServerId, mediaId: live.media.id, type: live.media.type }
+        : null) ||
+      queue.current(record.id) ||
+      queue.pending(record.id)[0];
+    if (!targetItem || !targetItem.mediaId || targetItem.mediaId === 'demo') {
+      return { image: previousCoverKey ? null : undefined, coverKey: null };
+    }
+    const coverKey = `${targetItem.serverId || ''}:${targetItem.mediaId}`;
+    if (previousCoverKey && previousCoverKey === coverKey) {
+      return { image: undefined, coverKey };
+    }
+    const candidates = [actor, ...[...(live?.viewers?.values() || [])].map(viewer => viewer.actor)].filter(Boolean);
+    for (const person of [...new Map(candidates.map(c => [c.userId, c])).values()].slice(0, 2)) {
+      try {
+        const art = await waitFor(
+          (async () => {
+            if (person.watchCurrent && !(await person.watchCurrent())) return;
+            const provider = await this.events.watch.streamScope(person, {
+              id: targetItem.mediaId,
+              roomServerId: targetItem.serverId,
+              type: targetItem.type,
+            });
+            if (!provider?.artwork) return;
+            return (
+              (await provider.artwork(targetItem.mediaId, 'backdrop', targetItem.type)) ||
+              (await provider.artwork(targetItem.mediaId, 'poster', targetItem.type))
+            );
+          })(),
+          AbortSignal.timeout(COVER_TIMEOUT_MS),
+        );
+        if (
+          !art ||
+          !COVER_TYPES.includes(art.type) ||
+          !Buffer.isBuffer(art.bytes) ||
+          art.bytes.length > COVER_MAX_BYTES
+        )
+          continue;
+        return {
+          image: `data:${art.type};base64,${art.bytes.toString('base64')}`,
+          coverKey,
+        };
+      } catch {
+        /* Missing or timed-out cover art never blocks event publication. */
+      }
+    }
+    return { image: undefined, coverKey: previousCoverKey || null };
+  }
   owned(remote) {
+    const botId = this.hub.discord.client?.user?.id;
     return (
-      remote.creatorId === this.hub.discord.client.user.id &&
-      remote.entityType === GuildScheduledEventEntityType.External
+      !!botId &&
+      remote.creatorId === botId &&
+      [GuildScheduledEventEntityType.External, GuildScheduledEventEntityType.Voice].includes(remote.entityType)
     );
   }
   url(discord) {
@@ -69,17 +418,20 @@ class DiscordEventSync {
   }
   // Discord edits flow back into the uburoom event; a missing count keeps the last one.
   merge(event, remote) {
+    const kind = remote.entityType === GuildScheduledEventEntityType.Voice ? 'voice' : 'external';
     return {
       ...event,
       title: remote.name,
-      description: remote.description || '',
+      description: stripManagedFooter(remote.description || ''),
       start: iso(remote.scheduledStartTimestamp),
       end: iso(remote.scheduledEndTimestamp),
       discord: {
         ...event.discord,
+        ...(kind === 'voice' || event.discord?.kind ? { kind } : {}),
+        ...(remote.channelId ? { channelId: remote.channelId } : {}),
         eventId: remote.id,
         status: remote.status,
-        invite: remote.entityMetadata?.location,
+        invite: remote.entityMetadata?.location || event.discord?.invite,
         ...(Number.isSafeInteger(remote.userCount) ? { interested: remote.userCount } : {}),
       },
     };
@@ -105,51 +457,98 @@ class DiscordEventSync {
     return request;
   }
   // A create whose receipt was lost is identified by its exact details, never guessed.
-  match(remotes, event) {
-    const found = [...remotes.values()].filter(
-      remote =>
-        this.owned(remote) &&
-        remote.name === event.title &&
-        (remote.description || '') === event.description &&
-        remote.scheduledStartTimestamp === Date.parse(event.start) &&
-        remote.scheduledEndTimestamp === Date.parse(event.end) &&
-        remote.entityMetadata?.location === event.discord.invite,
-    );
-    return found.length === 1 ? found[0] : undefined;
+  // Returns { match, conflict } so multiple indistinguishable remotes surface a conflict.
+  matchOutcome(remotes, event, { description, inviteUrl } = {}) {
+    const kind = event.discord?.kind || (event.discord?.channelId ? 'voice' : 'external');
+    const expectedEntityType =
+      kind === 'voice' ? GuildScheduledEventEntityType.Voice : GuildScheduledEventEntityType.External;
+    const expectedDescription = description ?? event.description ?? '';
+    const expectedLocation = inviteUrl ?? event.discord?.invite;
+    const found = [...remotes.values()].filter(remote => {
+      if (!this.owned(remote) || remote.entityType !== expectedEntityType) return false;
+      if (remote.name !== event.title) return false;
+      if ((remote.description || '') !== expectedDescription) return false;
+      if (remote.scheduledStartTimestamp !== Date.parse(event.start)) return false;
+      if (remote.scheduledEndTimestamp !== Date.parse(event.end)) return false;
+      if (kind === 'voice') return remote.channelId === event.discord?.channelId;
+      return remote.entityMetadata?.location === expectedLocation;
+    });
+    if (found.length === 1) return { match: found[0], conflict: false };
+    return { match: undefined, conflict: found.length > 1 };
   }
-  create(guild, event, current) {
-    return this.request(
-      () =>
-        guild.scheduledEvents.create({
-          name: event.title,
-          description: event.description || undefined,
-          scheduledStartTime: event.start,
-          scheduledEndTime: event.end,
-          privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
-          entityType: GuildScheduledEventEntityType.External,
-          entityMetadata: { location: event.discord.invite },
-        }),
-      current,
-    );
+  match(remotes, event, options) {
+    return this.matchOutcome(remotes, event, options).match;
   }
-  edit(guild, event, current) {
-    return this.request(
-      () =>
-        guild.scheduledEvents.edit(event.discord.eventId, {
-          name: event.title,
-          description: event.description,
-          scheduledStartTime: event.start,
-          scheduledEndTime: event.end,
-          entityMetadata: { location: event.discord.invite },
-        }),
-      current,
-    );
+  create(guild, event, current, { description, image } = {}) {
+    const kind = event.discord?.kind || (event.discord?.channelId ? 'voice' : 'external');
+    const payload = {
+      name: event.title,
+      description: (description ?? event.description) || undefined,
+      scheduledStartTime: event.start,
+      scheduledEndTime: event.end,
+      privacyLevel: GuildScheduledEventPrivacyLevel.GuildOnly,
+      ...(image ? { image } : {}),
+      ...(kind === 'voice'
+        ? {
+            entityType: GuildScheduledEventEntityType.Voice,
+            channel: event.discord.channelId,
+          }
+        : {
+            entityType: GuildScheduledEventEntityType.External,
+            entityMetadata: { location: event.discord.invite },
+          }),
+    };
+    return this.request(() => guild.scheduledEvents.create(payload), current);
   }
-  relocate(guild, discord, invite) {
+  edit(guild, event, current, { description, image } = {}) {
+    const kind = event.discord?.kind || (event.discord?.channelId ? 'voice' : 'external');
+    const payload = {
+      name: event.title,
+      description: description ?? event.description,
+      scheduledStartTime: event.start,
+      scheduledEndTime: event.end,
+      ...(image !== undefined ? { image } : {}),
+      ...(kind === 'voice'
+        ? { channel: event.discord.channelId }
+        : { entityMetadata: { location: event.discord.invite } }),
+    };
+    return this.request(() => guild.scheduledEvents.edit(event.discord.eventId, payload), current);
+  }
+  relocate(guild, discord, invite, description) {
+    const payload =
+      discord.kind === 'voice'
+        ? { description }
+        : {
+            entityMetadata: { location: invite },
+            ...(description !== undefined ? { description } : {}),
+          };
     return this.request(
-      () => guild.scheduledEvents.edit(discord.eventId, { entityMetadata: { location: invite } }),
+      () => guild.scheduledEvents.edit(discord.eventId, payload),
       () => !this.events.stopped,
     );
+  }
+  async activate(guild, discord, current) {
+    const remote = await this.remote(guild, discord);
+    if (remote.status === GuildScheduledEventStatus.Active || ENDED.includes(remote.status)) return remote;
+    return this.request(
+      () => guild.scheduledEvents.edit(discord.eventId, { status: GuildScheduledEventStatus.Active }),
+      current,
+    );
+  }
+  async complete(guild, discord, current) {
+    let remote;
+    try {
+      remote = await this.remote(guild, discord);
+    } catch (error) {
+      if (error.code === 10070) return { id: discord.eventId, status: GuildScheduledEventStatus.Canceled };
+      throw error;
+    }
+    if (ENDED.includes(remote.status)) return remote;
+    const status =
+      remote.status === GuildScheduledEventStatus.Active
+        ? GuildScheduledEventStatus.Completed
+        : GuildScheduledEventStatus.Canceled;
+    return this.request(() => guild.scheduledEvents.edit(discord.eventId, { status }), current);
   }
   // Ends Discord's copy; an event Discord already removed counts as ended.
   async cancel(guild, discord, current) {
@@ -178,4 +577,4 @@ class DiscordEventSync {
     this.lists.clear();
   }
 }
-module.exports = { DiscordEventSync };
+module.exports = { DiscordEventSync, stripManagedFooter };

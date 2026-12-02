@@ -60,6 +60,73 @@ export function mount(host, deps) {
       throw error;
     }));
   }
+  let activityResolved = false;
+  function clearActivityChooser() {
+    const chooser = $('activity-chooser'),
+      chooserList = $('activity-chooser-list');
+    if (chooser) chooser.hidden = true;
+    if (chooserList) chooserList.replaceChildren();
+  }
+  $('activity-chooser-dismiss')?.addEventListener('click', clearActivityChooser);
+  function showActivityChooser(choices) {
+    const chooser = $('activity-chooser'),
+      chooserList = $('activity-chooser-list');
+    if (!chooser || !chooserList) return;
+    chooserList.replaceChildren(
+      ...choices.map(choice => {
+        const card = document.createElement('div');
+        card.className = 'saved-room';
+        const copy = document.createElement('div');
+        const name = document.createElement('strong');
+        name.textContent = choice.title || choice.roomName;
+        const info = document.createElement('p');
+        info.className = 'hint';
+        info.textContent = [
+          choice.roomName !== choice.title ? choice.roomName : '',
+          choice.open ? 'Open now' : 'Closed room',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        copy.append(name, info);
+        const actions = document.createElement('div');
+        actions.className = 'room-actions';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = choice.open ? 'primary' : 'quiet';
+        btn.textContent = choice.open ? 'Join' : 'Open lineup';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          clearActivityChooser();
+          try {
+            if (choice.open) await deps.selectRoom(choice.roomId);
+            else await deps.lounge.enter(choice.roomId, { eventKey: choice.eventKey });
+          } catch (error) {
+            deps.fail(error.message);
+          } finally {
+            if (btn.isConnected) btn.disabled = false;
+          }
+        });
+        actions.append(btn);
+        card.append(copy, actions);
+        return card;
+      }),
+    );
+    chooser.hidden = !choices.length;
+  }
+  async function resolveActivityEntry() {
+    if (!deps.activity || activityResolved) return;
+    activityResolved = true;
+    try {
+      const resolved = await deps.call('activity.resolve', {});
+      if (store.room.selected || store.identity.directRoomEntry || store.identity.me?.guestRoomId) return;
+      if (resolved?.action === 'join' && resolved.roomId) await deps.selectRoom(resolved.roomId);
+      else if (resolved?.action === 'lounge' && resolved.roomId)
+        await deps.lounge.enter(resolved.roomId, { eventKey: resolved.eventKey });
+      else if (resolved?.action === 'choose' && Array.isArray(resolved.choices)) showActivityChooser(resolved.choices);
+    } catch {
+      /* Activity resolution falls back quietly to the ordinary lobby. */
+    }
+  }
   function renderAccount() {
     deps.loadSyncPreference();
     const identityName = store.identity.me.name + (store.identity.config.demo ? ' · local demo' : '');
@@ -521,6 +588,7 @@ export function mount(host, deps) {
               deps.applyRooms(initialRooms);
               initialRooms = undefined;
             } else await deps.refreshRooms();
+            if (deps.activity && !store.identity.me?.guestRoomId) await resolveActivityEntry();
           }
           if (store.identity.me?.durableRooms) {
             if (initialEvents) initialEvents = false;

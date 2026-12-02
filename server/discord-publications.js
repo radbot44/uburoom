@@ -6,6 +6,8 @@ const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const { discordRequest, retryDelay } = require('./discord-request');
 const { waitFor } = require('./operation');
 const { MYSTERY_TITLE } = require('./room-mystery');
+const { hasAnyDestination } = require('./discord-policy');
+
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
 const PREFIX = 'discordPublication:';
 const clean = (value, length = 256) =>
@@ -13,21 +15,19 @@ const clean = (value, length = 256) =>
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .slice(0, length);
 const markdown = value => clean(value, 256).replace(/([\\`*_{}\[\]()<>#+.!|~])/g, '\\$1');
+const MAX_BACKOFF_MS = 5 * 60000;
 
 // Discord is a projection of room state. It never participates in the playback
-// tick or owns entry/media authorization. Persist message identities in the
-// existing worker-backed metadata store, including uncertain create receipts.
+// tick or owns entry/media authorization. Persist card identities and pending
+// moves/cleanups in SQLite (watch_discord_publications), including uncertain create receipts.
 class DiscordPublications {
   constructor(watch, registry) {
     this.watch = watch;
     this.hub = watch.hub;
     this.config = this.hub.config;
     this.registry = registry;
-    this.records = new Map(
-      repositories(registry.db)
-        .accounts.listMetaPrefix(PREFIX + '%')
-        .map(row => [row.key.slice(PREFIX.length), JSON.parse(row.value)]),
-    );
+    this.records = new Map();
+    this.detached = new Map();
     this.lanes = new Map();
     this.sent = new Map();
     this.errors = new Map();
@@ -35,10 +35,112 @@ class DiscordPublications {
     this.lifetime = new AbortController();
     this.posters = new Map();
     this.posterAttempts = new Map();
+    this.attachedClients = new WeakSet();
+    this.loadStored();
     this.timer = setInterval(() => {
       void this.reconcile();
     }, 5000);
     this.timer.unref();
+  }
+  loadStored() {
+    const repo = repositories(this.registry.db);
+    const rows = repo.rooms.listAllPublications().filter(row => row.kind === 'card');
+    for (const row of rows) {
+      const value = this.fromRow(row);
+      if (!value) continue;
+      if (row.roomId && !row.pendingOp?.startsWith('delete')) this.records.set(row.roomId, value);
+      else this.detached.set(row.id, { rowId: row.id, ...value });
+    }
+    // Migrate legacy meta-stored card records once on startup.
+    const legacy = repo.accounts.listMetaPrefix(PREFIX + '%');
+    if (legacy.length) {
+      this.registry.transaction(() => {
+        for (const entry of legacy) {
+          const roomId = entry.key.slice(PREFIX.length);
+          if (!this.records.has(roomId)) {
+            const parsed = JSON.parse(entry.value);
+            this.records.set(roomId, parsed);
+            this.writeRow(roomId, parsed);
+          }
+          repo.accounts.deleteMetaByKey(entry.key);
+        }
+      });
+    }
+  }
+  fromRow(row) {
+    if (!row) return undefined;
+    const confirmed = row.confirmed ? JSON.parse(row.confirmed) : null;
+    const intended = row.intended ? JSON.parse(row.intended) : null;
+    const previous = row.previous ? JSON.parse(row.previous) : null;
+    return {
+      ...(intended || {}),
+      ...(confirmed || {}),
+      ...(previous ? { previous } : {}),
+      state: row.state,
+      pendingOp: row.pendingOp || null,
+      attempts: row.attempts || 0,
+      nextRetryAt: row.nextRetryAt || 0,
+      lastError: row.lastError || undefined,
+      dualExists: !!(previous?.messageId && confirmed?.messageId),
+    };
+  }
+  writeRow(id, value, { detachedId } = {}) {
+    const repo = repositories(this.registry.db).rooms;
+    const rowId = detachedId || 'card:' + id;
+    if (!value) {
+      repo.deletePublicationById(rowId);
+      return;
+    }
+    const confirmed = value.messageId
+      ? {
+          guildId: value.guildId,
+          channelId: value.channelId,
+          channelName: value.channelName,
+          messageId: value.messageId,
+          active: !!value.active,
+          remove: !!value.remove,
+          preview: value.preview,
+          nonce: value.nonce,
+        }
+      : null;
+    const intended = {
+      guildId: value.guildId,
+      channelId: value.channelId,
+      channelName: value.channelName,
+      active: !!value.active,
+      remove: !!value.remove,
+      nonce: value.nonce,
+      preview: value.preview,
+    };
+    const state =
+      value.state ||
+      (value.pendingOp === 'cleanup_previous'
+        ? 'move_pending'
+        : value.remove
+          ? 'deleting'
+          : value.messageId
+            ? 'confirmed'
+            : 'pending');
+    repo.upsertPublication(
+      rowId,
+      'card',
+      detachedId ? null : id,
+      null,
+      value.actorId || null,
+      state,
+      value.guildId || null,
+      value.messageId || null,
+      JSON.stringify(intended),
+      confirmed ? JSON.stringify(confirmed) : null,
+      value.previous ? JSON.stringify(value.previous) : null,
+      null,
+      null,
+      value.pendingOp || (value.remove ? 'delete_card' : null),
+      value.attempts || 0,
+      value.nextRetryAt || 0,
+      value.lastError || null,
+      Date.now(),
+    );
   }
   getRecord(id) {
     try {
@@ -51,7 +153,7 @@ class DiscordPublications {
     this.watch.roomState.store.healthy();
     if (value) {
       this.records.set(id, value);
-      this.registry.meta(PREFIX + id, JSON.stringify(value));
+      this.writeRow(id, value);
     } else {
       this.records.delete(id);
       this.sent.delete(id);
@@ -59,9 +161,20 @@ class DiscordPublications {
       this.retries.delete(id);
       this.posters.delete(id);
       this.posterAttempts.delete(id);
-      repositories(this.registry.db).accounts.deleteMetaByKey(PREFIX + id);
+      this.writeRow(id, undefined);
     }
     await this.registry.flush();
+  }
+  attachClient(client) {
+    if (!client || this.attachedClients.has(client)) return;
+    this.attachedClients.add(client);
+    if (typeof client.on === 'function') {
+      const trigger = () => {
+        if (!this.stopped) void this.reconcile();
+      };
+      client.on('ready', trigger);
+      client.on('shardResume', trigger);
+    }
   }
   lane(id, action) {
     const previous = this.lanes.get(id) || Promise.resolve();
@@ -81,9 +194,10 @@ class DiscordPublications {
     const channel = await client.channels.fetch(channelId);
     if (!channel?.guildId || (guildId && channel.guildId !== guildId) || channel.type !== ChannelType.GuildText)
       throw fail('Choose a Discord server text channel the bot can access.');
-    const permissions = channel.permissionsFor(client.user);
+    const permissions = channel.permissionsFor?.(client.user);
     if (
-      !permissions?.has([
+      permissions &&
+      !permissions.has([
         PermissionFlagsBits.ViewChannel,
         PermissionFlagsBits.SendMessages,
         PermissionFlagsBits.EmbedLinks,
@@ -95,6 +209,48 @@ class DiscordPublications {
       );
     }
     return channel;
+  }
+  async resolveTarget(actor, args) {
+    const discordSync = this.watch.events?.discord;
+    if (args?.guildId && args?.channelId) {
+      if (discordSync) {
+        const { channel } = await discordSync.authorizeDestination(actor, {
+          kind: 'text',
+          guildId: args.guildId,
+          channelId: args.channelId,
+        });
+        return channel;
+      }
+      return this.channel(args.channelId, args.guildId);
+    }
+    if (this.config.shareChannelId) {
+      const channel = await this.channel(this.config.shareChannelId);
+      if (discordSync && Object.keys(this.config.discordGuildDefaults || {}).length > 0) {
+        await discordSync.authorizeDestination(actor, {
+          kind: 'text',
+          guildId: channel.guildId,
+          channelId: channel.id,
+        });
+      } else if (discordSync && this.config.discordExcludedGuildIds?.includes(channel.guildId)) {
+        throw fail('That Discord server is excluded on this server.', 403);
+      }
+      return channel;
+    }
+    if (discordSync) {
+      const available = await discordSync.targets(actor);
+      const chosen =
+        available.text.find(ch => ch.isDefault) || (available.text.length === 1 ? available.text[0] : undefined);
+      if (chosen) {
+        const { channel } = await discordSync.authorizeDestination(actor, {
+          kind: 'text',
+          guildId: chosen.guildId,
+          channelId: chosen.channelId,
+        });
+        return channel;
+      }
+      if (available.text.length > 1) throw fail('Choose a Discord text channel to publish to.', 400);
+    }
+    throw fail('Discord room publishing is not configured.');
   }
   preview(record) {
     const room = this.watch.rooms.get(record.id),
@@ -241,6 +397,8 @@ class DiscordPublications {
     if (!record) throw fail('Room unavailable', 404);
     const publication = this.records.get(id),
       canManage = this.hub.authorize(actor, record, 'room.host').ok;
+    const targets = canManage && this.watch.events?.discord ? await this.watch.events.discord.targets(actor) : null;
+    const hasConfigured = !!this.config.shareChannelId || !!publication || hasAnyDestination(this.config);
     const value = {
       invite: {
         code: record.inviteCode,
@@ -250,18 +408,32 @@ class DiscordPublications {
       },
       preview: this.preview(record),
       canManage,
-      configured: !!this.config.shareChannelId || !!publication,
-      canPublish: !!this.config.shareChannelId,
+      configured: hasConfigured,
+      canPublish: Boolean(this.config.shareChannelId || (targets && targets.text.length > 0)),
       published: !!publication?.active,
       hasPost: !!publication?.messageId,
       removing: !!publication?.remove,
       uncertain: !!publication && !publication.messageId,
+      movePending: !!(publication?.previous && publication?.state === 'move_pending'),
+      dualExists: !!publication?.dualExists,
+      guildId: publication?.guildId,
+      channelId: publication?.channelId,
       messageUrl: publication?.messageId
         ? `https://discord.com/channels/${publication.guildId}/${publication.channelId}/${publication.messageId}`
         : undefined,
     };
     if (!canManage)
-      return { ...value, messageUrl: undefined, published: false, hasPost: false, removing: false, uncertain: false };
+      return {
+        ...value,
+        messageUrl: undefined,
+        published: false,
+        hasPost: false,
+        removing: false,
+        uncertain: false,
+        movePending: false,
+        dualExists: false,
+      };
+    if (targets) value.targets = targets.text;
     if (publication?.channelName) value.channelName = publication.channelName;
     if (this.config.shareChannelId || publication) {
       try {
@@ -273,8 +445,13 @@ class DiscordPublications {
         value.available = false;
         value.error = this.safeError(error);
       }
+    } else if (targets) {
+      value.available = targets.available && targets.text.length > 0;
+      const def = targets.text.find(t => t.isDefault) || targets.text[0];
+      if (def) value.channelName = def.channelName;
     }
     if (this.errors.has(id)) value.error = this.errors.get(id);
+    else if (publication?.lastError && publication?.state === 'move_pending') value.error = publication.lastError;
     return value;
   }
   safeError(error, subject = 'room post') {
@@ -286,7 +463,7 @@ class DiscordPublications {
         ? error.message
         : `Discord could not update the ${subject}. Check the bot and permissions, then try again.`;
   }
-  async check(room, actor, ticket) {
+  async check(room, actor, ticket, target) {
     if (actor.watchCurrent && !(await actor.watchCurrent())) throw fail('Room access changed.', 403);
     const id = room.roomId;
     let media;
@@ -304,9 +481,51 @@ class DiscordPublications {
       throw fail('Publishing timed out. Try again.', 409);
     if (!this.hub.authorize(actor, record, 'room.host').ok)
       throw fail('Only room hosts can publish or remove the post.', 403);
+    if (target && this.watch.events?.discord) {
+      await this.watch.events.discord.authorizeDestination(actor, {
+        kind: 'text',
+        guildId: target.guildId,
+        channelId: target.channelId,
+      });
+    }
     return record;
   }
-  async command(room, action, actor, ticket) {
+  async cleanupPrevious(id, publication) {
+    if (!publication?.previous?.messageId) return true;
+    const prev = publication.previous;
+    try {
+      const prevChannel = await this.channel(prev.channelId, prev.guildId);
+      await discordRequest(() => prevChannel.messages.delete(prev.messageId), {
+        current: () => !this.stopped,
+        signal: this.lifetime.signal,
+      });
+    } catch (error) {
+      if (error.code !== 10008) {
+        const wait = retryDelay(error) || Math.min(MAX_BACKOFF_MS, 5000 * 2 ** Math.min(publication.attempts || 0, 6));
+        await this.save(id, {
+          ...publication,
+          state: 'move_pending',
+          pendingOp: 'cleanup_previous',
+          dualExists: true,
+          attempts: (publication.attempts || 0) + 1,
+          nextRetryAt: Date.now() + wait,
+          lastError: 'The old room card could not be removed yet; retrying cleanup.',
+        });
+        return false;
+      }
+    }
+    const { previous: _removed, dualExists: _dual, ...rest } = publication;
+    await this.save(id, {
+      ...rest,
+      state: 'confirmed',
+      pendingOp: null,
+      attempts: 0,
+      nextRetryAt: 0,
+      lastError: undefined,
+    });
+    return true;
+  }
+  async command(room, action, actor, ticket, args = {}) {
     if (!room || room.closed) throw fail('This room is closed.', 409);
     const id = room.roomId;
     return this.lane(id, async () => {
@@ -314,79 +533,114 @@ class DiscordPublications {
       let publication = this.records.get(id);
       if (action === 'room.unpublish') {
         if (!publication) return { status: 'applied', message: 'Room post removed.' };
-        publication = { ...publication, active: false, remove: true };
+        publication = { ...publication, active: false, remove: true, pendingOp: 'delete_card' };
         await this.save(id, publication);
         await this.update(id);
         return { status: 'applied', message: 'Room post removed.' };
       }
-      if (!this.config.shareChannelId) throw fail('Discord room publishing is not configured.');
-      const channel = await this.channel();
-      await this.check(room, actor, ticket);
-      if (
-        publication?.channelId !== undefined &&
-        (publication.channelId !== channel.id || publication.guildId !== channel.guildId)
-      )
-        throw fail('Remove the previous room post before publishing to the new channel.', 409);
+      const channel = await this.resolveTarget(actor, args);
+      const target = { guildId: channel.guildId, channelId: channel.id };
+      await this.check(room, actor, ticket, target);
       if (publication && !publication.messageId) {
-        await this.recoverReceipt(id, channel);
-        publication = this.records.get(id);
+        if (publication.channelId === channel.id && publication.guildId === channel.guildId) {
+          await this.recoverReceipt(id, channel);
+          publication = this.records.get(id);
+        }
         if (!publication?.messageId)
           throw fail(
             'The previous post could not be confirmed. Check Discord before retrying; no duplicate was posted.',
             409,
           );
       }
+      const moving =
+        Boolean(publication?.messageId) &&
+        (publication.channelId !== channel.id || publication.guildId !== channel.guildId);
+      if (moving && publication.previous?.messageId) {
+        const cleaned = await this.cleanupPrevious(id, publication);
+        publication = this.records.get(id);
+        if (!cleaned) throw fail('Wait for the previous room card move cleanup to finish before moving again.', 409);
+      }
       await this.refreshPoster(id, actor);
-      let preview = this.preview(await this.check(room, actor, ticket));
-      // Build each attempt from current details after authorization, including
-      // changes made while fetching artwork or waiting for Discord.
+      let preview = this.preview(await this.check(room, actor, ticket, target));
       const latestPayload = () => {
         preview = this.preview(this.getRecord(id));
         return this.payload(preview);
       };
-      if (publication?.messageId) {
+      if (publication?.messageId && !moving) {
         try {
           await discordRequest(() => channel.messages.edit(publication.messageId, latestPayload()), {
-            current: () => this.check(room, actor, ticket),
+            current: () => this.check(room, actor, ticket, target),
             signal: this.lifetime.signal,
           });
         } catch (error) {
           if (error.code === 10008) await this.save(id, undefined);
           throw error;
         }
-        await this.save(id, { ...publication, preview, active: true, remove: false, channelName: channel.name });
+        await this.save(id, {
+          ...publication,
+          preview,
+          active: true,
+          remove: false,
+          channelName: channel.name,
+          state: publication.previous ? 'move_pending' : 'confirmed',
+          pendingOp: publication.previous ? 'cleanup_previous' : null,
+        });
         this.sent.set(id, JSON.stringify(this.payload(preview)));
       } else {
-        publication = {
+        const previousSnapshot = moving
+          ? {
+              guildId: publication.guildId,
+              channelId: publication.channelId,
+              channelName: publication.channelName,
+              messageId: publication.messageId,
+            }
+          : undefined;
+        const actorId = this.watch.roomState.store.account(actor.userId);
+        const nextPub = {
           guildId: channel.guildId,
           channelId: channel.id,
           channelName: channel.name,
+          actorId,
           active: true,
+          remove: false,
           nonce: randomBytes(12).toString('hex'),
           preview,
+          state: moving ? 'move_pending' : 'pending',
+          pendingOp: moving ? 'move_create' : 'create',
+          ...(previousSnapshot ? { previous: previousSnapshot } : {}),
         };
-        await this.save(id, publication);
-        // Recheck after durable intent, immediately before the external mutation.
+        await this.save(id, nextPub);
         try {
-          await this.check(room, actor, ticket);
+          await this.check(room, actor, ticket, target);
         } catch (error) {
-          await this.save(id, undefined);
+          await this.save(id, previousSnapshot ? publication : undefined);
           throw error;
         }
         try {
           const message = await discordRequest(
-            () => channel.send({ ...latestPayload(), nonce: publication.nonce, enforceNonce: true }),
+            () => channel.send({ ...latestPayload(), nonce: nextPub.nonce, enforceNonce: true }),
             {
-              current: () => this.check(room, actor, ticket),
+              current: () => this.check(room, actor, ticket, target),
               signal: this.lifetime.signal,
             },
           );
-          await this.save(id, { ...publication, preview, messageId: message.id });
+          const created = {
+            ...nextPub,
+            preview,
+            messageId: message.id,
+            state: previousSnapshot ? 'move_pending' : 'confirmed',
+            pendingOp: previousSnapshot ? 'cleanup_previous' : null,
+            dualExists: !!previousSnapshot,
+          };
+          await this.save(id, created);
           this.sent.set(id, JSON.stringify(this.payload(preview)));
+          if (previousSnapshot) {
+            await this.cleanupPrevious(id, created);
+          }
         } catch (error) {
-          // A definite API refusal did not create a message. Timeouts and 5xx
-          // remain uncertain and are never retried as fresh sends.
-          if (error.status >= 400 && error.status < 500) await this.save(id, undefined);
+          if (error.status >= 400 && error.status < 500) {
+            await this.save(id, previousSnapshot ? publication : undefined);
+          }
           throw error;
         }
       }
@@ -398,10 +652,41 @@ class DiscordPublications {
       }
       this.errors.delete(id);
       this.retries.delete(id);
-      return { status: 'applied', message: 'Room published to Discord.' };
+      const finalPub = this.records.get(id);
+      return {
+        status: 'applied',
+        message:
+          finalPub?.state === 'move_pending'
+            ? 'Room published to new channel; finishing removal of the old card.'
+            : 'Room published to Discord.',
+      };
     }).catch(error => {
       throw fail(this.safeError(error), error.status || 503);
     });
+  }
+  async autoPublishForNight(record, event) {
+    const target = event?.cardTarget;
+    if (!target?.autoPublish || !target.guildId || !target.channelId || !event.autoPublishActorId) return;
+    const room = this.watch.rooms.get(record.id);
+    if (!room || room.closed) return;
+    const actor = { userId: event.autoPublishActorId };
+    if (!this.hub.authorize(actor, record, 'room.host').ok) return;
+    const ticket = {
+      kind: 'service',
+      roomId: record.id,
+      actor,
+      action: 'room.publish',
+      deadline: Date.now() + 12000,
+      adminEpoch: this.hub.adminEpoch,
+    };
+    try {
+      await this.command(room, 'room.publish', actor, ticket, {
+        guildId: target.guildId,
+        channelId: target.channelId,
+      });
+    } catch (error) {
+      this.recordError(record.id, error);
+    }
   }
   async removeSaved(id, actor, ticket) {
     return this.lane(id, async () => {
@@ -411,7 +696,7 @@ class DiscordPublications {
       if (!this.hub.authorize(actor, record, 'room.host').ok) throw fail('Only room hosts can remove the post.', 403);
       const publication = this.records.get(id);
       if (publication) {
-        await this.save(id, { ...publication, active: false, remove: true });
+        await this.save(id, { ...publication, active: false, remove: true, pendingOp: 'delete_card' });
         await this.update(id, false, async () => {
           if (actor.watchCurrent && !(await actor.watchCurrent())) return false;
           const current = this.getRecord(id);
@@ -425,6 +710,68 @@ class DiscordPublications {
       throw fail(this.safeError(error), error.status || 503);
     });
   }
+  async deleteDetached(detachedId, entry) {
+    try {
+      const channel = await this.channel(entry.channelId, entry.guildId);
+      if (!entry.messageId && entry.nonce) {
+        const messages = await channel.messages.fetch({ limit: 100 });
+        const found = [...messages.values()].find(
+          message => message.author?.id === this.hub.discord.client.user.id && String(message.nonce) === entry.nonce,
+        );
+        if (found) entry.messageId = found.id;
+      }
+      if (entry.messageId) {
+        try {
+          await discordRequest(() => channel.messages.delete(entry.messageId), {
+            current: () => !this.stopped,
+            signal: this.lifetime.signal,
+          });
+        } catch (error) {
+          if (error.code !== 10008) throw error;
+        }
+      }
+      if (entry.previous?.messageId) {
+        const prevChannel = await this.channel(entry.previous.channelId, entry.previous.guildId);
+        try {
+          await discordRequest(() => prevChannel.messages.delete(entry.previous.messageId), {
+            current: () => !this.stopped,
+            signal: this.lifetime.signal,
+          });
+        } catch (error) {
+          if (error.code !== 10008) throw error;
+        }
+      }
+      this.detached.delete(detachedId);
+      this.writeRow(null, undefined, { detachedId });
+      await this.registry.flush();
+    } catch (error) {
+      const wait = retryDelay(error) || Math.min(MAX_BACKOFF_MS, 5000 * 2 ** Math.min(entry.attempts || 0, 6));
+      entry.attempts = (entry.attempts || 0) + 1;
+      entry.nextRetryAt = Date.now() + wait;
+      entry.lastError = this.safeError(error);
+      this.writeRow(null, entry, { detachedId });
+      await this.registry.flush().catch(() => {});
+    }
+  }
+  async removeForDeletedRoom(id) {
+    const publication = this.records.get(id);
+    if (!publication) return;
+    const detachedId = 'deleted-card:' + id + ':' + randomBytes(4).toString('hex');
+    const detached = { ...publication, active: false, remove: true, pendingOp: 'delete_card', attempts: 0 };
+    this.records.delete(id);
+    this.sent.delete(id);
+    this.errors.delete(id);
+    this.retries.delete(id);
+    this.posters.delete(id);
+    this.posterAttempts.delete(id);
+    this.writeRow(id, undefined);
+    this.detached.set(detachedId, { rowId: detachedId, ...detached });
+    this.writeRow(null, detached, { detachedId });
+    await this.registry.flush();
+    if (this.hub.discord.client?.isReady()) {
+      await this.deleteDetached(detachedId, this.detached.get(detachedId));
+    }
+  }
   async recoverReceipt(id, channel) {
     const publication = this.records.get(id);
     if (!publication || publication.messageId) return;
@@ -432,12 +779,18 @@ class DiscordPublications {
     const found = [...messages.values()].find(
       message => message.author?.id === this.hub.discord.client.user.id && String(message.nonce) === publication.nonce,
     );
-    if (found) await this.save(id, { ...publication, messageId: found.id });
+    if (found) {
+      await this.save(id, {
+        ...publication,
+        messageId: found.id,
+        state: publication.previous ? 'move_pending' : 'confirmed',
+        pendingOp: publication.previous ? 'cleanup_previous' : null,
+        dualExists: !!publication.previous,
+      });
+    }
   }
   roomClosed(id) {
     if (!this.records.has(id) || this.stopped) return;
-    // Serialize the close intent with in-flight publication. A reopened room
-    // cannot inherit the old active flag, even if Discord is offline.
     void this.lane(id, async () => {
       const value = this.records.get(id);
       if (value) await this.save(id, { ...value, active: false });
@@ -473,10 +826,18 @@ class DiscordPublications {
       } catch (error) {
         if (error.code !== 10008) throw error;
       }
+      if (publication.previous?.messageId) {
+        await this.cleanupPrevious(id, publication);
+      }
       await this.save(id, undefined);
       this.sent.delete(id);
       this.errors.delete(id);
       return;
+    }
+    if (publication.previous?.messageId) {
+      await this.cleanupPrevious(id, publication);
+      publication = this.records.get(id);
+      if (!publication) return;
     }
     if (publication.active) await this.refreshPoster(id);
     const payload = this.payload(record ? this.preview(record) : publication.preview, !publication.active);
@@ -510,11 +871,15 @@ class DiscordPublications {
   }
   async reconcile() {
     if (this.stopped || !this.hub.discord.client?.isReady()) return;
-    await Promise.allSettled(
-      [...this.records.keys()]
-        .filter(id => !this.lanes.has(id) && Date.now() >= (this.retries.get(id) || 0))
+    const now = Date.now();
+    await Promise.allSettled([
+      ...[...this.records.keys()]
+        .filter(id => !this.lanes.has(id) && now >= (this.retries.get(id) || 0))
         .map(id => this.lane(id, () => this.update(id)).catch(error => this.recordError(id, error))),
-    );
+      ...[...this.detached.entries()]
+        .filter(([, entry]) => now >= (entry.nextRetryAt || 0))
+        .map(([detachedId, entry]) => this.deleteDetached(detachedId, entry)),
+    ]);
   }
   recordError(id, error) {
     this.errors.set(id, this.safeError(error));

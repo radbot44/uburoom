@@ -63,7 +63,7 @@ const refused = () => {
  *   singleRoomLeader: () => Promise<any>,
  *   renameAccount: (id: string, name: string) => Promise<any>,
  *   onCommand: (roomId: string | undefined) => (action: string | undefined) => void,
- *   publicationExecute: (roomId: string, actor: Actor, ticket: Ticket) => Promise<any>,
+ *   publicationExecute: (roomId: string, actor: Actor, ticket: Ticket, args?: any) => Promise<any>,
  *   savedPublicationExecute: (roomId: string, actor: Actor, ticket: Ticket) => Promise<any>,
  *   scheduledEventExecute: (roomId: string, command: EngineCommand, actor: Actor, ticket: Ticket) => Promise<any>,
  *   savedQueueExecute: (roomId: string, command: EngineCommand, actor: Actor, ticket: Ticket) => Promise<any>,
@@ -332,10 +332,11 @@ class Hub {
       try {
         return declared.service === 'event'
           ? await this.scheduledEventExecute(input.roomId, command, actor, ticket)
-          : await /** @type {(roomId: string, actor: any, ticket: Ticket) => Promise<any>} */ (service)(
+          : await /** @type {(roomId: string, actor: any, ticket: Ticket, args?: any) => Promise<any>} */ (service)(
               input.roomId,
               actor,
               ticket,
+              command.args,
             );
       } catch (error) {
         return {

@@ -38,7 +38,13 @@ function mount({ request }) {
   const customRow = $('event-custom-duration-row'),
     customSelect = $('event-custom-duration');
   const discordRow = $('event-discord-row'),
-    discord = $('event-discord');
+    discord = $('event-discord'),
+    discordSection = $('event-discord-section'),
+    discordDest = $('event-discord-dest'),
+    cardRow = $('event-card-row'),
+    cardAuto = $('event-card-auto'),
+    cardChannel = $('event-card-channel'),
+    discordStatus = $('event-discord-status');
   const roomOptions = $('event-room-options'),
     hostSearch = $('event-host-search'),
     hostResults = $('event-host-results'),
@@ -59,6 +65,9 @@ function mount({ request }) {
     time,
     customSelect,
     discord,
+    discordDest,
+    cardAuto,
+    cardChannel,
     mystery,
     hostSearch,
     allowGuests,
@@ -69,10 +78,13 @@ function mount({ request }) {
     editing,
     originalStart,
     originalDuration,
+    originalDiscordKey,
+    originalCardKey,
     originalTimeOption,
     getDuration,
     changed,
     opener,
+    useStructuredDiscord = false,
     // The movie or episode this night was scheduled from, seeded into its lineup.
     media,
     // The chosen existing room's lineup revision, which an append must match.
@@ -163,6 +175,10 @@ function mount({ request }) {
   customSelect.addEventListener('change', () => {
     customMinutes = Number(customSelect.value) || 90;
     updateEnd();
+  });
+  cardAuto.addEventListener('change', () => {
+    dirty = true;
+    cardChannel.disabled = busy || !cardAuto.checked;
   });
 
   function option(value, label) {
@@ -296,8 +312,104 @@ function mount({ request }) {
   function render() {
     for (const field of fields) field.disabled = busy;
     roomSelect.disabled = busy || !!editing;
+    cardChannel.disabled = busy || !cardAuto.checked;
     save.disabled = discard.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
+  }
+  function discordValueFromEvent(ev) {
+    if (!ev?.discord || ev.discord.failed) return '';
+    if (ev.discord.kind === 'voice' && ev.discord.channelId)
+      return `voice:${ev.discord.guildId}:${ev.discord.channelId}`;
+    return ev.discord.guildId ? `external:${ev.discord.guildId}` : '';
+  }
+  function cardValueFromTarget(target) {
+    return target?.guildId && target?.channelId ? `${target.guildId}:${target.channelId}` : '';
+  }
+  function discordArgFromSelect(val) {
+    if (!val) return false;
+    const parts = val.split(':');
+    if (parts[0] === 'voice' && parts[1] && parts[2]) return { kind: 'voice', guildId: parts[1], channelId: parts[2] };
+    if (parts[0] === 'external' && parts[1]) return { kind: 'external', guildId: parts[1] };
+    return false;
+  }
+  function fillDiscord(targets, lobby, event) {
+    const ext = targets?.external || [],
+      voice = targets?.voice || [],
+      text = targets?.text || [];
+    useStructuredDiscord = !!(
+      targets &&
+      !targets.legacy &&
+      (ext.length || voice.length || text.length || event?.discord)
+    );
+    if (!useStructuredDiscord) {
+      discordSection.hidden = true;
+      discordRow.hidden = !lobby.discord?.configured;
+      discord.checked = event ? !!event.discord : true;
+      originalDiscordKey = event ? String(!!event.discord) : '';
+      originalCardKey = '';
+      return;
+    }
+    discordRow.hidden = true;
+    discordSection.hidden = false;
+    const destOptions = [option('', "Don't post to Discord")];
+    let defaultDest = '';
+    for (const item of ext) {
+      const value = `external:${item.guildId}`;
+      destOptions.push(option(value, `${item.guildName} · External event`));
+      if (item.isDefault && !defaultDest) defaultDest = value;
+    }
+    for (const item of voice) {
+      const value = `voice:${item.guildId}:${item.channelId}`;
+      destOptions.push(option(value, `${item.guildName} · Voice: ${item.channelName}`));
+      if (item.isDefault && !defaultDest) defaultDest = value;
+    }
+    const desiredDest = event ? discordValueFromEvent(event) : defaultDest;
+    if (desiredDest && !destOptions.some(o => o.value === desiredDest)) {
+      destOptions.push(option(desiredDest, 'Current Discord destination'));
+    }
+    discordDest.replaceChildren(...destOptions);
+    discordDest.value = desiredDest;
+    originalDiscordKey = desiredDest;
+
+    const textOptions = text.map(item =>
+      option(`${item.guildId}:${item.channelId}`, `${item.guildName} · #${item.channelName}`),
+    );
+    const desiredCard = event ? cardValueFromTarget(event.cardTarget) : '';
+    if (desiredCard && !textOptions.some(o => o.value === desiredCard)) {
+      textOptions.push(option(desiredCard, 'Current showtime card channel'));
+    }
+    if (textOptions.length) {
+      cardRow.hidden = false;
+      cardChannel.replaceChildren(...textOptions);
+      const defaultCard = text.find(t => t.isDefault);
+      cardChannel.value =
+        desiredCard || (defaultCard ? `${defaultCard.guildId}:${defaultCard.channelId}` : textOptions[0].value);
+      cardAuto.checked = Boolean(event?.cardTarget && event.cardTarget.autoPublish !== false);
+      originalCardKey = cardAuto.checked ? cardChannel.value : '';
+    } else {
+      cardRow.hidden = true;
+      cardChannel.replaceChildren();
+      cardAuto.checked = false;
+      originalCardKey = '';
+    }
+
+    const pub = event?.discord;
+    let statusText = '';
+    if (pub) {
+      if (pub.conflict) statusText = pub.error || 'Conflict: duplicate Discord event exists. Resolve in Discord.';
+      else if (pub.failed) statusText = 'Refused: ' + (pub.error || 'Discord refused the event.');
+      else if (pub.ended) statusText = 'Discord event ended.';
+      else if (pub.movePending)
+        statusText = pub.dualExists
+          ? 'Move pending — waiting to cancel previous Discord event.'
+          : 'Moving Discord event…';
+      else if (pub.pending) statusText = 'Pending sync to Discord…';
+      else if (pub.confirmed)
+        statusText =
+          'Confirmed in Discord' + (Number.isInteger(pub.interested) ? ` · ${pub.interested} interested` : '');
+    }
+    discordStatus.textContent = statusText;
+    discordStatus.hidden = !statusText;
   }
   function fillRooms(rooms, selected, selectedName) {
     // An event stays in its room; only a new one chooses.
@@ -556,20 +668,22 @@ function mount({ request }) {
     fillForm(event, suggested);
     lineupRow.hidden = true;
     discordRow.hidden = true;
+    discordSection.hidden = true;
+    useStructuredDiscord = false;
     busy = true;
     render();
     dialogs.open(dialog);
     try {
-      const [lobby, saved] = await Promise.all([
+      const [lobby, saved, targets] = await Promise.all([
         request('events.list'),
         event ? { rooms: [] } : request('rooms.saved'),
+        request('discord.targets').catch(() => null),
       ]);
       if (ticket !== generation || !dialog.open) return;
       // Single-room mode always schedules into the shared room.
       roomRow.hidden = !!lobby.singleRoom;
       fillRooms(saved.rooms, selected, event?.roomName || roomName);
-      discordRow.hidden = !lobby.discord?.configured;
-      discord.checked = event ? !!event.discord : true;
+      fillDiscord(targets, lobby, event);
       guestsRow.hidden = !lobby.draft?.canAllowGuests;
       allowGuests.checked = !!lobby.draft?.allowGuests;
       renderRoomOptions();
@@ -600,8 +714,23 @@ function mount({ request }) {
       args.timeZone = zone.value;
       args.durationMinutes = durationMinutes();
     } else if (durationMinutes() !== originalDuration) args.durationMinutes = durationMinutes();
-    if (!editing || (!discordRow.hidden && discord.checked !== !!editing.discord))
+    if (useStructuredDiscord) {
+      const nextDestKey = discordSection.hidden ? '' : discordDest.value;
+      if (!editing || nextDestKey !== originalDiscordKey) args.discord = discordArgFromSelect(nextDestKey);
+      const nextCardKey = !cardRow.hidden && cardAuto.checked ? cardChannel.value : '';
+      if (!editing && nextCardKey) {
+        const [guildId, channelId] = nextCardKey.split(':');
+        if (guildId && channelId) args.cardTarget = { guildId, channelId, autoPublish: true };
+      } else if (editing && nextCardKey !== originalCardKey) {
+        if (!nextCardKey) args.cardTarget = null;
+        else {
+          const [guildId, channelId] = nextCardKey.split(':');
+          if (guildId && channelId) args.cardTarget = { guildId, channelId, autoPublish: true };
+        }
+      }
+    } else if (!editing || (!discordRow.hidden && discord.checked !== !!editing.discord)) {
       args.discord = !discordRow.hidden && discord.checked;
+    }
     if (!editing || mystery.checked !== !!editing.mystery) args.mystery = mystery.checked;
     if (!editing && !roomOptions.hidden) {
       if (draftHosts.length)

@@ -1,5 +1,5 @@
 'use strict';
-const { Events, Status, GatewayIntentBits } = require('discord.js');
+const { Events, Status, GatewayIntentBits, ChannelType, PermissionFlagsBits } = require('discord.js');
 const { COMMAND_MS } = require('./core');
 const { CircuitBreaker } = require('./resilience');
 
@@ -180,16 +180,60 @@ function discordAccess(client, excludedGuildIds = [], log) {
       const current = () => generation === epoch && activityLocation(userId, guildId, channelId) === true;
       return !!(current() && (await checkMember(guildId, guild, userId)) && current());
     },
+    async checkGuildMember(guildId, userId) {
+      if (excluded.has(guildId)) return false;
+      const guild = client.guilds.cache.get(guildId);
+      if (!guild || !ready(guild)) return undefined;
+      const roles = await checkMember(guildId, guild, userId);
+      if (roles === undefined) return undefined;
+      return !!roles;
+    },
     options() {
       return { available: guilds().length > 0 };
     },
     joinedServers() {
       if (!client.isReady()) return undefined;
-      return joined().map(([id, guild]) => ({
-        id,
-        name: guild.name || 'Discord server',
-        memberCount: guild.memberCount,
-      }));
+      return joined().map(([id, guild]) => {
+        const me = guild.members?.me || client.user;
+        const guildCanCreate = Boolean(guild.members?.me?.permissions?.has?.(PermissionFlagsBits.CreateEvents) ?? true);
+        const channels = [...(guild.channels?.cache?.values?.() || [])].sort(
+          (a, b) =>
+            (a.rawPosition ?? 0) - (b.rawPosition ?? 0) || String(a.name || '').localeCompare(String(b.name || '')),
+        );
+        const textChannels = [];
+        const voiceChannels = [];
+        for (const channel of channels) {
+          if (!channel?.id) continue;
+          const perms = typeof channel.permissionsFor === 'function' && me ? channel.permissionsFor(me) : null;
+          if (channel.type === ChannelType.GuildText) {
+            const canPublish = perms
+              ? perms.has([
+                  PermissionFlagsBits.ViewChannel,
+                  PermissionFlagsBits.SendMessages,
+                  PermissionFlagsBits.EmbedLinks,
+                  PermissionFlagsBits.ReadMessageHistory,
+                ])
+              : true;
+            textChannels.push({ id: channel.id, name: channel.name || channel.id, canPublish });
+          } else if (channel.type === ChannelType.GuildVoice) {
+            const canCreateEvents = perms
+              ? guildCanCreate &&
+                perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect]) &&
+                (perms.has(PermissionFlagsBits.CreateEvents) || guildCanCreate)
+              : guildCanCreate;
+            voiceChannels.push({ id: channel.id, name: channel.name || channel.id, canCreateEvents });
+          }
+        }
+        return {
+          id,
+          name: guild.name || 'Discord server',
+          memberCount: guild.memberCount,
+          excluded: excluded.has(id),
+          canCreateEvents: guildCanCreate,
+          textChannels,
+          voiceChannels,
+        };
+      });
     },
   };
 }

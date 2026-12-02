@@ -1069,11 +1069,35 @@ function checkMediaTools(config) {
   return checks;
 }
 
-async function checkProviderConnectivity(config) {
+async function discordRestGet(botToken, route, fetcher = fetch) {
+  const res = await fetcher('https://discord.com/api/v10' + route, {
+    headers: { Authorization: 'Bot ' + botToken },
+    signal: AbortSignal.timeout(2500),
+    redirect: 'error',
+  });
+  if (!res.ok) throw Object.assign(new Error(`Discord HTTP ${res.status}`), { status: res.status });
+  return res.json();
+}
+
+function hasDiscordPermissions(rawPerms, required) {
+  const { PermissionsBitField } = require('discord.js');
+  const bits = new PermissionsBitField(BigInt(rawPerms || '0'));
+  if (bits.has(PermissionsBitField.Flags.Administrator)) return [];
+  return required.filter(([, flag]) => !bits.has(flag)).map(([label]) => label);
+}
+
+async function checkProviderConnectivity(config, options = {}) {
   /** @type {DoctorCheck[]} */
   const checks = [];
+  const { ChannelType, PermissionFlagsBits } = require('discord.js');
+  const { guildPolicy, hasAnyDestination } = require('../server/discord-policy');
+  const guildDefaults = config.discordGuildDefaults || {};
+  const excluded = new Set(config.discordExcludedGuildIds || []);
+  const configuredGuilds = Object.keys(guildDefaults);
+  const fetchDiscord =
+    options.fetchDiscord || (config.botToken && config.botToken.length >= 20 ? discordRestGet : undefined);
 
-  if (config.shareChannelId)
+  if (config.shareChannelId) {
     checks.push({
       category: 'Providers',
       name: 'Discord room publishing',
@@ -1082,6 +1106,54 @@ async function checkProviderConnectivity(config) {
       remediation:
         'Give the bot View Channel, Send Messages, Embed Links and Read Message History in discord.share_channel_id; optional event scheduling also needs Create Events at server level.',
     });
+  }
+
+  for (const guildId of configuredGuilds) {
+    if (excluded.has(guildId)) {
+      checks.push({
+        category: 'Providers',
+        name: `Discord destination (${guildId})`,
+        status: 'warn',
+        message: `Server ${guildId} is listed in both discord.excluded_guild_ids and discord.guild_defaults. Exclusions always win, so no destinations are offered there.`,
+        remediation: `Remove ${guildId} from discord.excluded_guild_ids or remove its entry from discord.guild_defaults.`,
+      });
+    }
+  }
+
+  const anyExternal =
+    Boolean(config.shareChannelId) ||
+    configuredGuilds.some(guildId => !excluded.has(guildId) && guildDefaults[guildId]?.externalEvents);
+  if (anyExternal && config.publicUrl) {
+    const sampleLong = config.publicUrl + '/join/aaaaaa-bbbbbb';
+    const sampleShort = config.publicUrl + '/j/aaaaaa-bbbbbb';
+    if (sampleShort.length > 100) {
+      checks.push({
+        category: 'Providers',
+        name: 'Discord External event invite length',
+        status: 'warn',
+        message: `Short room invite URL (${sampleShort.length} chars) exceeds Discord's 100-character External event location limit.`,
+        remediation: 'Use a shorter server.public_url origin or publish Voice events instead.',
+      });
+    } else if (sampleLong.length > 100) {
+      checks.push({
+        category: 'Providers',
+        name: 'Discord External event invite length',
+        status: 'pass',
+        message: `External event locations will use short /j/<code> links (${sampleShort.length}/100 chars).`,
+      });
+    }
+  }
+
+  if (hasAnyDestination(config) && !config.botToken) {
+    checks.push({
+      category: 'Providers',
+      name: 'Discord publishing destinations',
+      status: 'warn',
+      message:
+        'Discord destinations are configured without discord.bot_token. Local watch-night scheduling remains available.',
+      remediation: 'Set discord.bot_token to enable Discord publishing, or clear configured destinations.',
+    });
+  }
 
   // Discord bot config presence
   if (config.botToken) {
@@ -1099,6 +1171,141 @@ async function checkProviderConnectivity(config) {
         name: 'Discord bot token',
         status: 'pass',
         message: 'Discord bot credentials configured',
+      });
+    }
+  }
+
+  if (fetchDiscord && (configuredGuilds.length > 0 || config.shareChannelId)) {
+    try {
+      const me = await fetchDiscord(config.botToken, '/users/@me');
+      const inspectGuilds = new Set(configuredGuilds.filter(id => !excluded.has(id)));
+      let legacyShareGuildId;
+      if (config.shareChannelId) {
+        try {
+          const shareChannel = await fetchDiscord(config.botToken, `/channels/${config.shareChannelId}`);
+          if (shareChannel?.guild_id) {
+            legacyShareGuildId = shareChannel.guild_id;
+            if (!excluded.has(legacyShareGuildId)) inspectGuilds.add(legacyShareGuildId);
+          } else {
+            checks.push({
+              category: 'Providers',
+              name: `Discord channel (${config.shareChannelId})`,
+              status: 'warn',
+              message: 'discord.share_channel_id is missing or is not a server text channel.',
+              remediation: 'Update discord.share_channel_id to a valid server text channel ID.',
+            });
+          }
+        } catch (err) {
+          checks.push({
+            category: 'Providers',
+            name: `Discord channel (${config.shareChannelId})`,
+            status: 'warn',
+            message: `Could not verify discord.share_channel_id (${err.message}). Local scheduling remains available.`,
+            remediation: 'Verify the bot is in that server and can View Channel in discord.share_channel_id.',
+          });
+        }
+      }
+      for (const guildId of inspectGuilds) {
+        const policy = guildPolicy(config, guildId, { legacyShareGuildId });
+        if (!policy.configured) continue;
+        let guild, channels, member, roles;
+        try {
+          [guild, channels, member, roles] = await Promise.all([
+            fetchDiscord(config.botToken, `/guilds/${guildId}`),
+            fetchDiscord(config.botToken, `/guilds/${guildId}/channels`),
+            fetchDiscord(config.botToken, `/guilds/${guildId}/members/${me.id}`),
+            fetchDiscord(config.botToken, `/guilds/${guildId}/roles`),
+          ]);
+        } catch (err) {
+          checks.push({
+            category: 'Providers',
+            name: `Discord destination (${guildId})`,
+            status: 'warn',
+            message: `Could not inspect Discord server ${guildId} (${err.message}). Local scheduling remains available.`,
+            remediation: 'Verify the bot has joined this server and Discord is reachable.',
+          });
+          continue;
+        }
+        const roleMap = new Map((roles || []).map(r => [r.id, BigInt(r.permissions || '0')]));
+        let baseBits = roleMap.get(guildId) || 0n;
+        for (const rId of member?.roles || []) baseBits |= roleMap.get(rId) || 0n;
+        const { PermissionsBitField } = require('discord.js');
+        const effectiveFor = ch => {
+          let bits = baseBits;
+          if ((bits & PermissionsBitField.Flags.Administrator) === PermissionsBitField.Flags.Administrator) return bits;
+          const overwrites = ch?.permission_overwrites || [];
+          const everyone = overwrites.find(o => o.id === guildId);
+          if (everyone) bits = (bits & ~BigInt(everyone.deny || '0')) | BigInt(everyone.allow || '0');
+          let allow = 0n;
+          let deny = 0n;
+          for (const rId of member?.roles || []) {
+            const ow = overwrites.find(o => o.id === rId);
+            if (ow) {
+              allow |= BigInt(ow.allow || '0');
+              deny |= BigInt(ow.deny || '0');
+            }
+          }
+          bits = (bits & ~deny) | allow;
+          const userOw = overwrites.find(o => o.id === me.id);
+          if (userOw) bits = (bits & ~BigInt(userOw.deny || '0')) | BigInt(userOw.allow || '0');
+          return bits;
+        };
+        const problems = [];
+        const byId = new Map((channels || []).map(c => [c.id, c]));
+        if (policy.externalEvents) {
+          const missing = hasDiscordPermissions(baseBits, [['Create Events', PermissionFlagsBits.CreateEvents]]);
+          if (missing.length) problems.push(`Server lacks ${missing.join(', ')} for External events`);
+        }
+        for (const cid of policy.textChannels) {
+          const ch = byId.get(cid);
+          if (!ch) problems.push(`Text channel ${cid} is missing from ${guild?.name || guildId}`);
+          else if (ch.type !== ChannelType.GuildText) problems.push(`Channel ${ch.name || cid} is not a text channel`);
+          else {
+            const missing = hasDiscordPermissions(effectiveFor(ch), [
+              ['View Channel', PermissionFlagsBits.ViewChannel],
+              ['Send Messages', PermissionFlagsBits.SendMessages],
+              ['Embed Links', PermissionFlagsBits.EmbedLinks],
+              ['Read Message History', PermissionFlagsBits.ReadMessageHistory],
+            ]);
+            if (missing.length) problems.push(`Text channel #${ch.name || cid} lacks ${missing.join(', ')}`);
+          }
+        }
+        for (const cid of policy.voiceChannels) {
+          const ch = byId.get(cid);
+          if (!ch) problems.push(`Voice channel ${cid} is missing from ${guild?.name || guildId}`);
+          else if (ch.type !== ChannelType.GuildVoice)
+            problems.push(`Channel ${ch.name || cid} must be an ordinary voice channel (Stage channels are excluded)`);
+          else {
+            const missing = hasDiscordPermissions(effectiveFor(ch), [
+              ['View Channel', PermissionFlagsBits.ViewChannel],
+              ['Connect', PermissionFlagsBits.Connect],
+              ['Create Events', PermissionFlagsBits.CreateEvents],
+            ]);
+            if (missing.length) problems.push(`Voice channel ${ch.name || cid} lacks ${missing.join(', ')}`);
+          }
+        }
+        checks.push({
+          category: 'Providers',
+          name: `Discord destination (${guild?.name || guildId})`,
+          status: problems.length ? 'warn' : 'pass',
+          message: problems.length
+            ? problems.join('; ') + '.'
+            : `Verified ${policy.textChannels.length} text and ${policy.voiceChannels.length} voice destination(s)${policy.externalEvents ? ' plus External events' : ''}.`,
+          ...(problems.length
+            ? {
+                remediation:
+                  'Grant the missing Discord permissions or remove stale/unsupported channels in Server settings -> Access.',
+              }
+            : {}),
+        });
+      }
+    } catch (err) {
+      checks.push({
+        category: 'Providers',
+        name: 'Discord destination verification',
+        status: 'warn',
+        message: `Discord API unreachable (${err.message}). Local watch-night scheduling remains available.`,
+        remediation: 'Check network connectivity and discord.bot_token, then rerun doctor.',
       });
     }
   }

@@ -25,6 +25,7 @@ function mount({ request, share, openLink, canNativeShare = false }) {
   const pubSection = $('room-share-publication');
   const destinationEl = $('room-share-destination');
   const channelBadge = $('room-share-channel-badge');
+  const channelSelect = $('room-share-channel-select');
   const previewName = $('room-share-preview-name');
   const previewTitle = $('room-share-preview-title');
   const previewDot = $('room-share-preview-dot');
@@ -34,8 +35,16 @@ function mount({ request, share, openLink, canNativeShare = false }) {
   const viewPostBtn = $('room-share-view');
   const removePostBtn = $('room-share-remove');
   const publishBtn = $('room-share-publish');
+  let selectedTargetKey;
 
   const errorEl = $('room-share-error');
+
+  if (channelSelect) {
+    channelSelect.addEventListener('change', () => {
+      selectedTargetKey = channelSelect.value || undefined;
+      render();
+    });
+  }
 
   dialogs.register(dialog, { busy: () => busy });
   dialog.addEventListener('keydown', event => {
@@ -75,11 +84,52 @@ function mount({ request, share, openLink, canNativeShare = false }) {
 
     const preview = value.preview;
     destinationEl.textContent = 'Publish to';
-    if (value.channelName) {
-      channelBadge.textContent = '#' + value.channelName;
-      channelBadge.hidden = false;
-    } else {
+    const targets = Array.isArray(value.targets) ? value.targets : [];
+    const currentKey = value.guildId && value.channelId ? `${value.guildId}:${value.channelId}` : '';
+    if (channelSelect && targets.length > 1) {
+      const options = targets.map(t => {
+        const key = `${t.guildId}:${t.channelId}`;
+        return { key, label: `${t.guildName} · #${t.channelName}`, isDefault: !!t.isDefault };
+      });
+      if (currentKey && !options.some(o => o.key === currentKey)) {
+        options.unshift({
+          key: currentKey,
+          label: '#' + (value.channelName || 'current'),
+          isDefault: false,
+        });
+      }
+      if (!selectedTargetKey || !options.some(o => o.key === selectedTargetKey)) {
+        selectedTargetKey = currentKey || options.find(o => o.isDefault)?.key || options[0]?.key || '';
+      }
+      const sameOptions =
+        channelSelect.options.length === options.length &&
+        options.every(
+          (o, idx) => channelSelect.options[idx].value === o.key && channelSelect.options[idx].textContent === o.label,
+        );
+      if (!sameOptions) {
+        channelSelect.replaceChildren(
+          ...options.map(o => {
+            const opt = document.createElement('option');
+            opt.value = o.key;
+            opt.textContent = o.label;
+            return opt;
+          }),
+        );
+      }
+      if (channelSelect.value !== selectedTargetKey) channelSelect.value = selectedTargetKey;
+      channelSelect.disabled = busy;
+      channelSelect.hidden = false;
       channelBadge.hidden = true;
+    } else {
+      if (channelSelect) channelSelect.hidden = true;
+      selectedTargetKey =
+        targets.length === 1 ? `${targets[0].guildId}:${targets[0].channelId}` : currentKey || undefined;
+      if (value.channelName) {
+        channelBadge.textContent = '#' + value.channelName;
+        channelBadge.hidden = false;
+      } else {
+        channelBadge.hidden = true;
+      }
     }
 
     previewName.textContent = preview.name;
@@ -92,10 +142,16 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     else if (preview.status === 'Paused') previewDot.classList.add('paused');
 
     const isPublished = !!value.published;
+    const isMovingTarget = isPublished && !!selectedTargetKey && !!currentKey && selectedTargetKey !== currentKey;
     publishedActions.hidden = !isPublished;
-    publishBtn.hidden = isPublished || !!value.removing;
+    publishBtn.hidden = (isPublished && !isMovingTarget) || !!value.removing;
+    publishBtn.textContent = isMovingTarget ? 'Move post' : 'Publish now';
     publishBtn.disabled =
-      busy || !value.available || !value.canPublish || preview.status === 'Closed' || value.uncertain;
+      busy ||
+      (!isMovingTarget && !value.available) ||
+      !value.canPublish ||
+      preview.status === 'Closed' ||
+      value.uncertain;
     viewPostBtn.hidden = !value.messageUrl;
     viewPostBtn.disabled = busy;
     removePostBtn.hidden = !value.hasPost && !value.published && !value.uncertain && !value.removing;
@@ -105,11 +161,15 @@ function mount({ request, share, openLink, canNativeShare = false }) {
       ? 'Removing post…'
       : value.uncertain
         ? 'The post could not be confirmed. Check Discord before retrying.'
-        : isPublished
-          ? 'Published'
-          : preview.status === 'Closed'
-            ? 'Open this room to publish it.'
-            : '';
+        : value.movePending
+          ? value.dualExists
+            ? 'Move pending — duplicate post cleanup queued.'
+            : 'Move pending…'
+          : isPublished
+            ? 'Published'
+            : preview.status === 'Closed'
+              ? 'Open this room to publish it.'
+              : '';
   }
 
   async function load(ticket) {
@@ -137,11 +197,13 @@ function mount({ request, share, openLink, canNativeShare = false }) {
   async function open(id) {
     if (busy) return;
     const ticket = ++generation;
+    if (target !== id) selectedTargetKey = undefined;
     target = id;
     value = undefined;
     errorEl.textContent = '';
     if (hintEl) hintEl.textContent = '';
     pubSection.hidden = true;
+    if (channelSelect) channelSelect.hidden = true;
     personalBtn.hidden = true;
     qr.open = false;
     qr.hidden = true;
@@ -164,8 +226,16 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     const ticket = generation;
     render();
     errorEl.textContent = '';
+    const cmdArgs = { action };
+    if (action === 'room.publish' && selectedTargetKey) {
+      const [guildId, channelId] = selectedTargetKey.split(':');
+      if (guildId && channelId) {
+        cmdArgs.guildId = guildId;
+        cmdArgs.channelId = channelId;
+      }
+    }
     try {
-      const response = await request('room.share.command', { roomId: target, args: { action } });
+      const response = await request('room.share.command', { roomId: target, args: cmdArgs });
       if (response.status !== 'applied') throw new Error(response.message || 'Discord could not update the post.');
       await load(ticket);
     } catch (error) {

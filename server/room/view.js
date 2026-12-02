@@ -560,7 +560,29 @@ module.exports = {
     const mystery = this.roomState.mystery,
       record = this.roomState.store.get(room.roomId),
       night = mystery.night(room.roomId, { room });
-    view.night = night ? { key: night.id, title: night.title, start: night.start, end: night.end } : null;
+    const eventsSvc = this.roomState.watch.events;
+    const presentNight = night && eventsSvc ? eventsSvc.present(night, record, actor, now) : null;
+    view.night = presentNight
+      ? {
+          key: presentNight.key,
+          title: presentNight.title,
+          start: presentNight.start,
+          end: presentNight.end,
+          state: presentNight.state,
+          eventVersion: presentNight.eventVersion,
+          discord: presentNight.discord,
+        }
+      : null;
+    if (!view.night && eventsSvc?.manager(record, actor)) {
+      const qualifying = eventsSvc
+        .forRoom(room.roomId, now)
+        .filter(e => e.state === 'scheduled' && eventsSvc.withinShowtimeWindow(e, now))
+        .map(e => {
+          const p = eventsSvc.present(e, record, actor, now);
+          return { key: p.key, title: p.title, start: p.start, end: p.end, eventVersion: p.eventVersion };
+        });
+      if (qualifying.length) view.qualifyingNights = qualifying;
+    }
     if (!mystery.hides(record, actor, night))
       return { ...view, mystery: mystery.active(record, night) ? { curator: true } : null };
     return mystery.view(room, view);

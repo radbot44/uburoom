@@ -40,7 +40,7 @@ class RoomMystery {
     if (room) {
       if (!room.night) return null;
       const event = this.events.get(room.night);
-      return event && event.roomId === roomId && event.state === 'scheduled' ? event : null;
+      return event && event.roomId === roomId && ['scheduled', 'active'].includes(event.state) ? event : null;
     }
     return this.events.selected(roomId, eventKey);
   }
@@ -138,7 +138,12 @@ class RoomMystery {
     }
     if (view.autoplay?.countdown)
       masked.autoplay = { ...view.autoplay, countdown: { ...view.autoplay.countdown, title: MYSTERY_TITLE } };
-    masked.unavailableMedia = (view.unavailableMedia || []).map(item => ({ ...item, title: MYSTERY_TITLE }));
+    masked.unavailableMedia = (view.unavailableMedia || []).map((item, index) => {
+      if (this.revealedEntry(room.roomId, item.id)) return item;
+      const entry = item.id && this.rooms.queue.getEntry(item.id);
+      const id = entry && entry.roomId === room.roomId ? entry.id : `hidden:${index}`;
+      return { id, title: MYSTERY_TITLE, hidden: true };
+    });
     masked.mystery = { ...masked.queueSummary?.mystery, current: !hiddenNow };
     return masked;
   }
@@ -187,6 +192,12 @@ class RoomMystery {
     if (!this.repo.reveal(current.id, now).changes) return false;
     return this.active(this.rooms.store.get(room.roomId), this.night(room.roomId, { room }));
   }
+  clear(room) {
+    const pending = this.pending.get(room);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(room);
+  }
   later(room, at) {
     const pending = this.pending.get(room);
     if (pending?.at === at) return;
@@ -194,18 +205,18 @@ class RoomMystery {
     const timer = setTimeout(
       () => {
         this.pending.delete(room);
-        if (this.watch.rooms.get(room.roomId) !== room) return;
-        void this.watch
-          .inRoom(
+        if (this.watch.rooms.get(room.roomId) !== room || room.closed) return;
+        void Promise.resolve(
+          this.watch.coordinator.step(
             room,
             () => {
-              if (!this.observe(room)) return;
+              if (this.watch.rooms.get(room.roomId) !== room || room.closed || !this.observe(room)) return;
               room.revision++;
               this.watch.changed(room, { lobby: true });
             },
-            undefined,
-          )
-          .catch(() => {});
+            { quiet: true },
+          ),
+        ).catch(() => {});
       },
       Math.max(0, at - this.watch.clock.now()),
     );

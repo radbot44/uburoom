@@ -865,3 +865,80 @@ test('room file uploads are disabled by default and validate limits and director
   assert.throws(() => normalizeConfig({ uploads: { expire_hours: 0 } }), /uploads\.expire_hours/);
   assert.throws(() => normalizeConfig({ uploads: { max_file_mb: 0 } }), /uploads\.max_file_mb/);
 });
+
+test('discord.guild_defaults, events.schedulers, guests.issuers validate and Doctor reports Discord checks safely', async t => {
+  const guildA = '100000000000000001';
+  const guildB = '100000000000000002';
+  const textA = '200000000000000001';
+  const voiceA = '300000000000000001';
+  const parsed = normalizeConfig({
+    guests: { issuers: 'trusted' },
+    events: { schedulers: 'members' },
+    discord: {
+      guild_defaults: {
+        [guildA]: {
+          external_events: true,
+          text_channels: [textA],
+          voice_channels: [voiceA],
+          default_text_channel: textA,
+          default_voice_channel: voiceA,
+        },
+        [guildB]: { external_events: false },
+      },
+    },
+  });
+  assert.equal(parsed.guests.issuers, 'trusted');
+  assert.equal(parsed.events.schedulers, 'members');
+  assert.deepEqual(parsed.discordGuildDefaults[guildA], {
+    externalEvents: true,
+    textChannels: [textA],
+    voiceChannels: [voiceA],
+    defaultTextChannel: textA,
+    defaultVoiceChannel: voiceA,
+  });
+
+  for (const bad of [
+    { guests: { issuers: 'everyone' } },
+    { events: { schedulers: 'guests' } },
+    { discord: { guild_defaults: { 'not-a-guild': { external_events: true } } } },
+    { discord: { guild_defaults: { [guildA]: { default_text_channel: textA, text_channels: [] } } } },
+    { discord: { guild_defaults: { [guildA]: { default_voice_channel: voiceA, voice_channels: [] } } } },
+  ]) {
+    assert.throws(() => normalizeConfig(bad));
+  }
+
+  const { checkProviderConnectivity } = require('../scripts/doctor');
+  const dir = temporary(t);
+  const longHost = 'https://' + 'w'.repeat(90) + '.example.invalid';
+  const cfgPath = path.join(dir, 'discord-policy.yaml');
+  fs.writeFileSync(
+    cfgPath,
+    [
+      'server:',
+      `  public_url: '${longHost}'`,
+      'discord:',
+      "  bot_token: 'fixture-bot-token-0123456789'",
+      `  excluded_guild_ids: ['${guildA}']`,
+      '  guild_defaults:',
+      `    '${guildA}':`,
+      '      external_events: true',
+      `      text_channels: ['${textA}']`,
+      `    '${guildB}':`,
+      '      external_events: true',
+      '',
+    ].join('\n'),
+  );
+  const cfg = loadConfig(cfgPath);
+  const connWarn = await checkProviderConnectivity(cfg, {
+    fetchDiscord: async () => {
+      throw new Error('Discord offline');
+    },
+  });
+  assert.ok(connWarn.some(c => c.name === `Discord destination (${guildA})` && c.status === 'warn'));
+  assert.ok(connWarn.some(c => c.name === 'Discord External event invite length' && c.status === 'warn'));
+  assert.ok(
+    connWarn.some(
+      c => c.name === 'Discord destination verification' && c.status === 'warn' && c.message.includes('Local'),
+    ),
+  );
+});

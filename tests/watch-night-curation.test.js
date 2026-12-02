@@ -296,3 +296,63 @@ test('a new room’s draft saves its hosts and guests with the night, and a show
   const existing = await events.schedule(f.host, night({ room: made.roomId, hosts: [] }), current);
   assert.equal(existing.status, 'failed', 'an existing room changes in its own settings');
 });
+
+test('Mystery redacts serverId and mediaId on unavailable unrevealed queue items while curators keep details', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '103' } })).status, 'applied');
+  await f.setRoomMystery(true);
+
+  const room = f.watch.rooms.get(f.roomId);
+  const current = f.watch.roomState.queue.current(f.roomId);
+  const pending = f.watch.roomState.queue.pending(f.roomId)[0];
+  const viewerTab = room.viewers.get(f.viewer.watchViewerId);
+  const hostTab = room.viewers.get(f.host.watchViewerId);
+  const missingCurrent = {
+    id: current.id,
+    mediaId: current.mediaId,
+    title: current.title,
+    serverId: current.serverId,
+  };
+  const missingPending = {
+    id: pending.id,
+    mediaId: pending.mediaId,
+    title: pending.title,
+    serverId: 'other-plex',
+  };
+  viewerTab.unavailableMedia = [missingCurrent, missingPending];
+  hostTab.unavailableMedia = [missingCurrent, missingPending];
+
+  const viewerView = f.view(f.viewer);
+  const serializedViewer = JSON.stringify(viewerView);
+  const serializedUnavailable = JSON.stringify(viewerView.unavailableMedia);
+  assert.equal(viewerView.unavailableMedia.length, 2);
+  for (const item of viewerView.unavailableMedia) {
+    assert.equal(item.title, MYSTERY_TITLE);
+    assert.equal(item.hidden, true);
+    assert.equal('serverId' in item, false);
+    assert.equal('mediaId' in item, false);
+  }
+  for (const leak of ['Movie 101', 'Movie 103', 'fixture-plex', 'other-plex', '"101"', '"103"']) {
+    assert.equal(serializedUnavailable.includes(leak), false, 'unavailableMedia must not leak ' + leak);
+  }
+  for (const leak of ['Movie 101', 'Movie 103', 'other-plex', '"103"']) {
+    assert.equal(serializedViewer.includes(leak), false, 'serialized viewer response must not leak ' + leak);
+  }
+
+  // Curators still see full unavailableMedia details.
+  const hostView = f.view(f.host);
+  assert.equal(hostView.unavailableMedia[0].serverId, 'fixture-plex');
+  assert.equal(hostView.unavailableMedia[0].mediaId, '101');
+  assert.equal(hostView.unavailableMedia[1].serverId, 'other-plex');
+  assert.equal(hostView.unavailableMedia[1].mediaId, '103');
+
+  // Once the current item is revealed, its unavailableMedia entry keeps its details while pending stays redacted.
+  f.watch.roomState.mystery.repo.reveal(current.id, f.clock.now());
+  const afterReveal = f.view(f.viewer);
+  assert.equal(afterReveal.unavailableMedia[0].mediaId, '101');
+  assert.equal(afterReveal.unavailableMedia[0].serverId, 'fixture-plex');
+  assert.equal(afterReveal.unavailableMedia[1].title, MYSTERY_TITLE);
+  assert.equal('serverId' in afterReveal.unavailableMedia[1], false);
+  assert.equal('mediaId' in afterReveal.unavailableMedia[1], false);
+});

@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zi
+# Config schema v2zj
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -128,6 +128,14 @@ discord:
   excluded_guild_ids: [] # Quoted server IDs whose members cannot use that server for entry.
   command_channel_ids: [] # e.g. ['123456789012345678']
   share_channel_id: '' # One text channel for explicit room publication; blank disables it.
+  guild_defaults: {} # Optional per-server External/Voice event & text-channel destinations, keyed by quoted Discord server ID.
+  # guild_defaults:
+  #   '123456789012345678':
+  #     external_events: true
+  #     text_channels: ['223456789012345678']
+  #     voice_channels: ['323456789012345678']
+  #     default_text_channel: '223456789012345678'
+  #     default_voice_channel: '323456789012345678'
   rich_presence: true # Allow opted-in Discord Activity viewers to publish personal Rich Presence.
 
 storage:

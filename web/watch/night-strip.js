@@ -24,18 +24,31 @@ export function mount(deps) {
   };
   const strip = element('div', 'queue-night', 'queue-night'),
     label = element('span', 'queue-night-label', 'queue-night-label'),
+    status = element('span', 'queue-night-status hint', 'queue-night-status'),
     edit = iconButton('queue-night-edit', 'Edit event', 'edit'),
     copy = iconButton('queue-night-copy', 'Copy invite', 'copy'),
+    startRow = element('div', 'queue-night-start', 'queue-night-start'),
+    startSelect = element('select', 'queue-night-start-select', 'queue-night-start-select'),
+    startBtn = element('button', 'quiet', 'queue-night-start-button'),
     card = element('div', 'queue-mystery', 'queue-mystery'),
     cardTitle = element('strong'),
     cardDetail = element('span', 'hint', 'queue-mystery-detail');
-  strip.hidden = card.hidden = true;
-  strip.append(label, edit, copy);
+  strip.hidden = status.hidden = startRow.hidden = startSelect.hidden = card.hidden = true;
+  strip.append(label, status, edit, copy);
+  startSelect.setAttribute('aria-label', 'Qualifying watch night');
+  startBtn.type = 'button';
+  startBtn.textContent = 'Start watch night';
+  startRow.append(startSelect, startBtn);
   cardTitle.textContent = 'Mystery lineup';
   card.append(cardTitle, cardDetail);
   // Above the queue timeline, inside the panel the Queue UI built.
-  $('queue-body').prepend(strip, card);
+  $('queue-body').prepend(strip, startRow, card);
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
+  let selectedNightKey,
+    starting = false;
+  startSelect.addEventListener('change', () => {
+    selectedNightKey = startSelect.value;
+  });
 
   // This night as its row reads it, in the viewer's own day.
   function when(night, now = Date.now()) {
@@ -70,9 +83,50 @@ export function mount(deps) {
     if (night) {
       const text = when(night) + ' · ' + night.title;
       if (label.textContent !== text) label.textContent = text;
+      const statusText = night.discord?.ended
+        ? 'Discord event ended'
+        : night.discord?.conflict
+          ? 'Discord conflict'
+          : night.discord?.failed
+            ? 'Discord refused'
+            : '';
+      status.textContent = statusText;
+      status.hidden = !statusText;
       const event = listed();
       edit.hidden = !event?.canEdit;
       copy.hidden = !event?.canManage || !event.invite;
+      startRow.hidden = true;
+    } else {
+      status.hidden = true;
+      const qualifying = !!(state?.canManage && state?.qualifyingNights?.length) ? state.qualifyingNights : [];
+      startRow.hidden = !qualifying.length;
+      if (qualifying.length > 1) {
+        if (!selectedNightKey || !qualifying.some(item => item.key === selectedNightKey))
+          selectedNightKey = qualifying[0].key;
+        const sameOptions =
+          startSelect.options.length === qualifying.length &&
+          qualifying.every(
+            (item, i) =>
+              startSelect.options[i].value === item.key &&
+              startSelect.options[i].textContent === when(item) + ' · ' + item.title,
+          );
+        if (!sameOptions) {
+          startSelect.replaceChildren(
+            ...qualifying.map(item => {
+              const opt = document.createElement('option');
+              opt.value = item.key;
+              opt.textContent = when(item) + ' · ' + item.title;
+              return opt;
+            }),
+          );
+        }
+        if (startSelect.value !== selectedNightKey) startSelect.value = selectedNightKey;
+        startSelect.hidden = false;
+      } else {
+        startSelect.hidden = true;
+        selectedNightKey = qualifying.length === 1 ? qualifying[0].key : undefined;
+      }
+      startBtn.disabled = starting || !selectedNightKey;
     }
     const hidden = state?.mystery?.count ? state.mystery : null;
     card.hidden = !hidden;
@@ -85,6 +139,30 @@ export function mount(deps) {
       if (cardDetail.textContent !== text) cardDetail.textContent = text;
     }
   }
+  startBtn.addEventListener('click', async () => {
+    const state = store.room.state;
+    const qualifying = state?.qualifyingNights || [];
+    const chosen = qualifying.find(item => item.key === selectedNightKey) || qualifying[0];
+    if (!chosen || starting || !store.room.selected) return;
+    starting = true;
+    startBtn.disabled = true;
+    startSelect.disabled = true;
+    try {
+      const result = await deps.call('room.events.command', {
+        roomId: store.room.selected,
+        args: { action: 'room.event.start', eventKey: chosen.key, eventVersion: chosen.eventVersion },
+      });
+      if (result.status !== 'applied') throw new Error(result.message || 'Could not start that watch night.');
+      await deps.lobbyEvents.refresh();
+      popover(strip, { text: result.message || 'Watch night started.', state: 'success' });
+    } catch (error) {
+      popover(startBtn, { text: error.message, state: 'error' });
+    } finally {
+      starting = false;
+      startSelect.disabled = false;
+      render();
+    }
+  });
   edit.addEventListener('click', () => {
     const event = listed();
     if (event) deps.roomEvents.open({ event, onChange: () => deps.lobbyEvents.refresh() });

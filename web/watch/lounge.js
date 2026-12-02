@@ -24,12 +24,23 @@ export function mount(host, deps) {
     openButton = $('lounge-open'),
     browseButton = $('lounge-browse'),
     backButton = $('lounge-back');
+  const nightSelect = document.createElement('select');
+  nightSelect.id = 'lounge-night-select';
+  nightSelect.className = 'lounge-night-select';
+  nightSelect.setAttribute('aria-label', 'Watch night to start');
+  nightSelect.hidden = true;
+  openButton.parentElement.insertBefore(nightSelect, openButton);
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
   // A /room/<slug> link waiting for the room and night lists that resolve its slug.
   let pending,
     generation = 0,
     busy = false,
-    timer;
+    timer,
+    selectedOpenNightKey;
+
+  nightSelect.addEventListener('change', () => {
+    selectedOpenNightKey = nightSelect.value;
+  });
 
   for (const [button, icon] of [
     [openButton, 'door'],
@@ -111,6 +122,9 @@ export function mount(host, deps) {
   function close() {
     generation++;
     pending = undefined;
+    selectedOpenNightKey = undefined;
+    nightSelect.hidden = true;
+    nightSelect.replaceChildren();
     clearTimeout(timer);
     if (!store.lobby.lounge) return;
     store.lobby.lounge = undefined;
@@ -360,6 +374,43 @@ export function mount(host, deps) {
     }));
     uburoomControls.reconcileList(suggestionList, suggestions, suggestionRows);
     suggestionsSection.hidden = !suggestions.length;
+    const qualifying = (view.nights || []).filter(item => item.qualifiesShowtime);
+    if (can.open && qualifying.length > 1) {
+      const options = [
+        ...qualifying.map(item => ({
+          value: item.key,
+          label: uburoomLobbyEvents.startsLabel(item) + ' · ' + item.title,
+        })),
+        { value: '', label: 'Open without starting a watch night' },
+      ];
+      const preferred =
+        selectedOpenNightKey !== undefined && options.some(o => o.value === selectedOpenNightKey)
+          ? selectedOpenNightKey
+          : qualifying.some(item => item.key === (lounge.eventKey || night?.key))
+            ? lounge.eventKey || night?.key
+            : qualifying[0].key;
+      selectedOpenNightKey = preferred;
+      const sameOptions =
+        nightSelect.options.length === options.length &&
+        options.every(
+          (o, i) => nightSelect.options[i].value === o.value && nightSelect.options[i].textContent === o.label,
+        );
+      if (!sameOptions) {
+        nightSelect.replaceChildren(
+          ...options.map(o => {
+            const opt = document.createElement('option');
+            opt.value = o.value;
+            opt.textContent = o.label;
+            return opt;
+          }),
+        );
+      }
+      if (nightSelect.value !== selectedOpenNightKey) nightSelect.value = selectedOpenNightKey;
+      nightSelect.hidden = false;
+    } else {
+      nightSelect.hidden = true;
+      selectedOpenNightKey = qualifying.length === 1 ? qualifying[0].key : undefined;
+    }
     openButton.hidden = !can.open;
     browseButton.hidden = !can.stage;
     section.hidden = false;
@@ -427,13 +478,17 @@ export function mount(host, deps) {
       void guarded(openButton, async () => {
         const lounge = store.lobby.lounge;
         if (!lounge) return;
-        // Opening for the night this lounge shows keeps that night's Mystery in the live room.
-        const eventKey = lounge.eventKey || lounge.view.night?.key;
-        const opened = await deps.call(
-          'room.reopen',
-          { roomId: lounge.roomId, args: eventKey ? { eventKey } : {} },
-          { timeoutMs: 35000 },
-        );
+        const qualifying = (lounge.view.nights || []).filter(item => item.qualifiesShowtime);
+        const explicitKey = !nightSelect.hidden ? nightSelect.value : selectedOpenNightKey;
+        const chosen = explicitKey ? qualifying.find(item => item.key === explicitKey) : undefined;
+        const args = chosen
+          ? { eventKey: chosen.key, ...(chosen.eventVersion ? { eventVersion: chosen.eventVersion } : {}) }
+          : !nightSelect.hidden && nightSelect.value === ''
+            ? {}
+            : lounge.eventKey && qualifying.some(item => item.key === lounge.eventKey)
+              ? { eventKey: lounge.eventKey }
+              : {};
+        const opened = await deps.call('room.reopen', { roomId: lounge.roomId, args }, { timeoutMs: 35000 });
         await deps.selectRoom(opened.id);
         if (store.room.selected === opened.id) close();
       }),

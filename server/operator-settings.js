@@ -29,6 +29,17 @@ function runningSettings(config, { canRestart = Boolean(process.send) } = {}) {
         hostPermissions: permissions(config.roomPermissions?.host),
         viewerPermissions: permissions(config.roomPermissions?.viewer),
       },
+      discord: {
+        excludedGuildIds: (config.discordExcludedGuildIds || []).slice(),
+        shareChannelId: config.shareChannelId || '',
+        guildDefaults: structuredClone(config.discordGuildDefaults || {}),
+      },
+      events: {
+        schedulers: config.events?.schedulers || 'trusted',
+      },
+      guests: {
+        issuers: config.guests?.issuers || 'admins',
+      },
       directory: select(config.directory, ['discord']),
       uploads: {
         enabled: !!config.uploads?.enabled,

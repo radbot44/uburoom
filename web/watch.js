@@ -283,12 +283,11 @@ const lobbyEvents = uburoomLobbyEvents.mount({
   },
   wait: (roomId, eventKey) => deps.lounge.enter(roomId, { eventKey }),
   // Opening from a night's card opens the room for that night (its Mystery applies while it is live).
-  reopen: async (id, eventKey) => {
-    const opened = await deps.call(
-      'room.reopen',
-      { roomId: id, args: eventKey ? { eventKey } : {} },
-      { timeoutMs: 35000 },
-    );
+  reopen: async (id, eventKey, eventVersion) => {
+    const reopenArgs = {};
+    if (eventKey) reopenArgs.eventKey = eventKey;
+    if (eventVersion) reopenArgs.eventVersion = eventVersion;
+    const opened = await deps.call('room.reopen', { roomId: id, args: reopenArgs }, { timeoutMs: 35000 });
     await deps.selectRoom(opened.id);
     if (!store.room.state) throw new Error('Room unavailable');
   },

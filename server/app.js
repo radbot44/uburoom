@@ -213,10 +213,23 @@ function createApp(config, options = {}) {
       await watchRoutes.invalidate(ids);
       sockets?.disconnectUsers(ids);
     }
+    let discordClient;
+    const discordState = {
+      get client() {
+        return discordClient;
+      },
+      set client(next) {
+        discordClient = next;
+        if (next) {
+          watch?.events?.attachClient?.(next);
+          watch?.publications?.attachClient?.(next);
+        }
+      },
+    };
     // Rooms, and the hub that authorizes work in them.
     const { ports, setOwnerName } = createHubPorts({
       ...{ config, logger, registry, accounts, access, plexAuth, providers, guests, sessions },
-      ...{ discord: { client: undefined }, onlineUsers: () => sockets?.onlineUsers?.() || [], hub: () => hub, rooms },
+      ...{ discord: discordState, onlineUsers: () => sockets?.onlineUsers?.() || [], hub: () => hub, rooms },
     });
     ({ hub, watch } = createRooms({
       config,

@@ -2034,9 +2034,17 @@ function mount({
       await edit({ action: 'bookmark.clear' });
   });
   $('room-settings-close-live').addEventListener('click', async () => {
-    if (
-      !details ||
-      busy ||
+    if (!details || busy) return;
+    const activeNight = getState()?.night;
+    let completeEvent = false;
+    if (activeNight) {
+      const outcome = await uburoomDialogs.confirmWithOption(
+        'Close this room for everyone and save progress? Viewers will be returned to the lobby.',
+        { checkboxLabel: 'Mark tonight’s watch night complete' },
+      );
+      if (!outcome.confirmed) return;
+      completeEvent = outcome.checked;
+    } else if (
       !(await confirm('Close this room for everyone and save progress? Viewers will be returned to the lobby.'))
     )
       return;
@@ -2044,7 +2052,13 @@ function mount({
     busy = true;
     renderSettings();
     try {
-      await request('room.close', { roomId: value.id, args: { epoch: value.epoch } });
+      const closeArgs = { epoch: value.epoch };
+      if (completeEvent && activeNight?.key) {
+        closeArgs.completeEvent = true;
+        closeArgs.eventKey = activeNight.key;
+        if (activeNight.eventVersion) closeArgs.eventVersion = activeNight.eventVersion;
+      }
+      await request('room.close', { roomId: value.id, args: closeArgs });
       dialog.close();
       await changed();
     } catch (error) {

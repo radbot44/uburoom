@@ -281,6 +281,33 @@
   .server-access-subgroup > h3:first-child {
     margin-top: 0;
   }
+  .server-discord-destinations {
+    display: grid;
+    gap: var(--space-10);
+  }
+  .server-discord-guild {
+    display: grid;
+    gap: var(--space-8);
+    padding: var(--space-10) var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-10);
+  }
+  .server-discord-guild-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+  }
+  .server-discord-channel-group {
+    display: grid;
+    gap: var(--space-4);
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--border);
+  }
+  .server-discord-group-label {
+    font-size: var(--text-sm);
+    color: var(--muted);
+  }
   .server-access-warning {
     margin-top: var(--space-12);
     padding: var(--space-10) var(--space-12);

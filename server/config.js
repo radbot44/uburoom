@@ -8,6 +8,7 @@ const Policy = require('./room-policy');
 const { findOnPath, findBundledTool, findSiblingTool } = require('./media-tools');
 const { validateSources, ownerAccountSources, memberIdentities } = require('./sources');
 const { downloadSettings } = require('./downloads/settings');
+const { validateGuildDefaults } = require('./discord-policy');
 const ROOT = path.resolve(__dirname, '..');
 
 const KEYS = [
@@ -21,6 +22,7 @@ const KEYS = [
   'discord.excluded_guild_ids',
   'discord.command_channel_ids',
   'discord.share_channel_id',
+  'discord.guild_defaults',
   'discord.rich_presence',
   'server.host',
   'server.port',
@@ -276,6 +278,7 @@ function normalizeConfig(
     discordExcludedGuildIds: list('discord.excluded_guild_ids') || [],
     channels: list('discord.command_channel_ids') || [],
     shareChannelId: get('discord.share_channel_id'),
+    discordGuildDefaults: validateGuildDefaults(value.discord?.guild_defaults),
     discordRichPresence: boolean('discord.rich_presence', true),
     ffmpegPath,
     ffprobePath,
