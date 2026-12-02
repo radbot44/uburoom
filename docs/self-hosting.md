@@ -1,48 +1,35 @@
 # Self-hosting
 
-Run uburoom alongside your Plex Media Server to host watch parties in a browser or Discord Activity. It uses your existing Plex library and accounts; Discord integration is optional. There is no managed hosting service.
-
-**Pre-release:** Independent-host installation, some platform/container setups, restore procedures and live client/provider coverage are not fully verified. See [testing](testing.md) before treating a configuration as supported.
+Run uburoom on a computer you can leave on during a watch party. Your friends open a room link in their browser, or join inside Discord if you enable the Activity.
 
 ## Requirements
 
-- Node.js **22.13.0+** and npm.
-- A reachable Plex server and an authorized Plex token.
-- An HTTPS origin, and a certificate/key for uburoom unless a trusted proxy or tunnel serves HTTPS in front of it (`server.listen: 'http-proxy'`).
-- A Discord application if using Discord login or Activity.
-- FFmpeg/FFprobe for subtitle extraction and optional local transcoding.
+Choose at least one thing to watch: a Plex or Jellyfin library, videos in a folder the host computer can read, or YouTube links. You can combine sources. For Docker, mount any local video folders into the container. Discord is optional.
 
 ## Install
 
+On Windows, start with the installer. It includes Node.js and the media tools and opens setup in your browser. The [installation instructions](../README.md#install) also cover the portable ZIP, Docker, and running from source.
+
 ### Windows x64 portable standalone bundle
 
-A packaged Windows x64 standalone folder (`uburoom/`) ships its own verified **Node.js** (`runtime/node/`) and **FFmpeg/FFprobe** (`runtime/ffmpeg/`) inside each versioned slot (`versions/<slot>/`), alongside `start-uburoom.bat`, `doctor.bat`, and `current.txt`:
+Unzip the portable package and run `uburoom-tray.exe`, or use `start-uburoom.bat` for a console window. To launch it at sign-in, put a shortcut to the launcher in `shell:startup`. Run `doctor.bat` to check settings, certificates, media tools, and sources.
 
-- Double-click `start-uburoom.bat` to run uburoom in a visible console window (`scripts/launcher.js` resolves `current.txt`, prepends the slot's `runtime/ffmpeg` and `runtime/node` to `PATH`, passes `--config config\config.yaml`, opens first-run setup automatically in the browser, and enables **Restart now** in **Server settings**).
-- To start uburoom automatically at Windows sign-in, place a standard Windows shortcut (`.lnk`) to `start-uburoom.bat` in `shell:startup` (or the Start Menu).
-- Run `doctor.bat` to check configuration, certificates, media tools, and sources against `config\config.yaml`.
-- State (`config/config.yaml` and `config/data/`) stays inside the portable folder, while `storage.credential_key_file` remains at `%LOCALAPPDATA%\uburoom\credentials.key` by default so zipping or sharing the portable folder never exposes the encryption key. When moving the portable folder to another PC, copy `%LOCALAPPDATA%\uburoom\credentials.key` together with `config/`. To run two independent portable copies under one Windows user account, set `storage.credential_key_file: '../secrets/credentials.key'` in the second copy's `config/config.yaml`.
+The portable folder holds your settings and database in `config/`. The encryption key lives separately under your Windows profile. **Before moving the folder to another PC, [back up the server and its key](upgrading.md#retaining-state).** For a second, independent installation under the same Windows user, give that installation its own `storage.credential_key_file` outside the application folder before starting it.
 
 ### From a source checkout
 
-From the project directory:
-
-```sh
-npm ci
-npm start
-```
+Install Node.js 22.13.0 or later and FFmpeg (including FFprobe). In the repository folder, run `npm ci`, then `npm start`. Open the setup link printed in the console.
 
 ### First-run setup
 
-With no config file at the selected path (`config.yaml` beside the code, or `--config`), uburoom starts setup mode instead of the server ([design](first-run-setup.md)). Setup mode opens no database or media source; it serves only the setup page, its API and `/health`.
+1. Open the setup link on the host computer. If it asks for a code, use the one in the uburoom window. In Docker, get the code with `docker logs uburoom` and open `https://<host IP>:<published port>/setup`.
+2. Sign in with Plex or create a local account. This is the account you'll use to manage the server. Add your sources and select the libraries to share. **Everyone you let in, including guests, can watch every library you enable.**
+3. Choose [who can join](#sign-in-and-access) and where they'll watch. Use your home network for nearby devices. For friends elsewhere, choose a route in [Remote access](remote-access.md).
+4. Finish the checks and select **Open uburoom**. Open a room and use **Share → Copy invite link**. For friends joining without accounts, enable guest access on the server, leave guest sign-in optional, and check **Allow guests** in **Room settings → Viewers**.
 
-- **Reaching it.** The console and log show a setup code and the address to open. Setup listens on loopback over plain HTTP by default at `http://localhost:5756/setup`. `--setup-host <IP address>` makes it reachable from other devices over HTTPS with a certificate made in memory, and `--setup-port <port>` changes its port. The Docker image uses HTTPS and the published host port. Requests must name `localhost` or an IP address as their host, and every change must come from the setup page itself.
-- **The code.** 128 random bits, shown as letter groups. Only its hash is kept. Ten wrong tries make a new code, shown in the console and log. A correct code opens one setup session for 30 minutes; entering the code again ends the previous session, and the choices made so far are kept.
-- **What it writes.** On Finish, after every check passes, setup writes the config file once: `config.example.yaml` with your answers filled in and every comment kept, validated as the server loads it, readable only by the account running uburoom. It never replaces or reads an existing file. The operator is the account from step 2 (`operator.identities`). The certificate is written to `data/certs/` beside the config and is self-signed for `localhost` (and the home network address, when chosen). The credential key stays at its default place outside the code and is created when uburoom first starts; back it up with the config folder.
-- **The hand-off.** uburoom then starts normally in the same process on the chosen port, and **Open uburoom** signs you in with a single-use link that expires after two minutes. A local account chosen in setup is created when uburoom starts, whether or not the link is used.
-- **Setting up again.** Stop uburoom and move the config file away. Setup's local account needs an empty data folder; with existing data, sign in with Plex in step 2 or move the data folder aside.
+To change libraries later, open **Server settings → Sources**. To change who gets in, open **Server settings → Access**. Apply any restart requested by the settings screen.
 
-Server settings changes most of these choices later; the rest stay in YAML.
+Setup opens when the selected config file is missing. An invalid existing file produces a startup error. If you're moving an existing server, use [restore from backup](upgrading.md#restore-on-another-computer) at first run. The [setup reference](first-run-setup.md) covers code expiry, listener options, and file creation.
 
 ### Configuring by hand
 
@@ -50,7 +37,7 @@ Server settings changes most of these choices later; the rest stay in YAML.
 
 | Setting | Value |
 | --- | --- |
-| `sources` | One entry per media source: Plex, Jellyfin or folders on this machine; see [media sources](#media-sources). |
+| `sources` | One entry per media source: Plex, Jellyfin, folders on this machine, or YouTube; see [media sources](#media-sources). |
 | `server.public_url` | Public HTTPS origin, with port if needed; no path. |
 | `server.listen` | `https` (default): uburoom serves HTTPS itself. `http-proxy`: plain HTTP for the proxies in `server.trusted_proxies` only; see [remote access](remote-access.md). |
 | `server.tls_cert` / `server.tls_key` | Certificate and key paths for uburoom's HTTPS listener (`listen: https`). |
@@ -70,7 +57,7 @@ The server defaults to `127.0.0.1:5756`. Configure `server.host`/`server.port` f
 
 Reverse proxies must forward WebSocket upgrades on `/watch-socket`. The upstream connection to uburoom is HTTPS by default. With `server.listen: 'http-proxy'` it is plain HTTP instead and no certificate is needed: only peers in `server.trusted_proxies` (required) may connect, other connections are dropped before a request is read, every request must carry `X-Forwarded-Proto: https` (else 421), and `GET /health` from the same machine is always answered. `server.public_url` stays HTTPS and cookies stay `Secure`; there is no plain-HTTP mode for browsers on the LAN. [Remote access](remote-access.md) has Cloudflare Tunnel, Tailscale and Caddy setups.
 
-By default (`server.trusted_proxies: []`), uburoom ignores all forwarding headers and uses the direct socket address for rate limiting and LAN vs. WAN delivery detection. When running behind a reverse proxy, list the proxy's quoted IPv4/IPv6 addresses or CIDRs in `server.trusted_proxies` (for example `['127.0.0.1', '::1']` on the same host, or a container bridge CIDR such as `['172.16.0.0/12']`) and set `server.trusted_proxy_header` to `'x-forwarded-for'` (default, walked right-to-left skipping trusted proxies), `'cf-connecting-ip'`, or `'x-real-ip'`. Both settings are YAML-only and require a restart to take effect; only list proxy addresses you control.
+By default (`server.trusted_proxies: []`), uburoom ignores all forwarding headers and uses the direct socket address for rate limiting and LAN vs. WAN delivery detection. When running behind a reverse proxy, list the proxy's quoted IPv4/IPv6 addresses or CIDRs in `server.trusted_proxies` (for example `['127.0.0.1', '::1']` on the same host, or a container bridge CIDR dedicated to the proxy and uburoom) and set `server.trusted_proxy_header` to `'x-forwarded-for'` (default, walked right-to-left skipping trusted proxies), `'cf-connecting-ip'`, or `'x-real-ip'`. Both settings are YAML-only and require a restart to take effect; only list proxy addresses you control.
 
 For Linux/macOS, run Node directly. For containerized deployments, see [Docker guide](docker.md) for running with Docker and Docker Compose: bind `server.host: '0.0.0.0'`, use absolute paths, and persist the data directory and encryption key outside replaceable container storage. Mount private YAML with restricted access. Container loopback is not host loopback.
 
@@ -93,7 +80,7 @@ Sign-in proves who someone is; **entry rules** decide whether they get in, and *
 | `server.public_web_app: false` | Restrict playback to verified Discord Activity. Browser handoff remains available for account linking/management. |
 | `operator.identities` | Exact verified identities, quoted `'discord:<id>'`, `'plex:<id>'`, `'local:<subject>'` or `'jellyfin:<server id>:<user id>'`, authorized to open **Server settings** in the browser. Saved edits write to `config.yaml` and require a restart. |
 
-The entry page shows only what the rules offer: Discord sign-in with `discord_server`, Plex sign-in when a member rule names a Plex source, and the password step with `password`. Plex can still be linked from Account for personal watch-state sync whenever a Plex source is configured. Outside visitors who match no rule can come in through a `/join/<code>` room invite with `guests.enabled: true`. Changing the rules signs everyone out. `/auth/owner` supports the configured Discord owner's OAuth recovery; the owner is always admitted.
+The entry page shows the sign-in methods enabled by your rules: Discord sign-in with `discord_server`, Plex or Jellyfin sign-in when a member rule names a source of that type, local sign-in with `accounts`, and the password step with `password`. Plex can still be linked from Account for personal watch-state sync whenever a Plex source is configured. Outside visitors who match no rule can come in through a `/join/<code>` room invite with `guests.enabled: true`. Changing the rules signs everyone out. `/auth/owner` supports the configured Discord owner's OAuth recovery; the owner is always admitted.
 
 ### Room invites and guests
 
@@ -105,7 +92,7 @@ Guests let a room's invite admit people who couldn't otherwise get in. Turn the 
 | --- | --- |
 | `guests.default_allow` | `true` (default) turns on Allow guests in newly created rooms when guests are enabled. |
 | `guests.issuers` | Lowest server tier that may turn on guests in a room they host: `operator`, `admins`, `trusted` or `members` (default `admins`). Admin mode always counts. |
-| `rooms.trusted_discord_ids` / `trusted_plex_ids` / `trusted_discord_role_ids` | The trusted tier, between admins and everyone else. Exact quoted IDs, matched only against verified sign-ins. Trusted grants nothing else today. |
+| `rooms.trusted_discord_ids` / `trusted_plex_ids` / `trusted_discord_role_ids` | The trusted tier, between admins and everyone else. Exact quoted IDs, matched only against verified sign-ins. The trusted tier also counts toward the threshold for scheduling watch nights. |
 | `guests.require_sign_in` | `true` makes every guest sign in with Discord or Plex. |
 | `guests.max_per_room` | Most guests in one room at once (1–50, default 10). |
 | `guests.session_hours` | How long a guest stays signed in before re-entering the code (1–720, default 24). |
@@ -118,24 +105,29 @@ See [accounts and access](accounts-and-access.md) for the authorization model.
 
 ## Media sources
 
-`sources:` lists every media source, all equal: any number of Plex servers, Jellyfin servers and folders sources, in the order their libraries are shown. Each entry has:
+`sources:` lists every media source, all equal: Plex and Jellyfin servers, local folders, and YouTube, in the order their libraries are shown. Each entry has:
 
 | Setting | Behavior |
 | --- | --- |
 | `id` | Quoted permanent name for the source in config and logs (letters, digits, dots, hyphens, underscores). Never reuse it for a different server. |
-| `type` | `plex`, `jellyfin` or `folders`. |
+| `type` | `plex`, `jellyfin`, `folders`, or `youtube`. |
 | `name` | Optional label on its libraries' cards; blank uses the name the server reports (folders: "Local folders"). |
 | `libraries` | Plex and Jellyfin only, optional: the server's own library ids to offer (Plex section keys, Jellyfin library ids), such as `libraries: ['1', '4']`. Absent offers every movie and show library, including ones added to the server later. Present offers only those listed, so a library added to the server later stays off until you switch it on. Media in a library that is off is unavailable everywhere (library lists, search, shelves, artwork, subtitles and playback); it never affects who gets in. |
 
-and its type's settings below. Queue entries, resume positions and bookmarks are recorded under the **server identity** a source reports (Plex machine id, Jellyfin server id, `folders:<id>` for a folders source), so renaming or reordering entries orphans nothing. Each Plex and Jellyfin source remembers its server's identity the first time it answers; a different server at the same address is refused. Two entries with the same address, or reporting the same server, are refused: their media stays unavailable until one is removed. A source that is offline or removed leaves its queue entries and resume positions in place, shown as unavailable; adding the same server back, under any `id`, restores them. Adding or removing a source takes effect after a restart. A source never lets anyone in by itself.
+Each source also has settings specific to its type. Queue entries, resume positions and bookmarks are recorded under the **server identity** a source reports (Plex machine id, Jellyfin server id, `folders:<id>` for a folders source), so renaming or reordering entries orphans nothing. Each Plex and Jellyfin source remembers its server's identity the first time it answers; a different server at the same address is refused. Two entries with the same address, or reporting the same server, are refused: their media stays unavailable until one is removed. A source that is offline or removed leaves its queue entries and resume positions in place, shown as unavailable; adding the same server back, under any `id`, restores them. Adding or removing a source takes effect after a restart. A source never lets anyone in by itself.
 
 ### Managing sources in Server settings
 
-The server operator can manage sources in the browser: **Server settings → Sources**. It lists each saved source with its status and how many of its server's libraries it offers, and marks changes that wait for a restart. **Edit** renames a source and switches a Plex or Jellyfin source's libraries on or off (saved as `libraries:`). On a folders source it edits the libraries themselves: rename a library, switch it between Movies and Shows, add or remove its folders (a library keeps at least one), and add or remove libraries (a source keeps at least one; remove the whole source with Remove). Library ids never change, so queues and resume positions stay with them, and a new library gets an id no folders source uses. Folders and settings you didn't touch, comments included, stay exactly as written in `config.yaml`; new folders are written as full paths. **Remove** takes the source out of `sources:` and out of `access.source_members`; its queue history and resume positions are kept and come back if the same server is added again. Three add flows write a new entry:
+Open **Server settings → Sources** to add, rename, or remove a source. For Plex and Jellyfin, choose which libraries to share. For local folders, you can also rename a library, change its type (Movies or Shows), and change the folders it reads. Keeping the library and editing its paths preserves its queue entries and resume positions.
+
+Removing a source also removes its membership entry rule. Saved queue entries and progress stay in the database and become available again when the same source returns. The screen shows which changes need a restart.
+
+Choose the source to add:
 
 - **Add Plex:** sign in with Plex in a pop-up window (the account doesn't have to own the server). uburoom lists the account's servers and tests each one's connections from the uburoom machine, local addresses first and never Plex relays; a server it can't reach is shown but can't be chosen. An address can be typed instead. Then choose the libraries.
 - **Add Jellyfin:** pick a server found on the network or type its address, sign in once as a Jellyfin administrator (password or Quick Connect), and choose the user whose libraries are offered, then the libraries. uburoom creates its own API key named "uburoom" (visible and revocable in Jellyfin's dashboard) and signs the administrator out; it keeps no password.
 - **Add a folder:** browse the folders on the uburoom machine (in Docker, the container's mounted paths), then give a name and choose Movies or Shows.
+- **Add YouTube** to play pasted video links or playlists. In automatic delivery mode, uburoom tries its yt-dlp cache first and falls back to the embedded player. See the [YouTube settings](../config.example.yaml) for delivery modes, cache size, and the optional API key.
 
 New sources get an `id` made from their name. Changes are written to `config.yaml` with the same validation, revision check and private backup as other saved settings, and apply after restarting uburoom. Tokens and keys stay on the server: the browser never receives them.
 
@@ -149,7 +141,7 @@ New sources get an `id` made from their name. Changes are written to `config.yam
 | `delivery`, `client_url`, `lan_client_url`, `direct_token` | See [delivery](#delivery). |
 | `reporting_enabled`, `reporting_watch_state` | See [reporting](#reporting). |
 
-Until per-source entry rules arrive, a Plex sign-in admits people whose Plex account can reach **any** configured Plex source. With no Plex source, signing in with Plex still proves who someone is but admits nobody.
+To let Plex server members in, select that source under **Server settings → Access**. A person who qualifies through any enabled entry rule can watch all the libraries shared through uburoom.
 
 ### Jellyfin source
 
@@ -160,11 +152,11 @@ A `type: 'jellyfin'` entry adds a Jellyfin server. Each movie or show library th
 | `url` | The server's address, including any base path. |
 | `api_key` | A key from the Jellyfin dashboard (API Keys). It is sent only as a request header to that server. |
 | `user` | A Jellyfin username. Libraries and parental limits follow this user, so give it only what people may watch here. |
-| `reporting_watch_state` | Default `true`: viewers signed in to this Jellyfin server may opt in to resume and watched sync on their own Jellyfin user. `false` turns it off for everyone. Has no effect until Jellyfin sign-in is offered. |
+| `reporting_watch_state` | Default `true`: viewers signed in to this Jellyfin server may opt in to resume and watched sync on their own Jellyfin user. `false` turns it off for everyone. |
 
-Jellyfin accounts are not linked to uburoom accounts: everyone uburoom admits, including guests in their room, watches through the configured user, and Jellyfin never becomes another way in.
+Select this source under **Server settings → Access** to offer Jellyfin sign-in to its members. Everyone watches through the configured source user. A viewer can also link their personal Jellyfin account and opt in to syncing progress. [Jellyfin accounts and watch sync](accounts-and-access.md#jellyfin-identities-membership-and-watch-sync)
 
-Original files play as they are, and files a browser cannot play need FFmpeg and a local output in `transcoding.outputs`: uburoom converts them itself and Jellyfin's transcoder is not used. When only the sound is the problem, or a viewer picks another audio track, the picture is copied untouched (HDR included) and only the chosen track is converted. Embedded subtitles are read from the file; external text subtitles (SRT, WebVTT, ASS) are offered as tracks and other external formats are left out. The source's key never reports anything back to Jellyfin: no play state, progress or watched marks. Collections, multiple versions of one item and intro and credit markers are not supported, and personal Jellyfin sign-in is not offered yet. With a `libraries:` list, items outside a listed library (including collections outside them) are unavailable. `npm run doctor` checks the address, key and user.
+Original files play as they are, and files a browser cannot play need FFmpeg and a local output in `transcoding.outputs`: uburoom converts them itself and Jellyfin's transcoder is not used. When only the sound is the problem, or a viewer picks another audio track, the picture is copied untouched (HDR included) and only the chosen track is converted. Embedded subtitles are read from the file; external text subtitles (SRT, WebVTT, ASS) are offered as tracks and other external formats are left out. The source's key never reports anything back to Jellyfin: no play state, progress or watched marks. Collections, multiple versions of one item and intro and credit markers are not supported. With a `libraries:` list, items outside a listed library (including collections outside them) are unavailable. `npm run doctor` checks the address, key and user.
 
 ### Folders source
 
@@ -218,7 +210,7 @@ At capacity, a conversion may wait briefly or reuse an existing compatible outpu
 
 ## Downloads
 
-`downloads:` (off by default, or Server settings → Downloads) lets admitted viewers download originals and converted Matroska copies for offline viewing. Converted copies follow `transcoding:` and count against `transcoding.max_jobs`, waiting behind live room playback; each active download counts against `server.max_connections`. Choose libraries per source id, the copies each person may hold, a server-wide upload cap, how long copies are kept and their disk budget. Prepared copies live in `<data_directory>/downloads` unless `downloads.directory` says otherwise. Details: [downloads](downloads.md).
+Turn on downloads in **Server settings → Downloads** to let members save videos for offline viewing. Downloads are off by default, and room-invite guests cannot download. Choose whether to offer original files, converted Matroska copies, or both. Converted copies follow `transcoding:` and count against `transcoding.max_jobs`, waiting behind live room playback; each active download counts against `server.max_connections`. Choose libraries per source id, the copies each person may hold, a server-wide upload cap, how long copies are kept and their disk budget. Prepared copies live in `<data_directory>/downloads` unless `downloads.directory` says otherwise. Details: [downloads](downloads.md).
 
 ## Discord (optional)
 
@@ -237,7 +229,7 @@ Set `discord.share_channel_id` to the quoted ID of a server text channel the bot
 
 In the Room section or Room settings → Viewers, **Share** shows the full invite URL with Copy invite link and Share invite… for everyone. Room leaders, hosts (including All hosts, excluding room guests) and active admins can explicitly **Publish** a preview to the configured channel, view the post or remove it. Publishing is independent of the editable Room settings permission. It sends no participant names or automatic mentions. Publishing uses current room details and checks current host/access permissions; settings changes, playback changes and people joining do not require reopening Share. Removal checks current host authority and the room's current post independently of the preview.
 
-One post shows the room name, selected movie/episode and its poster when available, Playing/Paused/Waiting status, unique viewer count and Join room. The same post updates on meaningful changes, including invite rerolls, with changes grouped at five-second intervals. Public and private rooms can be published; existing entry, guest and Plex requirements still apply. Publishing never enables guests or grants media/host access. Poster URLs serve only a bounded cached image for the currently published room/media, with no anonymous provider lookup or Plex token exposure. They stop resolving after removal, closure or a media change; Discord may retain an already fetched image.
+One post shows the room name, selected movie/episode and its poster when available, Playing/Paused/Waiting status, unique viewer count and Join room. The same post updates on meaningful changes, including invite rerolls, with changes grouped at five-second intervals. Public and private rooms can be published; the server and room entry rules still apply. Publishing never enables guests or grants media/host access. Poster URLs serve only a bounded cached image for the currently published room/media, with no anonymous provider lookup or Plex token exposure. They stop resolving after removal, closure or a media change; Discord may retain an already fetched image.
 
 Closing or resetting the room marks its post Closed and removes Join; reopening requires explicit Publish. An empty room retains publication while it remains open. Known message IDs survive a server restart and are reconciled after reconnect. Removing a post while Discord is unavailable records pending removal and reports that it has not completed. Provider failures can delay edits/removal; playback stays independent. Deleted posts are not automatically recreated. An uncertain creation response is recovered from the bot's nonce in the latest 100 channel messages when possible; if it cannot be confirmed, fresh creation stops and the host is told to check Discord, preventing automatic duplicate posts.
 
@@ -275,7 +267,7 @@ See [rooms and queues](rooms-and-queues.md) for detailed recovery, cleanup and p
 
 ## Backups and upgrades
 
-Back up the SQLite data, private `config.yaml`, TLS files and the **exact original credential-encryption key** as a matched set. Never replace the key for an existing installation; doing so makes encrypted Plex credentials unreadable.
+Use **Server settings → Backup → Download backup** if your version offers it. For a manual backup, stop uburoom first. Back up the SQLite data, private `config.yaml`, TLS files and the **exact original credential-encryption key** as a matched set. Never replace the key for an existing installation; doing so makes encrypted Plex credentials unreadable.
 
 `storage.data_directory` defaults to `data` beside the selected YAML file. The credential key must be outside the project directory; `storage.credential_key_file` selects a custom location. Platform defaults are:
 

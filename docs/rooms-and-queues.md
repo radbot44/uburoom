@@ -1,21 +1,73 @@
-# Persistent rooms and playback queues
+# Rooms and queues
 
-Uburoom persistent rooms and playback queues provide crash-resilient playback state, bounded preparation, sequential history and autoplay backed by SQLite. The room lifecycle enforces shutdown checkpoint capture, retained preload ownership, and bounded preparation and cleanup draining.
+A room has its own invite link, queue, and place in the video. Leave when you're done watching on your device. Close the room when you want to end the watch party for everyone and come back to it later.
 
 ## Room lifecycle
 
-| Action | Contract |
+| Action | What happens |
 | --- | --- |
-| Create | Commit stable UUID, name, creator and policy before success; names are not authority and may repeat |
-| Reopen | Creator/explicit host or active Admin; recheck admission, converge concurrent opens, re-resolve media, restore committed bookmark paused with fresh epochs |
-| Leave | Remove only this viewer; remaining playback follows current permissions |
-| Close | Save and end for everyone; distinct from deletion |
-| Delete | Confirm and check deletion authority; remove room/queue/history |
-| Crash/restart | Restore committed state, never streams, commands or consent; uncommitted tail may be lost |
+| Create | Starts a separate room with its own invite and settings. Two rooms can have the same name. |
+| Leave | Takes you out of the room. If the last host leaves, playback pauses unless **Continue without host** is enabled. |
+| Close | Ends playback for everyone and saves the room, queue, and current position. |
+| Reopen | The creator, an assigned host, or someone in Admin mode can reopen the saved room. The saved video returns paused. |
+| Delete | After confirmation, permanently removes the room, its queue and history, and its scheduled watch nights. |
+| Server restarts | uburoom recovers the last saved room state. A crash can lose the most recent progress. Playback initially returns paused. |
 
-Missing media/access retains the bookmark with an error and authorized retry/replacement/removal. No silent edition substitution or queue skipping. Room authority does not imply Plex access.
+If the saved video is missing or its source is unavailable, the room keeps its place. A host can retry, choose a replacement, or remove it.
 
-Empty-room retention, inactivity/capacity defaults and single-room reset are defined in [self-hosting](self-hosting.md#rooms-and-retention). Playback in progress (< 90% of duration) retains an empty room; an upcoming [watch night](self-hosting.md#watch-nights) retains its room until the event ends; completed or idle rooms without keep-when-empty or single-room protection are reclaimed during cleanup. Room retention is independent of PMS personal watch-state reporting. Closed rooms consume no active playback slot.
+### Keeping a room for next time
+
+Enable **Keep room when empty** if you want to keep returning to it. A scheduled watch night also keeps its room until the event ends. Closed rooms use no active playback slot.
+
+## Roles and permissions
+
+The room creator chooses who hosts and which controls viewers can use. By default viewers can play or pause. Hosts also get ordinary playback and queue controls. Guests always have viewer permissions, even in a room with **All hosts** enabled.
+
+- **Add hosts** lets an assigned host appoint another host. It's off by default. The leader or an active administrator can remove a host, and an assigned host can step down. Stepping down can cost you access to a closed or private room.
+- **All hosts** lets admitted members in the room use host controls. Only the room leader can switch it on or off. Turning it off restores the individual assignments. Assign a host explicitly if they need to reopen the room later.
+- **Admin mode** lets a server administrator manage a room while the mode is active. The creator still owns the room. The creator can transfer ownership to an assigned host, except on a single-room server.
+- **Continue without host** lets playback continue after the last host leaves. Viewers keep their existing controls.
+
+### Removing viewers
+
+A host with permission to remove viewers can disconnect someone from the room across all their tabs. Only the leader or an active administrator can remove another host. Nobody can remove the leader or use this control on themselves.
+
+| Person removed | What happens next |
+| --- | --- |
+| Member in a public room | Can rejoin if they still qualify for the server. |
+| Invited member in a private room | Loses the room invitation. They need a fresh invitation or the replacement room code. |
+| Room guest | Their guest session ends. The current code stops working for their account and browser. |
+
+## Queue and history
+
+**Now playing** is the current video. **Upcoming** shows what the room will play next, in order. **History** lets you return to something the room played earlier. Adding the same video twice gives it two separate places in the queue, each with its own progress.
+
+Use **Add** to put a video at the end of the queue while the current one plays. Use **Play now** to switch immediately. The interrupted video goes into history with its position saved.
+
+- The first item added to an empty timeline becomes current and starts only if Auto-play is enabled.
+- **Next** plays the first upcoming item. **Previous** restarts the current video once you're far enough into it, or returns to the previous item near the beginning.
+- **Go back to** returns to an item in history. An unfinished video resumes at the room's saved position. A completed video starts again. Items played since then go back into Upcoming in order.
+- Removing the current video lets you stop playback or advance to the next item. The discarded video stays out of history.
+- Adding a show or season queues its available episodes together. You can choose whether to include specials or episodes the room already finished. Episodes released later need to be added separately.
+- The room remembers its own progress. Clearing the visible history preserves the completion record used by **Unfinished by this room**. Personal watch-state reporting is a [separate viewer choice](accounts-and-access.md#plex-activity-and-viewer-attribution).
+
+## Autoplay
+
+The queue holds only what people add: there is no auto-queue, and nothing is generated or queued automatically. Autoplay only starts the next pending item. When an episode ends with nothing queued, the interstitial offers the show's next episode; starting that offer plays it without queueing anything after it.
+
+Autoplay is on by default. You have ten seconds to cancel before the next queued video starts.
+
+### Playback completion details
+
+Natural ending or explicit endpoint seek immediately archives the completed occurrence to history, clears the active bookmark, unloads the stream, and presents the stage interstitial. Queue edits during a countdown preserve the running countdown if the head next item is unaffected, restart the countdown if the head next item changes, and cancel it if no next item remains. Adding to an empty queue while idle at the interstitial starts the added item immediately. Pause/seek, cancellation, role/epoch change, close or an empty room invalidate the countdown. Natural ending requires current-generation decoded sequential progress (two seconds, or half-duration for clips under four seconds), a fresh near-end sample and ended evidence. Clock-at-duration or a stale ended event alone is insufficient.
+
+An authorized seek to or beyond the endpoint explicitly finishes the current occurrence through the same completion/autoplay flow, without requiring decoder readiness at the endpoint or adding watched-time credit. With no successor it archives the completed occurrence, unloads playback, and displays the interstitial with recent history and continuation offers. With autoplay disabled and a successor, it unloads and presents the upcoming item on the interstitial until an explicit selection or play action. Play at that completed interstitial selects the successor under video-selection permission or play/pause when idle; it does not restart the completed occurrence. Use Restart or history replay to watch it again.
+
+Prepare the successor under current authority, recheck fences, then atomically commit old outcome, next occurrence and bookmark. Live state adopts the committed generation. Preparation/storage failure reports an error without consuming entries, skipping media or retry loops.
+
+## Room recovery details
+
+Empty-room retention, inactivity/capacity defaults and single-room reset are defined in [self-hosting](self-hosting.md#rooms-and-retention). Playback in progress (< 90% of duration) retains an empty room; an upcoming [watch night](self-hosting.md#watch-nights) retains its room until the event ends; completed or idle rooms without keep-when-empty or single-room protection are reclaimed during cleanup. Room retention is independent of personal Plex watch-state reporting.
 
 Previously open rooms reserve recovery slots, return paused and admit original participants with fresh authorization. Auto-resume requires prior playing intent, all expected accounts back before expiry, fresh readiness and a present authorized controller; otherwise remain paused. No old stream or countdown is restored.
 
@@ -26,49 +78,6 @@ Deletion validates permission and room revision before clearing recovery reserva
 Single-room reset validates creator or active Admin authority and room revision, cancels any scheduled Discord events for the room, clears playback, live viewers/guest sessions, queue, history, invites, invite blocks, hosts, and pending host grants, turns guest access off, rerolls the invite code, and restores configured default hosts while keeping the fixed room UUID and operator/account/key identity.
 
 Verified natural completion belongs to the room once accepted: canceling its observation request or disconnecting that viewer does not cancel completion. The completion marker is committed with unloading the finished media, after the durable queue write. An aborted pre-commit attempt leaves the loaded media eligible for a later completion.
-
-## Roles and permissions
-
-Creator > host > viewer, using canonical UUIDs. Hosts inherit viewer grants; defaults give viewers play/pause and hosts ordinary controls except deletion/Add hosts. Management capabilities cannot be granted to viewers.
-
-- **Add hosts** is a host-only capability (`addHosts`), off by default. Authorized hosts can assign known accounts or exact provider subjects but cannot remove other hosts or pending grants. Removal belongs to the room leader or an active administrator; explicit hosts may relinquish their own role (`host.leave`) with a warning about lost private/closed-room access.
-- **All hosts** is persistent, reversible, and controlled only by the actual room leader (`userId === room.creatorId`)—even an administrator cannot toggle it. It makes admitted members effective hosts without creating persistent assignments. Presets preserve the mode; disabling it restores explicit roles. Private entry and reopening still require explicit assignment (`assigned()`) or active Admin authority. Relinquishing an explicit role while All hosts is active does not remove the mode-derived role.
-- **Reopen** requires explicit durable host/creator membership or active Admin, not merely effective All hosts status.
-- **Admin mode** is a server-authorized opt-in granting creator rights without changing membership/ownership. A request flag or unfinished check grants nothing; exiting removes the override.
-- **Creatorship transfer** targets an explicit assigned host; single-room mode forbids it.
-- **Without a creator/host**, playback pauses unless Continue without host permits it. This permission grants no management authority.
-- **Visibility and role changes** revoke ineligible subscriptions and pending work. Private rooms require explicit assignments even with All hosts enabled.
-
-### Removing viewers
-
-`room.kick` requires `kickParticipants` (default on for hosts, off and ineligible for viewers). Leader and self are protected; authorized hosts can remove viewers, while the room leader and active administrators can also remove hosts.
-
-Removal tears down all target tabs, reconnect reservations and active streams, and fences old viewer IDs in `room.kickedViewers` for the reconnect window (60 seconds). Host assignments are preserved. Rejoining rules depend on participant type:
-- **Ordinary admitted members** in public rooms are removed but may rejoin immediately with fresh authorization; removal is not a permanent ban.
-- **Invited members of private rooms** have their invite revoked (`DELETE FROM watch_room_invites`) and their account blocked in `watch_room_invite_blocks` (`user:<uuid>`). They cannot rejoin until re-invited or until the invite code is rerolled.
-- **Guest sessions** have their session ended immediately (`endGuestSessions`), and both their account (`user:<uuid>`) and browser marker (`device:<hash>`) are recorded in `watch_room_invite_blocks`. They cannot rejoin until a host rerolls the room invite code.
-
-## Queue and history
-
-Use a bounded flat list of concrete playable occurrences, each with its own UUID, not media ID as identity. Keep Now playing, Upcoming and History distinct.
-
-- Add appends without interrupting; the first item in an empty timeline becomes current and starts only if Auto-play is enabled.
-- Play now archives interrupted progress; Next consumes pending order. Previous restarts current after the threshold or replays prior history. Explicit replay uses a fresh occurrence.
-- Go back to restores the chosen historical point, prepending newer history/current items as fresh zero-position occurrences. Unfinished target resumes; completed target restarts. Failed authority/capacity/preparation leaves the timeline intact.
-- Reorder/remove by stable IDs and expected queue revision. Removing current requires explicit discard/stop or discard/advance, with both selection and edit authority; discarded current is not archived.
-- Bulk show/season expansion is atomic, paginated and bounded; exclude current/pending duplicates, optionally Specials and room-completed items. Never silently truncate or subscribe to future releases.
-- Bookmarks outrank personal Plex resume for the room occurrence. Room completion/history never claims every viewer watched and never enables Plex reporting.
-- History trimming/clearing preserves the compact record of completed items that "Unfinished by this room" uses.
-
-## Autoplay
-
-The queue holds only what people add: there is no auto-queue, and nothing is generated or queued automatically. Autoplay only starts the next pending item. When an episode ends with nothing queued, the interstitial offers the show's next episode; starting that offer plays it without queueing anything after it.
-
-Autoplay defaults on with a ten-second cancellable countdown. Natural ending or explicit endpoint seek immediately archives the completed occurrence to history, clears the active bookmark, unloads the stream, and presents the stage interstitial. Queue edits during a countdown preserve the running countdown if the head next item is unaffected, restart the countdown if the head next item changes, and cancel it if no next item remains. Adding to an empty queue while idle at the interstitial starts the added item immediately. Pause/seek, cancellation, role/epoch change, close or an empty room invalidate the countdown. Natural ending requires current-generation decoded sequential progress (two seconds, or half-duration for clips under four seconds), a fresh near-end sample and ended evidence. Clock-at-duration or a stale ended event alone is insufficient.
-
-An authorized seek to or beyond the endpoint explicitly finishes the current occurrence through the same completion/autoplay flow, without requiring decoder readiness at the endpoint or adding watched-time credit. With no successor it archives the completed occurrence, unloads playback, and displays the interstitial with recent history and continuation offers. With autoplay disabled and a successor, it unloads and presents the upcoming item on the interstitial until an explicit selection or play action. Play at that completed interstitial selects the successor under video-selection permission or play/pause when idle; it does not restart the completed occurrence. Use Restart or history replay to watch it again.
-
-Prepare the successor under current authority, recheck fences, then atomically commit old outcome, next occurrence, bookmark and generated successor. Live state adopts the committed generation. Preparation/storage failure reports an error without consuming entries, skipping media or retry loops.
 
 ## Persistence and concurrency
 

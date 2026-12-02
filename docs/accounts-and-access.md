@@ -1,13 +1,29 @@
-# Accounts, access and Plex reporting
+# Accounts, guests, and access
 
-Uburoom's account, administration, and access architecture enforces layered authorization across identity, admission, room roles, server operations, and Plex reporting. It combines external Discord and Plex authentication with canonical account UUIDs, unified browser sessions, invite codes with guest admission, and decoupled Plex activity tracking.
+As the server operator, open **Server settings → Access** to choose who can join. A person only needs to meet one enabled entry rule. **Everyone you admit can watch every library you share**, even if their own Plex or Jellyfin account normally sees less. Choose the shared libraries under **Server settings → Sources**.
+
+| Who are you inviting? | What to do |
+| --- | --- |
+| A friend for one room | Enable room guests on the server. An eligible host can then turn on **Allow guests** in **Room settings → Viewers** and send the link from **Share**. Guests can enter a display name if guest sign-in is optional. They stay in that room and cannot become hosts. |
+| Someone who will come back | Enable local accounts, then create one under **Server settings → Accounts**. Send that person their one-time password link privately. |
+| Members of a Plex or Jellyfin server | Select that particular media source under **Access**. Members sign in with their account on the selected service. |
+| Members of a Discord server | Set up the [Discord integration](self-hosting.md#discord-optional) and enable Discord server membership. Choose which of the bot's servers count. |
+| People with a shared server password | Enable the password entry rule and set a password. This gives server-wide guest access. Changing the password signs out guests who used the old one. |
+
+### What happens when I share a private room?
+
+A member who already qualifies for your server can use the invite to enter that room. The room remembers them. Someone outside your server can use the link only while guest entry is available. Turning off **Allow guests** closes entry to new guests. To end current guest sessions too, have an authorized host choose **Remove all guests**. Replacing the invite code on its own leaves current participants in place. [Room invites and guests](#room-invites-and-guests)
+
+### Who can change things?
+
+Room permissions decide who can control playback, edit the queue, or manage viewers. Managing the whole server requires a server operator account. To change who controls a watch party, see [room roles and permissions](rooms-and-queues.md#roles-and-permissions).
 
 ## Authorization contract
 
 | Layer | Authority |
 | --- | --- |
 | Identity | Canonical UUID plus verified provider subjects; names grant nothing |
-| Sign-in | Proves who someone is (`server/identity/`): Discord OAuth, plex.tv PIN, operator-made local accounts; each offered only for a rule that needs it |
+| Sign-in | Proves who someone is (`server/identity/`): Discord OAuth, plex.tv PIN, Jellyfin server sign-in, operator-made local accounts; each offered only for a rule that needs it |
 | Room invite | One code per room; reaches private rooms and admits guests where the room allows them; never a role or Admin mode |
 | Admission | `server/admission/` only: any one entry rule (Discord server, source members, server password, local accounts, room invite) and verified Activity context |
 | Media | Admitted: every library of every source, through the source's own credential |
@@ -30,7 +46,7 @@ Recheck authority around awaited work across sockets, catalogs, artwork, caption
 - One canonical UUID per account, seeded at first sign-in. Provider refresh, linking, or unlinking preserves the UUID; verified account merging keeps the surviving account's display name. Cosmetic rename operations do not invalidate sessions or sign users out.
 - Display names are normalized, trimmed plain text, 1–80 Unicode characters (NFC), without control or invisible characters (`/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u`). Duplicate names are allowed; directory search and member listings append a short account discriminator (`· Account ` + `userId.slice(0, 8)`) when names collide. Names and email addresses never prove identity or grant authority.
 - Discovery creates no accounts. `signedInAt: null` indicates an account that has never authenticated (such as a pending assigned placeholder); `0` indicates a known account from historical records with an unknown sign-in timestamp. Placeholders are never treated as authenticated users.
-- Authentication relies on configured external providers (Discord and Plex) and on [local accounts](#local-accounts) the operator creates. Owner name-lock rules remain deferred.
+- Authentication relies on configured providers (Discord, Plex, and eligible Jellyfin servers) and on [local accounts](#local-accounts) the operator creates. Owner name-lock rules remain deferred.
 
 ## Local accounts
 
@@ -86,13 +102,13 @@ List exact identities in `operator.identities` (`'discord:<id>'`, `'plex:<id>'`,
 
 The reusable server check is `isServerOperator(registry, config, userId)` in `server/operator-policy.js`. Call it with the canonical UUID from a current authenticated server session and recheck after awaited work before an administration mutation. It reads current verified registry identities, so unlinking the configured identity removes that authority unless the other configured identity still matches. Existing owner Admin account matching retains its current authorization. The browser Account dialog uses the server-derived `serverOperator` capability to show **Server settings**, independently of Admin mode; Activity does not expose this entry.
 
-`GET /api/operator/settings` uses the authenticated browser session and returns `401` without a valid session or `403` for a nonoperator. Its noncacheable response has `source: 'running'` and an allowlisted `settings` object covering access policy, room limits/default permissions, directory visibility and transcoding policy/quality choices. It reads the running configuration, not pending YAML edits. Credentials, passwords, provider/account IDs, endpoints and paths are excluded. Session validity and operator authority are rechecked after persistence waits. Playback admission remains independent; no restart/recovery controls are implemented.
+`GET /api/operator/settings` uses the authenticated browser session and returns `401` without a valid session or `403` for a nonoperator. Its noncacheable response has `source: 'running'` and an allowlisted `settings` object covering access policy, room limits/default permissions, directory visibility and transcoding policy/quality choices. It reads the running configuration, not pending YAML edits. Credentials, passwords, provider/account IDs, endpoints and paths are excluded. Session validity and operator authority are rechecked after persistence waits. Playback admission is checked separately.
 
 Internal YAML persistence uses `createConfigEditor(selectedPath)` in `server/config-editor.js`; omitted paths use the existing `--config` selection. `read()` returns a file revision and nonsecret settings (`source: 'file'`); `readEditable()` limits this to editable dotted YAML keys plus non-secret access context (`sources`, `discordConfigured`, `publicWeb`, and `operatorSignIn` coverage). `save({revision, changes})` accepts only the allowlist for access entry rules (`access.discord_server`, `access.source_members`, `access.accounts`, `access.password`, `guests.enabled`, `discord.excluded_guild_ids`, plus write-only `secrets.server_password`), room capacity/default permissions, directory visibility and transcoding. `secrets.server_password` is never returned by `read()` or `readEditable()` and is cleared automatically when `access.password` is turned off. Single-room mode, retention/history deletion, operator identities, provider credentials, connections and paths are excluded. The complete file is validated relative to its directory; YAML comments and unrelated values are retained, though formatting and replaced-list comment placement can change. Saving leaves running settings unchanged and requires a later explicit restart.
 
 `GET /api/operator/settings/saved` returns saved editable settings (including defaults) and their file revision. `POST` to the same endpoint accepts `{revision, changes}` using the current operator session and existing origin/CSRF protection, with no additional authentication flow. The startup-selected path is fixed server-side; client paths are rejected. Stale revisions return `409 CONFIG_CONFLICT`. Authorization is rechecked after queueing and immediately before replacement. Success returns `{ok: true, restartRequired: true}`, without restarting or exposing backup paths. The audit event records the canonical actor UUID and submitted setting names only. YAML replacement and audit persistence are separate: a crash can leave a missing audit event; audit failure after saving returns `503` with `saved: true` and `restartRequired: true` rather than claiming the file was unchanged.
 
-The browser panel groups editable fields into Rooms, Access, Directory and Transcoding (alongside immediate-save Sources and Accounts tabs). Save submits changed fields only; Cancel discards the draft, while Escape/backdrop preserve unsaved edits. On conflict, Review latest retains the draft and requires an explicit saved/draft choice for overlapping fields. A saved-but-audit-unconfirmed response is shown as saved with a warning. Settings require a later manual restart; the panel does not restart uburoom.
+The browser panel includes Rooms, Access, Directory, Transcoding, Sources, Accounts, Downloads, and Backup. Save submits changed fields only; Cancel discards the draft, while Escape/backdrop preserve unsaved edits. On conflict, Review latest retains the draft and requires an explicit saved/draft choice for overlapping fields. A saved-but-audit-unconfirmed response is shown as saved with a warning. When a saved change requires a restart, use the restart button if available or restart the server with its launcher.
 
 Saves are serialized within the process, retain a verified backup in a protected `.uburoom-config-*/original.yaml` directory beside the selected file, and verify staged bytes before same-filesystem rename. Windows preserves owner/group/access rules with inheritance frozen; Unix preserves ownership and tightens access to the owner's prior read/write bits. Linked configuration files are refused. Errors omit source contents/paths. Content, metadata and Windows access rules are rechecked before replacement, but an external editor can still race the final check/rename; this is not a cross-process lock or a power-loss durability guarantee. Unsupported replacement fails without a delete/copy fallback. Protected backups may remain after a failed save or interrupted process; treat them as secret-bearing files. Restoring YAML cannot restore already-deleted application data.
 
@@ -115,10 +131,7 @@ Callback and preview proofs expire, bind to their originating browser/account an
 
 ## Backup and state retention
 
-Operational backup and restoration procedures are defined in [retaining state](upgrading.md#retaining-state). To ensure state continuity across updates and migrations:
-- Stop and flush the installation or take a consistent SQLite online snapshot before copying.
-- Copy the matching private configuration file and exact original 32-byte credential key, preserving file permissions and any separately stored TLS material. Never copy a live SQLite database as an ordinary file while writes are pending.
-- Restore into a clean directory with compatible code and verified paths. Missing keys prevent startup; mismatched keys fail authenticated decryption and are never replaced automatically. Rollback across state changes requires the matched database, configuration, and credential key set, discarding any state changes made after the snapshot.
+To keep accounts, room assignments, linked sign-ins, and watch history when you move a server, restore the account database together with its original encryption key and configuration. The [backup and upgrade guide](upgrading.md#retaining-state) covers the Backup button, manual copies, and restoring on a clean installation.
 
 ## Discord Activity and browser handoff
 
@@ -158,7 +171,7 @@ Configuration options for invites and guests are in [self-hosting](self-hosting.
 
 ### Server tiers and trusted members
 
-Server-wide standing is organized into four tiers: operator > admins > trusted > members (`RoomPolicy.serverTier`). Admins are configured via `rooms.admin_identities` (`'discord:<id>'`, `'plex:<id>'`, `'local:<subject>'`, `'jellyfin:<server id>:<user id>'`) as well as `rooms.admin_discord_ids`, `rooms.admin_plex_ids`, and `rooms.admin_discord_role_ids`. The trusted tier sits between admins and members, configured via `rooms.trusted_identities`, `rooms.trusted_discord_ids`, `rooms.trusted_plex_ids`, and `rooms.trusted_discord_role_ids`. Both match only verified identities and trusted grants no Admin mode, room rights or server admission; its designated function is qualifying users to allow guests under `guests.issuers`. Fixed single-room leadership (`rooms.single_room: true`) supports `rooms.single_room_leader` (or `operator.identities` when `rooms.single_room_leader` / `rooms.single_room_leader_plex_id` / `discord.owner_id` are unset).
+Server-wide standing is organized into four tiers: operator > admins > trusted > members (`RoomPolicy.serverTier`). Admins are configured via `rooms.admin_identities` (`'discord:<id>'`, `'plex:<id>'`, `'local:<subject>'`, `'jellyfin:<server id>:<user id>'`) as well as `rooms.admin_discord_ids`, `rooms.admin_plex_ids`, and `rooms.admin_discord_role_ids`. The trusted tier sits between admins and members, configured via `rooms.trusted_identities`, `rooms.trusted_discord_ids`, `rooms.trusted_plex_ids`, and `rooms.trusted_discord_role_ids`. Both match only verified identities and trusted grants no Admin mode, room rights or server admission; it counts toward the thresholds for allowing guests (`guests.issuers`) and scheduling watch nights (`events.schedulers`). Fixed single-room leadership (`rooms.single_room: true`) supports `rooms.single_room_leader` (or `operator.identities` when `rooms.single_room_leader` / `rooms.single_room_leader_plex_id` / `discord.owner_id` are unset).
 
 ### Room invite architecture
 
