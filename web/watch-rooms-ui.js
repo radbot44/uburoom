@@ -509,12 +509,6 @@ function mount({
       button.title = button.getAttribute('aria-label');
     }
   }
-  new MutationObserver(() => {
-    if ($('options-panel').classList.contains('section-collapsed')) {
-      for (const view of rosterViews) view.frame.classList.remove('expanded');
-      updateRosterSize();
-    }
-  }).observe($('options-panel'), { attributes: true, attributeFilter: ['class'] });
   async function confirmHostAddition(name, value) {
     return (
       (value.roomRole || value.role) !== 'host' ||

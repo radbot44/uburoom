@@ -12,30 +12,6 @@ export function mount(host, deps) {
     ['queue', 'Queue', 'queue-panel'],
     ['media', 'Media', 'library-panel'],
   ];
-  // Collapse the shared panels without rebuilding their live controls.
-  const sectionToggles = sections.map(([key, , id]) => {
-    const panel = $(id),
-      heading = panel.querySelector('h2');
-    let button = heading.querySelector('.section-toggle');
-    if (!button) {
-      button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'section-toggle';
-      button.id = key + '-collapse';
-      button.append(...heading.childNodes, uburoomIcons.icon(document, 'chevron'));
-      heading.append(button);
-    }
-    button.setAttribute(
-      'aria-controls',
-      key === 'room' ? 'options-content' : key === 'media' ? 'library-content' : 'queue-body',
-    );
-    button.addEventListener('click', () => {
-      if (store.player.layout === 'phone') return;
-      panel.classList.toggle('section-collapsed');
-      updateSectionTabs();
-    });
-    return { panel, button };
-  });
   let mobileSection;
   const sectionTabs = $('section-tabs') || document.createElement('nav');
   if (!sectionTabs.parentElement) {
@@ -75,10 +51,6 @@ export function mount(host, deps) {
       mobileSection = store.room.state?.durable || store.identity.directRoomEntry ? 'room' : 'media';
     if (mobileSection === 'queue' && store.room.state && !store.room.state.durable) mobileSection = 'media';
     sectionTabs.hidden = !mobile;
-    for (const { panel, button } of sectionToggles) {
-      button.disabled = mobile;
-      button.setAttribute('aria-expanded', String(mobile || !panel.classList.contains('section-collapsed')));
-    }
     for (const [key, , id] of sections) {
       const panel = $(id),
         tab = $('section-tab-' + key),

@@ -35,7 +35,7 @@ Keep action, selection, navigation and status distinct. Reuse established except
 - **Switch pill:** the compact switch for toolbars where a full switch row does not fit, made by the one shared helper (`switchPill()`). State shows in the switch alone; hover changes the surface; disabled dims the whole pill and gives the reason as tooltip; read-only shows the switch at full strength without hover; focus rings the whole pill.
 - **Targets:** every interactive control is at least the shared minimum target size, and sign-in actions use the larger entry size. Approved exceptions: the viewer sync badge in the roster; the compact account-bar identity, Admin mode, library filter chip and toast action controls; and inline titles and row action buttons on queue timeline rows. Range sliders keep their slim visual track inside a full-height hit area.
 - **Shared classes:** primary, quiet, icon, destructive and title-bar buttons; the standard control, switch row, form checkbox, dialog footer and panel header. Use these instead of recreating their sizing in feature CSS; the gallery shows each.
-- **Accents:** the primary accent (orange) marks primary actions, active states and Now Playing. The secondary accent (pink) is reserved for continuation offers.
+- **Accents:** the primary accent (orange) marks primary actions, active states and Now Playing. The secondary accent (pink) marks section heading icons and continuation offers.
 
 ### Typography
 
@@ -61,7 +61,7 @@ See [approved screen behavior](ui-behavior.md#watch-nights) for this feature's a
 
 ## 4. Panels and navigation
 
-- **Section headings:** each panel heading has a solid primary-accent badge with dark artwork (Room `armchair-2`, Queue `player-track-next`, Media `video`), with the minimize chevron right after the title. When the room name and the header actions do not fit on one line, the actions wrap below and the name keeps the first line, truncating only beyond it.
+- **Section headings:** each panel heading leads with a plain `--secondary` stroked icon with no badge background or extra padding (Room `armchair-2`, Queue `player-track-next`, Media `video`). Sections are not collapsible and carry no chevron. When the room name and the header actions do not fit on one line, the actions wrap below and the name keeps the first line, truncating only beyond it.
 - **Room panel:** header actions, the viewer list and the room buttons; no permission controls (those are in Room settings → Permissions only). An action the person cannot use is shown disabled with its reason as tooltip; actions the server does not offer at all stay hidden.
 - **Queue header:** one row: the title, "N up next" in muted text, then Upload (a grey `watch-header-control`) and the Auto-play switch pill at the end. The pill keeps its label; the actions wrap below the title when the queue is too narrow.
 - **Room URLs:** rooms use path slugs (`/room/<slug>`). The default name "Room <word>" gives a one-word slug; custom names give hyphenated slugs with numeric suffixes for collisions. Single-room mode and the lobby live at the root, and `/watch` redirects there or to the active room. An authorized room link renders straight into the room with no lobby flash; signed-out visits show sign-in and keep the destination; closed event rooms show Waiting for host.

@@ -1,28 +1,5 @@
 /* Playback queue and history. Owned by web/watch-queue-ui.js. */
 @layer components {
-  :is(.watch-panel-symbol, .room-symbol, .media-symbol, .queue-symbol) {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    min-height: 40px;
-    border-radius: var(--watch-control-radius);
-    background: var(--primary);
-    color: var(--on-primary);
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-    box-sizing: border-box;
-  }
-  :is(.watch-panel-symbol, .room-symbol, .media-symbol, .queue-symbol) svg {
-    width: 24px;
-    height: 24px;
-    stroke: currentColor;
-    fill: none;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    display: block;
-  }
   .queue-dialog label:not(.watch-switch-label) {
     display: block;
     margin: var(--space-16) 0;
@@ -125,9 +102,6 @@
   .queue-heading {
     gap: var(--watch-control-gap);
     min-width: 0;
-  }
-  .queue-heading > svg {
-    color: var(--accent-text);
   }
   /* Stays beside the title when Upload and Auto-play wrap to their own line. */
   .queue-up-next {

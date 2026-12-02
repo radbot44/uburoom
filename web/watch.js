@@ -206,7 +206,6 @@ for (const pair of [
   ['drawer-close', 'close'],
   ['server-settings-open', 'adjustments-horizontal'],
   ['browser-symbol', 'open'],
-  ['options-chevron', 'chevron'],
   ['skip-marker-icon', 'player-track-next'],
 ])
   glyph(...pair);

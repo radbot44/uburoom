@@ -970,10 +970,7 @@ async function main(name) {
     await until(context, 'document.querySelector(".library-count").textContent.includes("125")', 'year filter');
     await evaluate(context, 'document.querySelector(".library-filter-chip").click()');
     await until(context, 'document.querySelector(".library-count").textContent.includes("250")', 'remove filter');
-    await evaluate(
-      context,
-      'document.getElementById("library-filters-toggle").click();document.getElementById("options-collapse").click()',
-    );
+    await evaluate(context, 'document.getElementById("library-filters-toggle").click()');
     failNext = true;
     await evaluate(context, 'search.value="Temporary failure";search.dispatchEvent(new Event("input"))');
     await until(
@@ -1134,7 +1131,7 @@ async function main(name) {
       act.pressUntil('.library-home-card[data-tab=library]', 'document.querySelectorAll(".library-tile").length===48'),
       'Activity library',
     );
-    await evaluate(activity, act.openDrawer() + ';document.getElementById("options-collapse").click()');
+    await evaluate(activity, act.openDrawer());
     assert.equal(
       await evaluate(
         activity,

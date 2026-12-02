@@ -93,13 +93,6 @@
   body[data-layout='phone'] .ending-summary {
     display: none;
   }
-  body:not([data-layout='phone']) .options-panel.section-collapsed .options-content,
-  body:not([data-layout='phone']) .queue-panel.section-collapsed .queue-body,
-  body:not([data-layout='phone'])
-    .library-panel.section-collapsed
-    :is(.library-content, .library-header-right, .library-header-left > :not(h2)) {
-    display: none;
-  }
   /* Room tasks: discovery, current room and persistent management. */
   .outside-room .join-playback,
   .outside-room .timeline-row,

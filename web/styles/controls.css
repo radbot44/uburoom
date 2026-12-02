@@ -501,10 +501,6 @@
     background: var(--hover);
     color: var(--text);
   }
-  .watch-panel-heading .room-symbol .oomark-icon {
-    width: 22px;
-    height: 20px;
-  }
   :is(.watch-header-control, .options-panel .watch-header-control) {
     background: var(--elevated);
     color: var(--muted);
@@ -809,8 +805,7 @@
   .tracks-dialog input.watch-switch:checked {
     background: transparent;
   }
-  #library-panel :is(.watch-control, .watch-segmented .group-button) > svg,
-  #library-panel #media-symbol svg {
+  #library-panel :is(.watch-control, .watch-segmented .group-button) > svg {
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
   }
@@ -846,8 +841,7 @@
       display: none;
     }
   }
-  .queue-content :is(.queue-heading, .watch-control) > svg,
-  .queue-content .queue-symbol > svg {
+  .queue-content .watch-control > svg {
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
   }

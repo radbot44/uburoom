@@ -1,4 +1,4 @@
-/* Section panel chrome: headings, toolbars and collapse toggles of the Room, Queue and Media panels. Owned by web/watch/layout.js. */
+/* Section panel chrome: headings and toolbars of the Room, Queue and Media panels. Owned by web/watch/layout.js. */
 @layer components {
   .account,
   .account-actions,
@@ -7,26 +7,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-12);
-  }
-  .section-toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--space-8);
-    background: none;
-    padding: 0;
-    color: inherit;
-    font-weight: inherit;
-    text-align: left;
-    min-height: 36px;
-  }
-  .section-toggle svg {
-    width: 18px;
-    height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .library-header {
     display: flex;

@@ -142,7 +142,7 @@ async function main() {
       assert.equal(await run('getComputedStyle(document.getElementById("library-heading")).fontSize'), '24px');
       assert.equal(
         await run(
-          '(()=>{const a=document.getElementById("media-symbol").getBoundingClientRect(),b=document.getElementById("library-heading").querySelector(".section-toggle>span:last-of-type").getBoundingClientRect();return Math.round(b.left-a.right)})()',
+          '(()=>{const a=document.getElementById("media-symbol").getBoundingClientRect(),b=document.getElementById("library-heading").querySelector(".watch-panel-title").getBoundingClientRect();return Math.round(b.left-a.right)})()',
         ),
         8,
       );
@@ -240,18 +240,17 @@ async function main() {
       await run(
         'document.querySelector(".library-views [data-view=cards]").click();document.getElementById("library-panel").scrollIntoView({block:"start"})',
       );
-      await run('document.getElementById("media-collapse").click()');
+      assert.equal(
+        await run('document.querySelectorAll(".section-toggle").length'),
+        0,
+        'Section headings are not collapsible',
+      );
       assert.equal(
         await run(
-          'document.getElementById("library-panel").classList.contains("section-collapsed") && getComputedStyle(document.getElementById("library-content")).display==="none"',
+          '(()=>{const probe=document.body.appendChild(document.createElement("i"));probe.style.color="var(--secondary)";const secondary=getComputedStyle(probe).color;probe.remove();return ["media-symbol","room-symbol","queue-symbol"].every(id=>{const sym=document.getElementById(id),svg=sym?.querySelector("svg"),ss=sym&&getComputedStyle(sym),sr=sym?.getBoundingClientRect(),vr=svg?.getBoundingClientRect();return sym&&svg&&ss.backgroundColor==="rgba(0, 0, 0, 0)"&&ss.paddingTop==="0px"&&ss.paddingRight==="0px"&&ss.paddingBottom==="0px"&&ss.paddingLeft==="0px"&&Math.round(sr.width)===24&&Math.round(sr.height)===24&&Math.round(vr.width)===24&&Math.round(vr.height)===24&&getComputedStyle(svg).stroke===secondary})})()',
         ),
         true,
-        'Media collapse preserves panel behavior',
-      );
-      await run('document.getElementById("media-collapse").click()');
-      assert.equal(
-        await run('!document.getElementById("library-panel").classList.contains("section-collapsed")'),
-        true,
+        'Section heading icons use plain --secondary stroked SVGs with no badge background or extra padding',
       );
       await shot('desktop');
       await run('document.getElementById("theme-toggle").click()');
