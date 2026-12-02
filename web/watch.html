@@ -1672,13 +1672,20 @@
                       tabindex="0"
                       aria-label="Viewers"
                     ></div>
-                    <button
-                      id="room-participants-less"
-                      class="quiet watch-control room-roster-less"
-                      type="button"
-                      hidden
-                    >
-                      Show less
+                    <button id="room-participants-less" class="room-roster-less" type="button" hidden>
+                      <span>Show less</span
+                      ><svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                        data-tabler-icon="chevron-down"
+                      >
+                        <use href="#icon-chevron-down"></use>
+                      </svg>
                     </button>
                   </div>
                 </section>
@@ -1736,7 +1743,20 @@
                     data-tabler-icon="tools"
                   >
                     <use href="#icon-tools"></use></svg
-                  ><span class="watch-control-label">Tools</span>
+                  ><span class="watch-control-label">Tools</span
+                  ><svg
+                    class="room-tools-chevron"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    data-tabler-icon="chevron-down"
+                  >
+                    <use href="#icon-chevron-down"></use>
+                  </svg>
                 </button>
                 <div id="room-tools-menu" class="room-tools-menu" popover="auto" role="menu" aria-label="Room tools">
                   <button

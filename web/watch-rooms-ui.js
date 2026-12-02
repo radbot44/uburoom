@@ -244,12 +244,13 @@ function mount({
     }
   }
 
-  function renderTelemetryCard(person, anchorBtn, roomState) {
+  function renderTelemetryCard(person, anchorBtn, roomState, inSettings = false) {
     if (!person || !anchorBtn) {
       closeTelemetryCard();
       return;
     }
     const wasFocusedInCard = !!telemetryCardElement?.contains(document.activeElement);
+    const focusedActionId = wasFocusedInCard ? document.activeElement?.id : null;
     const isOpening = !telemetryCardElement || activeTelemetryPersonId !== person.id;
     activeTelemetryPersonId = person.id;
     activeTelemetryAnchor = anchorBtn;
@@ -262,7 +263,7 @@ function mount({
       card.className = 'viewer-telemetry-card';
       card.setAttribute('role', 'dialog');
     }
-    card.setAttribute('aria-label', 'Telemetry for ' + person.name);
+    card.setAttribute('aria-label', 'Viewer info for ' + person.name);
 
     let header = card.querySelector('.telemetry-card-header');
     let closeBtn = header?.querySelector('.telemetry-card-close');
@@ -283,7 +284,7 @@ function mount({
       closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'icon-button telemetry-card-close';
-      closeBtn.setAttribute('aria-label', 'Close telemetry card');
+      closeBtn.setAttribute('aria-label', 'Close viewer info');
       closeBtn.append(uburoomIcons.icon(document, 'close'));
       closeBtn.addEventListener('click', event => {
         event.stopPropagation();
@@ -374,6 +375,57 @@ function mount({
       });
     }
 
+    const self = roomState?.actorId || getMe()?.account?.id;
+    const caps = roomState?.capabilities || {};
+    const canKickHosts = (roomState?.roomRole || roomState?.role) === 'creator' || !!getMe()?.adminMode;
+    const controlsDisabled = rosterBusy || (inSettings && busy);
+    const allowed =
+      !inSettings &&
+      person.role !== 'creator' &&
+      !person.passGuest &&
+      (person.explicitHost ? person.id === self || caps.manageHosts : caps.addHosts);
+    const kickable =
+      !inSettings &&
+      !!caps.kickParticipants &&
+      person.present &&
+      person.id !== self &&
+      person.role !== 'creator' &&
+      (person.role !== 'host' || canKickHosts);
+    if (allowed || kickable) {
+      const actions = node('div', card, undefined, 'viewer-info-actions');
+      if (allowed) {
+        const label = person.pending
+          ? 'Remove assignment'
+          : person.explicitHost
+            ? person.id === self
+              ? 'Give up host role'
+              : 'Remove host'
+            : 'Make host';
+        const hostBtn = controls.button(document, {
+          label,
+          icon: person.explicitHost ? 'user' : 'host',
+          responsive: false,
+          disabled: controlsDisabled,
+          action: () => void personAction(person, roomState, inSettings, false, anchorBtn),
+        });
+        hostBtn.id = 'viewer-info-host-action';
+        hostBtn.classList.add('viewer-info-action');
+        actions.append(hostBtn);
+      }
+      if (kickable) {
+        const kickBtn = node('button', actions, undefined, 'danger-button viewer-info-action viewer-info-kick');
+        kickBtn.id = 'viewer-info-kick-action';
+        kickBtn.type = 'button';
+        kickBtn.disabled = controlsDisabled;
+        kickBtn.setAttribute('aria-label', 'Kick ' + person.name);
+        kickBtn.title = 'Kick ' + person.name;
+        kickBtn.append(uburoomIcons.icon(document, 'karate'), document.createTextNode('Kick'));
+        kickBtn.addEventListener('click', () => {
+          void personAction(person, roomState, inSettings, true, $('room-people-open'));
+        });
+      }
+    }
+
     const modal = anchorBtn.closest('dialog[open]');
     const hostParent = modal || document.fullscreenElement || document.body;
     if (card.parentNode !== hostParent) hostParent.append(card);
@@ -392,10 +444,20 @@ function mount({
     card.style.setProperty('--y', Math.round(top) + 'px');
     card.onkeydown = event => {
       if (event.key !== 'Tab') return;
+      const focusables = [...card.querySelectorAll('button:not(:disabled)')];
+      if (!focusables.length) return;
       event.preventDefault();
-      closeBtn.focus();
+      const index = focusables.indexOf(document.activeElement);
+      const next = event.shiftKey
+        ? focusables[(index <= 0 ? focusables.length : index) - 1]
+        : focusables[(index + 1) % focusables.length];
+      next.focus();
     };
-    if (isOpening || wasFocusedInCard) closeBtn.focus({ preventScroll: true });
+    if (isOpening) closeBtn.focus({ preventScroll: true });
+    else if (wasFocusedInCard) {
+      const nextTarget = (focusedActionId && card.querySelector('#' + CSS.escape(focusedActionId))) || closeBtn;
+      nextTarget.focus({ preventScroll: true });
+    }
   }
 
   document.addEventListener('keydown', event => {
@@ -710,12 +772,10 @@ function mount({
   function renderPeople(roster, people, value, inSettings = false) {
     const self = value.actorId || getMe()?.account?.id,
       caps = value.capabilities || {};
-    const canHost = !!(
-      caps.addHosts ||
-      caps.manageHosts ||
-      people.some(person => person.id === self && person.explicitHost)
-    );
-    const canKick = !!caps.kickParticipants,
+    const canHost =
+      inSettings &&
+      !!(caps.addHosts || caps.manageHosts || people.some(person => person.id === self && person.explicitHost));
+    const canKick = inSettings && !!caps.kickParticipants,
       canKickHosts = (value.roomRole || value.role) === 'creator' || !!getMe()?.adminMode;
     const peopleView = people.map(p => {
       const sq = p.syncQuality;
@@ -816,10 +876,12 @@ function mount({
         const personId = String(person.id);
         if (row.dataset.personId !== personId) row.dataset.personId = personId;
         const allowed =
+          inSettings &&
           person.role !== 'creator' &&
           !person.passGuest &&
           (person.explicitHost ? person.id === self || caps.manageHosts : caps.addHosts);
         const kickable =
+          inSettings &&
           canKick &&
           person.present &&
           person.id !== self &&
@@ -958,7 +1020,7 @@ function mount({
             quality.addEventListener('click', event => {
               event.stopPropagation();
               if (activeTelemetryPersonId === entry.item.id) closeTelemetryCard();
-              else renderTelemetryCard(entry.item, quality, refs.value);
+              else renderTelemetryCard(entry.item, quality, refs.value, inSettings);
             });
             refs.nameCell.after(quality);
             refs.qualityBtn = quality;
@@ -1041,14 +1103,20 @@ function mount({
           const quality = refs.qualityBtn;
           if (quality) {
             queueMicrotask(() => {
-              if (activeTelemetryPersonId === person.id) renderTelemetryCard(person, quality, value);
+              if (activeTelemetryPersonId === person.id) renderTelemetryCard(person, quality, value, inSettings);
             });
           }
         }
       },
     });
+    if (
+      activeTelemetryPersonId &&
+      activeTelemetryRoster === roster &&
+      !displayedPeople.some(person => person.id === activeTelemetryPersonId)
+    ) {
+      closeTelemetryCard();
+    }
     if (!inSettings) {
-      roster.dataset.columns = sortedPeople.length > 5 ? '2' : '1';
       const rowCount =
         sortedPeople.length <= 5
           ? Math.max(1, sortedPeople.length)

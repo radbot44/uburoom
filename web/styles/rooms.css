@@ -567,6 +567,37 @@
     left: var(--x);
     top: var(--y);
   }
+  .viewer-info-actions {
+    margin-top: var(--space-10);
+    padding-top: var(--space-10);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+  }
+  .viewer-info-action {
+    flex: 1 1 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-6);
+    height: var(--watch-control-height);
+    min-height: var(--watch-control-height);
+    padding: 0 var(--space-10);
+    border-radius: var(--watch-control-radius);
+    font-size: var(--font-size-14);
+    white-space: nowrap;
+  }
+  .viewer-info-action svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
   .telemetry-card-header {
     display: flex;
     align-items: center;
@@ -1013,7 +1044,7 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--watch-control-height);
-    padding: 0 var(--space-8);
+    padding: 0 var(--space-4);
     border: 0;
     border-radius: var(--radius-8);
     background: transparent;
@@ -1032,6 +1063,27 @@
   .room-viewer-count:disabled {
     opacity: 1;
     cursor: default;
+  }
+  #options-panel .room-tools-btn[aria-expanded='true'] {
+    background: var(--primary);
+    color: var(--on-primary);
+  }
+  #options-panel .room-tools-btn[aria-expanded='true']:hover:not(:disabled) {
+    background: var(--primary-hover);
+    color: var(--on-primary);
+  }
+  .room-tools-btn .room-tools-chevron {
+    width: var(--space-16);
+    height: var(--space-16);
+    margin-inline-start: calc(-1 * var(--space-4));
+  }
+  .room-tools-btn[aria-expanded='true'] .room-tools-chevron {
+    rotate: 180deg;
+  }
+  @container (max-width: 350px) {
+    .room-tools-btn .room-tools-chevron {
+      display: none;
+    }
   }
   .room-tools-menu {
     position: fixed;
@@ -1103,18 +1155,16 @@
     opacity: 1;
   }
   .room-participants {
+    --role-column: 28px;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(var(--roster-rows, 1), var(--room-row-height, 44px));
+    grid-auto-flow: column;
     gap: 0 var(--space-12);
     height: auto;
     max-height: none;
     overflow: visible;
     box-sizing: border-box;
-  }
-  .room-participants[data-columns='2'] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(var(--roster-rows, 5), var(--room-row-height, 44px));
-    grid-auto-flow: column;
   }
   .room-participants .room-person {
     box-sizing: border-box;
@@ -1143,8 +1193,35 @@
   }
   .room-panel-roster-frame .room-roster-less {
     display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-4);
     width: fit-content;
-    margin: var(--space-8) auto 0;
+    min-height: 32px;
+    margin: var(--space-6) auto 0;
+    padding: var(--space-4) var(--space-10);
+    border: 0;
+    border-radius: var(--radius-8);
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--font-size-14);
+    font-weight: 500;
+  }
+  .room-panel-roster-frame .room-roster-less:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .room-panel-roster-frame .room-roster-less svg {
+    width: var(--space-16);
+    height: var(--space-16);
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    rotate: 180deg;
   }
   /* One shared role/host slot; kick cells exist only for actionable targets. */
   :is(.options-panel, .room-settings-dialog) .room-host-action {
