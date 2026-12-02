@@ -26,6 +26,15 @@ test('computer-only invites never produce a QR, including normalized loopback al
   assert.notEqual(image('example'), image('rerolled'));
 });
 
+test('invite reach hints distinguish DNS names from private IP literals', () => {
+  const hint = host => invitePresentation('https://' + host + '/join/example').networkHint;
+  for (const host of ['features.example.org', '10.watch.example.org'])
+    assert.equal(hint(host), hint('watch.example.org'), host);
+  for (const host of ['192.168.1.2', '[fd00::2]', 'media.local', 'media'])
+    assert.match(hint(host), /same network/, host);
+  assert.doesNotMatch(hint('watch.example.org'), /same network/);
+});
+
 function fixture(t) {
   const registry = new Accounts(undefined, credentialVault());
   const guests = new Set();

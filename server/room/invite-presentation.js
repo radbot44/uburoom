@@ -30,7 +30,7 @@ function invitePresentation(url) {
   }
   const networkHint = host.endsWith('.ts.net')
     ? 'Use the same Tailscale network unless the host enabled public access with Funnel.'
-    : isLocalAddress(host) || host.endsWith('.local') || (!family && !host.includes('.'))
+    : (family && isLocalAddress(host)) || host.endsWith('.local') || (!family && !host.includes('.'))
       ? 'Use a device on the same network as the server.'
       : 'Use a device that can reach this server address.';
   return { inviteQr: previousImage, networkHint };

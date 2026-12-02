@@ -75,7 +75,7 @@ function setError(name, message) {
 
 class SessionEnded extends Error {}
 /** A setup API call: JSON in and out. An ended setup session goes back to the code, then returns here. */
-async function api(path, data) {
+async function api(path, data, { recoverSession = true } = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -88,7 +88,7 @@ async function api(path, data) {
     throw new Error('uburoom didn’t answer. Check that the uburoom window is still open.');
   }
   const value = await response.json().catch(() => ({}));
-  if (response.status === 401 && value.code === 'session') {
+  if (recoverSession && response.status === 401 && value.code === 'session') {
     sessionReady = false;
     if (current !== 'code') resume = current;
     stopPolls();
@@ -347,7 +347,7 @@ let sharingRequest = 0;
 async function loadSharing() {
   const request = ++sharingRequest;
   const [catalog, access] = await Promise.all([api('/setup/api/sources'), api('/setup/api/access')]);
-  if (request !== sharingRequest) return;
+  if (request !== sharingRequest || current !== 'check') return;
   sharingDetails.clear();
   const update = () =>
     renderSharing({
@@ -359,16 +359,16 @@ async function loadSharing() {
         .map(server => server.name),
     });
   update();
-  await Promise.all(
-    catalog.sources
-      .filter(source => source.selectLibraries)
-      .map(async source => {
-        const result = await api('/setup/api/sources/details?id=' + encodeURIComponent(source.id)).catch(() => ({}));
+  // Names can arrive after Finish becomes available or after setup has already ended.
+  for (const source of catalog.sources.filter(source => source.selectLibraries)) {
+    void api('/setup/api/sources/details?id=' + encodeURIComponent(source.id), undefined, { recoverSession: false })
+      .catch(() => ({}))
+      .then(result => {
         if (request !== sharingRequest || current !== 'check') return;
         sharingDetails.set(source.id, result);
         update();
-      }),
-  );
+      });
+  }
 }
 const libraries = count => count + (count === 1 ? ' library' : ' libraries');
 function librariesHint(source) {

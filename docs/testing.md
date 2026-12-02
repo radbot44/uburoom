@@ -25,6 +25,8 @@ Record date/revision, scope/environment, command/procedure, actual outcome and f
 
 The disposable browser rehearsal used `node personal/review-first-room-20261202.cjs chrome` and `node personal/review-first-room-20261202.cjs firefox`. Delayed library responses preserved draft, focus, and scroll during edits.
 
+Follow-up B checks on December 2 used isolated Chrome and Firefox profiles. With the library-details response held open, Finish became available after the required checks passed. Releasing the response filled in the library names. In Access, removing a Plex membership rule, saving, then adding it back and saving updated both the checkbox and the preview each time. The focused setup, source-settings, and room-invite tests passed, including public DNS names beginning with `fea` or `10.` and private IPv4 and IPv6 invites.
+
 `npm run format:check`, `npm run lint`, `npx --no-install tsc -p tsconfig.json`, and the local diff whitespace check passed. The combined `npm run typecheck` still reports TS2339 on the existing `Navigator.deviceMemory` reference in `web/ubuplayer.js`.
 
 `npm run doctor -- --config config.example.yaml` returned 20 passes and the example configuration's two warnings for missing media sources and Discord credentials.

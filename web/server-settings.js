@@ -355,9 +355,10 @@ function mount({ request, trigger, getCsrf }) {
   function updateSharingPreview() {
     const { sources, details, change, savedSources, savedDetails, memberSources } = sharingCatalog || {};
     const access = draft && {
-      sourceMembers: !same(sourceMembersKey, draft[sourceMembersKey], base[sourceMembersKey])
-        ? draft[sourceMembersKey]
-        : (memberSources ?? draft[sourceMembersKey]),
+      sourceMembers:
+        sourcesDirty && memberSources && same(sourceMembersKey, draft[sourceMembersKey], base[sourceMembersKey])
+          ? memberSources
+          : draft[sourceMembersKey],
       accounts: draft['access.accounts'],
       password: accessMeta?.publicWeb !== false && draft['access.password'],
       discord: draft['access.discord_server'],
