@@ -207,7 +207,17 @@ class RoomStore {
    *   permissions?:{host?:Record<string,boolean>,viewer?:Record<string,boolean>,allHosts?:boolean},autoplay?:boolean,
    *   keepEmpty?:boolean,maxMembers?:number|null,allowGuests?:boolean}} [options]
    */
-  async create(
+  async create(userId, options) {
+    const id = this.insert(userId, options);
+    return this.commit(this.get(id));
+  }
+  /**
+   * Writes a new room row and returns its id. Synchronous, so an operation that owns a
+   * transaction (such as scheduling a watch night into a new room) can include it.
+   * @param {string} userId
+   * @param {Parameters<RoomStore['create']>[1]} [options]
+   */
+  insert(
     userId,
     {
       name,
@@ -289,7 +299,7 @@ class RoomStore {
       newInviteCode(this.db),
       allowGuestsValue,
     );
-    return this.commit(this.get(id));
+    return id;
   }
   list(userId, { offset = 0, limit = 50 } = {}) {
     this.healthy();

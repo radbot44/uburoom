@@ -1375,3 +1375,58 @@ test('a join refused during media projection removes its admitted viewer', tls, 
   assert.equal(room.initialViewers.has(guestId), false);
   assert.equal(room.viewers.has(hostId), true);
 });
+
+test(
+  'a lounge tab hears only about the closed room it waits in; the lobby lane carries upcoming nights',
+  tls,
+  async t => {
+    const f = await fixture(t),
+      host = await f.connect(await f.login('host')),
+      guestIdentity = await f.login('guest'),
+      waiting = await f.connect(guestIdentity),
+      browsing = await f.connect(guestIdentity);
+    const until = async (client, test) => {
+      for (let i = 0; i < 100 && !client.events.some(test); i++) await new Promise(r => setTimeout(r, 20));
+      return client.events.find(test);
+    };
+    const scheduled = (
+      await host.call('/api/watch/events', {
+        room: 'new',
+        requestId: randomUUID(),
+        seed: [{ serverId: 'local-demo', mediaId: 'demo' }],
+        title: 'Lounge night',
+        description: '',
+        startLocal: new Date(Date.now() + 86400000).toISOString().slice(0, 16),
+        durationMinutes: 120,
+        timeZone: 'UTC',
+        discord: false,
+      })
+    ).value;
+    assert.equal(scheduled.status, 'applied', JSON.stringify(scheduled));
+    const roomId = scheduled.roomId;
+    const lobby = await until(browsing, message => message.type === 'lobby' && message.events?.events.length === 1);
+    assert.ok(lobby, 'the lobby lane carries the night');
+    assert.equal(lobby.events.events[0].roomId, roomId);
+    const view = await waiting.call('/api/watch/rooms/' + roomId + '/staged', { watch: true });
+    assert.equal(view.status, 200);
+    assert.equal(view.value.lineup.items.length, 1);
+    assert.equal(view.value.room.open, false);
+    const cleared = await host.call('/api/watch/rooms/' + roomId + '/queue', {
+      action: 'clear',
+      expectedRevision: view.value.lineup.queueRevision,
+    });
+    assert.equal(cleared.status, 200, JSON.stringify(cleared));
+    const pushed = await until(
+      waiting,
+      message => message.type === 'staged' && message.view?.lineup.items.length === 0,
+    );
+    assert.ok(pushed, 'the waiting tab hears about the staged change');
+    assert.equal(browsing.events.filter(message => message.type === 'staged').length, 0, 'other tabs hear nothing');
+    assert.equal((await host.call('/api/watch/rooms/' + roomId + '/reopen', {})).status, 200);
+    assert.ok(
+      await until(waiting, message => message.type === 'staged' && message.view?.room.open === true),
+      'the waiting tab learns the room opened',
+    );
+    for (const client of [host, waiting, browsing]) client.ws.close();
+  },
+);

@@ -1,49 +1,16 @@
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
-import * as uburoomLobbyEvents from '../watch-lobby-events.js';
 import * as uburoomUbumfa from '../ubumfa.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
 /* Outside a room and choosing one: the room list, waiting for a host, opening rooms, the room chooser and new-room form, library loads and invites. */
 export function mount(host, deps) {
-  // Someone who arrives for a watch night before a host opens its room waits
-  // here and joins as soon as the room opens. Hosts open it from the Upcoming card.
-
-  // target is the room's id or, from a /room/<slug> link, its slug. It is matched
-  // against the Upcoming list, which loads once the control socket is ready.
-  let waitTarget;
-  function waitForHost(target) {
-    waitTarget = target;
-    resolveWait();
-    if (store.connection.transport?.ready) void deps.lobbyEvents.refresh();
-  }
-  function resolveWait() {
-    if (!waitTarget || store.room.selected) return;
-    const event = deps.lobbyEvents.events().find(item => item.roomId === waitTarget || item.roomSlug === waitTarget);
-    if (!event) return;
-    waitTarget = undefined;
-    if (event.canManage) return;
-    store.lobby.waitingRoom = { id: event.roomId, event };
-    renderWaiting();
-  }
-  function renderWaiting() {
-    if (!store.lobby.waitingRoom || store.room.selected) return;
-    const { event } = store.lobby.waitingRoom;
-    if (Date.parse(event.end) <= deps.time.wall()) {
-      store.lobby.waitingRoom = undefined;
-      return;
-    }
-    $('empty-title').textContent = event.title;
-    $('empty-hint').textContent =
-      (Date.parse(event.start) <= deps.time.wall()
-        ? 'Starting now'
-        : 'Starts ' + uburoomLobbyEvents.startsLabel(event)) + ' · Waiting for host';
-  }
+  // Someone who arrives for a watch night before a host opens its room waits in its
+  // lounge (web/watch/lounge.js) and joins from there as soon as the room opens.
   async function selectRoom(id) {
-    if (store.lobby.waitingRoom && store.lobby.waitingRoom.id !== id) store.lobby.waitingRoom = undefined;
-    waitTarget = undefined;
+    if (store.lobby.lounge && store.lobby.lounge.roomId !== id) deps.lounge.leave();
     deps.time.clearTimeout(store.connection.disconnectGraceTimer);
     store.connection.disconnectGraceTimer = undefined;
     store.connection.disconnectExtended = false;
@@ -231,12 +198,7 @@ export function mount(host, deps) {
       $('empty-hint').textContent = rooms.length
         ? 'Choose an active room or create your own.'
         : 'No active rooms. Start one to watch together.';
-      const opened =
-        store.lobby.waitingRoom && rooms.find(room => room.id === store.lobby.waitingRoom.id && !room.locked);
-      if (opened) {
-        store.lobby.waitingRoom = undefined;
-        void selectRoom(opened.id).catch(error => deps.fail(error.message));
-      } else renderWaiting();
+      deps.lounge.render();
     }
     deps.placeRoomBar();
     renderBrowsing();
@@ -784,10 +746,8 @@ export function mount(host, deps) {
     renderLibrary,
     renderRoomChoices,
     renderRooms,
-    renderWaiting,
-    resolveWait,
     selectRoom,
     showInviteCodeBox,
-    waitForHost,
+    browseMedia,
   };
 }

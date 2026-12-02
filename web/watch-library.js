@@ -36,6 +36,8 @@ function mount(
     downloadStatus = () => undefined,
     openDownload,
     playOffline,
+    scheduleItem,
+    canSchedule = () => false,
   },
 ) {
   const doc = host.ownerDocument;
@@ -602,6 +604,7 @@ function mount(
       b.disabled = b.dataset.unavailable === 'true' || busy || !addAllowed;
     }
     for (const b of root.querySelectorAll('[data-suggest]')) syncSuggestButton(b);
+    for (const b of root.querySelectorAll('[data-play]')) syncStaging(b);
   }
   function setBusy(value) {
     busy = value;
@@ -699,8 +702,39 @@ function mount(
     b.dataset.downloaded = String(downloaded);
     b.disabled = item.available === false || (offline && !downloaded);
     if (large) b.append(node('span', null, 'Play now'));
+    b.dataset.identity = identity(item);
+    b.dataset.large = String(large);
     connectionLabel(b);
+    syncStaging(b);
     b.addEventListener('click', () => void play(item));
+    return b;
+  }
+  // Staging a closed room, Play puts the video first in its lineup instead; playback waits for the room to open.
+  function syncStaging(b) {
+    if (offline || b.dataset.action !== 'play') return;
+    const staging = !!getPlayer?.()?.staging;
+    const label = staging ? 'Stage ' + b.dataset.identity + ' first' : 'Play ' + b.dataset.identity;
+    if (b.getAttribute('aria-label') === label) return;
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    const text = b.dataset.large === 'true' ? b.querySelector(':scope > span:last-child') : undefined;
+    if (text) text.textContent = staging ? 'Stage first' : 'Play now';
+  }
+  // Schedule a watch night around this movie or episode, seeding its lineup.
+  function scheduleButton(parent, item) {
+    if (!scheduleItem) return;
+    const b = button(
+      parent,
+      'Schedule a watch night with ' + identity(item),
+      'calendar-event',
+      'quiet library-schedule',
+    );
+    b.dataset.unavailable = String(item.available === false);
+    b.disabled = item.available === false || offline;
+    b.append(node('span', null, 'Schedule'));
+    b.addEventListener('click', () => {
+      if (!b.disabled) scheduleItem(item, b);
+    });
     return b;
   }
   function syncDownloadButton(b, item) {
@@ -1575,6 +1609,7 @@ function mount(
       queue: queueButton,
       suggest: suggestButton,
       download: downloadButton,
+      schedule: scheduleButton,
       bulk: bulkButton,
       deleteUpload: deleteLibraryItem
         ? async item => {
@@ -1602,6 +1637,7 @@ function mount(
       queue: !!addToQueue,
       suggest: !!suggestMedia,
       bulk: !!addBulkToQueue,
+      schedule: () => !!scheduleItem && canSchedule(),
     },
     openItem: (...args) => openItem(...args),
     openParent: target => openParent(target),

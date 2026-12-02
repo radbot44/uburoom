@@ -5,7 +5,9 @@ import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 
 const SHOWN = 3;
-function mount({ request, schedule, join, reopen, changed }) {
+// setTimeout's longest wait; a later boundary is checked again when this one fires.
+const LONGEST_WAIT = 2 ** 31 - 1;
+function mount({ request, schedule, join, reopen, wait, changed }) {
   const $ = id => document.getElementById(id),
     icons = uburoomIcons,
     dialogs = uburoomDialogs;
@@ -110,9 +112,13 @@ function mount({ request, schedule, join, reopen, changed }) {
           button => guarded(button, () => reopen(current().roomId)),
           'quiet',
         );
-        const waitingEl = document.createElement('span');
-        waitingEl.className = 'hint';
-        waitingEl.textContent = 'Waiting for host';
+        // Before the room opens, its lounge shows the night's lineup; hosts stage it there.
+        const lineupBtn = textButton(
+          'Lineup',
+          'list-details',
+          button => guarded(button, () => wait(current().roomId, current().key)),
+          'quiet',
+        );
         const editBtn = iconButton('Edit event', 'edit', () => schedule({ event: current(), onChange: refresh }));
         const copyBtn = iconButton('Copy invite', 'copy', button =>
           guarded(button, async () => {
@@ -144,7 +150,7 @@ function mount({ request, schedule, join, reopen, changed }) {
         row.append(copy, actions);
         return {
           el: row,
-          refs: { name, iconEl, title: null, info, actions, joinBtn, openBtn, waitingEl, editBtn, copyBtn, cancelBtn },
+          refs: { name, iconEl, title: null, info, actions, joinBtn, openBtn, lineupBtn, editBtn, copyBtn, cancelBtn },
         };
       },
       patch(entry) {
@@ -171,8 +177,10 @@ function mount({ request, schedule, join, reopen, changed }) {
 
         const wanted = [];
         if (event.active) wanted.push(refs.joinBtn);
-        else if (event.canManage) wanted.push(refs.openBtn);
-        else wanted.push(refs.waitingEl);
+        else {
+          if (event.canManage) wanted.push(refs.openBtn);
+          wanted.push(refs.lineupBtn);
+        }
         if (event.canManage) {
           if (event.canEdit) wanted.push(refs.editBtn);
           if (event.invite) wanted.push(refs.copyBtn);
@@ -207,23 +215,35 @@ function mount({ request, schedule, join, reopen, changed }) {
       render();
       changed?.();
     } catch {
-      /* The lobby keeps its last list; the next refresh retries. */
+      /* The lobby keeps its last list; the next refresh, push or reconnect brings it back. */
     }
-    clearTimeout(timer);
-    // "Starting now" and end times move on their own; Discord counts change slowly.
-    timer = setTimeout(() => {
-      if (!$('room-lobby').hidden) void refresh();
-    }, 60000);
+    arm();
   }
+  // Changes arrive with the lobby's own pushes; only time moves a night to "Starting now" or
+  // off the list, so the list reads again at the next start or end. A hidden lobby reads
+  // again when it comes back into view (web/watch/layout.js).
+  function arm() {
+    clearTimeout(timer);
+    const now = Date.now();
+    let next = Infinity;
+    for (const event of value?.events || [])
+      for (const at of [Date.parse(event.start), Date.parse(event.end)]) if (at > now) next = Math.min(next, at);
+    if (next === Infinity) return;
+    timer = setTimeout(
+      () => {
+        if (!$('room-lobby').hidden) void refresh();
+      },
+      Math.min(Math.max(next - now + 250, 1000), LONGEST_WAIT),
+    );
+  }
+  /** The lobby's pushed or bootstrapped list. */
   function hydrate(next) {
     if (!next) return;
+    ++generation;
     value = next;
     render();
     changed?.();
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (!$('room-lobby').hidden) void refresh();
-    }, 60000);
+    arm();
   }
   return { refresh, hydrate, canSchedule: () => !!value?.canSchedule, events: () => value?.events || [] };
 }

@@ -1,0 +1,315 @@
+import * as uburoomControls from '../watch-controls.js';
+import * as uburoomIcons from '../icons.js';
+import * as uburoomLobbyEvents from '../watch-lobby-events.js';
+import * as uburoomPopover from '../watch-popover.js';
+import { $ } from './page.js';
+import { store } from './store.js';
+
+/* A closed room's lounge (docs/ui-behavior.md "Watch nights"): whoever arrives for its watch
+   night waits here, sees the night and its lineup, and joins as soon as a host opens the room.
+   Its hosts stage the lineup from the library and open the room. No player, no playback. */
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+// setTimeout's longest wait; a later boundary is checked again when this one fires.
+const LONGEST_WAIT = 2 ** 31 - 1;
+
+export function mount(host, deps) {
+  const section = $('lounge'),
+    list = $('lounge-lineup'),
+    runtime = $('lounge-runtime'),
+    empty = $('lounge-empty'),
+    openButton = $('lounge-open'),
+    browseButton = $('lounge-browse'),
+    backButton = $('lounge-back');
+  const popover = (anchor, options) => uburoomPopover.show(anchor, options);
+  // A /room/<slug> link waiting for the room and night lists that resolve its slug.
+  let pending,
+    generation = 0,
+    busy = false,
+    timer;
+
+  for (const [button, icon] of [
+    [openButton, 'door'],
+    [browseButton, 'playlist-add'],
+    [backButton, 'arrow-left'],
+  ])
+    if (!button.querySelector('svg')) button.prepend(uburoomIcons.icon(document, icon));
+
+  function roomId(target) {
+    if (UUID.test(target)) return target;
+    return (
+      store.lobby.knownRooms.find(room => room.slug === target || room.id === target)?.id ||
+      deps.lobbyEvents.events().find(event => event.roomSlug === target)?.roomId
+    );
+  }
+  /**
+   * Waits in a closed room for its watch night. Resolves true when the lounge (or the room
+   * itself, already open) is showing; false when the room has no night to wait for.
+   * @param {string} target the room's id or, from a /room/<slug> link, its slug
+   * @param {{eventKey?: string}} [options] a night other than the next one
+   */
+  async function enter(target, { eventKey } = {}) {
+    const id = roomId(target);
+    if (!id) {
+      pending = { target, eventKey };
+      return false;
+    }
+    pending = undefined;
+    const ticket = ++generation;
+    let view;
+    try {
+      view = await deps.call('room.staged', { roomId: id, args: { watch: true, ...(eventKey ? { eventKey } : {}) } });
+    } catch (error) {
+      if (ticket === generation && store.lobby.lounge?.roomId === id) leave({ message: error.message });
+      return false;
+    }
+    if (ticket !== generation || store.room.selected) return false;
+    return show(id, eventKey, view);
+  }
+  // The room and night lists changed: a slug link waiting on them may now resolve.
+  function resolve() {
+    if (pending && !store.room.selected && !store.lobby.lounge && roomId(pending.target))
+      void enter(pending.target, pending);
+  }
+  function show(id, eventKey, view) {
+    if (view.room.open) {
+      void join(id);
+      return true;
+    }
+    if (!view.night) {
+      if (store.lobby.lounge?.roomId === id) leave({ message: 'That watch night is over.' });
+      return false;
+    }
+    const entering = store.lobby.lounge?.roomId !== id;
+    store.lobby.lounge = { roomId: id, eventKey, view };
+    if (entering) {
+      deps.syncRoomUrl(id, view.room.slug);
+      deps.placeRoomBar();
+    }
+    render();
+    deps.library.refreshSuggestions();
+    return true;
+  }
+  // The room opened, by this host or another: everyone waiting goes straight in.
+  async function join(id) {
+    try {
+      await deps.selectRoom(id);
+    } catch (error) {
+      if (store.lobby.lounge?.roomId === id)
+        popover(openButton.hidden ? backButton : openButton, {
+          text: error.message,
+          state: 'error',
+        });
+      return;
+    }
+    if (store.room.selected === id) close();
+  }
+  // Stops showing the lounge; the room's own join ends the server's watch.
+  function close() {
+    generation++;
+    pending = undefined;
+    clearTimeout(timer);
+    if (!store.lobby.lounge) return;
+    store.lobby.lounge = undefined;
+    section.hidden = true;
+    uburoomControls.reconcileList(list, [], { key: item => item.id, create: createRow, patch: patchRow });
+    deps.library.refreshSuggestions();
+  }
+  /** Back to the lobby, telling the server this tab stopped watching. */
+  function leave({ message } = {}) {
+    const lounge = store.lobby.lounge;
+    close();
+    if (!lounge) return;
+    void deps.call('room.staged', { roomId: lounge.roomId, args: { watch: false } }).catch(() => {});
+    deps.syncRoomUrl(null);
+    deps.placeRoomBar();
+    deps.applyRooms(store.lobby.knownRooms);
+    if (message) deps.fail(message);
+  }
+  /** A pushed lounge view, for the room this tab waits in. */
+  function receive(message) {
+    const lounge = store.lobby.lounge;
+    if (!lounge || message.roomId !== lounge.roomId || store.room.selected) return;
+    if (!message.view) leave({ message: message.error });
+    else show(lounge.roomId, lounge.eventKey, message.view);
+  }
+  // After a reconnect the server no longer knows this tab waits here.
+  function rewatch() {
+    const lounge = store.lobby.lounge;
+    if (lounge && !store.room.selected) void enter(lounge.roomId, { eventKey: lounge.eventKey });
+  }
+  async function refresh() {
+    const lounge = store.lobby.lounge;
+    if (lounge) await enter(lounge.roomId, { eventKey: lounge.eventKey });
+  }
+
+  function minutes(total) {
+    const hours = Math.floor(total / 60),
+      rest = total % 60;
+    return hours ? hours + 'h' + (rest ? ' ' + rest + 'm' : '') : rest + 'm';
+  }
+  function iconButton(label, icon, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'icon-button';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.append(uburoomIcons.icon(document, icon));
+    button.addEventListener('click', () => void guarded(button, action));
+    return button;
+  }
+  async function guarded(button, action) {
+    if (busy) return;
+    busy = true;
+    button.disabled = true;
+    try {
+      await action();
+    } catch (error) {
+      if (button.isConnected) popover(button, { text: error.message, state: 'error' });
+      if (error?.status === 409) await refresh();
+    } finally {
+      busy = false;
+      if (button.isConnected) button.disabled = false;
+    }
+  }
+  async function queueCommand(args, options) {
+    const lounge = store.lobby.lounge;
+    if (!lounge) throw new Error('Room unavailable');
+    const result = await deps.call(
+      'room.queue.command',
+      { roomId: lounge.roomId, args: { ...args, expectedRevision: lounge.view.lineup.queueRevision } },
+      options,
+    );
+    await refresh();
+    return result;
+  }
+  // One lineup row, kept across pushes so focus and scroll stay put; patch() brings it up to date.
+  function createRow(entry) {
+    const row = document.createElement('li');
+    if (entry.item.more) {
+      row.className = 'lounge-more hint';
+      return { el: row, refs: {} };
+    }
+    row.className = 'lounge-item';
+    const copy = document.createElement('div'),
+      name = document.createElement('strong'),
+      detail = document.createElement('span'),
+      badge = document.createElement('span'),
+      actions = document.createElement('div');
+    copy.className = 'lounge-item-copy';
+    detail.className = 'hint';
+    badge.className = 'lounge-badge';
+    badge.textContent = 'Up first';
+    actions.className = 'lounge-item-actions';
+    const current = () => entry.item;
+    const up = iconButton('Move up', 'arrow-up', () =>
+        queueCommand({ action: 'move', entryId: current().id, targetRank: current().rank - 1 }),
+      ),
+      down = iconButton('Move down', 'arrow-down', () =>
+        queueCommand({ action: 'move', entryId: current().id, targetRank: current().rank + 1 }),
+      ),
+      remove = iconButton('Remove', 'x', () => queueCommand({ action: 'remove', entryId: current().id }));
+    actions.append(up, down, remove);
+    copy.append(name, detail);
+    row.append(copy, badge, actions);
+    return { el: row, refs: { name, detail, badge, actions, up, down, remove } };
+  }
+  const setText = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
+  const setLabel = (button, label) => {
+    if (button.getAttribute('aria-label') === label) return;
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  };
+  function patchRow({ el, item, refs }) {
+    if (item.more) return setText(el, '+' + item.more + ' more');
+    setText(refs.name, item.title);
+    setText(
+      refs.detail,
+      [
+        item.grandparentTitle || (item.type === 'episode' ? item.parentTitle : ''),
+        item.duration ? minutes(Math.round(item.duration / 60)) : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    );
+    el.classList.toggle('lounge-item-current', !!item.current);
+    refs.badge.hidden = !item.current;
+    refs.actions.hidden = !!item.current || !item.stage;
+    refs.up.hidden = item.rank <= 0;
+    refs.down.hidden = item.rank >= item.pending - 1;
+    setLabel(refs.up, 'Move ' + item.title + ' up');
+    setLabel(refs.down, 'Move ' + item.title + ' down');
+    setLabel(refs.remove, 'Remove ' + item.title);
+  }
+  /**
+   * Draws the lounge into the empty stage. Returns whether it did, so the lobby leaves the
+   * stage's title and hint alone while someone waits.
+   */
+  function render() {
+    const lounge = store.lobby.lounge;
+    if (!lounge || store.room.selected) return false;
+    const { view } = lounge,
+      night = view.night,
+      can = view.capabilities,
+      now = deps.time.wall();
+    const start = Date.parse(night.start),
+      end = Date.parse(night.end);
+    $('empty-title').textContent = night.title;
+    $('empty-hint').textContent =
+      (start <= now ? 'Starting now' : 'Starts ' + uburoomLobbyEvents.startsLabel(night)) +
+      ' · ' +
+      (can.open ? 'Open the room when everyone’s ready' : 'Waiting for host');
+    const items = view.lineup.items,
+      pending = items.filter(item => !item.current).length;
+    let rank = 0;
+    const rows = items.map(item => ({ ...item, rank: item.current ? -1 : rank++, pending, stage: can.stage }));
+    if (view.lineup.total > items.length) rows.push({ id: 'more', more: view.lineup.total - items.length });
+    uburoomControls.reconcileList(list, rows, { key: item => item.id, create: createRow, patch: patchRow });
+    empty.hidden = items.length > 0;
+    empty.textContent = can.stage ? 'Nothing in the lineup yet. Add media to stage it.' : 'Nothing in the lineup yet.';
+    runtime.textContent = items.length
+      ? view.lineup.total + (view.lineup.total === 1 ? ' video' : ' videos') + ' · ' + minutes(view.lineup.runtime)
+      : '';
+    openButton.hidden = !can.open;
+    browseButton.hidden = !can.stage;
+    section.hidden = false;
+    // "Starting now" begins at the start; at the end the server picks the next night or none.
+    clearTimeout(timer);
+    const next = (start > now ? start : end) - now;
+    timer = setTimeout(() => (start > now ? render() : void refresh()), Math.min(Math.max(next, 1000), LONGEST_WAIT));
+    return true;
+  }
+
+  /** What the library treats as the room while a host stages a closed one: adding queues, Play stages first. */
+  function player() {
+    const lounge = store.lobby.lounge;
+    if (!lounge?.view.capabilities.stage || store.room.selected) return undefined;
+    return { id: lounge.roomId, durable: true, staging: true, capabilities: { addQueue: true }, suggestions: [] };
+  }
+  /** Adds a library video to the staged lineup, or puts it first. */
+  async function stage(item, { first = false, trigger } = {}) {
+    await queueCommand({ action: first ? 'playNow' : 'add', item }, { timeoutMs: 35000 });
+    const text = first ? (item.title || 'It') + ' is up first.' : 'Added ' + (item.title || 'item') + ' to the lineup.';
+    popover(trigger || (browseButton.hidden ? backButton : browseButton), { text, state: 'success' });
+    return { status: 'applied' };
+  }
+
+  openButton.addEventListener(
+    'click',
+    () =>
+      void guarded(openButton, async () => {
+        const lounge = store.lobby.lounge;
+        if (!lounge) return;
+        const opened = await deps.call('room.reopen', { roomId: lounge.roomId }, { timeoutMs: 35000 });
+        await deps.selectRoom(opened.id);
+        if (store.room.selected === opened.id) close();
+      }),
+  );
+  browseButton.addEventListener('click', () => deps.browseMedia());
+  backButton.addEventListener('click', () => leave());
+
+  return {
+    lounge: { enter, resolve, receive, rewatch, render, player, stage, leave, close },
+  };
+}

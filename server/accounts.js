@@ -288,6 +288,9 @@ class Accounts {
       rooms.deleteDuplicateCreatorHosts(survivor);
       rooms.updateRoomEventsCreatorIdOnMerge(survivor, retired);
       rooms.updateRoomHostGrantsIssuerIdOnMerge(survivor, retired);
+      // A retry from either browser still finds what it already did.
+      rooms.moveReceiptsOnMerge(survivor, retired);
+      rooms.deleteReceiptsByActorId(retired);
       repos.history.updateUserIdOnMerge(survivor, retired);
       rooms.copyRoomInviteBlocksOnMerge('user:' + survivor, 'user:' + retired);
       rooms.deleteRoomInviteBlocksBySubject('user:' + retired);

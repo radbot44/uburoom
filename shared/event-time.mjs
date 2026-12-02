@@ -1,4 +1,6 @@
 const fail = message => Object.assign(new Error(message), { status: 400 });
+// The longest watch night: a double feature with breaks fits, a forgotten end time does not.
+const MAX_EVENT_MINUTES = 720;
 function formatter(timeZone) {
   try {
     return new Intl.DateTimeFormat('en-CA', {
@@ -40,4 +42,4 @@ function eventTime(local, timeZone) {
   return new Date([...candidates][0]).toISOString();
 }
 
-export { eventTime, wallTime, formatter };
+export { eventTime, wallTime, formatter, MAX_EVENT_MINUTES };

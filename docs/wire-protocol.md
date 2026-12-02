@@ -62,11 +62,13 @@ A tab reporting `ready: false` may include `blocker: { id, streamVersion, reason
 
 A `command` is a room command from the shared command table ([`shared/room-protocol.mjs`](../shared/room-protocol.mjs)), fenced by the room `epoch` the sender last saw and an `expiresAt` in server time.
 
-`call` covers what is neither a room command nor room state. `op` is one of the names in `CALLS`: `me`, `profile.rename`, `admin.mode`, `library.browse`, `library.item`, `library.availability`, `library.filters`, `library.shelves`, `playback.history`, `rooms.list`, `rooms.saved`, `rooms.create`, `events.list`, `events.schedule`, and for one room (`roomId` required) `room.reopen`, `room.close`, `room.people`, `room.settings`, `room.settings.edit`, `room.events`, `room.events.command`, `room.share`, `room.share.command`, `room.queue`, `room.queue.command`, `room.history`, `room.history.command`, `room.check`, `room.delivery`.
+`call` covers what is neither a room command nor room state. `op` is one of the names in `CALLS`: `me`, `profile.rename`, `admin.mode`, `library.browse`, `library.item`, `library.availability`, `library.filters`, `library.shelves`, `playback.history`, `rooms.list`, `rooms.saved`, `rooms.create`, `events.list`, `events.schedule`, and for one room (`roomId` required) `room.reopen`, `room.close`, `room.people`, `room.settings`, `room.settings.edit`, `room.events`, `room.events.command`, `room.staged`, `room.share`, `room.share.command`, `room.queue`, `room.queue.command`, `room.history`, `room.history.command`, `room.check`, `room.delivery`.
+
+`events.schedule` needs a UUID `requestId` from the client, kept while the request is unchanged: a retry with it returns the first answer (for 24 hours), and the same ID with different data is refused. `room` is `new` or a room ID; `seed` names at most one `{ serverId, mediaId }` movie or episode, which the server describes itself; an existing room with a seed also needs `expectedQueueRevision`. `room.staged` reads a closed room's lounge: the selected night (optional `eventKey`, otherwise the night underway or next), up to 51 lineup entries with `queueRevision`, and `capabilities` (`stage`, `open`, `schedule`). With `watch: true` the connection is told of that room's changes (below) until it joins a room, reconnects or sends `watch: false`.
 
 Two messages have no answer of their own: `clock` (the server replies with a `clock` message carrying the same `id`, `serverNow` and `timing`) and `quality` (a tab's sync-quality report).
 
-## State: four lanes, pushed on change
+## State: four lanes, pushed on change (and a lounge)
 
 The server sends state without being asked, and only when it changed.
 
@@ -75,7 +77,8 @@ The server sends state without being asked, and only when it changed.
 | `room` | `roomId`, `viewerId`, `version`, `state`: the room as this tab may see it (timeline, media, queue summary, participants, permissions, live `activities`) | The room changed |
 | `viewer` | `roomId`, `viewerId`, `version`, `state`: this tab's own stream, tracks and settings, with `mediaVersion` | This tab's stream or settings changed, or the room's video did |
 | `journal` | `roomId`, `journalId`, `full`, `head`, `entries`, `removed`: audience-filtered room activity (capped at 500) and removed sequence numbers | On updates or when the subscriber needs a fresh snapshot |
-| `lobby` | `version`, `identity`, `rooms` | The room list or the person's standing changed |
+| `lobby` | `version`, `identity`, `rooms`, optional `events` (the Upcoming list, as `events.list` returns it) | The room list, a watch night or the person's standing changed |
+| `staged` | `roomId`, `view` (as `room.staged` returns it) or `view: null` with `error` | A watched lounge's room, night or lineup changed; `null` ends the watch |
 
 Participant toasts derive from live journal appends, and live room tools use `room.activities`. Protocol 4 includes the initial journal snapshot in the join acknowledgement. Journal deltas include `removed` sequence numbers for entries replaced or evicted since the subscriber's last cursor. The server sends a full snapshot when the cursor predates retained changes, the audience changes, or the client requests `resync`. Periodic `resyncMs` sweeps send no journal payload when it is unchanged.
 

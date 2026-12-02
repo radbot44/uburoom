@@ -213,6 +213,10 @@ module.exports = {
     this.announce(room, room && !lobby ? { roomId: room.roomId, includeLobby: false } : { includeLobby: true });
     if (room) this.publications?.notify(room.roomId);
   },
+  // A closed room's lineup, nights or settings changed: wake only the tabs waiting in its lounge.
+  stagedChanged(roomId) {
+    this.onPublish?.(undefined, { roomId, includeLobby: false });
+  },
   // Every publication passes here: the room's version rises before its subscribers are woken.
   announce(room, change) {
     if (room) {

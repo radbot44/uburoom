@@ -755,7 +755,10 @@ function watchOperations({
       const auth = await authorized(context, true);
       if (!auth) return result(401, { error: 'Sign in with Discord' });
       const current = async () => !context.signal?.aborted && (await login(context))?.userId === auth.actor.userId;
-      return result(200, { identity: identity(auth), rooms: await listRooms(auth, current) });
+      const rooms = await listRooms(auth, current);
+      // Upcoming nights ride along, filtered for this person; reading them asks no provider.
+      const events = watch.events?.projection(auth.actor);
+      return result(200, { identity: identity(auth), rooms, ...(events ? { events } : {}) });
     } catch (error) {
       return refusal(error);
     }
@@ -989,6 +992,16 @@ function watchOperations({
       if (!throttle('room-publish:' + auth.actor.userId, 20))
         return result(429, { error: 'Too many event changes. Try again shortly.' });
       return result(200, await watch.events.schedule(auth.actor, args, current));
+    },
+    // A closed room as someone waiting in it sees it (the lounge). Reads only local state.
+    async 'room.staged'({ auth, current, roomId, args }) {
+      if (!watch.events) return result(404, { error: 'Events are unavailable' });
+      if (args.eventKey !== undefined && (typeof args.eventKey !== 'string' || !UUID.test(args.eventKey)))
+        return result(400, { error: 'Choose a watch night' });
+      await watch.roomState.eligible(auth.actor, current);
+      const value = watch.events.staged(roomId, auth.actor, { eventKey: args.eventKey });
+      if (!(await current())) return result(403, { error: 'Room access changed' });
+      return result(200, value);
     },
     'room.reopen': async ({ auth, current, roomId }) =>
       result(200, { id: await watch.roomState.reopen(roomId, auth.actor, current) }),

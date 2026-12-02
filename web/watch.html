@@ -243,6 +243,20 @@
                 ></span>
                 <h1 id="empty-title">Join or create a room</h1>
                 <p id="empty-hint" class="empty-hint">Choose an active room or create your own.</p>
+                <!-- A closed room's lounge: its watch night and lineup until a host opens it (web/watch/lounge.js). -->
+                <section id="lounge" class="lounge card" aria-labelledby="lounge-label" hidden>
+                  <div class="lounge-head">
+                    <h2 id="lounge-label">Lineup</h2>
+                    <span id="lounge-runtime" class="hint"></span>
+                  </div>
+                  <ol id="lounge-lineup" class="lounge-lineup"></ol>
+                  <p id="lounge-empty" class="hint" hidden>Nothing in the lineup yet.</p>
+                  <div class="lounge-actions">
+                    <button id="lounge-open" class="primary" type="button" hidden>Open room</button
+                    ><button id="lounge-browse" class="quiet" type="button" hidden>Add media</button
+                    ><button id="lounge-back" class="quiet" type="button">Back to lobby</button>
+                  </div>
+                </section>
                 <div id="auth-overlay" class="lobby-auth">
                   <section id="auth-loading" class="card auth-card" aria-labelledby="auth-title">
                     <h2 id="auth-title" hidden>Unable to load uburoom</h2>
@@ -2369,6 +2383,12 @@
             <label for="event-room">Room</label
             ><select id="event-room"></select>
           </div>
+          <div class="event-lineup dialog-field" id="event-lineup" hidden>
+            <div class="dialog-field-header">
+              <label id="event-lineup-label">Lineup</label><span id="event-lineup-note" class="hint"></span>
+            </div>
+            <ol id="event-lineup-list" class="event-lineup-list" aria-labelledby="event-lineup-label"></ol>
+          </div>
           <div class="dialog-field">
             <div class="dialog-field-header">
               <label for="event-title">Event title</label><span id="event-title-count" class="hint">0 / 100</span>
@@ -2434,7 +2454,15 @@
               ><span id="event-end-badge" class="event-end-badge"></span>
             </div>
             <div class="event-duration-pills" role="group" aria-label="Event duration">
-              <button class="event-duration-pill" type="button" data-duration="60">1h</button
+              <button
+                class="event-duration-pill"
+                type="button"
+                data-duration="runtime"
+                id="event-duration-runtime"
+                hidden
+              >
+                Runtime + 15m</button
+              ><button class="event-duration-pill" type="button" data-duration="60">1h</button
               ><button class="event-duration-pill" type="button" data-duration="120">2h</button
               ><button class="event-duration-pill" type="button" data-duration="180">3h</button
               ><button class="event-duration-pill" type="button" data-duration="custom">Custom</button>

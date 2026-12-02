@@ -132,6 +132,17 @@ class RoomsRepo {
     this.statements.listRoomEventsByDiscordEnd = db.prepare(
       'SELECT DISTINCT roomId FROM watch_room_events WHERE discord IS NOT NULL AND end>?',
     );
+    this.statements.findReceipt = db.prepare(
+      'SELECT * FROM watch_request_receipts WHERE actorId=? AND requestId=? AND expiresAt>?',
+    );
+    this.statements.insertReceipt = db.prepare(
+      'INSERT INTO watch_request_receipts(actorId,requestId,operation,fingerprint,result,createdAt,expiresAt) VALUES(?,?,?,?,?,?,?) ON CONFLICT(actorId,requestId) DO UPDATE SET operation=excluded.operation,fingerprint=excluded.fingerprint,result=excluded.result,createdAt=excluded.createdAt,expiresAt=excluded.expiresAt WHERE watch_request_receipts.expiresAt<=excluded.createdAt',
+    );
+    this.statements.pruneReceipts = db.prepare('DELETE FROM watch_request_receipts WHERE expiresAt<=?');
+    this.statements.moveReceiptsOnMerge = db.prepare(
+      'UPDATE OR IGNORE watch_request_receipts SET actorId=? WHERE actorId=?',
+    );
+    this.statements.deleteReceiptsByActorId = db.prepare('DELETE FROM watch_request_receipts WHERE actorId=?');
     this.statements.copyRoomInvitesOnMerge = db.prepare(
       'INSERT OR IGNORE INTO watch_room_invites(roomId,userId,createdAt) SELECT roomId,?,createdAt FROM watch_room_invites WHERE userId=?',
     );
@@ -389,6 +400,21 @@ class RoomsRepo {
   }
   trimRoomJournal(...values) {
     return this.statements.trimRoomJournal.run(...values);
+  }
+  findReceipt(...values) {
+    return this.statements.findReceipt.get(...values);
+  }
+  insertReceipt(...values) {
+    return this.statements.insertReceipt.run(...values);
+  }
+  pruneReceipts(...values) {
+    return this.statements.pruneReceipts.run(...values);
+  }
+  moveReceiptsOnMerge(...values) {
+    return this.statements.moveReceiptsOnMerge.run(...values);
+  }
+  deleteReceiptsByActorId(...values) {
+    return this.statements.deleteReceiptsByActorId.run(...values);
   }
   deleteRoomJournalByRoomId(...values) {
     return this.statements.deleteRoomJournalByRoomId.run(...values);

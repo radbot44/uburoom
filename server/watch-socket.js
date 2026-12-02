@@ -47,7 +47,8 @@ function watchSockets({
   // Wakes a room's subscribers for a room change and every connection for a lobby change.
   const broker = createSubscriptionBroker({
     publish: (client, scope) => publish(client, scope),
-    getRoomId: client => client.room?.roomId,
+    // A tab waiting in a closed room's lounge hears about that room until it joins one.
+    getRoomId: client => client.room?.roomId || client.staged?.roomId,
   });
   const clients = broker.clients;
   // Downloads share this budget (server/connection-capacity.js).
@@ -113,6 +114,7 @@ function watchSockets({
   watch.onPublish = (_room, change) => notify(change);
   function publish(client, { roomOnly = false } = {}) {
     void client.lanes.room.request(false);
+    if (client.staged) void client.lanes.staged.request(false);
     if (!roomOnly) void client.lanes.lobby.request(false);
   }
   const staleSnapshot = { status: 409, value: { error: 'Room changed while refreshing state' } };
@@ -202,7 +204,40 @@ function watchSockets({
     if (result.status === 401) return signedOut(client, result);
     if (result.status !== 200) return;
     client.sentLobby = version;
-    send(client, { type: 'lobby', version, identity: result.value.identity, rooms: result.value.rooms });
+    send(client, {
+      type: 'lobby',
+      version,
+      identity: result.value.identity,
+      rooms: result.value.rooms,
+      ...(result.value.events ? { events: result.value.events } : {}),
+    });
+  }
+  // What a closed room's lounge shows, for the one tab watching it. Sent when it changed;
+  // a refusal ends the watch and tells the tab.
+  const stagedKey = value => JSON.stringify({ ...value, serverNow: undefined });
+  async function publishStaged(client, force, signal) {
+    const staged = client.staged;
+    if (!staged) return;
+    const result = await waitFor(
+      perform(client, signal, ctx =>
+        operations.call(ctx, 'room.staged', {
+          roomId: staged.roomId,
+          args: staged.eventKey ? { eventKey: staged.eventKey } : {},
+        }),
+      ),
+      signal,
+    );
+    if (client.staged !== staged || client.ws.readyState !== 1) return;
+    if (result.status === 401) return signedOut(client, result);
+    if (result.status !== 200) {
+      client.staged = undefined;
+      send(client, { type: 'staged', roomId: staged.roomId, view: null, error: result.value?.error || 'Unavailable' });
+      return;
+    }
+    const key = stagedKey(result.value);
+    if (!force && key === staged.sent) return;
+    staged.sent = key;
+    send(client, { type: 'staged', roomId: staged.roomId, view: result.value });
   }
   async function publishRoom(client, force, signal, renew) {
     /** @type {Subscription | undefined} */
@@ -460,6 +495,8 @@ function watchSockets({
         const { roomId, viewerId } = message;
         const viewerVersion = (client.room?.viewerVersion || 0) + 1;
         holds(client, roomId, viewerId);
+        // Joining a room ends any lounge watch.
+        client.staged = undefined;
         client.room?.lifetime.abort();
         const initialJournal = result.value.journal;
         /** @type {Subscription} */
@@ -507,7 +544,15 @@ function watchSockets({
       run: (ctx, message) => operations.call(ctx, message.op, { roomId: message.roomId, args: message.args }),
       done(client, message, result) {
         // A management change can alter what the lobby lists and what the room's tabs see.
-        if (CALLS[message.op].write) watch.changed(watch.rooms.get(message.roomId), { lobby: true });
+        if (CALLS[message.op].write) {
+          watch.changed(watch.rooms.get(message.roomId), { lobby: true });
+          if (message.roomId) watch.stagedChanged(message.roomId);
+        }
+        // Reading a lounge with watch set keeps this tab told of that room's changes, for the
+        // night it chose; watch false ends it, and a plain read (the scheduler's preview) leaves it.
+        if (message.op === 'room.staged' && result.status === 200 && message.args?.watch === true)
+          client.staged = { roomId: message.roomId, eventKey: message.args.eventKey, sent: stagedKey(result.value) };
+        else if (message.op === 'room.staged' && message.args?.watch === false) client.staged = undefined;
         return result.value;
       },
     },
@@ -577,6 +622,7 @@ function watchSockets({
   async function resync(client, signal) {
     const subscription = client.room;
     void client.lanes.lobby.request(true);
+    if (client.staged) void client.lanes.staged.request(true);
     if (subscription) {
       subscription.journalRefresh = (subscription.journalRefresh || 0) + 1;
       const current = AbortSignal.any([signal, subscription.lifetime.signal]);
@@ -628,6 +674,7 @@ function watchSockets({
       client.lanes = {
         room: lane(client, 'room', (force, signal, renew) => publishRoom(client, force, signal, renew)),
         lobby: lane(client, 'lobby', (force, signal) => publishLobby(client, force, signal)),
+        staged: lane(client, 'staged', (force, signal) => publishStaged(client, force, signal)),
       };
       Object.defineProperty(ws, 'watchHeaders', {
         get() {

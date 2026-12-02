@@ -69,6 +69,9 @@ class WatchRooms {
     if (this.watch.hub.config.singleRoom || record.keepEmpty) return 'Kept when empty';
     if (this.watch.events.upcoming(record.id)) return 'Event scheduled';
     if (record.bookmark && record.bookmark.position < record.bookmark.duration * 0.9) return 'Video in progress';
+    // A staged lineup counts even when its only entry is a first video waiting at the start.
+    const current = this.queue.current(record.id);
+    if (current && current.position < current.duration * 0.9) return 'Queue pending';
     if (this.queue.pending(record.id).length) return 'Queue pending';
     return null;
   }

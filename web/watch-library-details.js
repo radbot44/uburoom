@@ -6,8 +6,9 @@ import * as uburoomIcons from './icons.js';
 /**
  * @param {{doc: Document, overview: HTMLElement, node: Function, button: Function, picture: Function, art: Function,
  *   metadata: Function, extras: Function, runtime: Function, playable: Function,
- *   actions: {play: Function, resume: Function, queue: Function, suggest: Function, bulk: Function, auto: Function},
- *   can: {queue: boolean, suggest: boolean, bulk: boolean, auto: boolean},
+ *   actions: {play: Function, resume: Function, queue: Function, suggest: Function, bulk: Function, auto: Function,
+ *     schedule?: Function},
+ *   can: {queue: boolean, suggest: boolean, bulk: boolean, auto: boolean, schedule?: () => boolean},
  *   openItem: Function, openParent: Function}} ui
  */
 export function libraryDetails(ui) {
@@ -44,6 +45,7 @@ export function libraryDetails(ui) {
       actions.resume(actionRow, item);
       if (can.queue) actions.queue(actionRow, item, true);
       if (can.suggest && item.id !== 'demo') actions.suggest(actionRow, item, true);
+      if (actions.schedule && can.schedule?.()) actions.schedule(actionRow, item);
       if (actions.download && item.id !== 'demo') actions.download(actionRow, item);
       if (item.canDelete && actions.deleteUpload) {
         const delBtn = button(actionRow, 'Delete upload', 'trash', 'quiet library-detail-delete');

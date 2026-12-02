@@ -1,4 +1,5 @@
-/* Watch nights: event scheduler and the lobby Upcoming list. Owned by web/watch-events.js and web/watch-lobby-events.js. */
+/* Watch nights: event scheduler, the lobby Upcoming list and a closed room's lounge. Owned by web/watch-events.js,
+   web/watch-lobby-events.js and web/watch/lounge.js. */
 @layer components {
   #event-form {
     margin-top: var(--space-20);
@@ -199,6 +200,166 @@
     padding: var(--space-4) var(--space-10);
     font-size: var(--font-size-12);
     margin-top: var(--space-4);
+  }
+  /* The scheduler's lineup preview: what the room already holds, then what this night adds. */
+  .event-lineup[hidden] {
+    display: none;
+  }
+  .event-lineup-list,
+  .lounge-lineup {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-4);
+  }
+  .event-lineup-item {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-8);
+    padding: var(--space-6) var(--space-10);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-8);
+    font-size: var(--font-size-14);
+    min-width: 0;
+  }
+  .event-lineup-title {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .event-lineup-item .hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .event-lineup-add {
+    border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  }
+  .event-lineup-badge,
+  .lounge-badge {
+    margin-left: auto;
+    flex: none;
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    color: var(--accent-text);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+    padding: var(--space-1) var(--space-7);
+    border-radius: var(--radius-6);
+  }
+  .event-lineup-more,
+  .lounge-more {
+    padding: 0 var(--space-10);
+    font-size: var(--font-size-12);
+  }
+  /* A closed room's lounge, under the night's title and start in the empty stage. */
+  .lounge {
+    width: min(100%, 520px);
+    margin: 0 auto;
+    text-align: left;
+    padding: var(--space-16);
+  }
+  .lounge[hidden] {
+    display: none;
+  }
+  .lounge-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-8);
+  }
+  .lounge-head h2 {
+    margin: 0;
+    font-family: var(--font-body);
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    color: var(--chrome-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .lounge-lineup {
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .lounge-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    padding: var(--space-6) var(--space-6) var(--space-6) var(--space-10);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-8);
+    min-height: calc(var(--watch-control-height) + var(--space-12));
+  }
+  .lounge-item-current {
+    border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  }
+  .lounge-item-copy {
+    display: grid;
+    min-width: 0;
+    flex: 1;
+  }
+  .lounge-item-copy strong,
+  .lounge-item-copy .hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lounge-item-copy strong {
+    color: var(--text);
+    font-size: var(--font-size-14);
+  }
+  .lounge-item-copy .hint {
+    font-size: var(--font-size-12);
+  }
+  .lounge-item-actions {
+    display: flex;
+    gap: var(--space-2);
+    flex: none;
+  }
+  .lounge-item-actions .icon-button {
+    width: var(--watch-control-height);
+    height: var(--watch-control-height);
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+  }
+  .lounge-item-actions .icon-button svg {
+    margin: 0;
+  }
+  .lounge > .hint {
+    margin: var(--space-8) 0 0;
+  }
+  .lounge-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+    margin-top: var(--space-12);
+  }
+  .lounge-actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+  }
+  .lounge-actions button > svg {
+    width: 19px;
+    height: 19px;
+    flex: none;
+  }
+  .lounge-actions button[hidden],
+  .lounge-item-actions[hidden],
+  .lounge-item-actions button[hidden],
+  .lounge-badge[hidden] {
+    display: none;
+  }
+  .lounge-item-actions .icon-button svg {
+    width: 18px;
+    height: 18px;
   }
   @media (max-width: 620px) {
     /* Three lobby buttons fit one row only when Schedule collapses to its icon. */

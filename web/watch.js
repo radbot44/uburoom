@@ -37,6 +37,7 @@ import * as roomResync from './watch/room-resync.js';
 import * as recovery from './watch/recovery.js';
 import * as transportBar from './watch/transport-bar.js';
 import * as lobby from './watch/lobby.js';
+import * as lounge from './watch/lounge.js';
 import * as account from './watch/account.js';
 import * as offline from './watch/offline.js';
 import { createOfflineCatalog } from './watch/offline-catalog.js';
@@ -277,9 +278,9 @@ const lobbyEvents = uburoomLobbyEvents.mount({
   },
   changed: () => {
     renderScheduleButton();
-    deps.resolveWait();
-    deps.renderWaiting();
+    deps.lounge.resolve();
   },
+  wait: (roomId, eventKey) => deps.lounge.enter(roomId, { eventKey }),
   reopen: async id => {
     const opened = await deps.call('room.reopen', { roomId: id }, { timeoutMs: 35000 });
     await deps.selectRoom(opened.id);
@@ -406,9 +407,15 @@ const library = uburoomLibrary.mount($('library-content'), {
     store.identity.pageBootstrap?.library?.status === 200 ? store.identity.pageBootstrap.library.value : undefined,
   initialAccount: store.identity.pageBootstrap?.me?.value?.account?.id,
   syncRoomLocation: () => syncRoomUrl(store.room.selected),
+  // Staging a closed room's lineup, Play puts the video first and Add queues it; playback waits for the room.
   load: (item, options) =>
-    store.room.selected ? deps.loadLibraryItem(item, options) : deps.chooseRoom(item, 'active', options),
+    deps.lounge.player()
+      ? deps.lounge.stage(item, { first: true })
+      : store.room.selected
+        ? deps.loadLibraryItem(item, options)
+        : deps.chooseRoom(item, 'active', options),
   addToQueue: async (item, trigger) => {
+    if (deps.lounge.player()) return void (await deps.lounge.stage(item, { trigger }));
     if (!store.room.selected || !store.room.state?.durable) return;
     await queueUI.add(item, trigger);
   },
@@ -421,7 +428,7 @@ const library = uburoomLibrary.mount($('library-content'), {
     deps.execute({ action: 'queue.suggestion.agree', args: { suggestionId, agree } }),
   addBulkToQueue: (item, trigger) => queueUI.bulk(item, trigger),
   close: (...args) => deps.returnToVideo(...args),
-  getPlayer: () => store.room.state,
+  getPlayer: () => store.room.state || deps.lounge?.player(),
   isAdmin: () => !!store.identity.me?.adminMode,
   fetchUploadTargets: () => roomUploadsUI.fetchTargets(),
   openLibraryUpload: (target, trigger) => roomUploadsUI.openLibrary(target, trigger),
@@ -446,6 +453,21 @@ const library = uburoomLibrary.mount($('library-content'), {
     if (!rec) return;
     await deps.offlinePlayer?.playRecord(rec);
   },
+  // A movie or episode's details schedule a watch night around it, in a new room by default.
+  canSchedule: () => lobbyEvents.canSchedule() && !store.identity.me?.guestRoomId,
+  scheduleItem: item =>
+    roomEvents.open({
+      media: {
+        serverId: item.serverId || 'local-demo',
+        mediaId: String(item.id),
+        type: item.type,
+        title: item.title,
+        duration: item.duration,
+        grandparentTitle: item.grandparentTitle,
+        parentTitle: item.parentTitle,
+      },
+      onChange: () => lobbyEvents.refresh(),
+    }),
 });
 deps.library = library;
 downloads.subscribe(() => library.refreshDownloads?.());
@@ -501,6 +523,7 @@ Object.assign(deps, room.mount(document, deps));
 Object.assign(deps, commands.mount(document, deps));
 Object.assign(deps, roomResync.mount(document, deps));
 Object.assign(deps, lobby.mount($('room-lobby'), deps));
+Object.assign(deps, lounge.mount($('lounge'), deps));
 Object.assign(deps, offline.mount(document, deps));
 deps.offlinePlayer = offlinePlayerModule.mount(document, deps);
 deps.downloadsUI = downloadsUIModule.mount(document, {

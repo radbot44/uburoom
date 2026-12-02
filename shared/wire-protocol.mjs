@@ -26,7 +26,17 @@ const CLIENT_TYPES = Object.freeze([
   'resync',
 ]);
 /** What the server sends. */
-const SERVER_TYPES = Object.freeze(['welcome', 'room', 'viewer', 'journal', 'lobby', 'ack', 'error', 'clock']);
+const SERVER_TYPES = Object.freeze([
+  'welcome',
+  'room',
+  'viewer',
+  'journal',
+  'lobby',
+  'staged',
+  'ack',
+  'error',
+  'clock',
+]);
 
 /**
  * Named requests that are neither a room command nor room state: reads, and the
@@ -50,6 +60,7 @@ const CALLS = Object.freeze({
   'rooms.create': { write: true },
   'events.list': {},
   'events.schedule': { write: true },
+  'room.staged': { room: true },
   'room.reopen': { room: true, write: true },
   'room.close': { room: true, write: true },
   'room.people': { room: true },
@@ -240,9 +251,14 @@ function serverMessageError(message) {
         ? undefined
         : m.type + ' is incomplete';
     case 'lobby':
-      return Number.isSafeInteger(m.version) && Array.isArray(m.rooms) && object(m.identity)
+      return Number.isSafeInteger(m.version) &&
+        Array.isArray(m.rooms) &&
+        object(m.identity) &&
+        (m.events === undefined || object(m.events))
         ? undefined
         : 'lobby is incomplete';
+    case 'staged':
+      return uuid(m.roomId) && (m.view === null || object(m.view)) ? undefined : 'staged is incomplete';
     case 'journal':
       return uuid(m.roomId) &&
         uuid(m.journalId) &&

@@ -25,6 +25,8 @@ const ROOM_CALLS = {
   people: ['room.people'],
   settings: ['room.settings', 'room.settings.edit'],
   events: ['room.events', 'room.events.command'],
+  // A lounge read takes its options (eventKey, watch) as data.
+  staged: ['room.staged', 'room.staged'],
   share: ['room.share', 'room.share.command'],
   queue: ['room.queue', 'room.queue.command'],
   history: ['room.history', 'room.history.command'],

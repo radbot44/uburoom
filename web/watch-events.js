@@ -1,9 +1,11 @@
 /* Watch-night scheduler shared by every entry point; no playback ownership. */
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomPopover from './watch-popover.js';
-import { eventTime, formatter, wallTime } from '../shared/event-time.mjs';
+import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
 const NEW_ROOM = 'new';
+// How much of a room's current lineup the preview lists before summarizing the rest.
+const LINEUP_SHOWN = 6;
 function mount({ request }) {
   const $ = id => document.getElementById(id),
     dialog = $('event-dialog'),
@@ -13,6 +15,9 @@ function mount({ request }) {
     errorEl = $('event-error');
   const roomRow = $('event-room-row'),
     roomSelect = $('event-room');
+  const lineupRow = $('event-lineup'),
+    lineupList = $('event-lineup-list'),
+    lineupNote = $('event-lineup-note');
   const title = $('event-title'),
     titleCount = $('event-title-count'),
     description = $('event-description');
@@ -24,6 +29,7 @@ function mount({ request }) {
     date = $('event-date'),
     time = $('event-time');
   const pills = [...dialog.querySelectorAll('.event-duration-pill')],
+    runtimePill = $('event-duration-runtime'),
     endBadge = $('event-end-badge');
   const customRow = $('event-custom-duration-row'),
     customSelect = $('event-custom-duration');
@@ -41,7 +47,15 @@ function mount({ request }) {
     originalTimeOption,
     getDuration,
     changed,
-    opener;
+    opener,
+    // The movie or episode this night was scheduled from, seeded into its lineup.
+    media,
+    // The chosen existing room's lineup revision, which an append must match.
+    preview,
+    lineupGeneration = 0,
+    // The request ID of the last submission, kept while its payload is unchanged so a retry
+    // after a timeout or reconnect returns the night it already made.
+    submission;
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
   let duration = 60,
     customMinutes = 90;
@@ -94,7 +108,8 @@ function mount({ request }) {
   for (const pill of pills)
     pill.addEventListener('click', () => {
       dirty = true;
-      setDuration(pill.dataset.duration === 'custom' ? 'custom' : Number(pill.dataset.duration));
+      const value = pill.dataset.duration;
+      setDuration(value === 'custom' || value === 'runtime' ? value : Number(value));
     });
   customSelect.addEventListener('change', () => {
     customMinutes = Number(customSelect.value) || 90;
@@ -129,8 +144,13 @@ function mount({ request }) {
     return h === 0 ? m + 'm' : m === 0 ? h + 'h' : h + 'h ' + m + 'm';
   }
   function videoMinutes() {
-    const seconds = Number(getDuration?.());
+    const seconds = Number(media ? media.duration : getDuration?.());
     return Number.isFinite(seconds) && seconds > 60 ? Math.ceil(seconds / 60) : undefined;
+  }
+  // The video's runtime plus a quarter hour, when known and short enough for one night.
+  function runtimeMinutes() {
+    const video = videoMinutes();
+    return video && video + 15 <= MAX_EVENT_MINUTES ? video + 15 : undefined;
   }
   function customOptions(selected = customMinutes) {
     const options = [30, 45, 75, 90, 105, 135, 150, 165, 210, 240],
@@ -190,7 +210,8 @@ function mount({ request }) {
   }
   const startLocal = () => date.value + 'T' + time.value;
   const startKey = () => JSON.stringify([zone.value, startLocal()]);
-  const durationMinutes = () => (duration === 'custom' ? Number(customSelect.value) || 90 : duration);
+  const durationMinutes = () =>
+    duration === 'custom' ? Number(customSelect.value) || 90 : duration === 'runtime' ? runtimeMinutes() : duration;
   function updateEnd() {
     endBadge.textContent = '';
     if (!date.value || !time.value) return;
@@ -274,16 +295,107 @@ function mount({ request }) {
     } else {
       preset('next30');
       const video = videoMinutes();
-      setDuration(!video || video <= 75 ? 60 : video <= 135 ? 120 : video <= 195 ? 180 : 120);
+      setDuration(
+        runtimeMinutes() ? 'runtime' : !video || video <= 75 ? 60 : video <= 135 ? 120 : video <= 195 ? 180 : 120,
+      );
+    }
+    const runtime = !event && runtimeMinutes();
+    runtimePill.hidden = !runtime;
+    if (runtime) runtimePill.title = 'Runtime ' + durationLabel(videoMinutes()) + ' + 15m = ' + durationLabel(runtime);
+  }
+  function lineupEntry(item, adding) {
+    const row = document.createElement('li');
+    row.className = 'event-lineup-item' + (adding ? ' event-lineup-add' : '');
+    const name = document.createElement('span');
+    name.className = 'event-lineup-title';
+    name.textContent = item.title;
+    row.append(name);
+    const subtitle = item.grandparentTitle || (item.type === 'episode' ? item.parentTitle : '');
+    if (subtitle) {
+      const detail = document.createElement('span');
+      detail.className = 'hint';
+      detail.textContent = subtitle;
+      row.append(detail);
+    }
+    if (adding) {
+      const badge = document.createElement('span');
+      badge.className = 'event-lineup-badge';
+      badge.textContent = 'Adds';
+      row.append(badge);
+    }
+    return row;
+  }
+  function renderLineup(existing, adds, note) {
+    const rows = existing.slice(0, LINEUP_SHOWN).map(item => lineupEntry(item, false));
+    if (existing.length > LINEUP_SHOWN) {
+      const more = document.createElement('li');
+      more.className = 'event-lineup-more hint';
+      more.textContent = '+' + (existing.length - LINEUP_SHOWN) + ' more';
+      rows.push(more);
+    }
+    lineupList.replaceChildren(...rows, ...adds.map(item => lineupEntry(item, true)));
+    lineupNote.textContent = note;
+  }
+  const mediaKey = item => item.serverId + ':' + item.mediaId;
+  // Shows exactly what scheduling will add: the new room's lineup, or an existing room's queue
+  // (which every night in that room shares) followed by what this night appends.
+  async function updateLineup() {
+    const ticket = ++lineupGeneration,
+      room = roomSelect.value,
+      adding = media ? [media] : [];
+    preview = undefined;
+    if (editing) {
+      lineupRow.hidden = true;
+      return;
+    }
+    if (roomRow.hidden || room === NEW_ROOM) {
+      lineupRow.hidden = !adding.length;
+      renderLineup([], adding, roomRow.hidden ? 'Adds to the room’s queue' : 'In the new room');
+      return;
+    }
+    lineupRow.hidden = false;
+    renderLineup([], [], 'Loading…');
+    try {
+      const view = await request('room.staged', { roomId: room });
+      if (ticket !== lineupGeneration || !dialog.open) return;
+      preview = { roomId: room, queueRevision: view.lineup.queueRevision };
+      const present = new Set(view.lineup.items.map(mediaKey));
+      const adds = adding.filter(item => !present.has(mediaKey(item)));
+      if (!view.lineup.items.length && !adds.length) {
+        lineupRow.hidden = !adding.length;
+        renderLineup([], [], '');
+      } else
+        renderLineup(
+          view.lineup.items,
+          adds,
+          adding.length && !adds.length ? 'Already in the lineup' : 'Events in this room share its queue',
+        );
+    } catch (error) {
+      if (ticket === lineupGeneration && dialog.open) renderLineup([], adding, error.message);
     }
   }
+  roomSelect.addEventListener('change', () => void updateLineup());
   // Opens the scheduler. roomId preselects a room; event edits that event in its room.
-  async function open({ roomId, roomName, event, title: suggested, duration: currentDuration, onChange } = {}) {
+  // media: a movie or episode ({serverId, mediaId, title, type, duration, ...}) to seed the lineup.
+  async function open({
+    roomId,
+    roomName,
+    event,
+    title: suggested,
+    duration: currentDuration,
+    media: seed,
+    onChange,
+  } = {}) {
     if (busy || dialog.open) return;
     const ticket = ++generation;
     const selected = event ? event.roomId : roomId;
     opener = document.activeElement;
     editing = event;
+    media = event ? undefined : seed;
+    submission = undefined;
+    if (media && !suggested)
+      suggested =
+        media.type === 'episode' && media.grandparentTitle ? media.grandparentTitle + ': ' + media.title : media.title;
     getDuration = currentDuration;
     changed = onChange;
     dirty = false;
@@ -292,6 +404,7 @@ function mount({ request }) {
     errorEl.textContent = '';
     fillRooms([], selected, event?.roomName || roomName);
     fillForm(event, suggested);
+    lineupRow.hidden = true;
     discordRow.hidden = true;
     busy = true;
     render();
@@ -308,6 +421,7 @@ function mount({ request }) {
       discordRow.hidden = !lobby.discord?.configured;
       discord.checked = event ? !!event.discord : true;
       if (!event && !lobby.canSchedule) errorEl.textContent = 'Scheduling events is limited on this server.';
+      void updateLineup();
     } catch (error) {
       if (ticket === generation && dialog.open) errorEl.textContent = error.message;
     } finally {
@@ -335,6 +449,22 @@ function mount({ request }) {
     } else if (durationMinutes() !== originalDuration) args.durationMinutes = durationMinutes();
     if (!editing || (!discordRow.hidden && discord.checked !== !!editing.discord))
       args.discord = !discordRow.hidden && discord.checked;
+    if (!editing && media) {
+      args.seed = [{ serverId: media.serverId, mediaId: media.mediaId }];
+      if (!roomRow.hidden && room !== NEW_ROOM) {
+        if (preview?.roomId !== room) {
+          popover(save, { text: 'Wait for the lineup to load.', state: 'error' });
+          return;
+        }
+        args.expectedQueueRevision = preview.queueRevision;
+      }
+    }
+    if (!editing) {
+      // The same submission keeps its request ID; any change makes a new night.
+      const key = JSON.stringify({ room, ...args });
+      if (submission?.key !== key) submission = { key, requestId: crypto.randomUUID() };
+      args.requestId = submission.requestId;
+    }
     busy = true;
     render();
     errorEl.textContent = '';
@@ -346,7 +476,11 @@ function mount({ request }) {
             args: { action: 'room.event.edit', eventKey: editing.key, eventVersion: editing.eventVersion, ...args },
           })
         : await request('events.schedule', { args: { room, ...args } });
-      if (result.status !== 'applied') throw new Error(result.message || 'The event could not be saved.');
+      if (result.status !== 'applied') {
+        // A changed lineup needs a fresh look before the night can append to it.
+        if (!editing && args.expectedQueueRevision !== undefined) void updateLineup();
+        throw new Error(result.message || 'The event could not be saved.');
+      }
       if (ticket !== generation) return;
       const anchor = opener;
       dirty = false;
@@ -382,6 +516,10 @@ function mount({ request }) {
     dirty = false;
     editing = undefined;
     changed = undefined;
+    media = undefined;
+    preview = undefined;
+    submission = undefined;
+    lineupGeneration++;
   });
   return { open };
 }

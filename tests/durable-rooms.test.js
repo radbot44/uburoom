@@ -35,8 +35,8 @@ test(
       endLocal: new Date(Date.now() + 2 * 86400000 + 7200000).toISOString().slice(0, 16),
       timeZone: 'UTC',
     };
-    const schedule = async (client, action = 'room.event.create', extra = {}) =>
-      client.call(root + '/events', { action, ...planned, ...extra });
+    const schedule = async (client, extra = {}) =>
+      client.call('/api/watch/events', { room: id, requestId: randomUUID(), discord: true, ...planned, ...extra });
     assert.equal((await schedule(viewer)).body.status, 'forbidden');
     assert.equal(remote.events.size, 0);
     remote.channel.eventPermitted = false;
@@ -123,7 +123,7 @@ test(
       startLocal: planned.startLocal.slice(0, 14) + '07',
       endLocal: planned.endLocal.slice(0, 14) + '07',
     };
-    assert.equal((await schedule(returning, 'room.event.create', times)).body.status, 'applied');
+    assert.equal((await schedule(returning, times)).body.status, 'applied');
     const offGrid = (await returning.call(root + '/events')).body.events[0];
     const rename = {
       action: 'room.event.edit',
@@ -159,13 +159,12 @@ test(
     assert.equal(nativeOffGrid.status, 4);
     await returning.call(root + '/events', { action: 'room.event.cancel', eventKey: unlinked.key });
     assert.equal(
-      (await schedule(returning, 'room.event.create', { title: 'First event at this time', revision: args.revision }))
-        .body.status,
+      (await schedule(returning, { title: 'First event at this time', revision: args.revision })).body.status,
       'applied',
       'an old room revision does not block scheduling',
     );
     assert.equal(
-      (await schedule(returning, 'room.event.create', { title: 'Second event at this time' })).body.status,
+      (await schedule(returning, { title: 'Second event at this time' })).body.status,
       'applied',
       'two events can share a start time',
     );
@@ -177,10 +176,9 @@ test(
     }
     assert.equal(f.app.watch.events.forRoom(id).length, 0);
     remote.channel.loseEventReceipt = true;
-    assert.notEqual(
-      (await returning.call(root + '/events', { ...planned, action: 'room.event.create' })).body.status,
-      'applied',
-    );
+    const uncertain = (await schedule(returning)).body;
+    assert.equal(uncertain.status, 'applied', 'a lost Discord response leaves the night scheduled');
+    assert.equal(uncertain.publication.confirmed, false);
     const recovered = (await returning.call(root + '/events')).body.events;
     assert.equal(recovered.length, 1);
     assert.ok(recovered[0].eventId);
@@ -226,18 +224,26 @@ test(
     const lobby = (await member.call('/api/watch/events')).body;
     assert.equal(lobby.canSchedule, false, JSON.stringify(lobby));
     assert.equal(
-      (await member.call('/api/watch/events', { room: 'new', ...night() })).body.status,
+      (await member.call('/api/watch/events', { room: 'new', requestId: randomUUID(), ...night() })).body.status,
       'forbidden',
       'members below the tier cannot schedule',
     );
     const rooms = () => f.app.watch.roomState.store.db.prepare('SELECT COUNT(*) AS n FROM watch_rooms').get().n,
       before = rooms();
     assert.equal(
-      (await trusted.call('/api/watch/events', { room: 'new', ...night({ startLocal: at(-1) }) })).body.status,
+      (
+        await trusted.call('/api/watch/events', {
+          room: 'new',
+          requestId: randomUUID(),
+          ...night({ startLocal: at(-1) }),
+        })
+      ).body.status,
       'failed',
     );
     assert.equal(rooms(), before, 'a rejected form leaves no room behind');
-    const created = (await trusted.call('/api/watch/events', { room: 'new', discord: false, ...night() })).body;
+    const created = (
+      await trusted.call('/api/watch/events', { room: 'new', requestId: randomUUID(), discord: false, ...night() })
+    ).body;
     assert.equal(created.status, 'applied');
     assert.equal(remote.events.size, 0, 'posting to Discord is optional');
     assert.equal(f.app.watch.rooms.has(created.roomId), false, 'scheduling never opens a room');
@@ -292,6 +298,151 @@ test(
       'an ended event leaves the lobby',
     );
     assert.equal(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(created.roomId)), null);
+  },
+);
+
+test(
+  'scheduling a watch night commits its room, lineup and receipt once, answers retries and stages closed rooms',
+  tls,
+  async t => {
+    const f = await fixture(t, true, { events: { schedulers: 'members' } });
+    const host = await f.login('host'),
+      guest = await f.login('guest');
+    const db = f.app.watch.events.db,
+      queue = f.app.watch.roomState.queue;
+    const count = table => db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n;
+    const at = hours => new Date(Date.now() + hours * 3600000).toISOString().slice(0, 16);
+    const night = (extra = {}) => ({
+      title: 'Friday film',
+      description: '',
+      startLocal: at(48),
+      durationMinutes: 120,
+      timeZone: 'UTC',
+      discord: false,
+      ...extra,
+    });
+    const schedule = (client, body) => client.call('/api/watch/events', body).then(response => response.body);
+    const staged = (client, id, args) => client.call('/api/watch/rooms/' + id + '/staged', args);
+    const rooms = count('watch_rooms');
+    // The request names the media; the server describes it.
+    const seed = [{ serverId: 'local-demo', mediaId: 'demo', title: 'Spoofed', duration: 1 }];
+    const first = { room: 'new', requestId: randomUUID(), seed, ...night() };
+    const [a, b] = await Promise.all([schedule(host, first), schedule(host, first)]);
+    assert.equal(a.status, 'applied', JSON.stringify(a));
+    assert.deepEqual([b.roomId, b.eventKey], [a.roomId, a.eventKey], 'concurrent retries converge');
+    assert.equal(a.appended, 1);
+    const roomId = a.roomId;
+    assert.equal(count('watch_rooms'), rooms + 1);
+    assert.equal(count('watch_room_events'), 1);
+    assert.equal(count('watch_request_receipts'), 1);
+    assert.equal(f.app.watch.rooms.has(roomId), false, 'scheduling opens no room and starts no stream');
+    const [entry] = queue.pending(roomId);
+    assert.equal(entry.title, f.app.watch.demoMedia.title || 'Test video');
+    assert.equal(entry.duration, f.app.watch.demoMedia.duration);
+    const retry = await schedule(host, first);
+    assert.deepEqual([retry.status, retry.eventKey, retry.appended], ['applied', a.eventKey, 1], 'a lost response');
+    assert.equal(count('watch_room_events'), 1);
+    assert.equal(queue.pending(roomId).length, 1);
+    const reused = await schedule(host, { ...first, title: 'Another night' });
+    assert.equal(reused.status, 'failed', 'a request ID names one payload');
+    assert.equal(count('watch_room_events'), 1);
+
+    // An existing room appends to its lineup only at the revision the host saw.
+    const revision = f.app.watch.roomState.store.get(roomId).queueRevision;
+    const stale = await schedule(host, {
+      room: roomId,
+      requestId: randomUUID(),
+      seed: [{ serverId: 'local-demo', mediaId: 'demo' }],
+      expectedQueueRevision: revision - 1,
+      ...night({ title: 'Saturday', startLocal: at(24) }),
+    });
+    assert.equal(stale.status, 'failed');
+    assert.equal(count('watch_room_events'), 1, 'a queue conflict writes no night');
+    const second = await schedule(host, {
+      room: roomId,
+      requestId: randomUUID(),
+      seed: [{ serverId: 'local-demo', mediaId: 'demo' }],
+      expectedQueueRevision: revision,
+      ...night({ title: 'Saturday', startLocal: at(24) }),
+    });
+    assert.equal(second.status, 'applied', JSON.stringify(second));
+    assert.equal(second.appended, 0, 'a video already in the lineup is not added twice');
+    assert.equal(f.app.watch.roomState.store.get(roomId).queueRevision, revision);
+
+    // A failure inside the transaction leaves nothing behind.
+    const limits = f.app.watch.roomState.store.limits;
+    f.app.watch.roomState.store.limits = { ...limits, maxSaved: count('watch_rooms') };
+    try {
+      const full = await schedule(host, { room: 'new', requestId: randomUUID(), seed, ...night() });
+      assert.equal(full.status, 'failed');
+    } finally {
+      f.app.watch.roomState.store.limits = limits;
+    }
+    assert.equal(count('watch_rooms'), rooms + 1, 'no orphaned room');
+    assert.equal(count('watch_room_events'), 2);
+    assert.equal(count('watch_request_receipts'), 2);
+
+    // The lounge shows the next night, or the one underway; a night can be chosen explicitly.
+    let view = (await staged(guest, roomId)).body;
+    assert.equal(view.night.key, second.eventKey, 'the next night');
+    assert.equal(view.lineup.items.length, 1);
+    assert.deepEqual(view.capabilities, { stage: false, open: false, schedule: false });
+    assert.equal(view.night.invite, undefined, 'only managers get the invite');
+    db.prepare('UPDATE watch_room_events SET start=? WHERE id=?').run(
+      new Date(Date.now() - 60000).toISOString(),
+      a.eventKey,
+    );
+    view = (await staged(guest, roomId)).body;
+    assert.equal(view.night.key, a.eventKey, 'the night underway');
+    assert.equal(view.night.live, true);
+    assert.equal((await staged(guest, roomId, { eventKey: second.eventKey })).body.night.key, second.eventKey);
+    const hostView = (await staged(host, roomId)).body;
+    assert.deepEqual(hostView.capabilities, { stage: true, open: true, schedule: true });
+    assert.equal(hostView.nights.length, 2);
+
+    // All hosts gives no say over a closed room.
+    const settings = (await host.call('/api/watch/rooms/' + roomId + '/settings')).body;
+    await host.call('/api/watch/rooms/' + roomId + '/settings', {
+      revision: settings.revision,
+      change: { action: 'allHosts', enabled: true },
+    });
+    assert.equal((await staged(guest, roomId)).body.capabilities.stage, false);
+    const added = await guest.call('/api/watch/rooms/' + roomId + '/queue', {
+      action: 'clear',
+      expectedRevision: f.app.watch.roomState.store.get(roomId).queueRevision,
+    });
+    assert.equal(added.status, 403);
+    const edited = await guest.call('/api/watch/rooms/' + roomId + '/events', {
+      action: 'room.event.edit',
+      ...night({ title: 'Renamed by All hosts' }),
+      eventKey: second.eventKey,
+      eventVersion: hostView.nights.length && view.night.eventVersion,
+    });
+    assert.notEqual(edited.body.status, 'applied');
+    const latest = (await host.call('/api/watch/rooms/' + roomId + '/settings')).body;
+    await host.call('/api/watch/rooms/' + roomId + '/settings', {
+      revision: latest.revision,
+      change: { action: 'visibility', visibility: 'private' },
+    });
+    assert.equal((await staged(guest, roomId)).status, 403, 'a private room stays hidden');
+
+    // A canceled night answers its retry with that outcome.
+    for (const key of [a.eventKey, second.eventKey])
+      await host.call('/api/watch/rooms/' + roomId + '/events', { action: 'room.event.cancel', eventKey: key });
+    const canceled = await schedule(host, first);
+    assert.equal(canceled.status, 'canceled');
+    assert.equal(count('watch_room_events'), 0);
+
+    // A staged first video waiting at its start keeps the room.
+    const userId = (await host.call('/api/watch/me')).body.account.id;
+    await queue.clear(roomId, userId, f.app.watch.roomState.store.get(roomId).queueRevision);
+    await queue.playNow(roomId, userId, { ...entry, position: 0 });
+    assert.equal(queue.pending(roomId).length, 0);
+    assert.ok(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)));
+    db.prepare('UPDATE watch_rooms SET bookmark=NULL WHERE id=?').run(roomId);
+    assert.equal(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)), 'Queue pending');
+    await f.app.watch.roomState.deleteEmpty(roomId);
+    assert.ok(f.app.watch.roomState.store.get(roomId));
   },
 );
 

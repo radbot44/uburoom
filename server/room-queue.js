@@ -281,6 +281,45 @@ class RoomQueue {
   }
 
   /**
+   * The items an append would add, in order: validated, without anything already queued or
+   * playing and without repeats. Throws before any write when they would overflow the queue.
+   * @param {string} roomId
+   * @param {any[]} rawItems
+   */
+  planAppend(roomId, rawItems) {
+    const key = item => item.serverId + ':' + item.mediaId;
+    const pending = this.pending(roomId),
+      current = this.current(roomId);
+    const excluded = new Set([...pending, ...(current ? [current] : [])].map(key));
+    const items = [];
+    for (const raw of rawItems) {
+      const item = validateItem(raw);
+      if (excluded.has(key(item))) continue;
+      excluded.add(key(item));
+      items.push(item);
+    }
+    if (pending.length + items.length > this.maxPending)
+      throw error('The lineup would exceed the queue limit (maximum ' + this.maxPending + ' upcoming items)', 409);
+    return { items, skipped: rawItems.length - items.length };
+  }
+
+  /**
+   * Appends to a room's queue inside a transaction the caller owns (one that may also have
+   * created the room), checking the expected queue revision first. Returns the new entry ids.
+   * @param {string} roomId
+   * @param {any[]} rawItems
+   * @param {{expectedRevision?:number, at?:number}} [options]
+   */
+  appendWithin(roomId, rawItems, { expectedRevision, at = this.now() } = {}) {
+    this.assertRevision(this.room(roomId), expectedRevision);
+    const { items } = this.planAppend(roomId, rawItems);
+    if (!items.length) return [];
+    const ids = this.insertPending(roomId, items, this.pending(roomId).length, at);
+    this.bumpQueueRevision(roomId, at);
+    return ids;
+  }
+
+  /**
    * @param {string} roomId
    * @param {string} userId
    * @param {any[]} rawItems

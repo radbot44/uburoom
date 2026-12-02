@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 17;
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
   identities: ['provider', 'subject', 'userId', 'name', 'verified', 'assigned'],
@@ -89,6 +89,7 @@ const COLUMNS = Object.freeze({
     'discord',
   ],
   watch_room_journal: ['roomId', 'seq', 'at', 'entry'],
+  watch_request_receipts: ['actorId', 'requestId', 'operation', 'fingerprint', 'result', 'createdAt', 'expiresAt'],
   folder_uploads: [
     'sourceId',
     'libraryId',
@@ -113,6 +114,12 @@ const INVITE_SQL = `CREATE UNIQUE INDEX watch_rooms_invite ON watch_rooms(invite
 const EVENTS_SQL = `CREATE TABLE watch_room_events(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,creatorId TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,description TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,timeZone TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('scheduled','canceling')),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL,discord TEXT);
     CREATE INDEX watch_room_events_room ON watch_room_events(roomId,start);
     CREATE INDEX watch_room_events_end ON watch_room_events(end);`;
+// What a retried request already did. A browser keeps one request ID across a timeout
+// or reconnect; the receipt returns the original result for the same payload and
+// refuses a different one. Receipts outlive the rows they name (a deleted room still
+// answers with its terminal outcome) and are pruned once expiresAt passes.
+const RECEIPTS_SQL = `CREATE TABLE watch_request_receipts(actorId TEXT NOT NULL,requestId TEXT NOT NULL,operation TEXT NOT NULL,fingerprint TEXT NOT NULL,result TEXT NOT NULL,createdAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,PRIMARY KEY(actorId,requestId));
+    CREATE INDEX watch_request_receipts_expiry ON watch_request_receipts(expiresAt);`;
 // A local account's password and its one-time link. The account's identity is
 // identities('local', subject); the subject is a stable id, never the username.
 // Usernames are stored lowercased (ASCII only), so uniqueness ignores case. The
@@ -174,6 +181,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     ${INVITE_SQL}
     ${EVENTS_SQL}
     ${JOURNAL_SQL}
+    ${RECEIPTS_SQL}
     ${FOLDER_UPLOADS_SQL}
     PRAGMA user_version=${SCHEMA_VERSION};
     COMMIT;`);
@@ -238,6 +246,7 @@ module.exports = {
   COLUMNS,
   INVITE_SQL,
   EVENTS_SQL,
+  RECEIPTS_SQL,
   LOCAL_ACCOUNTS_SQL,
   JOURNAL_SQL,
   FOLDER_UPLOADS_SQL,

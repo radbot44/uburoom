@@ -1,5 +1,5 @@
 'use strict';
-const { eventTime, wallTime, formatter } = require('../shared/event-time.mjs');
+const { eventTime, wallTime, formatter, MAX_EVENT_MINUTES } = require('../shared/event-time.mjs');
 const fail = message => Object.assign(new Error(message), { status: 400 });
 
 function eventDetails(args, previous) {
@@ -11,6 +11,8 @@ function eventDetails(args, previous) {
       : new Date(args.endLocal === undefined ? previous.end : eventTime(args.endLocal, args.timeZone));
   if (startMs <= Date.now()) throw fail('The event must start in the future.');
   if (!Number.isFinite(end.getTime()) || end.getTime() <= startMs) throw fail('The event must end after it starts.');
+  if (end.getTime() - startMs > MAX_EVENT_MINUTES * 60000)
+    throw fail('A watch night can last at most ' + MAX_EVENT_MINUTES / 60 + ' hours.');
   return {
     title: args.title,
     description: args.description,
@@ -19,4 +21,4 @@ function eventDetails(args, previous) {
     timeZone: args.timeZone === undefined ? previous.timeZone : formatter(args.timeZone).resolvedOptions().timeZone,
   };
 }
-module.exports = { eventTime, eventDetails, wallTime, formatter };
+module.exports = { eventTime, eventDetails, wallTime, formatter, MAX_EVENT_MINUTES };

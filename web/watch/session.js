@@ -443,7 +443,7 @@ export function mount(host, deps) {
           } catch {
             finishDirectEntry();
             deps.guestRoomClosed();
-            void deps.waitForHost(store.identity.me.guestRoomId);
+            await deps.lounge.enter(store.identity.me.guestRoomId);
           }
           return;
         }
@@ -473,8 +473,8 @@ export function mount(host, deps) {
           } catch {
             finishDirectEntry();
             deps.syncRoomUrl(null);
-            void deps.waitForHost(targetRoom?.id || requestedRoom);
-            if (!store.lobby.waitingRoom && initialRooms) deps.applyRooms(initialRooms);
+            if (!(await deps.lounge.enter(targetRoom?.id || requestedRoom)) && initialRooms)
+              deps.applyRooms(initialRooms);
           }
           return;
         }
@@ -507,6 +507,8 @@ export function mount(host, deps) {
             connectionAttempt: store.connection.transport?.connectionAttempt,
             visibility: document.visibilityState,
           });
+          // A new connection starts unwatched: a lounge open before it asks again for its room's changes.
+          const waiting = !!store.lobby.lounge;
           if (store.room.selected) {
             await deps.rejoinRoom();
           } else if (store.identity.directRoomEntry) {
@@ -524,6 +526,7 @@ export function mount(host, deps) {
             if (initialEvents) initialEvents = false;
             else void deps.lobbyEvents.refresh();
           }
+          if (waiting) deps.lounge.rewatch();
           if (!store.room.selected) {
             if (store.connection.reconnecting)
               deps.diagnostics.record('control-reconnected', {
@@ -589,6 +592,9 @@ export function mount(host, deps) {
           deps.renderBrowsing();
           renderAccount();
           if (JSON.stringify(message.rooms) !== JSON.stringify(store.lobby.knownRooms)) deps.applyRooms(message.rooms);
+          if (message.events) deps.lobbyEvents.hydrate(message.events);
+        } else if (message.type === 'staged') {
+          deps.lounge.receive(message);
         } else if (message.type === 'room' || message.type === 'viewer') {
           const next = message.roomId === store.room.selected ? deps.receiveLane(message) : undefined;
           if (next) {

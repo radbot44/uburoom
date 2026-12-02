@@ -19,7 +19,7 @@ If the saved video is missing or its source is unavailable, the room keeps its p
 
 ### Keeping a room for next time
 
-Enable **Keep room when empty** if you want to keep returning to it. A scheduled watch night also keeps its room until the event ends. Closed rooms use no active playback slot.
+Enable **Keep room when empty** if you want to keep returning to it. A scheduled watch night also keeps its room until the event ends. Closed rooms use no active playback slot. A closed room with a watch night shows its lineup in a lounge, where its creator, assigned hosts and Admin mode can arrange the queue before opening it ([watch nights](self-hosting.md#watch-nights)). A title staged first waits as the current entry without playing; it also keeps the room until it is watched.
 
 ## Roles and permissions
 
