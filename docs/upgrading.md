@@ -2,9 +2,11 @@
 
 Before changing versions, read the [release notes](https://github.com/radbot44/uburoom/releases) for the version you're installing. Check whether it can open your existing database and whether you need to change any settings. Keep the previous version and a backup you can restore with it.
 
+> **Upgrading from v0.8.0?** Keep your existing installation on that version. The source build tested here also reports version `0.8.0`, but it refuses both the tagged release's database and its backup ZIP. Wait for a release that explicitly supports upgrading from v0.8.0 before following the installation steps below. [Tested builds and results](testing.md#v080-source-upgrade-and-rollback-rehearsal)
+
 ## Retaining state
 
-As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
+As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. On v0.8.0 the first button is labeled **Download backup**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
 
 The archive includes your settings, a consistent snapshot of the accounts and rooms database, the **original credential encryption key**, and certificate files from the server's `data/certs/` folder. Back up your media, uploaded library files, and any certificates or other files stored at custom paths separately. Anyone who can read the ZIP can read your private server credentials.
 
@@ -36,7 +38,7 @@ Copy media, uploaded library files and external certificates to the locations in
 
 ## Rollback
 
-Stop the newer server and keep its files separately. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. For a ZIP, start the previous version with unused config, data, key and certificate paths and choose **Restore from a backup** in setup. For a manual backup, restore the matched files to their configured paths while the server is stopped.
+Stop the newer server and keep its files separately. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. For a ZIP, use first-run setup on a clean installation of the previous version and choose **Restore from a backup**. Check the destination paths first. The default Windows key is shared by installations under the same Windows user, and an absolute path in the archived settings still points to that location. Preserve the existing files if setup reports an occupied destination. For a manual backup, restore the matched files to their configured paths while the server is stopped.
 
 After startup, sign in with an existing account and check the saved settings, room, queue and playback position. A matched restore returns accounts, rooms, permissions and sign-in state to the moment of backup. Review later access changes, including revoked accounts and sign-outs, before inviting viewers back.
 
