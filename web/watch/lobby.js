@@ -185,9 +185,6 @@ export function mount(host, deps) {
         void selectRoom(rooms[0].id).catch(error => deps.fail(error.message));
     }
     if (!store.room.selected) {
-      $('stage').classList.remove('ending-active');
-      $('ending-stage').hidden = true;
-      deps.renderEnding({ ending: null });
       $('viewers').textContent = '';
       $('close-room').hidden = true;
       $('empty-browse').hidden = true;

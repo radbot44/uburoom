@@ -12,7 +12,21 @@ import { store } from './store.js';
 export function mount(host, deps) {
   // The viewer's HDR choice in Player settings (web/watch/preferences.js).
   const hdrMode = () => store.preferences.playerPreferences?.hdrMode;
+  /** Derive mutually exclusive stage overlay visibility (playing, ending, or empty/lobby) from current state. */
+  function renderStageMode() {
+    const state = store.room.state;
+    const bootingMedia = Boolean(
+      !state && store.identity.directRoomEntry && store.identity.pageBootstrap?.targetRoom?.media,
+    );
+    const isPlaying = Boolean((state?.mediaUrl && store.stream.mediaSource) || state?.offlineLocal || bootingMedia);
+    const isEnding = Boolean(!isPlaying && state && !state.mediaUrl && state.ending && !store.connection.reconnecting);
+    $('stage').classList.toggle('ending-active', isEnding);
+    $('ending-stage').hidden = !isEnding;
+    $('empty-stage').hidden = isPlaying || isEnding;
+    deps.renderEnding(isEnding ? state : { ending: null });
+  }
   function renderVisibility() {
+    renderStageMode();
     $('empty-hint').hidden = !store.identity.me;
     const inRoom = Boolean(store.room.state || store.identity.directRoomEntry);
     document.body.classList.toggle('outside-room', !inRoom);
@@ -801,9 +815,7 @@ export function mount(host, deps) {
           deps.toasts.dismiss('subtitle-error');
           store.player.subtitleErrorNotice = undefined;
         }
-        $('stage').classList.remove('ending-active');
-        $('ending-stage').hidden = true;
-        $('empty-stage').hidden = true;
+        renderStageMode();
         const swapInput = inPlaceUbu.buildReader
           ? { ...inPlaceUbu.input, readerFactory: inPlaceUbu.buildReader }
           : inPlaceUbu.input;
@@ -817,9 +829,7 @@ export function mount(host, deps) {
         store.stream.mediaVersion = next.mediaVersion;
         store.stream.mediaSource = next.mediaUrl;
         if (next.mediaUrl) {
-          $('stage').classList.remove('ending-active');
-          $('ending-stage').hidden = true;
-          $('empty-stage').hidden = true;
+          renderStageMode();
           const freshUbu = buildUbuSource(next, null);
           if (next.format === 'youtube-embed') {
             deps.youtube.attach(next);
@@ -1033,12 +1043,7 @@ export function mount(host, deps) {
     });
     if (next.mediaError) store.player.playbackError = next.mediaError;
     const isIdle = !next.mediaUrl;
-    const isEnding = isIdle && !!next.ending;
-    $('stage').classList.toggle('ending-active', isEnding);
-    $('ending-stage').hidden = !isEnding;
-    $('empty-stage').hidden = !isIdle || isEnding;
-    if (isEnding) deps.renderEnding(next);
-    else deps.renderEnding({ ending: null });
+    renderStageMode();
     $('title').textContent = isIdle ? next.roomName || 'Room' : next.title;
     $('details').textContent = isIdle ? '' : next.subtitle;
     $('viewers').textContent = next.viewers + (next.viewers === 1 ? ' viewer' : ' viewers');
@@ -1767,6 +1772,7 @@ export function mount(host, deps) {
     applyState,
     clearHumanCheck,
     renderHumanCheckPrompt,
+    renderStageMode,
     renderVisibility,
     replyHumanCheck,
     openPollDialog,

@@ -1170,6 +1170,25 @@ async function main() {
       } finally {
         await browser.closePage?.(directRoom).catch(() => {});
       }
+      // Leaving a room from the ending stage must unhide #empty-stage and return to the visible lobby.
+      await run(seekTo(54));
+      await until(text('#time') + '.startsWith("0:54")', 'Seek near end before leaving');
+      await run(
+        'if(document.getElementById("player-play")?.getAttribute("aria-label")==="Play")' + pressId('player-play'),
+      );
+      await until(shown('#ending-stage') + ' && ' + hidden('#empty-stage'), 'Ending stage shown before leaving room');
+      await run(pressId('close-room'));
+      await until(
+        'document.body.classList.contains("outside-room") && ' +
+          shown('#empty-stage') +
+          ' && ' +
+          shown('#room-lobby') +
+          ' && ' +
+          hidden('#ending-stage') +
+          ' && !document.getElementById("stage").classList.contains("ending-active") && ' +
+          hidden('#close-room'),
+        'Leaving a room from the ending stage returns to the visible lobby',
+      );
       console.log(
         name +
           ': named create, queue add/reorder/remove/next/history/clear, bulk show/Specials, shuffle, autoplay toggle, real natural end/countdown/cancel/advance, viewer policy, host/creator transfer, private cohosts, Admin mode, close/reopen paused at 17s, delete, queue preset without deletion and rendered desktop/phone/theater passed',

@@ -52,7 +52,7 @@ export function attachDragReorder(container, { itemSelector, handleSelector = '.
   });
 
   container.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || isDisabled()) return;
+    if (event.button !== 0 || !event.isPrimary || container.dataset.reordering || isDisabled()) return;
     const handle = event.target instanceof Element ? event.target.closest(handleSelector) : null;
     if (!handle || !container.contains(handle)) return;
     const item = handle.closest(itemSelector);
@@ -66,7 +66,9 @@ export function attachDragReorder(container, { itemSelector, handleSelector = '.
     const originalOrder = [...initialItems];
     let active = true;
 
-    handle.setPointerCapture?.(pointerId);
+    const origin = item.getBoundingClientRect();
+    const grabOffset = event.clientY - origin.top;
+    container.setPointerCapture?.(pointerId);
     container.dataset.reordering = 'true';
     item.dataset.dragging = 'true';
 
@@ -74,21 +76,18 @@ export function attachDragReorder(container, { itemSelector, handleSelector = '.
       if (!active || moveEvent.pointerId !== pointerId) return;
       const items = getItems();
       const y = moveEvent.clientY;
-      for (const other of items) {
-        if (other === item) continue;
+      const siblings = items.filter(other => other !== item);
+      const before = siblings.find(other => {
         const rect = other.getBoundingClientRect();
-        const mid = rect.top + rect.height / 2;
-        const currentIndex = items.indexOf(item);
-        const otherIndex = items.indexOf(other);
-        if (currentIndex < otherIndex && y > mid) {
-          container.insertBefore(item, other.nextSibling);
-          break;
-        }
-        if (currentIndex > otherIndex && y < mid) {
-          container.insertBefore(item, other);
-          break;
-        }
+        return y < rect.top + rect.height / 2;
+      });
+      const target = before ? siblings.indexOf(before) : siblings.length;
+      if (items.indexOf(item) !== target) {
+        container.insertBefore(item, before || siblings.at(-1).nextSibling);
       }
+      item.style.translate = '';
+      const base = item.getBoundingClientRect();
+      item.style.translate = moveEvent.clientX - event.clientX + 'px ' + (y - grabOffset - base.top) + 'px';
     };
 
     const finish = commit => {
@@ -98,8 +97,10 @@ export function attachDragReorder(container, { itemSelector, handleSelector = '.
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onEscape, true);
+      container.removeEventListener('lostpointercapture', onCancel);
+      item.style.translate = '';
       try {
-        handle.releasePointerCapture?.(pointerId);
+        container.releasePointerCapture?.(pointerId);
       } catch {}
       delete container.dataset.reordering;
       delete item.dataset.dragging;
@@ -128,6 +129,7 @@ export function attachDragReorder(container, { itemSelector, handleSelector = '.
       }
     };
 
+    container.addEventListener('lostpointercapture', onCancel);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);

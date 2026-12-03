@@ -427,11 +427,6 @@ export function mount(host, deps) {
     store.player.playbackError = '';
     store.player.autoplayBlocked = false;
     $('join-playback').hidden = true;
-    const isEnding = !!(store.room.state && !store.room.state.mediaUrl && store.room.state.ending);
-    $('stage').classList.toggle('ending-active', isEnding);
-    $('ending-stage').hidden = !isEnding;
-    $('empty-stage').hidden = isEnding;
-    if (isEnding) deps.renderEnding(store.room.state);
     $('ready-status').textContent = '';
   }
   function hlsClientConfig(next, cache) {

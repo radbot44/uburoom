@@ -157,7 +157,9 @@ function mount({ request, trigger, getCsrf }) {
   };
   const dirty = () => !!base && Object.keys(changes()).length > 0;
   const savedControl = control =>
-    !panels.accounts.contains(control) && !panels.sources.contains(control) && !panels.backup.contains(control);
+    !panels.accounts.contains(control) &&
+    !panels.sources.contains(control) &&
+    (!panels.backup.contains(control) || control === serverName);
   popups.register(dialog, { dirty, busy: () => saving || sourcesWriting || restarting || downloadingBackup });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
@@ -187,7 +189,8 @@ function mount({ request, trigger, getCsrf }) {
     const modifiedSections = new Set(
       Object.keys(changes()).map(key => {
         const [group] = key.split('.');
-        if (['rooms', 'uploads', 'server'].includes(group)) return 'rooms';
+        if (group === 'server') return 'backup';
+        if (['rooms', 'uploads'].includes(group)) return 'rooms';
         return group === 'downloads' || group === 'transcoding' ? group : 'access';
       }),
     );
@@ -344,7 +347,7 @@ function mount({ request, trigger, getCsrf }) {
         input.required = true;
       }
     }
-    input.addEventListener(type === 'number' ? 'input' : 'change', () =>
+    input.addEventListener(type === 'select' ? 'change' : 'input', () =>
       set(key, type === 'number' ? input.valueAsNumber : input.value),
     );
     writers.set(key, value => {
@@ -381,10 +384,11 @@ function mount({ request, trigger, getCsrf }) {
   });
   const mediaPanel = settingsPanel(panels.sources, 'Media sources');
   node('p', mediaPanel, 'Source changes save here and apply after restart.', 'hint');
-  const sourcePreviewHost = node('details', null);
   const sourcesPanel = uburoomServerSources.mount(mediaPanel, {
     request,
-    previewHost: sourcePreviewHost,
+    onViewChange: list => {
+      ytdlpBox.hidden = !list;
+    },
     canWrite: () => !saving && !restarting,
     onWriting: writing => {
       sourcesWriting = writing;
@@ -406,12 +410,9 @@ function mount({ request, trigger, getCsrf }) {
     },
   });
   let sharingCatalog;
-  const editLibraries = () => {
-    if (section === 'sources') sourcesPanel.focusLibraries();
-    else selectSection('sources', { focusLibraries: true });
-  };
-  const sourceSharing = mountSharingPreview(sourcePreviewHost, editLibraries);
-  const accessSharing = mountSharingPreview(node('details', panels.access), editLibraries);
+  const accessSharing = mountSharingPreview(node('details', panels.access), () =>
+    selectSection('sources', { focusLibraries: true }),
+  );
   const ytdlpBox = node('section', panels.sources, null, 'server-settings-ytdlp settings-panel');
   ytdlpBox.id = 'server-settings-ytdlp';
   node('h3', ytdlpBox, 'yt-dlp');
@@ -511,7 +512,7 @@ function mount({ request, trigger, getCsrf }) {
     () => void runYtDlpAction('/api/operator/tools/ytdlp/rollback', 'Rolling back managed yt-dlp…'),
   );
   function updateSharingPreview() {
-    const { sources, details, change, savedSources, savedDetails, memberSources } = sharingCatalog || {};
+    const { sources, details, change, memberSources } = sharingCatalog || {};
     const access = draft && {
       sourceMembers:
         sourcesDirty && memberSources && same(sourceMembersKey, draft[sourceMembersKey], base[sourceMembersKey])
@@ -528,13 +529,6 @@ function mount({ request, trigger, getCsrf }) {
     const timing =
       restartPending || sourcesPending ? 'Saved changes take effect after restart.' : 'Current server settings.';
     accessSharing({
-      sources: savedSources,
-      details: savedDetails,
-      access,
-      discordServers,
-      timing: dirty() ? 'Preview of your settings draft. Changes take effect after saving and restarting.' : timing,
-    });
-    sourceSharing({
       sources,
       details,
       discordServers,
@@ -591,6 +585,12 @@ function mount({ request, trigger, getCsrf }) {
   const backupError = node('p', backupPanel, null, 'server-settings-error');
   backupError.id = 'server-settings-backup-error';
   backupError.setAttribute('role', 'alert');
+  // The installed web app's name (docs/ui-behavior.md, Installable app and offline).
+  const identity = settingsPanel(panels.backup);
+  const serverName = field(identity, 'server.name', 'Server name', 'text');
+  serverName.maxLength = 60;
+  serverName.placeholder = location.host;
+  node('p', identity, 'Used in the installed app title. Blank uses the server address.', 'hint');
   const manualRestart = node('button', panels.backup, 'Restart uburoom', 'quiet');
   manualRestart.type = 'button';
   manualRestart.addEventListener('click', () => void triggerRestart(false));
@@ -732,7 +732,6 @@ function mount({ request, trigger, getCsrf }) {
   const excludedGuilds = 'discord.excluded_guild_ids';
   labels[excludedGuilds] = 'Discord server exclusions';
   node('h3', discordServersGroup, 'Discord servers');
-  node('p', discordServersGroup, 'Uncheck a server to exclude it.', 'hint');
   const guildRows = node('div', discordServersGroup);
   let joinedGuilds;
   writers.set(excludedGuilds, excluded => {
@@ -795,12 +794,6 @@ function mount({ request, trigger, getCsrf }) {
   labels[discordPublishKey] = 'Discord publishing destinations';
   const discordPublishGroup = node('div', nights, null, 'server-access-subgroup');
   node('h3', discordPublishGroup, 'Discord publishing destinations');
-  node(
-    'p',
-    discordPublishGroup,
-    'Choose which Discord servers and channels hosts may schedule events and publish room cards to.',
-    'hint',
-  );
   const discordPublishRows = node('div', discordPublishGroup, null, 'server-discord-destinations');
   const renderDiscordDestinations = defaults => {
     const expanded = new Set(
@@ -833,9 +826,9 @@ function mount({ request, trigger, getCsrf }) {
       };
       mutate(current);
       if (current.defaultTextChannel && !current.textChannels.includes(current.defaultTextChannel))
-        current.defaultTextChannel = current.textChannels[0] || '';
+        current.defaultTextChannel = '';
       if (current.defaultVoiceChannel && !current.voiceChannels.includes(current.defaultVoiceChannel))
-        current.defaultVoiceChannel = current.voiceChannels[0] || '';
+        current.defaultVoiceChannel = '';
       nextAll[guildId] = current;
       set(discordPublishKey, nextAll);
       return current;
@@ -866,93 +859,111 @@ function mount({ request, trigger, getCsrf }) {
       node('span', extLabel, 'Allow External watch-night events');
       if (guild.canCreateEvents === false) node('span', extLabel, '(bot lacks Create Events)', 'hint');
 
-      const textChannels = new Map((guild.textChannels || []).map(ch => [ch.id, ch]));
-      for (const cid of saved.textChannels || [])
-        if (!textChannels.has(cid)) textChannels.set(cid, { id: cid, name: cid, missing: true });
-      const voiceChannels = new Map((guild.voiceChannels || []).map(ch => [ch.id, ch]));
-      for (const cid of saved.voiceChannels || [])
-        if (!voiceChannels.has(cid)) voiceChannels.set(cid, { id: cid, name: cid, missing: true });
-
-      const textBox = node('div', card, null, 'server-discord-channel-group');
-      node('span', textBox, 'Allowed text channels (room cards)', 'server-discord-group-label');
-      const defaultTextWrap = node('label', textBox, null, 'server-settings-field');
-      node('span', defaultTextWrap, 'Default text channel');
-      const defaultTextSelect = node('select', defaultTextWrap);
-      const syncDefaultSelect = (selectEl, selectedIds, byId, currentDefault) => {
-        selectEl.replaceChildren();
-        const none = node('option', selectEl, 'None');
-        none.value = '';
-        for (const cid of selectedIds) {
-          const ch = byId.get(cid);
-          const opt = node('option', selectEl, '#' + (ch?.name || cid));
-          opt.value = cid;
+      for (const kind of ['text', 'voice']) {
+        const text = kind === 'text';
+        const allowed = text ? 'textChannels' : 'voiceChannels';
+        const primary = text ? 'defaultTextChannel' : 'defaultVoiceChannel';
+        const channels = new Map((guild[allowed] || []).map(ch => [ch.id, ch]));
+        for (const cid of saved[allowed]) {
+          if (!channels.has(cid)) channels.set(cid, { id: cid, missing: true });
         }
-        selectEl.value = selectedIds.includes(currentDefault) ? currentDefault : '';
-        selectEl.disabled = isExcluded || selectedIds.length === 0;
-        selectEl.dataset.fixed = String(selectEl.disabled);
-      };
-      if (!textChannels.size) node('p', textBox, 'No text channels found.', 'hint');
-      for (const ch of textChannels.values()) {
-        const chLabel = node('label', textBox, null, 'form-checkbox');
-        const chInput = node('input', chLabel);
-        chInput.type = 'checkbox';
-        chInput.checked = saved.textChannels.includes(ch.id);
-        chInput.dataset.fixed = String(isExcluded);
-        node(
-          'span',
-          chLabel,
-          '#' + ch.name + (ch.missing ? ' (not found)' : ch.canPublish === false ? ' (missing permissions)' : ''),
+        const group = node('div', card, null, 'server-discord-channel-group');
+        node('strong', group, text ? 'Text channels for room cards' : 'Voice channels for events');
+        if (!channels.size) {
+          node('p', group, 'No channels found.', 'hint');
+          continue;
+        }
+        const toolbar = node('div', group, null, 'channel-tools');
+        const filter = node('input', toolbar);
+        filter.type = 'search';
+        filter.placeholder = 'Find a ' + kind + ' channel';
+        filter.setAttribute('aria-label', filter.placeholder);
+        filter.hidden = channels.size <= 6;
+        const enable = node('button', toolbar, 'Enable all', 'quiet');
+        const clear = node('button', toolbar, 'Clear all', 'quiet');
+        enable.type = clear.type = 'button';
+        const status = node('p', group, null, 'hint');
+        const list = node('div', group, null, 'channel-options');
+        const rows = [];
+        const empty = node('p', group, 'No matching channels.', 'hint');
+        const update = mutate => sync(updateGuild(id, mutate));
+        const fixed = (control, disabled) => {
+          control.disabled = disabled;
+          control.dataset.fixed = String(disabled);
+        };
+        for (const ch of channels.values()) {
+          const name =
+            !ch.name || (/^_*hidden_*$/i.test(ch.name) && ch.name.includes('_'))
+              ? (ch.missing ? 'Missing channel' : 'Hidden channel') + ' · ' + ch.id.slice(-6)
+              : (text ? '#' : '') + ch.name;
+          const available = !ch.missing && ch[text ? 'canPublish' : 'canCreateEvents'] !== false;
+          const row = node('div', list, null, 'channel-option');
+          const label = node('label', row, null, 'form-checkbox');
+          const check = node('input', label);
+          check.type = 'checkbox';
+          node('span', label, name);
+          if (!available && !ch.missing) node('small', label, 'Missing permissions', 'hint');
+          const button = node('button', row, 'Set default', 'quiet');
+          button.type = 'button';
+          check.addEventListener('change', () =>
+            update(g => {
+              g[allowed] = check.checked ? [...g[allowed], ch.id] : g[allowed].filter(cid => cid !== ch.id);
+            }),
+          );
+          button.addEventListener('click', () =>
+            update(g => {
+              if (!g[allowed].includes(ch.id)) g[allowed].push(ch.id);
+              g[primary] = g[primary] === ch.id ? '' : ch.id;
+            }),
+          );
+          rows.push({ cid: ch.id, name, available, row, check, button });
+        }
+        function sync(entry) {
+          const selected = new Set(entry[allowed]);
+          const query = filter.value.trim().toLowerCase().replace(/^#/, '');
+          let matches = 0,
+            canAdd = false,
+            canClear = false,
+            defaultName = '';
+          for (const { cid, name, available, row, check, button } of rows) {
+            const isDefault = entry[primary] === cid;
+            if (isDefault) defaultName = name;
+            row.hidden = !name.toLowerCase().includes(query);
+            check.checked = selected.has(cid);
+            fixed(check, isExcluded || (!available && !check.checked));
+            fixed(button, isExcluded || (!available && !isDefault));
+            button.textContent = isDefault ? 'Default' : 'Set default';
+            button.setAttribute('aria-label', 'Default ' + kind + ' channel ' + name);
+            button.setAttribute('aria-pressed', String(isDefault));
+            if (!row.hidden) {
+              matches++;
+              canAdd ||= available && !check.checked;
+              canClear ||= check.checked;
+            }
+          }
+          enable.textContent = query ? 'Enable matches' : 'Enable all';
+          clear.textContent = query ? 'Clear matches' : 'Clear all';
+          fixed(enable, isExcluded || !canAdd);
+          fixed(clear, isExcluded || !canClear);
+          empty.hidden = matches > 0;
+          status.textContent = selected.size + ' enabled' + (defaultName ? ' · Default: ' + defaultName : '');
+        }
+        enable.addEventListener('click', () =>
+          update(g => {
+            g[allowed] = [
+              ...new Set([...g[allowed], ...rows.filter(r => !r.row.hidden && r.available).map(r => r.cid)]),
+            ];
+          }),
         );
-        chInput.addEventListener('change', () => {
-          const next = updateGuild(id, g => {
-            g.textChannels = chInput.checked
-              ? [...new Set([...g.textChannels, ch.id])]
-              : g.textChannels.filter(item => item !== ch.id);
-          });
-          syncDefaultSelect(defaultTextSelect, next.textChannels, textChannels, next.defaultTextChannel);
-        });
-      }
-      textBox.append(defaultTextWrap);
-      syncDefaultSelect(defaultTextSelect, saved.textChannels, textChannels, saved.defaultTextChannel);
-      defaultTextSelect.addEventListener('change', () => {
-        updateGuild(id, g => {
-          g.defaultTextChannel = defaultTextSelect.value;
-        });
-      });
-
-      const voiceBox = node('div', card, null, 'server-discord-channel-group');
-      node('span', voiceBox, 'Allowed voice channels (Voice events)', 'server-discord-group-label');
-      const defaultVoiceWrap = node('label', voiceBox, null, 'server-settings-field');
-      node('span', defaultVoiceWrap, 'Default voice channel');
-      const defaultVoiceSelect = node('select', defaultVoiceWrap);
-      if (!voiceChannels.size) node('p', voiceBox, 'No voice channels found.', 'hint');
-      for (const ch of voiceChannels.values()) {
-        const chLabel = node('label', voiceBox, null, 'form-checkbox');
-        const chInput = node('input', chLabel);
-        chInput.type = 'checkbox';
-        chInput.checked = saved.voiceChannels.includes(ch.id);
-        chInput.dataset.fixed = String(isExcluded);
-        node(
-          'span',
-          chLabel,
-          ch.name + (ch.missing ? ' (not found)' : ch.canCreateEvents === false ? ' (missing permissions)' : ''),
+        clear.addEventListener('click', () =>
+          update(g => {
+            const keep = new Set(rows.filter(r => r.row.hidden).map(r => r.cid));
+            g[allowed] = g[allowed].filter(cid => keep.has(cid));
+          }),
         );
-        chInput.addEventListener('change', () => {
-          const next = updateGuild(id, g => {
-            g.voiceChannels = chInput.checked
-              ? [...new Set([...g.voiceChannels, ch.id])]
-              : g.voiceChannels.filter(item => item !== ch.id);
-          });
-          syncDefaultSelect(defaultVoiceSelect, next.voiceChannels, voiceChannels, next.defaultVoiceChannel);
-        });
+        filter.addEventListener('input', () => sync(draft[discordPublishKey]?.[id] || saved));
+        sync(saved);
       }
-      voiceBox.append(defaultVoiceWrap);
-      syncDefaultSelect(defaultVoiceSelect, saved.voiceChannels, voiceChannels, saved.defaultVoiceChannel);
-      defaultVoiceSelect.addEventListener('change', () => {
-        updateGuild(id, g => {
-          g.defaultVoiceChannel = defaultVoiceSelect.value;
-        });
-      });
 
       extInput.addEventListener('change', () => {
         updateGuild(id, g => {
@@ -1022,12 +1033,6 @@ function mount({ request, trigger, getCsrf }) {
     );
     if (roomUploadsGrid) roomUploadsGrid.hidden = !draft?.['uploads.enabled'];
   }
-  // The installed web app's name (docs/ui-behavior.md, Installable app and offline).
-  const identity = settingsPanel(panels.rooms);
-  const serverName = field(identity, 'server.name', 'Server name', 'text');
-  serverName.maxLength = 60;
-  serverName.placeholder = location.host;
-  node('p', identity, 'Names the installed app, as “uburoom · name”. Blank uses this server’s address.', 'hint');
   const capacity = node('div', settingsPanel(panels.rooms, 'Room limits'), null, 'server-settings-grid');
   for (const [name, label] of [
     ['max_saved', 'Saved rooms'],
@@ -1104,6 +1109,12 @@ function mount({ request, trigger, getCsrf }) {
   }
   const playback = settingsPanel(panels.transcoding, 'Client playback');
   switchRow(playback, 'transcoding.ubuplayer', 'Allow UbuPlayer client playback');
+  node(
+    'p',
+    playback,
+    'Lets viewers play more files on their own device, reducing the need for server conversion.',
+    'hint',
+  );
   const conversion = settingsPanel(panels.transcoding, 'Server conversion');
   const transcoding = node('div', conversion, null, 'server-settings-grid');
   const policy = field(transcoding, 'transcoding.policy', 'Conversion policy', 'select', [
@@ -1135,6 +1146,7 @@ function mount({ request, trigger, getCsrf }) {
   checkbox(encoderOptions, 'transcoding.uburoom', 'Allow uburoom conversion');
   checkbox(encoderOptions, 'transcoding.cpu_fallback', 'Allow software fallback');
   node('h3', encoderOptions, 'uburoom video formats');
+  node('p', encoderOptions, 'Discord Activity can play these formats with hardware acceleration turned off.', 'hint');
   labels['transcoding.formats'] = 'uburoom video formats';
   const formatInputs = [];
   for (const format of ['av1', 'vp9', 'vp8']) {

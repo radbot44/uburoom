@@ -53,7 +53,7 @@ export function mount(doc, deps) {
     deps.clearPlayer?.('offline-stop');
     store.room.state = undefined;
     document.body.classList.add('idle-player');
-    if ($('empty-stage')) $('empty-stage').hidden = false;
+    deps.renderStageMode?.();
     if ($('title')) $('title').textContent = '';
     if ($('details')) $('details').textContent = '';
     deps.renderTransport?.();
@@ -146,8 +146,7 @@ export function mount(doc, deps) {
     store.stream.mediaVersion = ver;
     store.stream.mediaSource = offlineState.mediaUrl;
     document.body.classList.remove('idle-player');
-    if ($('empty-stage')) $('empty-stage').hidden = true;
-    if ($('ending-stage')) $('ending-stage').hidden = true;
+    deps.renderStageMode?.();
     if ($('title')) $('title').textContent = offlineState.title;
     if ($('details')) $('details').textContent = offlineState.subtitle;
 

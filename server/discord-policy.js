@@ -3,7 +3,7 @@
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const MAX_GUILDS = 50;
-const MAX_CHANNELS = 50;
+const MAX_CHANNELS = 500;
 const ALLOWED_GUILD_KEYS = new Set([
   'external_events',
   'text_channels',

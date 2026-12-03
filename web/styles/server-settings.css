@@ -252,7 +252,9 @@
     user-select: none;
   }
   [data-dragging='true'] {
-    opacity: 0.72;
+    position: relative;
+    z-index: var(--z-local-1);
+    cursor: grabbing;
     background: var(--elevated);
     outline: 1px solid var(--primary);
     border-radius: var(--radius-10);
@@ -381,6 +383,43 @@
     gap: var(--space-4);
     padding-top: var(--space-6);
     border-top: 1px solid var(--border);
+  }
+  .channel-tools,
+  .channel-option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+  }
+  .channel-tools {
+    flex-wrap: wrap;
+  }
+  .channel-tools input {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 10rem;
+  }
+  .channel-options {
+    max-height: min(15rem, 35dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .channel-option {
+    justify-content: space-between;
+    border-top: 1px solid var(--border);
+  }
+  .channel-option[hidden] {
+    display: none;
+  }
+  .channel-option label {
+    min-width: 0;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .channel-option button {
+    flex: none;
+  }
+  .channel-option button[aria-pressed='true'] {
+    color: var(--accent-text);
   }
   .server-discord-group-label {
     font-size: var(--text-sm);

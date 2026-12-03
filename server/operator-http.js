@@ -393,7 +393,8 @@ function operatorHttp({
         if (result.access) result.access.runningAccounts = !!config.accessPolicy?.accounts;
         reply(200, result);
       } else {
-        const data = await body(req);
+        // A saved policy can contain channel IDs for up to 50 Discord servers.
+        const data = await body(req, 2 * 1024 * 1024);
         if (Object.keys(data).some(key => !['revision', 'changes'].includes(key))) {
           reply(400, { error: 'Use only revision and changes' });
           return true;

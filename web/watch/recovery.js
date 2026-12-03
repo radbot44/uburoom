@@ -501,6 +501,7 @@ export function mount(host, deps) {
     store.connection.disconnectExtended = false;
     hideDisconnectToast();
     deps.clearPlayer('control-disconnected');
+    deps.renderStageMode();
     if (store.room.selected) {
       $('empty-title').textContent = 'Reconnecting to your room…';
       $('empty-hint').textContent = 'Your library and queue position are kept.';

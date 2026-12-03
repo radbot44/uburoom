@@ -48,6 +48,26 @@ rooms:
   return { ...f, directory, file, other, source, save };
 }
 
+test('bulk Discord channel selection and defaults round-trip through saved settings', async t => {
+  const f = await savedSettingsFixture(t);
+  const browser = f.browser();
+  await browser.discord('guest');
+  const endpoint = '/api/operator/settings/saved';
+  const { revision } = (await browser.request(endpoint)).body;
+  const ids = Array.from({ length: 300 }, (_, index) => String(100000000000000000n + BigInt(index)));
+  const guilds = {
+    '100000000000000020': {
+      externalEvents: false,
+      textChannels: ids.slice(0, 230),
+      voiceChannels: ids.slice(230),
+      defaultTextChannel: ids[180],
+      defaultVoiceChannel: ids[295],
+    },
+  };
+  assert.equal((await f.save(browser, { revision, changes: { 'discord.guild_defaults': guilds } })).status, 200);
+  assert.deepEqual((await browser.request(endpoint)).body.settings['discord.guild_defaults'], guilds);
+});
+
 test('saved operator settings HTTP uses the startup path, preserves the allowlist, rejects stale/unauthorized saves and audits names only', async t => {
   const f = await savedSettingsFixture(t),
     endpoint = '/api/operator/settings/saved';

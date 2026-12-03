@@ -31,9 +31,9 @@ const STEP_TIMEOUT = 25000;
  * @param {{request: (path: string, data?: any, options?: any) => Promise<any>,
  *   onSaved?: (revision: string, pending: boolean) => void, onWriting?: (writing: boolean) => void,
  *   onPendingChange?: (pending: boolean) => void, canWrite?: () => boolean,
- *   previewHost: HTMLElement, onPreview: (value: any) => void}} services
+ *   onViewChange: (list: boolean) => void, onPreview: (value: any) => void}} services
  */
-export function mount(panel, { request, onSaved, onWriting, onPendingChange, canWrite, onPreview, previewHost }) {
+export function mount(panel, { request, onSaved, onWriting, onPendingChange, canWrite, onPreview, onViewChange }) {
   const doc = panel.ownerDocument;
   const node = (tag, parent, text, style) => {
     const value = doc.createElement(tag);
@@ -98,8 +98,6 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       details: currentDetails,
       change,
       memberSources,
-      savedSources: revision ? sources : undefined,
-      savedDetails: details,
     });
   }
   function previewEdit(source, fields) {
@@ -1362,9 +1360,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     else if (view.type === 'uploads') renderUploads();
     else renderAddFolder();
     if (view.name === 'remove') previewDraft = () => ({ id: view.source.id, existing: true });
-    const actions = previewDraft && body.querySelector('.server-source-actions');
-    if (actions) actions.before(previewHost);
-    else panel.append(previewHost);
+    onViewChange(view.name === 'list');
     updatePreview();
     setBusy(busy);
     if (view.name !== 'list') body.querySelector('h3')?.scrollIntoView?.({ block: 'nearest' });
@@ -1409,6 +1405,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       generation++;
       setBusy(false);
       view = { name: 'list' };
+      onViewChange(true);
       revision = undefined;
       sources = [];
       previewDraft = undefined;
