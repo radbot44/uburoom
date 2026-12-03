@@ -24,7 +24,7 @@
   }
   /* Operator drafts reuse shared dialogs, tabs, checkboxes and permission controls. */
   .server-settings-dialog {
-    width: min(760px, calc(100vw - 32px));
+    width: min(920px, calc(100vw - 32px));
     padding: var(--space-24);
   }
   .server-settings-dialog[open] {
@@ -54,19 +54,99 @@
   .server-settings-dialog > header {
     margin-bottom: var(--space-8);
   }
-  /* Tabs wrap onto a second row on narrow screens so every tab stays readable, as in Room settings. */
+  .server-settings-workspace {
+    display: grid;
+    grid-template-columns: 13rem minmax(0, 1fr);
+    gap: var(--space-20);
+    min-height: 0;
+    flex: 1;
+  }
+  .server-settings-content {
+    min-width: 0;
+    padding-bottom: var(--space-8);
+  }
   .server-settings-tabs {
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-6);
-    margin: var(--space-18) 0;
+    flex-direction: column;
+    gap: var(--space-4);
+    overflow: auto;
   }
   .server-settings-tabs button {
-    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--space-8);
+    padding: var(--space-10);
+    background: transparent;
+    border-color: transparent;
+    text-align: left;
   }
-  .server-settings-tabs [aria-selected='true'] {
-    background: var(--primary);
-    color: var(--on-primary);
+  .server-settings-tabs button svg {
+    width: var(--space-18);
+    height: var(--space-18);
+    flex: none;
+  }
+  .server-settings-tabs button[aria-selected='true'] {
+    background: var(--elevated);
+    color: var(--accent-text);
+    border-color: var(--border);
+  }
+  .server-settings-tabs button:hover {
+    background: var(--hover);
+  }
+  .server-settings-content [role='tabpanel'] > :is(.settings-panel, details) {
+    margin: 0 0 var(--space-12);
+  }
+  .server-settings-content summary {
+    cursor: pointer;
+    padding-block: var(--space-8);
+    font-weight: 600;
+  }
+  .server-settings-content summary .hint {
+    margin-inline-start: var(--space-8);
+  }
+  .server-settings-content .settings-panel > .hint {
+    margin-block: var(--space-6) var(--space-10);
+    overflow-wrap: anywhere;
+  }
+  .server-settings-content .server-settings-field:has(> input[type='number']) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    align-content: center;
+    border-bottom: 1px solid var(--border);
+    padding-block: var(--space-6);
+  }
+  .server-settings-field > input[type='number'] {
+    max-width: 6rem;
+  }
+  .server-settings-field > small {
+    margin: 0;
+    grid-column: 1 / -1;
+  }
+  .server-settings-dialog .server-settings-footer {
+    flex-wrap: wrap;
+  }
+  .server-settings-footer[hidden],
+  .server-settings-dialog .server-settings-grid[hidden] {
+    display: none;
+  }
+  @media (max-width: 700px) {
+    .server-settings-workspace {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: var(--space-12);
+    }
+    .server-settings-tabs {
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
+    .server-settings-tabs button {
+      padding: var(--space-6) var(--space-8);
+    }
+    .server-settings-tabs button svg {
+      display: none;
+    }
   }
   .server-settings-content h3 {
     font-size: var(--font-size-16);
@@ -108,11 +188,6 @@
     gap: var(--space-10);
     margin: var(--space-10) 0;
   }
-  .server-quality-row label {
-    display: grid;
-    gap: var(--space-6);
-    font-size: var(--font-size-12);
-  }
   .server-settings-dialog > footer {
     align-items: center;
     justify-content: flex-end;
@@ -122,7 +197,7 @@
     margin: var(--space-16) 0 0;
   }
   .server-settings-restart-note,
-  .server-settings-restart-left {
+  .server-settings-draft-note {
     margin-right: auto;
   }
   .server-settings-restart-note[hidden] {
@@ -293,10 +368,13 @@
     border-radius: var(--radius-10);
   }
   .server-discord-guild-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-8);
+    display: list-item;
+  }
+  .server-settings-content [inert] {
+    opacity: 0.6;
+  }
+  .server-settings-ytdlp details p {
+    overflow-wrap: anywhere;
   }
   .server-discord-channel-group {
     display: grid;

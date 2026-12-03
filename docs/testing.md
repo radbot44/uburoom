@@ -15,6 +15,12 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Server settings workspace
+
+**A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.
+
+The browser checks exercised keyboard navigation, both sharing disclosures, discarding settings while a source editor held a separate draft, saving for restart, declining a restart with a viewer in the room, and opening and cancelling backup confirmation. Delayed fixture library responses preserved the focused control and scroll position. Owner visual acceptance remains open.
+
 ## Managed saved uploads
 
 **A/B, 2026-12-02.** On Windows with Node 22.22.2, the working tree based on `7f96f41` added a managed saved-video source. The setup and operator HTTP tests exercised source creation, limit validation, comment-preserving updates and the pending restart state. The upload tests exercised tier checks, chunk transfer, verified publication, SQLite reopen, search, playback preparation, ranged download and deletion. Doctor passed its managed storage and FFprobe checks on a disposable configuration.

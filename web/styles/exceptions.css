@@ -261,6 +261,7 @@
       .event-zone-btn,
       .button-group button,
       #room-settings-nav button,
+      .server-settings-tabs button,
       .mobile-nav button,
       .transport button,
       .watch-toast,
@@ -294,6 +295,7 @@
       [aria-pressed='true'],
       [aria-current='true'],
       [aria-current='page'],
+      .server-settings-tabs [aria-selected='true'],
       .room-permission-button[aria-pressed='true'],
       .poll-option-winner,
       .library-tile.selected

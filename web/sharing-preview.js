@@ -8,7 +8,7 @@ export function mountSharingPreview(host, edit) {
     return node;
   };
   host.classList.add('sharing-preview');
-  add(host, 'h3', 'Who can watch what');
+  add(host, host.tagName === 'DETAILS' ? 'summary' : 'h3', 'Who can watch what');
   add(
     host,
     'p',

@@ -32,10 +32,15 @@ function mount({ request, trigger, getCsrf }) {
   close.id = 'server-settings-close';
   close.autofocus = true;
   header.append(close);
-  const nav = node('nav', dialog, null, 'server-settings-tabs');
+  const workspace = node('div', dialog, null, 'server-settings-workspace');
+  const nav = node('nav', workspace, null, 'server-settings-tabs');
   nav.setAttribute('role', 'tablist');
   nav.setAttribute('aria-label', 'Server settings sections');
-  const content = node('div', dialog, null, 'server-settings-content'),
+  const phone = matchMedia('(max-width: 700px)');
+  const orientTabs = () => nav.setAttribute('aria-orientation', phone.matches ? 'horizontal' : 'vertical');
+  orientTabs();
+  phone.addEventListener('change', orientTabs);
+  const content = node('div', workspace, null, 'server-settings-content'),
     panels = {},
     tabs = {};
   content.id = 'server-settings-content';
@@ -57,14 +62,23 @@ function mount({ request, trigger, getCsrf }) {
   const restartNote = node('span', footer, 'Restart to apply saved changes', 'hint server-settings-restart-note');
   restartNote.id = 'server-settings-restart-note';
   restartNote.hidden = true;
-  const restartButton = node('button', footer, 'Restart', 'quiet');
+  const restartButton = node('button', footer, 'Restart uburoom', 'primary');
   restartButton.type = 'button';
   restartButton.id = 'server-settings-restart';
   restartButton.hidden = true;
-  const cancel = node('button', footer, 'Cancel', 'quiet');
+  const draftNote = node('span', footer, null, 'hint server-settings-draft-note');
+  const cancel = node('button', footer, 'Discard', 'quiet');
   cancel.type = 'button';
   cancel.id = 'server-settings-cancel';
-  cancel.addEventListener('click', () => popups.close(dialog));
+  cancel.addEventListener('click', () => {
+    draft = structuredClone(base);
+    serverPasswordDraft = serverPasswordInput.value = '';
+    conflicts.clear();
+    showConflicts();
+    if (review.hidden) message.textContent = error.textContent = '';
+    render();
+    tabs[section].focus();
+  });
   const save = node('button', footer, null, 'primary');
   save.type = 'button';
   save.id = 'server-settings-save';
@@ -169,9 +183,22 @@ function mount({ request, trigger, getCsrf }) {
     updateAccessUi();
     updateSharingPreview();
     updateDownloadsUi();
-    const isDirty = dirty();
+    encoderOptions.inert = draft?.['transcoding.policy'] === 'disabled';
+    const modifiedSections = new Set(
+      Object.keys(changes()).map(key => {
+        const [group] = key.split('.');
+        if (['rooms', 'uploads', 'server'].includes(group)) return 'rooms';
+        return group === 'downloads' || group === 'transcoding' ? group : 'access';
+      }),
+    );
+    const isDirty = modifiedSections.size > 0;
+    draftNote.hidden = !isDirty;
+    const modifiedNames = Object.keys(tabs)
+      .filter(key => modifiedSections.has(key))
+      .map(key => tabs[key].textContent);
+    draftNote.textContent = isDirty ? 'Unsaved changes in ' + modifiedNames.join(', ') : '';
     const needsRestart = restartPending || sourcesPending;
-    const draftTab = section !== 'sources' && section !== 'backup' && section !== 'accounts';
+
     const saveBlocked =
       busy ||
       sourcesWriting ||
@@ -182,14 +209,8 @@ function mount({ request, trigger, getCsrf }) {
       restarting ||
       downloadingBackup;
 
-    // Option A adaptive footer:
-    // - Dirty draft on draft tabs: Cancel | Save | Save & restart (primary)
-    // - Clean + pending saved changes: "Restart to apply saved changes" | Restart uburoom (primary)
-    // - Clean + idle: quiet Restart on the left
-    const showDraftActions = draftTab && (isDirty || !canRestart);
-    cancel.hidden = !showDraftActions;
-    save.hidden = !showDraftActions;
-    saveAndRestart.hidden = !(canRestart && draftTab && isDirty);
+    cancel.hidden = save.hidden = !isDirty;
+    saveAndRestart.hidden = !canRestart || !isDirty;
     save.classList.toggle('primary', !canRestart);
     save.classList.toggle('quiet', canRestart);
     save.disabled = saveBlocked;
@@ -197,17 +218,14 @@ function mount({ request, trigger, getCsrf }) {
     save.setAttribute('aria-busy', String(saving && !savingRestart));
     saveAndRestart.setAttribute('aria-busy', String(saving && savingRestart));
 
-    const showRestartButton = canRestart && !(draftTab && isDirty);
-    restartButton.hidden = !showRestartButton;
+    restartNote.hidden = !needsRestart || isDirty || restarting;
+    restartButton.hidden = restartNote.hidden || !canRestart;
     restartButton.disabled = busy || saving || sourcesWriting || restarting || downloadingBackup;
-    restartButton.textContent = needsRestart ? 'Restart uburoom' : 'Restart';
-    restartButton.classList.toggle('primary', needsRestart);
-    restartButton.classList.toggle('quiet', !needsRestart);
-    restartButton.classList.toggle('server-settings-restart-left', !needsRestart);
-    restartNote.hidden = !(canRestart && needsRestart && !isDirty && !restarting);
-
-    cancel.disabled = close.disabled = saving || sourcesWriting || restarting || downloadingBackup;
-    footer.hidden = !showDraftActions && !showRestartButton;
+    manualRestart.hidden = !canRestart || needsRestart;
+    manualRestart.disabled = restartButton.disabled || isDirty;
+    cancel.disabled = busy || sourcesWriting || restarting || downloadingBackup;
+    close.disabled = saving || sourcesWriting || restarting || downloadingBackup;
+    footer.hidden = !isDirty && restartNote.hidden;
     // Accounts, Sources and Backup act at once and keep their own busy state; only saved-settings fields wait for a draft.
     nav.inert = content.inert = restarting;
     for (const control of content.querySelectorAll('input,select,button'))
@@ -225,6 +243,8 @@ function mount({ request, trigger, getCsrf }) {
       });
     }
     for (const button of resolutions.querySelectorAll('button')) button.disabled = busy;
+    const pairs = draft?.['transcoding.qualities'] || [];
+    duplicateQuality.hidden = new Set(pairs.map(pair => pair.join(':'))).size === pairs.length;
     add.disabled = busy || !draft || draft['transcoding.qualities'].length >= 32;
     review.disabled = restarting || busy;
   }
@@ -233,7 +253,13 @@ function mount({ request, trigger, getCsrf }) {
     state();
   }
   function refreshAfterSourceSave() {
-    if (!sourcesDirty || busy || sourcesWriting || !dialog.open || section === 'accounts' || section === 'sources')
+    if (
+      !sourcesDirty ||
+      busy ||
+      sourcesWriting ||
+      !dialog.open ||
+      (!dirty() && ['accounts', 'sources'].includes(section))
+    )
       return;
     sourcesDirty = false;
     void load(dirty());
@@ -256,18 +282,18 @@ function mount({ request, trigger, getCsrf }) {
     state();
     refreshAfterSourceSave();
   }
-  for (const [key, label] of [
-    ['rooms', 'Rooms'],
-    ['access', 'Access'],
-    ['directory', 'Directory'],
-    ['transcoding', 'Transcoding'],
-    ['downloads', 'Downloads'],
-    ['sources', 'Sources'],
-    ['accounts', 'Accounts'],
-    ['backup', 'Backup'],
+  for (const [key, label, icon] of [
+    ['rooms', 'Rooms', 'armchair-2'],
+    ['access', 'Access & Discord', 'shield-check'],
+    ['transcoding', 'Transcoding', 'video'],
+    ['downloads', 'Downloads', 'download'],
+    ['sources', 'Sources', 'photo-video'],
+    ['accounts', 'Accounts', 'users'],
+    ['backup', 'System & backup', 'tools'],
   ]) {
     const button = node('button', nav, label, 'quiet');
     button.type = 'button';
+    button.prepend(uburoomIcons.icon(document, icon));
     button.id = 'server-settings-tab-' + key;
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-controls', 'server-settings-' + key);
@@ -280,7 +306,7 @@ function mount({ request, trigger, getCsrf }) {
     panels[key] = panel;
   }
   nav.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const keys = Object.keys(tabs),
       index = keys.indexOf(section);
@@ -289,10 +315,15 @@ function mount({ request, trigger, getCsrf }) {
         ? 0
         : event.key === 'End'
           ? keys.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + keys.length) % keys.length;
+          : (index + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1) + keys.length) % keys.length;
     selectSection(keys[next]);
     tabs[keys[next]].focus();
   });
+  function settingsPanel(parent, heading) {
+    const panel = node('div', parent, null, 'settings-panel');
+    if (heading) node('h3', panel, heading);
+    return panel;
+  }
   function field(parent, key, label, type, options) {
     labels[key] = label;
     const wrapper = node('label', parent, null, 'server-settings-field');
@@ -334,12 +365,24 @@ function mount({ request, trigger, getCsrf }) {
     });
     return input;
   }
-  const accountsPanel = uburoomServerAccounts.mount(panels.accounts, {
+  function switchRow(parent, key, label) {
+    const input = checkbox(parent, key, label);
+    input.setAttribute('role', 'switch');
+    input.className = 'watch-switch';
+    const row = input.parentElement;
+    row.className = 'settings-row';
+    row.append(input);
+  }
+  const accounts = settingsPanel(panels.accounts, 'Local accounts');
+  node('p', accounts, 'Changes apply immediately.', 'hint');
+  const accountsPanel = uburoomServerAccounts.mount(accounts, {
     request,
     onOpenAccess: () => selectSection('access'),
   });
-  const sourcePreviewHost = node('section', null);
-  const sourcesPanel = uburoomServerSources.mount(panels.sources, {
+  const mediaPanel = settingsPanel(panels.sources, 'Media sources');
+  node('p', mediaPanel, 'Source changes save here and apply after restart.', 'hint');
+  const sourcePreviewHost = node('details', null);
+  const sourcesPanel = uburoomServerSources.mount(mediaPanel, {
     request,
     previewHost: sourcePreviewHost,
     canWrite: () => !saving && !restarting,
@@ -368,12 +411,16 @@ function mount({ request, trigger, getCsrf }) {
     else selectSection('sources', { focusLibraries: true });
   };
   const sourceSharing = mountSharingPreview(sourcePreviewHost, editLibraries);
-  const accessSharing = mountSharingPreview(node('section', panels.access), editLibraries);
+  const accessSharing = mountSharingPreview(node('details', panels.access), editLibraries);
   const ytdlpBox = node('section', panels.sources, null, 'server-settings-ytdlp settings-panel');
   ytdlpBox.id = 'server-settings-ytdlp';
   node('h3', ytdlpBox, 'yt-dlp');
   const ytdlpSummary = node('p', ytdlpBox, 'Checking yt-dlp…', 'hint');
   ytdlpSummary.id = 'server-ytdlp-summary';
+  const pathDetails = node('details', ytdlpBox);
+  node('summary', pathDetails, 'Show path');
+  const pathText = node('p', pathDetails, '', 'hint');
+  pathDetails.hidden = true;
   const ytdlpNote = node('p', ytdlpBox, '', 'hint');
   ytdlpNote.id = 'server-ytdlp-note';
   const ytdlpError = node('p', ytdlpBox, '', 'server-settings-error');
@@ -401,6 +448,8 @@ function mount({ request, trigger, getCsrf }) {
     const verText = info.version ? ' · ' + info.version : '';
     const jobsText = info.activeJobs > 0 ? ` · ${info.activeJobs} active` : '';
     ytdlpSummary.textContent = `${sourceText}${verText}${jobsText}`;
+    pathDetails.hidden = !info.path;
+    pathText.textContent = info.path || '';
     if (info.overrideConfigured) {
       ytdlpNote.textContent =
         'Configured explicitly via tools.yt_dlp. Managed updates never overwrite an explicit override or system binary.';
@@ -414,8 +463,9 @@ function mount({ request, trigger, getCsrf }) {
       ytdlpNote.textContent =
         'Using system PATH. Installing managed yt-dlp keeps a separate verified copy under data/tools.';
     } else {
-      ytdlpNote.textContent = info.path || 'File uploads alone do not require yt-dlp.';
+      ytdlpNote.textContent = info.path ? '' : 'File uploads alone do not require yt-dlp.';
     }
+    ytdlpNote.hidden = !ytdlpNote.textContent;
     ytdlpUpdateBtn.textContent = info.current ? 'Update managed yt-dlp' : 'Install managed yt-dlp';
     ytdlpUpdateBtn.disabled = ytdlpBusy || info.overrideConfigured || !info.platformSupported || !info.managedWritable;
     ytdlpRollbackBtn.hidden = !info.rollbackAvailable || info.overrideConfigured;
@@ -475,7 +525,8 @@ function mount({ request, trigger, getCsrf }) {
     const discordServers = joinedGuilds
       ?.filter(server => !draft?.[excludedGuilds]?.includes(server.id))
       .map(server => server.name);
-    const timing = restartPending || sourcesPending ? 'Saved changes take effect after restart.' : '';
+    const timing =
+      restartPending || sourcesPending ? 'Saved changes take effect after restart.' : 'Current server settings.';
     accessSharing({
       sources: savedSources,
       details: savedDetails,
@@ -500,24 +551,24 @@ function mount({ request, trigger, getCsrf }) {
       timing: change || dirty() ? 'Preview of your choices. Changes take effect after saving and restarting.' : timing,
     });
   }
-  node('h3', panels.backup, 'Move or upgrade this server');
+  const backupPanel = settingsPanel(panels.backup, 'Move or upgrade this server');
   node(
     'p',
-    panels.backup,
+    backupPanel,
     'The ZIP includes settings, accounts, saved rooms, the original encryption key, and certificates stored in data/certs. Store it privately because it contains server credentials.',
     'hint',
   );
   node(
     'p',
-    panels.backup,
+    backupPanel,
     'Copy your media, uploaded files and certificates at custom paths separately. On a clean, compatible installation, enter the first-run setup code and choose Restore from a backup.',
     'hint',
   );
-  const backupActions = node('div', panels.backup, null, 'server-backup-actions');
+  const backupActions = node('div', backupPanel, null, 'server-backup-actions');
   const backupDownloadButton = node('button', backupActions, 'Back up this server', 'primary');
   backupDownloadButton.type = 'button';
   backupDownloadButton.id = 'server-settings-backup-download';
-  const backupConfirmBox = node('div', panels.backup, null, 'server-source-confirm server-backup-confirm');
+  const backupConfirmBox = node('div', backupPanel, null, 'server-source-confirm server-backup-confirm');
   backupConfirmBox.id = 'server-settings-backup-confirm-box';
   backupConfirmBox.hidden = true;
   node('h3', backupConfirmBox, 'Confirm backup download');
@@ -534,12 +585,15 @@ function mount({ request, trigger, getCsrf }) {
   const backupConfirmButton = node('button', backupConfirmActions, 'Download backup archive', 'primary');
   backupConfirmButton.type = 'button';
   backupConfirmButton.id = 'server-settings-backup-confirm';
-  const backupStatus = node('p', panels.backup, null, 'hint server-settings-status');
+  const backupStatus = node('p', backupPanel, null, 'hint server-settings-status');
   backupStatus.id = 'server-settings-backup-status';
   backupStatus.setAttribute('role', 'status');
-  const backupError = node('p', panels.backup, null, 'server-settings-error');
+  const backupError = node('p', backupPanel, null, 'server-settings-error');
   backupError.id = 'server-settings-backup-error';
   backupError.setAttribute('role', 'alert');
+  const manualRestart = node('button', panels.backup, 'Restart uburoom', 'quiet');
+  manualRestart.type = 'button';
+  manualRestart.addEventListener('click', () => void triggerRestart(false));
   function resetBackupPanel() {
     backupConfirmBox.hidden = true;
     backupDownloadButton.hidden = false;
@@ -610,10 +664,10 @@ function mount({ request, trigger, getCsrf }) {
       }
     }
   });
-  node('h3', panels.access, 'Who can sign in');
+  const accessPanel = settingsPanel(panels.access, 'Who can sign in');
   const sourceMembersKey = 'access.source_members';
   labels[sourceMembersKey] = 'Media server members';
-  const sourceMemberRows = node('div', panels.access);
+  const sourceMemberRows = node('div', accessPanel);
   sourceMemberRows.id = 'server-access-sources';
   writers.set(sourceMembersKey, selected => {
     sourceMemberRows.replaceChildren();
@@ -649,9 +703,9 @@ function mount({ request, trigger, getCsrf }) {
       });
     }
   });
-  checkbox(panels.access, 'access.accounts', 'People with a local account');
-  checkbox(panels.access, 'access.password', 'Anyone with the server password');
-  const serverPasswordGroup = node('div', panels.access, null, 'server-access-subgroup');
+  checkbox(accessPanel, 'access.accounts', 'People with a local account');
+  checkbox(accessPanel, 'access.password', 'Anyone with the server password');
+  const serverPasswordGroup = node('div', accessPanel, null, 'server-access-subgroup');
   serverPasswordGroup.hidden = true;
   const serverPasswordWrapper = node('label', serverPasswordGroup, null, 'server-settings-field');
   node('span', serverPasswordWrapper, 'Server password');
@@ -666,15 +720,15 @@ function mount({ request, trigger, getCsrf }) {
     state();
   });
   const serverPasswordHint = node('p', serverPasswordGroup, '', 'hint');
-  checkbox(panels.access, 'access.discord_server', 'Members of Discord servers the bot has joined');
+  checkbox(accessPanel, 'access.discord_server', 'Members of Discord servers the bot has joined');
   const discordConfigHint = node(
     'p',
-    panels.access,
+    accessPanel,
     'Discord bot and OAuth credentials are not configured in config.yaml.',
     'hint',
   );
   discordConfigHint.hidden = true;
-  const discordServersGroup = node('div', panels.access, null, 'server-access-subgroup');
+  const discordServersGroup = node('div', accessPanel, null, 'server-access-subgroup');
   const excludedGuilds = 'discord.excluded_guild_ids';
   labels[excludedGuilds] = 'Discord server exclusions';
   node('h3', discordServersGroup, 'Discord servers');
@@ -706,6 +760,8 @@ function mount({ request, trigger, getCsrf }) {
         if (input.checked) next.delete(id);
         else next.add(id);
         set(excludedGuilds, [...next].sort());
+        renderDiscordDestinations(draft[discordPublishKey]);
+        state();
       });
       if (memberCount > 500)
         node(
@@ -716,26 +772,28 @@ function mount({ request, trigger, getCsrf }) {
         );
     }
   });
-  node('h3', panels.access, 'Room invites');
+  checkbox(accessPanel, 'directory.expose_discord_members', 'Show Discord members in host search');
+  node('p', accessPanel, 'Directory search does not grant access.', 'hint');
+  const invitePanel = settingsPanel(panels.access, 'Room invites');
   const guestsEnabledInput = checkbox(
-    panels.access,
+    invitePanel,
     'guests.enabled',
     'Allow room hosts to let guests in with an invite link',
   );
-  const guestsHint = node('p', panels.access, 'Guests only see the room they were invited to.', 'hint');
+  const guestsHint = node('p', invitePanel, 'Guests only see the room they were invited to.', 'hint');
   const TIER_OPTIONS = [
     ['operator', 'Operator only'],
     ['admins', 'Admins and operator'],
     ['trusted', 'Trusted members and above'],
     ['members', 'Any admitted member'],
   ];
-  const guestIssuersGrid = node('div', panels.access, null, 'server-access-subgroup');
+  const guestIssuersGrid = node('div', invitePanel, null, 'server-access-subgroup');
   field(guestIssuersGrid, 'guests.issuers', 'Who may allow guests in rooms they host', 'select', TIER_OPTIONS);
-  node('h3', panels.access, 'Watch nights');
-  field(panels.access, 'events.schedulers', 'Who may schedule watch nights', 'select', TIER_OPTIONS);
+  const nights = settingsPanel(panels.access, 'Watch nights');
+  field(nights, 'events.schedulers', 'Who may schedule watch nights', 'select', TIER_OPTIONS);
   const discordPublishKey = 'discord.guild_defaults';
   labels[discordPublishKey] = 'Discord publishing destinations';
-  const discordPublishGroup = node('div', panels.access, null, 'server-access-subgroup');
+  const discordPublishGroup = node('div', nights, null, 'server-access-subgroup');
   node('h3', discordPublishGroup, 'Discord publishing destinations');
   node(
     'p',
@@ -745,6 +803,9 @@ function mount({ request, trigger, getCsrf }) {
   );
   const discordPublishRows = node('div', discordPublishGroup, null, 'server-discord-destinations');
   const renderDiscordDestinations = defaults => {
+    const expanded = new Set(
+      [...discordPublishRows.querySelectorAll('details[open]')].map(card => card.dataset.guildId),
+    );
     discordPublishRows.replaceChildren();
     const servers = new Map((joinedGuilds || []).map(server => [server.id, server]));
     for (const id of Object.keys(defaults || {})) {
@@ -789,9 +850,10 @@ function mount({ request, trigger, getCsrf }) {
         defaultVoiceChannel: '',
       };
       const isExcluded = excludedSet.has(id);
-      const card = node('div', discordPublishRows, null, 'server-discord-guild');
+      const card = node('details', discordPublishRows, null, 'server-discord-guild');
       card.dataset.guildId = id;
-      const head = node('div', card, null, 'server-discord-guild-head');
+      card.open = expanded.has(id);
+      const head = node('summary', card, null, 'server-discord-guild-head');
       node('strong', head, guild.name || id);
       if (isExcluded) node('span', head, 'Excluded', 'hint');
       else if (guild.offline) node('span', head, 'Offline', 'hint');
@@ -800,7 +862,7 @@ function mount({ request, trigger, getCsrf }) {
       const extInput = node('input', extLabel);
       extInput.type = 'checkbox';
       extInput.checked = !!saved.externalEvents;
-      extInput.disabled = isExcluded;
+      extInput.dataset.fixed = String(isExcluded);
       node('span', extLabel, 'Allow External watch-night events');
       if (guild.canCreateEvents === false) node('span', extLabel, '(bot lacks Create Events)', 'hint');
 
@@ -827,6 +889,7 @@ function mount({ request, trigger, getCsrf }) {
         }
         selectEl.value = selectedIds.includes(currentDefault) ? currentDefault : '';
         selectEl.disabled = isExcluded || selectedIds.length === 0;
+        selectEl.dataset.fixed = String(selectEl.disabled);
       };
       if (!textChannels.size) node('p', textBox, 'No text channels found.', 'hint');
       for (const ch of textChannels.values()) {
@@ -834,7 +897,7 @@ function mount({ request, trigger, getCsrf }) {
         const chInput = node('input', chLabel);
         chInput.type = 'checkbox';
         chInput.checked = saved.textChannels.includes(ch.id);
-        chInput.disabled = isExcluded;
+        chInput.dataset.fixed = String(isExcluded);
         node(
           'span',
           chLabel,
@@ -849,6 +912,7 @@ function mount({ request, trigger, getCsrf }) {
           syncDefaultSelect(defaultTextSelect, next.textChannels, textChannels, next.defaultTextChannel);
         });
       }
+      textBox.append(defaultTextWrap);
       syncDefaultSelect(defaultTextSelect, saved.textChannels, textChannels, saved.defaultTextChannel);
       defaultTextSelect.addEventListener('change', () => {
         updateGuild(id, g => {
@@ -867,7 +931,7 @@ function mount({ request, trigger, getCsrf }) {
         const chInput = node('input', chLabel);
         chInput.type = 'checkbox';
         chInput.checked = saved.voiceChannels.includes(ch.id);
-        chInput.disabled = isExcluded;
+        chInput.dataset.fixed = String(isExcluded);
         node(
           'span',
           chLabel,
@@ -882,6 +946,7 @@ function mount({ request, trigger, getCsrf }) {
           syncDefaultSelect(defaultVoiceSelect, next.voiceChannels, voiceChannels, next.defaultVoiceChannel);
         });
       }
+      voiceBox.append(defaultVoiceWrap);
       syncDefaultSelect(defaultVoiceSelect, saved.voiceChannels, voiceChannels, saved.defaultVoiceChannel);
       defaultVoiceSelect.addEventListener('change', () => {
         updateGuild(id, g => {
@@ -907,7 +972,7 @@ function mount({ request, trigger, getCsrf }) {
     'server-source-problem server-access-warning',
   );
   operatorLockoutWarning.id = 'server-access-lockout-warning';
-  panels.access.append(panels.access.querySelector('.sharing-preview'));
+  accessPanel.prepend(accessEmptyWarning, operatorLockoutWarning);
   operatorLockoutWarning.hidden = true;
   function hasEntryRule() {
     return !!(
@@ -958,38 +1023,40 @@ function mount({ request, trigger, getCsrf }) {
     if (roomUploadsGrid) roomUploadsGrid.hidden = !draft?.['uploads.enabled'];
   }
   // The installed web app's name (docs/ui-behavior.md, Installable app and offline).
-  const serverName = field(
-    node('div', panels.rooms, null, 'server-settings-grid'),
-    'server.name',
-    'Server name',
-    'text',
-  );
+  const identity = settingsPanel(panels.rooms);
+  const serverName = field(identity, 'server.name', 'Server name', 'text');
   serverName.maxLength = 60;
   serverName.placeholder = location.host;
-  node('p', panels.rooms, 'Names the installed app, as “uburoom · name”. Blank uses this server’s address.', 'hint');
-  const capacity = node('div', panels.rooms, null, 'server-settings-grid');
+  node('p', identity, 'Names the installed app, as “uburoom · name”. Blank uses this server’s address.', 'hint');
+  const capacity = node('div', settingsPanel(panels.rooms, 'Room limits'), null, 'server-settings-grid');
   for (const [name, label] of [
-    ['max_saved', 'Saved rooms limit'],
-    ['max_open', 'Open rooms limit'],
+    ['max_saved', 'Saved rooms'],
+    ['max_open', 'Open rooms'],
     ['max_members', 'Viewers per room'],
     ['max_people', 'People on the server'],
     ['recovery_seconds', 'Reconnect window (seconds)'],
     ['max_queue', 'Upcoming videos per room'],
-  ])
-    field(capacity, 'rooms.' + name, label, 'number');
-  node('h3', panels.rooms, 'Temporary room uploads');
-  checkbox(panels.rooms, 'uploads.enabled', 'Allow room hosts to upload temporary videos to a room');
-  node('p', panels.rooms, 'Private to each room; deleted automatically on expiry or close.', 'hint');
-  const roomUploadsGrid = node('div', panels.rooms, null, 'server-settings-grid');
+  ]) {
+    const input = field(capacity, 'rooms.' + name, label, 'number');
+    if (name === 'recovery_seconds') {
+      const hint = node('small', input.parentElement, 'How long to hold viewer places after a restart.', 'hint');
+      hint.id = 'server-recovery-hint';
+      input.setAttribute('aria-describedby', hint.id);
+    }
+  }
+  const uploads = settingsPanel(panels.rooms, 'Temporary room uploads');
+  switchRow(uploads, 'uploads.enabled', 'Allow room uploads');
+  node('p', uploads, 'Private to each room; deleted automatically on expiry or close.', 'hint');
+  const roomUploadsGrid = node('div', uploads, null, 'server-settings-grid');
   const maxFileInput = field(roomUploadsGrid, 'uploads.max_file_mb', 'Max file size (MB)', 'number');
   maxFileInput.max = '65536';
   const maxTotalInput = field(roomUploadsGrid, 'uploads.max_total_mb', 'Total storage limit (MB)', 'number');
   maxTotalInput.max = '1048576';
   const expireHoursInput = field(roomUploadsGrid, 'uploads.expire_hours', 'Expire after (hours)', 'number');
   expireHoursInput.max = '720';
-  node('h3', panels.rooms, 'Default room permissions');
-  node('p', panels.rooms, 'Defaults for new rooms. Hosts also receive viewer permissions.', 'hint');
-  const table = node('table', panels.rooms, null, 'room-permission-table');
+  const permissions = settingsPanel(panels.rooms, 'Default room permissions');
+  node('p', permissions, 'Defaults for new rooms. Hosts also receive viewer permissions.', 'hint');
+  const table = node('table', permissions, null, 'room-permission-table');
   table.setAttribute('aria-label', 'Default room permissions');
   const head = node('tr', node('thead', table));
   for (const text of ['Permission', 'Host', 'Viewer']) {
@@ -1035,9 +1102,10 @@ function mount({ request, trigger, getCsrf }) {
       permissionControls.push({ key, role, cap, control, blocked: role === 'viewer' && blocked.includes(cap) });
     }
   }
-  checkbox(panels.directory, 'directory.expose_discord_members', 'Show Discord members in host search');
-  node('p', panels.directory, 'Does not grant access or permissions.', 'hint');
-  const transcoding = node('div', panels.transcoding, null, 'server-settings-grid');
+  const playback = settingsPanel(panels.transcoding, 'Client playback');
+  switchRow(playback, 'transcoding.ubuplayer', 'Allow UbuPlayer client playback');
+  const conversion = settingsPanel(panels.transcoding, 'Server conversion');
+  const transcoding = node('div', conversion, null, 'server-settings-grid');
   const policy = field(transcoding, 'transcoding.policy', 'Conversion policy', 'select', [
     ['follow_provider', 'Follow the media server'],
     ['disabled', 'Disabled'],
@@ -1053,23 +1121,24 @@ function mount({ request, trigger, getCsrf }) {
     button.dataset.value = option.value;
   }
   controls.bindSelect(policy, policyGroup);
-  field(transcoding, 'transcoding.encoder', 'uburoom encoder', 'select', [
+  const encoderOptions = node('div', conversion);
+  const encoderGrid = node('div', encoderOptions, null, 'server-settings-grid');
+  field(encoderGrid, 'transcoding.encoder', 'uburoom encoder', 'select', [
     ['auto', 'Automatic'],
     ['hardware', 'Hardware'],
     ['qsv', 'Intel Quick Sync'],
     ['nvenc', 'NVIDIA NVENC'],
     ['software', 'Software'],
   ]);
-  field(transcoding, 'transcoding.max_jobs', 'Maximum shared conversion jobs', 'number');
-  checkbox(panels.transcoding, 'transcoding.provider', 'Allow media server conversion');
-  checkbox(panels.transcoding, 'transcoding.uburoom', 'Allow uburoom conversion');
-  checkbox(panels.transcoding, 'transcoding.ubuplayer', 'Allow UbuPlayer client playback');
-  checkbox(panels.transcoding, 'transcoding.cpu_fallback', 'Allow software fallback');
-  node('h3', panels.transcoding, 'uburoom video formats');
+  field(encoderGrid, 'transcoding.max_jobs', 'Maximum shared conversion jobs', 'number');
+  checkbox(encoderOptions, 'transcoding.provider', 'Allow media server conversion');
+  checkbox(encoderOptions, 'transcoding.uburoom', 'Allow uburoom conversion');
+  checkbox(encoderOptions, 'transcoding.cpu_fallback', 'Allow software fallback');
+  node('h3', encoderOptions, 'uburoom video formats');
   labels['transcoding.formats'] = 'uburoom video formats';
   const formatInputs = [];
   for (const format of ['av1', 'vp9', 'vp8']) {
-    const row = node('label', panels.transcoding, null, 'form-checkbox'),
+    const row = node('label', encoderOptions, null, 'form-checkbox'),
       input = node('input', row);
     input.type = 'checkbox';
     node('span', row, format.toUpperCase());
@@ -1086,13 +1155,23 @@ function mount({ request, trigger, getCsrf }) {
   writers.set('transcoding.formats', value => {
     for (const [format, input] of formatInputs) input.checked = value.includes(format);
   });
-  node('h3', panels.transcoding, 'Offered video qualities');
-  checkbox(panels.transcoding, 'transcoding.allow_original', 'Offer Original quality');
-  node('p', panels.transcoding, 'Maximum height and bitrate; videos are not upscaled. Original is separate.', 'hint');
-  const qualities = node('div', panels.transcoding);
+  const qualityPanel = settingsPanel(panels.transcoding, 'Offered video qualities');
+  checkbox(qualityPanel, 'transcoding.allow_original', 'Offer Original quality');
+  node('p', qualityPanel, 'Maximum height and bitrate; videos are not upscaled. Original is separate.', 'hint');
+  const qualityHead = node('div', qualityPanel, null, 'server-quality-row hint');
+  node('span', qualityHead, 'Height (px)');
+  node('span', qualityHead, 'Bitrate (Mbps)');
+  const qualities = node('div', qualityPanel);
+  const duplicateQuality = node(
+    'p',
+    qualityPanel,
+    'Each quality needs a different height or bitrate.',
+    'server-settings-error',
+  );
+  duplicateQuality.setAttribute('role', 'status');
   qualities.id = 'server-settings-qualities';
   labels['transcoding.qualities'] = 'Offered video qualities';
-  const add = node('button', panels.transcoding, 'Add quality', 'quiet');
+  const add = node('button', qualityPanel, 'Add quality', 'quiet');
   add.type = 'button';
   add.id = 'server-settings-add-quality';
   function renderQualities(value) {
@@ -1103,8 +1182,7 @@ function mount({ request, trigger, getCsrf }) {
         [0, 'Height (px)', 144, 4320, 2],
         [1, 'Bitrate (Mbps)', 0.1, 200, 0.001],
       ]) {
-        const wrap = node('label', row, label),
-          input = node('input', wrap);
+        const input = node('input', row);
         input.type = 'number';
         input.min = min;
         input.max = max;
@@ -1141,14 +1219,14 @@ function mount({ request, trigger, getCsrf }) {
   });
 
   // Downloads (docs/ui-behavior.md, Server settings → Downloads).
-  const downloadsPanel = panels.downloads;
+  const downloadsPanel = settingsPanel(panels.downloads, 'Downloads');
   node(
     'p',
     downloadsPanel,
     'Converted copies use the Transcoding settings and count against its shared conversion jobs.',
     'hint',
   );
-  checkbox(downloadsPanel, 'downloads.enabled', 'Allow downloads');
+  switchRow(downloadsPanel, 'downloads.enabled', 'Allow downloads');
   const downloadsGroup = node('div', downloadsPanel, null, 'server-settings-downloads');
   checkbox(downloadsGroup, 'downloads.allow_original', 'Original files');
   const convertedInput = checkbox(downloadsGroup, 'downloads.allow_converted', 'Converted copies');
@@ -1163,7 +1241,7 @@ function mount({ request, trigger, getCsrf }) {
   field(downloadsGrid, 'downloads.max_total_gb', 'Disk budget (GB)', 'number').max = '100000';
   const downloadsFolder = field(downloadsGrid, 'downloads.directory', 'Folder', 'text');
   downloadsFolder.placeholder = 'Blank: downloads in the data folder';
-  node('p', downloadsGroup, 'An upload cap of 0 means no cap.', 'hint');
+  node('small', uploadCap.parentElement, '0 for unlimited', 'hint');
   node('h3', downloadsGroup, 'Libraries');
   labels['downloads.libraries'] = 'Download libraries';
   const everyRow = node('label', downloadsGroup, null, 'form-checkbox'),
@@ -1404,7 +1482,7 @@ function mount({ request, trigger, getCsrf }) {
       restarting = false;
       state();
       message.textContent = 'Could not confirm uburoom restarted. Refresh the page to check.';
-      if (document.activeElement === document.body) restartButton.focus();
+      if (document.activeElement === document.body) (restartButton.hidden ? manualRestart : restartButton).focus();
     }
   }
   async function triggerRestart(confirmActive) {
@@ -1431,7 +1509,7 @@ function mount({ request, trigger, getCsrf }) {
         state();
         message.textContent =
           'Restart requested, but could not verify the running instance. Refresh the page to check.';
-        restartButton.focus();
+        (restartButton.hidden ? manualRestart : restartButton).focus();
         return;
       }
       message.textContent = 'Restarting uburoom… Waiting for the server to reconnect.';
@@ -1452,25 +1530,30 @@ function mount({ request, trigger, getCsrf }) {
           `${viewers} active ${viewers === 1 ? 'viewer' : 'viewers'} across ${rooms} open ${rooms === 1 ? 'room' : 'rooms'}. Restarting now will interrupt playback.`,
           'hint',
         );
-        const proceed = node('button', box, 'Restart anyway', 'primary');
+        const proceed = node('button', box, 'Restart anyway', 'danger-button');
         proceed.type = 'button';
         proceed.addEventListener('click', () => void triggerRestart(true));
         const keep = node('button', box, 'Keep running', 'quiet');
         keep.type = 'button';
         keep.addEventListener('click', () => {
           resolutions.replaceChildren();
-          restartButton.focus();
+          (restartButton.hidden ? manualRestart : restartButton).focus();
         });
         proceed.focus();
       } else {
         error.textContent = failure.message;
-        if (document.activeElement === document.body) restartButton.focus();
+        if (document.activeElement === document.body) (restartButton.hidden ? manualRestart : restartButton).focus();
       }
     }
   }
   restartButton.addEventListener('click', () => void triggerRestart(false));
   async function performSave({ andRestart = false } = {}) {
     if (save.disabled || busy) return;
+    if (andRestart && sourcesPanel.hasDraft()) {
+      error.textContent = 'Save or cancel the open Sources form before restarting.';
+      selectSection('sources');
+      return;
+    }
     for (const input of content.querySelectorAll('input,select'))
       if (savedControl(input) && !input.validity.valid) {
         selectSection(Object.keys(panels).find(key => panels[key].contains(input)));
@@ -1536,11 +1619,7 @@ function mount({ request, trigger, getCsrf }) {
       serverPasswordInput.value = '';
       revision = undefined;
       restartPending = true;
-      message.textContent = auditWarning
-        ? 'Saved, but audit recording could not be confirmed.'
-        : canRestart
-          ? ''
-          : 'Saved. Restart uburoom to apply changes.';
+      message.textContent = auditWarning ? 'Saved, but audit recording could not be confirmed.' : '';
       try {
         const latest = await request('/api/operator/settings/saved');
         if (id !== generation || !dialog.open) return;
