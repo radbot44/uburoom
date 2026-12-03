@@ -96,7 +96,8 @@ CloseApplications=yes
 RestartApplications=no
 VersionInfoVersion={#AppNumericVersion}
 VersionInfoProductName=uburoom
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductVersion={#AppNumericVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription=uburoom Installer ({#AppSlot})
 
 [Languages]

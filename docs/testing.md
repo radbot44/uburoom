@@ -27,6 +27,8 @@ At the tagged RC1 commit `bfc077f`, `npm run check`, the GitHub Windows verify-o
 
 **C/D, December 3.** The owner confirmed the room invite worked on a phone over home Wi-Fi. With Wi-Fi off, the owner joined over cellular through private Tailscale Serve on standard HTTPS, confirmed visible playback and audible sound, and saw the host update after the phone left. This exercised the candidate’s Docker build with bundled media. Public internet access and Discord Activity require their own route checks.
 
+At RC2 (`2f33a83`), local and GitHub Windows `npm run check`, the sequential Chrome and Firefox smoke, upload smoke, and all 18 FFmpeg tests passed. The source-built Linux image repeated the split-volume backup and restore check. Both RC1 packaging attempts stopped at a temporary Git checkout locked on the Windows runner. RC2 adds bounded cleanup retries and waits for active source downloads before removing staging. RC2 also updates the server and Discord gateway to `ws@8.23.1`. The browser Discord Activity SDK still pins Zod 3. The upstream advisory lists 4.6.6 as the fixed version, and the current SDK has no compatible update.
+
 ## Server settings workspace
 
 **A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.
