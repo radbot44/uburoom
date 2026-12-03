@@ -31,6 +31,8 @@ At RC2 (`2f33a83`), local and GitHub Windows `npm run check`, the sequential Chr
 
 RC3 (`155713f`) passed tag CI and packaged all three Windows release assets after the installer split numeric and textual version metadata. The downloaded SHA-256 values matched GitHub, both ZIPs passed integrity and content inspection, and the signed-in standard-user Windows 11 VM installed the expected commit and passed the installer smoke. [Release workflow](https://github.com/radbot44/uburoom/actions/runs/47215428855)
 
+Final `v0.9.0` (`5c61574`) passed GitHub Windows verification. CI packaging hit a temporary Git checkout lock. The final artifacts were built locally from the clean tag using 109 upstream files verified against the RC3 corresponding-source archive. All three re-downloaded draft assets matched GitHub's SHA-256 digests and both ZIPs passed integrity and content inspection. The downloaded installer passed the clean Windows 11 standard-user VM smoke on the exact commit. [Final release](https://github.com/radbot44/uburoom/releases/tag/v0.9.0)
+
 ## Server settings workspace
 
 **A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.

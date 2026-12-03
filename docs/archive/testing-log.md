@@ -309,3 +309,8 @@ Environment: Vigrid (i5-11600KF, Intel Arc A380, Windows, driver 32.0.101.6647, 
 ## 2026-12-03 — 0.9.0-rc.3 Windows installer (B)
 
 A clean standard-user Windows 11 guest (build 26100.9457, interactive session) installed the GitHub release asset for `v0.9.0-rc.3`. The installer exited 0 and the installed slot identified commit `155713f2809f43915714bb988812276b63803585`. The installer SHA-256 matched GitHub's asset digest, `b16560b0f8c36d2712bc98d2bae7ded61888d8f797b9742a5c9d5d94f9cb93e3`. The clean-VM smoke passed with `exitCode=0`. The guest entry was started from the interactive desktop when the boot shim did not start it. [Packaging run](https://github.com/radbot44/uburoom/actions/runs/47215428855)
+
+
+## 2026-12-03 — 0.9.0 Windows installer (B)
+
+The Windows 11 standard-user guest installed the downloaded `v0.9.0` setup executable in its interactive session and passed the installer smoke. Installer SHA-256 `5d9bd56b2a2c18e170162896afde4cba0b7dce5996b332eae5a2b626fcd5168e` matched the GitHub asset. The installed slot reported commit `5c61574ab536677883641b51927d25d9bfacc8b5`. The staged check was launched from the interactive desktop after the boot shim did not start it. [Release assets](https://github.com/radbot44/uburoom/releases/tag/v0.9.0)
