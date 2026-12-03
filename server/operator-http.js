@@ -13,6 +13,7 @@ function operatorHttp({
   editor,
   discordServers,
   watch,
+  ytdlp,
   bootId = defaultBootId,
   validateRestart,
   onRestart,
@@ -57,6 +58,66 @@ function operatorHttp({
     }
     if (req.method === 'GET' && url.pathname === '/api/operator/discord/servers') {
       await running(req, res, reply, async () => ({ servers: (await discordServers?.()) ?? null }));
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/operator/tools/ytdlp') {
+      await running(req, res, reply, async () =>
+        ytdlp
+          ? ytdlp.status()
+          : { source: 'none', path: '', version: '', ok: false, error: 'yt-dlp manager unavailable' },
+      );
+      return true;
+    }
+    if (
+      req.method === 'POST' &&
+      (url.pathname === '/api/operator/tools/ytdlp/update' || url.pathname === '/api/operator/tools/ytdlp/rollback')
+    ) {
+      const action = url.pathname.endsWith('/rollback') ? 'rollback' : 'update';
+      const login = await user(req);
+      const current = () =>
+        !!login &&
+        logins.get(hash(cookies(req)[COOKIES.session] || '')) === login &&
+        validIdentity(login) &&
+        (login.expires === null || login.expires > Date.now());
+      const operator = () => current() && isServerOperator(registry, config, login.userId);
+      if (!current()) {
+        json(res, 401, { error: 'Sign in to manage yt-dlp' });
+        return true;
+      }
+      if (!operator()) {
+        json(res, 403, { error: 'Server operator required' });
+        return true;
+      }
+      if ((await protectedPost(req)) !== login) {
+        json(res, 403, { error: 'Valid origin and CSRF proof required' });
+        return true;
+      }
+      await registry.flush();
+      if (
+        !operator() ||
+        !isAllowedBrowserOrigin(config, req.headers.origin, req) ||
+        req.headers['x-csrf-token'] !== login.csrf ||
+        (login.oauth && login.oauth.expires <= Date.now())
+      ) {
+        reply(current() ? 403 : 401, { error: 'Operator authorization changed' });
+        return true;
+      }
+      if (!ytdlp) {
+        reply(503, { error: 'yt-dlp management is unavailable in this server instance' });
+        return true;
+      }
+      try {
+        const result = action === 'rollback' ? await ytdlp.rollback() : await ytdlp.update();
+        registry.audit(login.userId, action === 'rollback' ? 'operator-ytdlp-rollback' : 'operator-ytdlp-update', {
+          version: result.version || '',
+        });
+        await registry.flush();
+        reply(200, { ...result, status: await ytdlp.status() });
+      } catch (error) {
+        reply(error?.expose && error?.status ? error.status : 502, {
+          error: error?.expose ? error.message : 'yt-dlp update failed',
+        });
+      }
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/operator/restart') {

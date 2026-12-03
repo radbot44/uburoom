@@ -245,6 +245,7 @@ class YouTubeCache {
     poTokenUrl = '',
     platform = process.platform,
     environment = process.env,
+    ytdlpManager,
     runCommand,
     logger,
   } = {}) {
@@ -260,6 +261,7 @@ class YouTubeCache {
     this.poTokenUrl = poTokenUrl || '';
     this.platform = platform;
     this.environment = environment;
+    this.ytdlpManager = ytdlpManager || null;
     this.logger = logger;
 
     this.children = new Set();
@@ -286,8 +288,19 @@ class YouTubeCache {
     return this.tick;
   }
 
+  resolveYtDlpInfo() {
+    if (this.ytdlpManager) return this.ytdlpManager.resolve(this.ytDlpPathConfig);
+    const resolved = resolveBinary(this.ytDlpPathConfig, 'yt-dlp', this.platform, this.environment);
+    return {
+      source: this.ytDlpPathConfig ? 'override' : resolved ? 'path' : 'none',
+      path: resolved,
+      ok: Boolean(resolved),
+      overrideConfigured: Boolean(this.ytDlpPathConfig),
+    };
+  }
+
   resolveYtDlp() {
-    return resolveBinary(this.ytDlpPathConfig, 'yt-dlp', this.platform, this.environment);
+    return this.resolveYtDlpInfo().path;
   }
 
   resolveFfmpeg() {
@@ -483,22 +496,26 @@ class YouTubeCache {
   }
 
   async checkTools({ signal } = {}) {
-    const ytDlpPath = this.resolveYtDlp();
+    const info = this.resolveYtDlpInfo();
+    const ytDlpPath = info.path;
     const ffmpegPath = this.resolveFfmpeg();
     const ffprobePath = this.resolveFfprobe();
     if (!ytDlpPath) {
       return {
         ok: false,
         ytdlp: null,
+        ytdlpSource: info.source || 'none',
         ytDlpPath: '',
         ffmpeg: !!ffmpegPath,
         ffprobe: !!ffprobePath,
         ffmpegPath,
         ffprobePath,
         cacheDirectory: this.cacheDirectory,
-        error: this.ytDlpPathConfig
-          ? `Configured yt-dlp executable was not found at ${this.ytDlpPathConfig}`
-          : 'yt-dlp was not found on PATH; install yt-dlp or set yt_dlp in Advanced options',
+        error:
+          info.error ||
+          (this.ytDlpPathConfig
+            ? `Configured yt-dlp executable was not found at ${this.ytDlpPathConfig}`
+            : 'yt-dlp was not found on PATH; install yt-dlp or set yt_dlp in Advanced options'),
       };
     }
     try {
@@ -507,6 +524,7 @@ class YouTubeCache {
         return {
           ok: false,
           ytdlp: null,
+          ytdlpSource: info.source || 'none',
           ytDlpPath,
           ffmpeg: !!ffmpegPath,
           ffprobe: !!ffprobePath,
@@ -522,6 +540,7 @@ class YouTubeCache {
       return {
         ok: true,
         ytdlp,
+        ytdlpSource: info.source || 'path',
         outdated: !this.supportsJsRuntimes,
         ytDlpPath,
         ffmpeg: !!ffmpegPath,
@@ -534,6 +553,7 @@ class YouTubeCache {
       return {
         ok: false,
         ytdlp: null,
+        ytdlpSource: info.source || 'none',
         ytDlpPath,
         ffmpeg: !!ffmpegPath,
         ffprobe: !!ffprobePath,
@@ -569,7 +589,8 @@ class YouTubeCache {
         '--',
         parsed.canonicalUrl,
       ];
-      const res = await this.runCommand(ytDlp, args, { timeoutMs: 30000, signal });
+      const releaseJob = this.ytdlpManager?.acquireJob?.();
+      const res = await this.runCommand(ytDlp, args, { timeoutMs: 30000, signal }).finally(() => releaseJob?.());
       if (res.code !== 0) {
         const msg = cleanYtDlpError(res.stderr) || 'Could not read YouTube video info';
         this.logger?.warn?.(
@@ -591,7 +612,8 @@ class YouTubeCache {
       '--',
       parsed.canonicalUrl,
     ];
-    const res = await this.runCommand(ytDlp, args, { timeoutMs: 45000, signal });
+    const releaseJob = this.ytdlpManager?.acquireJob?.();
+    const res = await this.runCommand(ytDlp, args, { timeoutMs: 45000, signal }).finally(() => releaseJob?.());
     if (res.code !== 0) {
       const msg = cleanYtDlpError(res.stderr) || 'Could not read YouTube playlist';
       this.logger?.warn?.(
@@ -833,7 +855,10 @@ class YouTubeCache {
         '--',
         canonicalUrl,
       ];
-      const res = await this.runCommand(ytDlp, args, { cwd: stage, timeoutMs: 110000 });
+      const res = await (() => {
+        const releaseJob = this.ytdlpManager?.acquireJob?.();
+        return this.runCommand(ytDlp, args, { cwd: stage, timeoutMs: 110000 }).finally(() => releaseJob?.());
+      })();
       if (this.closed) throw Object.assign(new Error('YouTube cache closed during download'), { status: 503 });
 
       const stageFiles = await fsp.readdir(stage, { withFileTypes: true });

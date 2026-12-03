@@ -100,12 +100,8 @@ class LocalMedia {
       serverId: this.serverId,
       libraries,
       index: this.index,
-      localMedia: this,
-      pipeline,
       registry,
-      logger,
       isPlaying,
-      now,
     });
     /** Videos whose picture could not be made, not tried again until the server restarts. */
     this.unpictured = new Set();
@@ -751,7 +747,7 @@ class LocalMedia {
     this.index.close();
     this.closed = true;
     clearTimeout(this.startup);
-    await Promise.allSettled([this.uploads?.close(), this.art?.close(), this.warming]);
+    await Promise.allSettled([this.art?.close(), this.warming]);
   }
 }
 

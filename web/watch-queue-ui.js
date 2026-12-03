@@ -27,6 +27,7 @@ function mount(
     openLibraryItem,
     artwork,
     openRoomUploads,
+    openRoomUploadsDraft,
     browseMedia,
     openPoll,
     getSettingsState = getState,
@@ -1135,10 +1136,17 @@ function mount(
         setPageActionState(refs.removeBtn, !canEdit, rowStale);
         patchArt(refs.artRefs, item);
         patchTitle(refs.titleRefs, item);
-        const durText = formatTime(item.duration);
+        const durText =
+          item.uploadState === 'probing'
+            ? 'Checking video…'
+            : item.uploadState === 'fetching'
+              ? 'Fetching' + (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…')
+              : item.uploadState === 'uploading'
+                ? 'Uploading' + (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…')
+                : formatTime(item.duration);
         if (refs.meta.textContent !== durText) refs.meta.textContent = durText;
-        setPageActionState(refs.playBtn, !canChoose, rowStale);
-        setPageActionState(refs.skipBtn, !canChoose, rowStale);
+        setPageActionState(refs.playBtn, !canChoose || !!item.uploadState, rowStale);
+        setPageActionState(refs.skipBtn, !canChoose || !!item.uploadState, rowStale);
         if (refs.skipBtn.title !== skipLabel) {
           refs.skipBtn.title = skipLabel;
           refs.skipBtn.setAttribute('aria-label', skipLabel);
@@ -1376,7 +1384,16 @@ function mount(
         const id = String(item.id);
         const rowStale = pageStale || (!!currentId && id === String(currentId));
         const outcome = item.outcome || 'interrupted';
-        const label = outcome === 'completed' ? 'Completed' : outcome === 'skipped' ? 'Skipped' : 'Stopped';
+        const label =
+          item.uploadState === 'failed'
+            ? 'Upload failed'
+            : item.uploadState === 'interrupted'
+              ? 'Upload interrupted'
+              : outcome === 'completed'
+                ? 'Completed'
+                : outcome === 'skipped'
+                  ? 'Skipped'
+                  : 'Stopped';
         if (el.dataset.entryId !== id) el.dataset.entryId = id;
         if (el.dataset.stale !== String(rowStale)) el.dataset.stale = String(rowStale);
         el.classList.toggle('queue-entry-stale', rowStale);
@@ -1393,8 +1410,8 @@ function mount(
             ? formatTime(item.duration)
             : formatTime(item.position) + ' / ' + formatTime(item.duration);
         if (refs.meta.textContent !== metaText) refs.meta.textContent = metaText;
-        setPageActionState(refs.goBackBtn, !canChoose, rowStale);
-        setPageActionState(refs.restartBtn, !canChoose, rowStale);
+        setPageActionState(refs.goBackBtn, !canChoose || !!item.uploadState, rowStale);
+        setPageActionState(refs.restartBtn, !canChoose || !!item.uploadState, rowStale);
       },
     });
   }
@@ -1940,6 +1957,28 @@ function mount(
       }
     }
   }
+
+  function canDropFile(event) {
+    const state = getState?.();
+    return Boolean(
+      openRoomUploadsDraft && state?.durable && state.canUploadFiles && event?.dataTransfer?.types?.includes('Files'),
+    );
+  }
+  host.addEventListener('dragover', event => {
+    if (!canDropFile(event)) return;
+    event.preventDefault();
+    host.dataset.uploadDrop = 'true';
+  });
+  host.addEventListener('dragleave', event => {
+    if (!host.contains(event.relatedTarget)) delete host.dataset.uploadDrop;
+  });
+  host.addEventListener('drop', event => {
+    delete host.dataset.uploadDrop;
+    if (!canDropFile(event)) return;
+    event.preventDefault();
+    const file = event.dataTransfer?.files?.[0];
+    if (file) void openRoomUploadsDraft({ file });
+  });
 
   let rememberedPosition;
   return {

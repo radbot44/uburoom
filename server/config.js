@@ -40,6 +40,7 @@ const KEYS = [
   'storage.data_directory',
   'tools.ffmpeg',
   'tools.ffprobe',
+  'tools.yt_dlp',
   'rooms.host_permissions',
   'rooms.viewer_permissions',
   'rooms.admin_identities',
@@ -250,6 +251,7 @@ function normalizeConfig(
     throw new Error('storage.credential_key_file must be outside the project folder');
   const explicitFfmpeg = get('tools.ffmpeg');
   const explicitFfprobe = get('tools.ffprobe');
+  const explicitYtDlp = get('tools.yt_dlp');
   const ffmpegPath = explicitFfmpeg
     ? resolveFile('tools.ffmpeg')
     : discoverTools
@@ -262,6 +264,12 @@ function normalizeConfig(
         findOnPath('ffprobe', environment, platform) ||
         findSiblingTool(ffmpegPath, 'ffprobe', platform)
       : undefined;
+  const ytDlpPath = explicitYtDlp
+    ? explicitYtDlp.includes('/') || explicitYtDlp.includes('\\') || explicitYtDlp.startsWith('.')
+      ? resolveFile('tools.yt_dlp')
+      : explicitYtDlp
+    : undefined;
+  const dataDirectory = resolveFile('storage.data_directory', 'data');
   const config = {
     host: get('server.host', '127.0.0.1'),
     port,
@@ -269,7 +277,8 @@ function normalizeConfig(
     lanUrl,
     tlsCert: resolveFile('server.tls_cert', 'certs/server-cert.pem'),
     tlsKey: resolveFile('server.tls_key', 'certs/server-key.pem'),
-    accountFile: path.join(resolveFile('storage.data_directory', 'data'), 'accounts.sqlite'),
+    dataDirectory,
+    accountFile: path.join(dataDirectory, 'accounts.sqlite'),
     credentialKeyFile,
     botToken: get('discord.bot_token'),
     clientId: get('discord.client_id'),
@@ -282,11 +291,12 @@ function normalizeConfig(
     discordRichPresence: boolean('discord.rich_presence', true),
     ffmpegPath,
     ffprobePath,
+    ytDlpPath,
   };
   config.sources = validateSources(value.sources, {
     base,
     platform,
-    dataDirectory: resolveFile('storage.data_directory', 'data'),
+    dataDirectory,
   });
   // Entry rules: any one that matches lets a person in (server/admission/). Each sign-in method
   // is offered only for a rule that needs it.

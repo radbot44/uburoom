@@ -17,6 +17,7 @@ const { roomInvites } = require('./http/watch/invites');
 const { pageBootstrap } = require('./http/watch/bootstrap');
 const { roomUploadRoutes } = require('./http/watch/uploads');
 const { libraryUploadRoutes } = require('./http/watch/library-uploads');
+const { uploadIntakeRoutes } = require('./http/watch/upload-intake');
 
 function watchHttp({
   config,
@@ -79,6 +80,7 @@ function watchHttp({
     login,
     entryPolicy,
   });
+  const uploadQueue = require('./http/watch/upload-queue').uploadQueueIntake({ watch, hub, authorized });
   const uploads = roomUploadRoutes({
     config,
     watch,
@@ -90,6 +92,7 @@ function watchHttp({
     body,
     json,
     throttle,
+    uploadQueue,
   });
   const libraryUploads = libraryUploadRoutes({
     config,
@@ -101,6 +104,19 @@ function watchHttp({
     body,
     json,
     throttle,
+    uploadQueue,
+  });
+  const uploadIntake = uploadIntakeRoutes({
+    config,
+    watch,
+    hub,
+    registry,
+    authorized,
+    allowedOrigin,
+    body,
+    json,
+    throttle,
+    uploadQueue,
   });
   const clockEpoch = randomUUID();
   const handoff = new Handoff();
@@ -278,6 +294,9 @@ function watchHttp({
         return true;
       }
       await stream(req, res, grants.get(match[1]), match[2], url);
+      return true;
+    }
+    if (url.pathname.startsWith('/api/watch/uploads/') && (await uploadIntake.route(req, res, url))) {
       return true;
     }
     if (url.pathname.startsWith('/api/watch/rooms/') && (await uploads.route(req, res, url))) {

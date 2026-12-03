@@ -776,6 +776,7 @@ function watchOperations({
       return result(403, { error: 'Room unavailable or private' });
     const targetRoomId = auth.actor.guestRoomId || args.room;
     const room = watch.rooms.get(targetRoomId);
+    const scopedMedia = (actor, serverId) => hub.mediaFor(actor, serverId, { roomId: room?.roomId });
     const lobbyScope = !auth.actor.guestRoomId && args.room === undefined && args.session === undefined;
     const eligible = async () =>
       !context.signal?.aborted &&
@@ -803,7 +804,7 @@ function watchOperations({
       const progress = roomProgress(watch, targetRoomId, items);
       const roomItems =
         args.includeContinue === true
-          ? await roomLibraryContinue(watch, targetRoomId, serverId => hub.mediaFor(auth.actor, serverId))
+          ? await roomLibraryContinue(watch, targetRoomId, serverId => scopedMedia(auth.actor, serverId))
           : undefined;
       if (!(await eligible())) return result(403, { error: 'Library access was revoked' });
       return result(200, { progress, roomItems });
@@ -831,9 +832,9 @@ function watchOperations({
       !['section', 'parent', 'collection'].some(key => query[key]);
     const multiSource = op === 'library.shelves' || browseHome;
     const provider =
-      multiSource && (watch.providers?.list?.length ?? 0) > 1 ? undefined : await hub.mediaFor(auth.actor, server);
+      multiSource && (watch.providers?.list?.length ?? 0) > 1 ? undefined : await scopedMedia(auth.actor, server);
     const scopeCurrent = async () =>
-      !provider ? true : (await hub.mediaFor(auth.actor, server)).principal === provider.principal;
+      !provider ? true : (await scopedMedia(auth.actor, server)).principal === provider.principal;
     const itemVisible = async () =>
       multiSource
         ? true
@@ -873,6 +874,18 @@ function watchOperations({
         if (provider.uploads?.canDelete) {
           data.item.canDelete = provider.uploads.canDelete(data.item.id, auth.actor, hub.serverTier(auth.actor));
         }
+        if (data.item.uploadScope === 'room' && room && provider.uploads?.canPromote) {
+          const isHostActor =
+            hub.isAdmin(auth.actor) || require('./room-policy').role(room, auth.actor.userId) !== 'viewer';
+          data.item.canPromote = provider.uploads.canPromote(
+            data.item.id,
+            room.roomId,
+            auth.actor,
+            hub.serverTier(auth.actor),
+            isHostActor,
+          );
+          if (data.item.canPromote) data.item.promoteRoomId = room.roomId;
+        }
         applyRoomProgress(watch, args.room, [data.item]);
       }
     } else if (op === 'library.filters') data = await provider.filters(text(args.section));
@@ -886,23 +899,21 @@ function watchOperations({
       await stamp(items);
       if (items.length) applyRoomProgress(watch, args.room, items);
     } else if (op === 'library.shelves') {
-      data = await watch.providers.shelves(auth.actor, (actor, serverId) => hub.mediaFor(actor, serverId));
+      data = await watch.providers.shelves(auth.actor, scopedMedia);
       // Recently added shows the room's progress as other library tiles do; Continue watching stays the viewer's own.
       if (data.recentlyAdded.length) applyRoomProgress(watch, args.room, data.recentlyAdded);
       data.roomContinue = await roomLibraryContinue(watch, text(args.room), serverId =>
-        hub.mediaFor(auth.actor, serverId),
+        scopedMedia(auth.actor, serverId),
       );
     } else {
       // With no server and no location named, the front page lists every provider's libraries.
       if (browseHome)
         data = query.q?.trim()
-          ? await watch.providers.search(
-              auth.actor,
-              { ...query, continuation: text(args.continuation) },
-              (actor, serverId) => hub.mediaFor(actor, serverId),
-              { signal: context.signal, roomId: targetRoomId },
-            )
-          : await watch.providers.libraries(auth.actor, (actor, serverId) => hub.mediaFor(actor, serverId));
+          ? await watch.providers.search(auth.actor, { ...query, continuation: text(args.continuation) }, scopedMedia, {
+              signal: context.signal,
+              roomId: targetRoomId,
+            })
+          : await watch.providers.libraries(auth.actor, scopedMedia);
       else {
         data = provider.configured
           ? await provider.browse(query)
@@ -911,6 +922,16 @@ function watchOperations({
       }
       data.testVideo = !!watch.demoMedia;
       if (data.items?.length) applyRoomProgress(watch, args.room, data.items);
+    }
+    if (data.items?.some(item => item.uploadScope === 'room')) {
+      const checked = await Promise.all(
+        data.items.map(
+          async item =>
+            item.uploadScope !== 'room' ||
+            (room && (await (await scopedMedia(auth.actor, item.serverId)).allows(item.id))),
+        ),
+      );
+      data.items = data.items.filter((_item, index) => checked[index]);
     }
     if (!(await eligible()) || !(await scopeCurrent()) || (op === 'library.item' && !(await itemVisible())))
       return result(403, { error: 'Library access was revoked' });

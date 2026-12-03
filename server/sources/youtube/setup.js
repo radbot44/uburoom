@@ -53,7 +53,7 @@ function parseMaxConcurrent(raw, fallback = 2) {
 
 const steps = {
   /** Probes installed `yt-dlp`, `ffmpeg`, and `ffprobe` binaries on this host. */
-  async probe(_flow, data = {}, { youtubeRunner, ffmpeg, ffprobe, base, platform } = {}) {
+  async probe(_flow, data = {}, { youtubeRunner, ffmpeg, ffprobe, base, platform, ytdlpManager } = {}) {
     const ytDlpRaw = cleanText(data.ytDlp ?? data.yt_dlp, 500, 'yt-dlp path');
     const ytDlpPath = resolveMaybePath(ytDlpRaw, base);
     const cacheDir = path.join(base || os.tmpdir(), 'data', 'youtube-cache');
@@ -62,6 +62,7 @@ const steps = {
       ytDlpPath,
       ffmpegPath: ffmpeg,
       ffprobePath: ffprobe,
+      ytdlpManager,
       platform: platform || process.platform,
       runCommand: youtubeRunner,
     });
@@ -77,7 +78,11 @@ const steps = {
   },
 
   /** Validates YouTube delivery mode, installed tools, and optional Data API key. */
-  async configure(flow, data, { youtubeFetch = fetch, youtubeRunner, ffmpeg, ffprobe, base, platform } = {}) {
+  async configure(
+    flow,
+    data,
+    { youtubeFetch = fetch, youtubeRunner, ffmpeg, ffprobe, base, platform, ytdlpManager } = {},
+  ) {
     const rawDelivery = data.delivery ?? 'auto';
     const delivery = ['auto', 'ytdlp', 'embed'].includes(rawDelivery) ? rawDelivery : null;
     if (!delivery) throw fail('Delivery mode must be auto, ytdlp, or embed');
@@ -101,6 +106,7 @@ const steps = {
         ytDlpPath: ytDlp,
         ffmpegPath: ffmpeg,
         ffprobePath: ffprobe,
+        ytdlpManager,
         platform: platform || process.platform,
         runCommand: youtubeRunner,
       });

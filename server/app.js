@@ -34,6 +34,7 @@ const { createBootId } = require('./http/health');
 const { createDownloads } = require('./downloads');
 const { ConnectionCapacity } = require('./connection-capacity');
 const { clientAddress } = require('./client-address');
+const { YtDlpManager } = require('./ytdlp-manager');
 
 const DEMO_MEDIA = path.join(__dirname, '../assets/demo/sync-test.mp4');
 
@@ -132,9 +133,10 @@ function createApp(config, options = {}) {
     let hub, watch, watchRoutes, accountRoutes, sockets, downloads;
     // Room sockets and downloads share server.max_connections.
     const capacity = new ConnectionCapacity(config.maxConnections ?? 256);
-    const isMediaPlaying = (serverId, mediaId) => {
+    const isMediaPlaying = (serverId, mediaId, roomId) => {
       if (!watch?.rooms) return false;
       for (const room of watch.rooms.values()) {
+        if (roomId && room.roomId !== roomId) continue;
         if (room.media?.id === mediaId && room.media?.roomServerId === serverId) return true;
         if (room.preload?.media?.id === mediaId && room.preload?.media?.roomServerId === serverId) return true;
         for (const viewer of [...room.viewers.values(), ...(room.disconnectedViewers?.values() || [])]) {
@@ -143,6 +145,26 @@ function createApp(config, options = {}) {
       }
       return false;
     };
+    const isMediaQueued = (serverId, mediaId) => {
+      const queue = watch?.roomState?.queue;
+      if (!queue) return false;
+      for (const room of watch.rooms.values()) {
+        if (
+          [queue.current(room.roomId), ...queue.pending(room.roomId)].some(
+            item => item?.serverId === serverId && item.mediaId === mediaId,
+          )
+        )
+          return true;
+      }
+      return false;
+    };
+    const ytdlp =
+      options.ytdlpManager ||
+      new YtDlpManager({
+        dataDirectory: config.dataDirectory || (config.accountFile ? path.dirname(config.accountFile) : undefined),
+        overridePath: config.ytDlpPath,
+        logger,
+      });
     const sources = createSources(config.sources || [], {
       ...{
         config,
@@ -153,8 +175,11 @@ function createApp(config, options = {}) {
         jellyfinFetch,
         youtubeFetch,
         youtubeRunner,
+        ytdlpManager: ytdlp,
+        webFetchRuntime: options.webFetchRuntime,
         plexTv: plexIdentity,
         isPlaying: isMediaPlaying,
+        isQueued: isMediaQueued,
         uploadsNow: options.uploadsNow,
       },
     });
@@ -240,36 +265,38 @@ function createApp(config, options = {}) {
       registry,
       plexAuth,
     }));
-    const roomUploads = new RoomUploads({
-      config: config.uploads,
-      pipeline,
-      logger,
-      now: options.uploadsNow,
-      isPlaying: entry => {
-        const room = watch.rooms.get(entry.roomId);
-        if (!room) return false;
-        const serverId = roomUploadServer(entry.roomId);
-        if (room.media?.id === entry.id && room.media?.roomServerId === serverId) return true;
-        if (room.preload?.media?.id === entry.id && room.preload?.media?.roomServerId === serverId) return true;
-        if (room.preload?.mediaId === entry.id) return true;
-        for (const viewer of [...room.viewers.values(), ...(room.disconnectedViewers?.values() || [])]) {
-          if (viewer.media?.id === entry.id && viewer.media?.provider?.principal === serverId) return true;
-        }
-        return false;
-      },
-      isQueued: entry => {
-        const queue = watch.roomState?.queue;
-        if (!queue) return false;
-        const serverId = roomUploadServer(entry.roomId);
-        try {
-          const current = queue.current(entry.roomId);
-          if (current && current.mediaId === entry.id && current.serverId === serverId) return true;
-          return queue.pending(entry.roomId).some(item => item.mediaId === entry.id && item.serverId === serverId);
-        } catch {
+    const roomUploads =
+      providers.list.find(provider => provider.roomUploads)?.roomUploads ||
+      new RoomUploads({
+        config: config.uploads,
+        pipeline,
+        logger,
+        now: options.uploadsNow,
+        isPlaying: entry => {
+          const room = watch.rooms.get(entry.roomId);
+          if (!room) return false;
+          const serverId = roomUploadServer(entry.roomId);
+          if (room.media?.id === entry.id && room.media?.roomServerId === serverId) return true;
+          if (room.preload?.media?.id === entry.id && room.preload?.media?.roomServerId === serverId) return true;
+          if (room.preload?.mediaId === entry.id) return true;
+          for (const viewer of [...room.viewers.values(), ...(room.disconnectedViewers?.values() || [])]) {
+            if (viewer.media?.id === entry.id && viewer.media?.provider?.principal === serverId) return true;
+          }
           return false;
-        }
-      },
-    });
+        },
+        isQueued: entry => {
+          const queue = watch.roomState?.queue;
+          if (!queue) return false;
+          const serverId = roomUploadServer(entry.roomId);
+          try {
+            const current = queue.current(entry.roomId);
+            if (current && current.mediaId === entry.id && current.serverId === serverId) return true;
+            return queue.pending(entry.roomId).some(item => item.mediaId === entry.id && item.serverId === serverId);
+          } catch {
+            return false;
+          }
+        },
+      });
     providers.attachRoomUploads(roomUploads);
     watch.onRoomClosed = roomId => roomUploads.onRoomClosed(roomId);
     // Kept diagnostics: server log lines and viewer uploads share one daily timeline.
@@ -316,6 +343,7 @@ function createApp(config, options = {}) {
         jellyfinFetch,
         youtubeFetch,
         youtubeRunner,
+        ytdlpManager: ytdlp,
         jellyfinDiscover,
         plexTv: plexIdentity,
         logger,
@@ -347,6 +375,7 @@ function createApp(config, options = {}) {
           editor,
           discordServers: () => access.raw()?.joinedServers?.(),
           watch,
+          ytdlp,
           bootId: instanceBootId,
           validateRestart: options.validateRestart,
           onRestart: options.onRestart,
@@ -450,6 +479,7 @@ function createApp(config, options = {}) {
         localAccounts,
         roomUploads,
         downloads,
+        ytdlp,
       },
       // Before listening: creates the account first-run setup chose for the operator.
       completeSetup: setupHttp.prepare,

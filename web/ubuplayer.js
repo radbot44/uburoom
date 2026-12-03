@@ -20,7 +20,10 @@ const PREPARED_WORKER_TTL_MS = 30000;
  * @param {number} [deviceMemoryGb]
  * @param {'auto' | 'large' | 'max' | string} [preset]
  */
-export function ubuPlayerBufferBudget(deviceMemoryGb = globalThis.navigator?.deviceMemory, preset = 'auto') {
+export function ubuPlayerBufferBudget(
+  deviceMemoryGb = /** @type {Navigator & {deviceMemory?: number}} */ (globalThis.navigator)?.deviceMemory,
+  preset = 'auto',
+) {
   if (preset === 'large') {
     return {
       maxVideoPacketBytes: 256 * 1024 * 1024,

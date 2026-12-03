@@ -1459,6 +1459,9 @@
     color: var(--muted);
     font-size: var(--font-size-12);
   }
+  .library-home-collections[hidden] {
+    display: none;
+  }
   .library-home-collections:hover {
     background: var(--hover);
     color: var(--text);

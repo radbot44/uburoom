@@ -351,6 +351,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
   getToken: () => store.identity.token,
   getCsrf: () => store.identity.me?.csrf,
   addToQueue: (item, trigger) => queueUI.add(item, trigger),
+  addBulkToQueue: (item, trigger) => queueUI.bulk(item, trigger),
   playNow: item => queueUI.playNow(item),
   suggestMedia: item =>
     deps.execute({
@@ -363,6 +364,11 @@ const roomUploadsUI = uburoomRoomUploads.mount({
   },
   onLibraryUploaded: target => library?.onLibraryUploaded(target),
   returnToVideo: () => deps.returnToVideo?.(),
+  resolveYouTubeUrl: (url, server) => deps.call('library.resolve', { args: { url, ...(server ? { server } : {}) } }),
+  openYouTubeLink: async url => {
+    deps.selectSection('media');
+    await library?.openYouTubeLink(url);
+  },
 });
 deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
@@ -375,6 +381,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   getSettingsState: () => roomUI.playbackContext(),
   saveSettings: change => roomUI.savePlayback(change),
   openRoomUploads: trigger => roomUploadsUI.open(trigger),
+  openRoomUploadsDraft: draft => roomUploadsUI.openWithDraft(draft),
   openPoll: prefill => deps.openPollDialog?.(prefill),
   browseMedia: (...args) => deps.browseMedia(...args),
   openLibraryItem: item => {
@@ -405,7 +412,12 @@ deps.keepCatalog = me => {
   }
 };
 const library = uburoomLibrary.mount($('library-content'), {
-  request: (op, args, signal) => offlineCatalog.request(op, args, () => deps.call(op, { args }, { signal })),
+  request: (op, args, signal) => {
+    const state = store.room.state;
+    if (state?.managedRoomUploads && state.durable && state.id === store.room.selected && !offlineCatalog.state.offline)
+      return deps.call(op, { args: { room: state.id, ...args } }, { signal });
+    return offlineCatalog.request(op, args, () => deps.call(op, { args }, { signal }));
+  },
   artwork: (path, signal) => offlineCatalog.art(path, () => fetchArtwork(path, signal)),
   initialLibrary:
     store.identity.pageBootstrap?.library?.status === 200 ? store.identity.pageBootstrap.library.value : undefined,
@@ -439,13 +451,17 @@ const library = uburoomLibrary.mount($('library-content'), {
   getPlayer: () => store.room.state || deps.lounge?.player(),
   isAdmin: () => !!store.identity.me?.adminMode,
   fetchUploadTargets: () => roomUploadsUI.fetchTargets(),
+  fetchUploadIntake: roomId => roomUploadsUI.fetchIntake(roomId),
   openLibraryUpload: (target, trigger) => roomUploadsUI.openLibrary(target, trigger),
+  openUploadsDialog: trigger => roomUploadsUI.openWithDraft({ trigger }),
+  openUploadsWithDraft: draft => roomUploadsUI.openWithDraft(draft),
   deleteLibraryItem: (serverId, mediaId) => roomUploadsUI.deleteLibraryItem(serverId, mediaId),
+  promoteRoomUpload: (roomId, mediaId) => roomUploadsUI.promoteRoomUpload(roomId, mediaId),
   canDownload: item =>
     downloads.serverEnabled() &&
     !offlineCatalog.state.offline &&
     Boolean(store.identity.me && !store.identity.me.guestRoomId) &&
-    Boolean(item?.serverId && item?.id && item.id !== 'demo'),
+    Boolean(item?.serverId && item?.id && item.id !== 'demo' && item.uploadScope !== 'room'),
   hasDownload: item => Boolean(item?.id && downloads.readyFor(item.serverId || '', item.id)),
   downloadStatus: item => (item?.id ? downloads.latestFor(item.serverId || '', item.id) : undefined),
   openDownload: (item, trigger) => {

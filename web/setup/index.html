@@ -158,6 +158,9 @@
             <button class="quiet setup-type" type="button" data-add="youtube">
               <img src="/assets/youtube-icon.svg" alt="" width="28" height="28" />Add YouTube
             </button>
+            <button class="quiet setup-type" type="button" data-add="uploads">
+              <span data-icon="upload"></span>Add Uploads
+            </button>
           </div>
 
           <!-- Add Plex -->
@@ -263,6 +266,7 @@
             <p class="hint" id="edit-loading" role="status" hidden>Reading libraries…</p>
             <fieldset class="setup-libraries" id="edit-libraries" hidden></fieldset>
             <div id="edit-youtube" hidden></div>
+            <div id="edit-uploads" hidden></div>
             <div class="setup-inline-actions" id="edit-actions">
               <button class="quiet" type="button" data-cancel>Cancel</button>
               <button class="primary" type="submit">Save</button>
@@ -287,6 +291,20 @@
             </div>
           </form>
 
+          <!-- Add Uploads -->
+          <form class="setup-panel" data-part="add-uploads" id="uploads-form" hidden>
+            <h2>Add Uploads</h2>
+            <div class="setup-field">
+              <label for="uploads-name">Name</label>
+              <input id="uploads-name" class="setup-text-input" maxlength="60" placeholder="Uploads" />
+            </div>
+            <div id="uploads-fields"></div>
+            <div class="setup-inline-actions">
+              <button class="quiet" type="button" data-cancel>Cancel</button>
+              <button id="uploads-add" class="primary" type="submit">Add Uploads</button>
+            </div>
+          </form>
+
           <!-- Add folder -->
           <form class="setup-panel" data-part="add-folder" id="folder-form" hidden>
             <h2>Add a folder</h2>
@@ -307,7 +325,6 @@
                 <button class="group-button" type="button" data-kind="shows" aria-pressed="false">Shows</button>
               </div>
             </div>
-            <div id="folder-upload-host"></div>
             <div class="setup-inline-actions">
               <button class="quiet" type="button" data-cancel>Cancel</button>
               <button id="folder-add" class="primary" type="submit" disabled>Add folder</button>

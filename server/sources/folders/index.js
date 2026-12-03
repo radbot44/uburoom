@@ -171,21 +171,6 @@ async function check(entry, { ffmpeg, ffprobe, connectionOnly = false } = {}) {
       }
       checks.push({ category: 'Sources', name: 'Library folder', status, message, remediation });
     }
-    if (library.upload?.enabled && library.paths[0]) {
-      const target = library.paths[0];
-      let status = 'pass',
-        message = `"${library.name}" (${library.id}) writes uploads to ${target}`,
-        remediation;
-      try {
-        if (!fs.statSync(target).isDirectory()) throw new Error('not a folder');
-        fs.accessSync(target, fs.constants.R_OK | fs.constants.W_OK);
-      } catch {
-        status = 'fail';
-        message = `"${library.name}" (${library.id}) cannot write uploads to ${target}`;
-        remediation = 'Grant write permission on the first folder path (or mount it read-write) to allow uploads.';
-      }
-      checks.push({ category: 'Sources', name: 'Library upload folder', status, message, remediation });
-    }
   }
   if (connectionOnly) return checks;
   checks.push({
@@ -263,6 +248,7 @@ module.exports = {
   create,
   check,
   libraries,
+  mediaDirectories: entry => entry.libraries.flatMap(library => library.paths),
   setup: require('./setup'),
   UPLOAD_DEFAULTS,
   DELETE_POLICIES,

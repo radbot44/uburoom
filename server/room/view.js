@@ -450,6 +450,7 @@ module.exports = {
                     title: next.title,
                     subtitle: nextMeta?.subtitle || formatEntrySubtitle(next),
                     duration: next.duration,
+                    ...(next.uploadState ? { uploadState: next.uploadState } : {}),
                     summary: nextMeta?.summary || '',
                     hasLandscape: Boolean(nextMeta?.hasLandscape ?? next.hasLandscape),
                     hasPoster: Boolean(nextMeta?.hasPoster ?? next.hasPoster),
@@ -461,6 +462,10 @@ module.exports = {
                       source: 'offer',
                     }
                   : null,
+              waitingOnUpload: Boolean(room.uploadWaitIntent !== undefined && next?.uploadState),
+              hasReadyNext: Boolean(
+                next?.uploadState && this.roomState.queue.pending(room.roomId).some(entry => !entry.uploadState),
+              ),
               countdown: room.autoplayCountdown
                 ? {
                     id: room.autoplayCountdown.id,
@@ -527,25 +532,28 @@ module.exports = {
       isHost: isHost(room, actor),
       ...(() => {
         const isGuest = Boolean(actor.guestRoomId || this.registry?.isGuest?.(actor.userId));
-        const canUploadRoomFiles = Boolean(
-          this.hub.config?.uploads?.enabled &&
-          !isGuest &&
-          (this.hub.isAdmin(actor) || RoomPolicy.role(room, actor.userId) !== 'viewer'),
-        );
         const actorTier = isGuest ? 'members' : this.hub.serverTier?.(actor) || 'members';
-        const canAddOrSuggest =
-          this.hub.authorize(actor, room, 'chooseMedia').ok ||
-          this.hub.authorize(actor, room, 'addQueue').ok ||
-          this.hub.authorize(actor, room, 'suggestMedia').ok;
+        const managed = this.providers?.roomUploads?.managed && this.providers.roomUploads;
+        const uploadsProvider = (this.providers?.list || []).find(provider => provider.kind === 'uploads');
+        const canUploadRoomFiles = managed
+          ? !isGuest && managed.canUpload(actorTier)
+          : Boolean(
+              this.hub.config?.uploads?.enabled &&
+              !isGuest &&
+              (this.hub.isAdmin(actor) || RoomPolicy.role(room, actor.userId) !== 'viewer'),
+            );
         const canUploadLibraryFiles = Boolean(
-          !isGuest &&
-          canAddOrSuggest &&
-          (this.providers?.list || []).some(provider => provider?.uploads?.canUploadAny?.(actorTier)),
+          !isGuest && (this.providers?.list || []).some(provider => provider?.uploads?.canUploadAny?.(actorTier)),
+        );
+        const canFetchWebLinks = Boolean(
+          !isGuest && uploadsProvider?.webIngest?.availability(actor, actorTier, room.roomId)?.canFetch,
         );
         return {
           canUploadRoomFiles,
+          managedRoomUploads: !!managed,
           canUploadLibraryFiles,
-          canUploadFiles: canUploadRoomFiles || canUploadLibraryFiles,
+          canFetchWebLinks,
+          canUploadFiles: canUploadRoomFiles || canUploadLibraryFiles || canFetchWebLinks,
         };
       })(),
       adminMode: this.hub.isAdmin(actor),

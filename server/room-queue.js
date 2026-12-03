@@ -112,6 +112,7 @@ function rowToEntry(row) {
     endedAt: row.endedAt || null,
     updatedAt: row.updatedAt,
     revealedAt: row.revealedAt || null,
+    ...(row.uploadState ? { uploadState: row.uploadState, uploadProgress: row.uploadProgress } : {}),
   };
 }
 
@@ -137,6 +138,13 @@ class RoomQueue {
             lastNow = n > lastNow ? n : lastNow + 1;
             return lastNow;
           };
+    const interrupted = this.db
+      .prepare(
+        `SELECT id,roomId FROM watch_queue_entries
+      WHERE state='pending' AND uploadState IN ('uploading','fetching','probing')`,
+      )
+      .all();
+    for (const row of interrupted) this.updateUpload(row.roomId, row.id, 'interrupted');
   }
 
   healthy() {
@@ -203,9 +211,9 @@ class RoomQueue {
    * @param {string} roomId
    * @param {string} userId
    * @param {any} rawItem
-   * @param {{expectedRevision?:number, within?: () => void}} [options] within runs inside the write's transaction
+   * @param {{expectedRevision?:number, within?: () => void, upload?: boolean | 'uploading' | 'fetching'}} [options] within runs inside the write's transaction
    */
-  async add(roomId, userId, rawItem, { expectedRevision, within } = {}) {
+  async add(roomId, userId, rawItem, { expectedRevision, within, upload } = {}) {
     this.healthy();
     const room = this.room(roomId);
     this.assertAllowed(room, userId, 'addQueue');
@@ -242,6 +250,13 @@ class RoomQueue {
         at,
       );
       this.bumpQueueRevision(roomId, at);
+      if (upload) {
+        const initialState = upload === 'fetching' ? 'fetching' : 'uploading';
+        const initialProgress = initialState === 'fetching' ? null : 0;
+        this.db
+          .prepare('UPDATE watch_queue_entries SET uploadState=?, uploadProgress=? WHERE id=?')
+          .run(initialState, initialProgress, id);
+      }
       within?.();
     });
 
@@ -251,6 +266,41 @@ class RoomQueue {
 
   pending(roomId) {
     return repositories(this.db).queue.listPending(roomId).map(rowToEntry);
+  }
+
+  updateUpload(roomId, id, state, { progress = null, item = null } = {}) {
+    const entry = this.getEntry(id);
+    if (entry?.roomId !== roomId || entry.state !== 'pending' || !entry.uploadState) return false;
+    if (state === entry.uploadState && progress === entry.uploadProgress) return false;
+    const at = this.now();
+    this.registry.transaction(() => {
+      if (state === 'failed' || state === 'interrupted') {
+        this.db
+          .prepare(
+            `UPDATE watch_queue_entries SET state='history',rank=NULL,outcome='interrupted',
+          endedAt=?,updatedAt=?,uploadState=?,uploadProgress=NULL WHERE id=?`,
+          )
+          .run(at, at, state, id);
+        repositories(this.db).queue.closeRankGap(at, roomId, entry.rank);
+        this.pruneHistory(roomId);
+      } else if (state === 'ready') {
+        if (item?.id !== entry.mediaId || item.serverId !== entry.serverId) throw error('Upload identity changed', 409);
+        const title =
+          typeof item.title === 'string' && item.title.trim() ? cleanText(item.title, 200, 'title') : entry.title;
+        this.db
+          .prepare(
+            `UPDATE watch_queue_entries SET title=?,duration=?,uploadState=NULL,uploadProgress=NULL,updatedAt=?
+          WHERE id=?`,
+          )
+          .run(title, cleanNumber(item.duration, 0.001, 1e9, 'duration'), at, id);
+      } else {
+        this.db
+          .prepare('UPDATE watch_queue_entries SET uploadState=?,uploadProgress=?,updatedAt=? WHERE id=?')
+          .run(state, progress, at, id);
+      }
+      this.bumpQueueRevision(roomId, at);
+    });
+    return true;
   }
 
   insertPending(roomId, items, startRank, at) {

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { once } = require('node:events');
 const path = require('node:path');
 const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
@@ -1606,6 +1607,7 @@ test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fal
       this.messages = [];
       this.closed = false;
       this.terminated = false;
+      this.termination = new EventTarget();
       this.onmessage = null;
       this.onerror = null;
       workers.push(this);
@@ -1635,6 +1637,7 @@ test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fal
     }
     terminate() {
       this.terminated = true;
+      this.termination.dispatchEvent(new Event('terminated'));
     }
   }
 
@@ -1712,7 +1715,7 @@ test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fal
       preparedTimeoutMs: 15,
     });
     const expiringWorker = workers.at(-1);
-    await new Promise(resolve => setTimeout(resolve, 80));
+    await once(expiringWorker.termination, 'terminated', { signal: AbortSignal.timeout(5000) });
     assert.equal(expiring.prepared.isReady(), false);
     assert.equal(expiringWorker.closed, true);
     assert.equal(expiringWorker.terminated, true);

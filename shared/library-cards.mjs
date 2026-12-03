@@ -1,6 +1,7 @@
 /** A library's icon: a folder for local folders, a link for link sources. */
 export function sectionIcon(section) {
   if (section.source === 'folder') return 'folder';
+  if (section.source === 'uploads') return 'upload';
   if (section.source === 'link') return 'link';
   return section.mediaType === 'show' ? 'tv' : 'film';
 }
@@ -30,7 +31,9 @@ function homeCards(items = []) {
           ? { text: section.serverName || mark.label, logo: mark.logo, label: mark.label }
           : section.source === 'link'
             ? { text: section.serverName || 'YouTube' }
-            : undefined;
+            : section.source === 'uploads'
+              ? { text: 'Saved videos' }
+              : undefined;
     return {
       id: section.id,
       title: section.title,

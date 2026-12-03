@@ -1066,6 +1066,66 @@ function checkMediaTools(config) {
     }
   }
 
+  const { YtDlpManager } = require('../server/ytdlp-manager');
+  const dataDirectory = config.dataDirectory || (config.accountFile ? path.dirname(config.accountFile) : undefined);
+  const ytdlpManager = new YtDlpManager({ dataDirectory, overridePath: config.ytDlpPath });
+  const ytResolved = ytdlpManager.resolve();
+  const ytSource =
+    ytResolved.source === 'override'
+      ? 'override'
+      : ytResolved.source === 'managed'
+        ? 'managed'
+        : ytResolved.source === 'path'
+          ? 'PATH'
+          : 'not found';
+  const needsYtDlp = (config.sources || []).some(
+    s => (s.type === 'youtube' && s.delivery !== 'embed') || (s.type === 'uploads' && s.webLinks?.enabled),
+  );
+  const hardYtDlpRequired =
+    ytResolved.overrideConfigured ||
+    (config.sources || []).some(
+      s => (s.type === 'youtube' && s.delivery === 'ytdlp') || (s.type === 'uploads' && s.webLinks?.enabled),
+    );
+  if (ytResolved.ok && ytResolved.path) {
+    try {
+      const ytOut = cp.execFileSync(ytResolved.path, ['--version'], {
+        timeout: 4000,
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const ver = ytOut.split(/\r?\n/)[0]?.trim() || 'yt-dlp';
+      checks.push({
+        category: 'Media Tools',
+        name: 'yt-dlp binary',
+        status: 'pass',
+        message: `yt-dlp ${ver} (${ytSource}: ${ytResolved.path})${ytResolved.rollbackAvailable ? ' (rollback ready)' : ''}`,
+      });
+    } catch (err) {
+      checks.push({
+        category: 'Media Tools',
+        name: 'yt-dlp binary',
+        status: hardYtDlpRequired ? 'fail' : 'warn',
+        message: `yt-dlp (${ytSource}: ${ytResolved.path}) failed to execute: ${err.message}`,
+      });
+    }
+  } else if (needsYtDlp || ytResolved.overrideConfigured) {
+    checks.push({
+      category: 'Media Tools',
+      name: 'yt-dlp binary',
+      status: hardYtDlpRequired ? 'fail' : 'warn',
+      message: ytResolved.error || 'yt-dlp was not found on PATH or in managed storage.',
+      remediation: 'Install managed yt-dlp in Server Settings, install on PATH, or set tools.yt_dlp.',
+    });
+  } else {
+    checks.push({
+      category: 'Media Tools',
+      name: 'yt-dlp binary',
+      status: 'pass',
+      message: 'yt-dlp not found; not required by current sources',
+    });
+  }
+
   return checks;
 }
 
@@ -1416,10 +1476,13 @@ async function checkSources(config) {
       },
     ];
   const { checkSources: check } = require('../server/sources');
+  const { YtDlpManager } = require('../server/ytdlp-manager');
   const ffmpeg = config.ffmpegPath || findBundledTool('ffmpeg') || findOnPath('ffmpeg');
   const ffprobe =
     config.ffprobePath || findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
-  const tools = { ffmpeg, ffprobe };
+  const dataDirectory = config.dataDirectory || (config.accountFile ? path.dirname(config.accountFile) : undefined);
+  const ytdlpManager = new YtDlpManager({ dataDirectory, overridePath: config.ytDlpPath });
+  const tools = { ffmpeg, ffprobe, ytdlpManager };
   checks.push(...(await check(sources, tools)));
   return checks;
 }

@@ -667,6 +667,27 @@ test('setup wizard supports internet remote-access routes and direct HTTPS with 
   );
 });
 
+test('setup adds a managed Uploads library and validates its limit before saving', async t => {
+  const f = await setupFixture(t);
+  await signIn(f);
+  const { post } = f.browser;
+  await post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
+  const { flow } = (await post('/setup/api/sources/setup', { type: 'uploads' })).body;
+  assert.equal((await step(f, flow, 'configure', { max_total_gb: 0 })).status, 400);
+  assert.equal((await step(f, flow, 'configure', { files: { max_file_mb: 512 } })).status, 200);
+  const added = await post('/setup/api/sources', { action: 'add', flow, name: 'Shared clips' });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.equal(added.body.sources[0].settings.files.max_file_mb, 512);
+  await post('/setup/api/access', { sourceMembers: [], password: null, accounts: true, guests: false, discord: false });
+  await post('/setup/api/network', { where: 'computer', port: f.port });
+  const finish = await post('/setup/api/finish', {});
+  assert.equal(finish.status, 200, finish.text);
+  await f.started;
+  const [source] = loadConfig(f.configFile, []).sources;
+  assert.equal(source.type, 'uploads');
+  assert.equal(source.files.maxFileBytes, 512 * 1024 ** 2);
+});
+
 test('VD-04: setup Step 3 adds and edits a YouTube source in embed and auto modes and finishes cleanly', async t => {
   const youtubeRunner = async (_bin, args) => {
     if (args.includes('--version')) return { code: 0, stdout: '2026.11.01\n', stderr: '' };
@@ -1134,4 +1155,90 @@ test('setup supports folder uploads on add and reordering sources before finish'
     maxFolderBytes: 25 * 1024 * 1024 * 1024,
     deletePolicy: 'uploader_or_admin',
   });
+});
+
+test('doctor checks yt-dlp and containment according to source requirements', async t => {
+  const { checkMediaTools, checkSources } = require('../scripts/doctor');
+  const { validateSources } = require('../server/sources');
+  const { YtDlpManager } = require('../server/ytdlp-manager');
+  const { findBundledTool, findOnPath } = require('../server/media-tools');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-doctor-ytdlp-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+  const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe');
+
+  // File-only Uploads source: absent yt-dlp stays pass, no web link containment error
+  const fileOnlyCfg = {
+    dataDirectory: dir,
+    ytDlpPath: '',
+    ffmpegPath: ffmpeg,
+    ffprobePath: ffprobe,
+    sources: validateSources([{ id: 'uploads', type: 'uploads' }], {
+      base: dir,
+      platform: process.platform,
+      dataDirectory: dir,
+    }),
+  };
+  const fileSrcChecks = await checkSources(fileOnlyCfg);
+  assert.ok(fileSrcChecks.some(c => c.name.startsWith('Uploads storage') && c.status === 'pass'));
+  assert.equal(
+    fileSrcChecks.some(c => c.name.startsWith('Uploads web link containment')),
+    false,
+    'file-only Uploads must not report containment check',
+  );
+
+  // YouTube delivery=ytdlp with missing yt-dlp fails, whereas embed does not require yt-dlp
+  const origResolve = YtDlpManager.prototype.resolve;
+  YtDlpManager.prototype.resolve = () => ({
+    source: 'none',
+    path: '',
+    ok: false,
+    overrideConfigured: false,
+    rollbackAvailable: false,
+    error: 'yt-dlp missing in test',
+  });
+  try {
+    const ytDlpRequired = await checkMediaTools({
+      dataDirectory: dir,
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      sources: validateSources([{ id: 'youtube', type: 'youtube', delivery: 'ytdlp' }], {
+        base: dir,
+        platform: process.platform,
+        dataDirectory: dir,
+      }),
+    });
+    assert.equal(ytDlpRequired.find(c => c.name === 'yt-dlp binary')?.status, 'fail');
+
+    const ytEmbed = await checkMediaTools({
+      dataDirectory: dir,
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      sources: validateSources([{ id: 'youtube', type: 'youtube', delivery: 'embed' }], {
+        base: dir,
+        platform: process.platform,
+        dataDirectory: dir,
+      }),
+    });
+    assert.equal(ytEmbed.find(c => c.name === 'yt-dlp binary')?.status, 'pass');
+
+    // Uploads with web_links enabled checks yt-dlp and containment
+    const webCfg = {
+      dataDirectory: dir,
+      ffmpegPath: ffmpeg,
+      ffprobePath: ffprobe,
+      sources: validateSources([{ id: 'uploads', type: 'uploads', web_links: { enabled: true } }], {
+        base: dir,
+        platform: process.platform,
+        dataDirectory: dir,
+      }),
+    };
+    const webSrcChecks = await checkSources(webCfg);
+    assert.equal(webSrcChecks.find(c => c.name.startsWith('Uploads web link yt-dlp'))?.status, 'fail');
+    const containCheck = webSrcChecks.find(c => c.name.startsWith('Uploads web link containment'));
+    assert.ok(containCheck);
+    assert.equal(containCheck.status, process.platform === 'linux' ? containCheck.status : 'fail');
+  } finally {
+    YtDlpManager.prototype.resolve = origResolve;
+  }
 });

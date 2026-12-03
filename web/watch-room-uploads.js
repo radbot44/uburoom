@@ -1,4 +1,4 @@
-/* Unified chunked HTTP upload dialog for temporary room uploads and writable folder libraries. */
+/* Chunked file uploads for rooms and saved libraries. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
@@ -19,11 +19,14 @@ function mount({
   getToken,
   getCsrf,
   addToQueue,
+  addBulkToQueue,
   playNow,
   suggestMedia,
   openLibraryItem,
   onLibraryUploaded,
   returnToVideo,
+  resolveYouTubeUrl,
+  openYouTubeLink,
   doc = document,
 }) {
   const client = createUploadClient({ getToken, getCsrf });
@@ -79,6 +82,56 @@ function mount({
   titleInput.autocomplete = 'off';
   titleInput.placeholder = 'Defaults to file name';
 
+  const enqueueWrap = node('label', dialog, undefined, 'form-checkbox room-upload-enqueue');
+  const enqueue = node('input', enqueueWrap);
+  enqueue.type = 'checkbox';
+  enqueue.id = 'room-upload-enqueue';
+  const enqueueLabel = node('span', enqueueWrap, 'Add to queue');
+
+  const urlSection = node('section', dialog, undefined, 'room-upload-url-section');
+  urlSection.id = 'room-upload-url-section';
+  const urlField = node('label', urlSection, undefined, 'room-upload-field');
+  node('span', urlField, 'Video or YouTube link');
+  const urlRow = node('div', urlField, undefined, 'room-upload-url-row');
+  const urlInput = node('input', urlRow);
+  urlInput.id = 'room-upload-url-input';
+  urlInput.type = 'url';
+  urlInput.maxLength = 2048;
+  urlInput.autocomplete = 'off';
+  urlInput.placeholder = 'Paste a video or YouTube link…';
+  const urlClearBtn = node('button', urlRow, 'Clear', 'quiet');
+  urlClearBtn.id = 'room-upload-url-clear';
+  urlClearBtn.type = 'button';
+  urlClearBtn.hidden = true;
+  const urlPanel = node('div', urlSection, undefined, 'room-upload-url-panel settings-panel');
+  urlPanel.id = 'room-upload-url-panel';
+  urlPanel.hidden = true;
+  const urlStatus = node('p', urlPanel, '', 'hint room-upload-item-meta');
+  urlStatus.id = 'room-upload-url-status';
+  urlStatus.setAttribute('aria-live', 'polite');
+  const urlActions = node('div', urlPanel, undefined, 'room-upload-item-actions');
+  urlActions.id = 'room-upload-url-actions';
+
+  const intentSummary = node('p', dialog, '', 'hint room-upload-intent-summary');
+  intentSummary.id = 'room-upload-intent-summary';
+  intentSummary.hidden = true;
+
+  const stagedBox = node('section', dialog, undefined, 'room-upload-staged settings-panel');
+  stagedBox.id = 'room-upload-staged';
+  stagedBox.hidden = true;
+  const stagedInfo = node('div', stagedBox, undefined, 'room-upload-item-info');
+  const stagedNameEl = node('strong', stagedInfo, '', 'room-upload-item-title');
+  stagedNameEl.id = 'room-upload-staged-name';
+  const stagedMetaEl = node('span', stagedInfo, '', 'hint room-upload-item-meta');
+  stagedMetaEl.id = 'room-upload-staged-meta';
+  const stagedActions = node('div', stagedBox, undefined, 'room-upload-item-actions');
+  const stagedSubmitBtn = node('button', stagedActions, 'Upload', 'primary');
+  stagedSubmitBtn.id = 'room-upload-staged-submit';
+  stagedSubmitBtn.type = 'button';
+  const stagedClearBtn = node('button', stagedActions, 'Clear', 'quiet');
+  stagedClearBtn.id = 'room-upload-staged-clear';
+  stagedClearBtn.type = 'button';
+
   const dropzone = node('div', dialog, undefined, 'room-upload-dropzone');
   dropzone.id = 'room-upload-dropzone';
   const fileInput = node('input', dropzone);
@@ -119,6 +172,13 @@ function mount({
   resultBox.hidden = true;
   resultBox.setAttribute('aria-live', 'polite');
 
+  const jobsSection = node('section', dialog, undefined, 'room-upload-jobs');
+  jobsSection.id = 'room-upload-jobs';
+  jobsSection.hidden = true;
+  node('h3', jobsSection, 'Link fetches');
+  const jobsList = node('div', jobsSection, undefined, 'room-upload-jobs-list');
+  jobsList.id = 'room-upload-jobs-list';
+
   const filesSection = node('section', dialog, undefined, 'room-upload-files-section');
   filesSection.id = 'room-upload-files-section';
   const filesHead = node('div', filesSection, undefined, 'room-upload-files-head');
@@ -139,9 +199,18 @@ function mount({
   let libraryTargets = [];
   let selectedDestination = 'room'; // 'room' or targetKey(target)
   let snapshot = { items: [], usedBytes: 0, limits: null };
+  let intakeSnapshot = null;
   let activeUpload = null;
   let lastLibraryResult = null;
   let actionBusy = false;
+  let stagedFile = null;
+  let urlClassifyTimer = null;
+  let urlClassifyController = null;
+  let urlClassifyTicket = 0;
+  let urlClassified = null; // { url, result, pending }
+  let jobPollTimer = null;
+  const prevJobStatuses = new Map();
+  const retryWebUrls = new Map();
 
   uburoomDialogs.register(dialog, { busy: () => Boolean(activeUpload || actionBusy) });
   dialog.addEventListener('keydown', event => {
@@ -158,7 +227,37 @@ function mount({
   function currentTarget() {
     if (mode === 'library') return fixedTarget;
     if (selectedDestination === 'room') return null;
-    return libraryTargets.find(t => targetKey(t) === selectedDestination) || null;
+    const found = libraryTargets.find(t => targetKey(t) === selectedDestination);
+    if (found) return found;
+    if (
+      intakeSnapshot?.managed &&
+      intakeSnapshot?.serverId &&
+      selectedDestination === `${intakeSnapshot.serverId}::saved`
+    ) {
+      return {
+        managed: true,
+        sourceId: intakeSnapshot.sourceId,
+        serverId: intakeSnapshot.serverId,
+        libraryId: 'saved',
+        name: intakeSnapshot.name || 'Uploads',
+        maxFileBytes: intakeSnapshot.webLinks?.maxItemBytes || 0,
+        usedBytes: 0,
+        maxFolderBytes: 0,
+      };
+    }
+    return null;
+  }
+
+  function hasUrlDraft() {
+    return Boolean(urlInput.value.trim());
+  }
+
+  function isYouTubeDraft() {
+    return hasUrlDraft() && urlClassified?.result?.kind === 'youtube';
+  }
+
+  function isWebDraft() {
+    return hasUrlDraft() && urlClassified?.result?.kind === 'web';
   }
 
   function isLibraryMode() {
@@ -171,20 +270,38 @@ function mount({
   }
 
   function renderDestinations() {
+    if (isYouTubeDraft()) {
+      destWrap.hidden = true;
+      titleEl.textContent = 'YouTube link';
+      return;
+    }
+    const webMode = isWebDraft();
+    const webAvail = intakeSnapshot?.webLinks;
     if (mode === 'library') {
       destWrap.hidden = true;
       titleEl.textContent = fixedTarget ? 'Upload to ' + fixedTarget.name : 'Upload to library';
       return;
     }
     const options = [];
-    if (canTempRoom) {
-      const hours = snapshot.limits?.expireHours;
-      const suffix = hours ? ` (${hours}h)` : '';
-      options.push({ value: 'room', label: 'This room only — temporary' + suffix });
-    }
-    for (const target of libraryTargets) {
-      const label = target.sourceName ? `${target.name} (${target.sourceName})` : target.name;
-      options.push({ value: targetKey(target), label });
+    if (webMode) {
+      if (webAvail?.canFetchRoom) {
+        const hours = intakeSnapshot?.room?.expireHours ?? snapshot.limits?.expireHours;
+        const suffix = hours ? ` (${hours}h)` : '';
+        options.push({ value: 'room', label: 'This room only — temporary' + suffix });
+      }
+      if (webAvail?.canFetchSaved && intakeSnapshot?.serverId) {
+        options.push({ value: `${intakeSnapshot.serverId}::saved`, label: intakeSnapshot.name || 'Uploads' });
+      }
+    } else {
+      if (canTempRoom) {
+        const hours = snapshot.limits?.expireHours;
+        const suffix = hours ? ` (${hours}h)` : '';
+        options.push({ value: 'room', label: 'This room only — temporary' + suffix });
+      }
+      for (const target of libraryTargets) {
+        const label = target.sourceName ? `${target.name} (${target.sourceName})` : target.name;
+        options.push({ value: targetKey(target), label });
+      }
     }
     const valid = options.some(opt => opt.value === selectedDestination);
     if (!valid && options.length) selectedDestination = options[0].value;
@@ -203,7 +320,9 @@ function mount({
     destWrap.hidden = options.length <= 1;
 
     const target = currentTarget();
-    if (!target) {
+    if (webMode && !options.length) {
+      titleEl.textContent = 'Fetch a video link';
+    } else if (!target) {
       titleEl.textContent = 'Add a file to this room';
     } else if (options.length === 1) {
       titleEl.textContent = 'Upload to ' + target.name;
@@ -213,6 +332,23 @@ function mount({
   }
 
   function renderLimits() {
+    if (isYouTubeDraft()) {
+      limitsEl.hidden = true;
+      quotaEl.textContent = '';
+      return;
+    }
+    limitsEl.hidden = false;
+    if (isWebDraft() && intakeSnapshot?.webLinks) {
+      const wl = intakeSnapshot.webLinks;
+      const scopeText = selectedDestination === 'room' ? 'Only in this room' : 'Visible to everyone on this server';
+      if (wl.canFetch && wl.maxItemBytes) {
+        limitsEl.textContent = `Up to ${formatBytes(wl.maxItemBytes)} · Max ${wl.maxDurationMinutes}m · ${scopeText}`;
+      } else {
+        limitsEl.textContent = wl.unavailableReason || 'Web link fetching is unavailable.';
+      }
+      quotaEl.textContent = '';
+      return;
+    }
     const target = currentTarget();
     if (target) {
       const maxFile = formatBytes(target.maxFileBytes);
@@ -239,8 +375,9 @@ function mount({
   }
 
   function renderResult() {
-    resultBox.replaceChildren();
     if (!lastLibraryResult || !isLibraryMode()) {
+      if (resultBox.childElementCount) resultBox.replaceChildren();
+      delete resultBox.dataset.signature;
       resultBox.hidden = true;
       return;
     }
@@ -253,6 +390,18 @@ function mount({
     const canSuggest =
       inDurableRoom && !canQueue && Boolean(state?.capabilities?.suggestMedia) && Boolean(suggestMedia);
     const disableActions = Boolean(activeUpload || actionBusy);
+    const signature = JSON.stringify([
+      item.id,
+      targetName,
+      canChoose,
+      canQueue,
+      canSuggest,
+      disableActions,
+      lastLibraryResult.queued,
+    ]);
+    if (resultBox.dataset.signature === signature) return;
+    resultBox.dataset.signature = signature;
+    resultBox.replaceChildren();
 
     const info = node('div', resultBox, undefined, 'room-upload-item-info');
     node('strong', info, item.title, 'room-upload-item-title');
@@ -263,7 +412,7 @@ function mount({
       'hint room-upload-item-meta',
     );
     const actions = node('div', resultBox, undefined, 'room-upload-item-actions');
-    if (canQueue) {
+    if (canQueue && !lastLibraryResult.queued) {
       const queueBtn = node('button', actions, undefined, 'quiet');
       queueBtn.type = 'button';
       queueBtn.dataset.action = 'library-queue';
@@ -302,13 +451,42 @@ function mount({
   function renderActive() {
     const uploading = Boolean(activeUpload);
     const libMode = isLibraryMode();
+    const ytDraft = !uploading && isYouTubeDraft();
+    const webDraft = !uploading && isWebDraft();
     renderDestinations();
     renderLimits();
-    titleWrap.hidden = uploading || !libMode;
+    urlSection.hidden =
+      uploading ||
+      (mode === 'library' &&
+        !fixedTarget?.managed &&
+        !intakeSnapshot?.youtube?.configured &&
+        !intakeSnapshot?.webLinks?.enabled);
+    urlInput.disabled = uploading || actionBusy;
+    urlClearBtn.hidden = !hasUrlDraft() || uploading || actionBusy;
+    renderUrlPanel();
+
+    titleWrap.hidden = uploading || ytDraft || (!libMode && !webDraft);
     titleInput.disabled = uploading || actionBusy;
-    dropzone.hidden = uploading;
+    const caps = getState()?.capabilities;
+    enqueueLabel.textContent = caps?.addQueue ? 'Add to queue' : 'Suggest when ready';
+    const webAllowedForScope =
+      intakeSnapshot?.webLinks?.canFetch &&
+      (selectedDestination === 'room' ? intakeSnapshot.webLinks.canFetchRoom : intakeSnapshot.webLinks.canFetchSaved);
+    enqueueWrap.hidden =
+      uploading ||
+      ytDraft ||
+      !openRoomId ||
+      (webDraft
+        ? !(caps?.addQueue && webAllowedForScope)
+        : !(caps?.addQueue || (caps?.suggestMedia && suggestMedia)) ||
+          !(currentTarget()?.managed || (!libMode && getState()?.managedRoomUploads)));
+    enqueue.disabled = enqueueWrap.hidden || actionBusy;
+    renderIntentSummary();
+    renderStaged();
+    dropzone.hidden = uploading || ytDraft || webDraft || Boolean(stagedFile);
     activeBox.hidden = !uploading;
-    filesSection.hidden = mode === 'library' || libMode || !canTempRoom;
+    renderJobs();
+    filesSection.hidden = mode === 'library' || libMode || !canTempRoom || ytDraft;
     closeBtn.disabled = uploading || actionBusy;
     renderResult();
     if (!uploading) return;
@@ -389,10 +567,41 @@ function mount({
         removeBtn.dataset.action = 'remove';
         removeBtn.append(uburoomIcons.icon(doc, 'trash'));
         removeBtn.addEventListener('click', () => void handleRemove(entry.item, removeBtn));
+        const promoteBtn = node('button', actions, 'Save to Uploads', 'quiet');
+        promoteBtn.type = 'button';
+        promoteBtn.addEventListener('click', async () => {
+          if (promoteBtn.dataset.confirm !== 'true') {
+            promoteBtn.dataset.confirm = 'true';
+            promoteBtn.textContent = 'Confirm sharing';
+            setError('Everyone with library access will be able to see this video.');
+            return;
+          }
+          actionBusy = true;
+          try {
+            const result = await client.requestJson(
+              '/api/watch/rooms/' +
+                encodeURIComponent(openRoomId) +
+                '/uploads/' +
+                encodeURIComponent(entry.item.id) +
+                '/promote',
+              { method: 'POST', body: { confirmShared: true } },
+            );
+            onLibraryUploaded?.({ serverId: result.item.serverId, libraryId: result.item.section });
+            await refreshRoomData();
+            setError('');
+          } catch (error) {
+            setError(error.message);
+          } finally {
+            actionBusy = false;
+            promoteBtn.dataset.confirm = 'false';
+            promoteBtn.textContent = 'Save to Uploads';
+            renderList();
+          }
+        });
 
         return {
           el: row,
-          refs: { titleRow, titleNode, playingBadge: null, metaNode, queueBtn, playBtn, removeBtn },
+          refs: { titleRow, titleNode, playingBadge: null, metaNode, queueBtn, playBtn, removeBtn, promoteBtn },
         };
       },
       patch(entry) {
@@ -413,7 +622,7 @@ function mount({
           refs.playingBadge = null;
         }
         if (refs.metaNode.textContent !== metaText) refs.metaNode.textContent = metaText;
-        refs.queueBtn.disabled = disableActions || !canQueue;
+        refs.queueBtn.disabled = disableActions || !canQueue || isQueued;
         refs.playBtn.disabled = disableActions || !canChoose;
         const removeAria = 'Remove ' + item.title;
         if (refs.removeBtn.getAttribute('aria-label') !== removeAria) {
@@ -426,6 +635,9 @@ function mount({
             : 'Remove file';
         if (refs.removeBtn.title !== removeTitle) refs.removeBtn.title = removeTitle;
         refs.removeBtn.disabled = disableActions || isPlaying || isQueued;
+        refs.removeBtn.hidden = item.canRemove === false;
+        refs.promoteBtn.hidden = !item.canPromote;
+        refs.promoteBtn.disabled = disableActions;
       },
     });
   }
@@ -444,6 +656,413 @@ function mount({
       '/api/watch/library/items/' + encodeURIComponent(serverId) + '/' + encodeURIComponent(mediaId),
       { method: 'DELETE' },
     );
+  }
+
+  async function promoteRoomUpload(roomId, mediaId) {
+    return client.requestJson(
+      '/api/watch/rooms/' + encodeURIComponent(roomId) + '/uploads/' + encodeURIComponent(mediaId) + '/promote',
+      { method: 'POST', body: { confirmShared: true } },
+    );
+  }
+
+  function clearJobPoll() {
+    if (jobPollTimer) {
+      clearTimeout(jobPollTimer);
+      jobPollTimer = null;
+    }
+  }
+
+  function scheduleJobPoll(jobs) {
+    clearJobPoll();
+    if (!dialog.open) return;
+    const hasActive = (jobs || []).some(
+      j => j.status === 'queued' || j.status === 'fetching' || j.status === 'probing',
+    );
+    if (!hasActive) return;
+    jobPollTimer = setTimeout(() => {
+      jobPollTimer = null;
+      if (dialog.open) void fetchIntake();
+    }, 1500);
+  }
+
+  function handleIntakeJobs(data) {
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    let anyBecameReady = false;
+    let savedBecameReady = false;
+    let managedRoomReady = false;
+    for (const job of jobs) {
+      const prev = prevJobStatuses.get(job.jobId);
+      if (job.status === 'ready') {
+        retryWebUrls.delete(job.jobId);
+        if (prev && prev !== 'ready') {
+          anyBecameReady = true;
+          if (job.scope === 'saved') savedBecameReady = true;
+          else if (getState()?.managedRoomUploads) managedRoomReady = true;
+        }
+      }
+      prevJobStatuses.set(job.jobId, job.status);
+    }
+    scheduleJobPoll(jobs);
+    if (anyBecameReady) {
+      if (savedBecameReady || managedRoomReady) {
+        onLibraryUploaded?.({ serverId: data.serverId, libraryId: 'saved' });
+      }
+      if (mode === 'room' && openRoomId) void refreshRoomData(loadGeneration);
+    }
+  }
+
+  async function fetchIntakeSnapshot(roomId = openRoomId) {
+    try {
+      const query = roomId ? '?roomId=' + encodeURIComponent(roomId) : '';
+      const data = await client.requestJson('/api/watch/uploads/intake' + query);
+      if (roomId === openRoomId || !openRoomId) intakeSnapshot = data;
+      return data;
+    } catch {
+      return intakeSnapshot;
+    }
+  }
+
+  async function fetchIntake(ticket = loadGeneration) {
+    const roomId = openRoomId;
+    const data = await fetchIntakeSnapshot(roomId);
+    if (!data || ticket !== loadGeneration || openRoomId !== roomId) return intakeSnapshot;
+    intakeSnapshot = data;
+    handleIntakeJobs(data);
+    if (dialog.open) renderList();
+    return data;
+  }
+
+  function clearStaged() {
+    stagedFile = null;
+  }
+
+  function clearUrlDraft() {
+    if (urlClassifyTimer) {
+      clearTimeout(urlClassifyTimer);
+      urlClassifyTimer = null;
+    }
+    urlClassifyController?.abort();
+    urlClassifyController = null;
+    urlClassifyTicket++;
+    urlInput.value = '';
+    urlClassified = null;
+    delete urlPanel.dataset.signature;
+  }
+
+  function scheduleUrlClassify(immediate = false) {
+    const raw = urlInput.value.trim();
+    if (urlClassifyTimer) {
+      clearTimeout(urlClassifyTimer);
+      urlClassifyTimer = null;
+    }
+    urlClassifyController?.abort();
+    urlClassifyController = null;
+    const ticket = ++urlClassifyTicket;
+    if (!raw) {
+      urlClassified = null;
+      renderList();
+      return;
+    }
+    urlClassified = { url: raw, pending: true, result: urlClassified?.url === raw ? urlClassified.result : null };
+    renderActive();
+
+    const run = async () => {
+      const controller = new AbortController();
+      urlClassifyController = controller;
+      try {
+        const result = await client.requestJson('/api/watch/uploads/classify', {
+          method: 'POST',
+          body: { url: raw, ...(openRoomId ? { roomId: openRoomId } : {}) },
+          signal: controller.signal,
+        });
+        if (ticket !== urlClassifyTicket || urlInput.value.trim() !== raw) return;
+        urlClassified = { url: raw, pending: false, result };
+        if (result.kind === 'web' && mode === 'room') {
+          if (selectedDestination !== 'room' && result.canFetchSaved && intakeSnapshot?.serverId) {
+            selectedDestination = `${intakeSnapshot.serverId}::saved`;
+          } else if (!result.canFetchRoom && result.canFetchSaved && intakeSnapshot?.serverId) {
+            selectedDestination = `${intakeSnapshot.serverId}::saved`;
+          }
+        }
+        renderList();
+      } catch (error) {
+        if (error?.name === 'AbortError' || ticket !== urlClassifyTicket) return;
+        urlClassified = { url: raw, pending: false, error: error?.message || 'Could not check this link.' };
+        renderList();
+      } finally {
+        if (urlClassifyController === controller) urlClassifyController = null;
+      }
+    };
+
+    if (immediate) void run();
+    else urlClassifyTimer = setTimeout(() => void run(), 200);
+  }
+
+  async function runYouTubeHandoff(actionType) {
+    const raw = urlInput.value.trim();
+    if (!raw || actionBusy || activeUpload) return;
+    setError('');
+    if (actionType === 'open') {
+      if (!openYouTubeLink) return;
+      uburoomDialogs.close(dialog, 'youtube-handoff');
+      await openYouTubeLink(raw);
+      return;
+    }
+    if (!resolveYouTubeUrl) return;
+    const ytServerId = urlClassified?.result?.youtube?.serverId;
+    actionBusy = true;
+    renderList();
+    try {
+      const resolved = await resolveYouTubeUrl(raw, ytServerId);
+      if (resolved?.kind === 'playlist') {
+        if (actionType === 'queue' && addBulkToQueue && resolved.id) {
+          await addBulkToQueue(
+            {
+              id: resolved.id,
+              type: 'playlist',
+              title: resolved.title || 'YouTube playlist',
+              serverId: resolved.items?.[0]?.serverId || ytServerId,
+            },
+            urlActions,
+          );
+          clearUrlDraft();
+          setError('');
+          uburoomDialogs.close(dialog, 'youtube-queued');
+          return;
+        }
+        if (openYouTubeLink) {
+          actionBusy = false;
+          uburoomDialogs.close(dialog, 'youtube-handoff');
+          await openYouTubeLink(raw);
+          return;
+        }
+        throw new Error('Open this playlist in YouTube to queue or suggest individual videos.');
+      }
+      const item = resolved?.item || resolved;
+      if (!item?.id) throw new Error('Could not resolve that YouTube link.');
+      if (actionType === 'queue') {
+        await addToQueue(libraryQueuePayload(item), urlActions);
+      } else if (actionType === 'suggest' && suggestMedia) {
+        await suggestMedia(item);
+      }
+      clearUrlDraft();
+      setError('');
+      uburoomDialogs.close(dialog, 'youtube-queued');
+    } catch (error) {
+      setError(error?.message || 'Could not resolve YouTube link.');
+    } finally {
+      actionBusy = false;
+      renderList();
+    }
+  }
+
+  async function startWebFetch(overrideUrl, overrideScope, overrideTitle, overrideAddToQueue) {
+    const raw = (overrideUrl || urlInput.value).trim();
+    if (!raw || actionBusy || activeUpload) return;
+    const scope = overrideScope || (isLibraryMode() ? 'saved' : 'room');
+    if (scope === 'room' && !openRoomId) return;
+    setError('');
+    actionBusy = true;
+    renderList();
+    try {
+      const title = (overrideTitle ?? titleInput.value).trim();
+      const addQueue =
+        overrideAddToQueue !== undefined
+          ? Boolean(overrideAddToQueue)
+          : Boolean(enqueue.checked && !enqueueWrap.hidden && getState()?.capabilities?.addQueue);
+      const body = {
+        url: raw,
+        scope,
+        ...(scope === 'room' ? { roomId: openRoomId } : openRoomId ? { roomId: openRoomId } : {}),
+        ...(title ? { title } : {}),
+        ...(addQueue ? { addToQueue: true, requestId: crypto.randomUUID() } : {}),
+      };
+      const data = await client.requestJson('/api/watch/uploads/web/start', { method: 'POST', body });
+      if (data?.job?.jobId) retryWebUrls.set(data.job.jobId, raw);
+      if (!overrideUrl) {
+        clearUrlDraft();
+        titleInput.value = '';
+        enqueue.checked = false;
+      }
+      await fetchIntake();
+    } catch (error) {
+      setError(error?.message || 'Could not start web link fetch.');
+    } finally {
+      actionBusy = false;
+      renderList();
+    }
+  }
+
+  async function handleJobAction(job, trigger) {
+    if (actionBusy) return;
+    if (job.status === 'failed' && retryWebUrls.has(job.jobId)) {
+      const savedUrl = retryWebUrls.get(job.jobId);
+      await client
+        .requestJson('/api/watch/uploads/web/' + encodeURIComponent(job.jobId), { method: 'DELETE' })
+        .catch(() => {});
+      await startWebFetch(savedUrl, job.scope, job.title, false);
+      return;
+    }
+    actionBusy = true;
+    renderList();
+    try {
+      await client.requestJson('/api/watch/uploads/web/' + encodeURIComponent(job.jobId), { method: 'DELETE' });
+      retryWebUrls.delete(job.jobId);
+      await fetchIntake();
+    } catch (error) {
+      setError(error?.message || 'Could not update fetch job.');
+      uburoomPopover.show(trigger, { text: error?.message || 'Action failed.', state: 'error' });
+    } finally {
+      actionBusy = false;
+      renderList();
+    }
+  }
+
+  function renderUrlPanel() {
+    if (!hasUrlDraft() || activeUpload) {
+      if (urlActions.childElementCount) urlActions.replaceChildren();
+      delete urlPanel.dataset.signature;
+      urlPanel.hidden = true;
+      return;
+    }
+    urlPanel.hidden = false;
+    const raw = urlInput.value.trim();
+    const res = urlClassified?.url === raw ? urlClassified.result : null;
+    const pending = Boolean(urlClassified?.pending && !res);
+    const errText = urlClassified?.url === raw ? urlClassified.error : '';
+
+    let statusText = 'Checking link…';
+    const actions = [];
+    if (errText) {
+      statusText = errText;
+    } else if (pending || !res) {
+      statusText = 'Checking link…';
+    } else if (res.kind === 'youtube') {
+      if (!res.valid) {
+        statusText = res.error || 'Enter a valid YouTube video or playlist link.';
+      } else if (!res.youtube?.configured) {
+        statusText = 'YouTube links play through the YouTube source, which is not configured on this server.';
+      } else {
+        const label = res.parsed?.kind === 'playlist' ? 'YouTube playlist' : 'YouTube video';
+        statusText = `${label} · Plays via ${res.youtube.name || 'YouTube'} without saving a file to Uploads.`;
+        if (openRoomId && res.canQueue && resolveYouTubeUrl) {
+          actions.push({ id: 'yt-queue', label: 'Add to queue via YouTube', primary: true });
+        } else if (openRoomId && res.canSuggest && suggestMedia && resolveYouTubeUrl) {
+          actions.push({ id: 'yt-suggest', label: 'Suggest via YouTube', primary: true });
+        }
+        if (openYouTubeLink) {
+          actions.push({ id: 'yt-open', label: 'Open in YouTube', primary: actions.length === 0 });
+        }
+      }
+    } else if (res.kind === 'web') {
+      const canFetchScope =
+        mode === 'library' ? res.canFetchSaved : selectedDestination === 'room' ? res.canFetchRoom : res.canFetchSaved;
+      if (res.valid && res.canFetch && canFetchScope) {
+        statusText = `${res.displayDomain || 'Web video'} · Ready to fetch when you confirm.`;
+        actions.push({ id: 'web-fetch', label: 'Fetch video', primary: true });
+      } else {
+        statusText = res.error || res.unavailableReason || 'Web link fetching is unavailable on this server.';
+      }
+    } else {
+      statusText = res.error || 'Enter a valid http(s) or YouTube link.';
+    }
+
+    const sig = JSON.stringify([statusText, actions, Boolean(actionBusy || activeUpload)]);
+    if (urlPanel.dataset.signature === sig) return;
+    urlPanel.dataset.signature = sig;
+    urlStatus.textContent = statusText;
+    urlActions.replaceChildren();
+    for (const act of actions) {
+      const btn = node('button', urlActions, act.label, act.primary ? 'primary' : 'quiet');
+      btn.type = 'button';
+      btn.dataset.action = act.id;
+      btn.disabled = Boolean(actionBusy || activeUpload);
+      btn.addEventListener('click', () => {
+        if (act.id === 'yt-queue') void runYouTubeHandoff('queue');
+        else if (act.id === 'yt-suggest') void runYouTubeHandoff('suggest');
+        else if (act.id === 'yt-open') void runYouTubeHandoff('open');
+        else if (act.id === 'web-fetch') void startWebFetch();
+      });
+    }
+  }
+
+  function renderIntentSummary() {
+    if (activeUpload || isYouTubeDraft()) {
+      intentSummary.hidden = true;
+      intentSummary.textContent = '';
+      return;
+    }
+    const target = currentTarget();
+    const destLabel = target ? target.name : 'This room only (temporary)';
+    const queued = !enqueueWrap.hidden && enqueue.checked;
+    const queueText = queued ? (getState()?.capabilities?.addQueue ? ' · Will add to queue' : ' · Will suggest') : '';
+    if (stagedFile) {
+      intentSummary.textContent = `Ready to upload to ${destLabel}${queueText}. Click Upload to begin.`;
+      intentSummary.hidden = false;
+      return;
+    }
+    if (isWebDraft() && urlClassified?.result?.valid && urlClassified.result.canFetch) {
+      const domain = urlClassified.result.displayDomain || 'web link';
+      intentSummary.textContent = `Will fetch from ${domain} into ${destLabel}${queueText}.`;
+      intentSummary.hidden = false;
+      return;
+    }
+    intentSummary.hidden = true;
+    intentSummary.textContent = '';
+  }
+
+  function renderStaged() {
+    const show = Boolean(stagedFile) && !activeUpload && !isYouTubeDraft() && !isWebDraft();
+    stagedBox.hidden = !show;
+    if (!show) return;
+    stagedNameEl.textContent = stagedFile.name || 'video';
+    stagedMetaEl.textContent = formatBytes(stagedFile.size || 0);
+    stagedSubmitBtn.disabled = Boolean(activeUpload || actionBusy);
+    stagedClearBtn.disabled = Boolean(activeUpload || actionBusy);
+  }
+
+  function renderJobs() {
+    const jobs = Array.isArray(intakeSnapshot?.jobs) ? intakeSnapshot.jobs : [];
+    const visible = jobs.filter(j => !openRoomId || !j.roomId || j.roomId === openRoomId || j.scope === 'saved');
+    jobsSection.hidden = visible.length === 0;
+    if (!visible.length) {
+      if (jobsList.childElementCount) jobsList.replaceChildren();
+      return;
+    }
+    const disableActions = Boolean(activeUpload || actionBusy);
+    uburoomControls.reconcileList(jobsList, visible, {
+      key: job => String(job.jobId),
+      create(entry) {
+        const row = node('article', null, undefined, 'room-upload-item');
+        const info = node('div', row, undefined, 'room-upload-item-info');
+        const titleNode = node('strong', info, '', 'room-upload-item-title');
+        const metaNode = node('span', info, '', 'hint room-upload-item-meta');
+        const actions = node('div', row, undefined, 'room-upload-item-actions');
+        const actionBtn = node('button', actions, 'Cancel', 'quiet');
+        actionBtn.type = 'button';
+        actionBtn.addEventListener('click', () => void handleJobAction(entry.item, actionBtn));
+        return { el: row, refs: { titleNode, metaNode, actionBtn } };
+      },
+      patch(entry) {
+        const { el, item: job, refs } = entry;
+        el.dataset.jobId = job.jobId;
+        if (refs.titleNode.textContent !== job.title) refs.titleNode.textContent = job.title;
+        const pct = Number.isInteger(job.progress) ? ` (${job.progress}%)` : '';
+        const parts = [
+          job.displayDomain || '',
+          job.errorMessage || (job.phase || job.status) + pct,
+          job.bytesDownloaded ? formatBytes(job.bytesDownloaded) : '',
+        ].filter(Boolean);
+        const meta = parts.join(' · ');
+        if (refs.metaNode.textContent !== meta) refs.metaNode.textContent = meta;
+        const active = job.status === 'queued' || job.status === 'fetching' || job.status === 'probing';
+        const retryable = job.status === 'failed' && retryWebUrls.has(job.jobId);
+        const btnText = active ? 'Cancel' : retryable ? 'Retry' : 'Dismiss';
+        if (refs.actionBtn.textContent !== btnText) refs.actionBtn.textContent = btnText;
+        refs.actionBtn.dataset.action = active ? 'cancel-job' : retryable ? 'retry-job' : 'dismiss-job';
+        refs.actionBtn.disabled = disableActions;
+      },
+    });
   }
 
   async function refreshRoomData(ticket = loadGeneration) {
@@ -474,6 +1093,7 @@ function mount({
         libraryTargets = targets;
       }),
     );
+    tasks.push(fetchIntake(ticket));
     await Promise.all(tasks);
     if (ticket !== loadGeneration || openRoomId !== roomId) return;
     renderList();
@@ -594,7 +1214,10 @@ function mount({
     }
 
     const controller = new AbortController();
-    const customTitle = kind === 'library' ? titleInput.value.trim() : '';
+    const customTitle = titleInput.value.trim();
+    const addOnAccept = enqueue.checked && !enqueueWrap.hidden && getState()?.capabilities?.addQueue;
+    const suggestWhenReady = enqueue.checked && !enqueueWrap.hidden && !addOnAccept && !!suggestMedia;
+    const queueRequest = addOnAccept ? { addToQueue: true, requestId: crypto.randomUUID(), roomId } : {};
     const state = {
       kind,
       roomId,
@@ -610,6 +1233,8 @@ function mount({
       cancelling: false,
     };
     activeUpload = state;
+    clearStaged();
+    clearUrlDraft();
     lastLibraryResult = null;
     renderList();
 
@@ -627,8 +1252,14 @@ function mount({
               fileName: file.name,
               sizeBytes: file.size,
               ...(customTitle ? { title: customTitle } : {}),
+              ...queueRequest,
             }
-          : { fileName: file.name, sizeBytes: file.size },
+          : {
+              fileName: file.name,
+              sizeBytes: file.size,
+              ...(customTitle ? { title: customTitle } : {}),
+              ...queueRequest,
+            },
         chunkUrl: (id, offset) => base + '/' + encodeURIComponent(id) + '/chunk?offset=' + offset,
         completeUrl: id => base + '/' + encodeURIComponent(id) + '/complete',
         file,
@@ -652,6 +1283,13 @@ function mount({
       });
 
       activeUpload = null;
+      if (suggestWhenReady && getState()?.id === roomId) {
+        try {
+          await suggestMedia(completed.item);
+        } catch (error) {
+          setError(error.message);
+        }
+      }
       if (isLib) {
         titleInput.value = '';
         if (completed.limits) {
@@ -661,7 +1299,7 @@ function mount({
             targetKey(t) === targetKey(target) ? { ...t, ...completed.limits } : t,
           );
         }
-        lastLibraryResult = { item: completed.item, targetName: target.name };
+        lastLibraryResult = { item: completed.item, targetName: target.name, queued: !!queueRequest.addToQueue };
         renderList();
         onLibraryUploaded?.(target);
         const focusBtn = resultBox.querySelector('button[data-action="library-play"], button');
@@ -669,6 +1307,8 @@ function mount({
       } else {
         renderActive();
         await refreshRoomData();
+        if (getState()?.managedRoomUploads && completed.item)
+          onLibraryUploaded?.({ serverId: completed.item.serverId, libraryId: 'saved' });
         const createdId = completed.item?.id;
         if (createdId && dialog.open) {
           const createdPlayBtn = listEl.querySelector(
@@ -701,6 +1341,48 @@ function mount({
     renderList();
   });
 
+  enqueue.addEventListener('change', () => {
+    renderIntentSummary();
+  });
+
+  urlInput.addEventListener('input', () => {
+    lastLibraryResult = null;
+    setError('');
+    if (hasUrlDraft()) clearStaged();
+    scheduleUrlClassify(false);
+  });
+
+  urlClearBtn.addEventListener('click', () => {
+    if (activeUpload || actionBusy) return;
+    clearUrlDraft();
+    setError('');
+    renderList();
+    urlInput.focus({ preventScroll: true });
+  });
+
+  stagedSubmitBtn.addEventListener('click', () => {
+    if (!stagedFile || activeUpload || actionBusy) return;
+    const file = stagedFile;
+    void uploadFile(file);
+  });
+
+  stagedClearBtn.addEventListener('click', () => {
+    if (activeUpload || actionBusy) return;
+    clearStaged();
+    setError('');
+    renderList();
+  });
+
+  dialog.addEventListener('close', () => {
+    clearJobPoll();
+    if (urlClassifyTimer) {
+      clearTimeout(urlClassifyTimer);
+      urlClassifyTimer = null;
+    }
+    urlClassifyController?.abort();
+    urlClassifyController = null;
+  });
+
   chooseBtn.addEventListener('click', () => {
     if (activeUpload || actionBusy) return;
     fileInput.click();
@@ -727,49 +1409,107 @@ function mount({
     if (file) void uploadFile(file);
   });
 
-  async function open(trigger) {
+  function setupDraft(draft) {
+    clearStaged();
+    clearUrlDraft();
+    if (!draft) return;
+    if (draft.file) stagedFile = draft.file;
+    if (draft.url) {
+      urlInput.value = String(draft.url).trim();
+      scheduleUrlClassify(true);
+    }
+  }
+
+  async function open(trigger, preferredTarget, draft) {
     const state = getState?.();
-    if (!state?.durable || !state.id || !state.canUploadFiles) return;
+    if (!state?.durable || !state.id || (!state.canUploadFiles && !draft?.url && !draft?.file)) return;
     mode = 'room';
     fixedTarget = null;
     openRoomId = state.id;
     canTempRoom = Boolean(state.canUploadRoomFiles ?? state.canUploadFiles);
     // Privacy-safe default inside a room: always start on "This room only (temporary)" when available.
-    selectedDestination = canTempRoom ? 'room' : libraryTargets[0] ? targetKey(libraryTargets[0]) : 'room';
+    if (preferredTarget && !libraryTargets.some(target => targetKey(target) === targetKey(preferredTarget)))
+      libraryTargets = [...libraryTargets, preferredTarget];
+    selectedDestination = preferredTarget
+      ? targetKey(preferredTarget)
+      : canTempRoom
+        ? 'room'
+        : libraryTargets[0]
+          ? targetKey(libraryTargets[0])
+          : 'room';
     lastLibraryResult = null;
     titleInput.value = '';
+    enqueue.checked = false;
+    setupDraft(draft);
     loadGeneration++;
     setError('');
     renderList();
     uburoomDialogs.open(dialog, trigger);
-    closeBtn.focus({ preventScroll: true });
+    (draft?.url ? urlInput : preferredTarget ? titleInput : closeBtn).focus({ preventScroll: true });
     await refreshRoomData(loadGeneration);
   }
 
-  async function openLibrary(target, trigger) {
-    if (!target) return;
+  async function openLibrary(target, trigger, draft) {
+    if (!target) {
+      const state = getState?.();
+      if (state?.durable && state.id && state.canUploadFiles) return open(trigger, undefined, draft);
+      mode = 'library';
+      openRoomId = null;
+      fixedTarget = null;
+      selectedDestination = 'saved';
+      lastLibraryResult = null;
+      titleInput.value = '';
+      enqueue.checked = false;
+      setupDraft(draft);
+      loadGeneration++;
+      const ticket = loadGeneration;
+      setError('');
+      renderList();
+      uburoomDialogs.open(dialog, trigger);
+      (draft?.url ? urlInput : closeBtn).focus({ preventScroll: true });
+      await fetchIntake(ticket);
+      return;
+    }
+    if (target.managed && getState()?.durable && getState()?.canUploadFiles) return open(trigger, target, draft);
     mode = 'library';
     openRoomId = null;
     fixedTarget = { ...target };
     selectedDestination = targetKey(target);
     lastLibraryResult = null;
     titleInput.value = '';
+    enqueue.checked = false;
+    setupDraft(draft);
     loadGeneration++;
     const ticket = loadGeneration;
     setError('');
     renderList();
     uburoomDialogs.open(dialog, trigger);
-    titleInput.focus({ preventScroll: true });
-    const fresh = await fetchTargets();
+    (draft?.url ? urlInput : titleInput).focus({ preventScroll: true });
+    const [fresh] = await Promise.all([fetchTargets(), fetchIntake(ticket)]);
     if (ticket !== loadGeneration || mode !== 'library') return;
     const match = fresh.find(t => targetKey(t) === targetKey(target));
     if (match) fixedTarget = match;
     renderList();
   }
 
+  async function openWithDraft({ file, url, target, trigger } = {}) {
+    const state = getState?.();
+    if (state?.durable && state.id && state.canUploadFiles) {
+      return open(trigger, target, { file, url });
+    }
+    return openLibrary(target || libraryTargets[0] || fixedTarget || null, trigger, { file, url });
+  }
+
   function syncRoomState(state) {
     if (!dialog.open || mode !== 'room') return;
     if (!state?.durable || state.id !== openRoomId || !state.canUploadFiles) {
+      if (activeUpload?.kind === 'library') {
+        mode = 'library';
+        fixedTarget = activeUpload.target;
+        openRoomId = null;
+        renderActive();
+        return;
+      }
       if (activeUpload) void cancelActiveUpload('Room access changed.');
       openRoomId = null;
       uburoomDialogs.close(dialog, 'room-changed');
@@ -782,8 +1522,12 @@ function mount({
   return {
     open,
     openLibrary,
+    openWithDraft,
+    fetchIntake: fetchIntakeSnapshot,
+    refreshIntake: fetchIntake,
     fetchTargets,
     deleteLibraryItem,
+    promoteRoomUpload,
     syncRoomState,
     dialog,
   };

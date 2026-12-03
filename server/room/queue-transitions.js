@@ -24,6 +24,7 @@ module.exports = {
     this.dropPreload(room);
     clearTimeout(room.autoplayTimer);
     room.autoplayTimer = undefined;
+    room.uploadWaitIntent = undefined;
     if (room.autoplayCountdown) {
       room.autoplayCountdown = undefined;
       room.revision++;
@@ -215,6 +216,13 @@ module.exports = {
     const latest = this.roomState.store.get(record.id);
     const next = this.nextCandidate(record.id);
     if (!next) return;
+    if (next.uploadState) {
+      room.uploadWaitIntent = intent;
+      room.revision++;
+      this.changed(room);
+      return;
+    }
+    room.uploadWaitIntent = undefined;
     clearTimeout(room.autoplayTimer);
     const now = this.clock.now();
     const countdown = {
@@ -509,6 +517,7 @@ module.exports = {
         restore = action === 'queue.history.goBack',
         replay = action === 'queue.history.replay' || restore,
         playEntry = action === 'queue.playEntry';
+      const skipUpload = !countdown && !!next?.uploadState && (action === 'media.next' || advance);
       if (replay) {
         target = queue.getEntry(args.entryId);
         if (!target || target.roomId !== id || target.state !== 'history')
@@ -518,13 +527,18 @@ module.exports = {
         if (!target || target.roomId !== id || target.state !== 'pending')
           throw Object.assign(new Error('Queue entry unavailable'), { status: 404 });
       } else if (action === 'media.next' || advance) {
-        target = record ? next : old?.nextId && { mediaId: old.nextId };
+        target = skipUpload
+          ? queue.pending(id).find(entry => !entry.uploadState)
+          : record
+            ? next
+            : old?.nextId && { mediaId: old.nextId };
         if (!target) return { status: 'unsupported', message: 'No next video is available.' };
       } else if (action === 'media.previous') {
         target =
           oldPosition < (record ? 5 : 3) &&
           (record ? queue.lastHistory(id) : old?.previousId && { mediaId: old.previousId });
       } else if (!removing) target = { mediaId: args.mediaId, serverId: args.serverId };
+      if (target?.uploadState) return { status: 'unavailable', message: 'This upload is not ready yet.' };
       // Transfer only after admission/target checks, inside the cleanup scope.
       preload = countdown && room.preload?.countdown === countdown.id ? room.preload : undefined;
       if (preload) room.preload = undefined;
@@ -575,7 +589,14 @@ module.exports = {
           Number.isFinite(Number(args.position)) && Number(args.position) > 0
             ? Math.min(Number(args.position), prepared.duration)
             : 0;
-        if (action === 'media.next' || advance)
+        if (skipUpload)
+          saving = queue.playEntry(id, actor.userId, target.id, {
+            skipPrevious: true,
+            currentPosition: position,
+            expectedRevision: record.queueRevision,
+            guard: valid,
+          });
+        else if (action === 'media.next' || advance)
           saving = queue.next(id, actor.userId, {
             currentPosition: countdown || room.endedVersion === version ? old?.duration || 0 : position,
             outcome: countdown || room.endedVersion === version ? 'completed' : 'skipped',

@@ -29,8 +29,12 @@ function mount(
     syncRoomLocation,
     isAdmin = () => false,
     fetchUploadTargets,
+    fetchUploadIntake,
     openLibraryUpload,
+    openUploadsDialog,
+    openUploadsWithDraft,
     deleteLibraryItem,
+    promoteRoomUpload,
     canDownload = () => false,
     hasDownload = () => false,
     downloadStatus = () => undefined,
@@ -1081,20 +1085,61 @@ function mount(
       }
     }
   }
-  function setRoom(id) {
-    if (room !== id) {
+  let roomCatalog = false;
+  function setRoom(id, managed = false) {
+    if (room !== id || roomCatalog !== managed) {
+      const catalogChanged = roomCatalog || managed;
       if (room && playing) {
         playing = undefined;
         resetStatus();
       }
       room = id;
+      roomCatalog = managed;
       roomRead?.abort();
       roomRead = undefined;
       roomReadAt = 0;
       roomChecked.clear();
       roomProgressRows.clear();
       showRoomMedia(undefined);
+      if (catalogChanged && screen) {
+        controller?.abort();
+        detailController?.abort();
+        ++requestVersion;
+        for (const page of new Set([...homes.values(), ...visits.map(visit => visit?.screen), ...trail, screen])) {
+          if (!page) continue;
+          if (page.detail?.uploadScope === 'room') Object.assign(page, homeContext());
+          if (Array.isArray(page.items)) page.items = page.items.filter(item => item.uploadScope !== 'room');
+          if (page.library?.source === 'uploads' || (page.kind === 'home' && page.q)) page.dirty = true;
+        }
+        screen.loading = false;
+        renderResults();
+        if (screen.dirty) void loadPage(false, { uploadRefresh: true });
+        else if (screen.detail && !screen.detailsLoaded) void getDetails(screen.detail, screen);
+        void request('library.browse', {}, catalogController.signal).then(
+          data => {
+            if (room !== id || roomCatalog !== managed || !catalog) return;
+            const before = JSON.stringify(sections);
+            sections = data.items || [];
+            if (before !== JSON.stringify(sections) && screen?.kind === 'home' && !screen.q) renderResults();
+            else renderTools();
+          },
+          () => {},
+        );
+      }
       void refreshRoomMedia();
+      if (fetchUploadIntake && catalog) {
+        const roomId = id;
+        const hadUploads = canUseUploadsSection();
+        void fetchUploadIntake(roomId).then(intake => {
+          if (room !== roomId || !catalog) return;
+          uploadIntake = intake || null;
+          syncHomeUploadButtons();
+          if (screen && hadUploads !== canUseUploadsSection()) {
+            renderTools();
+            setBusy(busy);
+          }
+        });
+      }
     }
   }
   function renderTools() {
@@ -1120,27 +1165,36 @@ function mount(
       !details && !atHome && screen.kind === 'library' && screen.tab === 'library' && section
         ? uploadTargets.get((section.serverId || '') + '::' + section.id)
         : undefined;
+    const canShowUploadsBtn = Boolean(
+      !details &&
+      !atHome &&
+      screen.kind === 'library' &&
+      screen.tab === 'library' &&
+      ((uploadTarget && openLibraryUpload) ||
+        (section?.source === 'uploads' && openUploadsDialog && canUseUploadsSection())),
+    );
     const scopeSig = JSON.stringify([
       uploadTarget ? [uploadTarget.serverId, uploadTarget.libraryId, uploadTarget.name] : null,
+      canShowUploadsBtn,
     ]);
     if (scopeActions.dataset.signature !== scopeSig) {
       scopeActions.dataset.signature = scopeSig;
       scopeActions.replaceChildren();
-      if (uploadTarget && openLibraryUpload) {
-        const upBtn = button(
-          scopeActions,
-          'Upload to ' + uploadTarget.name,
-          'upload',
-          'library-key watch-control watch-control-responsive',
-        );
+      if (canShowUploadsBtn) {
+        const label = uploadTarget ? 'Upload to ' + uploadTarget.name : 'Add video or link';
+        const upBtn = button(scopeActions, label, 'upload', 'library-key watch-control watch-control-responsive');
         upBtn.id = 'library-upload-open';
         upBtn.dataset.libraryUpload = 'true';
         upBtn.append(node('span', null, 'Upload', 'watch-control-label'));
-        upBtn.addEventListener('click', () => openLibraryUpload(uploadTarget, upBtn));
+        upBtn.addEventListener('click', () => {
+          if (uploadTarget && openLibraryUpload) openLibraryUpload(uploadTarget, upBtn);
+          else openUploadsDialog?.(upBtn);
+        });
       }
     }
     tools.hidden = details || (atHome && !showHomeBar && !homeSearching);
-    if (toolsScreen !== screen) {
+    const screenChanged = toolsScreen !== screen;
+    if (screenChanged) {
       toolsScreen = screen;
       scroll.tuck(false);
     }
@@ -1166,7 +1220,7 @@ function mount(
       filterButton.setAttribute('aria-expanded', 'false');
       filterButton.classList.remove('filter-active');
     }
-    if (search.value !== screen.q) search.value = screen.q || '';
+    if (screenChanged && search.value !== screen.q) search.value = screen.q || '';
     search.placeholder = atHome
       ? 'Search all libraries'
       : isLinkSection
@@ -1279,6 +1333,17 @@ function mount(
         more.dataset.tab = 'collections';
         more.onclick = () => void chooseLibrary(library, 'collections');
       }
+      if (library.source === 'uploads' && (openLibraryUpload || openUploadsDialog)) {
+        const upload = button(item, 'Upload to ' + card.title, 'upload', 'library-home-collections');
+        upload.append(node('span', null, 'Upload'));
+        upload.dataset.homeUpload = library.serverId + '::' + library.id;
+        upload.dataset.homeUploads = 'true';
+        upload.onclick = () => {
+          const target = uploadTargets.get(upload.dataset.homeUpload);
+          if (target && openLibraryUpload) openLibraryUpload(target, upload);
+          else if (canUseUploadsSection()) openUploadsDialog?.(upload);
+        };
+      }
     }
     if (testVideo && isAdmin()) {
       const { open } = homeCard(SYNC_CARD);
@@ -1286,6 +1351,7 @@ function mount(
       open.dataset.play = 'demo';
       open.onclick = () => void play(demoItem);
     }
+    syncHomeUploadButtons();
     // The rows above are fetched last: the library cards never wait on, or fail with, them.
     loadShelves();
   }
@@ -1570,11 +1636,27 @@ function mount(
     renderTools();
   }
   let uploadTargets = new Map();
+  let uploadIntake = null;
   let uploadTargetsVersion = 0;
   let refreshAfterPop = false;
+  function canUseUploadsSection() {
+    return Boolean(
+      (uploadIntake?.files?.room && room) || uploadIntake?.files?.library || uploadIntake?.webLinks?.canFetch,
+    );
+  }
+  function syncHomeUploadButtons() {
+    for (const button of landing.querySelectorAll('[data-home-upload]')) {
+      const hasTarget = uploadTargets.has(button.dataset.homeUpload);
+      const hasSectionUpload =
+        button.dataset.homeUploads === 'true' && canUseUploadsSection() && Boolean(openUploadsDialog);
+      button.hidden = !hasTarget && !hasSectionUpload;
+    }
+  }
   async function refreshUploadTargets() {
-    if (!fetchUploadTargets || !catalog) {
+    if ((!fetchUploadTargets && !fetchUploadIntake) || !catalog) {
       uploadTargets = new Map();
+      uploadIntake = null;
+      syncHomeUploadButtons();
       if (screen) {
         renderTools();
         setBusy(busy);
@@ -1582,11 +1664,16 @@ function mount(
       return;
     }
     const ticket = ++uploadTargetsVersion;
-    const list = await fetchUploadTargets();
+    const [list, intake] = await Promise.all([
+      fetchUploadTargets ? fetchUploadTargets() : Promise.resolve([]),
+      fetchUploadIntake ? fetchUploadIntake(room) : Promise.resolve(null),
+    ]);
     if (ticket !== uploadTargetsVersion) return;
     const next = new Map();
     for (const target of list || []) next.set((target.serverId || '') + '::' + target.libraryId, target);
     uploadTargets = next;
+    if (intake) uploadIntake = intake;
+    syncHomeUploadButtons();
     if (screen) {
       renderTools();
       setBusy(busy);
@@ -1611,6 +1698,16 @@ function mount(
       download: downloadButton,
       schedule: scheduleButton,
       bulk: bulkButton,
+      promoteUpload: promoteRoomUpload
+        ? async item => {
+            await promoteRoomUpload(item.promoteRoomId, item.id);
+            void refreshUploadTargets();
+            for (const visit of visits) {
+              if (visit?.screen?.library?.source === 'uploads') visit.screen.uploadRefreshPending = true;
+            }
+            if (screen?.kind === 'details') await getDetails(item, screen);
+          }
+        : undefined,
       deleteUpload: deleteLibraryItem
         ? async item => {
             await deleteLibraryItem(item.serverId, item.id);
@@ -1934,7 +2031,25 @@ function mount(
       setBusy(busy);
     } catch (err) {
       if (resolveId !== linkResolveVersion || catalogVersion !== generation || err.name === 'AbortError') return;
-      linkStatus.textContent = err.message || 'Could not resolve YouTube link.';
+      let isHttpUrl = false;
+      try {
+        const parsed = new URL(url);
+        isHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {}
+      if (isHttpUrl && openUploadsWithDraft && uploadIntake?.webLinks?.canFetch) {
+        linkStatus.textContent = err.message || 'Not a YouTube video or playlist link.';
+        const rowHint = node('div', linkResults, undefined, 'library-link-playlist-hint');
+        const handoffBtn = button(rowHint, 'Add via Uploads', 'upload', 'quiet');
+        handoffBtn.id = 'library-link-handoff-uploads';
+        handoffBtn.append(node('span', null, 'Add via Uploads'));
+        handoffBtn.onclick = () => void openUploadsWithDraft({ url, trigger: handoffBtn });
+      } else {
+        linkStatus.textContent =
+          err.message ||
+          (isHttpUrl
+            ? 'YouTube accepts youtube.com or youtu.be video and playlist links.'
+            : 'Could not resolve YouTube link.');
+      }
     } finally {
       if (resolveId === linkResolveVersion) linkSubmit.disabled = false;
     }
@@ -2036,6 +2151,7 @@ function mount(
     initialData = undefined;
     if (!catalog) {
       uploadTargets = new Map();
+      uploadIntake = null;
       return;
     }
     void refreshUploadTargets();
@@ -2063,6 +2179,32 @@ function mount(
     }
     await start();
   }
+  function canAcceptFileDrop(event) {
+    if (!openUploadsWithDraft || !catalog) return false;
+    if (!event?.dataTransfer?.types?.includes('Files')) return false;
+    return uploadTargets.size > 0 || Boolean((room && uploadIntake?.files?.room) || uploadIntake?.files?.library);
+  }
+  host.addEventListener('dragover', event => {
+    if (!canAcceptFileDrop(event)) return;
+    event.preventDefault();
+    host.dataset.uploadDrop = 'true';
+  });
+  host.addEventListener('dragleave', event => {
+    if (!host.contains(event.relatedTarget)) delete host.dataset.uploadDrop;
+  });
+  host.addEventListener('drop', event => {
+    delete host.dataset.uploadDrop;
+    if (!canAcceptFileDrop(event)) return;
+    event.preventDefault();
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) return;
+    const target =
+      screen?.kind === 'library' && screen.library
+        ? uploadTargets.get((screen.library.serverId || '') + '::' + screen.library.id)
+        : undefined;
+    void openUploadsWithDraft({ file, target });
+  });
+
   if (initialData && initialAccount) void setCatalog(initialAccount);
   return {
     setCatalog,
@@ -2071,6 +2213,17 @@ function mount(
     setOffline,
     refreshDownloads,
     openItem,
+    async openYouTubeLink(rawUrl) {
+      const ytSection = sections.find(section => section?.source === 'link');
+      if (!ytSection) return false;
+      await chooseLibrary(ytSection, 'library');
+      const cleaned = String(rawUrl || '').trim();
+      linkInput.value = cleaned;
+      linkClear.hidden = !cleaned;
+      if (cleaned) await resolveLink(cleaned);
+      else linkInput.focus();
+      return true;
+    },
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
     refreshUploadTargets,
@@ -2088,7 +2241,10 @@ function mount(
           if (page === screen && !page.dirty) void loadPage(false, { uploadRefresh: true });
         }
       }
-      if (screen?.kind === 'home') loadShelves();
+      if (screen?.kind === 'home') {
+        if (screen.q) void loadPage(false, { uploadRefresh: true });
+        else loadShelves();
+      }
     },
     refreshShelves: () => {
       void refreshRoomMedia();

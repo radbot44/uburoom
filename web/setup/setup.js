@@ -5,11 +5,11 @@ import { icon } from '/icons.js';
 import { spriteMarkup } from '/shared/icons-data.mjs';
 import { createGrip, attachDragReorder } from '/drag-reorder.js';
 import { mountFolderBrowser } from '/folder-browser.js';
-import { renderFolderUploadFields, uploadPayload } from '/folder-upload-fields.js';
+import { mountUploadsSourceFields } from '/uploads-source-fields.js';
 import { mountSharingPreview } from '/sharing-preview.js';
 
 const POLL_MS = 2000;
-const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
+const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube', uploads: 'Uploads' };
 const TYPE_PICTURE = {
   plex: '/assets/plex-icon.png',
   jellyfin: '/assets/jellyfin-icon.svg',
@@ -46,7 +46,7 @@ function el(tag, props = {}, ...children) {
 const picture = (type, size) =>
   TYPE_PICTURE[type]
     ? el('img', { src: TYPE_PICTURE[type], alt: '', width: String(size), height: String(size) })
-    : icon(document, 'folder');
+    : icon(document, type === 'uploads' ? 'upload' : 'folder');
 
 // ----- Screens, errors and requests -----
 
@@ -477,6 +477,7 @@ async function add(data, sourceFlow = flow, stillOpen = () => true) {
 function updateAddButtons(list) {
   const ytButton = card('sources').querySelector('[data-add="youtube"]');
   if (ytButton) ytButton.disabled = list.some(source => source.type === 'youtube');
+  card('sources').querySelector('[data-add="uploads"]').disabled = list.some(source => source.type === 'uploads');
 }
 for (const panel of card('sources').querySelectorAll('[data-cancel]')) panel.addEventListener('click', closePanel);
 
@@ -838,11 +839,9 @@ $('jf-add').addEventListener('click', () => {
   });
 });
 
-// Add a folder: browse this computer's folders or type a path, then name, Movies/Shows and optional uploads.
+// Add a folder: browse this computer's folders or type a path, then name and Movies/Shows.
 let folderKind = 'movies',
-  folderNamed = false,
-  folderUploadState = { type: 'movies', upload: null, paths: [] },
-  folderUploadFields = null;
+  folderNamed = false;
 const folderNameFromPath = at => at.split(/[\\/]/).filter(Boolean).pop() || at;
 function segmented(group, value) {
   for (const button of group.querySelectorAll('.group-button'))
@@ -854,16 +853,10 @@ async function addFolder() {
   addFolderBrowser = null;
   folderNamed = false;
   folderKind = 'movies';
-  folderUploadState = { type: 'movies', upload: null, paths: [] };
   segmented($('folder-kind-group'), folderKind);
   $('folder-name').value = '';
   $('folder-add').disabled = true;
   $('folder-browser-host').replaceChildren();
-  $('folder-upload-host').replaceChildren();
-  folderUploadFields = renderFolderUploadFields($('folder-upload-host'), folderUploadState, {
-    gridClass: 'server-settings-grid',
-    fieldClass: 'setup-field',
-  });
   await start('folders');
   const initial = await step('browse', { path: '' });
   addFolderBrowser = mountFolderBrowser($('folder-browser-host'), {
@@ -891,20 +884,16 @@ $('folder-kind-group').addEventListener('click', event => {
   const button = event.target.closest('[data-kind]');
   if (!button) return;
   folderKind = button.dataset.kind;
-  folderUploadState.type = folderKind;
   segmented($('folder-kind-group'), folderKind);
-  folderUploadFields?.refresh();
 });
 $('folder-form').addEventListener('submit', event => {
   event.preventDefault();
   void run('sources', $('folder-add'), async () => {
     const targetPath = addFolderBrowser?.getPath() || '';
     if (!targetPath) throw new Error('Choose a folder');
-    const upload = uploadPayload(folderUploadState.upload, { forCreate: true });
     await step('choose', {
       path: targetPath,
       type: folderKind,
-      ...(upload !== undefined ? { upload } : {}),
     });
     await add({ name: $('folder-name').value || folderNameFromPath(targetPath) });
   });
@@ -1126,6 +1115,24 @@ $('yt-form').addEventListener('submit', event => {
   });
 });
 
+let readUploads;
+async function addUploads() {
+  await start('uploads');
+  const host = $('uploads-fields');
+  host.replaceChildren();
+  $('uploads-name').value = '';
+  readUploads = mountUploadsSourceFields(host, {}, 'setup-field', 'setup-text-input');
+  parts('sources', 'add-uploads');
+  $('uploads-name').focus();
+}
+$('uploads-form').addEventListener('submit', event => {
+  event.preventDefault();
+  void run('sources', $('uploads-add'), async () => {
+    await step('configure', readUploads());
+    await add({ name: $('uploads-name').value.trim() || 'Uploads' });
+  });
+});
+
 for (const button of card('sources').querySelectorAll('[data-add]'))
   button.addEventListener('click', () => {
     const type = button.dataset.add;
@@ -1138,7 +1145,9 @@ for (const button of card('sources').querySelectorAll('[data-add]'))
             ? addFolder()
             : type === 'youtube'
               ? addYouTube()
-              : Promise.reject(new Error('Unsupported source type'))
+              : type === 'uploads'
+                ? addUploads()
+                : Promise.reject(new Error('Unsupported source type'))
       ).catch(error => {
         closePanel();
         throw error;
@@ -1146,8 +1155,8 @@ for (const button of card('sources').querySelectorAll('[data-add]'))
     );
   });
 
-// Edit: rename, switch/reorder libraries, or edit folder libraries/paths/uploads.
-let editing, editFoldersState, editYoutubeDraft;
+// Edit: rename, switch/reorder libraries, or edit folder libraries and paths.
+let editing, editFoldersState, editYoutubeDraft, readEditedUploads;
 
 function renderEditFoldersSetup() {
   const host = $('edit-folders');
@@ -1198,7 +1207,6 @@ function renderEditFoldersSetup() {
                 type: 'movies',
                 paths: [at],
                 hadUpload: false,
-                upload: null,
               });
             else if (!libraries[editFoldersState.picking].paths.includes(at))
               libraries[editFoldersState.picking].paths.push(at);
@@ -1271,7 +1279,6 @@ function renderEditFoldersSetup() {
       oninput: event => (library.name = event.target.value),
     });
     head.append(el('label', { class: 'server-settings-field' }, el('span', {}, 'Name'), nameInput));
-    let uploadFields;
     const kindGroup = el(
       'div',
       {
@@ -1289,9 +1296,7 @@ function renderEditFoldersSetup() {
             'aria-pressed': String(library.type === kind),
             onclick: () => {
               library.type = kind;
-              if (kind === 'shows' && library.upload?.enabled) library.upload = null;
               segmented(kindGroup, kind);
-              uploadFields?.refresh();
             },
           },
           kind === 'movies' ? 'Movies' : 'Shows',
@@ -1365,10 +1370,6 @@ function renderEditFoldersSetup() {
         'Add a folder',
       ),
     );
-    uploadFields = renderFolderUploadFields(box, library, {
-      gridClass: 'server-settings-grid',
-      fieldClass: 'setup-field',
-    });
     wrap.append(box);
   });
   if (libraries.length > 1) {
@@ -1406,8 +1407,6 @@ function editSource(source) {
       libraries: source.folders.map(library => ({
         ...library,
         paths: [...library.paths],
-        hadUpload: Boolean(library.upload?.enabled),
-        upload: library.upload?.enabled ? { ...library.upload } : null,
       })),
       picking: undefined,
       listing: undefined,
@@ -1436,6 +1435,12 @@ function editSource(source) {
     $('edit-youtube').replaceChildren();
   }
   $('edit-libraries').hidden = true;
+  const uploadsHost = $('edit-uploads');
+  uploadsHost.replaceChildren();
+  uploadsHost.hidden = source.type !== 'uploads';
+  readEditedUploads = uploadsHost.hidden
+    ? undefined
+    : mountUploadsSourceFields(uploadsHost, source.settings, 'setup-field', 'setup-text-input');
   $('edit-loading').hidden = !source.selectLibraries;
   $('edit-name').focus();
   if (!source.selectLibraries) return;
@@ -1457,13 +1462,11 @@ $('edit-form').addEventListener('submit', event => {
     if (source.folders && editFoldersState) {
       data.settings = {
         libraries: editFoldersState.libraries.map(library => {
-          const upload = uploadPayload(library.upload, { hadUpload: library.hadUpload });
           return {
             ...(library.id ? { id: library.id } : {}),
             name: library.name,
             type: library.type,
             paths: library.paths,
-            ...(upload !== undefined ? { upload } : {}),
           };
         }),
       };
@@ -1479,6 +1482,7 @@ $('edit-form').addEventListener('submit', event => {
         ...(editYoutubeDraft.apiKey ? { apiKey: editYoutubeDraft.apiKey } : {}),
         ...(editYoutubeDraft.clearApiKey ? { clearApiKey: true } : {}),
       };
+    if (source.type === 'uploads' && readEditedUploads) data.settings = readEditedUploads();
     const answer = await api('/setup/api/sources', data);
     renderSources(answer.sources);
   });

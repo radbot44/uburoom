@@ -155,6 +155,46 @@ storage:
   return { ...f, file, directory, operator, call, step, read, seen, jellyfinCalls };
 }
 
+test('Uploads source settings persist limits and scope policy without moving storage', tls, async t => {
+  const f = await sourcesFixture(t);
+  const readSources = () => f.operator.request('/api/operator/sources');
+  const listed = await readSources();
+  const opened = await f.call('/api/operator/sources/setup', { type: 'uploads' });
+  assert.equal(opened.status, 200);
+  const flow = opened.body.flow;
+  assert.equal((await f.step(flow, 'configure', { directory: 'saved-media', max_total_gb: 10 })).status, 200);
+  const added = await f.call('/api/operator/sources', {
+    revision: listed.body.revision,
+    action: 'add',
+    flow,
+    name: 'Uploads',
+  });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  const saved = added.body.sources.find(source => source.type === 'uploads');
+  assert.equal(saved.pending, true);
+  assert.equal(fs.existsSync(path.join(f.directory, 'saved-media')), false);
+
+  const configText = fs
+    .readFileSync(f.file, 'utf8')
+    .replace('max_total_gb: 10', 'max_total_gb: 10 # keep this limit note');
+  fs.writeFileSync(f.file, configText);
+  const refreshed = await readSources();
+  const revised = await f.call('/api/operator/sources', {
+    revision: refreshed.body.revision,
+    action: 'update',
+    id: saved.id,
+    name: 'Saved clips',
+    settings: { files: { enabled: false }, library: { delete_policy: 'admins_only' } },
+  });
+  assert.equal(revised.status, 200, JSON.stringify(revised.body));
+  const updated = revised.body.sources.find(source => source.id === saved.id);
+  assert.equal(updated.settings.files.enabled, false);
+  assert.equal(updated.settings.library.delete_policy, 'admins_only');
+  assert.equal(updated.settings.directory, 'saved-media');
+  assert.match(fs.readFileSync(f.file, 'utf8'), /# keep this limit note/);
+  assert.equal(loadConfig(f.file, []).sources.find(source => source.id === saved.id).maxTotalBytes, 10 * 1024 ** 3);
+});
+
 test('removing a Jellyfin operator sign-in warns and identifies the exact recovery backup', tls, async t => {
   const f = await sourcesFixture(t);
   const file = f.read();
@@ -477,4 +517,44 @@ test('adding a folder can enable uploads immediately, and sources can be reorder
     f.read().sources.map(s => s.id),
     ['uploads', 'plex'],
   );
+});
+
+test('Uploads web_links settings validate quota and round-trip through Source Settings', tls, async t => {
+  const f = await sourcesFixture(t);
+  const { revision } = (await f.operator.request('/api/operator/sources')).body;
+  const opened = await f.call('/api/operator/sources/setup', { type: 'uploads' });
+  const flow = opened.body.flow;
+
+  // Reject web_links.max_item_mb larger than max_total_gb when enabled
+  const badQuota = await f.step(flow, 'configure', {
+    max_total_gb: 1,
+    web_links: { enabled: true, allow: 'trusted', max_item_mb: 2048, max_duration_minutes: 30 },
+  });
+  assert.equal(badQuota.status, 400);
+
+  // Valid configure + add persists web_links to config.yaml
+  const okStep = await f.step(flow, 'configure', {
+    max_total_gb: 5,
+    web_links: { enabled: true, allow: 'admins', max_item_mb: 512, max_duration_minutes: 25 },
+  });
+  assert.equal(okStep.status, 200);
+  const added = await f.call('/api/operator/sources', { revision, action: 'add', flow, name: 'Uploads' });
+  assert.equal(added.status, 200);
+  const saved = f.read().sources.find(s => s.id === 'uploads');
+  assert.deepEqual(saved.web_links, {
+    enabled: true,
+    allow: 'admins',
+    max_item_mb: 512,
+    max_duration_minutes: 25,
+  });
+
+  // Update toggles web_links off while preserving other settings
+  const updated = await f.call('/api/operator/sources', {
+    revision: added.body.revision,
+    action: 'update',
+    id: 'uploads',
+    settings: { web_links: { enabled: false, allow: 'trusted', max_item_mb: 1024, max_duration_minutes: 60 } },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(f.read().sources.find(s => s.id === 'uploads').web_links.enabled, false);
 });

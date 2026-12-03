@@ -132,7 +132,7 @@ module.exports = {
       clearPlaybackEnd(room);
       return later(this.changeQueueMedia(room, { action: 'media.next', args: {} }, actor, ticket));
     }
-    if (!room.media && room.autoplayCountdown && action === 'media.pause') {
+    if (!room.media && (room.autoplayCountdown || room.uploadWaitIntent !== undefined) && action === 'media.pause') {
       if (!this.hub.authorize(actor, room, 'playPause').ok)
         return { status: 'forbidden', message: 'Pausing requires playback permission.' };
       this.cancelAutoplay(room);

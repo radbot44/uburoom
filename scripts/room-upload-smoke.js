@@ -1,6 +1,6 @@
 /* Two-viewer Chrome E2E verification for host-only room file uploads using synthetic media.
  * Usage: node scripts/room-upload-smoke.js
- * Folder library completion checks only: node scripts/room-upload-smoke.js --library-only
+ * Saved library checks only: node scripts/room-upload-smoke.js --library-only [--capture-uploads]
  *
  * Covers:
  *  1. Host-only upload button visibility (visible to host, hidden to viewer).
@@ -23,6 +23,7 @@ const { createApp } = require('../server/app');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
 const { validateSources } = require('../server/sources');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
+const { EVIDENCE } = require('./lib/evidence');
 
 const ROOT = path.resolve(__dirname, '..');
 const certFile = path.join(ROOT, 'certs', 'server-cert.pem');
@@ -133,8 +134,8 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
       document.querySelector('#room-upload-result .room-upload-item-title')?.textContent === ${JSON.stringify(title)}`;
   const counts = () => run('({ targets: uploadTrace.targets, browse: uploadTrace.browse.slice() })');
   const reset = () => run('uploadTrace.targets = 0; uploadTrace.browse.length = 0; true');
-  const destination = { server: 'folders:first', section: 'films' };
-  const directTitle = 'Direct fixture ' + name;
+  const destination = { server: 'uploads:uploads', section: 'saved' };
+  const directTitle = 'First existing title ' + name;
   const queueTitle = 'Queue fixture ' + name;
   const navigationTitle = 'Navigation fixture ' + name;
 
@@ -144,12 +145,9 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   })()`);
   await until('state?.durable && state?.canUploadFiles', 'Room available for library uploads');
   await click('section-tab-media');
-  await until('document.querySelectorAll(".library-home-card[data-section]").length === 2', 'Both sources listed');
-  await openLibrary('First films');
-  await until(
-    listed('First existing title') + ' && !!document.getElementById("library-upload-open")',
-    'Writable library',
-  );
+  await until('document.querySelectorAll(".library-home-card[data-section]").length === 2', 'All sources listed');
+  await openLibrary('Uploads');
+  await until('!!document.getElementById("library-upload-open")', 'Empty managed library');
 
   await run(`(() => {
     const trace = window.uploadTrace = { targets: 0, browse: [] };
@@ -184,42 +182,68 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   await click('section-tab-queue');
   await click('queue-upload-open');
   await until(
-    `[...document.getElementById('room-upload-dest-select').options].some(option => option.value === 'folders:first::films')`,
+    `[...document.getElementById('room-upload-dest-select').options].some(option => option.value === 'uploads:uploads::saved')`,
     'Queue dialog lists the writable destination',
   );
   await run(`(() => {
     const select = document.getElementById('room-upload-dest-select');
-    select.value = 'folders:first::films';
+    select.value = 'uploads:uploads::saved';
     select.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('room-upload-enqueue').checked = true;
+    uploadTrace.hold = true;
+    delete uploadTrace.release;
   })()`);
   await reset();
   await selectFileInUploadDialog(browser, page, queueTitle + '.mp4', bytes);
+  await until(
+    `typeof uploadTrace.release === 'function' && [...document.querySelectorAll('.queue-entry')]
+      .some(row => row.textContent.includes(${JSON.stringify(queueTitle)}) && row.textContent.includes('Uploading'))`,
+    'Queue shows the accepted upload before server verification',
+  );
+  // While uploading in queue, Play now on the pending row must be disabled (not playable yet).
+  assert.ok(
+    await run(`[...document.querySelectorAll('.queue-entry')].some(row => {
+      if (!row.textContent.includes(${JSON.stringify(queueTitle)})) return false;
+      const playBtn = row.querySelector('button[data-action="play"], .queue-play-now');
+      return !playBtn || playBtn.disabled;
+    })`),
+    'Pending uploading queue entry cannot be played before ready',
+  );
+  await run('uploadTrace.hold = false; uploadTrace.release(); true');
   await until(hasResult(queueTitle) + ' && ' + listed(queueTitle), 'Queue upload updates Media listing');
   assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
   await click('room-uploads-close');
   await click('section-tab-media');
 
   await click('library-upload-open');
-  await run('uploadTrace.hold = true; true');
+  await run('uploadTrace.hold = true; delete uploadTrace.release; true');
   await selectFileInUploadDialog(browser, page, navigationTitle + '.mp4', bytes);
   await until('typeof uploadTrace.release === "function"', 'Upload waiting for verification');
   await click('library-home');
   await openLibrary('Second films');
   await until(listed('Second existing title'), 'Other library on another server');
   await reset();
-  await run(`uploadTrace.otherTile = document.querySelector('#library .library-tile'); uploadTrace.release(); true`);
+  await run(
+    `uploadTrace.otherTile = document.querySelector('#library .library-tile'); uploadTrace.hold = false; uploadTrace.release(); true`,
+  );
   await until(hasResult(navigationTitle) + ' && uploadTrace.targets === 1', 'Upload completes away from destination');
   assert.deepEqual(await counts(), { targets: 1, browse: [] });
   assert.ok(await run(`uploadTrace.otherTile === document.querySelector('#library .library-tile')`));
   await click('room-uploads-close');
   await click('library-home');
-  await openLibrary('First films');
+  await openLibrary('Uploads');
+  await run(`(() => {
+    const search = document.getElementById('search');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
   await until(listed(navigationTitle), 'Returning to destination shows the completed upload');
   assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
 
+  const filterQuery = 'existing title ' + name;
   await run(`(() => {
     const search = document.getElementById('search');
-    search.value = 'existing title';
+    search.value = ${JSON.stringify(filterQuery)};
     search.dispatchEvent(new Event('input', { bubbles: true }));
     uploadTrace.hold = false;
   })()`);
@@ -236,9 +260,148 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
   assert.ok(
     await run(`uploadTrace.filteredTile === document.querySelector('#library .library-tile') &&
-      document.getElementById('search').value === 'existing title'`),
+      document.getElementById('search').value === ${JSON.stringify(filterQuery)}`),
     'Unchanged listing retains its tile and search text',
   );
+
+  await click('room-uploads-close');
+  await click('library-home');
+  const homeUpload = 'document.querySelector("[data-home-upload]")';
+  await until(homeUpload + ' && !' + homeUpload + '.hidden', 'Empty managed library offers the Upload action');
+  if (process.argv.includes('--capture-uploads')) {
+    const output = path.join(EVIDENCE, 'managed-uploads');
+    fs.mkdirSync(output, { recursive: true });
+    const previousTheme = await run('document.documentElement.dataset.theme || ""');
+    await browser.viewport(page, 1280, 900);
+    await run('document.documentElement.dataset.theme = "dark"; true');
+    await browser.screenshot(page, path.join(output, name + '-desktop-dark.png'));
+    await browser.viewport(page, 390, 780);
+    await run('document.documentElement.dataset.theme = "light"; true');
+    await run(homeUpload + '.scrollIntoView({ block: "center" }); true');
+    await browser.screenshot(page, path.join(output, name + '-phone-light.png'));
+    await browser.viewport(page, 1280, 900);
+    await run('document.documentElement.dataset.theme = ' + JSON.stringify(previousTheme) + '; true');
+  }
+  await run(homeUpload + '.focus(); ' + homeUpload + '.click(); true');
+  await until('document.getElementById("room-uploads-dialog").open', 'Managed Uploads dialog open from the card');
+  const managedTitle = 'Managed fixture ' + name;
+  await selectFileInUploadDialog(browser, page, managedTitle + '.mp4', bytes);
+  await until(hasResult(managedTitle), 'Managed file saved');
+  await click('room-uploads-close');
+  await until('document.activeElement === ' + homeUpload, 'Focus returns to the card Upload button');
+  await openLibrary('Uploads');
+  await run(`(() => {
+    const search = document.getElementById('search');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(
+    listed(managedTitle) + ' && !!document.getElementById("library-upload-open")',
+    'Managed library and toolbar',
+  );
+  await run(`[...document.querySelectorAll('#library .library-title')].find(button =>
+      button.textContent === ${JSON.stringify(managedTitle)}).click(); true`);
+  try {
+    await until('!!document.querySelector(".library-overview .library-play-now")', 'Managed video details');
+  } catch (error) {
+    const failure = await run('document.querySelector("#library-note").textContent');
+    throw new Error(failure || error.message, { cause: error });
+  }
+  await run('document.querySelector(".library-overview .library-play-now").click(); true');
+  await until(
+    `Boolean(window.video && !window.video.paused && window.video.currentTime > 1 &&
+      !window.playbackError && (window.video.getVideoPlaybackQuality?.()?.totalVideoFrames > 0 ||
+      (typeof window.decodedFrames === 'function' && window.decodedFrames() > 0)))`,
+    'Saved upload decodes in the room',
+  );
+
+  // Room-scoped managed upload, promotion with inline confirmation, URL draft/focus preservation across room updates,
+  // YouTube link paste hiding retention controls, and disabled web link explanation.
+  const roomOnlyTitle = 'Room only smoke ' + name;
+  await click('section-tab-queue');
+  await click('queue-upload-open');
+  await until('document.getElementById("room-uploads-dialog").open', 'Uploads dialog open for room-scoped test');
+  await run(`(() => {
+    const select = document.getElementById('room-upload-dest-select');
+    select.value = 'room';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await selectFileInUploadDialog(browser, page, roomOnlyTitle + '.mp4', bytes);
+  await until(
+    `[...document.querySelectorAll('#room-upload-list .room-upload-item-title')]
+      .some(node => node.textContent === ${JSON.stringify(roomOnlyTitle)})`,
+    'Room-only managed upload appears in Uploaded to this room',
+  );
+
+  // Preserve URL draft & focus while a background room update fires (e.g., toggling autoplay).
+  const ytUrl = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+  await run(`(() => {
+    const input = document.getElementById('room-upload-url-input');
+    input.focus();
+    input.value = ${JSON.stringify(ytUrl)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(
+    `!document.getElementById('room-upload-url-panel').hidden &&
+     document.getElementById('room-upload-dropzone').hidden &&
+     document.getElementById('room-upload-dest').hidden`,
+    'Pasting a YouTube link hides upload retention/dropzone controls',
+  );
+  // Trigger a room state update while URL input has focus & draft -> focus and draft remain intact.
+  await run(
+    `void transport.call('room.command', { args: { room: state.id, epoch: state.epoch, action: 'media.autoplay.set', args: { enabled: true } } }); true`,
+  );
+  await pause(150);
+  assert.equal(await run('document.activeElement?.id'), 'room-upload-url-input');
+  assert.equal(await run('document.getElementById("room-upload-url-input").value'), ytUrl);
+
+  // Paste non-YouTube web link -> explains web link fetching is disabled without starting any fetch job.
+  await run(`(() => {
+    const input = document.getElementById('room-upload-url-input');
+    input.value = 'https://cdn.example.org/sample.mp4';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(
+    `!document.getElementById('room-upload-url-panel').hidden &&
+     /disabled|unavailable/i.test(document.getElementById('room-upload-url-status').textContent) &&
+     !document.querySelector('#room-upload-url-actions [data-action="web-fetch"]')`,
+    'Disabled web link shows explanation without fetch button',
+  );
+  assert.equal(await run('document.querySelectorAll("#room-upload-jobs-list .room-upload-item").length'), 0);
+  await click('room-upload-url-clear');
+
+  // Promote the room-only upload with inline confirmation (first click prompts, second click confirms).
+  await run(`(() => {
+    const row = [...document.querySelectorAll('#room-upload-list .room-upload-item')]
+      .find(r => r.querySelector('.room-upload-item-title')?.textContent === ${JSON.stringify(roomOnlyTitle)});
+    const btn = [...row.querySelectorAll('button')].find(b => /Save to Uploads/i.test(b.textContent));
+    btn.click();
+  })()`);
+  await until(
+    `/Confirm sharing/i.test(document.getElementById('room-upload-list').textContent)`,
+    'First promote click asks for inline confirmation',
+  );
+  await run(`(() => {
+    const row = [...document.querySelectorAll('#room-upload-list .room-upload-item')]
+      .find(r => r.querySelector('.room-upload-item-title')?.textContent === ${JSON.stringify(roomOnlyTitle)});
+    const btn = [...row.querySelectorAll('button')].find(b => /Confirm sharing/i.test(b.textContent));
+    btn.click();
+  })()`);
+  await until(
+    `![...document.querySelectorAll('#room-upload-list .room-upload-item-title')]
+      .some(node => node.textContent === ${JSON.stringify(roomOnlyTitle)})`,
+    'Promoted room upload leaves temporary room list',
+  );
+  await click('room-uploads-close');
+  await click('section-tab-media');
+  await click('library-home');
+  await openLibrary('Uploads');
+  await run(`(() => {
+    const search = document.getElementById('search');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(listed(roomOnlyTitle), 'Promoted room upload appears in shared Uploads library');
 }
 
 async function waitForPartWithFullChunk(uploadDir, minBytes, timeoutMs = 15000) {
@@ -308,26 +471,21 @@ async function main() {
   };
   const libraryOnly = process.argv.includes('--library-only');
   if (libraryOnly) {
+    const directory = path.join(tmpDir, 'other-films');
+    fs.mkdirSync(directory);
+    fs.copyFileSync(featureMp4, path.join(directory, 'Second existing title.mp4'));
     config.sources = validateSources(
-      ['first', 'second'].map((id, index) => {
-        const directory = path.join(tmpDir, id);
-        fs.mkdirSync(directory);
-        const label = index ? 'Second' : 'First';
-        fs.copyFileSync(featureMp4, path.join(directory, label + ' existing title.mp4'));
-        return {
-          id,
+      [
+        { id: 'uploads', type: 'uploads' },
+        {
+          id: 'folders',
           type: 'folders',
-          libraries: [
-            {
-              id: index ? 'second-films' : 'films',
-              name: label + ' films',
-              paths: [directory],
-              ...(index ? {} : { upload: true }),
-            },
-          ],
-        };
-      }),
-      { dataDirectory: path.join(tmpDir, 'data') },
+          libraries: [{ id: 'second-films', name: 'Second films', paths: [directory] }],
+        },
+      ],
+      {
+        dataDirectory: path.join(tmpDir, 'data'),
+      },
     );
   }
 

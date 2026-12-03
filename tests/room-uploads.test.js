@@ -11,6 +11,7 @@ const { once } = require('node:events');
 const { WebSocket } = require('ws');
 const { createApp } = require('../server/app');
 const { RoomUploads, roomUploadServer } = require('../server/room-uploads');
+const { validateSources } = require('../server/sources');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
 const { PROTOCOL_VERSION, serverMessageError } = require('../shared/wire-protocol.mjs');
 const { hello } = require('./helpers/wire-paths');
@@ -56,7 +57,7 @@ function makeSyntheticMp4(dir, name = 'sample.mp4', durationSec = 2) {
   return file;
 }
 
-async function createFixture(t, { uploads = {}, uploadsNow } = {}) {
+async function createFixture(t, { uploads = {}, uploadsNow, managed } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-uploads-test-'));
   const uploadDir = path.join(tmpDir, 'room-uploads');
   const cert = fs.readFileSync(certFile);
@@ -72,6 +73,20 @@ async function createFixture(t, { uploads = {}, uploadsNow } = {}) {
     demo: true,
     ffmpegPath: ffmpeg,
     ffprobePath: ffprobe,
+    ...(managed
+      ? {
+          sources: validateSources(
+            [
+              {
+                id: 'uploads',
+                type: 'uploads',
+                ...managed,
+              },
+            ],
+            { base: tmpDir, platform: process.platform, dataDirectory: tmpDir },
+          ),
+        }
+      : {}),
     uploads: {
       enabled: true,
       maxFileBytes: 10 * 1024 * 1024,
@@ -232,6 +247,133 @@ async function createFixture(t, { uploads = {}, uploadsNow } = {}) {
   }
 
   return { app, config, tmpDir, uploadDir, httpRequest, login, authHeaders, connectWs, uploadWholeFile };
+}
+
+test('managed room uploads are tier-gated, room-scoped and promoted without changing media identity or quota', async t => {
+  const fx = await createFixture(t, { managed: { files: { allow: 'members' }, library: { allow: 'trusted' } } });
+  const host = await fx.login('host');
+  const member = await fx.login('guest2');
+  const client = await fx.connectWs(host);
+  async function newRoom(name, connection = client) {
+    const added = await connection.call('rooms.create', { args: { name, visibility: 'public' } });
+    assert.equal(added.type, 'ack');
+    const joined = await connection.join(added.value.id, randomUUID());
+    assert.equal(joined.type, 'ack');
+    return added.value.id;
+  }
+  const room = await newRoom('Private media fixture');
+  const media = makeSyntheticMp4(fx.tmpDir, 'managed-room.mp4', 1);
+  const { complete } = await fx.uploadWholeFile(room, member, media);
+  assert.equal(complete.status, 200, JSON.stringify(complete.json));
+  const { id, serverId } = complete.json.item;
+  const read = async roomId =>
+    client.call('library.browse', {
+      args: { server: serverId, section: 'saved', ...(roomId ? { room: roomId } : {}) },
+    });
+  assert.deepEqual((await read()).value.items, []);
+  assert.equal((await read(room)).value.items[0]?.uploadScope, 'room');
+  const other = await newRoom('Other room fixture', await fx.connectWs(member));
+  assert.deepEqual((await read(other)).value.items, []);
+
+  const promote = (actor, confirmShared) =>
+    fx.httpRequest('POST', `/api/watch/rooms/${room}/uploads/${id}/promote`, {
+      headers: fx.authHeaders(actor, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ confirmShared }),
+    });
+  assert.equal((await promote(member, true)).status, 403);
+  assert.equal((await promote(host, false)).status, 403);
+  const quota = fx.app.roomUploads.usedBytes();
+  const promoted = await promote(host, true);
+  assert.equal(promoted.status, 200, JSON.stringify(promoted.json));
+  assert.equal(promoted.json.item.id, id);
+  assert.equal(promoted.json.item.serverId, serverId);
+  assert.equal(promoted.json.item.uploadedByName, complete.json.item.uploadedByName);
+  assert.equal(fx.app.roomUploads.usedBytes(), quota);
+  await fx.app.watch.remove(room, false);
+  assert.equal((await read()).value.items[0]?.id, id);
+});
+
+for (const outcome of ['ready', 'failed', 'skipped']) {
+  test(`managed queue waits for the accepted upload and handles ${outcome} in place`, async t => {
+    const fx = await createFixture(t, { managed: {} });
+    fx.app.watch.autoplayDelayMs = 40;
+    const host = await fx.login('host');
+    const ws = await fx.connectWs(host);
+    const created = await ws.call('rooms.create', { args: { name: 'Pending upload lineup', visibility: 'public' } });
+    const roomId = created.value.id;
+    const viewerId = randomUUID();
+    const joined = await ws.join(roomId, viewerId);
+    const room = fx.app.watch.rooms.get(roomId);
+    const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
+    assert.equal(joined.type, 'ack');
+    assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
+    const mediaPath = makeSyntheticMp4(fx.tmpDir, 'queued-fixture.mp4', 2);
+    const clipA = (await fx.uploadWholeFile(roomId, host, mediaPath, 'First clip.mp4')).complete.json.item;
+    const played = await ws.call('room.queue.command', {
+      roomId,
+      args: { action: 'playNow', item: { ...clipA, type: 'movie' } },
+    });
+    assert.equal(played.type, 'ack', JSON.stringify(played));
+    assert.equal(room.media?.id, clipA.id);
+    const media = fs.readFileSync(mediaPath);
+    const base = `/api/watch/rooms/${roomId}/uploads`;
+    const post = (suffix, data) =>
+      fx.httpRequest('POST', base + suffix, {
+        headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(data),
+      });
+    const start = (fileName, requestId) =>
+      post('/start', { fileName, sizeBytes: media.length, addToQueue: true, requestId });
+    const put = (job, bytes) =>
+      fx.httpRequest('PUT', `${base}/${job.uploadId}/chunk?offset=0`, {
+        headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
+        body: bytes,
+      });
+    const requestId = randomUUID();
+    const b = await start('Second clip.mp4', requestId);
+    assert.equal(b.status, 201, JSON.stringify(b.json));
+    assert.deepEqual((await start('Second clip.mp4', requestId)).json, b.json);
+    const c = await start('Third clip.mp4', randomUUID());
+    assert.equal(c.status, 201, JSON.stringify(c.json));
+    assert.equal((await put(c.json, media)).status, 200);
+    assert.equal((await post('/' + c.json.uploadId + '/complete', {})).status, 200);
+    const queue = fx.app.watch.roomState.queue;
+    assert.deepEqual(
+      queue.pending(roomId).map(row => [row.id, row.uploadState || 'ready']),
+      [
+        [b.json.queueEntryId, 'uploading'],
+        [c.json.queueEntryId, 'ready'],
+      ],
+    );
+    assert.equal(room.media.id, clipA.id);
+    const finish = () => fx.app.watch.finishQueueMedia(room, { mediaVersion: room.mediaVersion, epoch: room.epoch });
+    await finish();
+    assert.equal(room.media, undefined);
+    assert.equal(room.autoplayCountdown, undefined);
+    assert.notEqual(room.uploadWaitIntent, undefined);
+    if (outcome === 'skipped') assert.equal((await command('media.next')).type, 'ack');
+    assert.equal((await put(b.json, outcome === 'failed' ? Buffer.alloc(media.length) : media)).status, 200);
+    const completedB = await post('/' + b.json.uploadId + '/complete', {});
+    assert.equal(completedB.status, outcome === 'failed' ? 422 : 200, JSON.stringify(completedB.json));
+    async function expectPlaying(id) {
+      const deadline = Date.now() + 8000;
+      while (room.media?.id !== id) {
+        assert.ok(Date.now() < deadline, 'autoplay did not reach the expected upload');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
+    if (outcome === 'ready') {
+      await expectPlaying(b.json.uploadId);
+      assert.equal(queue.current(roomId).id, b.json.queueEntryId);
+      await finish();
+    } else {
+      const ended = queue.getEntry(b.json.queueEntryId);
+      assert.equal(ended.state, 'history');
+      assert.equal(outcome === 'failed' ? ended.uploadState : ended.outcome, outcome);
+    }
+    await expectPlaying(c.json.uploadId);
+    assert.equal(queue.current(roomId).id, c.json.queueEntryId);
+  });
 }
 
 test('room uploads are disabled by default and return 404', async t => {
@@ -481,6 +623,55 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
   await fx.app.watch.remove(roomA, false);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(fs.existsSync(storedFile), false, 'closing room deletes its uploaded files');
+});
+
+test('RoomUploads reserves room capacity before opening staging files', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-capacity-'));
+  const store = new RoomUploads({
+    config: { enabled: true, directory, maxFileBytes: 4, maxTotalBytes: 4 },
+    pipeline: { av1: { ffprobe: 'fixture' } },
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const actor = { userId: randomUUID(), name: 'Uploader' };
+  const first = store.start(randomUUID(), actor, { fileName: 'one.mp4', sizeBytes: 4 });
+  await assert.rejects(store.start(randomUUID(), actor, { fileName: 'two.mp4', sizeBytes: 4 }), { status: 507 });
+  await first;
+  assert.equal(store.usedBytes(), 4);
+});
+
+test('RoomUploads keeps a verified file private if access changes before publication', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-auth-'));
+  const store = new RoomUploads({
+    config: { enabled: true, directory },
+    pipeline: { av1: { ffprobe: 'fixture' } },
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  store.probe = async () => ({ duration: 1, streams: [], video: {} });
+  const roomId = randomUUID();
+  const actor = { userId: randomUUID(), name: 'Uploader' };
+  const bytes = Buffer.from('test');
+  const { uploadId } = await store.start(roomId, actor, { fileName: 'clip.mp4', sizeBytes: bytes.length });
+  await store.writeChunk(roomId, uploadId, actor, 0, bytes);
+
+  await assert.rejects(
+    store.complete(roomId, uploadId, actor, {
+      verifyAuth: async () => {
+        assert.deepEqual(store.list(roomId).uploads, []);
+        assert.equal(store.inProgress.has(uploadId), true);
+        return false;
+      },
+    }),
+    { status: 403 },
+  );
+  assert.deepEqual(store.list(roomId).uploads, []);
+  assert.equal(store.usedBytes(), 0);
+  assert.deepEqual(fs.readdirSync(directory), []);
 });
 
 test('RoomUploads persists verified metadata across restarts, wipes orphans, and defers expiry while playing', async t => {
@@ -831,4 +1022,281 @@ test('queued and playing uploads survive expiry through autoplay and are reclaim
   await fx.app.roomUploads.sweep(true);
   assert.equal(fs.existsSync(clip2Disk), false, 'expired Clip Two reclaimed once playback finished');
   assert.equal(fx.app.roomUploads.usedBytes(), 0, 'all expired upload quota reclaimed');
+});
+
+test('managed uploads refuse room guests even when files.allow is members and stamp canPromote on library.item', async t => {
+  const { fixture: accFixture } = require('./helpers/account-app');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-managed-guest-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+  const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
+  const f = await accFixture(t, undefined, {
+    ffmpegPath: ffmpeg,
+    ffprobePath: ffprobe,
+    guests: { enabled: true, requireSignIn: false, maxPerRoom: 10, sessionHours: 1 },
+    sources: validateSources(
+      [{ id: 'uploads', type: 'uploads', files: { allow: 'members' }, library: { allow: 'trusted' } }],
+      {
+        base: tmpDir,
+        platform: process.platform,
+        dataDirectory: tmpDir,
+      },
+    ),
+  });
+  const rawHttp = async (method, urlPath, browser, payload, contentType = 'application/json') => {
+    const csrf = await browser.csrf();
+    const cookie = [...browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    const body = payload === undefined ? undefined : Buffer.isBuffer(payload) ? payload : JSON.stringify(payload);
+    return new Promise((resolve, reject) => {
+      const req = https.request(
+        f.config.publicUrl + urlPath,
+        {
+          method,
+          ca: f.config.cert,
+          headers: {
+            Origin: f.config.publicUrl,
+            Cookie: cookie,
+            'X-CSRF-Token': csrf || '',
+            'Content-Type': contentType,
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            let parsed;
+            try {
+              parsed = JSON.parse(text);
+            } catch {}
+            resolve({ status: res.statusCode, body: parsed ?? text });
+          });
+        },
+      );
+      req.on('error', reject);
+      if (body !== undefined) req.end(body);
+      else req.end();
+    });
+  };
+  const host = f.browser();
+  await host.discord('host');
+  const room = (await host.post('/api/watch/rooms', { name: 'Guest Managed Test' })).body;
+  const store = f.app.watch.roomState.store;
+  let rec = store.get(room.id);
+  rec = await store.edit(room.id, rec.creatorId, rec.revision, { action: 'guests.allow', enabled: true });
+
+  const guest = f.browser();
+  const joined = await guest.request('/api/watch/invite', { action: 'join', code: rec.inviteCode });
+  assert.equal(joined.status, 200);
+  const startGuest = await rawHttp('POST', `/api/watch/rooms/${room.id}/uploads/start`, guest, {
+    fileName: 'nope.mp4',
+    sizeBytes: 1024,
+  });
+  assert.equal(startGuest.status, 403);
+
+  // Host uploads to room scope -> canPromote stamped on library.item; deleting entry rejects promotion with 404.
+  const media = makeSyntheticMp4(tmpDir, 'promote-meta.mp4', 1);
+  const bytes = fs.readFileSync(media);
+  const s = await rawHttp('POST', `/api/watch/rooms/${room.id}/uploads/start`, host, {
+    fileName: 'promote-meta.mp4',
+    sizeBytes: bytes.length,
+  });
+  assert.equal(s.status, 201, JSON.stringify(s.body));
+  const putRes = await rawHttp(
+    'PUT',
+    `/api/watch/rooms/${room.id}/uploads/${s.body.uploadId}/chunk?offset=0`,
+    host,
+    bytes,
+    'application/octet-stream',
+  );
+  assert.equal(putRes.status, 200);
+  const done = await rawHttp('POST', `/api/watch/rooms/${room.id}/uploads/${s.body.uploadId}/complete`, host, {});
+  assert.equal(done.status, 200);
+  const itemId = done.body.item.id;
+
+  const hostMe = (await host.request('/api/watch/me')).body;
+  const hostCookie = [...host.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+  const details = await new Promise((resolve, reject) => {
+    const sock = new WebSocket(f.config.publicUrl.replace('https:', 'wss:') + '/watch-socket', {
+      ca: f.config.cert,
+      origin: f.config.publicUrl,
+      headers: { Cookie: hostCookie },
+    });
+    sock.on('error', reject);
+    sock.on('open', () => sock.send(JSON.stringify(hello({ csrf: hostMe.csrf }))));
+    sock.on('message', raw => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'welcome') {
+        sock.send(JSON.stringify({ type: 'join', id: 1, roomId: room.id, viewerId: randomUUID() }));
+      } else if (msg.id === 1) {
+        sock.send(
+          JSON.stringify({
+            type: 'call',
+            id: 2,
+            op: 'library.item',
+            args: { server: done.body.item.serverId, item: itemId, room: room.id },
+          }),
+        );
+      } else if (msg.id === 2) {
+        sock.close();
+        resolve(msg);
+      }
+    });
+  });
+  assert.equal(details.type, 'ack', JSON.stringify(details));
+  assert.equal(details.value.item.canPromote, true);
+  assert.equal(details.value.item.promoteRoomId, room.id);
+
+  const deletingEntry = f.app.roomUploads.entries.get(itemId);
+  assert.ok(deletingEntry);
+  deletingEntry.deleting = true;
+  const promoteDeleting = await rawHttp('POST', `/api/watch/rooms/${room.id}/uploads/${itemId}/promote`, host, {
+    confirmShared: true,
+  });
+  assert.equal(promoteDeleting.status, 404);
+});
+
+test('pending managed queue: autoplay disable clears wait, reorder preserves, remove stays removed, room close interrupts', async t => {
+  const fx = await createFixture(t, { managed: {} });
+  fx.app.watch.autoplayDelayMs = 40;
+  const host = await fx.login('host');
+  const ws = await fx.connectWs(host);
+  const created = await ws.call('rooms.create', { args: { name: 'Pending Queue Behavior', visibility: 'public' } });
+  const roomId = created.value.id;
+  const viewerId = randomUUID();
+  await ws.join(roomId, viewerId);
+  const room = fx.app.watch.rooms.get(roomId);
+  const queue = fx.app.watch.roomState.queue;
+  const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
+  assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
+
+  const media1 = makeSyntheticMp4(fx.tmpDir, 'pending-1.mp4', 2);
+  const media2 = makeSyntheticMp4(fx.tmpDir, 'pending-2.mp4', 2);
+  const b1 = fs.readFileSync(media1);
+  const b2 = fs.readFileSync(media2);
+
+  const startPending = async (name, size, reqId) => {
+    const res = await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/start`, {
+      headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ fileName: name, sizeBytes: size, addToQueue: true, requestId: reqId }),
+    });
+    assert.equal(res.status, 201);
+    return res.json;
+  };
+
+  const s1 = await startPending('pending-1.mp4', b1.length, randomUUID());
+  const s2 = await startPending('pending-2.mp4', b2.length, randomUUID());
+  const entries = queue.pending(roomId);
+  assert.equal(entries.length, 2);
+  const [e1, e2] = entries;
+  assert.equal(e1.uploadState, 'uploading');
+  assert.equal(e2.uploadState, 'uploading');
+
+  // Disabling autoplay cancels uploadWaitIntent when on ending state
+  room.uploadWaitIntent = { setAt: Date.now() };
+  assert.equal((await command('media.autoplay.set', { enabled: false })).type, 'ack');
+  assert.equal(room.uploadWaitIntent, undefined);
+
+  // Reorder pending e2 before e1 while uploading, then complete e1 -> order remains [e2, e1]
+  const mv = await command('queue.move', { entryId: e2.id, targetRank: 0 });
+  assert.equal(mv.type, 'ack', JSON.stringify(mv));
+  assert.equal(
+    (
+      await fx.httpRequest('PUT', `/api/watch/rooms/${roomId}/uploads/${s1.uploadId}/chunk?offset=0`, {
+        headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
+        body: b1,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/${s1.uploadId}/complete`, {
+        headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
+        body: '{}',
+      })
+    ).status,
+    200,
+  );
+  const afterComplete = queue.pending(roomId);
+  assert.deepEqual(
+    afterComplete.map(e => e.id),
+    [e2.id, e1.id],
+    'reordering pending entries must survive completion',
+  );
+
+  // Remove pending entry e2 BEFORE complete -> late complete does NOT resurrect it
+  const rm = await command('queue.remove', { entryId: e2.id });
+  assert.equal(rm.type, 'ack', JSON.stringify(rm));
+  await fx.httpRequest('PUT', `/api/watch/rooms/${roomId}/uploads/${s2.uploadId}/chunk?offset=0`, {
+    headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
+    body: b2,
+  });
+  await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/${s2.uploadId}/complete`, {
+    headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
+    body: '{}',
+  });
+  const afterRemovedComplete = queue.pending(roomId);
+  assert.equal(
+    afterRemovedComplete.some(e => e.id === e2.id),
+    false,
+    'late complete must not re-add removed pending entry',
+  );
+
+  // Start a 3rd pending upload then close the room -> queue upload marked interrupted
+  const s3 = await startPending('pending-3.mp4', b1.length, randomUUID());
+  const pendingBeforeClose = queue.pending(roomId).find(e => e.mediaId === s3.uploadId);
+  assert.ok(pendingBeforeClose);
+  await fx.app.watch.remove(roomId, false);
+  const closeDeadline = Date.now() + 2000;
+  let closedEntry;
+  while (Date.now() < closeDeadline) {
+    closedEntry = queue.getEntry(pendingBeforeClose.id);
+    if (closedEntry?.state === 'history') break;
+    await new Promise(r => setTimeout(r, 20));
+  }
+  assert.equal(closedEntry?.state, 'history');
+  assert.equal(closedEntry?.outcome, 'interrupted');
+  assert.equal(closedEntry?.uploadState, 'interrupted');
+  assert.equal(fx.app.roomUploads.inProgress.has(s3.uploadId), false);
+});
+
+test('startup recovery marks uploading, fetching, and probing queue entries as interrupted', async t => {
+  const { Accounts, credentialVault } = require('../server/accounts');
+  const { RoomStore } = require('../server/room-store');
+  const { RoomQueue } = require('../server/room-queue');
+  const registry = new Accounts(undefined, credentialVault());
+  t.after(() => registry.close());
+  const store = new RoomStore(registry);
+  const creator = registry.resolve('discord', '999999999999999999', 'Creator').id;
+  const created = await store.create(creator, { name: 'Recover Test' });
+  const now = Date.now();
+  const insert = registry.db.prepare(
+    `INSERT INTO watch_queue_entries
+      (id,roomId,state,rank,serverId,mediaId,type,title,duration,position,uploadState,createdAt,updatedAt)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  );
+  for (const [idx, [id, st]] of [
+    ['00000000-0000-4000-8000-000000000001', 'uploading'],
+    ['00000000-0000-4000-8000-000000000002', 'fetching'],
+    ['00000000-0000-4000-8000-000000000003', 'probing'],
+    ['00000000-0000-4000-8000-000000000004', null],
+  ].entries()) {
+    insert.run(id, created.id, 'pending', idx, 'uploads', 'm-' + idx, 'movie', id, 10, 0, st, now, now);
+  }
+  const q = new RoomQueue(registry, store);
+  for (const id of [
+    '00000000-0000-4000-8000-000000000001',
+    '00000000-0000-4000-8000-000000000002',
+    '00000000-0000-4000-8000-000000000003',
+  ]) {
+    const entry = q.getEntry(id);
+    assert.equal(entry?.state, 'history');
+    assert.equal(entry?.uploadState, 'interrupted');
+    assert.equal(entry?.outcome, 'interrupted');
+  }
+  assert.deepEqual(
+    q.pending(created.id).map(e => [e.id, e.uploadState]),
+    [['00000000-0000-4000-8000-000000000004', undefined]],
+  );
 });

@@ -118,10 +118,10 @@ function validateAll(entries) {
 }
 
 function create(entry, services) {
-  return youtubeProvider({ source: entry, ...services });
+  return youtubeProvider({ source: entry, ytdlpManager: services.ytdlpManager, ...services });
 }
 
-async function check(entry, { youtubeFetch = fetch, youtubeRunner, ffmpeg, ffprobe, platform } = {}) {
+async function check(entry, { youtubeFetch = fetch, youtubeRunner, ffmpeg, ffprobe, platform, ytdlpManager } = {}) {
   const checks = [];
   const label = entry.name || entry.id;
 
@@ -131,10 +131,13 @@ async function check(entry, { youtubeFetch = fetch, youtubeRunner, ffmpeg, ffpro
       ytDlpPath: entry.ytDlp,
       ffmpegPath: ffmpeg,
       ffprobePath: ffprobe,
+      ytdlpManager,
       platform: platform || process.platform,
       runCommand: youtubeRunner,
     });
     const tools = await cache.checkTools();
+    const sourceLabel =
+      tools.ytdlpSource === 'override' ? 'override' : tools.ytdlpSource === 'managed' ? 'managed' : 'PATH';
     checks.push({
       category: 'Sources',
       name: `${label} yt-dlp`,
@@ -144,8 +147,8 @@ async function check(entry, { youtubeFetch = fetch, youtubeRunner, ffmpeg, ffpro
           ? 'yt-dlp not found; falling back to IFrame embed playback'
           : tools.error
         : tools.outdated
-          ? `yt-dlp ${tools.ytdlp} is outdated for current YouTube extraction`
-          : `yt-dlp ${tools.ytdlp} ready`,
+          ? `yt-dlp ${tools.ytdlp} (${sourceLabel}) is outdated for current YouTube extraction`
+          : `yt-dlp ${tools.ytdlp} (${sourceLabel}) ready`,
       ...(!tools.ok
         ? {
             remediation:

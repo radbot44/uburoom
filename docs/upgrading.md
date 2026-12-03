@@ -44,7 +44,9 @@ After startup, sign in with an existing account and check the saved settings, ro
 
 ## Current storage contract
 
-This checkout expects SQLite schema **19**. The local `v0.8.0` tag uses schema **15**. This checkout rejects that tag's database at startup and its backup ZIP in setup. Keep the matched version and backup for recovery. An upgrade from that baseline needs a reviewed forward path before it can be supported. Configurations that use `uburoom:<subject>` in operator identities also fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
+This checkout expects SQLite schema **20** (expanding `watch_queue_entries.uploadState` with `'fetching'` alongside `'uploading'`, `'probing'`, `'failed'`, and `'interrupted'`, all recovered cleanly to `'interrupted'` across restarts). The local `v0.8.0` tag uses schema **15**. This checkout rejects that tag's database at startup and its backup ZIP in setup. Keep the matched version and backup for recovery. An upgrade from that baseline needs a reviewed forward path before it can be supported. Configurations that use `uburoom:<subject>` in operator identities also fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
+
+Optional `tools.yt_dlp` in `config.yaml` and managed `yt-dlp` storage (`<data_directory>/tools/yt-dlp/`) are independent of existing sources; file-only `uploads` sources keep working without `yt-dlp`, and `sources[].web_links.enabled` defaults to `false`.
 
 Startup checks an existing database before use and refuses an incompatible layout. Restoring an archive checks compatibility too. Never reset a database or generate another key to work around a startup error.
 

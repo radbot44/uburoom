@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zj
+# Config schema v2zl
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -25,6 +25,15 @@ secrets:
 # shown on its libraries, and its type's settings. Order is the library order.
 # Uncomment and fill in the ones you use. Restart after changes.
 sources: []
+#  - id: uploads
+#    type: uploads
+#    name: Uploads
+#    directory: '' # Blank uses <data_directory>/uploads. Reserve this path for one installation.
+#    max_total_gb: 20 # GiB across saved files and active uploads.
+#    files: {enabled: true, allow: trusted, max_file_mb: 4096} # Limit in MiB.
+#    room: {enabled: true, expire_hours: 24}
+#    library: {enabled: true, allow: trusted, delete_policy: uploader_or_admin}
+#    web_links: {enabled: false, allow: trusted, max_item_mb: 1024, max_duration_minutes: 60}
 #  - id: 'living-room'
 #    type: 'plex'
 #    name: '' # Optional; blank uses the name the server reports.
@@ -205,6 +214,7 @@ tools:
   # Needed for subtitle extraction and optional AV1/VP9/VP8 conversion.
   ffmpeg: ''
   ffprobe: '' # Searches PATH first, then defaults beside the selected ffmpeg.
+  yt_dlp: '' # Optional override path; blank uses uburoom-managed yt-dlp if installed, then PATH.
 
 # Logging behavior
 logging:

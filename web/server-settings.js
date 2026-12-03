@@ -252,6 +252,7 @@ function mount({ request, trigger, getCsrf }) {
       tabs[name].tabIndex = name === key ? 0 : -1;
     }
     if ((key === 'sources' || key === 'access') && dialog.open) void sourcesPanel.load(focusLibraries);
+    if (key === 'sources' && dialog.open) void loadYtDlpStatus();
     state();
     refreshAfterSourceSave();
   }
@@ -368,6 +369,97 @@ function mount({ request, trigger, getCsrf }) {
   };
   const sourceSharing = mountSharingPreview(sourcePreviewHost, editLibraries);
   const accessSharing = mountSharingPreview(node('section', panels.access), editLibraries);
+  const ytdlpBox = node('section', panels.sources, null, 'server-settings-ytdlp settings-panel');
+  ytdlpBox.id = 'server-settings-ytdlp';
+  node('h3', ytdlpBox, 'yt-dlp');
+  const ytdlpSummary = node('p', ytdlpBox, 'Checking yt-dlp…', 'hint');
+  ytdlpSummary.id = 'server-ytdlp-summary';
+  const ytdlpNote = node('p', ytdlpBox, '', 'hint');
+  ytdlpNote.id = 'server-ytdlp-note';
+  const ytdlpError = node('p', ytdlpBox, '', 'server-settings-error');
+  ytdlpError.id = 'server-ytdlp-error';
+  ytdlpError.setAttribute('role', 'alert');
+  const ytdlpActions = node('div', ytdlpBox, null, 'server-settings-ytdlp-actions');
+  const ytdlpUpdateBtn = node('button', ytdlpActions, 'Install / Update yt-dlp', 'quiet');
+  ytdlpUpdateBtn.id = 'server-ytdlp-update';
+  ytdlpUpdateBtn.type = 'button';
+  const ytdlpRollbackBtn = node('button', ytdlpActions, 'Roll back', 'quiet');
+  ytdlpRollbackBtn.id = 'server-ytdlp-rollback';
+  ytdlpRollbackBtn.type = 'button';
+  ytdlpRollbackBtn.hidden = true;
+  let ytdlpBusy = false;
+  function renderYtDlpStatus(info) {
+    if (!info) return;
+    const sourceText =
+      info.source === 'override'
+        ? 'Explicit override (tools.yt_dlp)'
+        : info.source === 'managed'
+          ? 'uburoom-managed'
+          : info.source === 'path'
+            ? 'System PATH'
+            : 'Not installed';
+    const verText = info.version ? ' · ' + info.version : '';
+    const jobsText = info.activeJobs > 0 ? ` · ${info.activeJobs} active` : '';
+    ytdlpSummary.textContent = `${sourceText}${verText}${jobsText}`;
+    if (info.overrideConfigured) {
+      ytdlpNote.textContent =
+        'Configured explicitly via tools.yt_dlp. Managed updates never overwrite an explicit override or system binary.';
+    } else if (!info.platformSupported) {
+      ytdlpNote.textContent = 'Managed downloads are not available on this platform/architecture.';
+    } else if (!info.managedWritable) {
+      ytdlpNote.textContent = info.writableReason
+        ? `Managed storage is read-only (${info.writableReason}).`
+        : 'Managed storage is not writable.';
+    } else if (info.source === 'path') {
+      ytdlpNote.textContent =
+        'Using system PATH. Installing managed yt-dlp keeps a separate verified copy under data/tools.';
+    } else {
+      ytdlpNote.textContent = info.path || 'File uploads alone do not require yt-dlp.';
+    }
+    ytdlpUpdateBtn.textContent = info.current ? 'Update managed yt-dlp' : 'Install managed yt-dlp';
+    ytdlpUpdateBtn.disabled = ytdlpBusy || info.overrideConfigured || !info.platformSupported || !info.managedWritable;
+    ytdlpRollbackBtn.hidden = !info.rollbackAvailable || info.overrideConfigured;
+    ytdlpRollbackBtn.disabled = ytdlpBusy || !info.rollbackAvailable || info.overrideConfigured;
+    if (info.error && !info.ok) ytdlpError.textContent = info.error;
+  }
+  async function loadYtDlpStatus() {
+    const id = generation;
+    ytdlpError.textContent = '';
+    try {
+      const info = await request('/api/operator/tools/ytdlp');
+      if (id === generation && dialog.open) renderYtDlpStatus(info);
+    } catch (failure) {
+      if (id === generation && dialog.open) ytdlpError.textContent = failure.message || 'Could not inspect yt-dlp.';
+    }
+  }
+  async function runYtDlpAction(endpoint, workingLabel) {
+    if (ytdlpBusy) return;
+    const id = generation;
+    ytdlpBusy = true;
+    ytdlpError.textContent = '';
+    ytdlpUpdateBtn.disabled = true;
+    ytdlpRollbackBtn.disabled = true;
+    ytdlpSummary.textContent = workingLabel;
+    try {
+      const res = await request(endpoint, {});
+      if (id === generation && dialog.open && res?.status) renderYtDlpStatus(res.status);
+    } catch (failure) {
+      if (id === generation && dialog.open) {
+        ytdlpError.textContent = failure.message || 'yt-dlp update failed.';
+        void loadYtDlpStatus();
+      }
+    } finally {
+      if (id === generation) ytdlpBusy = false;
+    }
+  }
+  ytdlpUpdateBtn.addEventListener(
+    'click',
+    () => void runYtDlpAction('/api/operator/tools/ytdlp/update', 'Verifying and installing managed yt-dlp…'),
+  );
+  ytdlpRollbackBtn.addEventListener(
+    'click',
+    () => void runYtDlpAction('/api/operator/tools/ytdlp/rollback', 'Rolling back managed yt-dlp…'),
+  );
   function updateSharingPreview() {
     const { sources, details, change, savedSources, savedDetails, memberSources } = sharingCatalog || {};
     const access = draft && {

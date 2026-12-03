@@ -85,6 +85,13 @@ export function mount(host, deps) {
     startNowBtn.type = 'button';
     startNowBtn.append(uburoomIcons.icon(document, 'play'), document.createTextNode('Start now'));
 
+    const skipUploadBtn = document.createElement('button');
+    skipUploadBtn.id = 'ending-skip';
+    skipUploadBtn.className = 'quiet';
+    skipUploadBtn.type = 'button';
+    skipUploadBtn.hidden = true;
+    skipUploadBtn.append(uburoomIcons.icon(document, 'player-track-next'), document.createTextNode('Skip to next'));
+
     const cancelBtn = document.createElement('button');
     cancelBtn.id = 'ending-cancel';
     cancelBtn.className = 'quiet';
@@ -104,7 +111,7 @@ export function mount(host, deps) {
     browseBtn.append(uburoomIcons.icon(document, 'media'), document.createTextNode('Browse media'));
     browseBtn.addEventListener('click', deps.browseMedia);
 
-    actions.append(startNowBtn, cancelBtn, watchAgainBtn, browseBtn);
+    actions.append(startNowBtn, skipUploadBtn, cancelBtn, watchAgainBtn, browseBtn);
     body.append(kicker, title, subtitle, summary, actions);
 
     container.replaceChildren(backdrop, header, playWrap, status, body);
@@ -150,6 +157,10 @@ export function mount(host, deps) {
 
     cancelBtn.onclick = () => {
       deps.execute({ action: 'media.autoplay.cancel' }).catch(error => deps.fail(error.message));
+    };
+
+    skipUploadBtn.onclick = () => {
+      deps.execute({ action: 'media.next' }).catch(error => deps.fail(error.message));
     };
 
     watchAgainBtn.onclick = () => {
@@ -242,10 +253,14 @@ export function mount(host, deps) {
         (ending.state === 'offer'
           ? !!next.capabilities.addQueue && !!next.capabilities.playPause
           : !!next.capabilities.playPause || !!next.capabilities.chooseMedia);
-      playBtn.disabled = !canPlay || store.room.pending;
+      playBtn.disabled = !canPlay || store.room.pending || !!ending.next?.uploadState;
       const status = $('ending-status');
       if (status) {
-        if (!canPlay) {
+        if (ending.waitingOnUpload) {
+          status.textContent = 'Waiting for the next upload to be ready.';
+        } else if (ending.next?.uploadState) {
+          status.textContent = 'The next upload is still preparing.';
+        } else if (!canPlay) {
           status.textContent =
             ending.state === 'offer'
               ? 'Starting continuation requires permission to add to queue and play.'
@@ -255,6 +270,11 @@ export function mount(host, deps) {
         } else {
           status.textContent = '';
         }
+      }
+      const skipBtn = $('ending-skip');
+      if (skipBtn) {
+        skipBtn.hidden = !(ending.next?.uploadState && ending.hasReadyNext && canPlay);
+        skipBtn.disabled = store.room.pending;
       }
     }
 
@@ -291,7 +311,7 @@ export function mount(host, deps) {
     }
     const cancelBtn = $('ending-cancel');
     if (cancelBtn) {
-      cancelBtn.hidden = ending.state !== 'countdown' || !next.capabilities?.autoplay;
+      cancelBtn.hidden = (ending.state !== 'countdown' && !ending.waitingOnUpload) || !next.capabilities?.autoplay;
     }
     const watchAgainBtn = $('ending-watch-again');
     if (watchAgainBtn) {

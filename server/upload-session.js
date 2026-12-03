@@ -168,7 +168,9 @@ function abortUploadPartial(inProgress, upload) {
     if (handle) {
       await handle.close().catch(() => {});
     }
-    await fsp.rm(upload.partFile, { force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    if (upload.partFile) {
+      await fsp.rm(upload.partFile, { force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    }
   })();
   return upload.abortPromise;
 }

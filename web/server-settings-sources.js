@@ -7,15 +7,21 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomIcons from './icons.js';
 import { createGrip, attachDragReorder } from './drag-reorder.js';
 import { mountFolderBrowser } from './folder-browser.js';
-import { renderFolderUploadFields, uploadPayload } from './folder-upload-fields.js';
+import { mountUploadsSourceFields } from './uploads-source-fields.js';
 
-const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube' };
+const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube', uploads: 'Uploads' };
 const TYPE_PICTURE = {
   plex: '/assets/plex-icon.png',
   jellyfin: '/assets/jellyfin-icon.svg',
   youtube: '/assets/youtube-icon.svg',
 };
-const ADD_LABEL = { plex: 'Add Plex', jellyfin: 'Add Jellyfin', folders: 'Add a folder', youtube: 'Add YouTube' };
+const ADD_LABEL = {
+  plex: 'Add Plex',
+  jellyfin: 'Add Jellyfin',
+  folders: 'Add a folder',
+  youtube: 'Add YouTube',
+  uploads: 'Add Uploads',
+};
 const POLL_MS = 2000,
   POLL_LIMIT = 150;
 const STEP_TIMEOUT = 25000;
@@ -52,7 +58,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         width: 28,
         height: 28,
       });
-    } else holder.append(uburoomIcons.icon(doc, 'folder'));
+    } else holder.append(uburoomIcons.icon(doc, type === 'uploads' ? 'upload' : 'folder'));
     return holder;
   };
   const status = node('p', panel, null, 'hint server-settings-status');
@@ -166,7 +172,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   function libraryCount(source) {
     const known = details.get(source.id);
     if (!known) return 'Checking…';
-    if (source.type === 'folders' || source.type === 'youtube') return source.address;
+    if (source.type === 'folders' || source.type === 'youtube' || source.type === 'uploads') return source.address;
     if (!known.libraries) return 'Libraries unknown';
     const total = known.libraries.length,
       on = known.libraries.filter(library => library.offered).length;
@@ -247,6 +253,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     add.setAttribute('role', 'group');
     add.setAttribute('aria-label', 'Add a media source');
     for (const type of types) {
+      if (type === 'uploads' && sources.some(source => source.type === type)) continue;
       const control = button(add, null, 'quiet server-source-type', () => startAdd(type));
       control.id = 'server-source-add-' + type;
       typeIcon(control, type);
@@ -541,6 +548,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   function renderEdit({ source }) {
     if (source.folders) return renderEditFolders(view);
     if (source.type === 'youtube') return renderEditYouTube(view);
+    if (source.type === 'uploads') return renderUploads(source);
     node('h3', body, 'Edit ' + sourceLabel(source));
     const name = nameField(body, source.name, source.id);
     node('p', body, TYPE_LABEL[source.type] + ' at ' + source.address, 'hint');
@@ -627,8 +635,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       if (!targetPath) return;
       if (activeBrowser.isValid()) {
         const at = targetPath;
-        if (forNew)
-          libraries.push({ name: folderName(at), type: 'movies', paths: [at], hadUpload: false, upload: null });
+        if (forNew) libraries.push({ name: folderName(at), type: 'movies', paths: [at] });
         else if (!libraries[view.picking].paths.includes(at)) libraries[view.picking].paths.push(at);
         destroyBrowser();
         view.picking = undefined;
@@ -640,8 +647,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         if (!current()) return;
         const at = checked.path;
         view.listing = checked;
-        if (forNew)
-          libraries.push({ name: folderName(at), type: 'movies', paths: [at], hadUpload: false, upload: null });
+        if (forNew) libraries.push({ name: folderName(at), type: 'movies', paths: [at] });
         else if (!libraries[view.picking].paths.includes(at)) libraries[view.picking].paths.push(at);
         destroyBrowser();
         view.picking = undefined;
@@ -674,8 +680,6 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     state.libraries ||= source.folders.map(library => ({
       ...library,
       paths: [...library.paths],
-      hadUpload: Boolean(library.upload?.enabled),
-      upload: library.upload?.enabled ? { ...library.upload } : null,
     }));
     const libraries = state.libraries;
     previewEdit(source, () => ({ name: state.sourceName?.trim() || source.id, folders: state.libraries }));
@@ -701,11 +705,8 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       const input = node('input', field);
       Object.assign(input, { type: 'text', maxLength: 100, autocomplete: 'off', value: library.name });
       input.addEventListener('input', () => (library.name = input.value));
-      let uploadFields;
       kindPicker(head, null, library.type, value => {
         library.type = value;
-        if (value === 'shows' && library.upload?.enabled) library.upload = null;
-        uploadFields?.refresh();
       }).setAttribute('aria-label', 'What ' + (library.name || 'this library') + ' contains');
       const remove = uburoomControls.button(doc, {
         label: 'Remove library ' + library.name,
@@ -759,7 +760,6 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         });
       }
       button(box, 'Add a folder', 'quiet', () => pickFolder(index)).classList.add('server-source-add-path');
-      uploadFields = renderFolderUploadFields(box, library);
     });
     if (libraries.length > 1) {
       attachDragReorder(librariesWrap, {
@@ -785,13 +785,11 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           name: state.sourceName,
           settings: {
             libraries: state.libraries.map(library => {
-              const upload = uploadPayload(library.upload, { hadUpload: library.hadUpload });
               return {
                 ...(library.id ? { id: library.id } : {}),
                 name: library.name,
                 type: library.type,
                 paths: library.paths,
-                ...(upload !== undefined ? { upload } : {}),
               };
             }),
           },
@@ -1210,7 +1208,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     else inlineActions(body);
   }
 
-  // Folders: browse this machine or type a path, then name, Movies/Shows and optional uploads.
+  // Folders: browse this machine or type a path, then name and Movies/Shows.
   const folderName = at => at.split(/[\\/]/).filter(Boolean).pop() || at;
   /** Movies or Shows, as a segmented selector. */
   function kindPicker(parent, labelledBy, value, onChange) {
@@ -1236,8 +1234,6 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       return;
     }
     view.kind ||= 'movies';
-    view.uploadState ||= { type: view.kind, upload: null, paths: [] };
-    view.uploadState.type = view.kind;
 
     const browserHost = node('div', body);
     const detailsWrap = node('div', body, null, 'server-source-folder-options');
@@ -1253,13 +1249,9 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     const kind = node('div', detailsWrap, null, 'server-settings-field');
     const label = node('span', kind, 'Contains');
     label.id = 'server-source-kind';
-    let uploadFields;
     kindPicker(kind, label.id, view.kind, value => {
       view.kind = value;
-      view.uploadState.type = value;
-      uploadFields?.refresh();
     });
-    uploadFields = renderFolderUploadFields(detailsWrap, view.uploadState);
 
     let addBtn;
     const syncFolderState = ({ path, typed, listing }) => {
@@ -1289,11 +1281,9 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       act(async current => {
         const targetPath = activeBrowser?.getPath() || '';
         if (!targetPath) throw new Error('Choose a folder');
-        const upload = uploadPayload(view.uploadState.upload, { forCreate: true });
         await step(view.flow, 'choose', {
           path: targetPath,
           type: view.kind,
-          ...(upload !== undefined ? { upload } : {}),
         });
         if (current()) await add(current, name.value || name.placeholder || folderName(targetPath));
       }),
@@ -1328,6 +1318,36 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     );
   }
 
+  function renderUploads(source) {
+    node('h3', body, source ? 'Edit ' + sourceLabel(source) : 'Add Uploads');
+    if (!source && !view.flow) return node('p', body, 'Starting…', 'hint');
+    const name = nameField(body, source?.name || '', 'Uploads');
+    const read = mountUploadsSourceFields(body, source?.settings);
+    if (source) previewEdit(source, () => ({ name: name.value.trim() || 'Uploads' }));
+    inlineActions(body, source ? 'Save source' : 'Add Uploads', () =>
+      act(async current => {
+        if (!source) {
+          await step(view.flow, 'configure', read());
+          if (current()) await add(current, name.value.trim() || 'Uploads');
+          return;
+        }
+        const result = await writeSources({
+          revision,
+          action: 'update',
+          id: source.id,
+          name: name.value,
+          settings: read(),
+        });
+        if (!current()) return;
+        accept(result, true);
+        details.clear();
+        status.textContent = '';
+        show({ name: 'list' });
+        checkAll();
+      }),
+    );
+  }
+
   function render() {
     destroyBrowser();
     previewDraft = undefined;
@@ -1339,6 +1359,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     else if (view.type === 'plex') renderAddPlex();
     else if (view.type === 'jellyfin') renderAddJellyfin();
     else if (view.type === 'youtube') renderAddYouTube();
+    else if (view.type === 'uploads') renderUploads();
     else renderAddFolder();
     if (view.name === 'remove') previewDraft = () => ({ id: view.source.id, existing: true });
     const actions = previewDraft && body.querySelector('.server-source-actions');

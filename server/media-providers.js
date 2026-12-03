@@ -24,7 +24,7 @@ const DEMO_SERVER = 'local-demo';
  * @property {(refresh?: boolean) => Promise<string>} identity - The stable server id media from this provider is recorded under.
  * @property {string} [serverName] - The name the server gives itself (Plex's "VIGRID"), once `identity()` has
  *   answered; shown on its libraries' cards. Absent for a provider with no server of its own.
- * @property {(actor: any) => Promise<import('./media-provider').ProviderScope>} scopeFor
+ * @property {(actor: any, context?: {roomId?: string}) => Promise<import('./media-provider').ProviderScope>} scopeFor
  *   The provider as this person may use it; refuses rather than widening access.
  * @property {(services: {hub: any, now: () => number, authorize: (room: any, viewer: any) => Promise<boolean>}) => any} [reporting]
  *   Builds what reports a viewer's playback back to this provider; absent when it takes no reports.
@@ -298,7 +298,7 @@ class MediaProviders {
   }
   /** The provider, as this person may use it. */
   async for(actor, serverId, options = {}) {
-    return (await this.select(serverId, options)).scopeFor(actor);
+    return (await this.select(serverId, options)).scopeFor(actor, options);
   }
   /**
    * The server id media is recorded under: the provider that prepared it, else the

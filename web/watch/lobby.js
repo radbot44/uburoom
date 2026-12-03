@@ -212,7 +212,7 @@ export function mount(host, deps) {
     $('library-panel').hidden = !account && $('auth-overlay').hidden && (!me || !!store.room.state || !!me.guestRoomId);
     deps.keepCatalog(me);
     void deps.library.setCatalog(account, account ? me.guestRoomId : undefined);
-    deps.library.setRoom(account ? room : undefined);
+    deps.library.setRoom(account ? room : undefined, !!store.room.state?.managedRoomUploads);
     deps.library.setBusy(store.room.pending || store.connection.reconnecting);
   }
   function renderLibrary() {

@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 19;
+const SCHEMA_VERSION = 20;
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
   identities: ['provider', 'subject', 'userId', 'name', 'verified', 'assigned'],
@@ -73,6 +73,8 @@ const COLUMNS = Object.freeze({
     'endedAt',
     'updatedAt',
     'revealedAt',
+    'uploadState',
+    'uploadProgress',
   ],
   watch_room_invites: ['roomId', 'userId', 'createdAt'],
   watch_room_invite_blocks: ['roomId', 'subject', 'createdAt'],
@@ -128,6 +130,7 @@ const COLUMNS = Object.freeze({
     'uploadedBy',
     'uploadedAt',
   ],
+  uploads_items: ['sourceId', 'id', 'scope', 'roomId', 'expiresAt', 'status', 'relativePath', 'sizeBytes', 'metadata'],
 });
 // Each room has one invite code. Signed-in people who join a private room by
 // invite are remembered until someone revokes them; revoked people and guest
@@ -172,6 +175,22 @@ const JOURNAL_SQL = `CREATE TABLE watch_room_journal(roomId TEXT NOT NULL REFERE
 // have no row here and remain strictly read-only.
 const FOLDER_UPLOADS_SQL = `CREATE TABLE folder_uploads(sourceId TEXT NOT NULL,libraryId TEXT NOT NULL,relativePath TEXT NOT NULL,token TEXT NOT NULL,title TEXT NOT NULL,originalName TEXT NOT NULL,sizeBytes INTEGER NOT NULL,uploadedBy TEXT NOT NULL,uploadedAt INTEGER NOT NULL,PRIMARY KEY(sourceId,libraryId,relativePath));
     CREATE INDEX folder_uploads_token ON folder_uploads(sourceId,token);`;
+const UPLOADS_ITEMS_SQL = `CREATE TABLE uploads_items(
+    sourceId TEXT NOT NULL,
+    id TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK(scope IN ('room','saved')),
+    roomId TEXT,
+    expiresAt INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('ready','deleting')),
+    relativePath TEXT NOT NULL,
+    sizeBytes INTEGER NOT NULL CHECK(sizeBytes > 0),
+    metadata TEXT NOT NULL CHECK(json_valid(metadata)),
+    PRIMARY KEY(sourceId,id),
+    UNIQUE(sourceId,relativePath),
+    CHECK((scope='room' AND roomId IS NOT NULL AND expiresAt IS NOT NULL) OR
+      (scope='saved' AND roomId IS NULL AND expiresAt IS NULL))
+  );
+  CREATE INDEX uploads_items_expiry ON uploads_items(sourceId,roomId,expiresAt) WHERE scope='room';`;
 function initializeSchema(db, { checkOnly = false } = {}) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
@@ -214,7 +233,8 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     CREATE INDEX watch_room_hosts_user ON watch_room_hosts(userId,roomId);
     CREATE TABLE watch_room_host_grants(roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,provider TEXT NOT NULL,subject TEXT NOT NULL,name TEXT NOT NULL,issuerId TEXT NOT NULL REFERENCES users(id),createdAt INTEGER NOT NULL,PRIMARY KEY(roomId,provider,subject));
     CREATE INDEX watch_room_host_grants_subject ON watch_room_host_grants(provider,subject,roomId);
-    CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL,revealedAt INTEGER);
+    CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL,revealedAt INTEGER,
+      uploadState TEXT CHECK(uploadState IN ('uploading','fetching','probing','failed','interrupted')),uploadProgress INTEGER CHECK(uploadProgress BETWEEN 0 AND 100));
     CREATE INDEX watch_queue_room_state_rank ON watch_queue_entries(roomId, state, rank);
     CREATE INDEX watch_queue_room_history ON watch_queue_entries(roomId, state, endedAt DESC);
     CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';
@@ -225,6 +245,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     ${RECEIPTS_SQL}
     ${SUGGESTIONS_SQL}
     ${FOLDER_UPLOADS_SQL}
+    ${UPLOADS_ITEMS_SQL}
     PRAGMA user_version=${SCHEMA_VERSION};
     COMMIT;`);
 }
@@ -294,4 +315,5 @@ module.exports = {
   LOCAL_ACCOUNTS_SQL,
   JOURNAL_SQL,
   FOLDER_UPLOADS_SQL,
+  UPLOADS_ITEMS_SQL,
 };

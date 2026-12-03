@@ -6,14 +6,15 @@ const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
 const { execFileSync } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
 const YAML = require('yaml');
 const { createApp } = require('../server/app');
 const { validateSources, checkSources } = require('../server/sources');
 const { loadConfig } = require('../server/config');
 const { createConfigEditor } = require('../server/config-editor');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
-const { LocalIndex } = require('../server/sources/folders/library-index');
-const { FolderUploads, STAGING_DIR } = require('../server/sources/folders/uploads');
+const { token } = require('../server/sources/folders/library-index');
+
 const { fixture } = require('./helpers/account-app');
 
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
@@ -57,67 +58,6 @@ function makeSyntheticMp4(dir, name = 'sample.mp4', durationSec = 2) {
   );
   return file;
 }
-
-test('folder upload targets skip cold discovery for ineligible actors and share an eligible browse scan', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-targets-'));
-  const library = {
-    id: 'vault',
-    name: 'Vault',
-    paths: [dir],
-    type: 'movies',
-    upload: { enabled: true, allow: 'trusted', maxFileBytes: 1024, maxFolderBytes: 4096 },
-  };
-  const index = new LocalIndex([library]);
-  const uploads = new FolderUploads({
-    sourceId: 'local',
-    serverId: 'folders:local',
-    libraries: [library],
-    index,
-    localMedia: null,
-    pipeline: null,
-    now: () => 1000,
-    idlePartialMs: 500,
-  });
-  t.after(async () => {
-    index.close();
-    await uploads.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  fs.writeFileSync(path.join(dir, 'Indexed.mp4'), Buffer.alloc(16));
-  const stalePart = path.join(dir, 'abandoned.part');
-  fs.writeFileSync(stalePart, 'partial');
-  uploads.inProgress.set('abandoned', { id: 'abandoned', partFile: stalePart, lastActivityAt: 0 });
-  const cleanup = t.mock.method(uploads, 'sweep');
-  const refresh = t.mock.method(index, 'refresh');
-  const scan = t.mock.method(index, 'scan');
-
-  assert.deepEqual(await uploads.targetsForActor('members'), []);
-  assert.equal(refresh.mock.callCount(), 0);
-  assert.equal(cleanup.mock.callCount(), 1);
-  await cleanup.mock.calls[0].result;
-  assert.equal(uploads.inProgress.size, 0);
-  assert.equal(fs.existsSync(stalePart), false);
-
-  library.upload.enabled = false;
-  assert.deepEqual(await uploads.targetsForActor('operator'), []);
-  assert.equal(refresh.mock.callCount(), 0);
-  library.upload.enabled = true;
-
-  const browsing = index.refresh();
-  const discovery = uploads.targetsForActor('trusted');
-  const [targets] = await Promise.all([discovery, browsing]);
-  assert.equal(scan.mock.callCount(), 1);
-  assert.deepEqual(
-    targets.map(({ serverId, libraryId, usedBytes, maxFileBytes, maxFolderBytes }) => ({
-      serverId,
-      libraryId,
-      usedBytes,
-      maxFileBytes,
-      maxFolderBytes,
-    })),
-    [{ serverId: 'folders:local', libraryId: 'vault', usedBytes: 16, maxFileBytes: 1024, maxFolderBytes: 4096 }],
-  );
-});
 
 test('folders library upload config validates shorthand, object form, bounds and rejects shows libraries', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-folder-cfg-'));
@@ -177,11 +117,13 @@ test('folders library upload config validates shorthand, object form, bounds and
   assert.equal(customSrc.libraries[0].upload.maxFolderGb, 2);
   assert.equal(customSrc.libraries[0].upload.deletePolicy, 'admins_only');
 
-  // Doctor check includes Library upload folder write check
+  // Existing upload records keep a policy, while folder connectivity requires read access.
   const checks = await checkSources([customSrc], { connectionOnly: true });
-  const uploadCheck = checks.find(c => c.name.startsWith('Library upload folder'));
-  assert.ok(uploadCheck, 'expected Library upload folder doctor check');
-  assert.equal(uploadCheck.status, 'pass');
+  assert.equal(checks.find(c => c.name.startsWith('Library folder')).status, 'pass');
+  assert.equal(
+    checks.some(c => c.name.startsWith('Library upload folder')),
+    false,
+  );
 
   // Rejects shows library with uploads enabled
   assert.throws(
@@ -254,6 +196,7 @@ async function createUploadAppFixture(
     deletePolicy = 'uploader_or_admin',
     maxFolderGb = 1,
     allow = 'trusted',
+    managed = false,
   } = {},
 ) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-folder-uploads-'));
@@ -264,8 +207,8 @@ async function createUploadAppFixture(
 
   // Place a manual non-uburoom file and an orphaned staging partial before startup.
   const manualFile = makeSyntheticMp4(vaultDir, 'Manual Movie (2024).mp4', 1);
-  fs.mkdirSync(path.join(vaultDir, STAGING_DIR), { recursive: true });
-  const orphanPart = path.join(vaultDir, STAGING_DIR, 'deadbeef0000111122223333.part');
+  fs.mkdirSync(path.join(vaultDir, '.uburoom-staging'), { recursive: true });
+  const orphanPart = path.join(vaultDir, '.uburoom-staging', 'deadbeef0000111122223333.part');
   fs.writeFileSync(orphanPart, 'orphan-bytes');
 
   const samplePath = makeSyntheticMp4(tmpDir, 'clip-source.mp4', 2);
@@ -297,6 +240,17 @@ async function createUploadAppFixture(
           },
         ],
       },
+      ...(managed
+        ? [
+            {
+              type: 'uploads',
+              id: 'uploads',
+              name: 'Saved videos',
+              files: { allow: 'members', max_file_mb: 10 },
+              library: { allow: 'trusted' },
+            },
+          ]
+        : []),
     ],
     { base: tmpDir, platform: process.platform, dataDirectory: path.join(tmpDir, 'data') },
   );
@@ -311,6 +265,12 @@ async function createUploadAppFixture(
     demo: true,
     ffmpegPath: ffmpeg,
     ffprobePath: ffprobe,
+    ...(managed
+      ? {
+          accountFile: path.join(tmpDir, 'accounts.sqlite'),
+          credentialKeyFile: path.join(tmpDir, 'credentials.key'),
+        }
+      : {}),
     sources,
     trustedMembers: { discord: trustedIds, plex: [], discordRoles: [], identities: [] },
     roomAdministrators: { discord: adminIds, plex: [], discordRoles: [], identities: [] },
@@ -378,12 +338,21 @@ async function createUploadAppFixture(
     };
   }
 
-  async function uploadToVault(user, { fileName = 'RPReplay_Final1732.mp4', title, bytes = sampleBytes } = {}) {
+  async function uploadToVault(
+    user,
+    {
+      fileName = 'RPReplay_Final1732.mp4',
+      title,
+      bytes = sampleBytes,
+      serverId = 'folders:local',
+      libraryId = 'vault',
+    } = {},
+  ) {
     const start = await httpRequest('POST', '/api/watch/library/uploads/start', {
       headers: { ...user.headers(true), 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        serverId: 'folders:local',
-        libraryId: 'vault',
+        serverId,
+        libraryId,
         fileName,
         sizeBytes: bytes.length,
         ...(title ? { title } : {}),
@@ -418,245 +387,101 @@ async function createUploadAppFixture(
 }
 
 test(
-  'writable folder uploads stage, verify, collide safely, appear live, and keep manual files strictly read-only',
+  'folder uploads are retired while an attributed file keeps its original media identity and deletion policy',
   tls,
   async t => {
-    const f = await createUploadAppFixture(t, { trustedIds: ['demo-guest'] });
-
-    // Startup swept orphaned .part file inside .uburoom-staging
-    assert.equal(fs.existsSync(f.orphanPart), false, 'orphaned .part should be removed at startup');
-
-    const owner = await f.login('host'); // owner => admins tier
-    const trusted = await f.login('guest'); // listed in trustedIds => trusted tier
-    const member = await f.login('guest2'); // plain member => below trusted
-
-    // Targets endpoint filters by server tier
-    const trustedTargets = await f.httpRequest('GET', '/api/watch/library/uploads/targets', {
-      headers: trusted.headers(),
-    });
-    assert.equal(trustedTargets.status, 200);
-    assert.equal(trustedTargets.json.targets.length, 1);
-    assert.equal(trustedTargets.json.targets[0].libraryId, 'vault');
-    assert.equal(trustedTargets.json.targets[0].serverId, 'folders:local');
-
-    const memberTargets = await f.httpRequest('GET', '/api/watch/library/uploads/targets', {
-      headers: member.headers(),
-    });
-    assert.equal(memberTargets.status, 200);
-    assert.equal(memberTargets.json.targets.length, 0);
-
-    // Plain member is rejected on upload start
-    const denied = await f.uploadToVault(member, { title: 'Nope' });
-    assert.equal(denied.start.status, 403);
-
-    // Invalid video is rejected by FFprobe and its staged partial is cleaned up
-    const bad = await f.uploadToVault(trusted, {
-      fileName: 'not-video.mp4',
-      bytes: Buffer.from('not a real mp4 file'),
-    });
-    assert.equal(bad.start.status, 201);
-    assert.equal(bad.complete.status, 422);
-    assert.deepEqual(fs.readdirSync(path.join(f.vaultDir, STAGING_DIR)), []);
-
-    // Trusted user uploads with custom title (including Windows-unsafe chars)
-    const first = await f.uploadToVault(trusted, { title: 'CON: Best Clip? 2025' });
-    assert.equal(first.complete.status, 200, JSON.stringify(first.complete.json));
-    const item1 = first.complete.json.item;
-    assert.equal(item1.title, 'CON: Best Clip? 2025');
-    assert.equal(item1.canDelete, true);
-
-    // Disk filename is sanitized and immediately visible in browse + details (preserving exact display title despite parse_names: true)
-    const filesAfterFirst = fs.readdirSync(f.vaultDir).filter(n => !n.startsWith('.'));
-    assert.ok(filesAfterFirst.includes('CON Best Clip 2025.mp4'), `unexpected files: ${filesAfterFirst.join(', ')}`);
-
-    const browse = await f.httpRequest('GET', '/api/watch/library?server=folders%3Alocal&section=vault', {
-      headers: trusted.headers(),
-    });
-    assert.equal(browse.status, 200);
-    const found1 = browse.json.items.find(i => i.id === item1.id);
-    assert.ok(found1, 'uploaded item must appear immediately in library browse');
-    assert.equal(found1.title, 'CON: Best Clip? 2025');
-
-    // Collision appends short hex suffix instead of overwriting
-    const second = await f.uploadToVault(trusted, { title: 'CON: Best Clip? 2025' });
-    assert.equal(second.complete.status, 200);
-    const item2 = second.complete.json.item;
-    assert.notEqual(item2.id, item1.id);
-    const filesAfterSecond = fs.readdirSync(f.vaultDir).filter(n => !n.startsWith('.'));
-    assert.ok(
-      filesAfterSecond.some(n => /^CON Best Clip 2025 \[[a-f0-9]{4}\]\.mp4$/.test(n)),
-      `expected collision suffix in ${filesAfterSecond.join(', ')}`,
-    );
-
-    // Manual non-uburoom file is strictly read-only: canDelete=false and DELETE refused EVEN for owner/admin
-    const manualEntry = browse.json.items.find(i => i.title === 'Manual Movie');
-    assert.ok(manualEntry, 'manual file should be indexed');
-    const manualDetails = await f.httpRequest(
-      'GET',
-      `/api/watch/library/item?server=folders%3Alocal&item=${encodeURIComponent(manualEntry.id)}`,
-      { headers: owner.headers() },
-    );
-    assert.equal(manualDetails.status, 200);
-    assert.equal(manualDetails.json.item.canDelete, false);
-    const delManual = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(manualEntry.id)}`,
-      { headers: owner.headers(true) },
-    );
-    assert.equal(delManual.status, 403);
-    assert.equal(fs.existsSync(f.manualFile), true, 'manual file must never be deleted');
-
-    // Uploader sees canDelete=true, plain member sees canDelete=false and gets 403 on DELETE
-    const memberDetails = await f.httpRequest(
-      'GET',
-      `/api/watch/library/item?server=folders%3Alocal&item=${encodeURIComponent(item1.id)}`,
-      { headers: member.headers() },
-    );
-    assert.equal(memberDetails.json.item.canDelete, false);
-    const memberDel = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(item1.id)}`,
-      { headers: member.headers(true) },
-    );
-    assert.equal(memberDel.status, 403);
-
-    // Uploader deletes their own upload
-    const uploaderDel = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(item1.id)}`,
-      { headers: trusted.headers(true) },
-    );
-    assert.equal(uploaderDel.status, 200);
-    assert.equal(fs.existsSync(path.join(f.vaultDir, 'CON Best Clip 2025.mp4')), false);
-
-    // Admin/owner deletes another user's upload (uploader_or_admin policy)
-    const ownerDel = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(item2.id)}`,
-      { headers: owner.headers(true) },
-    );
-    assert.equal(ownerDel.status, 200);
-  },
-);
-
-test(
-  'delete_policy admins_only, active playback 409 lock, post-probe auth revocation, and external rename reconciliation',
-  tls,
-  async t => {
-    const f = await createUploadAppFixture(t, { trustedIds: ['demo-guest'], deletePolicy: 'admins_only' });
-    const owner = await f.login('host');
-    const trusted = await f.login('guest');
-
-    // Upload succeeds for trusted member
-    const up = await f.uploadToVault(trusted, { title: 'Locked Clip' });
-    assert.equal(up.complete.status, 200);
-    const item = up.complete.json.item;
-
-    // Under admins_only, uploader cannot delete their own upload, while owner (admins tier) can
-    const uploaderDetails = await f.httpRequest(
-      'GET',
-      `/api/watch/library/item?server=folders%3Alocal&item=${encodeURIComponent(item.id)}`,
-      { headers: trusted.headers() },
-    );
-    assert.equal(uploaderDetails.json.item.canDelete, false);
-    const uploaderDel = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(item.id)}`,
-      { headers: trusted.headers(true) },
-    );
-    assert.equal(uploaderDel.status, 403);
-
-    // Simulate active playback in a room -> DELETE returns 409 Conflict even for owner
-    const fakeRoom = {
-      media: { id: item.id, roomServerId: 'folders:local' },
-      viewers: new Map(),
-    };
-    f.app.watch.rooms.set('00000000-0000-4000-8000-000000000001', fakeRoom);
-    const whilePlaying = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(item.id)}`,
-      { headers: owner.headers(true) },
-    );
-    assert.equal(whilePlaying.status, 409);
-    f.app.watch.rooms.delete('00000000-0000-4000-8000-000000000001');
-
-    // External rename on disk reconciles out of folder_uploads -> file becomes strictly read-only
-    fs.renameSync(path.join(f.vaultDir, 'Locked Clip.mp4'), path.join(f.vaultDir, 'Manually Renamed.mp4'));
-    const localProvider = f.app.watch.providers.list[0].root;
-    await localProvider.index.refresh(true);
-    const renamedEntry = localProvider.index.list('vault').find(e => e.relative === 'Manually Renamed.mp4');
-    assert.ok(renamedEntry);
-    assert.equal(localProvider.uploads.recordByToken(item.id), undefined, 'stale record should be pruned');
-    const delRenamed = await f.httpRequest(
-      'DELETE',
-      `/api/watch/library/items/${encodeURIComponent('folders:local')}/${encodeURIComponent(renamedEntry.token)}`,
-      { headers: owner.headers(true) },
-    );
-    assert.equal(delRenamed.status, 403);
-
-    // Post-probe auth revocation: demote trusted user between chunk and complete -> 403 and no file left behind
-    const start = await f.httpRequest('POST', '/api/watch/library/uploads/start', {
-      headers: { ...trusted.headers(true), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        serverId: 'folders:local',
-        libraryId: 'vault',
-        fileName: 'revoked.mp4',
-        sizeBytes: f.sampleBytes.length,
-        title: 'Revoked Clip',
-      }),
-    });
-    assert.equal(start.status, 201);
-    const chunk = await f.httpRequest('PUT', `/api/watch/library/uploads/${start.json.uploadId}/chunk?offset=0`, {
-      headers: { ...trusted.headers(true), 'Content-Type': 'application/octet-stream' },
-      body: f.sampleBytes,
-    });
-    assert.equal(chunk.status, 200);
-    // Remove trusted standing before complete
-    f.config.trustedMembers.discord = [];
-    const complete = await f.httpRequest('POST', `/api/watch/library/uploads/${start.json.uploadId}/complete`, {
-      headers: { ...trusted.headers(true), 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    assert.equal(complete.status, 403);
-    assert.equal(fs.existsSync(path.join(f.vaultDir, 'Revoked Clip.mp4')), false);
-    assert.deepEqual(fs.readdirSync(path.join(f.vaultDir, STAGING_DIR)), []);
-
-    // Quota enforcement + in-flight declaredSize reservation:
-    const vaultLib = localProvider.libraries.find(l => l.id === 'vault');
-    const origLimit = vaultLib.upload.maxFolderBytes;
-    const origFileLimit = vaultLib.upload.maxFileBytes;
-    vaultLib.upload.maxFolderBytes = localProvider.uploads.usedBytes('vault') + 50000;
-    vaultLib.upload.maxFileBytes = 100000;
+    const f = await createUploadAppFixture(t, { managed: true, deletePolicy: 'admins_only' });
+    const host = await f.login('host');
+    const viewer = await f.login('guest');
+    const start = await f.uploadToVault(host);
+    assert.equal(start.start.status, 404);
+    assert.equal(fs.readFileSync(f.orphanPart, 'utf8'), 'orphan-bytes');
+    const folder = f.config.sources.find(source => source.id === 'local');
+    const name = 'Existing upload.mp4';
+    const file = path.join(f.vaultDir, name);
+    fs.writeFileSync(file, f.sampleBytes);
+    const id = token('vault', name);
+    f.app.registry.db
+      .prepare('INSERT INTO folder_uploads VALUES(?,?,?,?,?,?,?,?,?)')
+      .run('local', 'vault', name, id, 'Existing attribution', name, f.sampleBytes.length, viewer.userId, Date.now());
+    const { create } = require('../server/sources/folders');
+    const original = f.app.watch.providers.list.find(provider => provider.id === 'local').root;
+    const provider = create(folder, { registry: f.app.registry, pipeline: original.pipeline });
     try {
-      // First start reserves 40000 bytes
-      const s1 = await f.httpRequest('POST', '/api/watch/library/uploads/start', {
-        headers: { ...owner.headers(true), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ serverId: 'folders:local', libraryId: 'vault', fileName: 'a.mp4', sizeBytes: 40000 }),
-      });
-      assert.equal(s1.status, 201);
-      // Second start (20000 bytes) exceeds remaining 10000 bytes -> 507
-      const s2 = await f.httpRequest('POST', '/api/watch/library/uploads/start', {
-        headers: { ...owner.headers(true), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ serverId: 'folders:local', libraryId: 'vault', fileName: 'b.mp4', sizeBytes: 20000 }),
-      });
-      assert.equal(s2.status, 507);
-      // Canceling s1 releases reserved quota so s2 succeeds
-      const cancel = await f.httpRequest('DELETE', `/api/watch/library/uploads/${s1.json.uploadId}`, {
-        headers: owner.headers(true),
-      });
-      assert.equal(cancel.status, 200);
-      const s3 = await f.httpRequest('POST', '/api/watch/library/uploads/start', {
-        headers: { ...owner.headers(true), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ serverId: 'folders:local', libraryId: 'vault', fileName: 'b.mp4', sizeBytes: 20000 }),
-      });
-      assert.equal(s3.status, 201);
-      await f.httpRequest('DELETE', `/api/watch/library/uploads/${s3.json.uploadId}`, { headers: owner.headers(true) });
+      const details = await provider.root.details(id);
+      assert.equal(details.id, id);
+      assert.equal(details.title, 'Existing attribution');
+      assert.equal(details.uploaded, true);
+      await assert.rejects(provider.root.uploads.deleteItem(id, viewer, 'trusted'), { status: 403 });
+      await assert.rejects(
+        provider.root.uploads.deleteItem(token('vault', path.basename(f.manualFile)), host, 'operator'),
+        { status: 403 },
+      );
+      assert.equal(await provider.root.uploads.deleteItem(id, host, 'operator').then(result => result.removed), true);
+      assert.equal(fs.existsSync(file), false);
+      assert.equal(fs.existsSync(f.manualFile), true);
     } finally {
-      vaultLib.upload.maxFolderBytes = origLimit;
-      vaultLib.upload.maxFileBytes = origFileLimit;
+      await provider.root.close();
     }
   },
 );
+
+test('managed saved uploads use the library routes, durable storage, playback and deletion policy', tls, async t => {
+  const f = await createUploadAppFixture(t, { managed: true });
+  const host = await f.login('host');
+  const viewer = await f.login('guest2');
+  const serverId = 'uploads:uploads';
+  const libraryId = 'saved';
+  const allowed = { serverId, libraryId, title: 'Managed test film' };
+  const catalog = await f.app.watch.providers.libraries({ userId: host.userId });
+  assert.equal(catalog.items.find(item => item.serverId === serverId)?.title, 'Saved videos');
+  const denied = await f.uploadToVault(viewer, allowed);
+  assert.equal(denied.start.status, 403);
+
+  const uploaded = await f.uploadToVault(host, allowed);
+  assert.equal(uploaded.complete?.status, 200, JSON.stringify(uploaded.complete?.json));
+  const id = uploaded.complete.json.item.id;
+  assert.match(id, /^[a-f0-9]{24}$/);
+  assert.equal(uploaded.complete.json.item.serverId, serverId);
+  const dir = path.join(f.tmpDir, 'data', 'uploads', 'source-uploads');
+  assert.deepEqual(fs.readdirSync(dir), [id + '.mp4']);
+
+  const provider = await f.app.watch.providers.find(serverId);
+  const scope = await provider.scopeFor({ userId: viewer.userId });
+  const { items } = await scope.browse({ section: libraryId, q: 'test film' });
+  assert.deepEqual(
+    items.map(item => item.id),
+    [id],
+  );
+  const prepared = await scope.source(id);
+  assert.equal(prepared.media.sourceWidth, 320);
+  assert.equal(prepared.media.principal, serverId);
+  const original = await scope.download(id);
+  const range = await original.read({ headers: { Range: 'bytes=0-23' } });
+  assert.equal(range.status, 206);
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), f.sampleBytes.subarray(0, 24));
+
+  const target = '/api/watch/library/items/' + encodeURIComponent(serverId) + '/' + id;
+  assert.equal((await f.httpRequest('DELETE', target, { headers: viewer.headers(true) })).status, 403);
+  const { create } = require('../server/sources/uploads');
+  const reopenedDb = new DatabaseSync(f.config.accountFile, { readOnly: true });
+  const reopened = create(
+    f.config.sources.find(source => source.id === 'uploads'),
+    {
+      registry: { db: reopenedDb },
+      pipeline: scope.pipeline,
+    },
+  );
+  try {
+    assert.equal((await reopened.root.details(id)).title, allowed.title);
+  } finally {
+    await reopened.root.close();
+    reopenedDb.close();
+  }
+  assert.equal((await f.httpRequest('DELETE', target, { headers: host.headers(true) })).status, 200);
+  assert.equal(await scope.allows(id), false);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
 
 test(
   'Server Settings edits both temporary room uploads and per-library folder upload settings cleanly',

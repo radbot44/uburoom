@@ -39,6 +39,7 @@ export function libraryDetails(ui) {
     node('p', copy, metadata(item), 'library-meta');
     extras(copy, item, true);
     let deleteConfirm = null;
+    let promoteConfirm = null;
     if (playable(item)) {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);
@@ -47,6 +48,58 @@ export function libraryDetails(ui) {
       if (can.suggest && item.id !== 'demo') actions.suggest(actionRow, item, true);
       if (actions.schedule && can.schedule?.()) actions.schedule(actionRow, item);
       if (actions.download && item.id !== 'demo') actions.download(actionRow, item);
+      if (item.canPromote && item.promoteRoomId && actions.promoteUpload) {
+        const promoteBtn = button(actionRow, 'Save to Uploads', 'upload', 'quiet library-detail-promote');
+        promoteBtn.id = 'library-detail-promote';
+        node('span', promoteBtn, 'Save to Uploads');
+        promoteBtn.addEventListener('click', () => {
+          if (!promoteConfirm) return;
+          promoteConfirm.hidden = false;
+          promoteBtn.hidden = true;
+          promoteConfirm.querySelector('button[data-action="confirm-promote"]')?.focus();
+        });
+
+        promoteConfirm = node('div', copy, undefined, 'library-delete-confirm library-promote-confirm');
+        promoteConfirm.id = 'library-promote-confirm';
+        promoteConfirm.hidden = true;
+        node(
+          'p',
+          promoteConfirm,
+          'Everyone with library access will be able to see this video.',
+          'library-delete-confirm-text',
+        );
+        const promoteError = node('p', promoteConfirm, '', 'library-delete-error');
+        promoteError.setAttribute('role', 'alert');
+        promoteError.hidden = true;
+        const promoteActions = node('div', promoteConfirm, undefined, 'library-delete-confirm-actions');
+        const cancelPromote = node('button', promoteActions, 'Cancel', 'quiet');
+        cancelPromote.type = 'button';
+        const confirmPromote = node('button', promoteActions, 'Confirm sharing', 'primary');
+        confirmPromote.type = 'button';
+        confirmPromote.dataset.action = 'confirm-promote';
+        cancelPromote.addEventListener('click', () => {
+          promoteError.textContent = '';
+          promoteError.hidden = true;
+          promoteConfirm.hidden = true;
+          promoteBtn.hidden = false;
+          promoteBtn.focus();
+        });
+        confirmPromote.addEventListener('click', async () => {
+          if (confirmPromote.disabled) return;
+          promoteError.textContent = '';
+          promoteError.hidden = true;
+          confirmPromote.disabled = cancelPromote.disabled = true;
+          confirmPromote.textContent = 'Saving…';
+          try {
+            await actions.promoteUpload(item);
+          } catch (error) {
+            confirmPromote.disabled = cancelPromote.disabled = false;
+            confirmPromote.textContent = 'Confirm sharing';
+            promoteError.textContent = error?.message || 'Could not save upload.';
+            promoteError.hidden = false;
+          }
+        });
+      }
       if (item.canDelete && actions.deleteUpload) {
         const delBtn = button(actionRow, 'Delete upload', 'trash', 'quiet library-detail-delete');
         delBtn.id = 'library-detail-delete';

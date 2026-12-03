@@ -38,6 +38,7 @@ const TYPES = {
   jellyfin: require('./jellyfin'),
   folders: require('./folders'),
   youtube: require('./youtube'),
+  uploads: require('./uploads'),
 };
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -80,6 +81,8 @@ function validateSources(
   if (new Set(entries.map(entry => entry.id)).size !== entries.length) throw new Error('sources must not repeat an id');
   for (const module of new Set(Object.values(TYPES)))
     module.validateAll?.(entries.filter(entry => TYPES[entry.type] === module));
+  const libraryDirectories = entries.flatMap(entry => sourceType(entry.type).mediaDirectories?.(entry) || []);
+  for (const entry of entries) sourceType(entry.type).checkLibraryDirectories?.(entry, libraryDirectories, context);
   return entries;
 }
 

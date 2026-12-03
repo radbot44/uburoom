@@ -229,6 +229,9 @@ module.exports = {
       declared = /** @type {NonNullable<ReturnType<typeof Engine.command>>} */ (Engine.command(action)),
       queue = this.roomState.queue;
     let activeRoom;
+    const upload = action === 'queue.add' && actor.watchPendingUpload;
+    if (upload && (!room || room !== upload.room || args.item.mediaId !== upload.id))
+      throw Object.assign(new Error('Upload room changed'), { status: 409 });
     if (['queue.suggest', 'queue.suggestion.dismiss', 'queue.suggestion.agree'].includes(action)) {
       return this.suggestionCommand(id, command, actor, ticket);
     }
@@ -364,7 +367,10 @@ module.exports = {
         journalEvents.push({ kind: 'queue.remove', actor, data: { media: describeQueueEntry(removedEntry) } });
       } else if (action === 'queue.add' || action === 'queue.playNow' || accepting) {
         const raw = acceptedSuggestion ? acceptedSuggestion.item : args.item;
-        const item = await this.resolvePlayableQueueItem(actor, raw, { roomId: id });
+        const item =
+          upload && room === upload.room && raw.mediaId === upload.id
+            ? raw
+            : await this.resolvePlayableQueueItem(actor, raw, { roomId: id });
         await check();
         queue.assertRevision(queue.room(id), revision);
         const playNow = action === 'queue.playNow' || action === 'queue.suggestion.playNow';
@@ -391,7 +397,7 @@ module.exports = {
           if (!room) return void journalEvents.push(accepted);
           await this.inRoom(room, () => this.record(room, accepted), undefined);
         };
-        if (activeRoom && (playNow || (!room.media && wasEmptyQueue))) {
+        if (!upload && activeRoom && (playNow || (!room.media && wasEmptyQueue))) {
           const outcome = await this.changeQueueMedia(
             room,
             { action: 'media.load', args: { mediaId: item.mediaId, serverId: item.serverId } },
@@ -421,7 +427,11 @@ module.exports = {
         }
         value = playNow
           ? await queue.playNow(id, actor.userId, item, queue.current(id)?.position || 0, { within })
-          : await queue.add(id, actor.userId, item, { expectedRevision: revision, within });
+          : await queue.add(id, actor.userId, item, {
+              expectedRevision: revision,
+              within,
+              upload: upload ? upload.initialState || true : false,
+            });
         await settle();
         if (!acceptedSuggestion) {
           journalEvents.push({
@@ -532,9 +542,20 @@ module.exports = {
           () => {
             const latest = this.roomState.store.get(id);
             this.roomState.apply(room, latest);
+            if (upload && wasEmptyQueue && activeRoom && !room.media && latest.autoplay) {
+              room.manualPaused = false;
+              room.uploadWaitIntent = room.playbackIntent || 0;
+            }
             for (const entry of journalEvents) this.record(room, entry);
-            if (!activeRoom || !priorCountdown || room.media) return;
+            if (!activeRoom || room.media) return;
             const afterNext = this.nextCandidate(id);
+            if (!priorCountdown) {
+              if (afterNext && !afterNext.uploadState && room.uploadWaitIntent === (room.playbackIntent || 0)) {
+                if (room.transition === transitionToken) room.transition = undefined;
+                return { restarting: this.startAutoplayCountdown(room) };
+              }
+              return;
+            }
             const afterKey = afterNext ? afterNext.id || afterNext.serverId + ':' + afterNext.mediaId : null;
             if (!afterNext) this.cancelAutoplay(room);
             else if (afterKey === priorCountdown.nextKey && room.autoplayCountdown === priorCountdown)
@@ -570,5 +591,47 @@ module.exports = {
   },
   nextCandidate(roomId) {
     return this.roomState.queue.peekNext(roomId);
+  },
+  async uploadQueueUpdate(binding, state, details) {
+    const { room, entryId, epoch } = binding;
+    if (!room) return;
+    if (room.closed || this.rooms.get(room.roomId) !== room) {
+      if (state === 'failed' || state === 'ready')
+        this.roomState.queue.updateUpload(room.roomId, entryId, 'interrupted');
+      return;
+    }
+    const advance = await this.inRoom(
+      room,
+      () => {
+        if (
+          room.closed ||
+          ((state === 'uploading' || state === 'fetching') && room.transition) ||
+          !this.roomState.queue.updateUpload(
+            room.roomId,
+            entryId,
+            room.epoch === epoch ? state : 'interrupted',
+            details,
+          )
+        )
+          return false;
+        const latest = this.roomState.store.get(room.roomId);
+        this.roomState.apply(room, latest);
+        const next = this.nextCandidate(room.roomId);
+        if (room.autoplayCountdown?.nextEntryId === next?.id && room.autoplayCountdown)
+          room.autoplayCountdown.queueRevision = latest.queueRevision;
+        room.revision++;
+        this.changed(room);
+        return Boolean(
+          room.epoch === epoch &&
+          !room.media &&
+          latest.autoplay &&
+          next &&
+          !next.uploadState &&
+          room.uploadWaitIntent === (room.playbackIntent || 0),
+        );
+      },
+      false,
+    );
+    if (advance) await this.startAutoplayCountdown(room);
   },
 };

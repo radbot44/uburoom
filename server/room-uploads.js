@@ -31,6 +31,17 @@ const MAX_PARTIALS_PER_ROOM = 4;
 const DEFAULT_MAX_FILE_BYTES = 4096 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES = 20480 * 1024 * 1024;
 const DEFAULT_EXPIRE_HOURS = 24;
+const SAFE_SUBTITLE_FILE = /^[a-f0-9]{24}\.[a-z0-9_-]{1,24}\.vtt$/;
+const SAFE_SUBTITLE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function subtitleBytes(entry) {
+  let total = 0;
+  for (const sub of entry?.subtitles || []) {
+    if (SAFE_SUBTITLE_FILE.test(String(sub?.file || '')) && Number.isSafeInteger(sub?.sizeBytes) && sub.sizeBytes > 0)
+      total += sub.sizeBytes;
+  }
+  return total;
+}
 
 /** @param {string} roomId */
 function roomUploadServer(roomId) {
@@ -52,15 +63,28 @@ class RoomUploadScope {
   /**
    * @param {RoomUploads} store
    * @param {string} roomId
+   * @param {{serverId?: string, kind?: string, subtitle?: string, unavailable?: string}} [options]
    */
-  constructor(store, roomId) {
+  constructor(
+    store,
+    roomId,
+    {
+      serverId = roomUploadServer(roomId),
+      kind = 'room-upload',
+      subtitle = 'Room upload',
+      unavailable = 'This uploaded file is no longer available in this room.',
+    } = {},
+  ) {
     this.store = store;
     this.roomId = roomId;
-    this.serverId = roomUploadServer(roomId);
+    this.serverId = serverId;
+    this.mediaKind = kind;
+    this.subtitle = subtitle;
+    this.unavailable = unavailable;
     this.pipeline = store.pipeline;
   }
   get kind() {
-    return 'room-upload';
+    return this.mediaKind;
   }
   get configured() {
     return this.store.enabled;
@@ -73,8 +97,8 @@ class RoomUploadScope {
   }
   /** @param {string} id @param {{allowInUseExpired?: boolean, allowPlayingExpired?: boolean}} [options] */
   entry(id, options) {
-    const entry = this.store.readyEntry(this.roomId, id, options);
-    if (!entry) throw failure('This uploaded file is no longer available in this room.', 404);
+    const entry = this.configured && this.store.readyEntry(this.roomId, id, options);
+    if (!entry) throw failure(this.unavailable, 404);
     return entry;
   }
   /** @param {any} entry */
@@ -85,7 +109,7 @@ class RoomUploadScope {
       serverId: this.serverId,
       type: 'movie',
       title: entry.title,
-      subtitle: 'Room upload',
+      subtitle: this.subtitle,
       duration: entry.duration,
       available: true,
       hasPoster: false,
@@ -103,12 +127,11 @@ class RoomUploadScope {
   }
   async availability(ids) {
     const result = new Map();
-    for (const id of ids || [])
-      result.set(String(id), !!this.store.readyEntry(this.roomId, String(id), { allowInUseExpired: true }));
+    for (const id of ids || []) result.set(String(id), await this.allows(String(id)));
     return result;
   }
   async allows(id) {
-    return !!this.store.readyEntry(this.roomId, id, { allowInUseExpired: true });
+    return this.configured && !!this.store.readyEntry(this.roomId, id, { allowInUseExpired: true });
   }
   visible(id) {
     return this.allows(id);
@@ -127,25 +150,44 @@ class RoomUploadScope {
   }
   async locate(resource) {
     const parts = this.url(resource).pathname.split('/').slice(1);
-    if (parts[0] !== 'file' || parts.length !== 3 || parts[1] !== this.roomId)
-      throw failure('Room upload unavailable', 404);
-    const entry = this.store.readyEntry(this.roomId, parts[2], { allowInUseExpired: true });
-    if (!entry) throw failure('Room upload unavailable', 404);
-    return { file: this.store.finalPath(entry), type: TYPES[entry.ext] || 'application/octet-stream' };
+    if (parts[0] === 'sub' && parts.length === 4 && parts[1] === this.roomId) {
+      const entry = this.configured && this.store.readyEntry(this.roomId, parts[2], { allowInUseExpired: true });
+      const sub = entry?.subtitles?.find(s => s?.id === parts[3]);
+      if (!entry || !sub || !SAFE_SUBTITLE_FILE.test(String(sub.file || ''))) throw failure(this.unavailable, 404);
+      return {
+        file: path.join(this.store.directory, sub.file),
+        type: 'text/vtt; charset=utf-8',
+        size: sub.sizeBytes,
+        entry,
+      };
+    }
+    if (parts[0] !== 'file' || parts.length !== 3 || parts[1] !== this.roomId) throw failure(this.unavailable, 404);
+    const entry = this.configured && this.store.readyEntry(this.roomId, parts[2], { allowInUseExpired: true });
+    if (!entry) throw failure(this.unavailable, 404);
+    return {
+      file: this.store.finalPath(entry),
+      type: TYPES[entry.ext] || 'application/octet-stream',
+      size: entry.sizeBytes,
+      entry,
+    };
   }
   async filePath(media) {
     return (await this.locate(media.sourceStart)).file;
   }
   async request(resource, options = {}) {
-    const { file, type } = await this.locate(resource);
+    const { file, type, size, entry } = await this.locate(resource);
     let stat;
     try {
-      stat = await fsp.stat(file);
+      stat = await fsp.lstat(file);
     } catch {
-      throw failure('Room upload unavailable', 404);
+      throw failure(this.unavailable, 404);
     }
-    if (!stat.isFile()) throw failure('Room upload unavailable', 404);
-    const size = stat.size;
+    if (!stat.isFile() || stat.size !== size) throw failure(this.unavailable, 404);
+    if (
+      (options.rejectRetired && entry.deleting) ||
+      this.store.readyEntry(this.roomId, entry.id, { allowInUseExpired: true }) !== entry
+    )
+      throw failure(this.unavailable, 404);
     const range = Object.entries(options.headers || {}).find(([name]) => name.toLowerCase() === 'range')?.[1];
     let start = 0,
       end = size - 1;
@@ -162,26 +204,39 @@ class RoomUploadScope {
     const headers = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
     if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
     if (options.method === 'HEAD' || !size) return new Response(null, { status: range ? 206 : 200, headers });
-    return new Response(fileStream(file, { start, end, signal: options.signal }), {
-      status: range ? 206 : 200,
-      headers,
-    });
+    entry.openReaders = (entry.openReaders || 0) + 1;
+    return new Response(
+      fileStream(file, {
+        start,
+        end,
+        signal: options.signal,
+        onClose: () => {
+          entry.openReaders--;
+        },
+      }),
+      {
+        status: range ? 206 : 200,
+        headers,
+      },
+    );
   }
   prepare(id, quality, compatible = false, source, fallback, choices = {}) {
     return prepareStream(this, id, quality, compatible, source, fallback, choices);
   }
   async source(id, _previous, choices = {}) {
-    const entry = this.store.readyEntry(this.roomId, id, { allowInUseExpired: true });
-    if (!entry) throw new PlaybackError('This uploaded file is no longer available in this room.');
+    const entry = this.configured && this.store.readyEntry(this.roomId, id, { allowInUseExpired: true });
+    if (!entry || entry.deleting) throw new PlaybackError(this.unavailable);
     const file = this.store.finalPath(entry);
     let stat;
     try {
-      stat = await fsp.stat(file);
+      stat = await fsp.lstat(file);
     } catch {
-      throw new PlaybackError('This uploaded file is no longer available in this room.');
+      throw new PlaybackError(this.unavailable);
     }
-    if (!stat.isFile()) throw new PlaybackError('This uploaded file is no longer available in this room.');
+    if (!stat.isFile() || stat.size !== entry.sizeBytes) throw new PlaybackError(this.unavailable);
     const info = await this.store.probe(file);
+    if (this.store.readyEntry(this.roomId, id, { allowInUseExpired: true }) !== entry)
+      throw new PlaybackError(this.unavailable);
     const hdr = classifyHdr(info.video);
     const audio = info.streams.filter(stream => stream.codec_type === 'audio');
     const language = stream => tag(stream, 'language');
@@ -209,9 +264,25 @@ class RoomUploadScope {
         channels: stream.channels,
       });
     }
+    for (const sub of entry.subtitles || []) {
+      if (!SAFE_SUBTITLE_FILE.test(String(sub?.file || '')) || !SAFE_SUBTITLE_ID.test(String(sub?.id || ''))) continue;
+      if (!Number.isSafeInteger(sub.sizeBytes) || sub.sizeBytes <= 0) continue;
+      sources.push({
+        kind: 'subtitles',
+        id: sub.id,
+        codec: 'webvtt',
+        language: sub.language || 'und',
+        title: sub.title || '',
+        label: sub.title || (sub.language ? String(sub.language).toUpperCase() : 'Subtitles'),
+        resources: {
+          data: `${ORIGIN}/sub/${this.roomId}/${entry.id}/${sub.id}`,
+          text: `${ORIGIN}/sub/${this.roomId}/${entry.id}/${sub.id}`,
+        },
+      });
+    }
     const media = {
       title: entry.title,
-      subtitle: 'Room upload',
+      subtitle: entry.displayDomain || this.subtitle,
       duration: info.duration,
       kind: this.kind,
       type: 'movie',
@@ -268,6 +339,10 @@ class RoomUploads {
    *   isPlaying?: (entry: any) => boolean,
    *   isQueued?: (entry: any) => boolean,
    *   now?: () => number,
+   *   persistence?: {load: () => any[], publish: (entry: any) => void, retire: (entry: any) => Promise<boolean>, bytes: () => number},
+   *   expiryFor?: (roomId: string, now: number) => number,
+   *   serverFor?: (roomId: string) => string,
+   *   extraReservedBytes?: () => number,
    * }} options
    */
   constructor({
@@ -277,6 +352,10 @@ class RoomUploads {
     isPlaying = () => false,
     isQueued = () => false,
     now = () => Date.now(),
+    persistence,
+    expiryFor,
+    serverFor = roomUploadServer,
+    extraReservedBytes,
   }) {
     this.enabled = !!config.enabled;
     this.maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
@@ -291,6 +370,10 @@ class RoomUploads {
     this.isPlaying = isPlaying;
     this.isQueued = isQueued;
     this.now = now;
+    this.persistence = persistence;
+    this.expiryFor = expiryFor || ((_roomId, at) => at + this.expireMs);
+    this.serverFor = serverFor;
+    this.extraReservedBytes = extraReservedBytes;
     /** @type {Map<string, any>} Completed, verified entries keyed by id */
     this.entries = new Map();
     /** @type {Map<string, any>} Active partial uploads keyed by id */
@@ -299,7 +382,9 @@ class RoomUploads {
     this.providers = new Map();
     this.lastSweepAt = 0;
     this.closed = false;
-    if (this.enabled && this.directory) this.loadPersisted();
+    if (persistence) {
+      for (const entry of persistence.load()) this.entries.set(entry.id, entry);
+    } else if (this.enabled && this.directory) this.loadPersisted();
   }
 
   isInUse(entry) {
@@ -398,8 +483,10 @@ class RoomUploads {
   }
 
   usedBytes() {
-    let total = 0;
-    for (const entry of this.entries.values()) total += entry.sizeBytes;
+    let total = (this.persistence?.bytes() || 0) + (this.extraReservedBytes?.() || 0);
+    for (const entry of this.entries.values()) {
+      if (!entry.deleting) total += entry.sizeBytes + subtitleBytes(entry);
+    }
     for (const upload of this.inProgress.values()) total += upload.declaredSize;
     return total;
   }
@@ -408,11 +495,13 @@ class RoomUploads {
     return {
       id: entry.id,
       roomId: entry.roomId,
-      serverId: roomUploadServer(entry.roomId),
+      serverId: this.serverFor(entry.roomId),
       mediaId: entry.id,
       title: entry.title,
       fileName: entry.fileName,
-      sizeBytes: entry.sizeBytes,
+      originType: entry.originType || 'file',
+      ...(entry.displayDomain ? { displayDomain: entry.displayDomain } : {}),
+      sizeBytes: entry.sizeBytes + subtitleBytes(entry),
       duration: entry.duration,
       width: entry.width || undefined,
       height: entry.height || undefined,
@@ -441,8 +530,9 @@ class RoomUploads {
   readyEntry(roomId, id, { allowInUseExpired = false, allowPlayingExpired = false } = {}) {
     if (!this.enabled) return undefined;
     const entry = this.entries.get(id);
-    if (!entry || entry.roomId !== roomId) return undefined;
+    if (!entry || (entry.roomId !== roomId && entry.promotedFrom !== roomId)) return undefined;
     const allowExpired = allowInUseExpired || allowPlayingExpired;
+    if (entry.deleting) return allowExpired && this.isPlaying(entry) ? entry : undefined;
     if ((entry.expiresAt <= this.now() || entry.expiredPendingDelete) && !(allowExpired && this.isInUse(entry)))
       return undefined;
     return entry;
@@ -469,7 +559,7 @@ class RoomUploads {
     const items = [];
     for (const entry of this.entries.values()) {
       if (entry.roomId !== roomId) continue;
-      if (entry.expiresAt <= now || entry.expiredPendingDelete) continue;
+      if (entry.deleting || entry.expiresAt <= now || entry.expiredPendingDelete) continue;
       items.push(this.publicItem(entry));
     }
     items.sort((a, b) => b.uploadedAt - a.uploadedAt);
@@ -514,7 +604,7 @@ class RoomUploads {
     fs.mkdirSync(this.directory, { recursive: true });
     const id = randomBytes(12).toString('hex');
     const partFile = this.partPath(id);
-    const handle = await fsp.open(partFile, 'wx');
+    const opening = fsp.open(partFile, 'wx');
     const now = this.now();
     const upload = {
       id,
@@ -526,17 +616,32 @@ class RoomUploads {
       title: cleanTitle,
       declaredSize: sizeBytes,
       receivedBytes: 0,
-      partFile,
-      handle,
+      partFile: '',
+      handle: /** @type {import('node:fs/promises').FileHandle | null} */ (null),
       createdAt: now,
       lastActivityAt: now,
       completing: false,
       canceled: false,
-      activeWrite: null,
+      activeWrite: /** @type {Promise<unknown> | null} */ (null),
       abortPromise: null,
       chain: Promise.resolve(),
     };
     this.inProgress.set(id, upload);
+    // Count the reservation immediately. Closing the room can wait for the same
+    // operation to finish before it closes and unlinks the staging file.
+    upload.activeWrite = opening.then(handle => {
+      upload.handle = handle;
+      upload.partFile = partFile;
+    });
+    try {
+      await upload.activeWrite;
+      if (upload.canceled) throw failure('Upload was cancelled.', 409);
+    } catch (error) {
+      await this.abortPartial(upload);
+      throw error;
+    } finally {
+      upload.activeWrite = null;
+    }
     return {
       uploadId: id,
       chunkBytes: this.chunkBytes,
@@ -561,10 +666,18 @@ class RoomUploads {
       chunkBytes: this.chunkBytes,
       now: this.now,
       abort: item => this.abortPartial(item),
+    }).then(result => {
+      void upload
+        .publishQueue?.('uploading', {
+          progress: Math.min(100, Math.floor((upload.receivedBytes / upload.declaredSize) * 100)),
+        })
+        ?.catch(() => {});
+      return result;
     });
   }
 
-  async complete(roomId, uploadId, actor) {
+  /** @param {string} roomId @param {string} uploadId @param {any} actor @param {{verifyAuth?: () => Promise<boolean>}} [options] */
+  async complete(roomId, uploadId, actor, { verifyAuth } = {}) {
     if (!this.enabled) throw failure('Room file uploads are disabled on this server.', 404);
     const upload = this.inProgress.get(uploadId);
     if (!upload || upload.roomId !== roomId) throw failure('Upload session not found.', 404);
@@ -582,6 +695,7 @@ class RoomUploads {
       throw failure('Upload is incomplete; retry from the beginning.', 400);
     }
 
+    let movedDest;
     try {
       await upload.handle.close();
       upload.handle = null;
@@ -589,6 +703,7 @@ class RoomUploads {
       if (!stat.isFile() || stat.size !== upload.declaredSize || stat.size > this.maxFileBytes) {
         throw failure('Uploaded file size verification failed.', 400);
       }
+      await upload.publishQueue?.('probing');
       const info = await this.probe(upload.partFile);
       if (upload.canceled || this.inProgress.get(uploadId) !== upload || this.closed) {
         throw failure('Upload was cancelled.', 409);
@@ -598,14 +713,14 @@ class RoomUploads {
       const entry = {
         id: upload.id,
         roomId: upload.roomId,
-        serverId: roomUploadServer(upload.roomId),
+        serverId: this.serverFor(upload.roomId),
         mediaId: upload.id,
         title: upload.title,
         fileName: upload.fileName,
         ext: upload.ext,
         sizeBytes: stat.size,
         uploadedAt: now,
-        expiresAt: now + this.expireMs,
+        expiresAt: this.expiryFor(upload.roomId, now),
         duration: info.duration,
         width: Number(info.video.width) || undefined,
         height: Number(info.video.height) || undefined,
@@ -616,22 +731,45 @@ class RoomUploads {
       };
       const dest = this.finalPath(entry);
       await renameWithRetry(upload.partFile, dest);
-      this.inProgress.delete(uploadId);
+      movedDest = dest;
+      const authorized = !verifyAuth || (await verifyAuth());
+      if (upload.canceled || this.inProgress.get(uploadId) !== upload || this.closed) {
+        throw failure('Upload was cancelled.', 409);
+      }
+      if (!authorized) throw failure('Room upload access changed while verifying the upload.', 403);
       this.entries.set(entry.id, entry);
-      this.saveIndexSync();
+      if (this.persistence) this.persistence.publish(entry);
+      else this.saveIndexSync();
+      this.inProgress.delete(uploadId);
+      movedDest = undefined;
       this.logger?.info?.(
         'Uploads',
         `Verified room upload ${entry.id} for room=${entry.roomId} (${entry.sizeBytes} bytes, ${entry.duration.toFixed(1)}s)`,
       );
-      return { item: this.publicItem(entry), limits: this.limits() };
+      const item = this.publicItem(entry);
+      try {
+        await upload.publishQueue?.('ready', { item: { ...item, serverId: upload.queueServerId || item.serverId } });
+      } catch {
+        this.logger?.warn?.('Uploads', 'Could not update an upload queue entry after saving the file');
+      }
+      return { item, limits: this.limits() };
     } catch (error) {
+      if (movedDest) {
+        this.entries.delete(uploadId);
+        await fsp.rm(movedDest, { force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+      }
       await this.abortPartial(upload);
       throw error;
     }
   }
 
   async abortPartial(upload) {
-    return abortUploadPartial(this.inProgress, upload);
+    await abortUploadPartial(this.inProgress, upload);
+    try {
+      await upload?.publishQueue?.('failed');
+    } catch {
+      this.logger?.warn?.('Uploads', 'Could not mark a canceled upload in its queue');
+    }
   }
 
   /** @param {any} entry @param {{force?: boolean}} [options] */
@@ -641,8 +779,21 @@ class RoomUploads {
       entry.expiredPendingDelete = true;
       return false;
     }
+    if (this.persistence) {
+      const retiring = this.persistence.retire(entry);
+      entry.deleting = true;
+      const removed = await retiring;
+      if (removed) this.entries.delete(entry.id);
+      return removed;
+    }
     this.entries.delete(entry.id);
     await fsp.rm(this.finalPath(entry), { force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+    for (const sub of entry.subtitles || []) {
+      if (SAFE_SUBTITLE_FILE.test(String(sub?.file || '')))
+        await fsp
+          .rm(path.join(this.directory, sub.file), { force: true, maxRetries: 5, retryDelay: 50 })
+          .catch(() => {});
+    }
     try {
       this.saveIndexSync();
     } catch {}
@@ -688,7 +839,7 @@ class RoomUploads {
       }
     }
     for (const entry of [...this.entries.values()]) {
-      if (entry.expiresAt <= now || entry.expiredPendingDelete) {
+      if (entry.deleting || entry.expiresAt <= now || entry.expiredPendingDelete) {
         tasks.push(this.deleteEntry(entry));
       }
     }
@@ -703,9 +854,13 @@ class RoomUploads {
 
 module.exports = {
   RoomUploads,
+  RoomUploadScope,
   ROOM_UPLOAD_PREFIX,
   CHUNK_BYTES,
   TYPES,
+  SAFE_SUBTITLE_FILE,
+  SAFE_SUBTITLE_ID,
+  subtitleBytes,
   roomUploadServer,
   roomUploadRoomId,
 };

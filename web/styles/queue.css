@@ -797,9 +797,53 @@
   }
   .room-upload-dest[hidden],
   .room-upload-title-field[hidden],
+  .room-upload-enqueue[hidden],
+  .room-upload-url-section[hidden],
+  .room-upload-url-panel[hidden],
+  .room-upload-staged[hidden],
+  .room-upload-jobs[hidden],
+  .room-upload-intent-summary[hidden],
   .room-upload-result[hidden],
   .room-upload-files-section[hidden] {
     display: none;
+  }
+  .room-upload-url-section,
+  .room-upload-staged,
+  .room-upload-jobs {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-10);
+    margin: 0 0 var(--space-14);
+  }
+  .room-upload-url-row {
+    display: flex;
+    gap: var(--space-8);
+    align-items: center;
+  }
+  .room-upload-url-row > input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--watch-control-height);
+    padding: 0 var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-10);
+    background: var(--elevated);
+    color: var(--text);
+    font: inherit;
+  }
+  .room-upload-url-panel,
+  .room-upload-staged {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+  }
+  .room-upload-intent-summary {
+    margin: 0 0 var(--space-10);
+  }
+  .room-upload-jobs-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
   }
   .room-upload-field {
     display: flex;

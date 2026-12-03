@@ -133,7 +133,10 @@ class RoomMystery {
           completed && !this.revealedEntry(room.roomId, completed.entryId)
             ? { hidden: true, title: MYSTERY_TITLE, subtitle: '', outcome: completed.outcome }
             : completed,
-        next: next?.source === 'queue' ? { hidden: true, source: 'queue', title: MYSTERY_TITLE, subtitle: '' } : next,
+        next:
+          next?.source === 'queue'
+            ? { hidden: true, source: 'queue', title: MYSTERY_TITLE, subtitle: '', uploadState: next.uploadState }
+            : next,
       };
     }
     if (view.autoplay?.countdown)

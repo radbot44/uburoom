@@ -12,7 +12,18 @@ const { clientAddress } = require('../../client-address');
  *   DELETE /api/watch/library/uploads/:uploadId
  *   DELETE /api/watch/library/items/:serverId/:mediaId
  */
-function libraryUploadRoutes({ config, watch, hub, registry, authorized, allowedOrigin, body, json, throttle }) {
+function libraryUploadRoutes({
+  config,
+  watch,
+  hub,
+  registry,
+  authorized,
+  allowedOrigin,
+  body,
+  json,
+  throttle,
+  uploadQueue,
+}) {
   function uploadProviders() {
     return (watch.providers?.list || []).filter(provider => provider?.uploads?.enabled);
   }
@@ -22,8 +33,8 @@ function libraryUploadRoutes({ config, watch, hub, registry, authorized, allowed
   }
 
   /** @param {{serverId?: string, sourceId?: string}} selector */
-  async function findProviderByServerOrSource({ serverId, sourceId }) {
-    for (const provider of uploadProviders()) {
+  async function findProviderByServerOrSource({ serverId, sourceId }, providers = uploadProviders()) {
+    for (const provider of providers) {
       if (sourceId && provider.id === sourceId) return provider;
       if (serverId) {
         const identity = await watch.providers.identityOf(provider).catch(() => undefined);
@@ -78,7 +89,10 @@ function libraryUploadRoutes({ config, watch, hub, registry, authorized, allowed
           json(res, 400, { error: 'Invalid media identifier.' });
           return true;
         }
-        const provider = await findProviderByServerOrSource({ serverId });
+        const provider = await findProviderByServerOrSource(
+          { serverId },
+          (watch.providers?.list || []).filter(provider => provider.uploads?.deleteItem),
+        );
         if (!provider?.uploads?.deleteItem) {
           json(res, 403, { error: 'Only files uploaded through uburoom can be deleted here.' });
           return true;
@@ -129,11 +143,22 @@ function libraryUploadRoutes({ config, watch, hub, registry, authorized, allowed
           json(res, 404, { error: 'Uploads are not enabled for that library.' });
           return true;
         }
-        const started = await provider.uploads.start(String(data.libraryId || ''), ctx.auth.actor, ctx.tier, {
-          fileName: data.fileName,
-          sizeBytes: data.sizeBytes,
-          title: data.title,
-        });
+        const create = () =>
+          provider.uploads.start(String(data.libraryId || ''), ctx.auth.actor, ctx.tier, {
+            fileName: data.fileName,
+            sizeBytes: data.sizeBytes,
+            title: data.title,
+          });
+        const started =
+          provider.uploads.managed && data.addToQueue === true
+            ? await uploadQueue.start(req, ctx.auth.actor, data, {
+                roomId: data.roomId,
+                serverId: await provider.identity(),
+                store: provider.uploads,
+                create,
+                cancel: id => provider.uploads.cancel(id, ctx.auth.actor),
+              })
+            : await create();
         json(res, 201, started);
         return true;
       }
@@ -145,6 +170,10 @@ function libraryUploadRoutes({ config, watch, hub, registry, authorized, allowed
         const provider = findPartialProvider(uploadId);
         if (!provider) {
           json(res, 404, { error: 'Upload session not found.' });
+          return true;
+        }
+        if (provider.uploads.canUpload && !provider.uploads.canUpload(ctx.tier)) {
+          json(res, 403, { error: 'Upload permission changed.' });
           return true;
         }
         const offset = Number(url.searchParams.get('offset'));
@@ -198,8 +227,12 @@ function libraryUploadRoutes({ config, watch, hub, registry, authorized, allowed
       json(res, 405, { error: 'Method not allowed' });
       return true;
     } catch (error) {
-      const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600 ? error.status : 400;
-      json(res, status, { error: error?.message || 'Upload request failed.' });
+      if (error instanceof SyntaxError) {
+        json(res, 400, { error: 'Invalid JSON request body.' });
+        return true;
+      }
+      const exposed = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600;
+      json(res, exposed ? error.status : 500, { error: (exposed && error.message) || 'Upload request failed.' });
       return true;
     }
   }

@@ -45,6 +45,7 @@ class YouTubeMedia {
     pipeline,
     fetch = globalThis.fetch,
     runCommand,
+    ytdlpManager,
     platform = process.platform,
     logger,
   } = {}) {
@@ -76,6 +77,7 @@ class YouTubeMedia {
             ffprobePath,
             cookiesFile,
             poTokenUrl,
+            ytdlpManager,
             platform,
             runCommand,
             logger,
@@ -866,7 +868,7 @@ class YouTubeMedia {
 /**
  * One YouTube source as a media provider under the fixed `youtube` server identity.
  */
-function youtubeProvider({ source, config, pipeline, logger, youtubeFetch, youtubeRunner, platform }) {
+function youtubeProvider({ source, config, pipeline, logger, youtubeFetch, youtubeRunner, ytdlpManager, platform }) {
   const delivery = source.delivery || 'auto';
   const provider = new YouTubeMedia({
     delivery,
@@ -884,6 +886,7 @@ function youtubeProvider({ source, config, pipeline, logger, youtubeFetch, youtu
     pipeline,
     fetch: youtubeFetch || fetch,
     runCommand: youtubeRunner,
+    ytdlpManager,
     platform: platform || process.platform,
     logger,
   });
