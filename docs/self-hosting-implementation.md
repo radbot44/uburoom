@@ -8,7 +8,7 @@ The owner approved these eight decisions on December 2, 2026. The [roadmap](../R
 | --- | --- |
 | 1 · Library access | Setup and settings previews passed the cross-source fixture check. Ask a host to identify who can watch which libraries from the preview before saving. |
 | 2 · First room | Two browser profiles exercised room admission, invite reroll and the QR. Verify joined, playing, failed decode and disconnected observations, then confirm picture and sound on a separate device over the route being claimed. |
-| 3 · Moving a server | A clean compatible restore preserved the account, saved room, original key and encrypted fixture credential. The Docker mount layout passed fixture checks. Run the ZIP restore in an actual container and have a host review the portable move instructions. |
+| 3 · Moving a server | A clean compatible restore preserved the account, saved room, original key and encrypted fixture credential. The ZIP restore also passed in a Linux container. A recreated container decrypted the credential from the restored volumes. Human review of the portable move instructions remains open. |
 | 4 · Upgrading | The final 0.9.0 release establishes the first supported baseline. For RC1, rehearse clean installation and same-version backup and restore. The next release claiming upgrade compatibility must exercise the populated forward upgrade and matched rollback from 0.9.0. |
 | 5 · Docker distribution | Compose currently builds from source. P11 owns the pinned image, pull-based setup, recreation and upgrade rehearsal, and release publication. |
 | 6 · Networking | P14/P11 own route-specific guidance and proxy diagnostics. Use the second-device check from decision 2 as evidence for the network actually exercised. |

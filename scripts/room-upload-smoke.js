@@ -736,12 +736,13 @@ async function main() {
 
     await viewerBrowser.evaluate(
       viewerPage,
-      `window.execute({ action: 'media.seek.absolute', args: { seconds: 13.5 } })`,
+      // Leave enough playing samples after the seek for verified completion (sampled once per second).
+      `window.execute({ action: 'media.seek.absolute', args: { seconds: 9.5 } })`,
     );
     await viewerBrowser.until(
       viewerPage,
-      `window.video.currentTime >= 13.0 && !window.video.paused && !window.playbackError`,
-      'viewer seeked to ~13.5s',
+      `window.video.currentTime >= 9.0 && !window.video.paused && !window.playbackError`,
+      'viewer seeked to ~9.5s',
       10000,
     );
     const afterSeekTime = await viewerBrowser.evaluate(viewerPage, 'Number(window.video.currentTime.toFixed(2))');

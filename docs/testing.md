@@ -15,6 +15,14 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## 0.9.0 release candidate
+
+On December 3, Windows local and GitHub Windows `npm run check` passed at `130c383`. The version check covers the actual package version including its RC suffix. The startup test uses a fixed clock for its scheduled resume assertion. The first concurrent browser run failed Firefox startup in queue controls and a media-controls assertion. The complete `npm run smoke -- --sequential` passed in Chrome and Firefox.
+
+The upload smoke reached the end of its 16-second clip after seeking to 13.5 seconds, but did not consistently accumulate the two seconds of credited post-seek observations required to record completion. With the seek at 9.5 seconds, `npm run smoke:uploads` passed through decoded playback, recorded completion, room isolation and cleanup. Near-end rejection remains covered by `tests/playback-end.test.js`.
+
+A Docker Desktop Linux image built from `git archive 130c383` passed the `tests/backup.test.js` operator-download and setup-restore round trip with its target redirected to fresh volumes at `/config` and `/var/lib/uburoom`. After restoring, the operator signed in and reopened the saved room. A newly created container using the same volumes decrypted the linked fixture credential. This check used the source-built image.
+
 ## Server settings workspace
 
 **A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.
