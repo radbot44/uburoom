@@ -38,6 +38,15 @@ COPY --chown=node:node assets/demo/ ./assets/demo/
 COPY --chown=node:node scripts/doctor.js ./scripts/doctor.js
 COPY --chown=node:node config.example.yaml LICENSE ./
 
+# Release builds supply the exact commit of the archived application sources.
+ARG UBUROOM_REVISION=""
+RUN if [ -n "$UBUROOM_REVISION" ]; then \
+      node -e 'const fs = require("node:fs"); const commit = process.argv[1]; if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("UBUROOM_REVISION must be a full Git commit"); fs.writeFileSync("BUILD_INFO.json", JSON.stringify({uburoom: {version: require("./package.json").version, commit, shortCommit: commit.slice(0, 7), dirty: false}}) + "\n");' "$UBUROOM_REVISION"; \
+    fi
+LABEL org.opencontainers.image.source="https://github.com/radbot44/uburoom" \
+      org.opencontainers.image.revision="$UBUROOM_REVISION" \
+      org.opencontainers.image.description="Self-hosted watch parties"
+
 ENV XDG_DATA_HOME=/var/lib/uburoom
 # /config holds config.yaml, certs/ and data/. Mount it as a writable folder:
 # Server settings saves write a new config.yaml beside the old one and swap it in.

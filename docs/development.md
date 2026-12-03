@@ -1,5 +1,7 @@
 # Development
 
+For maintainer releases, see the [release runbook](releases.md#release-runbook) for Windows packaging, Docker publication, and verification.
+
 Use a local checkout, Node 22.13.0+ and the committed lockfile. Ordinary development needs no frontend build step.
 
 ## Local setup

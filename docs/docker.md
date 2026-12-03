@@ -1,6 +1,6 @@
 # Running uburoom in Docker
 
-This guide explains how to containerize and run uburoom using Docker and Docker Compose.
+On Linux amd64, use the versioned Docker image from GitHub Container Registry. The release provides a [ready-to-use Compose file](https://github.com/radbot44/uburoom/releases/download/v0.9.0/compose.yml) and [matching source record](https://github.com/radbot44/uburoom/releases/download/v0.9.0/uburoom-docker-source-0.9.0-linux-amd64.tar.gz). For custom builds, use the [source build](#build-from-source).
 
 ---
 
@@ -11,13 +11,13 @@ This guide explains how to containerize and run uburoom using Docker and Docker 
 
 ---
 
-## Directory Setup
+## Install from a versioned image
 
-Create a working directory for your uburoom instance or use the root of your repository clone. `config/` can start empty: first-run setup writes `config.yaml` and the certificate into it.
+Create a working directory for uburoom and save the image-based Compose file there as `compose.yml`. You only need that file and the two persistent directories. `config/` can start empty. First-run setup writes `config.yaml` and the certificate into it.
 
 ```
 uburoom/
-├── docker-compose.yml
+├── compose.yml
 ├── config/              → /config in the container (writable)
 │   ├── config.yaml      (written by first-run setup)
 │   └── data/            (created by setup; holds certs/ and the database)
@@ -47,20 +47,33 @@ Before moving or upgrading, choose **Server settings → Backup → Back up this
 
 ### 2. First run
 
-Start the container (see [Managing the Container](#managing-the-container)) with the empty `config/` folder. With no `config.yaml`, uburoom starts first-run setup:
+Pull and start the container with the empty `config/` folder. With no `config.yaml`, uburoom starts first-run setup:
 
 ```sh
-docker compose up -d
-docker logs uburoom    # shows the setup code
+docker compose pull
+docker compose up -d --no-build
+docker compose logs uburoom
 ```
 
 Open `https://<Docker host address>:<published port>/setup` and enter the code. For a mapping of `6756:5756`, open `https://localhost:6756/setup` on the Docker host, or use the host's LAN IP and port `6756` for **My home network**. Setup is served over HTTPS with a certificate made when it starts, so the browser warns once. The wizard keeps the container listening on port `5756` and uses the browser-facing address and published port for `server.public_url`, the sign-in handoff and Discord's callback. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `config/config.yaml` and a self-signed certificate in `config/data/certs/`. The container's health check reaches setup's `/health` during setup. See [first-run setup](self-hosting.md#first-run-setup).
 
 ---
 
+## Update or switch an existing installation
+
+Read the target release notes and download a backup ZIP. Keep `compose.yml`, `config/`, and `secrets/` together. Set `image:` to the target release tag, keep any custom port and mount mappings, then run:
+
+```sh
+docker compose pull
+docker compose up -d --no-build
+docker compose ps
+```
+
+For a host switching from a source build, stop the old Compose project from its original directory first. Use the new Compose file in that same directory, with the same service name and existing host mount paths. Carry over any additional media mounts or host mappings before starting. When both Compose filenames are present, use `docker compose -f compose.yml` explicitly. Check that you can sign in and reopen a saved room. For rollback and backups tied to a database version, follow the [upgrade guide](upgrading.md).
+
 ## Configuration by hand (`config.yaml`)
 
-Instead of first-run setup, you can write the config yourself. Copy `config.example.yaml` to `config/config.yaml`:
+Instead of first-run setup, you can write the config yourself. Get `config.example.yaml` from the matching release source. In a source checkout, copy it directly:
 
 ```sh
 cp config.example.yaml config/config.yaml
@@ -123,9 +136,9 @@ storage:
 
 ---
 
-## Docker Compose Configuration
+## Build from source
 
-The included `docker-compose.yml` defines the `uburoom` service:
+The repository’s `docker-compose.yml` builds from the local Dockerfile and uses the same two persistent mount paths:
 
 ```yaml
 services:
@@ -154,16 +167,10 @@ services:
 
 ## Managing the Container
 
-### Build the Image
+### Start the source build
 
 ```sh
-docker compose build
-```
-
-### Start uburoom in the Background
-
-```sh
-docker compose up -d
+docker compose -f docker-compose.yml up -d --build
 ```
 
 ### View Live Logs
@@ -182,6 +189,14 @@ You can verify server health from the host:
 
 ```sh
 curl -k https://localhost:5756/health
+```
+
+To run Doctor's pre-start checks against the same mounts, use a stopped server and a one-off container:
+
+```sh
+docker compose stop uburoom
+docker compose run --rm --no-deps uburoom node scripts/doctor.js --config /config/config.yaml
+docker compose up -d
 ```
 
 ### Stop the Container

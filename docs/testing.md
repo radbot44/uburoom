@@ -33,7 +33,18 @@ RC3 (`155713f`) passed tag CI and packaged all three Windows release assets afte
 
 Final `v0.9.0` (`5c61574`) passed GitHub Windows verification. CI packaging hit a temporary Git checkout lock. The final artifacts were built locally from the clean tag using 109 upstream files verified against the RC3 corresponding-source archive. All three re-downloaded draft assets matched GitHub's SHA-256 digests and both ZIPs passed integrity and content inspection. The downloaded installer passed the clean Windows 11 standard-user VM smoke on the exact commit. [Final release](https://github.com/radbot44/uburoom/releases/tag/v0.9.0)
 
+## Versioned Docker distribution
+
+**A/B, December 3.** The Linux amd64 image used the application archive from `v0.9.0` (`5c61574ab536677883641b51927d25d9bfacc8b5`) and the updated Docker packaging. The image reported `v0.9.0 (g5c61574)` and carried the source, revision, and version labels. It ran as `node` with Node.js 22.23.5 and Debian FFmpeg `7:5.1.9-0+deb12u1`. The base image digest was `sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb`. The loopback registry reported candidate manifest `sha256:42e039092df17f1b1ec07b8009aa5f7421614ee0de56400e355d658f0f8a20e7`.
+
+`docker compose -f deploy/compose.yml config --format json` resolved `./config` and `./secrets` to the existing destinations. In a clean directory with the published Compose example and a loopback registry and port override, `docker compose pull` and `docker compose up -d --no-build --wait` started setup. Chrome completed local-account and folder setup, opened an ordinary room, and decoded frames from bundled media. After `docker compose up -d --no-build --force-recreate --wait`, the original key bytes matched, and a fresh browser profile signed in and reopened the saved room. Image inspection found the application license and vendor notices, and confirmed empty configuration and key destinations and no checkout metadata, private configuration, or personal files in the runtime application root.
+
+Doctor in the running container reported the expected occupied service port. After stopping the service and running `docker compose run --rm --no-deps uburoom node scripts/doctor.js --config /config/config.yaml`, all 29 checks passed with zero warnings or failures. The initial browser rehearsal attempts needed fixture corrections for transport readiness, redirects, and the folder provider ID. The complete fresh-directory run passed after those corrections. Debian Snapshot returned matching source records for all 206 distinct source versions referenced by the image's 290 Debian packages.
+
+**C, December 3.** Published the tested image as `ghcr.io/radbot44/uburoom:0.9.0`. A direct GHCR request obtained a pull token without account credentials after the package became public. The returned manifest and config digests matched the tested image. `docker pull` matched the same manifest. The [GitHub Release](https://github.com/radbot44/uburoom/releases/tag/v0.9.0) contains the pinned Compose file, source record, and digest. The first supported cross-version Docker upgrade remains open.
+
 ## Server settings workspace
+
 
 **A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.
 

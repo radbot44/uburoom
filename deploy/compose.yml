@@ -1,0 +1,13 @@
+services:
+  uburoom:
+    image: ghcr.io/radbot44/uburoom:0.9.0
+    restart: unless-stopped
+    stop_grace_period: 45s
+    ports:
+      - "5756:5756"
+    volumes:
+      - ./config:/config
+      - ./secrets:/var/lib/uburoom
+    # To reach Plex on the Linux Docker host, enable this mapping.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"

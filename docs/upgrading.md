@@ -25,7 +25,7 @@ Follow custom paths even on Windows or Docker. Copy the entire stopped database 
 ## Install the update
 
 1. Once you've made the backup, stop uburoom when the room is empty. On Windows, choose **Quit uburoom** from the tray icon.
-2. For a Windows installer release, run the new installer over the existing installation. For the portable ZIP, extract it into a separate folder and copy your stopped installation's `config/` into it. Keep the original key at its configured location. With Docker, rebuild and recreate the container with the same two persistent mounts. From source, select the target revision and run `npm ci`.
+2. For a Windows installer release, run the new installer over the existing installation. For the portable ZIP, extract it into a separate folder and copy your stopped installation's `config/` into it. Keep the original key at its configured location. With Docker, [pull the new image or rebuild from source](docker.md#update-or-switch-an-existing-installation) and recreate the container with the same two persistent mounts. From source, select the target revision and run `npm ci`.
 3. Start uburoom, sign in with an existing account, open a saved room, and play something from a shared library. If first-run setup appears unexpectedly, stop and check that this installation points at your existing config. If startup reports an incompatible database, keep the backup intact and follow the target release's migration instructions.
 
 ## Restore on another computer
