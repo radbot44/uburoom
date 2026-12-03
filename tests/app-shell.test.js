@@ -50,7 +50,9 @@ test('the service worker keeps only app files, every one of them served', async 
   const script = await request('GET', '/service-worker.js');
   assert.equal(script.status, 200);
   const build = JSON.parse(/^self\.uburoomBuild = (.*);$/m.exec(script.text)[1]);
-  assert.match(build.cache, /^uburoom-\d+\.\d+\.\d+-[0-9a-f]{16}$/);
+  const cachePrefix = 'uburoom-' + require('../package.json').version + '-';
+  assert.ok(build.cache.startsWith(cachePrefix));
+  assert.match(build.cache.slice(cachePrefix.length), /^[0-9a-f]{16}$/);
   // The player's lazily loaded files must be there to play offline.
   for (const route of ['/offline', '/ubuplayer-worker.js', '/ubuplayer-worklet.js', '/shared/sync/timing.mjs'])
     assert.ok(build.files.includes(route), route);

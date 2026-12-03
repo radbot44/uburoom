@@ -239,7 +239,8 @@ async function roomFixture() {
   };
   return { hub, watch, room, host, guest, h, g, dispatch };
 }
-test('readiness schedules one initial start without advancing early; ordinary commands supersede it', async () => {
+test('readiness schedules one initial start without advancing early; ordinary commands supersede it', async t => {
+  t.mock.method(Date, 'now', () => 100000);
   const f = await roomFixture();
   try {
     await f.dispatch('media.load', { mediaId: 'demo' });
