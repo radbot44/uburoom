@@ -29,6 +29,8 @@ At the tagged RC1 commit `bfc077f`, `npm run check`, the GitHub Windows verify-o
 
 At RC2 (`2f33a83`), local and GitHub Windows `npm run check`, the sequential Chrome and Firefox smoke, upload smoke, and all 18 FFmpeg tests passed. The source-built Linux image repeated the split-volume backup and restore check. Both RC1 packaging attempts stopped at a temporary Git checkout locked on the Windows runner. RC2 adds bounded cleanup retries and waits for active source downloads before removing staging. RC2 also updates the server and Discord gateway to `ws@8.23.1`. The browser Discord Activity SDK still pins Zod 3. The upstream advisory lists 4.6.6 as the fixed version, and the current SDK has no compatible update.
 
+RC3 (`155713f`) passed tag CI and packaged all three Windows release assets after the installer split numeric and textual version metadata. The downloaded SHA-256 values matched GitHub, both ZIPs passed integrity and content inspection, and the signed-in standard-user Windows 11 VM installed the expected commit and passed the installer smoke. [Release workflow](https://github.com/radbot44/uburoom/actions/runs/47215428855)
+
 ## Server settings workspace
 
 **A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.
