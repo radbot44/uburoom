@@ -24,7 +24,7 @@ Install Node.js 22.13.0 or later and FFmpeg (including FFprobe). In the reposito
 
 ### First-run setup
 
-1. Open the setup link on the host computer. If it asks for a code, use the one in the uburoom window. In Docker, get the code with `docker logs uburoom` and open `https://<host IP>:<published port>/setup`.
+1. Open the setup link printed when uburoom starts. Under Compose, look in `docker compose logs uburoom`. You can also open the plain `/setup` address and enter the code shown in the same output.
 2. Sign in with Plex or create a local account. This is the account you'll use to manage the server. Add your sources and select the libraries to share.
 3. Choose [who can join](#sign-in-and-access) and where they'll watch. Use your home network for nearby devices. For friends elsewhere, choose a route in [Remote access](remote-access.md).
 4. Review **Who can watch what** before you finish setup. Anyone admitted to the server can watch all shared libraries across sources. Room guests can watch shared titles inside their invited room.

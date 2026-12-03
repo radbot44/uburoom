@@ -24,9 +24,16 @@ Follow custom paths even on Windows or Docker. Copy the entire stopped database 
 
 ## Install the update
 
-1. Once you've made the backup, stop uburoom when the room is empty. On Windows, choose **Quit uburoom** from the tray icon.
-2. For a Windows installer release, run the new installer over the existing installation. For the portable ZIP, extract it into a separate folder and copy your stopped installation's `config/` into it. Keep the original key at its configured location. With Docker, [pull the new image or rebuild from source](docker.md#update-or-switch-an-existing-installation) and recreate the container with the same two persistent mounts. From source, select the target revision and run `npm ci`.
-3. Start uburoom, sign in with an existing account, open a saved room, and play something from a shared library. If first-run setup appears unexpectedly, stop and check that this installation points at your existing config. If startup reports an incompatible database, keep the backup intact and follow the target release's migration instructions.
+Download a backup ZIP first. Update when your rooms are empty, using the same installation method and OS account.
+
+| Installation | Update |
+| --- | --- |
+| Windows installer | Run the new installer over your existing installation. Setup asks the tray instance to quit before copying files. If it asks you to quit uburoom, choose **Quit uburoom** in the system tray and run the installer again. |
+| Windows portable ZIP | Quit uburoom. Extract the new ZIP to a separate folder and copy the stopped installation’s `config/` folder into it. Launch from the new folder under the same Windows account. Keep the key at its existing location. Check custom paths, including media paths that were relative to the old installation. |
+| Docker Compose | Keep the same Compose project and mounts. Change `image:` to the new version and run `docker compose up -d --pull always --no-build`. Source-build containers use the [Docker update instructions](docker.md#update-or-switch-an-existing-installation). |
+| Git checkout | Stop uburoom, fetch tags, select the target tag, and run `npm ci`. Start using the same configuration file and runtime paths. |
+
+Sign in, reopen a saved room, and play something before putting the server back into use. If first-run setup appears unexpectedly, stop and check the configuration path. If startup reports an incompatible database, follow the target release’s migration instructions with the backup intact.
 
 ## Restore on another computer
 

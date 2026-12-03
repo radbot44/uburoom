@@ -135,7 +135,7 @@ function popup() {
 
 const fromLink = new URLSearchParams(location.hash.slice(1)).get('code');
 if (fromLink) {
-  // The code arrives in the fragment, which never reaches a server or log; keep it out of the address bar.
+  // The fragment stays out of HTTP requests. Remove it from the address bar before exchanging the code.
   history.replaceState(null, '', location.pathname);
   $('setup-code').value = fromLink;
   $('code-filled').hidden = false;

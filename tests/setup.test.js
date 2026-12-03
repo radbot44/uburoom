@@ -20,7 +20,7 @@ process.env.XDG_DATA_HOME = KEYS;
 test.after(() => fs.rmSync(KEYS, { recursive: true, force: true }));
 
 const { startWithSetup } = require('../server/start');
-const { needsSetup, allowedHost, setupOptions } = require('../server/setup');
+const { needsSetup, allowedHost, setupOptions, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
 const { probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
 const { createConfigFile } = require('../server/config-editor');
@@ -43,6 +43,7 @@ const codeOf = lines =>
     .reverse()
     .find(line => line.startsWith('Setup code: '))
     ?.slice(12);
+const linkOf = lines => new URL(lines.findLast(line => line.startsWith('Open ')).slice(5));
 
 async function freePort() {
   const server = net.createServer();
@@ -200,10 +201,10 @@ test('setup answers only its own host and origin, and nothing without the sessio
   const locked = await f.browser.post('/setup/api/code', { code: 'AAAA-BBBB' });
   assert.equal(locked.status, 429);
   assert.equal(f.lines.filter(line => line.startsWith('Setup code: ')).length, 2, 'a new code is shown');
-  assert.match(
-    f.lines.find(line => line.startsWith('Open ')),
-    /\/setup#code=[A-Z2-7-]+$/,
-  );
+  const freshLink = linkOf(f.lines);
+  assert.equal(freshLink.origin, f.base);
+  assert.equal(freshLink.pathname, '/setup');
+  assert.equal(new URLSearchParams(freshLink.hash.slice(1)).get('code'), codeOf(f.lines));
   const signed = await signIn(f);
   assert.match(signed.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
   assert.equal((await f.browser.request('/setup/api/state')).status, 200);
@@ -533,8 +534,16 @@ test('a local account is created when the app starts, ticket or not', async t =>
   assert.equal(app.localAccounts.list()[0].username, 'alex');
 });
 
-test('in a container: an empty config folder, HTTPS setup and a server reachable through its published port', async t => {
+test('published setup prints a clickable link for the default same-port mapping', async t => {
   const f = await setupFixture(t, { host: '0.0.0.0', args: ['--setup-published'] });
+  const link = linkOf(f.lines);
+  assert.equal(link.origin, f.base);
+  assert.equal(link.pathname, '/setup');
+  assert.equal(new URLSearchParams(link.hash.slice(1)).get('code'), codeOf(f.lines));
+});
+
+test('in a container: an empty config folder, HTTPS setup and a server reachable through its published port', async t => {
+  let f;
   const forward = net.createServer(socket => {
     const target = net.connect(f.port, '127.0.0.1');
     socket.on('error', () => target.destroy());
@@ -545,11 +554,19 @@ test('in a container: an empty config folder, HTTPS setup and a server reachable
   t.after(() => forward.close());
   const publishedPort = forward.address().port;
   const published = `https://127.0.0.1:${publishedPort}`;
+  f = await setupFixture(t, { host: '0.0.0.0', args: ['--setup-published', '--setup-origin', published] });
   f.browser = client(published);
   assert.equal(fs.existsSync(path.dirname(f.configFile)), false, 'the config folder starts empty (or missing)');
   // The image's health check reaches setup over HTTPS.
   assert.deepEqual((await f.browser.request('/health')).body, { ok: true, service: 'uburoom', setup: true });
-  const signed = await signIn(f);
+  const link = linkOf(f.lines);
+  assert.equal(link.origin, published);
+  assert.equal((await f.browser.request(link.href)).status, 200);
+  assert.equal((await f.browser.request('/setup/api/state')).status, 401, 'opening setup alone grants no session');
+  const code = new URLSearchParams(link.hash.slice(1)).get('code');
+  assert.equal(code, codeOf(f.lines));
+  const signed = await f.browser.post('/setup/api/code', { code });
+  assert.equal(signed.status, 200);
   assert.match(signed.headers['set-cookie'][0], /; Secure/);
   const options = (await f.browser.request('/setup/api/network')).body;
   assert.equal(options.port, f.port);
@@ -599,8 +616,18 @@ test('in a container: an empty config folder, HTTPS setup and a server reachable
 test('setup options on the command line', () => {
   assert.deepEqual(setupOptions([]), { host: '127.0.0.1', port: 5756 });
   assert.deepEqual(setupOptions(['--setup-host', '0.0.0.0', '--setup-port=6000']), { host: '0.0.0.0', port: 6000 });
+  assert.equal(setupOptions(['--setup-origin=https://localhost:6756']).setupOrigin, 'https://localhost:6756');
   assert.throws(() => setupOptions(['--setup-host', 'example.com']), /IP address/);
   assert.throws(() => setupOptions(['--setup-host']), /requires a value/);
+});
+
+test('setup refuses an advertised origin that would send the code to the wrong destination', async () => {
+  for (const setupOrigin of ['http://localhost:6756', 'https://example.com', 'https://localhost:6756/path']) {
+    await assert.rejects(
+      startSetup({ configFile: 'unused.yaml', host: '0.0.0.0', port: 0, setupOrigin, logger: silentLogger }),
+      /--setup-origin must be a https:\/\/ origin/,
+    );
+  }
 });
 
 test('setup wizard supports internet remote-access routes and direct HTTPS with lan_url: auto', async t => {

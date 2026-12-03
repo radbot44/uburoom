@@ -50,7 +50,8 @@ Certificate generation moves out of `scripts/new-dev-cert.js` into a server modu
 - **Attempts:** after 10 wrong codes, the current code is invalidated and a new one goes to the console and log. That bounds guessing without locking the owner out.
 - **Session:** a correct code is exchanged for a random setup session in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` on HTTPS), valid for 30 minutes. Only one active setup session at a time; a new code exchange ends the old session.
 - **Request checks:** every state-changing request must have a matching `Origin`. The `Host` header must be `localhost`, a literal IP or the name in the generated certificate, which blocks DNS-rebinding pages from driving a loopback setup server.
-- **Handing over the code without typing:** the console shows `…/setup#code=ABCD-…`. The fragment never reaches the server or logs, and the page reads it and submits it. A future Windows launcher can open that URL directly (D8).
+- **Opening setup from the console:** open the URL printed on the `Open` line. The browser removes the `#code=` fragment from the address bar, then sends the code to the setup server and opens the wizard. Setup also prints the code on its own line for manual entry. The Windows launcher can open the same link automatically. Anyone who can read the console link or code can start setup, so keep both private.
+- **Advertised address:** `--setup-origin https://localhost:6756` changes the link when the browser reaches setup through a different host address or port. Use localhost or a literal IP with the same scheme as the setup listener. This option leaves the listener and port mapping as configured.
 - **What setup can do:** only create a config that doesn't exist (`wx` open, with the same private-file permissions and link checks as `server/config-editor.js`). It can't read or overwrite an existing config, and the response never includes tokens.
 
 ## Wizard steps

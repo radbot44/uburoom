@@ -55,7 +55,7 @@ docker compose up -d --no-build
 docker compose logs uburoom
 ```
 
-Open `https://<Docker host address>:<published port>/setup` and enter the code. For a mapping of `6756:5756`, open `https://localhost:6756/setup` on the Docker host, or use the host's LAN IP and port `6756` for **My home network**. Setup is served over HTTPS with a certificate made when it starts, so the browser warns once. The wizard keeps the container listening on port `5756` and uses the browser-facing address and published port for `server.public_url`, the sign-in handoff and Discord's callback. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `config/config.yaml` and a self-signed certificate in `config/data/certs/`. The container's health check reaches setup's `/health` during setup. See [first-run setup](self-hosting.md#first-run-setup).
+Open the setup link printed in the container logs. In builds that print only the setup code, open `https://<Docker host address>:<published port>/setup` and enter it. The link defaults to localhost and the listener port. If the mapping is `6756:5756`, pass `--setup-origin https://localhost:6756` to the server to print a link for that port, or open `https://localhost:6756/setup` and enter the separate code. Use the host's LAN IP to choose **My home network**. Setup is served over HTTPS with a self-signed certificate, so the browser shows a certificate warning. The wizard keeps the container listening on port `5756` and uses the browser-facing address and published port for `server.public_url`, the sign-in handoff and Discord's callback. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `config/config.yaml` and the running server's certificate in `config/data/certs/`. See [first-run setup](self-hosting.md#first-run-setup).
 
 ---
 
@@ -64,8 +64,7 @@ Open `https://<Docker host address>:<published port>/setup` and enter the code. 
 Read the target release notes and download a backup ZIP. Keep `compose.yml`, `config/`, and `secrets/` together. Set `image:` to the target release tag, keep any custom port and mount mappings, then run:
 
 ```sh
-docker compose pull
-docker compose up -d --no-build
+docker compose up -d --pull always --no-build
 docker compose ps
 ```
 

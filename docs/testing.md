@@ -43,6 +43,10 @@ Doctor in the running container reported the expected occupied service port. Aft
 
 **C, December 3.** Published the tested image as `ghcr.io/radbot44/uburoom:0.9.0`. A direct GHCR request obtained a pull token without account credentials after the package became public. The returned manifest and config digests matched the tested image. `docker pull` matched the same manifest. The [GitHub Release](https://github.com/radbot44/uburoom/releases/tag/v0.9.0) contains the pinned Compose file, source record, and digest. The first supported cross-version Docker upgrade remains open.
 
+## Terminal setup link
+
+**A/B, December 3.** The working tree based on `8e1473a` prints a clickable setup link and the separate fallback code. `node --test --test-reporter=spec tests/setup.test.js tests/backup.test.js` passed 25 tests. The forwarded-port test used the advertised HTTPS origin and verified setup API access only after exchanging the code. Chrome and Firefox both entered the account step from the printed link over local HTTP and published HTTPS, removed the fragment from the address bar, and accepted manual entry after an invalid link. A local Docker build printed the correct HTTPS link for a remapped host port, and its setup health request passed after retrying during startup. The published `0.9.0` image predates this change.
+
 ## Server settings workspace
 
 

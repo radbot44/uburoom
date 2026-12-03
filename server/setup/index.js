@@ -40,11 +40,12 @@ const CSP =
 
 /**
  * The setup options on the command line: `--setup-host <address>` to be reachable beyond this
- * computer (a container passes 0.0.0.0) and `--setup-port <port>`.
+ * computer (a container passes 0.0.0.0), `--setup-port <port>`, and
+ * `--setup-origin <origin>` when the browser opens setup at a different address.
  * @param {string[]} args
  */
 function setupOptions(args = process.argv.slice(2)) {
-  /** @type {{host: string, port: number, published?: boolean}} */
+  /** @type {{host: string, port: number, published?: boolean, setupOrigin?: string}} */
   const options = { host: '127.0.0.1', port: DEFAULT_PORT };
   for (let i = 0; i < args.length; i++) {
     const [flag, inline] = args[i].split(/=(.*)/s);
@@ -52,12 +53,14 @@ function setupOptions(args = process.argv.slice(2)) {
       options.published = true;
       continue;
     }
-    if (flag !== '--setup-host' && flag !== '--setup-port') continue;
+    if (!['--setup-host', '--setup-port', '--setup-origin'].includes(flag)) continue;
     const value = inline ?? args[++i];
     if (!value || value.startsWith('--')) throw new Error(flag + ' requires a value');
     if (flag === '--setup-host') {
       if (value !== 'localhost' && !net.isIP(value)) throw new Error('--setup-host must be an IP address');
       options.host = value;
+    } else if (flag === '--setup-origin') {
+      options.setupOrigin = value;
     } else {
       const port = Number(value);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--setup-port must be a port number');
@@ -92,7 +95,7 @@ const cookieValue = req =>
 
 /**
  * Starts setup mode and resolves once it listens.
- * @param {{configFile: string, host?: string, port?: number, logger: any, handOff: (handoff: any) => Promise<any>,
+ * @param {{configFile: string, host?: string, port?: number, setupOrigin?: string, logger: any, handOff: (handoff: any) => Promise<any>,
  *   plexFetch?: typeof fetch, jellyfinFetch?: typeof fetch, youtubeFetch?: typeof fetch, youtubeRunner?: any,
  *   tailscaleRunner?: import('./tailscale').TailscaleRunner, jellyfinDiscover?: () => Promise<any[]>,
  *   discordFetch?: typeof fetch, platform?: string, published?: boolean}} options - `handOff` starts the normal app from the
@@ -102,6 +105,7 @@ async function startSetup({
   configFile,
   host = '127.0.0.1',
   port = DEFAULT_PORT,
+  setupOrigin,
   logger,
   handOff,
   plexFetch = fetch,
@@ -116,6 +120,20 @@ async function startSetup({
 }) {
   const log = logger.child ? logger.child('Setup') : logger;
   const secure = !LOOPBACK.has(host);
+  const protocol = secure ? 'https:' : 'http:';
+  const linkOrigin = setupOrigin ? URL.parse(setupOrigin) : null;
+  if (
+    setupOrigin !== undefined &&
+    (!linkOrigin ||
+      linkOrigin.protocol !== protocol ||
+      !allowedHost(linkOrigin.host) ||
+      linkOrigin.username ||
+      linkOrigin.password ||
+      linkOrigin.pathname !== '/' ||
+      linkOrigin.search ||
+      linkOrigin.hash)
+  )
+    throw new Error(`--setup-origin must be a ${protocol}// origin at localhost or a literal IP address`);
   const files = createStaticFiles({ config: {} });
   let origin = 'http://localhost:' + port;
   const wizard = createWizard({
@@ -436,8 +454,8 @@ async function startSetup({
             code: result.error,
             error:
               result.error === 'locked'
-                ? 'Too many attempts. The uburoom window now shows a new code.'
-                : 'That code doesn’t match. Check the uburoom window.',
+                ? 'Too many attempts. Check the uburoom console for the new setup link or code.'
+                : 'That code doesn’t match. Check the uburoom console.',
           });
         setCookie(res, result.session, Math.floor(guard.SESSION_MS / 1000));
         return json(res, 200, { ok: true });
@@ -465,10 +483,11 @@ async function startSetup({
       else res.end();
     });
   };
+  const lanAddress = secure ? homeAddress(undefined) : undefined;
   let server;
   if (secure) {
     const names = ['localhost'];
-    const ips = [host, homeAddress(undefined)].filter(
+    const ips = [host, lanAddress, linkOrigin && linkOrigin.hostname.replace(/^\[|\]$/g, '')].filter(
       address => address && net.isIP(address) && address !== '0.0.0.0' && address !== '::',
     );
     const { certPem, keyPem } = createCertificate({
@@ -487,26 +506,23 @@ async function startSetup({
   });
   const address = () => /** @type {import('node:net').AddressInfo} */ (server.address());
   const localHost = ['127.0.0.1', '0.0.0.0', '::'].includes(host) ? 'localhost' : host;
-  const shown =
-    (secure ? 'https' : 'http') +
-    '://' +
-    (net.isIPv6(localHost) ? '[' + localHost + ']' : localHost) +
-    ':' +
-    address().port;
+  const setupAddress = hostname =>
+    protocol + '//' + (net.isIPv6(hostname) ? '[' + hostname + ']' : hostname) + ':' + address().port;
+  const shown = linkOrigin?.origin || setupAddress(localHost);
   origin = shown;
   guard = createSetupGuard({
     announce(code) {
       log.info(`No config file at ${configFile}: setup mode.`);
-      if (published) log.info('In a browser, open https://<Docker host address>:<published port>/setup.');
-      else {
-        log.info(`Open ${shown}/setup#code=${code}`);
-        if (secure && localHost === 'localhost')
-          log.info(`From another device, open https://<this computer's address>:${address().port}/setup`);
-      }
+      const setupUrl = `${shown}/setup#code=${code}`;
+      log.info(`Open ${setupUrl}`);
+      if (!linkOrigin && published)
+        log.info('If the published address or port differs, open /setup there and enter the code below.');
+      else if (!linkOrigin && lanAddress && localHost === 'localhost')
+        log.info(`From another device, open ${setupAddress(lanAddress)}/setup#code=${code}`);
       log.info(`Setup code: ${code}`);
       if (!secure && !published && typeof process.send === 'function') {
         try {
-          process.send({ type: 'uburoom:setup-ready', url: `${shown}/setup#code=${code}` });
+          process.send({ type: 'uburoom:setup-ready', url: setupUrl });
         } catch {}
       }
     },

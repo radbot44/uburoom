@@ -123,11 +123,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\uburoom-tray.exe"; Description: "Launch uburoom"; Flags: nowait postinstall skipifsilent
 
 [Code]
-procedure StopRunningUburoom(const AppDir: String);
+function StopRunningUburoom(const AppDir: String): Boolean;
 var
   TrayExe: String;
   ResultCode: Integer;
 begin
+  Result := True;
   TrayExe := AddBackslash(AppDir) + 'uburoom-tray.exe';
   if FileExists(TrayExe) then
   begin
@@ -135,11 +136,12 @@ begin
     if Exec(TrayExe, '--quit', AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       Log('uburoom-tray.exe --quit exited with code ' + IntToStr(ResultCode));
-      Sleep(300);
+      Result := ResultCode = 0;
     end
     else
     begin
       Log('Failed to invoke uburoom-tray.exe --quit (error ' + IntToStr(ResultCode) + ')');
+      Result := False;
     end;
   end;
 end;
@@ -199,8 +201,10 @@ begin
     PreviousSlot := '';
   if PreviousSlot <> '' then
     Log('Preserving previous uburoom slot for rollback: ' + PreviousSlot);
-  StopRunningUburoom(AppDir);
-  Result := '';
+  if StopRunningUburoom(AppDir) then
+    Result := ''
+  else
+    Result := 'Setup could not stop uburoom. Quit it from the system tray, then run Setup again.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
