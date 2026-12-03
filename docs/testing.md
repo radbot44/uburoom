@@ -23,6 +23,10 @@ The upload smoke reached the end of its 16-second clip after seeking to 13.5 sec
 
 A Docker Desktop Linux image built from `git archive 130c383` passed the `tests/backup.test.js` operator-download and setup-restore round trip with its target redirected to fresh volumes at `/config` and `/var/lib/uburoom`. After restoring, the operator signed in and reopened the saved room. A newly created container using the same volumes decrypted the linked fixture credential. This check used the source-built image.
 
+At the tagged RC1 commit `bfc077f`, `npm run check`, the GitHub Windows verify-only job, `npm run smoke -- --sequential`, and `npm run smoke:uploads` passed. `npm run test:ffmpeg` passed 18 tests with zero skips. The Docker test image uses the same runtime inputs as the tagged candidate.
+
+**C/D, December 3.** The owner confirmed the room invite worked on a phone over home Wi-Fi. With Wi-Fi off, the owner joined over cellular through private Tailscale Serve on standard HTTPS, confirmed visible playback and audible sound, and saw the host update after the phone left. This exercised the candidate’s Docker build with bundled media. Public internet access and Discord Activity require their own route checks.
+
 ## Server settings workspace
 
 **A/B, 2026-12-02.** On Windows, the working tree based on `3fd83de` passed `npm run check`. In isolated Chrome and Firefox profiles, an operator opened Server settings from the watch header and visited all seven sections at 1360, 390 and 320 pixels wide. Each panel fit its scroll viewport. Desktop dark and light and narrow layouts were captured.
