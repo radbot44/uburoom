@@ -2,16 +2,16 @@
 @layer vendor, tokens, base, components, layout, exceptions;
 @layer tokens {
   @font-face {
-    font-family: Inter;
-    src: url('/assets/fonts/InterVariable.woff2') format('woff2');
-    font-weight: 100 900;
+    font-family: 'DM Sans';
+    src: url('/assets/fonts/DMSans-Variable.woff2') format('woff2');
+    font-weight: 100 1000;
     font-style: normal;
     font-display: swap;
   }
   @font-face {
-    font-family: Inter;
-    src: url('/assets/fonts/InterVariable-Italic.woff2') format('woff2');
-    font-weight: 100 900;
+    font-family: 'DM Sans';
+    src: url('/assets/fonts/DMSans-Variable-Italic.woff2') format('woff2');
+    font-weight: 100 1000;
     font-style: italic;
     font-display: swap;
   }
@@ -48,7 +48,7 @@
     --hover: color-mix(in srgb, var(--elevated), var(--text) 8%);
     --primary-hover: color-mix(in srgb, var(--primary), var(--text) 10%);
     --orange-hover: var(--primary-hover);
-    --font-body: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-body: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
     --font-heading: 'Uburoom Sans', var(--font-body);
     --chrome-background: #101217;
     --chrome-card: #1b1e26;
