@@ -49,6 +49,8 @@ Follow-up B checks on December 2 used isolated Chrome and Firefox profiles. With
 
 **Open C/D.** Confirm the invite and audible, visible playback on a separate physical device over the supported route. Human review of the revised setup, sharing, and move instructions remains open. An actual Docker restore was blocked because the Docker Desktop Linux engine was stopped. The mount layout passed the local fixture checks.
 
+**B, 2026-12-03, Windows at `e7dac3d`.** `node --test --test-reporter=spec tests/backup.test.js` passed all six tests with zero skips, including the operator download and first-run restore, original key, and split mount layout. The Docker Desktop Linux engine was unavailable during this check.
+
 ## Repeat seeks after local alignment
 
 **B — Isolated Chrome and Firefox, 2026-12-01.** In a two-player foreground room, a guest playhead that fell behind again after each seek produced seven writes per 6.5-second trial before the change and one afterward in both browsers, across two runs each. With native frame delivery slowed instead, Chrome issued two or three seeks and Firefox issued seven. The reference player issued zero seeks in all eight updated trials. Guest diagnostics retained frame timestamps paired to the issuing seek. The affected iPhone and its delivery path remain unverified.

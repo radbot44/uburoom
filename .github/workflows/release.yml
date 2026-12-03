@@ -109,7 +109,7 @@ jobs:
           } else {
             $tag = "v$pkgVersion-dev"
           }
-          $isPrerelease = if (($tag -match '-') -or ($tag -match '^v0\.')) { 'true' } else { 'false' }
+          $isPrerelease = if ($tag -match '-') { 'true' } else { 'false' }
 
           # Name assets so installer and portable ZIP sort ahead of the GPL source archive alphabetically:
           #   1. uburoom-<slot>-setup.exe

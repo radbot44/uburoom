@@ -19,11 +19,11 @@ Use [Semantic Versioning](https://semver.org/), with explicit pre-1.0 convention
 | Ordinary development, tests, refactors, or docs | No automatic application version bump; identify the commit |
 | Bug-fix release with no intended compatibility break | Increment PATCH (`0.6.0` → `0.6.1`) |
 | Feature release before 1.0 | Increment MINOR (`0.6.0` → `0.7.0`) |
-| Intentional breaking change before 1.0 | Increment MINOR, document impact and migration/restore path |
+| Required operator migration, changed rollback requirements, or another compatibility break before 1.0 | Increment MINOR and document the migration and recovery steps |
 | Breaking change at or after 1.0 | Increment MAJOR |
 | Backward-compatible feature at or after 1.0 | Increment MINOR |
 
-Pre-1.0 signals that compatibility is still being established, **not** that state loss is acceptable. Never hide an incompatible data/configuration change in a patch release. Reserve `1.0.0` for an explicitly accepted self-hosted support and upgrade contract, not a commit count or elapsed date.
+`0.9.0` is the first supported self-hosted baseline upon final release. Earlier prereleases have no supported forward migration to `0.9.0`. A transparent schema change follows the version rule for the feature or fix it serves, provided normal upgrade and rollback remain compatible. Before `1.0.0`, rehearse a populated upgrade from a supported public release and recovery from an interrupted or failed upgrade.
 
 During preparation, an owner may choose `X.Y.Z-dev` as the next development version and `X.Y.Z-rc.1`, `rc.2`, etc. for frozen release candidates. The next `-dev` version is a planning choice, not something agents calculate and write automatically. The Git commit distinguishes development builds sharing the same package version. Prereleases are not stable releases.
 
@@ -74,7 +74,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      git tag -a vX.Y.Z -m "uburoom vX.Y.Z"
      git push origin main vX.Y.Z
      ```
-   - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify`, builds the three Windows assets, and creates a **Draft** GitHub Release (`prerelease: true` automatically for any `v0.*` or hyphenated `-rc` tag).
+   - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify`, builds the three Windows assets, and creates a draft. A hyphenated prerelease tag such as `v0.9.0-rc.1` marks the draft as a prerelease. `v0.9.0` creates a regular release draft.
    - If an unpublished tag fails CI before any release is published, ask the owner whether to fix and move the unpublished tag or bump to the next version. Never move a tag after publication.
 
 5. **Inspect assets, replace draft notes, and publish.**
@@ -87,9 +87,9 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      - `Full Changelog` compare URL anchored to the last **published** release tag (`compare/<last-published-tag>...vX.Y.Z`), since GitHub's `--generate-notes` may otherwise pick a leftover draft tag.
    - Publish with owner authorization:
      ```powershell
-     # Pre-1.0 or release candidate:
+     # Release candidate:
      gh release edit vX.Y.Z --draft=false --prerelease --title "uburoom vX.Y.Z" --notes-file <notes-file>
-     # Stable >= 1.0.0 release:
+     # Final release, including v0.9.0:
      gh release edit vX.Y.Z --draft=false --prerelease=false --title "uburoom vX.Y.Z" --notes-file <notes-file>
      ```
    - Delete any superseded unpublished draft releases (`gh release delete <draft-tag> --yes`) so they do not clutter the release list or skew future changelog comparisons.

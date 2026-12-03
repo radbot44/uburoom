@@ -2,7 +2,7 @@
 
 Before changing versions, read the [release notes](https://github.com/radbot44/uburoom/releases) for the version you're installing. Check whether it can open your existing database and whether you need to change any settings. Keep the previous version and a backup you can restore with it.
 
-> **Upgrading from v0.8.0?** Keep your existing installation on that version. The source build tested here also reports version `0.8.0`, but it refuses both the tagged release's database and its backup ZIP. Wait for a release that explicitly supports upgrading from v0.8.0 before following the installation steps below. [Tested builds and results](testing.md#v080-source-upgrade-and-rollback-rehearsal)
+> **Compatibility for 0.9.0.** Upgrade support starts with the final `0.9.0` release. Earlier prereleases, including `v0.8.0`, require a fresh installation to try this series. Keep your old installation and its matched backup together. Use a separate host or isolated profile with fresh config, data, and key paths for the new installation. Restore a `v0.8.0` backup with its original version. [Tested builds and results](testing.md#v080-source-upgrade-and-rollback-rehearsal)
 
 ## Retaining state
 

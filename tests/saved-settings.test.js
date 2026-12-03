@@ -56,7 +56,7 @@ test('bulk Discord channel selection and defaults round-trip through saved setti
   const { revision } = (await browser.request(endpoint)).body;
   const ids = Array.from({ length: 300 }, (_, index) => String(100000000000000000n + BigInt(index)));
   const guilds = {
-    '100000000000000020': {
+    100000000000000020: {
       externalEvents: false,
       textChannels: ids.slice(0, 230),
       voiceChannels: ids.slice(230),

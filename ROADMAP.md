@@ -9,6 +9,17 @@ A map of priorities and unfinished work. Implementation does not imply live veri
 3. **Plex reporting (P4):** Live reporting baseline is owner-accepted based on watch-night Tautulli history ([testing](docs/testing.md)). Stable viewing identity across stream changes/reconnect grace implemented; live continuity verification remains. Address forwarding deferred for remote-limit risk. Deliberate stop/seek, natural-completion and personal watch-state checks remain.
 4. **Release closure:** Complete the supported-environment checks, operator recovery and publication audit gates below. Expand the supported matrix only with evidence.
 
+### Approved self-hosting work
+
+The [implementation handoff](docs/self-hosting-implementation.md) covers eight approved decisions for new and experienced hosts. Track them in the existing M1 phases.
+
+| Order | Outcome | Owning phase |
+| --- | --- | --- |
+| Implemented locally | Effective library sharing in setup and settings (1), ordinary first-room sharing (2), and backup and restore guidance (3). Chrome and Firefox fixture checks and the clean restore passed. Separate-device and human acceptance remain open. | P14 for sharing and recovery, P7/P13 for the first-room experience |
+| Upgrade support (4) | Final 0.9.0 establishes the first supported baseline. Verify clean installation and compatible recovery for 0.9.0. Rehearse forward upgrade and matched rollback from that baseline before claiming support in a subsequent release. | P11 with P14 |
+| Next distribution improvement | Ship a pinned official image and pull-based Compose setup that preserves existing mounts (5). | P11 |
+| Follow-through | Guide networking by audience and diagnose the observed proxy path (6). Verify advanced direct Plex setup and show actual per-viewer delivery (7). Report effective paths, reachability and restart status in Doctor (8). | P14/P11 for networking and Doctor, P2/P14 for Plex delivery |
+
 ## M1 — Verified self-hosted release
 
 **Outcome:** Another person can install uburoom safely, preserve state across supported future upgrades and understand its supported configurations and limitations. Private pre-release revisions have no promised upgrade path.
@@ -17,6 +28,7 @@ A map of priorities and unfinished work. Implementation does not imply live veri
 
 - Declare the supported browser, Activity, codec and delivery combinations; verify actual picture, audio, captions, synchronization and recovery for those claims.
 - Verify installation on an independent host/origin (including Docker/Compose and `npm run doctor` diagnostics) with fresh provider applications and profiles; verify backup/restore and rollback while preserving account UUIDs and the exact encryption key.
+- Before claiming a supported upgrade, test it from a populated previous release through its documented installation method. Publish the compatibility range, operator actions and rollback procedure. A supported schema change requires a reviewed and tested forward migration.
 - Verify admission, revoked credentials, account changes and media authorization across browser and Activity. Admitted people watch every source through its own credential ([media sources](docs/media-sources.md) phase 1); direct Plex delivery requires a dedicated non-owner `plex.direct_token`.
 - Audit source, publication history and ZIP contents for private material and required license/source obligations. Obtain explicit publication approval.
 
