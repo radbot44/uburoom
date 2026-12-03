@@ -580,7 +580,7 @@ async function fetchDepSourceTarball(dep, destPath, stageDir, fetchImpl = fetch)
         }
       } catch {
       } finally {
-        fs.rmSync(gitDir, { recursive: true, force: true });
+        fs.rmSync(gitDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
       }
     }
     throw new Error(`Could not archive Corresponding Source for ${dep.name} (${dep.repo} @ ${dep.commit})`);
@@ -597,7 +597,10 @@ async function runPool(items, limit, worker) {
       await worker(items[index], index);
     }
   });
-  await Promise.all(runners);
+  // Let active downloads finish before the caller removes their staging directory.
+  const results = await Promise.allSettled(runners);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
 async function archiveCorrespondingSource({ manifest, archiveDir, outDir, meta, stamp, fetchImpl = fetch }) {
