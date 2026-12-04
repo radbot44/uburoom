@@ -47,6 +47,19 @@ Doctor in the running container reported the expected occupied service port. Aft
 
 **A/B, December 3.** The working tree based on `8e1473a` prints a clickable setup link and the separate fallback code. `node --test --test-reporter=spec tests/setup.test.js tests/backup.test.js` passed 25 tests. The forwarded-port test used the advertised HTTPS origin and verified setup API access only after exchanging the code. Chrome and Firefox both entered the account step from the printed link over local HTTP and published HTTPS, removed the fragment from the address bar, and accepted manual entry after an invalid link. A local Docker build printed the correct HTTPS link for a remapped host port, and its setup health request passed after retrying during startup. The published `0.9.0` image predates this change.
 
+## 0.9.0 to 0.10.0 upgrade rehearsal
+
+**A/B, December 3.** The published baseline was `v0.9.0` at `5c61574`. The target was `v0.10.0` at `27afd7a`. Both used SQLite schema 20 and config example v2zl. Each isolated fixture created a local operator, an encrypted linked credential, a private room, two ordered queue entries and a 3.25-second bookmark on the baseline. It downloaded an operator backup ZIP and signed in after each version change. The checks compared the account UUID, room, queue, bookmark, encrypted credential, original key, YAML, certificate and schema.
+
+- **Docker.** Changed the Compose image from the published `0.9.0` image to the exact candidate in a loopback registry, then back. Used `docker compose up -d --pull always --no-build --wait` with the same config and key bind mounts. The container was replaced, both sign-ins passed and the state comparison matched after update and rollback.
+- **Portable ZIP.** Used the two GitHub release ZIPs and their bundled Node runtimes. Extracted the update to a new folder, copied the stopped baseline's config directory, kept the same disposable Windows profile and original external key, then signed in. Rolled back by starting from the original directory. Both checks passed.
+- **Source.** Used an isolated Git checkout, switched tags with `npm ci` at each change and kept the same external configuration. The forward and rollback comparisons passed. A fresh `0.9.0` destination restored the matched pre-update ZIP, signed in, and read the fixture room, queue, bookmark and linked credential.
+- **Windows installer.** In a clean Windows 11 standard-user VM, installed the published `0.9.0` executable and started the actual tray process with a populated installation. The exact `0.10.0` installer shut the tray down cleanly, installed the expected active slot, retained the previous slot and preserved the fixture state. Signing in on `0.10.0`, reinstalling the original `0.9.0` executable over it, and signing in again all passed. Installers ran in the signed-in interactive desktop and the downloaded installer SHA-256 was `d0aa4fb2c88fb4c122c342a525cc8774425f28390cf2cd22a0c690099a4067cc`.
+
+GitHub Windows verification and packaging passed on the final tag. Downloaded installer, portable ZIP and Windows corresponding-source ZIP digests matched GitHub. Both ZIPs passed content inspection. [Tagged workflow](https://github.com/radbot44/uburoom/actions/runs/47256215903)
+
+**C.** The Linux amd64 image pushed and pulled anonymously as `ghcr.io/radbot44/uburoom:0.10.0` with manifest `sha256:47a0cec480d12945a5bcf94915fa5227bb1a828ef91580deed1158ff0d0f1c95`. The [update test release](https://github.com/radbot44/uburoom/releases/tag/v0.10.0) includes the Compose file and matching source record. GitHub still returns `0.9.0` as the latest regular release.
+
 ## Server settings workspace
 
 

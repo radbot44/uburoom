@@ -17,7 +17,7 @@ The [implementation handoff](docs/self-hosting-implementation.md) covers eight a
 | --- | --- | --- |
 | Implemented locally | Effective library sharing in setup and settings (1), ordinary first-room sharing (2), and backup and restore guidance (3). Chrome and Firefox fixture checks and the clean restore passed. Separate-device and human acceptance remain open. | P14 for sharing and recovery, P7/P13 for the first-room experience |
 | Upgrade support (4) | Final 0.9.0 establishes the first supported baseline. Verify clean installation and compatible recovery for 0.9.0. Rehearse forward upgrade and matched rollback from that baseline before claiming support in a subsequent release. | P11 with P14 |
-| Docker distribution (5) | The 0.9.0 Linux amd64 image and pinned Compose file are published. Local setup, playback, recreation, and anonymous registry pull passed. The first supported Docker upgrade still needs a rehearsal. | P11 |
+| Docker distribution (5) | Versioned Linux amd64 images and pinned Compose files are published. Local setup, playback, recreation, and the 0.9.0 to 0.10.0 Docker upgrade and rollback passed. | P11 |
 | Follow-through | Guide networking by audience and diagnose the observed proxy path (6). Verify advanced direct Plex setup and show actual per-viewer delivery (7). Report effective paths, reachability and restart status in Doctor (8). | P14/P11 for networking and Doctor, P2/P14 for Plex delivery |
 
 ## M1 — Verified self-hosted release

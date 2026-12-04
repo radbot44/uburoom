@@ -4,6 +4,8 @@ Before changing versions, read the [release notes](https://github.com/radbot44/u
 
 > **Compatibility for 0.9.0.** Upgrade support starts with the final `0.9.0` release. Earlier prereleases, including `v0.8.0`, require a fresh installation to try this series. Keep your old installation and its matched backup together. Use a separate host or isolated profile with fresh config, data, and key paths for the new installation. Restore a `v0.8.0` backup with its original version. [Tested builds and results](testing.md#v080-source-upgrade-and-rollback-rehearsal)
 
+For the **0.10.0 update test**, install over 0.9.0 with your normal installation method. Both versions use SQLite schema 20 and config example v2zl. Back up before updating. Returning to 0.9.0 with the same state was also tested for this pair. [Upgrade rehearsal](testing.md#090-to-0100-upgrade-rehearsal)
+
 ## Retaining state
 
 As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. On v0.8.0 the first button is labeled **Download backup**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
