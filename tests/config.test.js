@@ -727,12 +727,16 @@ test('.dockerignore excludes secrets, keys, databases and config backups while k
   const patterns = raw
     .split(/\r?\n/)
     .map(line => line.trim())
-    .filter(line => line && !line.startsWith('#') && !line.startsWith('!'))
-    .map(pattern => pattern.replace(/\/+$/, ''));
+    .filter(line => line && !line.startsWith('#'))
+    .map(line => ({ exclude: !line.startsWith('!'), pattern: line.replace(/^!|\/+$/g, '') }));
   const ignored = candidate => {
     const parts = candidate.split('/');
     const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
-    return patterns.some(pattern => prefixes.some(prefix => path.posix.matchesGlob(prefix, pattern)));
+    return (
+      patterns.findLast(
+        ({ pattern }) => pattern === '**' || prefixes.some(prefix => path.posix.matchesGlob(prefix, pattern)),
+      )?.exclude ?? false
+    );
   };
   for (const sensitive of [
     'secrets/credentials.key',
@@ -749,6 +753,8 @@ test('.dockerignore excludes secrets, keys, databases and config backups while k
     'config.yaml',
     'config/config.yaml',
     'config/data/accounts.sqlite',
+    'server/.env',
+    'server/example/private.key',
   ]) {
     assert.equal(ignored(sensitive), true, `expected .dockerignore to exclude ${sensitive}`);
   }
