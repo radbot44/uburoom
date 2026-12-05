@@ -224,6 +224,8 @@ Create an application in the [Discord Developer Portal](https://discord.com/deve
 - For Activity, enable Activities, map the root to the uburoom HTTPS origin and verify it in a real Discord client.
 - Bot commands are no longer supported; rooms are controlled in the browser or Activity.
 
+For Discord application verification or distribution, review the default [Terms of Service](terms-of-service.md) and [Privacy Policy](privacy-policy.md), adapt them to your installation and publish publicly accessible HTTPS copies. Enter their URLs in your own application's Developer Portal. Provide users with a working private contact method for privacy and deletion requests, and a process to fulfill them, including requests concerning stored Discord data. Disabling or unlinking an account is not necessarily deletion. Describe any additional logging, hosting providers or integrations you use. The default documents do not replace your responsibilities as the application and server operator.
+
 Optional host-directory discovery can use Discord Server Members/Presence intents. `directory.expose_discord_members` defaults to `true`. Directory results are not invitations or access grants. See [member directory](accounts-and-access.md#provider-directory-and-member-search).
 
 ### Publish rooms to Discord

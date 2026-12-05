@@ -45,6 +45,12 @@ Before switching computers, choose **Server settings → Backup → Back up this
 - [Backups and upgrades](docs/upgrading.md) — keep your original encryption key with your backups when moving or restoring a server.
 - [Development and local demo](docs/development.md#local-demo) · [Product spec](SPEC.md) · [Roadmap](ROADMAP.md) · [Testing status](docs/testing.md)
 
+## Default service policies
+
+[Terms of Service](docs/terms-of-service.md) · [Privacy Policy](docs/privacy-policy.md)
+
+These are starting points for self-hosted installations. Operators should review them against their own configuration and provide a private contact method for users.
+
 ## License
 
 Original source code is licensed under [GPL-3.0-only](LICENSE). First-party branding artwork is dual-licensed under GPL-3.0-only or CC-BY-4.0. Uburoom Sans uses the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt). See the [third-party notices](web/vendor/THIRD_PARTY_NOTICES.txt) and [trademark terms](docs/third-party.md).
