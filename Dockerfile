@@ -34,6 +34,7 @@ COPY --chown=node:node server/ ./server/
 COPY --chown=node:node shared/ ./shared/
 COPY --chown=node:node web/ ./web/
 COPY --chown=node:node diagnostics/ ./diagnostics/
+COPY --chown=node:node docs/privacy-policy.md docs/terms-of-service.md ./docs/
 COPY --chown=node:node assets/demo/ ./assets/demo/
 COPY --chown=node:node scripts/doctor.js ./scripts/doctor.js
 COPY --chown=node:node scripts/update-state.js ./scripts/update-state.js

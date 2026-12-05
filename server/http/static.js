@@ -4,6 +4,7 @@ const fsp = fs.promises;
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { hash } = require('../core');
+const { isPolicyPage, policyPage } = require('./policy-pages');
 const { spriteMarkup } = require('../../shared/icons-data.mjs');
 
 const ROOT = path.join(__dirname, '../..');
@@ -159,10 +160,22 @@ function createStaticFiles({ config }) {
   }
   /** Whether a route is a static file or document, which request throttling leaves alone. */
   const isStatic = ({ route, asset }) =>
-    !!asset || route === '/theme.js' || SUBTITLE_VENDOR.test(route) || Object.hasOwn(DOCUMENTS, route);
+    !!asset ||
+    route === '/theme.js' ||
+    SUBTITLE_VENDOR.test(route) ||
+    Object.hasOwn(DOCUMENTS, route) ||
+    isPolicyPage(route);
   /** The static files' entries for the route table. */
   function routes() {
     return [
+      {
+        name: 'service policies',
+        methods: ['GET', 'HEAD'],
+        path: isPolicyPage,
+        async handle({ req, res, route }) {
+          send(req, res, await policyPage(route, config, readAsset), 'text/html; charset=utf-8', route);
+        },
+      },
       {
         name: 'subtitle vendor files',
         methods: ['GET', 'HEAD'],

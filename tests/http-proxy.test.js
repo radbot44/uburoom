@@ -12,7 +12,7 @@ const { normalizeConfig } = require('../server/config');
 
 const PUBLIC = 'https://watch.example.test';
 
-async function proxyApp(t, trustedProxies, host = '127.0.0.1') {
+async function proxyApp(t, trustedProxies, host = '127.0.0.1', extra = {}) {
   const app = createApp({
     publicUrl: PUBLIC,
     listen: 'http-proxy',
@@ -24,6 +24,7 @@ async function proxyApp(t, trustedProxies, host = '127.0.0.1') {
     guildId: 'guild',
     channels: ['commands'],
     sources: [],
+    ...extra,
   });
   await new Promise(resolve => app.server.listen(0, host, resolve));
   t.after(() => app.close());
@@ -80,6 +81,24 @@ test('a trusted proxy must say the browser used HTTPS; cookies stay Secure; /hea
   assert.equal(page.status, 200);
   assert.match(String(page.headers['set-cookie']), /; Secure;/);
   assert.equal((await get('127.0.0.1', port, '/api/watch/config', { 'X-Forwarded-Proto': 'https' })).status, 200);
+});
+
+test('service policies are public through the HTTPS proxy even on an Activity-only instance', async t => {
+  const { port } = await proxyApp(t, ['127.0.0.1'], '127.0.0.1', {
+    serverName: '<Watch & friends>',
+    policyContact: 'Email <operator@example.test>',
+    accessPolicy: { publicWeb: false },
+  });
+  const headers = { 'X-Forwarded-Proto': 'https' };
+  for (const route of ['/privacy', '/terms']) {
+    const page = await get('127.0.0.1', port, route, headers);
+    assert.equal(page.status, 200);
+    assert.match(page.headers['content-type'], /^text\/html/);
+    assert.equal(page.headers['set-cookie'], undefined);
+    assert.ok(page.body.includes(`href="${PUBLIC}">&lt;Watch &amp; friends&gt;</a>`));
+    assert.ok(page.body.includes('Email &lt;operator@example.test&gt;'));
+    assert.equal((await get('127.0.0.1', port, route, { ...headers, 'If-None-Match': page.headers.etag })).status, 304);
+  }
 });
 
 test('room connections through the proxy need the HTTPS proof too', async t => {

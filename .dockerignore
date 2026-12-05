@@ -12,6 +12,9 @@
 !web/**
 !diagnostics/
 !diagnostics/**
+!docs/
+!docs/privacy-policy.md
+!docs/terms-of-service.md
 !assets/
 !assets/demo/
 !assets/demo/**
