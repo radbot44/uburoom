@@ -1,0 +1,32 @@
+:root {
+  color-scheme: light dark;
+  font:
+    100% / 1.6 system-ui,
+    sans-serif;
+}
+
+main {
+  max-width: 66ch;
+  margin: 3rem auto;
+  padding: 0 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  font-size: 2rem;
+  line-height: 1.2;
+}
+
+aside,
+footer {
+  border-block-start: 1px solid GrayText;
+}
+
+aside {
+  border-block-end: 1px solid GrayText;
+}
+
+footer {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+}

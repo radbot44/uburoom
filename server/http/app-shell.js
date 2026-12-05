@@ -18,7 +18,7 @@ const MANIFEST = '/manifest.webmanifest';
 
 /** web/ files the watch page never loads: other pages, demo and development files, and the Discord Activity's SDK. */
 const NOT_SHELL =
-  /^(?:setup\/|dev-gallery\.|demo-|account-password\.|auth-error\.|handoff\.|lan-handoff\.|native-handoff\.|service-worker\.js$|vendor\/discord-sdk\.js$)/;
+  /^(?:setup\/|dev-gallery\.|demo-|account-password\.|auth-error\.|handoff\.|lan-handoff\.|native-handoff\.|policy\.css$|service-worker\.js$|vendor\/discord-sdk\.js$)/;
 /** Addresses the page loads that are generated or not files at their own path. */
 const FIXED = [
   SHELL,

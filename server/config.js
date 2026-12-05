@@ -28,6 +28,7 @@ const KEYS = [
   'server.port',
   'server.public_url',
   'server.name',
+  'server.policy_contact',
   'server.lan_url',
   'server.tls_cert',
   'server.tls_key',
@@ -375,6 +376,9 @@ function normalizeConfig(
   config.serverName = get('server.name', '').trim();
   if (config.serverName.length > 60 || /[\u0000-\u001f\u007f]/.test(config.serverName))
     throw new Error('server.name must be at most 60 characters with no control characters');
+  config.policyContact = get('server.policy_contact', '').trim();
+  if (config.policyContact.length > 200 || /[\u0000-\u001f\u007f]/.test(config.policyContact))
+    throw new Error('server.policy_contact must be at most 200 characters with no control characters');
   const maxConnections = value.server?.max_connections ?? 256;
   if (!Number.isSafeInteger(maxConnections) || maxConnections < 1 || maxConnections > 4096)
     throw new Error('server.max_connections must be an integer from 1 to 4096');
