@@ -274,7 +274,13 @@
                   </section>
                   <section id="welcome" class="welcome card auth-card" hidden>
                     <h2 id="welcome-title">Welcome to uburoom</h2>
-                    <p id="entry-status" role="status">Sign in to browse your library and join a room.</p>
+                    <div class="entry-summary">
+                      <p id="entry-status" role="status">Sign in to browse your library and join a room.</p>
+                      <nav class="policy-links" aria-label="Service policies">
+                        <a data-policy-link href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+                        <span class="policy-link-status" role="status"></span>
+                      </nav>
+                    </div>
                     <!-- Guest name: room invites (lobby.js) and, after the server password, moved under it (session.js). -->
                     <form id="guest-join" class="guest-join" hidden>
                       <label for="guest-name">Guest username</label>
@@ -2104,6 +2110,11 @@
         </div>
         <p id="account-error" class="account-error" role="alert"></p>
         <button id="account-retry" class="quiet" type="button" hidden>Try again</button>
+        <nav class="policy-links" aria-label="Service policies">
+          <a data-policy-link href="/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+          <a data-policy-link href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+          <span class="policy-link-status" role="status"></span>
+        </nav>
         <footer id="account-footer" class="dialog-footer with-divider" hidden></footer>
       </dialog>
       <dialog

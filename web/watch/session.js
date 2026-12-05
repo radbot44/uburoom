@@ -328,6 +328,24 @@ export function mount(host, deps) {
     // The service worker's offline shell: the server couldn't be reached.
     if (store.identity.pageBootstrap?.offlineShell) return deps.startOffline();
     store.identity.config = store.identity.pageBootstrap?.config || (await deps.api('/api/watch/config'));
+    if (deps.activity) {
+      for (const link of document.querySelectorAll('a[data-policy-link]')) {
+        const status = link.parentElement.querySelector('[role="status"]');
+        const url = new URL(link.getAttribute('href'), store.identity.config.watchUrl).href;
+        link.href = url;
+        link.addEventListener('click', async event => {
+          const sdk = store.connection.sdk;
+          if (!sdk) return;
+          event.preventDefault();
+          status.textContent = '';
+          try {
+            await sdk.commands.openExternalLink({ url });
+          } catch {
+            status.textContent = 'Couldn’t open the policy. Try again.';
+          }
+        });
+      }
+    }
     if (store.identity.config.keepDiagnostics)
       $('diagnostic-report-hint').textContent +=
         ` This server also keeps player diagnostics for ${store.identity.config.keepDiagnostics} ${store.identity.config.keepDiagnostics === 1 ? 'day' : 'days'}.`;
