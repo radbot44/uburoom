@@ -52,7 +52,10 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      ```
    - Confirm [upgrading.md](upgrading.md) matches the current `SCHEMA_VERSION` in `server/storage.js`, and note any SQLite schema bump (currently non-auto-migrating pre-1.0) or config schema bump (`# Config schema ...` in `config.example.yaml`) for the release notes.
 
-2. **Run local and remote pre-tag verification.**
+2. **Check bundled and Docker FFmpeg security currency.**
+   - Check that the bundled Windows FFmpeg (`scripts/standalone-dependencies.json`) and the Docker image's Debian FFmpeg package are current on security fixes before cutting the release.
+
+3. **Run local and remote pre-tag verification.**
    - Run `npm run check` on the release candidate. Use the browser smoke suites when their paths changed or the release has no applicable pass. Reuse a recorded candidate pass when the final changes only affect version metadata or packaging. Record the candidate commit and run focused checks on the changed boundary.
      ```powershell
      npm run check
@@ -65,12 +68,12 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      ```
      This catches GitHub-runner-only differences (such as built-in Administrator `RID -500` SDDL serialization or headless runner quirks) before tagging.
 
-3. **Bump the version and commit.**
+4. **Bump the version and commit.**
    - Run `npm version X.Y.Z --no-git-tag-version --ignore-scripts` to update the package and lockfile together. Include the compatibility guidance from step 1 and change the image version in `deploy/compose.yml` if the release includes Docker.
    - Re-run `npm run check` to confirm formatting, lint, typecheck, and unit tests pass on the bumped version.
    - Commit on `main` (for example, `Bump version to 0.8.0`).
 
-4. **Tag and build the draft release.**
+5. **Tag and build the draft release.**
    - Create an annotated tag pointing to the verified commit and push both `main` and the tag:
      ```powershell
      git tag -a vX.Y.Z -m "uburoom vX.Y.Z"
@@ -79,7 +82,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
    - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify`, builds the three Windows assets, and creates a draft. A hyphenated prerelease tag such as `v0.9.0-rc.1` marks the draft as a prerelease. `v0.9.0` creates a regular release draft.
    - If an unpublished tag fails CI before any release is published, ask the owner whether to fix and move the unpublished tag or bump to the next version. Never move a tag after publication.
 
-5. **Verify the downloads and write release notes.**
+6. **Verify the downloads and write release notes.**
    - Inspect the draft with `gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,assets`. Download each asset, compare its SHA-256 to GitHub's digest, and inspect the ZIPs for the expected build, license and source files and the absence of private material.
    - Run the [clean Windows VM check](development.md#windows-installer-smoke) using the downloaded draft installer and the expected tag commit and digest. Capture the Windows build, installed slot, and result in [testing](testing.md). The private maintainer helper is `personal/run-vm-installer-smoke.ps1 -ReleaseTag vX.Y.Z`. If the VM startup shim stalls, start its staged guest entry from the signed-in desktop so the installer runs in the interactive standard-user session.
    - Build and verify Docker in parallel when it is part of the release. See the [Docker image procedure](#docker-image).
@@ -89,7 +92,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      - Schema/config changes and required operator actions (backup matched config, SQLite/WAL, TLS, and `%LOCALAPPDATA%\uburoom\credentials.key`).
      - Known limitations (unsigned Windows SmartScreen notice while SignPath is pending) and honest verification scope (do not present fixture/smoke passes as live acceptance).
      - `Full Changelog` compare URL anchored to the last **published** release tag (`compare/<last-published-tag>...vX.Y.Z`), since GitHub's `--generate-notes` may otherwise pick a leftover draft tag.
-6. **Publish and verify.**
+7. **Publish and verify.**
    - Publish with owner authorization:
      ```powershell
      # Release candidate:
@@ -99,7 +102,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      ```
    - Verify the public release and all download links. When Docker is included, verify the public pull and put the image digest, Compose file, and matching source record in the release. Record the final asset and image identities in [testing](testing.md).
 
-7. **Check the download page and any separately approved deployment.**
+8. **Check the download page and any separately approved deployment.**
    - Confirm the website resolves the installer and portable assets for this release. Follow the website repository's validation and deployment instructions if its UI or release links need an update.
    - Private server deployments (such as Vigrid) are independent of GitHub Releases and require explicit authorization. For a deployment, use its current updater, retain the matched state backup when required, and record the installed revision and health result.
 

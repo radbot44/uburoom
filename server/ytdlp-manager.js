@@ -48,6 +48,22 @@ const MAX_SIG_BYTES = 64 * 1024;
 const MAX_BIN_BYTES = 128 * 1024 * 1024;
 const SAFE_TAG = /^[A-Za-z0-9._-]{1,64}$/;
 
+function parseYtDlpTag(tag) {
+  const match = /^(\d{4})\.(\d{2})\.(\d{2})(?:\.(\d+))?$/.exec(String(tag || '').trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] ? Number(match[4]) : 0];
+}
+
+function compareYtDlpTags(a, b) {
+  const pa = parseYtDlpTag(a);
+  const pb = parseYtDlpTag(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 4; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 const DIGEST_INFO_PREFIX = {
   8: {
     alg: 'sha256',
@@ -726,17 +742,17 @@ class YtDlpManager {
         expose: true,
       });
     }
-    const dirCheck = await this.writableManagedDirectory();
-    if (!dirCheck.writable) {
-      throw Object.assign(
-        new Error(`Cannot install managed yt-dlp (${dirCheck.reason}). Configure tools.yt_dlp or install on PATH.`),
-        { status: 503, expose: true },
-      );
-    }
-
     this.updating = true;
-    const jobStage = path.join(this.stagingDir, crypto.randomUUID());
+    let jobStage = '';
     try {
+      const dirCheck = await this.writableManagedDirectory();
+      if (!dirCheck.writable) {
+        throw Object.assign(
+          new Error(`Cannot install managed yt-dlp (${dirCheck.reason}). Configure tools.yt_dlp or install on PATH.`),
+          { status: 503, expose: true },
+        );
+      }
+      jobStage = path.join(this.stagingDir, crypto.randomUUID());
       await fsp.mkdir(jobStage, { recursive: true });
       const releaseRes = await this.fetch(this.releaseUrl, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'uburoom' },
@@ -747,6 +763,13 @@ class YtDlpManager {
       const tag = String(release?.tag_name || '').trim();
       if (!SAFE_TAG.test(tag)) {
         throw Object.assign(new Error('Invalid release version tag from upstream'), { status: 502, expose: true });
+      }
+      const currentTag = this.readStateSync()?.current?.tag;
+      if (currentTag && compareYtDlpTags(tag, currentTag) === -1) {
+        throw Object.assign(
+          new Error(`Refusing to downgrade yt-dlp from ${currentTag} to older release ${tag}; use rollback instead.`),
+          { status: 409, expose: true },
+        );
       }
       const assets = Array.isArray(release?.assets) ? release.assets : [];
       const sumsAsset = assets.find(a => a?.name === 'SHA2-256SUMS');
@@ -870,7 +893,7 @@ class YtDlpManager {
       };
     } finally {
       this.updating = false;
-      await fsp.rm(jobStage, { recursive: true, force: true }).catch(() => {});
+      if (jobStage) await fsp.rm(jobStage, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -884,29 +907,29 @@ class YtDlpManager {
         expose: true,
       });
     }
-    const state = this.readStateSync();
-    if (!state?.previous) {
-      throw Object.assign(new Error('No previous managed yt-dlp version is available for rollback.'), {
-        status: 404,
-        expose: true,
-      });
-    }
-    const check = this.verifyManagedEntrySync(state.previous);
-    if (!check.ok) {
-      throw Object.assign(new Error(`Previous managed yt-dlp is unusable: ${check.error}`), {
-        status: 409,
-        expose: true,
-      });
-    }
-    const smoke = await this.smokeTest(check.path);
-    if (!smoke.ok) {
-      throw Object.assign(new Error(`Previous managed yt-dlp failed verification: ${smoke.error || 'error'}`), {
-        status: 409,
-        expose: true,
-      });
-    }
     this.updating = true;
     try {
+      const state = this.readStateSync();
+      if (!state?.previous) {
+        throw Object.assign(new Error('No previous managed yt-dlp version is available for rollback.'), {
+          status: 404,
+          expose: true,
+        });
+      }
+      const check = this.verifyManagedEntrySync(state.previous);
+      if (!check.ok) {
+        throw Object.assign(new Error(`Previous managed yt-dlp is unusable: ${check.error}`), {
+          status: 409,
+          expose: true,
+        });
+      }
+      const smoke = await this.smokeTest(check.path);
+      if (!smoke.ok) {
+        throw Object.assign(new Error(`Previous managed yt-dlp failed verification: ${smoke.error || 'error'}`), {
+          status: 409,
+          expose: true,
+        });
+      }
       const nextState = { schema: 1, current: state.previous, previous: state.current || null };
       await this.writeStateAtomic(nextState);
       this.logger?.info?.('Tools', `Rolled back managed yt-dlp to ${nextState.current.version}`);

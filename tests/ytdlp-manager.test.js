@@ -101,6 +101,21 @@ test('bundled OpenPGP yt-dlp key parses with exact signing fingerprint and rejec
   assert.throws(() => parseOpenPgpPublicKey(armor, '0'.repeat(40)), /fingerprint mismatch/i);
 });
 
+test('bundled yt-dlp key verifies real 2026.11.23 SHA2-256SUMS.sig fixture and rejects single-byte tampering', () => {
+  const fixtureDir = path.join(__dirname, 'fixtures', 'ytdlp');
+  const sums = fs.readFileSync(path.join(fixtureDir, 'SHA2-256SUMS'));
+  const sig = fs.readFileSync(path.join(fixtureDir, 'SHA2-256SUMS.sig'));
+  assert.equal(verifyReleaseSignature(sums, sig), true);
+
+  const flippedSums = Buffer.from(sums);
+  flippedSums[0] ^= 0x01;
+  assert.equal(verifyReleaseSignature(flippedSums, sig), false);
+
+  const flippedSig = Buffer.from(sig);
+  flippedSig[flippedSig.length - 1] ^= 0x01;
+  assert.equal(verifyReleaseSignature(sums, flippedSig), false);
+});
+
 test('YtDlpManager resolution precedence, signature/hash verification, atomic swap, rollback, and busy tracking', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-ytdlp-mgr-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -233,11 +248,46 @@ test('YtDlpManager resolution precedence, signature/hash verification, atomic sw
   assert.equal(u2.rollbackAvailable, true);
   assert.equal(mgr.resolve().path, u2.path);
 
-  // Rollback back to v1
+  // Older release tag is refused with 409 (rollback stays the only way back)
+  currentRelease = makeRelease('2026.01.01', 'ytdlp-binary-v1');
+  await assert.rejects(
+    () => mgr.update(),
+    err => err.status === 409 && /downgrade/i.test(err.message),
+  );
+  assert.equal(mgr.resolve().path, u2.path);
+
+  // Concurrent update and rollback: one 409, consistent state.json
+  currentRelease = makeRelease('2026.02.01.1', 'ytdlp-binary-v2.1');
+  const [upRes, rbRes] = await Promise.allSettled([mgr.update(), mgr.rollback()]);
+  assert.equal(upRes.status, 'fulfilled');
+  assert.equal(rbRes.status, 'rejected');
+  assert.equal(rbRes.reason.status, 409);
+  assert.equal(mgr.updating, false);
+  const afterConcurrentUpdate = mgr.readStateSync();
+  assert.equal(afterConcurrentUpdate.current.tag, '2026.02.01.1');
+  assert.equal(afterConcurrentUpdate.previous.tag, '2026.02.01');
+  assert.equal(mgr.resolve().ok, true);
+
+  // Rollback back to v2
   const rb = await mgr.rollback();
   assert.equal(rb.rolledBack, true);
-  assert.equal(rb.version, '2026.01.01');
-  assert.equal(mgr.resolve().path, resolved1.path);
+  assert.equal(rb.version, '2026.02.01');
+  assert.equal(mgr.resolve().path, u2.path);
+
+  // Concurrent rollback and update (rollback starts first): update gets 409, consistent state.json
+  currentRelease = makeRelease('2026.03.01', 'ytdlp-binary-v3');
+  const [rbFirst, upSecond] = await Promise.allSettled([mgr.rollback(), mgr.update()]);
+  assert.equal(rbFirst.status, 'fulfilled');
+  assert.equal(upSecond.status, 'rejected');
+  assert.equal(upSecond.reason.status, 409);
+  assert.equal(mgr.updating, false);
+  const afterConcurrentRb = mgr.readStateSync();
+  assert.equal(afterConcurrentRb.current.tag, '2026.02.01.1');
+  assert.equal(mgr.resolve().ok, true);
+
+  // Rollback back to v2 for route check below
+  await mgr.rollback();
+  assert.equal(mgr.resolve().path, u2.path);
 
   // Operator HTTP routes /api/operator/tools/ytdlp*
   const { fixture } = require('./helpers/account-app');
@@ -252,7 +302,7 @@ test('YtDlpManager resolution precedence, signature/hash verification, atomic sw
     const st = await op.request('/api/operator/tools/ytdlp');
     assert.equal(st.status, 200);
     assert.equal(st.body.source, 'managed');
-    assert.equal(st.body.version, '2026.01.01');
+    assert.equal(st.body.version, '2026.02.01');
   }
   assert.ok(createApp);
   assert.ok(runDoctor);
