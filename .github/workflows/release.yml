@@ -216,7 +216,12 @@ jobs:
             "``$($env:SOURCE_NAME)`` is the GPLv3 corresponding source archive for the bundled binaries (not needed for installation)."
           ) -join "`n"
 
-          $args = @('release', 'create', $env:TAG, $env:INSTALLER, $env:BUNDLE, $env:SOURCE, '--draft', '--title', "uburoom $env:TAG", '--notes', $notes, '--generate-notes')
+          $manifest = Join-Path $env:RUNNER_TEMP 'uburoom-update.json'
+          @{ format = 1; version = $env:TAG.Substring(1); commit = (git rev-parse HEAD).Trim(); minimumVersion = '0.9.0' } |
+            ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM -LiteralPath $manifest
+          $hostUpdater = Join-Path $env:RUNNER_TEMP 'uburoom-update.js'
+          Copy-Item -LiteralPath 'scripts/update-host.js' -Destination $hostUpdater
+          $args = @('release', 'create', $env:TAG, $env:INSTALLER, $env:BUNDLE, $env:SOURCE, $manifest, $hostUpdater, '--draft', '--title', "uburoom $env:TAG", '--notes', $notes, '--generate-notes')
           if ($env:PRERELEASE -eq 'true') {
             $args += '--prerelease'
           }

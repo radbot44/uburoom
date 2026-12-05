@@ -12,6 +12,7 @@ const { startBot } = require('./discord');
 const { Logger } = require('./logger');
 const { configPath, loadConfig } = require('./config');
 const { startSetup, setupOptions, needsSetup } = require('./setup');
+const { pendingUpdate, clearPending, updateBuild } = require('./update-state');
 
 /** Listens, retrying briefly while the port is still being released (setup's listener just closed). */
 async function listen(server, port, host, retries) {
@@ -94,10 +95,25 @@ async function startServer(
     validateRestart: appOptions.validateRestart || validateRestart,
     onRestart: appOptions.onRestart || (() => requestRestart?.()),
     canRestart: appOptions.canRestart ?? (Boolean(process.send) || inProcessRestart),
+    canUpdate: Boolean(process.send && args.includes('--managed-windows-updates')),
   });
   try {
+    // The database lock is held now. Recheck in case an update started between config loading and open.
+    const update = configFile && pendingUpdate(configFile);
+    const activating = args.includes('--activate-update');
+    if (update && !activating && !update.record.armed)
+      throw new Error('An uburoom update is pending; resume it or restore the pre-update backup');
+    if (update) {
+      if (!update.record.prepared || update.record.restoring)
+        throw new Error('The update was interrupted while writing state; restore the pre-update backup');
+      const build = updateBuild();
+      if (update.record.build.version !== build.version || update.record.build.commit !== build.commit)
+        throw new Error('The running build does not match the pending update');
+    }
     await app.completeSetup();
     await listen(app.server, config.port, config.host, setupHandoff || retryListen ? 30 : 0);
+    // Synchronous after listen and before callbacks can serve a request or start a provider.
+    if (update) clearPending(configFile);
   } catch (error) {
     try {
       await app.close();
@@ -316,6 +332,16 @@ async function startWithSetup({ configFile, args = [], logger, setup = {}, signa
 
 async function run(args = process.argv.slice(2)) {
   const configFile = configPath(args);
+  const update = pendingUpdate(configFile);
+  if (update) {
+    if (!update.record.prepared || update.record.restoring)
+      throw new Error('The update was interrupted while writing state; restore the pre-update backup');
+    if (!update.record.armed && !args.includes('--activate-update'))
+      throw new Error('An uburoom update is pending; resume it or restore the pre-update backup');
+    const build = updateBuild();
+    if (update.record.build.version !== build.version || update.record.build.commit !== build.commit)
+      throw new Error('The running build does not match the pending update');
+  }
   // D1: setup only when the file is missing. A config that exists but is invalid fails as before.
   if (needsSetup(configFile)) {
     const { started } = await startWithSetup({ configFile, args });

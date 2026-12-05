@@ -380,6 +380,7 @@ function createApp(config, options = {}) {
           validateRestart: options.validateRestart,
           onRestart: options.onRestart,
           canRestart: options.canRestart ?? (Boolean(process.send) && Boolean(options.onRestart)),
+          canUpdate: options.canUpdate,
           ...sessions,
         }),
       },

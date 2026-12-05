@@ -60,6 +60,18 @@ GitHub Windows verification and packaging passed on the final tag. Downloaded in
 
 **C.** The Linux amd64 image pushed and pulled anonymously as `ghcr.io/radbot44/uburoom:0.10.0` with manifest `sha256:47a0cec480d12945a5bcf94915fa5227bb1a828ef91580deed1158ff0d0f1c95`. The [update test release](https://github.com/radbot44/uburoom/releases/tag/v0.10.0) includes the Compose file and matching source record. GitHub still returns `0.9.0` as the latest regular release.
 
+## Managed server updates
+
+**A/B, December 4.** On Windows, using the working tree based on `a40c766`, the full Node suite passed with `node --test --test-concurrency=4 --test-reporter=dot tests/*.test.js`. The first default-concurrency run reported Windows ACL, launcher timing, and build-identity failures. The updater now reads the target commit without inspecting working-tree changes during activation. The focused update, config, and backup suite passed 30 tests. The tray compiled with the Windows .NET Framework compiler, and `installer/uburoom.iss` compiled with Inno Setup 6.2.2.
+
+The update tests exercised a populated schema 20 to 21 migration, a comment-preserving YAML change, local sign-in, saved rooms, credential decryption with the original key, migration failure, an incomplete state replacement record, and restoration after a failed bind. A Docker Desktop Compose project upgraded from the published `0.10.0` image using the host command, with an isolated candidate image and fixture release metadata. The candidate started with its existing mounts, and sign-in, room state, config migration, and credential decryption passed. Injecting a Compose launch failure restored the original image and schema 20, and sign-in passed again. An isolated Git checkout cloned at `v0.10.0` passed upgrade and pre-activation rollback to the original checkout, including sign-in and staged-checkout cleanup.
+
+The Windows installer, portable ZIP, and portable first-upgrade command each updated a separate installation populated by `v0.10.0`. The tests used the tray launcher and locally built, digest-verified assets with fixture release metadata. Each update kept the original key and configuration path, migrated the database and YAML, and passed local sign-in. The installer test used a separate fixture application ID and ran Setup over the stopped fixture.
+
+An isolated operator browser check passed in Chrome and Firefox with fixture release metadata. The initial browser smoke run passed the room UI, queue, and Plex library runners in both browsers. Firefox timed out starting the Media controls runner and passed that runner in isolation.
+
+Release verification still needs the actual published manifest and Windows assets on the clean installer VM. Recovery from a physical power interruption remains a separate verification case.
+
 ## Server settings workspace
 
 

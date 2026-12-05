@@ -6,7 +6,7 @@ const { execFileSync } = require('node:child_process');
 
 const commitPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-function readBuildIdentity(appRoot = path.resolve(__dirname, '..')) {
+function readBuildIdentity(appRoot = path.resolve(__dirname, '..'), { inspectDirty = true, timeout = 1500 } = {}) {
   const { version } = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
   const unknown = { version, buildLabel: `v${version}` };
   const identity = (commit, dirty) => ({
@@ -19,7 +19,7 @@ function readBuildIdentity(appRoot = path.resolve(__dirname, '..')) {
   if (fs.existsSync(path.join(appRoot, '.git'))) {
     const git = (...args) =>
       execFileSync('git', ['-C', appRoot, ...args], {
-        timeout: 1500,
+        timeout,
         encoding: 'utf8',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -31,7 +31,7 @@ function readBuildIdentity(appRoot = path.resolve(__dirname, '..')) {
       };
       if (normalize(git('rev-parse', '--show-toplevel')) !== normalize(appRoot)) return unknown;
       const commit = git('rev-parse', '--verify', 'HEAD');
-      if (commitPattern.test(commit)) return identity(commit, git('status', '--porcelain').length > 0);
+      if (commitPattern.test(commit)) return identity(commit, inspectDirty && git('status', '--porcelain').length > 0);
     } catch {}
     return unknown;
   }

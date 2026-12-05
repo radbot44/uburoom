@@ -26,14 +26,20 @@ Follow custom paths even on Windows or Docker. Copy the entire stopped database 
 
 ## Install the update
 
-Download a backup ZIP first. Update when your rooms are empty, using the same installation method and OS account.
+Open **Server settings → System & backup → Check for updates** to see the installed version and the latest stable release. Review the release notes and update when your rooms are empty. Keep a private backup ZIP somewhere you can reach if the host fails.
+
+Managed updates start at the final `0.9.0` baseline and require a target release with an update manifest. The updater keeps a verified recovery copy beside the active config file and carries your database, settings, and original credential key forward. Before the new version serves requests, recovery can restore the matching pre-update state. After that point, restoring the backup discards later changes.
 
 | Installation | Update |
 | --- | --- |
-| Windows installer | Run the new installer over your existing installation. Setup asks the tray instance to quit before copying files. If it asks you to quit uburoom, choose **Quit uburoom** in the system tray and run the installer again. |
-| Windows portable ZIP | Quit uburoom. Extract the new ZIP to a separate folder and copy the stopped installation’s `config/` folder into it. Launch from the new folder under the same Windows account. Keep the key at its existing location. Check custom paths, including media paths that were relative to the old installation. |
-| Docker Compose | Keep the same Compose project and mounts. Change `image:` to the new version and run `docker compose up -d --pull always --no-build`. Source-build containers use the [Docker update instructions](docker.md#update-or-switch-an-existing-installation). |
-| Git checkout | Stop uburoom, fetch tags, select the target tag, and run `npm ci`. Start using the same configuration file and runtime paths. |
+| Windows installer | Choose **Install update** when offered. For the first upgrade from an older installer, run the new Setup over your installation using the same OS account. With the standard config path, Setup starts migrations after copying the new version. |
+| Windows portable ZIP | Choose **Install update** when offered in a tray-managed installation. For the first upgrade from an older portable ZIP, follow the steps below. |
+| Docker Compose | Download `uburoom-update.js` from the target release and run `node uburoom-update.js compose X.Y.Z` in the existing Compose project. It needs Node.js 22.13 or newer and the Compose CLI. Pass `--file path/to/compose.yml` for a different filename. |
+| Git checkout | Stop uburoom through your process manager and run `node scripts/update-host.js git X.Y.Z` in a clean checkout. Pass `--config path/to/config.yaml` for a custom config. Start through your usual process manager, then run `node scripts/update-host.js git-finish`. |
+
+For the first portable upgrade, extract the new ZIP next to the old installation. From the extracted bundle's target version directory, run `runtime\node\node.exe app\scripts\update-windows.js X.Y.Z "C:\path\to\old\config\config.yaml" --installation "C:\path\to\old"` as the same Windows user. Use the existing config path and installation folder. The updater switches versions in that folder and keeps your configuration where it is. Subsequent updates can start from Server settings when the tray is running.
+
+For the first Git upgrade from a release without `scripts/update-host.js`, run the target release's `uburoom-update.js` with the same arguments from that checkout. Source-build Docker installations can use the [Docker update instructions](docker.md#update-or-switch-an-existing-installation) and the target release's migration instructions.
 
 Sign in, reopen a saved room, and play something before putting the server back into use. If first-run setup appears unexpectedly, stop and check the configuration path. If startup reports an incompatible database, follow the target release’s migration instructions with the backup intact.
 
@@ -47,13 +53,15 @@ Copy media, uploaded library files and external certificates to the locations in
 
 ## Rollback
 
+For an interrupted managed Windows update, open the tray through its usual shortcut to run recovery. If you started a first portable upgrade from an extracted ZIP, run `runtime\node\node.exe app\scripts\update-windows.js recover --installation "C:\path\to\old"` from that ZIP's version directory. For Compose, run `node uburoom-update.js compose recover` from the same project, with the same `--file` if used. For Git, stop uburoom through your process manager, run `node scripts/update-host.js git-recover` in the checkout, and start through your process manager. If you used the downloaded script for the Git update, use it for recovery too.
+
 Stop the newer server and keep its files separately. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. For a ZIP, use first-run setup on a clean installation of the previous version and choose **Restore from a backup**. Check the destination paths first. The default Windows key is shared by installations under the same Windows user, and an absolute path in the archived settings still points to that location. Preserve the existing files if setup reports an occupied destination. For a manual backup, restore the matched files to their configured paths while the server is stopped.
 
 After startup, sign in with an existing account and check the saved settings, room, queue and playback position. A matched restore returns accounts, rooms, permissions and sign-in state to the moment of backup. Review later access changes, including revoked accounts and sign-outs, before inviting viewers back.
 
 ## Current storage contract
 
-This checkout expects SQLite schema **20** (expanding `watch_queue_entries.uploadState` with `'fetching'` alongside `'uploading'`, `'probing'`, `'failed'`, and `'interrupted'`, all recovered cleanly to `'interrupted'` across restarts). The local `v0.8.0` tag uses schema **15**. This checkout rejects that tag's database at startup and its backup ZIP in setup. Keep the matched version and backup for recovery. An upgrade from that baseline needs a reviewed forward path before it can be supported. Configurations that use `uburoom:<subject>` in operator identities also fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
+This checkout expects SQLite schema **21**. The update runner upgrades schema 20 from `0.9.0` and `0.10.0` by adding the audit retention index. It also writes `rooms.recovery_seconds: 60` when absent, matching the existing default. Ordinary startup requires the current schema. The local `v0.8.0` tag uses schema **15** and needs a matched version and backup for recovery. Configurations that use `uburoom:<subject>` in operator identities fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
 
 Optional `tools.yt_dlp` in `config.yaml` and managed `yt-dlp` storage (`<data_directory>/tools/yt-dlp/`) are independent of existing sources; file-only `uploads` sources keep working without `yt-dlp`, and `sources[].web_links.enabled` defaults to `false`.
 

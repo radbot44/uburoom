@@ -4,12 +4,11 @@ const path = require('node:path');
 const os = require('node:os');
 const { DatabaseSync } = require('node:sqlite');
 const { randomUUID } = require('node:crypto');
-const { SCHEMA_VERSION } = require('./storage');
+const { SCHEMA_VERSION, AUDIT_INDEX_SQL } = require('./storage');
 const { ensurePrivateDirectorySync } = require('./local-tls');
 
-// Baseline 11 is the first supported layout. Add only published forward steps;
-// private pre-release transfers never belong here. No migrations are needed yet.
-const MIGRATIONS = Object.freeze([]);
+// Schema 20 shipped in the first supported releases (0.9.0 and 0.10.0).
+const MIGRATIONS = Object.freeze([{ version: 21, up: db => db.exec(AUDIT_INDEX_SQL) }]);
 
 // Publish complete ownership records atomically. Holding the descriptor also
 // prevents accidental reuse of its inode while this process owns the lock.
@@ -107,26 +106,28 @@ function lockFile(file) {
     releaseRecovery();
   }
 }
+function migrationPlan(version) {
+  if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
+  if (version < 20) throw new Error('Unsupported pre-release database; review a manual state transfer before starting');
+  const pending = MIGRATIONS.filter(step => step.version > version);
+  if (
+    pending.length !== SCHEMA_VERSION - version ||
+    pending.some((step, index) => step.version !== version + index + 1)
+  )
+    throw new Error('Incomplete storage migration sequence');
+  return pending;
+}
+
 function runMigrations(db) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
-  if (version < 11) throw new Error('Unsupported pre-release database; review a manual state transfer before starting');
-  const pending = MIGRATIONS.filter(step => step.version > version);
-  if (!pending.length) {
-    if (version !== SCHEMA_VERSION)
-      throw new Error('Unsupported pre-release database; review a manual state transfer before starting');
-    return;
-  }
+  const pending = migrationPlan(version);
+  if (!pending.length) return;
   db.exec('BEGIN IMMEDIATE');
   try {
-    let current = version;
     for (const { version: next, up } of pending) {
-      if (next !== current + 1 || next > SCHEMA_VERSION) throw new Error('Invalid storage migration sequence');
       up(db);
       db.exec('PRAGMA user_version=' + next);
-      current = next;
     }
-    if (current !== SCHEMA_VERSION) throw new Error('Incomplete storage migration sequence');
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -142,14 +143,12 @@ function openDatabase(file, initializeSchema, authenticate = () => {}) {
   let db;
   try {
     db = new DatabaseSync(file || ':memory:');
-    // Validate the current baseline (or create an empty installation) before
-    // authentication. Published forward migrations must also wait for the key.
+    // Normal startup validates state. Upgrades are performed by the update runner.
     const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (version === 0 || version === SCHEMA_VERSION) initializeSchema(db);
-    else if (version < 11 || version > SCHEMA_VERSION) runMigrations(db);
-    authenticate(db);
-    runMigrations(db);
+    if (version !== 0 && migrationPlan(version).length)
+      throw new Error('Account database needs an update; run the uburoom update procedure for this installation');
     initializeSchema(db);
+    authenticate(db);
     // Lock contention fails quickly instead of stalling room ticks for seconds.
     db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=100;');
   } catch (error) {
@@ -176,4 +175,4 @@ function openDatabase(file, initializeSchema, authenticate = () => {}) {
   };
   return { db, close: () => finish(true), abort: () => finish(false) };
 }
-module.exports = { openDatabase, runMigrations };
+module.exports = { openDatabase, runMigrations, migrationPlan, lockFile };

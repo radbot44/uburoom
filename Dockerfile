@@ -36,6 +36,7 @@ COPY --chown=node:node web/ ./web/
 COPY --chown=node:node diagnostics/ ./diagnostics/
 COPY --chown=node:node assets/demo/ ./assets/demo/
 COPY --chown=node:node scripts/doctor.js ./scripts/doctor.js
+COPY --chown=node:node scripts/update-state.js ./scripts/update-state.js
 COPY --chown=node:node config.example.yaml LICENSE ./
 
 # Release builds supply the exact commit of the archived application sources.

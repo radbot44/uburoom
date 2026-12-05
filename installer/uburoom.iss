@@ -120,7 +120,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "uburoom"; Flags: deletevalue; Tasks: not autostart
 
 [Run]
-Filename: "{app}\uburoom-tray.exe"; Description: "Launch uburoom"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\versions\{#AppSlot}\runtime\node\node.exe"; Parameters: """{app}\versions\{#AppSlot}\app\scripts\update-windows.js"" bootstrap ""{app}\config\config.yaml"" ""{code:PreviousInstallSlot}"""; Flags: nowait runhidden; Check: ShouldBootstrapUpdate
+Filename: "{app}\uburoom-tray.exe"; Description: "Launch uburoom"; Flags: nowait postinstall skipifsilent; Check: ShouldLaunchNormally
 
 [Code]
 function StopRunningUburoom(const AppDir: String): Boolean;
@@ -148,6 +149,31 @@ end;
 
 var
   PreviousSlot: String;
+
+function ManagedUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/UBUROOMMANAGED') = 0 then
+      Result := True;
+end;
+
+function ShouldBootstrapUpdate: Boolean;
+begin
+  Result := (PreviousSlot <> '') and not ManagedUpdate and FileExists(ExpandConstant('{app}\config\config.yaml'));
+end;
+
+function ShouldLaunchNormally: Boolean;
+begin
+  Result := not ShouldBootstrapUpdate and not ManagedUpdate;
+end;
+
+function PreviousInstallSlot(Param: String): String;
+begin
+  Result := PreviousSlot;
+end;
 
 function ReadInstalledSlot(const AppDir: String): String;
 var
@@ -196,6 +222,11 @@ var
   AppDir: String;
 begin
   AppDir := ExpandConstant('{app}');
+  if not ManagedUpdate and FileExists(AddBackslash(AppDir) + 'update-recovery.json') then
+  begin
+    Result := 'Open uburoom from the Start menu to recover its pending update before running Setup again.';
+    Exit;
+  end;
   PreviousSlot := ReadInstalledSlot(AppDir);
   if (PreviousSlot <> '') and (CompareText(PreviousSlot, '{#AppSlot}') = 0) then
     PreviousSlot := '';
@@ -205,6 +236,9 @@ begin
     Result := ''
   else
     Result := 'Setup could not stop uburoom. Quit it from the system tray, then run Setup again.';
+  if (Result = '') and ShouldBootstrapUpdate then
+    if not FileCopy(AddBackslash(AppDir) + 'uburoom-tray.exe', AddBackslash(AppDir) + 'uburoom-tray.before-update.exe', False) then
+      Result := 'Setup could not save the previous launcher for rollback.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

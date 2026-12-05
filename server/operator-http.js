@@ -1,11 +1,15 @@
 'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { hash } = require('./core');
 const { isServerOperator } = require('./operator-policy');
 const { runningSettings } = require('./operator-settings');
 const { isAllowedBrowserOrigin } = require('./origins');
 const { bootId: defaultBootId } = require('./http/health');
 const { createBackupArchive } = require('./backup');
+const { findUpdate } = require('./update-release');
+const { version } = require('../package.json');
 
 function operatorHttp({
   config,
@@ -18,6 +22,7 @@ function operatorHttp({
   validateRestart,
   onRestart,
   canRestart = Boolean(process.send),
+  canUpdate = false,
   user,
   protectedPost,
   validIdentity,
@@ -28,6 +33,20 @@ function operatorHttp({
   json,
 }) {
   let restartState;
+  let offeredUpdate;
+  let updateProcess;
+  function roomActivity() {
+    let openRooms = 0;
+    let activeViewers = 0;
+    let anyPlaying = false;
+    for (const room of watch?.rooms?.values?.() || []) {
+      if (room.closed) continue;
+      openRooms++;
+      activeViewers += room.viewers?.size || 0;
+      if (room.playing || (room.media && !room.state?.paused)) anyPlaying = true;
+    }
+    return { openRooms, activeViewers, anyPlaying };
+  }
   // The settings this process is running with. Flush before the final checks, rather than deferring
   // the response: logout, account changes or operator removal during persistence must win.
   async function running(req, res, reply, value) {
@@ -52,6 +71,96 @@ function operatorHttp({
     return reply(200, result);
   }
   async function route(req, res, url, reply) {
+    if (req.method === 'GET' && url.pathname === '/api/operator/updates/status') {
+      await running(req, res, reply, () => ({ version, bootId, inProgress: !!updateProcess }));
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/operator/updates') {
+      await running(req, res, reply, async () => {
+        try {
+          offeredUpdate = await findUpdate();
+          const { kind, managed, installer, portable, commit, ...details } = offeredUpdate;
+          const canInstall = canUpdate && !!portable && (kind === 'portable' || (kind === 'installer' && !!installer));
+          return { ...details, kind, managed, canInstall, bootId, ...roomActivity() };
+        } catch {
+          return { installed: version, error: 'Could not check for updates. Try again later.' };
+        }
+      });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/operator/updates/install') {
+      const login = await protectedPost(req);
+      const current = () =>
+        !!login &&
+        logins.get(hash(cookies(req)[COOKIES.session] || '')) === login &&
+        validIdentity(login) &&
+        (login.expires === null || login.expires > Date.now()) &&
+        isServerOperator(registry, config, login.userId);
+      if (!current()) {
+        reply(403, { error: 'Server operator and valid request proof required' });
+        return true;
+      }
+      const selection = await body(req);
+      await registry.flush();
+      if (
+        !current() ||
+        !isAllowedBrowserOrigin(config, req.headers.origin, req) ||
+        req.headers['x-csrf-token'] !== login.csrf ||
+        (login.oauth && login.oauth.expires <= Date.now())
+      ) {
+        reply(403, { error: 'Operator authorization changed' });
+        return true;
+      }
+      const update = offeredUpdate;
+      if (
+        !canUpdate ||
+        !config.configFile ||
+        !update?.managed ||
+        !update.portable ||
+        !['portable', 'installer'].includes(update.kind) ||
+        (update.kind === 'installer' && !update.installer) ||
+        selection?.version !== update.target ||
+        selection?.confirm !== true ||
+        updateProcess ||
+        restartState
+      ) {
+        reply(409, { error: 'This update is unavailable or another server operation is in progress' });
+        return true;
+      }
+      const log = fs.openSync(path.join(config.dataDirectory, 'update.log'), 'a', 0o600);
+      try {
+        registry.audit(login.userId, 'operator-update-requested', {
+          target: update.target,
+          installKind: update.kind,
+          ...roomActivity(),
+        });
+        const child = spawn(
+          process.execPath,
+          [path.resolve(__dirname, '../scripts/update-windows.js'), update.target, config.configFile],
+          {
+            detached: true,
+            stdio: ['ignore', log, log],
+            windowsHide: true,
+          },
+        );
+        updateProcess = child;
+        child.once('exit', () => {
+          updateProcess = undefined;
+        });
+        await new Promise((resolve, reject) => {
+          child.once('spawn', resolve);
+          child.once('error', reject);
+        });
+        child.unref();
+        reply(202, { ok: true });
+      } catch {
+        updateProcess = undefined;
+        reply(500, { error: 'Could not start the Windows updater' });
+      } finally {
+        fs.closeSync(log);
+      }
+      return true;
+    }
     if (req.method === 'GET' && url.pathname === '/api/operator/settings') {
       await running(req, res, reply, () => runningSettings(config, { canRestart }));
       return true;
@@ -170,6 +279,10 @@ function operatorHttp({
         reply(503, { error: 'Restart is unavailable in this server instance' });
         return true;
       }
+      if (updateProcess) {
+        reply(409, { error: 'An update is already in progress' });
+        return true;
+      }
       if (typeof validateRestart === 'function') {
         try {
           validateRestart();
@@ -182,18 +295,6 @@ function operatorHttp({
           return true;
         }
       }
-      const activity = () => {
-        let openRooms = 0;
-        let activeViewers = 0;
-        let anyPlaying = false;
-        for (const room of watch?.rooms?.values?.() || []) {
-          if (room.closed) continue;
-          openRooms++;
-          activeViewers += room.viewers?.size || 0;
-          if (room.playing || (room.media && !room.state?.paused)) anyPlaying = true;
-        }
-        return { openRooms, activeViewers, anyPlaying };
-      };
       const confirmActive = data.confirmActive === true;
       const needsConfirmation = snapshot => !confirmActive && (snapshot.activeViewers > 0 || snapshot.anyPlaying);
       const askToConfirm = ({ openRooms, activeViewers }) =>
@@ -209,7 +310,7 @@ function operatorHttp({
         else reply(409, { error: 'A restart request is already being checked. Try again shortly.' });
         return true;
       }
-      const before = activity();
+      const before = roomActivity();
       if (needsConfirmation(before)) {
         askToConfirm(before);
         return true;
@@ -240,7 +341,7 @@ function operatorHttp({
       }
       // A viewer may have joined while the request audit was being persisted. Check
       // again at the final decision boundary, without awaiting any more work.
-      const after = activity();
+      const after = roomActivity();
       if (needsConfirmation(after)) {
         restartState = undefined;
         askToConfirm(after);

@@ -17,6 +17,7 @@
 !assets/demo/**
 !scripts/
 !scripts/doctor.js
+!scripts/update-state.js
 .env*
 **/.env*
 **/personal/
@@ -30,3 +31,5 @@
 **/*.db
 config.yaml
 **/*.log
+**/*.update-pending
+**/*.update-backups/

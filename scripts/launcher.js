@@ -319,12 +319,18 @@ function runLauncher(baseDir = path.resolve(__dirname, '..'), args = process.arg
       return;
     }
     sendTrayStatus('starting');
-    child = spawn(target.nodeExe, ['--no-warnings=ExperimentalWarning', target.indexJs, ...target.childArgs], {
-      cwd: target.appDir,
-      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-      env: target.env,
-      windowsHide: Boolean(target.trayPipe),
-    });
+    const updateArgs =
+      process.platform === 'win32' && target.trayPipe && target.slot ? ['--managed-windows-updates'] : [];
+    child = spawn(
+      target.nodeExe,
+      ['--no-warnings=ExperimentalWarning', target.indexJs, ...target.childArgs, ...updateArgs],
+      {
+        cwd: target.appDir,
+        stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+        env: target.env,
+        windowsHide: Boolean(target.trayPipe),
+      },
+    );
     child.on('message', message => {
       if (!message || typeof message !== 'object') return;
       if (message.type === 'uburoom:setup-ready' && typeof message.url === 'string') {

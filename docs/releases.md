@@ -50,7 +50,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      ```powershell
      git diff <last-published-tag>..HEAD -- server/storage.js config.example.yaml docs/upgrading.md docs/wire-protocol.md
      ```
-   - Confirm [upgrading.md](upgrading.md) matches the current `SCHEMA_VERSION` in `server/storage.js`, and note any SQLite schema bump (currently non-auto-migrating pre-1.0) or config schema bump (`# Config schema ...` in `config.example.yaml`) for the release notes.
+   - Confirm [upgrading.md](upgrading.md) matches `SCHEMA_VERSION` in `server/storage.js`. Rehearse explicit SQLite and config migrations from the supported baseline, and note them in the release notes. Review the minimum supported version in the update manifest when changing the upgrade path.
 
 2. **Check bundled and Docker FFmpeg security currency.**
    - Check that the bundled Windows FFmpeg (`scripts/standalone-dependencies.json`) and the Docker image's Debian FFmpeg package are current on security fixes before cutting the release.
@@ -167,6 +167,8 @@ The draft release workflow (`.github/workflows/release.yml`) builds three Window
 1. `uburoom-<slot>-setup.exe` — per-user Inno Setup installer compiled from `installer/uburoom.iss` (installs to `%LOCALAPPDATA%\Programs\uburoom` with `PrivilegesRequired=lowest`, preserves `config\` and `%LOCALAPPDATA%\uburoom\credentials.key`).
 2. `uburoom-<slot>-win-x64.zip` — portable standalone bundle containing `uburoom-tray.exe`, `start-uburoom.bat`, `doctor.bat`, and the versioned slot (`versions/<slot>/`).
 3. `uburoom-gpl-source-<slot>.zip` — GPLv3 Corresponding Source archive for uburoom and its bundled Node.js/FFmpeg binaries.
+
+The draft also includes `uburoom-update.json` with the release commit and minimum supported version, and the standalone `uburoom-update.js` command for Compose and older Git checkouts. Update discovery uses GitHub's asset digests for the manifest and Windows downloads. Verify the Compose image identifies the same commit before offering that path in release notes.
 
 Local builds can also compile the installer when Inno Setup 6 (`ISCC.exe`) is installed:
 

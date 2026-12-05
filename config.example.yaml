@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zl
+# Config schema v2zm
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #

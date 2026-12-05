@@ -546,6 +546,103 @@ function mount({ request, trigger, getCsrf }) {
     });
   }
   const backupPanel = settingsPanel(panels.backup, 'Move or upgrade this server');
+  const updateActions = node('div', backupPanel, null, 'server-backup-actions');
+  const checkUpdate = node('button', updateActions, 'Check for updates', 'quiet');
+  checkUpdate.type = 'button';
+  const releaseNotes = node('a', updateActions, 'Release notes');
+  releaseNotes.hidden = true;
+  releaseNotes.target = '_blank';
+  releaseNotes.rel = 'noopener noreferrer';
+  const applyUpdate = node('button', updateActions, 'Install update', 'primary');
+  applyUpdate.type = 'button';
+  applyUpdate.hidden = true;
+  const updateStatus = node('p', backupPanel, null, 'hint server-settings-status');
+  updateStatus.setAttribute('role', 'status');
+  const updateDetails = node('div', backupPanel);
+  let updateOffer;
+  checkUpdate.addEventListener('click', async () => {
+    checkUpdate.disabled = true;
+    applyUpdate.hidden = releaseNotes.hidden = true;
+    updateDetails.replaceChildren();
+    updateStatus.textContent = 'Checking for updates…';
+    try {
+      const result = await request('/api/operator/updates');
+      if (result.error) throw new Error(result.error);
+      updateOffer = result;
+      releaseNotes.href = result.notes;
+      releaseNotes.hidden = false;
+      updateStatus.textContent = result.available
+        ? `Installed ${result.installed}. Version ${result.target} is available.`
+        : `Installed ${result.installed}. Latest stable release ${result.target}.`;
+      if (!result.available) return;
+      applyUpdate.hidden = !result.canInstall;
+      if (!result.managed || result.canInstall) return;
+      if (result.kind === 'compose' || result.kind === 'git') {
+        const command =
+          result.kind === 'compose'
+            ? `node uburoom-update.js compose ${result.target}`
+            : `node scripts/update-host.js git ${result.target}`;
+        node(
+          'p',
+          updateDetails,
+          result.kind === 'compose'
+            ? `Run from the Compose project on the host with uburoom-update.js from the release. Image ${result.image}.`
+            : 'Run from the uburoom checkout on the server host.',
+          'hint',
+        );
+        node('code', updateDetails, command);
+        const copy = node('button', updateDetails, 'Copy update command', 'quiet');
+        copy.type = 'button';
+        copy.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(command);
+            copy.textContent = 'Copied';
+          } catch {
+            copy.textContent = 'Select and copy the command';
+          }
+        });
+      } else node('p', updateDetails, 'Open the release notes to continue on the server PC.', 'hint');
+    } catch (error) {
+      updateStatus.textContent = error.message || 'Could not check for updates.';
+    } finally {
+      checkUpdate.disabled = false;
+    }
+  });
+  applyUpdate.addEventListener('click', async () => {
+    const offer = updateOffer;
+    if (dirty()) {
+      updateStatus.textContent = 'Save or discard your settings edits before updating.';
+      return;
+    }
+    const viewers = offer.activeViewers ? ` Viewers in rooms when checked: ${offer.activeViewers}.` : '';
+    if (!window.confirm(`Install uburoom ${offer.target}? The server will restart and interrupt viewing.${viewers}`))
+      return;
+    checkUpdate.disabled = applyUpdate.disabled = true;
+    updateStatus.textContent = 'Preparing update…';
+    try {
+      await request('/api/operator/updates/install', { version: offer.target, confirm: true });
+      for (let check = 0; check < 150 && dialog.open; check++) {
+        await new Promise(resolve => setTimeout(resolve, 4000));
+        const status = await request('/api/operator/updates/status').catch(() => null);
+        if (!status || status.inProgress) continue;
+        if (status.version === offer.target) {
+          updateStatus.textContent = `Installed uburoom ${offer.target}. Reload this page to use the updated server.`;
+          applyUpdate.hidden = true;
+          return;
+        }
+        updateStatus.textContent =
+          status.bootId !== offer.bootId
+            ? `The server returned on version ${status.version}. Check update.log on the server PC.`
+            : 'The update could not start. Check update.log on the server PC.';
+        return;
+      }
+      updateStatus.textContent = 'Update status is unavailable. Check the tray on the server PC.';
+    } catch (error) {
+      updateStatus.textContent = error.message || 'Could not start the update.';
+    } finally {
+      checkUpdate.disabled = applyUpdate.disabled = false;
+    }
+  });
   node(
     'p',
     backupPanel,

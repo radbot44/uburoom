@@ -626,7 +626,7 @@ namespace UburoomTray
             return uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
         }
 
-        private static string QuoteArg(string value)
+        internal static string QuoteArg(string value)
         {
             if (value == null)
             {
@@ -1672,6 +1672,44 @@ namespace UburoomTray
             if (options.QuitRunning)
             {
                 return SignalQuitAndWait(mutexName, quitName);
+            }
+
+            string recovery = Path.Combine(options.PortableRoot, "update-recovery.json");
+            if (File.Exists(recovery) && !options.ForwardedArgs.Contains("--update-launch"))
+            {
+                try
+                {
+                    Dictionary<string, string> record = SimpleJson.ParseFlatObject(File.ReadAllText(recovery));
+                    string previous;
+                    if (!record.TryGetValue("previous", out previous) || string.IsNullOrEmpty(previous) ||
+                        previous == "." || previous == ".." || previous.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    {
+                        throw new InvalidDataException("Invalid previous update slot.");
+                    }
+                    string slot = Path.Combine(options.PortableRoot, "versions", previous);
+                    if (!File.Exists(Path.Combine(slot, "app", "scripts", "update-windows.js")))
+                    {
+                        string installed;
+                        if (!record.TryGetValue("target", out installed) || string.IsNullOrEmpty(installed) ||
+                            installed == "." || installed == ".." || installed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        {
+                            throw new InvalidDataException("Invalid installed update slot.");
+                        }
+                        slot = Path.Combine(options.PortableRoot, "versions", installed);
+                    }
+                    ProcessStartInfo recover = new ProcessStartInfo(Path.Combine(slot, "runtime", "node", "node.exe"),
+                        TrayApplicationContext.QuoteArg(Path.Combine(slot, "app", "scripts", "update-windows.js")) + " recover");
+                    recover.UseShellExecute = false;
+                    recover.CreateNoWindow = true;
+                    recover.WorkingDirectory = options.PortableRoot;
+                    using (Process helper = Process.Start(recover)) { }
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show("uburoom could not resume update recovery. " + error.Message, "uburoom", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
             }
 
             bool createdNew;

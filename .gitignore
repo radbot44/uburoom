@@ -50,3 +50,7 @@ desktop.ini
 /personal/
 /local-notes/
 /reference/
+*.update-pending
+*.update-backups/
+.git-uburoom-update.json
+*.uburoom-update/

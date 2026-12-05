@@ -3,7 +3,8 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 20;
+const SCHEMA_VERSION = 21;
+const AUDIT_INDEX_SQL = 'CREATE INDEX audit_at_id ON audit(at DESC,id DESC)';
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
   identities: ['provider', 'subject', 'userId', 'name', 'verified', 'assigned'],
@@ -222,6 +223,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     ${LOCAL_ACCOUNTS_SQL}
     CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
     CREATE TABLE audit(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,detail TEXT NOT NULL);
+    ${AUDIT_INDEX_SQL};
     CREATE TABLE browser_logins(id TEXT PRIMARY KEY,record TEXT NOT NULL);
     CREATE TABLE playback_history(id TEXT PRIMARY KEY,userId TEXT NOT NULL,at INTEGER NOT NULL,record TEXT NOT NULL);
     CREATE INDEX playback_history_user ON playback_history(userId,at);
@@ -306,6 +308,7 @@ module.exports = {
   loginStore,
   initializeSchema,
   SCHEMA_VERSION,
+  AUDIT_INDEX_SQL,
   COLUMNS,
   INVITE_SQL,
   EVENTS_SQL,

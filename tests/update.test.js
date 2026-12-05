@@ -1,0 +1,192 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { DatabaseSync } = require('node:sqlite');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { createHash } = require('node:crypto');
+const { loadConfig } = require('../server/config');
+const { credentialVault } = require('../server/accounts');
+const { createApp } = require('../server/app');
+const { planUpdate, pendingUpdate, prepareUpdate, rollbackUpdate, updateBuild } = require('../server/update-state');
+const { findUpdate } = require('../server/update-release');
+
+async function populated(t, port) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-update-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'config.yaml');
+  const source = `# Keep this comment\nserver:\n  listen: http-proxy\n  trusted_proxies: ['127.0.0.1']\n  host: 127.0.0.1\n  port: ${port}\n  public_url: https://localhost:${port}\naccess:\n  discord_server: false\n  accounts: true\noperator:\n  identities: ['local:fixture-account']\nstorage:\n  credential_key_file: fixture.key\nrooms:\n  max_saved: 14 # Keep this choice\n`;
+  fs.writeFileSync(file, source);
+  const config = loadConfig(file, []);
+  const key = Buffer.alloc(32, 43);
+  fs.writeFileSync(config.credentialKeyFile, key);
+  const app = createApp(config);
+  const { userId } = await app.localAccounts.createFirst({
+    username: 'operator',
+    name: 'Alice',
+    password: 'fixture operator password',
+    subject: 'fixture-account',
+  });
+  const room = await app.watch.roomState.store.create(userId, { name: 'Saved room', visibility: 'private' });
+  app.registry.credential('plex', 'fixture-source', { token: 'encrypted-fixture' });
+  app.registry.db.exec('DROP INDEX audit_at_id; PRAGMA user_version=20;');
+  await app.close();
+  return { config, file, source, userId, room, key };
+}
+
+function verifyState(fixture, version) {
+  const { config, userId, room, key } = fixture;
+  const db = new DatabaseSync(config.accountFile, { readOnly: true });
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, version);
+    assert.equal(db.prepare('SELECT name FROM users WHERE id=?').get(userId).name, 'Alice');
+    assert.equal(db.prepare('SELECT name FROM watch_rooms WHERE id=?').get(room.id).name, 'Saved room');
+    const credential = db.prepare('SELECT value FROM credentials').get();
+    assert.equal(credentialVault(key).open(JSON.parse(credential.value)).token, 'encrypted-fixture');
+    assert.deepEqual(fs.readFileSync(config.credentialKeyFile), key);
+  } finally {
+    db.close();
+  }
+}
+
+const entry = path.join(__dirname, '..', 'server', 'index.js');
+const stateCli = path.join(__dirname, '..', 'scripts', 'update-state.js');
+
+test('explicit update migrates populated schema 20 and activates only after listening', async t => {
+  const port = 0;
+  // Load config using a valid port and then verify the real process using its readiness IPC.
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(port, '127.0.0.1', resolve));
+  const targetPort = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const fixture = await populated(t, targetPort);
+  assert.equal(planUpdate(fixture.file).pending.length, 1);
+  assert.match(
+    spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
+    /needs an update/,
+  );
+  const backup = prepareUpdate(fixture.file, updateBuild());
+  assert.ok(fs.existsSync(path.join(backup, 'accounts.sqlite')));
+  verifyState(fixture, 21);
+  const migrated = fs.readFileSync(fixture.file, 'utf8');
+  assert.match(migrated, /# Keep this comment/);
+  assert.match(migrated, /max_saved: 14 # Keep this choice/);
+  assert.match(migrated, /recovery_seconds: 60/);
+  const child = spawn(process.execPath, [entry, '--config', fixture.file, '--activate-update'], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  const exited = once(child, 'exit');
+  try {
+    const message = await Promise.race([
+      once(child, 'message').then(([value]) => value),
+      exited.then(() => assert.fail(stderr)),
+    ]);
+    assert.equal(message.type, 'uburoom:server-ready');
+    assert.equal(pendingUpdate(fixture.file), null);
+    assert.equal(rollbackUpdate(fixture.file), false);
+    const response = await fetch(`http://127.0.0.1:${targetPort}/api/local-accounts/sign-in`, {
+      method: 'POST',
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': `localhost:${targetPort}`,
+        'content-type': 'application/json',
+        origin: fixture.config.publicUrl,
+      },
+      body: JSON.stringify({ username: 'operator', password: 'fixture operator password' }),
+    });
+    assert.equal(response.status, 200, await response.text());
+  } finally {
+    if (child.exitCode === null) {
+      child.send({ type: 'uburoom:shutdown' });
+      await exited;
+    }
+  }
+});
+
+test('failed migration leaves live state untouched and an interrupted or failed launch can restore it', async t => {
+  const busy = net.createServer();
+  await new Promise(resolve => busy.listen(0, '127.0.0.1', resolve));
+  t.after(() => busy.close());
+  const fixture = await populated(t, busy.address().port);
+  const db = new DatabaseSync(fixture.config.accountFile);
+  db.exec('CREATE INDEX audit_at_id ON audit(id);');
+  db.close();
+  assert.throws(() => prepareUpdate(fixture.file, updateBuild()), /index audit_at_id already exists/);
+  assert.equal(pendingUpdate(fixture.file), null);
+  assert.equal(fs.readFileSync(fixture.file, 'utf8'), fixture.source);
+  verifyState(fixture, 20);
+  const cleaned = new DatabaseSync(fixture.config.accountFile);
+  cleaned.exec('DROP INDEX audit_at_id;');
+  cleaned.close();
+  prepareUpdate(fixture.file, updateBuild());
+  assert.match(
+    spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8' }).stderr,
+    /update is pending/,
+  );
+  const pending = pendingUpdate(fixture.file);
+  const receipt = path.join(pending.directory, 'recovery.json');
+  const completedPreparation = fs.readFileSync(receipt);
+  fs.writeFileSync(receipt, JSON.stringify({ ...pending.record, prepared: false }));
+  const interrupted = spawnSync(process.execPath, [entry, '--config', fixture.file, '--activate-update'], {
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  assert.equal(interrupted.status, 1, interrupted.stderr);
+  assert.match(interrupted.stderr, /interrupted while writing state/);
+  fs.writeFileSync(receipt, completedPreparation);
+  const startup = spawnSync(process.execPath, [entry, '--config', fixture.file, '--activate-update'], {
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  assert.equal(startup.status, 1, startup.stderr);
+  assert.match(startup.stderr, /EADDRINUSE/);
+  assert.ok(pendingUpdate(fixture.file));
+  const recovery = spawnSync(process.execPath, [stateCli, 'rollback', '--config', fixture.file], { encoding: 'utf8' });
+  assert.equal(recovery.status, 0, recovery.stderr);
+  assert.deepEqual(JSON.parse(recovery.stdout), { restored: true });
+  assert.equal(fs.readFileSync(fixture.file, 'utf8'), fixture.source);
+  verifyState(fixture, 20);
+});
+
+test('update discovery only exposes managed artifacts matching the verified release', async () => {
+  const tag = 'v0.11.0';
+  const root = `https://github.com/radbot44/uburoom/releases/download/${tag}`;
+  const commit = 'a'.repeat(40);
+  const manifest = JSON.stringify({ format: 1, version: '0.11.0', commit, minimumVersion: '0.9.0' });
+  const release = {
+    tag_name: tag,
+    assets: [
+      {
+        name: 'uburoom-update.json',
+        browser_download_url: `${root}/uburoom-update.json`,
+        size: Buffer.byteLength(manifest),
+        digest: `sha256:${createHash('sha256').update(manifest).digest('hex')}`,
+      },
+      {
+        name: 'uburoom-0.11.0-gaaaaaaa-setup.exe',
+        browser_download_url: 'https://example.com/setup.exe',
+        size: 1,
+        digest: `sha256:${'0'.repeat(64)}`,
+      },
+    ],
+  };
+  const request = async url =>
+    url === `${root}/uburoom-update.json` ? new Response(manifest) : Response.json(release);
+  const result = await findUpdate({ request, installed: '0.10.0', kind: 'installer' });
+  assert.equal(result.managed, true);
+  assert.equal(result.commit, commit);
+  assert.equal(result.installer, null);
+  assert.equal((await findUpdate({ request, installed: '0.8.0' })).managed, false);
+  assert.equal((await findUpdate({ request, installed: '0.11.0' })).available, false);
+  release.assets[0].digest = `sha256:${'0'.repeat(64)}`;
+  await assert.rejects(findUpdate({ request, installed: '0.10.0' }), /verification failed/);
+});
