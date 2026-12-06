@@ -898,6 +898,9 @@ async function main(name) {
     await until(context, 'document.querySelector(".library-count").textContent==="0 items"', 'explicit retry');
     await evaluate(context, 'search.value="";search.dispatchEvent(new Event("input"))');
     await until(context, 'document.querySelectorAll(".library-tile").length===48', 'library after retry');
+    const firstPageOrder =
+      '[...document.querySelectorAll(".library-tile")].slice(0,48).map(n=>n.dataset.item).join(",")';
+    const titleOrder = await evaluate(context, firstPageOrder);
     await evaluate(
       context,
       'document.getElementById("library-sort").value="random";document.getElementById("library-sort").dispatchEvent(new Event("change"))',
@@ -907,10 +910,7 @@ async function main(name) {
       'document.querySelectorAll(".library-tile").length===48 && document.getElementById("library-direction").title==="Shuffle again"',
       'Random sort',
     );
-    const randomOrder = await evaluate(
-      context,
-      '[...document.querySelectorAll(".library-tile")].map(n=>n.dataset.item).join(",")',
-    );
+    const randomOrder = await evaluate(context, firstPageOrder);
     await evaluate(context, 'document.querySelector(".library-sentinel").scrollIntoView({block:"end"})');
     await until(context, 'document.querySelectorAll(".library-tile").length>=96', 'Random next page');
     assert.equal(
@@ -928,16 +928,17 @@ async function main(name) {
       true,
     );
     await evaluate(context, 'document.getElementById("library-direction").click()');
-    await until(context, 'document.querySelectorAll(".library-tile").length===48', 'Shuffle again');
-    assert.notEqual(
-      await evaluate(context, '[...document.querySelectorAll(".library-tile")].map(n=>n.dataset.item).join(",")'),
-      randomOrder,
+    // The observer can load the next page before the browser driver sees the first one.
+    await until(
+      context,
+      `document.querySelectorAll('.library-tile').length >= 48 && ${firstPageOrder} !== ${JSON.stringify(randomOrder)}`,
+      'Shuffle again',
     );
     await evaluate(
       context,
       'document.getElementById("library-sort").value="title";document.getElementById("library-sort").dispatchEvent(new Event("change"))',
     );
-    await until(context, 'document.querySelectorAll(".library-tile").length===48', 'Title sort restored');
+    await until(context, `${firstPageOrder} === ${JSON.stringify(titleOrder)}`, 'Title sort restored');
     await evaluate(context, 'document.getElementById("library-home").click()');
     assert.equal(
       await evaluate(
