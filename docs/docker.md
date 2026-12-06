@@ -73,14 +73,16 @@ chmod 700 config secrets
 
 ## Update or switch an existing installation
 
-Read the target release notes and download a backup ZIP. Keep `compose.yml` and your existing volume or host-folder mounts (`uburoom_config`/`uburoom_secrets` or `./config`/`./secrets`) together. Set `image:` to the target release tag, keep any custom port and mount mappings, then run:
+Read the target release notes and download a backup ZIP. Keep your existing Compose file and persistent mounts. A 0.9.0 installation uses `./config:/config` and `./secrets:/var/lib/uburoom`. The named volumes in the current download are for fresh installations.
+
+For releases that include `uburoom-update.js`, use the [managed Compose update](upgrading.md#install-the-update) from your existing project directory. It runs the required schema and configuration migrations and preserves the mounts.
+
+For a release whose notes allow a manual image change, set `image:` to the target release tag, keep any custom port and mount mappings, then run:
 
 ```sh
 docker compose up -d --pull always --no-build
 docker compose ps
 ```
-
-For releases that include `uburoom-update.js`, follow the [managed Compose update steps](upgrading.md#install-the-update) instead so schema and configuration migrations run automatically.
 
 For a host switching from a source build, stop the old Compose project from its original directory first. Use the new Compose file in that same directory, with the same service name and existing host mount paths (`./config:/config` and `./secrets:/var/lib/uburoom`). Carry over any additional media mounts or host mappings before starting. When both Compose filenames are present, use `docker compose -f compose.yml` explicitly. Check that you can sign in and reopen a saved room. For rollback and backups tied to a database version, follow the [upgrade guide](upgrading.md).
 

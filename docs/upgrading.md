@@ -6,6 +6,8 @@ Before changing versions, read the [release notes](https://github.com/radbot44/u
 
 For the **0.10.0 update test**, install over 0.9.0 with your normal installation method. Both versions use SQLite schema 20 and config example v2zl. Back up before updating. Returning to 0.9.0 with the same state was also tested for this pair. [Upgrade rehearsal](testing.md#090-to-0100-upgrade-rehearsal)
 
+For **0.11.0**, use the managed update or run the new Windows installer over the existing installation. The update migrates SQLite schema 20 to 21. To return to 0.9.0 or 0.10.0, restore the matched pre-update backup with that version. Keep the original credential key with the backup.
+
 ## Retaining state
 
 As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. On v0.8.0 the first button is labeled **Download backup**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
@@ -34,7 +36,7 @@ Managed updates start at the final `0.9.0` baseline and require a target release
 | --- | --- |
 | Windows installer | Choose **Install update** when offered. For the first upgrade from an older installer, run the new Setup over your installation using the same OS account. With the standard config path, Setup starts migrations after copying the new version. |
 | Windows portable ZIP | Choose **Install update** when offered in a tray-managed installation. For the first upgrade from an older portable ZIP, follow the steps below. |
-| Docker Compose | Download `uburoom-update.js` from the target release and run `node uburoom-update.js compose X.Y.Z` in the existing Compose project. It needs Node.js 22.13 or newer and the Compose CLI. Pass `--file path/to/compose.yml` for a different filename. |
+| Docker Compose | Download `uburoom-update.js` from the target release and run `node uburoom-update.js compose X.Y.Z` in the existing Compose project. Keep the current Compose file and its mounts. In a 0.9.0 project, this preserves `./config:/config` and `./secrets:/var/lib/uburoom`. It needs Node.js 22.13 or newer and the Compose CLI. Pass `--file path/to/compose.yml` for a different filename. |
 | Git checkout | Stop uburoom through your process manager and run `node scripts/update-host.js git X.Y.Z` in a clean checkout. Pass `--config path/to/config.yaml` for a custom config. Start through your usual process manager, then run `node scripts/update-host.js git-finish`. |
 
 For the first portable upgrade, extract the new ZIP next to the old installation. From the extracted bundle's target version directory, run `runtime\node\node.exe app\scripts\update-windows.js X.Y.Z "C:\path\to\old\config\config.yaml" --installation "C:\path\to\old"` as the same Windows user. Use the existing config path and installation folder. The updater switches versions in that folder and keeps your configuration where it is. Subsequent updates can start from Server settings when the tray is running.
