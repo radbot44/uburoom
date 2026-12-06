@@ -19,6 +19,7 @@
     "smoke:uploads": "node scripts/room-upload-smoke.js",
     "sync:bench": "node scripts/sync-bench.js",
     "demo": "node scripts/watch-demo.js",
+    "ui:capture": "node scripts/ui-capture.js",
     "build:player": "node scripts/build-player-vendor.js && node scripts/build-subtitle-vendor.js",
     "format": "prettier --write server shared web scripts tests",
     "format:check": "prettier --check server shared web scripts tests",
