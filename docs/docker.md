@@ -1,6 +1,6 @@
 # Running uburoom in Docker
 
-On Linux amd64, use the versioned Docker image from GitHub Container Registry. The release provides a [ready-to-use Compose file](https://github.com/radbot44/uburoom/releases/download/v0.9.0/compose.yml) and [matching source record](https://github.com/radbot44/uburoom/releases/download/v0.9.0/uburoom-docker-source-0.9.0-linux-amd64.tar.gz). For custom builds, use the [source build](#build-from-source).
+On Linux amd64, use the versioned Docker image from GitHub Container Registry. Download the ready-to-use [Compose file](https://github.com/radbot44/uburoom/releases/latest/download/compose.yml) (also available on [uburoom.com](https://uburoom.com/#install)); each release also provides its [matching source record](https://github.com/radbot44/uburoom/releases/latest). For custom builds, use the [source build](#build-from-source).
 
 ---
 
@@ -13,66 +13,80 @@ On Linux amd64, use the versioned Docker image from GitHub Container Registry. T
 
 ## Install from a versioned image
 
-Create a working directory for uburoom and save the image-based Compose file there as `compose.yml`. You only need that file and the two persistent directories. `config/` can start empty. First-run setup writes `config.yaml` and the certificate into it.
+Create a working directory for uburoom and save the image-based Compose file there as `compose.yml` (or paste it into a stack manager such as Portainer or Dockge):
 
+```yaml
+services:
+  uburoom:
+    image: ghcr.io/radbot44/uburoom:0.9.0
+    restart: unless-stopped
+    stop_grace_period: 45s
+    ports:
+      - "5756:5756"
+    volumes:
+      - uburoom_config:/config
+      - uburoom_secrets:/var/lib/uburoom
+    # To reach Plex or Jellyfin on the Linux Docker host, enable this mapping.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+
+volumes:
+  uburoom_config:
+  uburoom_secrets:
 ```
-uburoom/
-├── compose.yml
-├── config/              → /config in the container (writable)
-│   ├── config.yaml      (written by first-run setup)
-│   └── data/            (created by setup; holds certs/ and the database)
-└── secrets/             → /var/lib/uburoom
-```
 
-The container starts with `--config /config/config.yaml --setup-host 0.0.0.0`, and relative paths in `config.yaml` resolve beside it, so `data` and setup's `data/certs/...` point into `config/`. Mount the **folder**, not a single file: Server settings saves write a new `config.yaml` beside the old one and swap it in, which fails on a read-only or single-file mount.
+The container starts with `--config /config/config.yaml --setup-host 0.0.0.0`, and relative paths in `config.yaml` resolve beside it, so `data` and setup's `data/certs/...` point into `/config`:
 
-### 1. Persistent Data and Secrets
+- `uburoom_config` mounts at `/config` (writable directory holding `config.yaml`, `data/certs/`, and `data/accounts.sqlite`).
+- `uburoom_secrets` mounts at `/var/lib/uburoom` (holds `uburoom/credentials.key`).
 
-Docker will create directories for missing volume sources if they do not already exist on the host (often owned by `root` on Linux). Because the container runs as the non-root `node` user (`UID 1000`, `GID 1000`), create and set ownership on the mounted directories on Linux hosts before starting the container:
-
-```sh
-# Create the configuration folder (config, certificates, data) and the secrets folder:
-mkdir -p config secrets
-
-# Grant ownership to the container's non-root user (UID/GID 1000) and keep both private:
-chown -R 1000:1000 config secrets
-chmod 700 config secrets
-```
+Because Docker initializes empty named volumes from the image's pre-created `/config` and `/var/lib/uburoom` directories (`UID 1000`, `GID 1000`, mode `0700`), no manual folder creation or `chown` step is needed on Linux, macOS, or Windows. Always mount a directory or volume at `/config`, never a single file: Server settings saves write a new `config.yaml` beside the old one and swap it in, which fails on a read-only or single-file mount.
 
 > [!IMPORTANT]
-> **Preserve `secrets/` and `config/`:**
-> `credentials.key` is generated automatically on first startup inside `secrets/` (persisted from `/var/lib/uburoom/uburoom/credentials.key`). It protects provider credentials in `config/data/accounts.sqlite`. Keep the original key with the matching database. For a manual backup, stop the container and copy both `secrets/` and `config/`.
+> **Preserve `uburoom_secrets` and `uburoom_config`:**
+> `credentials.key` is generated automatically on first startup inside `uburoom_secrets` (`/var/lib/uburoom/uburoom/credentials.key`). It protects provider credentials in `/config/data/accounts.sqlite`. Keep the original key with the matching database, and **never** pass `-v` (`--volumes`) to `docker compose down`, which deletes named volumes.
 
-Before moving or upgrading, choose **Server settings → Backup → Back up this server**. To restore the ZIP on a compatible installation, start first-run setup with both destination mounts empty and choose **Restore from a backup** after entering the setup code. Copy media, uploads and external TLS files separately. [Backup and restore guide](upgrading.md)
+Before moving or upgrading, choose **Server settings → System & backup → Back up this server** (labeled **Backup → Back up this server** on `v0.9.0`). To restore the ZIP on a compatible installation, start first-run setup with both destination mounts empty and choose **Restore from a backup** after entering the setup code. Copy media, uploads, and external TLS files separately. [Backup and restore guide](upgrading.md)
 
-### 2. First run
+### First run
 
-Pull and start the container with the empty `config/` folder. With no `config.yaml`, uburoom starts first-run setup:
+Pull and start the container. With no `/config/config.yaml` yet, uburoom starts first-run setup:
 
 ```sh
-docker compose pull
-docker compose up -d --no-build
+docker compose up -d
 docker compose logs uburoom
 ```
 
-Open the setup link printed in the container logs. In builds that print only the setup code, open `https://<Docker host address>:<published port>/setup` and enter it. The link defaults to localhost and the listener port. If the mapping is `6756:5756`, pass `--setup-origin https://localhost:6756` to the server to print a link for that port, or open `https://localhost:6756/setup` and enter the separate code. Use the host's LAN IP to choose **My home network**. Setup is served over HTTPS with a self-signed certificate, so the browser shows a certificate warning. The wizard keeps the container listening on port `5756` and uses the browser-facing address and published port for `server.public_url`, the sign-in handoff and Discord's callback. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `config/config.yaml` and the running server's certificate in `config/data/certs/`. See [first-run setup](self-hosting.md#first-run-setup).
+Open the setup link printed in the container logs. In builds that print only the setup code, open `https://<Docker host address>:<published port>/setup` and enter it. The link defaults to localhost and the listener port. If the mapping is `6756:5756`, pass `--setup-origin https://localhost:6756` to the server to print a link for that port, or open `https://localhost:6756/setup` and enter the separate code. Use the host's LAN IP to choose **My home network**. Setup is served over HTTPS with a self-signed certificate, so the browser shows a certificate warning. The wizard keeps the container listening on port `5756` and uses the browser-facing address and published port for `server.public_url`, the sign-in handoff and Discord's callback. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `/config/config.yaml` and the running server's certificate in `/config/data/certs/`. See [first-run setup](self-hosting.md#first-run-setup).
+
+### Host folder mounts (optional)
+
+If you prefer visible folders beside `compose.yml` on the host (for example, to edit `config.yaml` directly on disk), replace the named `volumes:` entries with `./config:/config` and `./secrets:/var/lib/uburoom` and remove the top-level `volumes:` block. Because Docker creates missing bind-mount folders on Linux as `root`, create both folders and grant ownership to the container's non-root `node` user (`UID 1000`, `GID 1000`) before starting:
+
+```sh
+mkdir -p config secrets
+chown -R 1000:1000 config secrets
+chmod 700 config secrets
+```
 
 ---
 
 ## Update or switch an existing installation
 
-Read the target release notes and download a backup ZIP. Keep `compose.yml`, `config/`, and `secrets/` together. Set `image:` to the target release tag, keep any custom port and mount mappings, then run:
+Read the target release notes and download a backup ZIP. Keep `compose.yml` and your existing volume or host-folder mounts (`uburoom_config`/`uburoom_secrets` or `./config`/`./secrets`) together. Set `image:` to the target release tag, keep any custom port and mount mappings, then run:
 
 ```sh
 docker compose up -d --pull always --no-build
 docker compose ps
 ```
 
-For a host switching from a source build, stop the old Compose project from its original directory first. Use the new Compose file in that same directory, with the same service name and existing host mount paths. Carry over any additional media mounts or host mappings before starting. When both Compose filenames are present, use `docker compose -f compose.yml` explicitly. Check that you can sign in and reopen a saved room. For rollback and backups tied to a database version, follow the [upgrade guide](upgrading.md).
+For releases that include `uburoom-update.js`, follow the [managed Compose update steps](upgrading.md#install-the-update) instead so schema and configuration migrations run automatically.
+
+For a host switching from a source build, stop the old Compose project from its original directory first. Use the new Compose file in that same directory, with the same service name and existing host mount paths (`./config:/config` and `./secrets:/var/lib/uburoom`). Carry over any additional media mounts or host mappings before starting. When both Compose filenames are present, use `docker compose -f compose.yml` explicitly. Check that you can sign in and reopen a saved room. For rollback and backups tied to a database version, follow the [upgrade guide](upgrading.md).
 
 ## Configuration by hand (`config.yaml`)
 
-Instead of first-run setup, you can write the config yourself. Get `config.example.yaml` from the matching release source. In a source checkout, copy it directly:
+Instead of first-run setup, you can write the config yourself using [host folder mounts](#host-folder-mounts-optional). Get `config.example.yaml` from the matching release source. In a source checkout, copy it directly:
 
 ```sh
 cp config.example.yaml config/config.yaml
@@ -122,11 +136,11 @@ server:
       url: 'http://host.docker.internal:32400'
       token: 'YOUR_PLEX_TOKEN'
   ```
-  *(On Linux hosts, ensure `extra_hosts` is enabled in `docker-compose.yml` to resolve `host.docker.internal`).*
+  *(On Linux hosts, ensure `extra_hosts` is enabled in your Compose file to resolve `host.docker.internal`).*
 
 ### Storage Paths
 
-Leave `storage.data_directory` set to default `'data'`. It resolves beside `config.yaml`, so data is stored in `config/data/` on the host.
+Leave `storage.data_directory` set to default `'data'`. It resolves beside `config.yaml`, so data is stored in `/config/data/` inside the volume (or `config/data/` on the host when using bind mounts).
 
 ```yaml
 storage:
@@ -137,7 +151,7 @@ storage:
 
 ## Build from source
 
-The repository’s `docker-compose.yml` builds from the local Dockerfile and uses the same two persistent mount paths:
+The repository’s `docker-compose.yml` builds from the local Dockerfile and uses host folder mounts:
 
 ```yaml
 services:
@@ -204,7 +218,7 @@ docker compose up -d
 docker compose down
 ```
 
-*Stopping or removing the container does not delete your configuration, database or encryption key as long as `./config` and `./secrets` are persisted on the host.*
+*Stopping or removing the container with `docker compose down` (without `-v`) preserves your configuration, database and encryption key in `uburoom_config` and `uburoom_secrets` (or `./config` and `./secrets`).*
 
 ---
 
@@ -246,21 +260,19 @@ uburoom is only `expose`d, never published with `ports:`: published traffic can 
 ```yaml
 services:
   uburoom:
-    build: .
-    container_name: uburoom
+    image: ghcr.io/radbot44/uburoom:0.9.0
     restart: unless-stopped
     stop_grace_period: 45s
     expose:
       - "5756"
     volumes:
-      - ./config:/config
-      - ./secrets:/var/lib/uburoom
+      - uburoom_config:/config
+      - uburoom_secrets:/var/lib/uburoom
     networks:
       - edge
 
   caddy:
     image: caddy:2-alpine
-    container_name: uburoom-caddy
     restart: unless-stopped
     ports:
       - "80:80"
@@ -281,6 +293,8 @@ networks:
         - subnet: 172.30.0.0/24
 
 volumes:
+  uburoom_config:
+  uburoom_secrets:
   caddy_data:
   caddy_config:
 ```
@@ -296,6 +310,8 @@ watch.example.com {
 ```
 
 ### `config.yaml` behind Caddy
+
+You can complete first-run setup through Caddy over `https://watch.example.com/setup`, or configure `/config/config.yaml` directly:
 
 ```yaml
 server:

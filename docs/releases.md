@@ -103,7 +103,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
    - Verify the public release and all download links. When Docker is included, verify the public pull and put the image digest, Compose file, and matching source record in the release. Record the final asset and image identities in [testing](testing.md).
 
 8. **Check the download page and any separately approved deployment.**
-   - Confirm the website resolves the installer and portable assets for this release. Follow the website repository's validation and deployment instructions if its UI or release links need an update.
+   - Confirm the website resolves the installer, portable ZIP, and Docker Compose file for this release. Follow the website repository's validation and deployment instructions if its UI, `public/compose.yml` image tag, or release links need an update.
    - Private server deployments (such as Vigrid) are independent of GitHub Releases and require explicit authorization. For a deployment, use its current updater, retain the matched state backup when required, and record the installed revision and health result.
 
 ### Recovering a Windows packaging failure
@@ -136,7 +136,7 @@ docker build --platform linux/amd64 --build-arg "UBUROOM_REVISION=$revision" `
 
 ### Rehearse the pull
 
-Tag and push the candidate to a loopback registry. Copy [deploy/compose.yml](../deploy/compose.yml) to an empty scratch directory. In that copy, point `image:` at the loopback registry and bind the port to loopback. Run `docker compose pull` and `docker compose up -d --no-build --wait`. Complete setup, play fixture media and confirm decoded video, recreate the container, then sign in and reopen the saved room. Check that the config and key bind mounts use the documented destinations and the key bytes match. For a release that claims a supported cross-version upgrade, repeat with populated data and rehearse rollback with its matched backup. Record the commands and outcomes in [testing](testing.md).
+Tag and push the candidate to a loopback registry. Copy [deploy/compose.yml](../deploy/compose.yml) to an empty scratch directory. In that copy, point `image:` at the loopback registry and bind the port to loopback. Run `docker compose pull` and `docker compose up -d --no-build --wait`. Complete setup, play fixture media and confirm decoded video, recreate the container, then sign in and reopen the saved room. Check that the config and key mounts use the documented destinations and the key bytes match across container recreation. For a release that claims a supported cross-version upgrade, repeat with populated data and rehearse rollback with its matched backup. Record the commands and outcomes in [testing](testing.md).
 
 Inspect the runtime image and context for private files. Preserve app and dependency notices. Pair the image with its archived app source, the exact Dockerfile and context rules, and matching runtime sources or durable source references. Record the platform, base digest, image manifest digest, and OCI application version and revision. Use `dpkg-query` to obtain exact Debian binary and source package versions and map those sources against [Debian Snapshot](https://snapshot.debian.org/). The Windows GPL ZIP describes a different FFmpeg build.
 

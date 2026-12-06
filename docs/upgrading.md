@@ -19,7 +19,7 @@ If your version has no Backup tab or the server cannot start, stop uburoom and c
 | Installation | What to copy with the server stopped |
 | --- | --- |
 | Windows installer or portable ZIP | The installation's `config/` folder and `%LOCALAPPDATA%\uburoom\credentials.key` for the Windows user who runs uburoom. |
-| Docker Compose | Both host folders mounted as `/config` and `/var/lib/uburoom` (normally `config/` and `secrets/`). |
+| Docker Compose | Both persistent mounts for `/config` and `/var/lib/uburoom` (the project's `uburoom_config` and `uburoom_secrets` Docker volumes, or host folders `config/` and `secrets/` when using bind mounts). |
 | From source or with custom paths | The active `config.yaml`, data directory, TLS certificate and private key, and the file selected by `storage.credential_key_file`. See the [default key locations](self-hosting.md#backups-and-upgrades). |
 
 Follow custom paths even on Windows or Docker. Copy the entire stopped database set, including its matching `-wal` file if present. Keep filesystem permissions private. An ordinary copy of a running database can miss committed changes. The built-in backup takes a consistent SQLite snapshot.
