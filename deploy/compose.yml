@@ -6,8 +6,12 @@ services:
     ports:
       - "5756:5756"
     volumes:
-      - ./config:/config
-      - ./secrets:/var/lib/uburoom
-    # To reach Plex on the Linux Docker host, enable this mapping.
+      - uburoom_config:/config
+      - uburoom_secrets:/var/lib/uburoom
+    # To reach Plex or Jellyfin on the Linux Docker host, enable this mapping.
     # extra_hosts:
     #   - "host.docker.internal:host-gateway"
+
+volumes:
+  uburoom_config:
+  uburoom_secrets:

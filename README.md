@@ -28,7 +28,7 @@ Before switching computers, choose **Server settings → Backup → Back up this
 
 ### Docker or source
 
-- **Docker Compose** — Follow the [Docker guide](docs/docker.md) to start the container and open setup from `docker compose logs uburoom`.
+- **Docker Compose** — Download `compose.yml` from [uburoom.com](https://uburoom.com/#install) or the [latest release](https://github.com/radbot44/uburoom/releases/latest), run `docker compose up -d`, and open setup from `docker compose logs uburoom`. See the [Docker guide](docs/docker.md).
 - **From source** — Install Node.js 22.13.0 or later and FFmpeg, then clone or download this repository. From its folder, run `npm ci` followed by `npm start` and open the setup link it prints. On Windows you can use `install-uburoom.bat` and `run-uburoom.bat` for those two steps.
 
 ## First-time setup
