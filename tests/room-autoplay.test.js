@@ -553,52 +553,6 @@ test('authorized endpoint seeks finish without readiness or watch credit, while 
     });
 });
 
-test('Play at the broken endpoint finishes instead of replaying, and finished Play advances only with video authority', async t => {
-  const f = await fixture(t);
-  await f.command('media.autoplay.set', { enabled: false });
-  f.room.position = 99.95;
-  f.room.initialGate = true;
-  f.room.readinessTimedOut = true;
-  f.room.state.paused = true;
-  assert.equal((await f.command('media.play')).status, 'applied');
-  assert.equal(f.room.position, 0);
-  assert.equal(f.room.initialGate, false);
-  assert.equal(f.room.media, undefined);
-  assert.equal(f.queue.current(f.id), null);
-  const record = f.store.get(f.id);
-  f.watch.roomState.apply(
-    f.room,
-    await f.store.edit(f.id, f.creator.userId, record.revision, {
-      action: 'permissions',
-      role: 'viewer',
-      permissions: { playPause: false, chooseMedia: false },
-    }),
-  );
-  f.watch.join(f.room, f.guest, f.guest.watchViewerId, { alive: async () => true, quality: 'direct' });
-  assert.equal((await f.command('media.seek.end', undefined, f.guest)).status, 'forbidden');
-  assert.equal((await f.command('media.play', undefined, f.guest)).status, 'forbidden');
-  assert.equal((await f.command('media.play')).status, 'applied');
-  assert.equal(f.room.media.id, '101');
-  assert.equal(f.queue.history(f.id).items[0].outcome, 'completed');
-});
-
-test('endpoint completion with no successor releases media and invalidates old readiness', async t => {
-  const f = await fixture(t),
-    version = f.room.mediaVersion,
-    readiness = f.room.readinessVersion;
-  await f.command('queue.clear');
-  f.room.initialGate = true;
-  assert.equal((await f.command('media.seek.absolute', { seconds: 100 })).status, 'applied');
-  assert.equal(f.room.media, undefined);
-  assert.equal(f.queue.current(f.id), null);
-  assert.equal(f.queue.history(f.id).items[0].outcome, 'completed');
-  assert.ok(f.stopped.some(media => media.id === '100'));
-  await assert.rejects(
-    f.watch.ready(f.room, f.creator, f.creator.watchViewerId, version, true, readiness),
-    /Invalid readiness/,
-  );
-});
-
 test('endpoint completion holds conflicting controls and shutdown until its durable commit', async t => {
   const f = await fixture(t),
     held = gate(),
@@ -945,40 +899,7 @@ test('an owned completion aborted before commit does not latch endedVersion or p
   assert.equal(f.queue.history(f.id).total, 1);
 });
 
-test('transcodesInUse tracks room.preload and room.adoptable media and viewer streams', async t => {
-  const f = await fixture(t);
-  f.room.preload = {
-    countdown: 'cd-1',
-    mediaId: '101',
-    fromMediaVersion: f.room.mediaVersion,
-    startAt: 0,
-    media: { transcodeId: 'preload-source' },
-    viewers: new Map(),
-    viewerMedia: new Map([['v1', { transcodeId: 'preload-v1' }]]),
-    source: Promise.resolve(),
-  };
-  f.room.adoptable = {
-    countdown: 'cd-0',
-    mediaId: '100',
-    mediaVersion: f.room.mediaVersion,
-    startAt: 0,
-    media: { transcodeId: 'adopt-source' },
-    viewers: new Map(),
-    viewerMedia: new Map([['v2', { transcodeId: 'adopt-v2' }]]),
-    source: Promise.resolve(),
-  };
-  const active = f.watch.transcodesInUse();
-  for (const id of ['preload-source', 'preload-v1', 'adopt-source', 'adopt-v2']) {
-    assert.equal(active.has(id), true, `expected ${id} in transcodesInUse`);
-  }
-  f.watch.dropPreload(f.room, f.room.adoptable);
-  const afterDrop = f.watch.transcodesInUse();
-  assert.equal(afterDrop.has('adopt-source'), false);
-  assert.equal(afterDrop.has('adopt-v2'), false);
-  assert.equal(afterDrop.has('preload-source'), true);
-});
-
-test('media.toggle while playing near EOF pauses instead of completing, and endpointSeek requires chooseMedia', async t => {
+test('media.toggle pauses near EOF, finished/broken Play and endpointSeek enforce authority, and completion invalidates readiness', async t => {
   const f = await fixture(t);
   await f.command('media.autoplay.set', { enabled: false });
   f.room.position = 99.95;
@@ -990,22 +911,49 @@ test('media.toggle while playing near EOF pauses instead of completing, and endp
   assert.ok(f.room.media, 'media.toggle while playing pauses instead of completing');
   assert.ok(f.room.state.paused || f.room.pauseAt);
 
-  // Viewer with playPause & seek but WITHOUT chooseMedia cannot finish/skip via endpointSeek or unended endpointPlay.
-  const record = f.store.get(f.id);
-  f.watch.roomState.apply(
-    f.room,
-    await f.store.edit(f.id, f.creator.userId, record.revision, {
-      action: 'permissions',
-      role: 'viewer',
-      permissions: { playPause: true, seek: true, chooseMedia: false },
-    }),
+  // Play at a broken initial endpoint finishes cleanly instead of replaying (leaving queued 101 unstarted).
+  f.room.position = 99.95;
+  f.room.initialGate = true;
+  f.room.readinessTimedOut = true;
+  f.room.pauseAt = undefined;
+  f.room.state.paused = true;
+  const brokenVersion = f.room.mediaVersion,
+    brokenReadiness = f.room.readinessVersion;
+  assert.equal((await f.command('media.play')).status, 'applied');
+  assert.equal(f.room.position, 0);
+  assert.equal(f.room.initialGate, false);
+  assert.equal(f.room.media, undefined);
+  assert.equal(f.queue.current(f.id), null);
+  assert.ok(f.stopped.some(media => media.id === '100'));
+  await assert.rejects(
+    f.watch.ready(f.room, f.creator, f.creator.watchViewerId, brokenVersion, true, brokenReadiness),
+    /Invalid readiness/,
   );
+
+  // Finished Play and endpointSeek require chooseMedia authority.
+  const setViewerPerms = async perms =>
+    f.watch.roomState.apply(
+      f.room,
+      await f.store.edit(f.id, f.creator.userId, f.store.get(f.id).revision, {
+        action: 'permissions',
+        role: 'viewer',
+        permissions: perms,
+      }),
+    );
+  await setViewerPerms({ playPause: false, chooseMedia: false });
   f.watch.join(f.room, f.guest, f.guest.watchViewerId, { alive: async () => true, quality: 'direct' });
   assert.equal((await f.command('media.seek.end', undefined, f.guest)).status, 'forbidden');
-  assert.equal((await f.command('media.seek.absolute', { seconds: 100 }, f.guest)).status, 'forbidden');
+  assert.equal((await f.command('media.play', undefined, f.guest)).status, 'forbidden');
+  assert.equal((await f.command('media.play')).status, 'applied');
+  assert.equal(f.room.media.id, '101');
+  assert.equal(f.queue.history(f.id).items[0].outcome, 'completed');
+
+  await setViewerPerms({ playPause: true, seek: true, chooseMedia: false });
   f.room.pauseAt = undefined;
   f.room.state.paused = true;
   f.room.position = 99.95;
+  assert.equal((await f.command('media.seek.end', undefined, f.guest)).status, 'forbidden');
+  assert.equal((await f.command('media.seek.absolute', { seconds: 100 }, f.guest)).status, 'forbidden');
   assert.equal((await f.command('media.play', undefined, f.guest)).status, 'forbidden');
 
   // Once finished (!room.media && room.endedVersion), non-endpoint seeks return truthful 'unavailable'.

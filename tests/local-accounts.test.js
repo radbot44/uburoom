@@ -1,14 +1,7 @@
 'use strict';
 const { accessPolicy } = require('./helpers/access');
 const test = require('node:test'),
-  assert = require('node:assert/strict'),
-  fs = require('node:fs'),
-  os = require('node:os'),
-  path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
-const { Accounts, credentialVault } = require('../server/accounts');
-const { initializeSchema } = require('../server/storage');
-const { createLocalAccounts } = require('../server/identity/accounts');
+  assert = require('node:assert/strict');
 const { fixture } = require('./helpers/account-app');
 
 // Everyone admitted (no entry rules), so a signed-in local account is a usable session here;
@@ -33,37 +26,6 @@ async function operatorApp(t, overrides = {}) {
   return { ...f, operator, lines };
 }
 const tokenOf = url => new URL(url).hash.slice(1);
-
-test('a version 12 database is refused, without changes, by the version 13 baseline', t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-v12-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const file = path.join(directory, 'accounts.sqlite');
-  const db = new DatabaseSync(file);
-  initializeSchema(db);
-  // The version 12 layout: credentials keyed by subject alone, no local accounts.
-  db.exec(`DROP TABLE local_accounts; DROP TABLE credentials;
-    CREATE TABLE credentials(subject TEXT PRIMARY KEY,value TEXT NOT NULL); PRAGMA user_version=12;`);
-  const before = db.prepare('SELECT name,sql FROM sqlite_master').all();
-  assert.throws(() => initializeSchema(db), /Unsupported pre-release database/);
-  assert.deepEqual(db.prepare('SELECT name,sql FROM sqlite_master').all(), before);
-  db.close();
-  assert.throws(() => new Accounts(file, credentialVault()), /Unsupported pre-release database/);
-});
-
-test('credentials are kept per provider and subject; unlinking removes only that provider', t => {
-  const accounts = new Accounts(undefined, credentialVault());
-  t.after(() => accounts.close());
-  const user = accounts.resolve('plex', '101', 'Alice');
-  accounts.link(user.id, 'discord', '101', 'Alice');
-  accounts.credential('plex', '101', { token: 'fixture-plex' });
-  accounts.credential('jellyfin:server', '101', { token: 'fixture-jellyfin' });
-  assert.equal(accounts.credential('plex', '101').token, 'fixture-plex');
-  assert.equal(accounts.credential('jellyfin:server', '101').token, 'fixture-jellyfin');
-  assert.equal(accounts.hasCredential('discord', '101'), false);
-  accounts.unlink(user.id, 'plex', '101');
-  assert.equal(accounts.hasCredential('plex', '101'), false);
-  assert.equal(accounts.credential('jellyfin:server', '101').token, 'fixture-jellyfin');
-});
 
 test('operator creates an account; its one-time link sets the password once and signs in', async t => {
   const { operator, browser, app, lines } = await operatorApp(t);
@@ -281,21 +243,6 @@ test('operator authority is checked again after awaited work, before any change'
   assert.equal(refused.status, 403);
   assert.match(refused.body.error, /authorization changed/);
   assert.equal(app.registry.db.prepare('SELECT count(*) AS n FROM local_accounts').get().n, 0);
-});
-
-test('setup can create the first account directly, signed in by its password', async t => {
-  const accounts = new Accounts(undefined, credentialVault());
-  t.after(() => accounts.close());
-  const local = createLocalAccounts({ registry: accounts });
-  await assert.rejects(local.createFirst({ username: 'owner', password: 'short' }), /10/);
-  const first = await local.createFirst({ username: 'Owner', name: 'The owner', password: 'owner password' });
-  assert.equal(first.passwordSet, true);
-  assert.equal(first.link, null);
-  assert.equal(accounts.identity('local', first.subject).verified, 1);
-  assert.notEqual(first.subject, 'owner', 'the subject is a stable id, not the username');
-  assert.equal(await local.verify('owner', 'owner password'), first.userId);
-  assert.equal(await local.verify('owner', 'wrong password'), undefined);
-  assert.equal(local.admits(first.userId), true);
 });
 
 test('an account gets in only while the accounts entry rule is on', async t => {

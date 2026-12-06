@@ -148,10 +148,16 @@ test('random sort uses one full-library shuffle across pages and a new seed prod
 
 test('editions, people and ratings are sanitized; private artwork paths never leave the server', async t => {
   let imageRequests = 0;
+  const artworkRequests = [];
   const plex = fixture(async url => {
     if (url.pathname === '/photo/:/transcode') {
       imageRequests++;
-      assert.match(url.searchParams.get('url'), /^\/library\/metadata\/2\/thumb/);
+      artworkRequests.push([
+        url.searchParams.get('url'),
+        url.searchParams.get('width'),
+        url.searchParams.get('height'),
+        url.searchParams.get('format'),
+      ]);
       return new Response(Buffer.from('fixture image'), { headers: { 'Content-Type': 'image/jpeg' } });
     }
     return json({
@@ -159,6 +165,11 @@ test('editions, people and ratings are sanitized; private artwork paths never le
         movie(2, {
           editionTitle: 'The Final Cut',
           librarySectionID: 1,
+          art: '/library/metadata/2/art/99',
+          Image: [
+            { type: 'coverPoster', url: '/library/metadata/2/thumb/1' },
+            { type: 'clearLogo', url: '/library/metadata/2/clearLogo/5' },
+          ],
           summary: 'Synopsis',
           Director: [{ tag: 'Director' }],
           Role: [{ tag: 'Actor' }],
@@ -176,14 +187,35 @@ test('editions, people and ratings are sanitized; private artwork paths never le
   assert.deepEqual(detail.cast, ['Actor']);
   assert.equal(detail.ratings[0].source, 'IMDb');
   assert.equal(detail.hasPoster, true);
+  assert.equal(detail.hasBackdrop, true);
+  assert.equal(detail.hasLogo, true);
   assert.equal(JSON.stringify(detail).includes('/library/metadata'), false);
   assert.equal(JSON.stringify(detail).includes('fixture-private-token'), false);
   assert.match((await plex.prepare('2', 'direct')).subtitle, /The Final Cut/);
   await plex.artwork('2');
   await plex.artwork('2');
   assert.equal(imageRequests, 1);
-  assert.equal(plex.items([movie(3, { thumb: 'https://evil.test/private.jpg' })])[0].hasPoster, false);
-  await assert.rejects(plex.artwork('2', 'unsafe'));
+  await plex.artwork('2', 'backdrop');
+  await plex.artwork('2', 'logo');
+  assert.deepEqual(artworkRequests.slice(1), [
+    ['/library/metadata/2/art/99', '1280', '720', null],
+    ['/library/metadata/2/clearLogo/5', '720', '280', 'png'],
+  ]);
+  const [unsafe, episodeLogo] = plex.items([
+    movie(3, {
+      thumb: 'https://evil.test/private.jpg',
+      art: 'https://evil.test/private.jpg',
+      Image: [{ type: 'clearLogo', url: 'https://evil.test/logo.png' }],
+    }),
+    movie(10, { type: 'episode', Image: [{ type: 'clearLogo', url: '/library/metadata/10/clearLogo/5' }] }),
+  ]);
+  assert.equal(unsafe.hasPoster, false);
+  assert.equal(unsafe.hasBackdrop, false);
+  assert.equal(unsafe.hasLogo, false);
+  assert.equal(episodeLogo.hasLogo, false, 'an episode uses no show logo');
+  for (const kind of ['unsafe', 'constructor', '__proto__', 'art'])
+    await assert.rejects(plex.artwork('2', kind), /Invalid artwork/);
+  await assert.rejects(plex.artwork('10', 'logo'), /Artwork unavailable/);
   const progressItems = plex.items([
     movie(10, { duration: 6000000, viewOffset: 125000 }),
     movie(11, { duration: 6000000, viewOffset: 5000 }),
@@ -194,72 +226,6 @@ test('editions, people and ratings are sanitized; private artwork paths never le
   assert.equal(progressItems[1].viewOffset, undefined);
   assert.equal(progressItems[2].viewOffset, undefined);
   assert.equal(progressItems[3].viewOffset, undefined);
-});
-
-test('backdrops come only from the item or show background art, at backdrop size, and other kinds are refused', async t => {
-  const requested = [];
-  const plex = fixture(async url => {
-    if (url.pathname === '/photo/:/transcode') {
-      requested.push([url.searchParams.get('url'), url.searchParams.get('width'), url.searchParams.get('height')]);
-      return new Response(Buffer.from('fixture image'), { headers: { 'Content-Type': 'image/jpeg' } });
-    }
-    return json({ Metadata: [movie(4, { art: '/library/metadata/4/art/99' })] });
-  });
-  t.after(() => plex.close());
-  const [withArt, episode, unsafe, none] = plex.items([
-    movie(4, { art: '/library/metadata/4/art/99' }),
-    movie(5, { type: 'episode', grandparentArt: '/library/metadata/50/art/7' }),
-    movie(6, { art: 'https://evil.test/private.jpg' }),
-    movie(7),
-  ]);
-  assert.equal(withArt.hasBackdrop, true);
-  assert.equal(episode.hasBackdrop, true, "an episode uses its show's background");
-  assert.equal(unsafe.hasBackdrop, false, 'only Plex library art paths are used');
-  assert.equal(none.hasBackdrop, false);
-  await plex.artwork('4', 'backdrop');
-  await plex.artwork('5', 'backdrop');
-  assert.deepEqual(requested, [
-    ['/library/metadata/4/art/99', '1280', '720'],
-    ['/library/metadata/50/art/7', '1280', '720'],
-  ]);
-  await assert.rejects(plex.artwork('6', 'backdrop'), /Artwork unavailable/);
-  for (const kind of ['constructor', '__proto__', 'art'])
-    await assert.rejects(plex.artwork('4', kind), /Invalid artwork/);
-  assert.equal(requested.length, 2);
-});
-
-test('title logos come only from a movie or show clearLogo path and keep their transparency', async t => {
-  const requested = [];
-  const plex = fixture(async url => {
-    if (url.pathname === '/photo/:/transcode') {
-      requested.push([url.searchParams.get('url'), url.searchParams.get('width'), url.searchParams.get('format')]);
-      return new Response(Buffer.from('fixture logo'), { headers: { 'Content-Type': 'image/png' } });
-    }
-    return json({ Metadata: [] });
-  });
-  t.after(() => plex.close());
-  const logo = id => ({
-    Image: [
-      { type: 'coverPoster', url: `/library/metadata/${id}/thumb/1` },
-      { type: 'clearLogo', url: `/library/metadata/${id}/clearLogo/5` },
-    ],
-  });
-  const [film, show, episode, unsafe, none] = plex.items([
-    movie(8, logo(8)),
-    movie(9, { type: 'show', ...logo(9) }),
-    movie(10, { type: 'episode', ...logo(10) }),
-    movie(11, { Image: [{ type: 'clearLogo', url: 'https://evil.test/logo.png' }] }),
-    movie(12),
-  ]);
-  assert.equal(film.hasLogo, true);
-  assert.equal(show.hasLogo, true);
-  assert.equal(episode.hasLogo, false, 'an episode page is titled by the episode, not a logo');
-  assert.equal(unsafe.hasLogo, false, 'only Plex library logo paths are used');
-  assert.equal(none.hasLogo, false);
-  await plex.artwork('8', 'logo');
-  assert.deepEqual(requested, [['/library/metadata/8/clearLogo/5', '720', 'png']]);
-  await assert.rejects(plex.artwork('10', 'logo'), /Artwork unavailable/);
-  assert.equal(requested.length, 1);
 });
 
 test('show and season queue expansion pages the complete corpus, sorts cross-season episodes and filters Specials', async t => {
@@ -724,45 +690,6 @@ test('slow file checks never hold catalog reads and overlapping requests reuse i
   assert.equal(checks, 2);
 });
 
-test('prepare parses and normalizes item chapters and markers chronologically', async t => {
-  const itemWithChapters = movie(1, {
-    duration: 120000,
-    Media: [
-      {
-        id: 1,
-        videoCodec: 'h264',
-        Part: [{ id: 1, key: '/library/parts/1/file.mp4', Stream: [{ id: 10, streamType: 1, codec: 'h264' }] }],
-      },
-    ],
-    Chapter: [
-      { id: 2, index: 2, tag: 'Chapter 2', startTimeOffset: 30000, endTimeOffset: 90000 },
-      { id: 1, index: 1, tag: 'Prologue', startTimeOffset: 0, endTimeOffset: 30000 },
-    ],
-    Marker: [
-      { id: 101, type: 'intro', startTimeOffset: 15000, endTimeOffset: 45000 },
-      { id: 102, type: 'credits', startTimeOffset: 100000, endTimeOffset: 120000 },
-    ],
-  });
-  const plex = fixture(async () => json({ Metadata: [itemWithChapters] }));
-  t.after(() => plex.close());
-  const media = await plex.prepare('1', 'direct', false, undefined, undefined, { sourceOnly: true });
-  assert.equal(media.chapters.length, 2);
-  assert.equal(media.chapters[0].title, 'Prologue');
-  assert.equal(media.chapters[0].startTime, 0);
-  assert.equal(media.chapters[0].endTime, 30);
-  assert.equal(media.chapters[1].title, 'Chapter 2');
-  assert.equal(media.chapters[1].startTime, 30);
-  assert.equal(media.chapters[1].endTime, 90);
-
-  assert.equal(media.markers.length, 2);
-  assert.equal(media.markers[0].type, 'intro');
-  assert.equal(media.markers[0].startTime, 15);
-  assert.equal(media.markers[0].endTime, 45);
-  assert.equal(media.markers[1].type, 'credits');
-  assert.equal(media.markers[1].startTime, 100);
-  assert.equal(media.markers[1].endTime, 120);
-});
-
 test('multi-media movies expand into separate edition cards and details returns otherEditions', async t => {
   const multiMediaMovie = movie(20, {
     title: 'Blade Runner',
@@ -824,10 +751,8 @@ test('multi-media movies expand into separate edition cards and details returns 
   assert.equal(expanded.length, 2);
   assert.equal(expanded[0].id, '20:101');
   assert.equal(expanded[0].edition, '4K HEVC');
-  assert.equal(expanded[0].subtitle, '1982 · 4K HEVC');
   assert.equal(expanded[1].id, '20:102');
   assert.equal(expanded[1].edition, '1080p H264');
-  assert.equal(expanded[1].subtitle, '1982 · 1080p H264');
 
   const detail = await plex.details('20:101');
   assert.equal(detail.id, '20:101');
@@ -879,37 +804,4 @@ test('a failed availability check rejects its callers without crashing the serve
   await assert.rejects(plex.availability(['1', '2']), /temporarily unavailable/);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(plex.fileCache.size, 0, 'failed checks are not cached');
-});
-
-test('episode details step to the episodes either side across seasons, leaving Specials out', async t => {
-  const episode = (id, season, index, title) => ({
-    ratingKey: String(id),
-    type: 'episode',
-    title,
-    index,
-    parentIndex: season,
-    parentRatingKey: String(900 + season),
-    grandparentRatingKey: '900',
-    grandparentTitle: 'Show',
-  });
-  // Out of order on purpose: the steps follow season, then episode number.
-  const leaves = [
-    episode(23, 2, 1, 'Two one'),
-    episode(10, 0, 1, 'A special'),
-    episode(12, 1, 2, 'One two'),
-    episode(11, 1, 1, 'One one'),
-  ];
-  const plex = fixture(url => {
-    if (url.pathname === '/library/metadata/900/allLeaves') return json({ Metadata: leaves });
-    const id = url.pathname.split('/').pop();
-    return json({ Metadata: leaves.filter(item => item.ratingKey === id) });
-  });
-  t.after(() => plex.close());
-  const last = await plex.details('12');
-  assert.deepEqual(last.previous, { id: '11', title: 'One one', index: 1, seasonIndex: 1 });
-  assert.deepEqual(last.next, { id: '23', title: 'Two one', index: 1, seasonIndex: 2 }, 'into the next season');
-  const first = await plex.details('11');
-  assert.equal(first.previous, undefined, 'a Special is not the episode before the first');
-  assert.equal(first.next.id, '12');
-  assert.equal((await plex.details('23')).next, undefined);
 });

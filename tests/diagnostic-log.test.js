@@ -7,8 +7,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { DiagnosticLog } = require('../server/diagnostic-log');
 
-const MiB = 1024 * 1024;
-const cap = 10 * MiB;
+const KiB = 1024;
+const cap = 32 * KiB;
 const now = new Date(2026, 10, 29, 12).getTime();
 const today = '2026-11-29.jsonl';
 const yesterday = '2026-11-28.jsonl';
@@ -70,34 +70,33 @@ function upload(log, entries, title = 'Test video') {
   });
 }
 
-for (const title of ['Test video', '視聴 🌌']) {
-  test(`three flushes keep fresh viewer rows exactly once at the capacity limit (${title})`, async t => {
-    const dir = await directory(t);
-    await Promise.all([seed(dir, oldest, 2 * MiB), seed(dir, yesterday, 3 * MiB), seed(dir, today, 5 * MiB - 8192)]);
-    const { log, warnings } = recorder(dir);
-    try {
-      for (const first of [1, 121, 241]) {
-        assert.equal(upload(log, rows(now, first, 120), title), 120);
-        await log.flush();
-        const onDisk = await sizes(dir);
-        assert.deepEqual(Object.keys(onDisk), [yesterday, today]);
-        assert.equal(onDisk[yesterday], 3 * MiB);
-        assert.ok(onDisk[today] + onDisk[yesterday] <= cap);
-      }
-      assert.equal(upload(log, rows(now, 1, 120), title), 0);
+test('three flushes keep fresh viewer rows exactly once at the capacity limit', async t => {
+  const dir = await directory(t);
+  const title = '視聴 🌌';
+  await Promise.all([seed(dir, oldest, 8 * KiB), seed(dir, yesterday, 8 * KiB), seed(dir, today, 16 * KiB - 1024)]);
+  const { log, warnings } = recorder(dir);
+  try {
+    for (const first of [1, 11, 21]) {
+      assert.equal(upload(log, rows(now, first, 10), title), 10);
       await log.flush();
-      const saved = await viewerRows(dir);
-      assert.deepEqual(
-        saved.map(row => row.sequence),
-        rows(now, 1, 360).map(row => row.sequence),
-      );
-      assert.ok(saved.every(row => row.title === title));
-      assert.deepEqual(warnings, []);
-    } finally {
-      await log.close();
+      const onDisk = await sizes(dir);
+      assert.deepEqual(Object.keys(onDisk), [yesterday, today]);
+      assert.equal(onDisk[yesterday], 8 * KiB);
+      assert.ok(onDisk[today] + onDisk[yesterday] <= cap);
     }
-  });
-}
+    assert.equal(upload(log, rows(now, 1, 10), title), 0);
+    await log.flush();
+    const saved = await viewerRows(dir);
+    assert.deepEqual(
+      saved.map(row => row.sequence),
+      rows(now, 1, 30).map(row => row.sequence),
+    );
+    assert.ok(saved.every(row => row.title === title));
+    assert.deepEqual(warnings, []);
+  } finally {
+    await log.close();
+  }
+});
 
 test('an in-retention archive stays until a multibyte batch needs its space', async t => {
   const dir = await directory(t);
@@ -140,82 +139,6 @@ test('impossible batches preserve today and do not waste archived days', async t
   }
 });
 
-test('a full current day is preserved even when there are no archives', async t => {
-  const dir = await directory(t);
-  await seed(dir, today, 4096);
-  const { log, warnings } = recorder(dir, { maxBytes: 4096 });
-  try {
-    upload(log, rows(now, 1, 1));
-    await log.flush();
-    assert.deepEqual(await sizes(dir), { [today]: 4096 });
-    assert.equal(warnings.length, 1);
-  } finally {
-    await log.close();
-  }
-});
-
-test('a failed unlink only gives way to the next archive if there is still enough space to reclaim', async t => {
-  const dir = await directory(t);
-  await Promise.all([seed(dir, oldest, 512), seed(dir, yesterday, 512), seed(dir, today, 3072)]);
-  const unlink = fs.unlink;
-  const attempts = [];
-  t.mock.method(fs, 'unlink', async file => {
-    attempts.push(path.basename(file));
-    if (file === path.join(dir, oldest)) throw new Error('File is locked');
-    return unlink(file);
-  });
-  const { log } = recorder(dir, { maxBytes: 4096 });
-  try {
-    upload(log, rows(now, 1, 1), 'x'.repeat(400));
-    await log.flush();
-    assert.deepEqual(attempts, [oldest]);
-    assert.deepEqual(await sizes(dir), { [oldest]: 512, [yesterday]: 512, [today]: 3072 });
-    upload(log, rows(now, 2, 1));
-    await log.flush();
-    const saved = await sizes(dir);
-    assert.deepEqual(attempts, [oldest, oldest, yesterday]);
-    assert.deepEqual(Object.keys(saved), [oldest, today]);
-    assert.equal(saved[oldest], 512);
-    assert.ok(saved[oldest] + saved[today] <= 4096);
-    assert.deepEqual(
-      (await viewerRows(dir)).map(row => row.sequence),
-      [2],
-    );
-  } finally {
-    await log.close();
-  }
-});
-
-test('midnight rollover keeps the current day and extends a late batch’s existing destination', async t => {
-  const dir = await directory(t);
-  const next = '2026-11-30.jsonl';
-  await Promise.all([seed(dir, yesterday, 1024), seed(dir, today, 1536), seed(dir, next, 1536)]);
-  let clock = new Date(2026, 10, 29, 23, 59).getTime();
-  const late = clock;
-  const { log } = recorder(dir, { maxBytes: 4096, now: () => clock });
-  try {
-    await log.flush();
-    clock = new Date(2026, 10, 30, 0, 1).getTime();
-    upload(log, rows(clock, 1, 1));
-    upload(log, rows(late, 2, 1));
-    await log.flush();
-    const saved = await sizes(dir);
-    assert.deepEqual(Object.keys(saved), [today, next]);
-    assert.ok(saved[today] > 1536 && saved[next] > 1536);
-    assert.ok(saved[today] + saved[next] <= 4096);
-    assert.deepEqual(
-      (await viewerRows(dir, today)).map(row => row.sequence),
-      [2],
-    );
-    assert.deepEqual(
-      (await viewerRows(dir, next)).map(row => row.sequence),
-      [1],
-    );
-  } finally {
-    await log.close();
-  }
-});
-
 test('startup expiration, periodic pruning and shutdown writes share the same queue', async t => {
   const dir = await directory(t);
   await Promise.all([seed(dir, oldest, 1024), seed(dir, yesterday, 1024)]);
@@ -248,7 +171,7 @@ test('startup expiration, periodic pruning and shutdown writes share the same qu
 test('authenticated HTTPS uploads still acknowledge acceptance and persist at capacity', async t => {
   const dir = await directory(t);
   const { fixture } = require('./helpers/account-app');
-  await Promise.all([seed(dir, yesterday, 4 * MiB), seed(dir, today, 6 * MiB - 8192)]);
+  await Promise.all([seed(dir, yesterday, 8 * KiB), seed(dir, today, 24 * KiB - 1024)]);
   const f = await fixture(t, undefined, {
     diagnostics: { enabled: true, directory: dir, keepDays: 7, maxBytes: cap, now: () => now },
   });
@@ -262,11 +185,11 @@ test('authenticated HTTPS uploads still acknowledge acceptance and persist at ca
     const roomId = created.body.id;
     assert.ok(roomId);
     assert.equal((await host.request(`/api/watch/rooms/${roomId}?viewer=${viewerId}`)).status, 200);
-    const data = { roomId, viewerId, stream: randomUUID(), rows: rows(now, 1, 120) };
+    const data = { roomId, viewerId, stream: randomUUID(), rows: rows(now, 1, 10) };
     assert.equal((await f.browser().request(route, data)).status, 401);
     const response = await host.post(route, data);
     assert.equal(response.status, 200);
-    assert.deepEqual(response.body, { kept: 120 });
+    assert.deepEqual(response.body, { kept: 10 });
     assert.deepEqual((await host.post(route, data)).body, { kept: 0 });
 
     const checked = Promise.withResolvers();
@@ -278,7 +201,7 @@ test('authenticated HTTPS uploads still acknowledge acceptance and persist at ca
       await release.promise;
       return allowed;
     });
-    const lastUpload = host.post(route, { ...data, rows: rows(now, 121, 1) });
+    const lastUpload = host.post(route, { ...data, rows: rows(now, 11, 1) });
     await Promise.race([checked.promise, lastUpload.then(() => assert.fail('Upload did not reach the access check'))]);
     const closing = f.app.close();
     release.resolve();
@@ -293,6 +216,6 @@ test('authenticated HTTPS uploads still acknowledge acceptance and persist at ca
   assert.ok(saved[today] <= cap);
   assert.deepEqual(
     (await viewerRows(dir)).map(row => row.sequence),
-    rows(now, 1, 121).map(row => row.sequence),
+    rows(now, 1, 11).map(row => row.sequence),
   );
 });

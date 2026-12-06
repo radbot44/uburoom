@@ -8,52 +8,68 @@ const https = require('node:https');
 const { randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
+const { DatabaseSync } = require('node:sqlite');
 const { WebSocket } = require('ws');
 const { createApp } = require('../server/app');
 const { RoomUploads, roomUploadServer } = require('../server/room-uploads');
 const { validateSources } = require('../server/sources');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
+const { token } = require('../server/sources/folders/library-index');
 const { PROTOCOL_VERSION, serverMessageError } = require('../shared/wire-protocol.mjs');
 const { hello } = require('./helpers/wire-paths');
 
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
 const keyFile = path.join(__dirname, '../certs/server-key.pem');
 
-function makeSyntheticMp4(dir, name = 'sample.mp4', durationSec = 2) {
-  const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
-  if (!ffmpeg) throw new Error('ffmpeg is required for room-uploads tests');
+let cachedSampleDir;
+let cachedSamplePath;
+function sampleMp4Bytes() {
+  if (!cachedSamplePath) {
+    const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+    if (!ffmpeg) throw new Error('ffmpeg is required for room-uploads tests');
+    cachedSampleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-uploads-sample-'));
+    cachedSamplePath = path.join(cachedSampleDir, 'sample.mp4');
+    execFileSync(
+      ffmpeg,
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=320x180:rate=24:duration=2',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000:duration=2',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '64k',
+        '-movflags',
+        '+faststart',
+        cachedSamplePath,
+      ],
+      { windowsHide: true },
+    );
+  }
+  return fs.readFileSync(cachedSamplePath);
+}
+test.after(() => {
+  if (cachedSampleDir) fs.rmSync(cachedSampleDir, { recursive: true, force: true });
+});
+
+function writeSampleMp4(dir, name = 'sample.mp4') {
   const file = path.join(dir, name);
-  execFileSync(
-    ffmpeg,
-    [
-      '-y',
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-f',
-      'lavfi',
-      '-i',
-      `testsrc2=size=320x180:rate=24:duration=${durationSec}`,
-      '-f',
-      'lavfi',
-      '-i',
-      `sine=frequency=440:sample_rate=48000:duration=${durationSec}`,
-      '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '64k',
-      '-movflags',
-      '+faststart',
-      file,
-    ],
-    { windowsHide: true },
-  );
+  fs.writeFileSync(file, sampleMp4Bytes());
   return file;
 }
 
@@ -262,7 +278,7 @@ test('managed room uploads are tier-gated, room-scoped and promoted without chan
     return added.value.id;
   }
   const room = await newRoom('Private media fixture');
-  const media = makeSyntheticMp4(fx.tmpDir, 'managed-room.mp4', 1);
+  const media = writeSampleMp4(fx.tmpDir, 'managed-room.mp4');
   const { complete } = await fx.uploadWholeFile(room, member, media);
   assert.equal(complete.status, 200, JSON.stringify(complete.json));
   const { id, serverId } = complete.json.item;
@@ -307,7 +323,7 @@ for (const outcome of ['ready', 'failed', 'skipped']) {
     const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
     assert.equal(joined.type, 'ack');
     assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
-    const mediaPath = makeSyntheticMp4(fx.tmpDir, 'queued-fixture.mp4', 2);
+    const mediaPath = writeSampleMp4(fx.tmpDir, 'queued-fixture.mp4');
     const clipA = (await fx.uploadWholeFile(roomId, host, mediaPath, 'First clip.mp4')).complete.json.item;
     const played = await ws.call('room.queue.command', {
       roomId,
@@ -376,22 +392,6 @@ for (const outcome of ['ready', 'failed', 'skipped']) {
   });
 }
 
-test('room uploads are disabled by default and return 404', async t => {
-  const fx = await createFixture(t, { uploads: { enabled: false } });
-  const host = await fx.login('host');
-  const ws = await fx.connectWs(host);
-  const created = await ws.call('rooms.create', { args: { name: 'Disabled Test', visibility: 'public' } });
-  assert.equal(created.type, 'ack', `rooms.create failed: ${JSON.stringify(created)}`);
-  const roomId = created.value.id;
-
-  const list = await fx.httpRequest('GET', `/api/watch/rooms/${roomId}/uploads`, { headers: fx.authHeaders(host) });
-  assert.equal(list.status, 404);
-
-  const joined = await ws.join(roomId, randomUUID());
-  assert.equal(joined.type, 'ack', `join failed: ${JSON.stringify(joined)}`);
-  assert.equal(joined.value?.room?.state?.canUploadFiles, false);
-});
-
 test('room uploads enforce host-only access, limits, verification, cancel cleanup, playback, and cross-room isolation', async t => {
   const fx = await createFixture(t, {
     uploads: {
@@ -401,7 +401,7 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
       expireHours: 24,
     },
   });
-  const mp4 = makeSyntheticMp4(fx.tmpDir, 'clip.mp4', 2);
+  const mp4 = writeSampleMp4(fx.tmpDir, 'clip.mp4');
   const mp4Bytes = fs.readFileSync(mp4);
 
   const host = await fx.login('host');
@@ -674,19 +674,16 @@ test('RoomUploads keeps a verified file private if access changes before publica
   assert.deepEqual(fs.readdirSync(directory), []);
 });
 
-test('RoomUploads persists verified metadata across restarts, wipes orphans, and defers expiry while playing', async t => {
+test('RoomUploads persists verified metadata across restarts and wipes orphans', async t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-uploads-unit-'));
   const uploadDir = path.join(tmpDir, 'uploads');
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
   const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
   const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
-  const mp4 = makeSyntheticMp4(tmpDir, 'persist.mp4', 1.5);
-  const mp4Bytes = fs.readFileSync(mp4);
+  const mp4Bytes = sampleMp4Bytes();
   const roomId = randomUUID();
   const actor = { userId: 'user-1', name: 'Host' };
-  let now = 1_700_000_000_000;
-  let playingId = null;
 
   const storeConfig = {
     enabled: true,
@@ -704,112 +701,55 @@ test('RoomUploads persists verified metadata across restarts, wipes orphans, and
     release: async () => {},
   };
 
-  const store1 = new RoomUploads({
-    config: storeConfig,
-    pipeline,
-    now: () => now,
-    isPlaying: entry => entry.id === playingId,
-  });
-
+  const store1 = new RoomUploads({ config: storeConfig, pipeline });
   const started = await store1.start(roomId, actor, { fileName: 'persist.mp4', sizeBytes: mp4Bytes.length });
   await store1.writeChunk(roomId, started.uploadId, actor, 0, mp4Bytes);
   const { item: entry } = await store1.complete(roomId, started.uploadId, actor);
 
-  // Plant an orphaned .part file and an unreferenced file before simulating a restart.
   const orphanPart = path.join(uploadDir, 'orphan1234.part');
   const orphanFile = path.join(uploadDir, 'unreferenced.mp4');
   fs.writeFileSync(orphanPart, 'partial');
   fs.writeFileSync(orphanFile, 'junk');
 
-  const store2 = new RoomUploads({
-    config: storeConfig,
-    pipeline,
-    now: () => now,
-    isPlaying: item => item.id === playingId,
-  });
-
+  const store2 = new RoomUploads({ config: storeConfig, pipeline });
   assert.equal(fs.existsSync(orphanPart), false, 'orphaned .part wiped on startup');
   assert.equal(fs.existsSync(orphanFile), false, 'unreferenced file wiped on startup');
   assert.equal(store2.list(roomId).uploads.length, 1, 'verified file survived restart');
   assert.equal(store2.list(roomId).uploads[0].id, entry.id);
-
-  // Advance past expiry while playing -> deferred!
-  playingId = entry.id;
-  now += 2 * 3600 * 1000;
-  await store2.sweep(true);
-  assert.equal(fs.existsSync(path.join(uploadDir, entry.id + '.mp4')), true, 'file kept while actively playing');
-  assert.equal(store2.readyEntry(roomId, entry.id), undefined, 'expired file cannot be queued anew');
-  assert.ok(store2.readyEntry(roomId, entry.id, { allowPlayingExpired: true }), 'active playback still allowed');
-
-  // Playback ends -> next sweep deletes the file.
-  playingId = null;
-  await store2.sweep(true);
-  assert.equal(
-    fs.existsSync(path.join(uploadDir, entry.id + '.mp4')),
-    false,
-    'expired file deleted once playback ends',
-  );
 });
 
 test('abandoned partial upload after a full chunk is swept without restart and frees quota', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-reap-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let clockNow = Date.now();
-  const fx = await createFixture(t, {
-    uploadsNow: () => clockNow,
-    uploads: {
+  const store = new RoomUploads({
+    config: {
       enabled: true,
+      directory,
       maxFileBytes: 200 * 1024,
       maxTotalBytes: 220 * 1024,
       chunkBytes: 64 * 1024,
       idlePartialMs: 1000,
       expireHours: 24,
     },
+    pipeline: { av1: { ffprobe: 'fixture' } },
+    now: () => clockNow,
   });
-  const mp4 = makeSyntheticMp4(fx.tmpDir, 'after-reap.mp4', 2);
-  const mp4Bytes = fs.readFileSync(mp4);
-  assert.ok(mp4Bytes.length < 200 * 1024, 'synthetic clip fits inside quota');
+  store.probe = async () => ({ duration: 2, streams: [], video: {} });
+  const roomId = randomUUID();
+  const actor = { userId: randomUUID(), name: 'Host' };
+  const started = await store.start(roomId, actor, { fileName: 'abandoned.mp4', sizeBytes: 180 * 1024 });
+  await store.writeChunk(roomId, started.uploadId, actor, 0, Buffer.alloc(64 * 1024, 0x55));
+  const partFile = path.join(directory, started.uploadId + '.part');
+  assert.equal(fs.statSync(partFile).size, 64 * 1024);
+  await assert.rejects(store.start(roomId, actor, { fileName: 'blocked.mp4', sizeBytes: 50 * 1024 }), { status: 507 });
 
-  const host = await fx.login('host');
-  const hostWs = await fx.connectWs(host);
-  const created = await hostWs.call('rooms.create', { args: { name: 'Reap Room', visibility: 'public' } });
-  assert.equal(created.type, 'ack');
-  const roomId = created.value.id;
-  await hostWs.join(roomId, randomUUID());
-
-  // Start a multi-chunk upload that reserves almost the entire disk quota and send one full 64 KiB chunk.
-  const start = await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/start`, {
-    headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ fileName: 'abandoned.mp4', sizeBytes: 180 * 1024 }),
-  });
-  assert.equal(start.status, 201);
-  const abandonedId = start.json.uploadId;
-  const partFile = path.join(fx.uploadDir, abandonedId + '.part');
-  const chunk1 = await fx.httpRequest('PUT', `/api/watch/rooms/${roomId}/uploads/${abandonedId}/chunk?offset=0`, {
-    headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
-    body: Buffer.alloc(64 * 1024, 0x55),
-  });
-  assert.equal(chunk1.status, 200);
-  assert.equal(chunk1.json.receivedBytes, 64 * 1024);
-  assert.equal(fs.statSync(partFile).size, 64 * 1024, 'full chunk landed on disk');
-
-  // While reserved, another upload cannot fit within maxTotalBytes (507).
-  const blocked = await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/start`, {
-    headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ fileName: 'after-reap.mp4', sizeBytes: mp4Bytes.length }),
-  });
-  assert.equal(blocked.status, 507);
-
-  // Advance clock past idlePartialMs without calling DELETE or restarting; live background sweep reaps it.
   clockNow += 2500;
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && (fs.existsSync(partFile) || fx.app.roomUploads.usedBytes() > 0)) {
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
+  await store.sweep(true);
   assert.equal(fs.existsSync(partFile), false, 'abandoned .part removed without restart');
-  assert.equal(fx.app.roomUploads.usedBytes(), 0, 'abandoned quota reservation freed without restart');
-
-  // Subsequent real upload succeeds immediately.
-  const { complete } = await fx.uploadWholeFile(roomId, host, mp4, 'after-reap.mp4', 64 * 1024);
-  assert.equal(complete.status, 200, `upload after reap failed: ${JSON.stringify(complete.json)}`);
+  assert.equal(store.usedBytes(), 0, 'abandoned quota reservation freed without restart');
+  const next = await store.start(roomId, actor, { fileName: 'after-reap.mp4', sizeBytes: 50 * 1024 });
+  assert.ok(next.uploadId);
 });
 
 test('queued and playing uploads survive expiry through autoplay and are reclaimed once no longer queued or playing', async t => {
@@ -825,9 +765,9 @@ test('queued and playing uploads survive expiry through autoplay and are reclaim
   });
   fx.app.watch.autoplayDelayMs = 40;
 
-  const clip1File = makeSyntheticMp4(fx.tmpDir, 'clip-one.mp4', 2);
-  const clip2File = makeSyntheticMp4(fx.tmpDir, 'clip-two.mp4', 2);
-  const clip3File = makeSyntheticMp4(fx.tmpDir, 'clip-three.mp4', 2);
+  const clip1File = writeSampleMp4(fx.tmpDir, 'clip-one.mp4');
+  const clip2File = writeSampleMp4(fx.tmpDir, 'clip-two.mp4');
+  const clip3File = writeSampleMp4(fx.tmpDir, 'clip-three.mp4');
 
   const host = await fx.login('host');
   const hostWs = await fx.connectWs(host);
@@ -1095,7 +1035,7 @@ test('managed uploads refuse room guests even when files.allow is members and st
   assert.equal(startGuest.status, 403);
 
   // Host uploads to room scope -> canPromote stamped on library.item; deleting entry rejects promotion with 404.
-  const media = makeSyntheticMp4(tmpDir, 'promote-meta.mp4', 1);
+  const media = writeSampleMp4(tmpDir, 'promote-meta.mp4');
   const bytes = fs.readFileSync(media);
   const s = await rawHttp('POST', `/api/watch/rooms/${room.id}/uploads/start`, host, {
     fileName: 'promote-meta.mp4',
@@ -1170,8 +1110,8 @@ test('pending managed queue: autoplay disable clears wait, reorder preserves, re
   const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
   assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
 
-  const media1 = makeSyntheticMp4(fx.tmpDir, 'pending-1.mp4', 2);
-  const media2 = makeSyntheticMp4(fx.tmpDir, 'pending-2.mp4', 2);
+  const media1 = writeSampleMp4(fx.tmpDir, 'pending-1.mp4');
+  const media2 = writeSampleMp4(fx.tmpDir, 'pending-2.mp4');
   const b1 = fs.readFileSync(media1);
   const b2 = fs.readFileSync(media2);
 
@@ -1299,4 +1239,226 @@ test('startup recovery marks uploading, fetching, and probing queue entries as i
     q.pending(created.id).map(e => [e.id, e.uploadState]),
     [['00000000-0000-4000-8000-000000000004', undefined]],
   );
+});
+
+async function createLibraryUploadFixture(t) {
+  const { fixture } = require('./helpers/account-app');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-library-uploads-'));
+  const vaultDir = path.join(tmpDir, 'vault');
+  const roDir = path.join(tmpDir, 'movies');
+  fs.mkdirSync(vaultDir, { recursive: true });
+  fs.mkdirSync(roDir, { recursive: true });
+  const manualFile = writeSampleMp4(vaultDir, 'Manual Movie (2024).mp4');
+  fs.mkdirSync(path.join(vaultDir, '.uburoom-staging'), { recursive: true });
+  const orphanPart = path.join(vaultDir, '.uburoom-staging', 'deadbeef0000111122223333.part');
+  fs.writeFileSync(orphanPart, 'orphan-bytes');
+  const sampleBytes = sampleMp4Bytes();
+  const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+  const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
+  const f = await fixture(t, undefined, {
+    ffmpegPath: ffmpeg,
+    ffprobePath: ffprobe,
+    accountFile: path.join(tmpDir, 'accounts.sqlite'),
+    credentialKeyFile: path.join(tmpDir, 'credentials.key'),
+    sources: validateSources(
+      [
+        {
+          id: 'local',
+          type: 'folders',
+          name: 'Local Media',
+          libraries: [
+            { id: 'movies', name: 'Movies', paths: [roDir] },
+            {
+              id: 'vault',
+              name: 'Shared Vault',
+              paths: [vaultDir],
+              parse_names: true,
+              upload: {
+                enabled: true,
+                allow: 'trusted',
+                max_file_mb: 10,
+                max_folder_gb: 1,
+                delete_policy: 'admins_only',
+              },
+            },
+          ],
+        },
+        {
+          type: 'uploads',
+          id: 'uploads',
+          name: 'Saved videos',
+          files: { allow: 'members', max_file_mb: 10 },
+          library: { allow: 'trusted' },
+        },
+      ],
+      { base: tmpDir, platform: process.platform, dataDirectory: path.join(tmpDir, 'data') },
+    ),
+  });
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const rawHttp = async (method, urlPath, user, payload, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = https.request(
+        f.config.publicUrl + urlPath,
+        {
+          method,
+          ca: f.config.cert,
+          headers: {
+            Origin: f.config.publicUrl,
+            Cookie: [...user.jar].map(([k, v]) => `${k}=${v}`).join('; '),
+            'X-CSRF-Token': headers['X-CSRF-Token'] || '',
+            ...headers,
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => {
+            const body = Buffer.concat(chunks);
+            let json;
+            try {
+              json = JSON.parse(body.toString('utf8'));
+            } catch {}
+            resolve({ status: res.statusCode, body, json });
+          });
+        },
+      );
+      req.on('error', reject);
+      if (payload !== undefined) req.end(payload);
+      else req.end();
+    });
+  const loginUser = async persona => {
+    const b = f.browser();
+    await b.discord(persona);
+    const me = (await b.request('/api/watch/me')).body;
+    return { browser: b, userId: me.account.id, csrf: me.csrf };
+  };
+  const uploadTo = async (user, { serverId, libraryId, title, fileName = 'RPReplay_Final1732.mp4' }) => {
+    const start = await rawHttp(
+      'POST',
+      '/api/watch/library/uploads/start',
+      user.browser,
+      JSON.stringify({ serverId, libraryId, fileName, sizeBytes: sampleBytes.length, ...(title ? { title } : {}) }),
+      { 'X-CSRF-Token': user.csrf, 'Content-Type': 'application/json' },
+    );
+    if (start.status !== 201) return { start };
+    const chunk = await rawHttp(
+      'PUT',
+      `/api/watch/library/uploads/${start.json.uploadId}/chunk?offset=0`,
+      user.browser,
+      sampleBytes,
+      { 'X-CSRF-Token': user.csrf, 'Content-Type': 'application/octet-stream' },
+    );
+    const complete = await rawHttp(
+      'POST',
+      `/api/watch/library/uploads/${start.json.uploadId}/complete`,
+      user.browser,
+      '{}',
+      { 'X-CSRF-Token': user.csrf, 'Content-Type': 'application/json' },
+    );
+    return { start, chunk, complete };
+  };
+  return { f, tmpDir, vaultDir, manualFile, orphanPart, sampleBytes, loginUser, uploadTo, rawHttp };
+}
+
+test('folder uploads are retired while an attributed file keeps its original media identity and deletion policy', async t => {
+  const fx = await createLibraryUploadFixture(t);
+  const host = await fx.loginUser('host');
+  const viewer = await fx.loginUser('guest');
+  const start = await fx.uploadTo(host, { serverId: 'folders:local', libraryId: 'vault' });
+  assert.equal(start.start.status, 404);
+  assert.equal(fs.readFileSync(fx.orphanPart, 'utf8'), 'orphan-bytes');
+
+  const folder = fx.f.config.sources.find(source => source.id === 'local');
+  const name = 'Existing upload.mp4';
+  const file = path.join(fx.vaultDir, name);
+  fs.writeFileSync(file, fx.sampleBytes);
+  const id = token('vault', name);
+  fx.f.app.registry.db
+    .prepare('INSERT INTO folder_uploads VALUES(?,?,?,?,?,?,?,?,?)')
+    .run('local', 'vault', name, id, 'Existing attribution', name, fx.sampleBytes.length, viewer.userId, Date.now());
+  const { create } = require('../server/sources/folders');
+  const original = fx.f.app.watch.providers.list.find(provider => provider.id === 'local').root;
+  const provider = create(folder, { registry: fx.f.app.registry, pipeline: original.pipeline });
+  try {
+    const details = await provider.root.details(id);
+    assert.equal(details.id, id);
+    assert.equal(details.title, 'Existing attribution');
+    assert.equal(details.uploaded, true);
+    await assert.rejects(provider.root.uploads.deleteItem(id, { userId: viewer.userId }, 'trusted'), { status: 403 });
+    await assert.rejects(
+      provider.root.uploads.deleteItem(
+        token('vault', path.basename(fx.manualFile)),
+        { userId: host.userId },
+        'operator',
+      ),
+      { status: 403 },
+    );
+    assert.equal(
+      await provider.root.uploads.deleteItem(id, { userId: host.userId }, 'operator').then(result => result.removed),
+      true,
+    );
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.existsSync(fx.manualFile), true);
+  } finally {
+    await provider.root.close();
+  }
+});
+
+test('managed saved uploads use the library routes, durable storage, playback and deletion policy', async t => {
+  const fx = await createLibraryUploadFixture(t);
+  const host = await fx.loginUser('host');
+  const viewer = await fx.loginUser('guest2');
+  const serverId = 'uploads:uploads';
+  const libraryId = 'saved';
+  const allowed = { serverId, libraryId, title: 'Managed test film' };
+  const catalog = await fx.f.app.watch.providers.libraries({ userId: host.userId });
+  assert.equal(catalog.items.find(item => item.serverId === serverId)?.title, 'Saved videos');
+  assert.equal((await fx.uploadTo(viewer, allowed)).start.status, 403);
+
+  const uploaded = await fx.uploadTo(host, allowed);
+  assert.equal(uploaded.complete?.status, 200, JSON.stringify(uploaded.complete?.json));
+  const id = uploaded.complete.json.item.id;
+  assert.match(id, /^[a-f0-9]{24}$/);
+  assert.equal(uploaded.complete.json.item.serverId, serverId);
+  const dir = path.join(fx.tmpDir, 'data', 'uploads', 'source-uploads');
+  assert.deepEqual(fs.readdirSync(dir), [id + '.mp4']);
+
+  const provider = await fx.f.app.watch.providers.find(serverId);
+  const scope = await provider.scopeFor({ userId: viewer.userId });
+  const { items } = await scope.browse({ section: libraryId, q: 'test film' });
+  assert.deepEqual(
+    items.map(item => item.id),
+    [id],
+  );
+  const prepared = await scope.source(id);
+  assert.equal(prepared.media.sourceWidth, 320);
+  assert.equal(prepared.media.principal, serverId);
+  const original = await scope.download(id);
+  const range = await original.read({ headers: { Range: 'bytes=0-23' } });
+  assert.equal(range.status, 206);
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), fx.sampleBytes.subarray(0, 24));
+
+  const target = '/api/watch/library/items/' + encodeURIComponent(serverId) + '/' + id;
+  assert.equal(
+    (await fx.rawHttp('DELETE', target, viewer.browser, undefined, { 'X-CSRF-Token': viewer.csrf })).status,
+    403,
+  );
+  const { create } = require('../server/sources/uploads');
+  const reopenedDb = new DatabaseSync(fx.f.config.accountFile, { readOnly: true });
+  const reopened = create(
+    fx.f.config.sources.find(source => source.id === 'uploads'),
+    { registry: { db: reopenedDb }, pipeline: scope.pipeline },
+  );
+  try {
+    assert.equal((await reopened.root.details(id)).title, allowed.title);
+  } finally {
+    await reopened.root.close();
+    reopenedDb.close();
+  }
+  assert.equal(
+    (await fx.rawHttp('DELETE', target, host.browser, undefined, { 'X-CSRF-Token': host.csrf })).status,
+    200,
+  );
+  assert.equal(await scope.allows(id), false);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });

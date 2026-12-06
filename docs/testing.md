@@ -153,16 +153,13 @@ The public `v0.8.0` EXE (commit `e8a236b`, SHA-256 `e257b9aed0afedfcdb94090ebed2
 | Node test suite | `npm test` (`node --test --test-reporter=dot tests/*.test.js`) |
 | Full pass/fail/skip output | `npm run test:full` (`node --test tests/*.test.js`) |
 | Installation diagnostics / doctor | `npm run doctor` (`node scripts/doctor.js`) |
-| Clock and drift-controller simulation | `npm run sync:bench` (also runs in `npm test` as `tests/sync-bench.test.js`) |
+| Clock and drift-controller simulation | `npm run sync:bench` (`node scripts/sync-bench.js`) |
 | Decoded video/audio baseline | `npm run test:playback` (`node scripts/playback-baseline.js`) |
-| UI smoke before a deploy (all four runners below, Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
-| Room lifecycle / permissions | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
-| Queue / Media controls | `node scripts/queue-controls-smoke.js` / `node scripts/media-controls-smoke.js` |
+| UI smoke before a deploy (both runners below, Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
+| Room lifecycle / permissions and queue controls | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
 | Library browsing | `node scripts/plex-library-smoke.js` (Chrome and Firefox; `--browsers=` to choose) |
-| Scheduled controls | `node scripts/sync-controls-smoke.js --browser=chrome` |
-| Local WebM | `node scripts/local-webm-smoke.js --browser=chrome --codec=vp9` |
 
-`npm run smoke` runs the room UI runner beside the other three in turn, about three minutes (`--sequential` about five). Runner steps that act on a page still settling press until the result shows (`act.pressUntil`) or wait for the room to be selected first. It is the browser check before a deploy that changes `web/`, `server/` or `shared/`. A full pass on committed code (both browsers, no uncommitted app changes) is recorded by git tree in `.git/uburoom-smoke-pass.json`, and a deploy of that same code skips the second run. Use both Chrome and Firefox for relevant browser checks. TLS, browser binaries, and FFmpeg/FFprobe may be required. Missing prerequisites or unexpected skips are not a clean pass. Fixtures establish isolated behavior, not real Plex/Activity/device support.
+`npm run smoke` runs both runners side by side in Chrome and Firefox. Runner steps that act on a page still settling press until the result shows (`act.pressUntil`) or wait for the room to be selected first. It is the browser check before a deploy that changes `web/`, `server/` or `shared/`. A full pass on committed code (both browsers, no uncommitted app changes) is recorded by git tree in `.git/uburoom-smoke-pass.json`, and a deploy of that same code skips the second run. Use both Chrome and Firefox for relevant browser checks. TLS, browser binaries, and FFmpeg/FFprobe may be required. Missing prerequisites or unexpected skips are not a clean pass. Fixtures establish isolated behavior, not real Plex/Activity/device support.
 
 ---
 

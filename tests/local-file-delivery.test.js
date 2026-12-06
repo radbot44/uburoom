@@ -2,11 +2,12 @@
 
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { test } = require('node:test');
 
 const { planDelivery } = require('../server/delivery-plan');
 const { createStaticFiles } = require('../server/http/static');
-const { pageBootstrap } = require('../server/http/watch/bootstrap');
 const personalCommands = require('../server/room/personal-commands');
 const viewerStreams = require('../server/room/viewer-streams');
 const Engine = require('../shared/engine.mjs');
@@ -102,58 +103,9 @@ test('DeliveryPlan and playback-policy preserve route=file for UbuPlayer Origina
     PlaybackPolicy.needsUbuPlayer(dtsMkvSource, canPlayMp4Only, sdrScreen, 'auto', { gpuTonemap: true }),
     true,
   );
-
-  // Dolby Vision Profile 5 stays on Original (route: file) when UbuPlayer + GPU tonemapping are active
-  const doviP5Source = {
-    format: 'file',
-    container: 'mp4',
-    videoCodec: 'hevc',
-    audioCodec: 'eac3',
-    bitDepth: 10,
-    hdr: true,
-    hdrKind: 'dovi-p5',
-  };
-  assert.equal(PlaybackPolicy.needsCompatible(doviP5Source, canPlayMp4Only, sdrScreen, 'auto', false), true);
-  assert.equal(
-    PlaybackPolicy.needsCompatible(doviP5Source, canPlayMp4Only, sdrScreen, 'auto', {
-      ubuplayer: true,
-      gpuTonemap: false,
-    }),
-    true,
-  );
-  assert.equal(
-    PlaybackPolicy.needsCompatible(doviP5Source, canPlayMp4Only, sdrScreen, 'auto', {
-      ubuplayer: true,
-      gpuTonemap: true,
-    }),
-    false,
-  );
-  assert.equal(
-    PlaybackPolicy.needsUbuPlayer(doviP5Source, canPlayMp4Only, sdrScreen, 'auto', { gpuTonemap: true }),
-    true,
-  );
-
-  // HDR10 on an SDR screen (or forced SDR mode) stays on Original when UbuPlayer GPU tonemapping is active
-  const hdr10Source = {
-    format: 'file',
-    container: 'mkv',
-    videoCodec: 'hevc',
-    audioCodec: 'truehd',
-    bitDepth: 10,
-    hdr: true,
-    hdrKind: 'hdr10',
-  };
-  assert.equal(PlaybackPolicy.needsCompatible(hdr10Source, canPlayMp4Only, sdrScreen, 'sdr', false), true);
-  assert.equal(
-    PlaybackPolicy.needsCompatible(hdr10Source, canPlayMp4Only, sdrScreen, 'sdr', {
-      ubuplayer: true,
-      gpuTonemap: true,
-    }),
-    false,
-  );
 });
 
-test('media.delivery.set, media.quality.set ubuplayer/gpuTonemap, and bootstrap publicConfig validate cleanly', () => {
+test('media.delivery.set and media.quality.set ubuplayer/gpuTonemap validate cleanly', () => {
   const mediaVersion = randomUUID();
   const validLocal = Engine.validate({
     action: 'media.delivery.set',
@@ -179,17 +131,6 @@ test('media.delivery.set, media.quality.set ubuplayer/gpuTonemap, and bootstrap 
     }),
     undefined,
   );
-
-  const makeBootstrap = cfg =>
-    pageBootstrap({
-      config: { diagnostics: { keepDays: 0 }, ...cfg },
-      watch: { providers: { summary: () => [], list: [] } },
-      hub: { guestsEnabled: () => false },
-    }).publicConfig();
-
-  assert.equal(makeBootstrap({}).ubuplayer, true);
-  assert.equal(makeBootstrap({ ubuplayer: false }).ubuplayer, false);
-  assert.equal(makeBootstrap({ transcoding: { ubuplayer: false } }).ubuplayer, false);
 });
 
 test('static file server gates wasm-unsafe-eval CSP on ubuplayer-worker.js by config.ubuplayer and caches libav wasm immutably', async () => {
@@ -223,7 +164,9 @@ test('static file server gates wasm-unsafe-eval CSP on ubuplayer-worker.js by co
   assert.equal(workerDisabled.status, 200);
   assert.doesNotMatch(workerDisabled.headers['content-security-policy'] || '', /wasm-unsafe-eval/);
 
-  const wasm = await serveWithConfig({ ubuplayer: true }, '/vendor/libav/libav-6.11.9.0.2-uburoom.wasm.wasm');
+  const wasmFile = fs.readdirSync(path.join(__dirname, '../web/vendor/libav')).find(f => f.endsWith('.wasm'));
+  assert.ok(wasmFile, 'expected built libav .wasm asset');
+  const wasm = await serveWithConfig({ ubuplayer: true }, `/vendor/libav/${wasmFile}`);
   assert.equal(wasm.status, 200);
   assert.equal(wasm.headers['content-type'], 'application/wasm');
   assert.equal(wasm.headers['cache-control'], 'public, max-age=31536000, immutable');

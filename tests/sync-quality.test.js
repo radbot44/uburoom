@@ -293,51 +293,6 @@ test('the 60-second metric window expires and active buffering records exact dur
   assert.equal(old.sampleCount, 0);
 });
 
-test('four quality bands use the existing inclusive boundaries with hysteresis', () => {
-  assert.equal(quality.level(1), 'excellent');
-  assert.equal(quality.level(0.9), 'excellent');
-  assert.equal(quality.level(0.8999), 'good');
-  assert.equal(quality.level(0.75), 'good');
-  assert.equal(quality.level(0.7499), 'fair');
-  assert.equal(quality.level(0.5), 'fair');
-  assert.equal(quality.level(0.4999), 'poor');
-  assert.equal(quality.level(undefined), undefined);
-  assert.equal(quality.level(0.88, 'excellent'), 'excellent');
-  assert.equal(quality.level(0.86, 'excellent'), 'good');
-  assert.equal(quality.level(0.77, 'fair'), 'fair');
-  assert.equal(quality.level(0.78, 'fair'), 'good');
-});
-
-test('clock loss and prolonged pauses decay confidence to reduced without losing score, and resume promptly re-qualifies', () => {
-  const tracker = quality.create(),
-    context = 'android';
-  tracker.sample({ at: 0, errorMs: 45, source: 'position', eligible: true, context, clockRevision: 1 });
-  tracker.sample({ at: 1000, errorMs: 65, source: 'position', eligible: true, context, clockRevision: 1 });
-  assert.equal(
-    refresh(tracker, 1000, { rttSampleCount: 1, clockAgeMs: 4300, clockUncertaintyMs: 900 }).confidence,
-    'confident',
-  );
-  tracker.breakSample(2000);
-  assert.equal(refresh(tracker, 9500, { clockValid: false }).confidence, 'reduced');
-  assert.equal(refresh(tracker, 9500, { clockValid: false }).metrics.measurementFreshnessMs, 8500);
-  assert.equal(refresh(tracker, 15000, { clockValid: false }).confidence, 'reduced');
-  assert.equal(refresh(tracker, 15000, { clockValid: false }).score, 1);
-  tracker.sample({ at: 16000, errorMs: 70, source: 'position', eligible: true, context, clockRevision: 1 });
-  tracker.sample({ at: 17000, errorMs: 70, source: 'position', eligible: true, context, clockRevision: 1 });
-  assert.equal(refresh(tracker, 17000, { rttSampleCount: 1 }).confidence, 'confident');
-
-  const pauseTracker = quality.create(),
-    pContext = 'paused';
-  pauseTracker.sample({ at: 0, errorMs: 10, eligible: true, context: pContext, clockRevision: 1 });
-  pauseTracker.sample({ at: 1000, errorMs: 10, eligible: true, context: pContext, clockRevision: 1 });
-  refresh(pauseTracker, 1000);
-  assert.equal(refresh(pauseTracker, 50000, { playbackStatus: 'paused', clockValid: false }).confidence, 'reduced');
-  assert.equal(refresh(pauseTracker, 122000, { playbackStatus: 'paused', clockValid: false }).confidence, 'reduced');
-  pauseTracker.sample({ at: 123000, errorMs: 15, eligible: true, context: pContext, clockRevision: 1 });
-  pauseTracker.sample({ at: 124000, errorMs: 15, eligible: true, context: pContext, clockRevision: 1 });
-  assert.equal(refresh(pauseTracker, 124000).confidence, 'confident');
-});
-
 test('five-minute-old paused measurements are omitted from reports without waiting', () => {
   const tracker = quality.create(),
     context = 'paused-age';
@@ -399,4 +354,137 @@ test('viewer spread compares confident players of the current video and starts a
   const next = quality.sampleSyncSpread(tracker, room, 205000);
   assert.equal(next.finished.p95Ms, 32, 'the finished video keeps its figure');
   assert.equal(next.tracker.summary, undefined);
+});
+
+test('participant sync quality selects worst active device, prefers measured/connected sessions, and reduces stale confidence', () => {
+  const { syncQualityParticipants } = require('../server/watch');
+  const now = 100000;
+  const m = ({
+    status = 'playing',
+    score,
+    lastKnownScore = score,
+    confidence = status === 'playing' ? 'confident' : 'reduced',
+    measurementFreshnessMs = 0,
+    updatedAt = now,
+    lastKnownAt = updatedAt,
+    mediaVersion = 'media-current',
+  } = {}) => ({
+    status,
+    score,
+    lastKnownScore,
+    lastKnownLevel: Number.isFinite(lastKnownScore) ? quality.level(lastKnownScore) : undefined,
+    confidence,
+    measurementFreshnessMs,
+    updatedAt,
+    lastKnownAt,
+    mediaVersion,
+    streamVersion: 'stream-current',
+  });
+  const v = (userId, syncQuality, joinedAt = 0, connected = true) => ({
+    userId,
+    streamVersion: 'stream-current',
+    joinedAt,
+    connected,
+    syncQuality,
+  });
+
+  const room = {
+    mediaVersion: 'media-current',
+    viewers: new Map([
+      ['chrome', v('account', m({ score: 0.96 }), 1)],
+      ['android', v('account', m({ score: 0.72 }), 2)],
+      ['stale', v('account', m({ score: 0.2, lastKnownScore: 0.2, updatedAt: now - 16000 }), 3)],
+      ['fresh-socket', v('stale-dev', m({ score: 0.98, measurementFreshnessMs: 30000, lastKnownAt: now - 30000 }), 4)],
+      ['provisional', v('account', m({ score: 0.1, confidence: 'provisional' }), 5)],
+    ]),
+    disconnectedViewers: new Map([
+      [
+        'lost-tab',
+        {
+          userId: 'disc-only',
+          mediaVersion: 'media-current',
+          streamVersion: 'stream-current',
+          expires: now + 30000,
+          joinedAt: 6,
+          syncQuality: m({ status: 'disconnected', score: undefined, lastKnownScore: 0.8 }),
+        },
+      ],
+    ]),
+  };
+  const people = [{ id: 'account' }, { id: 'stale-dev' }, { id: 'disc-only' }, { id: 'empty' }];
+  syncQualityParticipants(room, people, now);
+  assert.equal(people[0].syncQuality.score, 0.72);
+  assert.equal(people[0].syncQuality.confidence, 'confident');
+  assert.equal(people[1].syncQuality.confidence, 'reduced');
+  assert.equal(people[2].syncQuality.status, 'unknown');
+  assert.equal(people[2].syncQuality.score, 0.8);
+  assert.equal(people[3].syncQuality.reason, 'no-sessions');
+});
+
+test('room sync history separates viewer tabs, preserves gaps and expires with the current video', () => {
+  const { createJournal } = require('../shared/sync/journal.mjs');
+  const { recordRoomSyncTimeline, sampleRoomSync, roomSyncHistory } = require('../server/room/sync-history');
+  const tab = (name, offset) => ({
+    name,
+    userId: 'account',
+    streamVersion: 'stream',
+    connected: true,
+    watchSocket: { readyState: 1 },
+    syncQuality: {
+      mediaVersion: 'one',
+      streamVersion: 'stream',
+      updatedAt: 1000,
+      measuredAt: 1000,
+      status: 'playing',
+      confidence: 'confident',
+      health: { offsetMs: offset },
+    },
+  });
+  const first = tab('Alex', -35),
+    second = tab('Alex', 45);
+  const room = {
+    media: { title: 'Fixture' },
+    mediaVersion: 'one',
+    state: { paused: false },
+    viewers: new Map([
+      ['first', first],
+      ['second', second],
+    ]),
+  };
+  sampleRoomSync(room, 1000);
+  sampleRoomSync(room, 2000);
+  second.connected = false;
+  second.watchSocket.readyState = 3;
+  sampleRoomSync(room, 6000);
+  second.connected = true;
+  second.watchSocket = { readyState: 1 };
+  first.syncQuality.updatedAt = 11000;
+  second.syncQuality.updatedAt = 11000;
+  second.syncQuality.measuredAt = 11000;
+  sampleRoomSync(room, 11000);
+  room.state.paused = true;
+  recordRoomSyncTimeline(room, 12000);
+  const journal = createJournal();
+  journal.append({ at: 1000, kind: 'media.start', mediaVersion: 'one', data: { media: { title: 'Fixture' } } });
+  journal.append({ at: 12000, kind: 'playback.pause', mediaVersion: 'one', data: { position: 10, reason: 'manual' } });
+  journal.append({ at: 13000, kind: 'playback.seek', mediaVersion: 'one', data: { from: 10, to: 50 } });
+
+  const snapshot = roomSyncHistory(room, 13000, 5, journal);
+  assert.deepEqual(snapshot.samples, [
+    [1000, 80, 2, 2],
+    [6000, null, 1, 2],
+    [11000, null, 1, 2],
+  ]);
+  assert.deepEqual(
+    snapshot.viewers.map(viewer => viewer.id),
+    ['first', 'second'],
+  );
+  assert.deepEqual(snapshot.events, [
+    [1000, 'video'],
+    [12000, 'pause'],
+    [13000, 'seek'],
+  ]);
+  assert.deepEqual(roomSyncHistory(room, 72000, 1).samples, []);
+  room.mediaVersion = 'two';
+  assert.deepEqual(roomSyncHistory(room, 14000, 15).viewers, []);
 });

@@ -24,6 +24,7 @@ function makeMultiGuildDiscord() {
     channels: new Map(),
     calls: [],
     membersByGuild: new Map(),
+    verifiedLocations: new Map(),
     failNextCreate: new Map(),
     failNextEdit: new Map(),
     failNextSend: new Map(),
@@ -223,6 +224,8 @@ async function createMultiFixture(t, { disk = false, settings = {}, mockDiscord 
     key: fs.readFileSync(path.join(__dirname, '../certs/server-key.pem')),
     publicUrl: 'https://localhost',
     ownerId: subjects.owner,
+    clientId: '100000000000000777',
+    clientSecret: 'fixture-client-secret',
     guildId: '100000000000000010',
     channels: ['fixture'],
     demo: true,
@@ -237,13 +240,41 @@ async function createMultiFixture(t, { disk = false, settings = {}, mockDiscord 
       : {}),
   };
 
+  let activityPersona = { id: subjects.host, guildId: '', channelId: '' };
+  const oauthFetch = async input => {
+    const u = String(input);
+    if (u.includes('/oauth2/token')) return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200 });
+    if (u.includes('/users/@me'))
+      return new Response(JSON.stringify({ id: activityPersona.id, username: 'User', global_name: 'User' }), {
+        status: 200,
+      });
+    if (u.includes('/activity-instances/'))
+      return new Response(
+        JSON.stringify({
+          application_id: config.clientId,
+          instance_id: 'inst-1',
+          users: [activityPersona.id],
+          location: { kind: 'gc', guild_id: activityPersona.guildId, channel_id: activityPersona.channelId },
+        }),
+        { status: 200 },
+      );
+    return new Response('{}', { status: 404 });
+  };
   let app;
   async function start() {
-    app = createApp(config);
+    app = createApp(config, { oauthFetch });
     app.access.connect({
       isMember: () => true,
       refresh: async () => true,
       checkGuildMember: async (guildId, discordId) => mockDiscord.membersByGuild.get(guildId)?.has(discordId) ?? false,
+      activityVoice: async (subject, guildId, channelId) => {
+        const verified = mockDiscord.verifiedLocations.get(subject);
+        return !!verified && verified.guildId === guildId && verified.channelId === channelId;
+      },
+      activityLocation: (subject, guildId, channelId) => {
+        const verified = mockDiscord.verifiedLocations.get(subject);
+        return !!verified && verified.guildId === guildId && verified.channelId === channelId;
+      },
       voiceChannel: () => undefined,
       validVoiceChannel: () => false,
       hasRole: () => false,
@@ -284,6 +315,30 @@ async function createMultiFixture(t, { disk = false, settings = {}, mockDiscord 
     };
   }
 
+  async function activityLogin(subject, guildId, channelId) {
+    activityPersona = { id: subject, guildId, channelId };
+    mockDiscord.verifiedLocations.set(subject, { guildId, channelId });
+    const origin = `https://${config.clientId}.discordsays.com`;
+    const identity = await new Promise((resolve, reject) => {
+      const req = https.request(
+        config.publicUrl + '/api/watch/activity-login',
+        { method: 'POST', ca: cert, headers: { Origin: origin, 'Content-Type': 'application/json' } },
+        res => {
+          let raw = '';
+          res.on('data', b => (raw += b));
+          res.on('end', () => resolve(JSON.parse(raw)));
+        },
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify({ code: 'fixture', instanceId: 'inst-1' }));
+    });
+    return {
+      identity,
+      call: (route, data) =>
+        controls.request(route, data, { Origin: origin, Authorization: 'Bearer ' + identity.token }),
+    };
+  }
+
   return {
     get app() {
       return app;
@@ -293,6 +348,7 @@ async function createMultiFixture(t, { disk = false, settings = {}, mockDiscord 
     subjects,
     discord: mockDiscord,
     login,
+    activityLogin,
     async restart() {
       await app.close();
       await start();
@@ -753,5 +809,274 @@ test(
       change: { action: 'delete' },
     });
     assert.equal(discord.guilds.get(GUILD_B).messages.size, 0);
+  },
+);
+
+function windowTimes(minutesFromNow, durationMinutes = 120) {
+  const start = new Date(Date.now() + minutesFromNow * 60000).toISOString().slice(0, 16);
+  return { startLocal: start, durationMinutes, timeZone: 'UTC' };
+}
+
+test(
+  'showtime enforces 60m window, explicit multi-night selection on reopen and open-room start, auto-publishes cards, and scopes close completion to the selected night',
+  tls,
+  async t => {
+    const GUILD_A = '100000000000000010';
+    const TEXT_A = '200000000000000011';
+    const VOICE_A = '300000000000000011';
+    const discord = makeMultiGuildDiscord();
+    discord.addGuild(GUILD_A, 'Alpha Guild');
+    discord.addChannel(GUILD_A, TEXT_A, 'showtime-cards', ChannelType.GuildText);
+    discord.addChannel(GUILD_A, VOICE_A, 'Stage Room', ChannelType.GuildVoice);
+
+    const f = await createMultiFixture(t, {
+      disk: true,
+      mockDiscord: discord,
+      settings: {
+        events: { schedulers: 'members' },
+        discordGuildDefaults: {
+          [GUILD_A]: { textChannels: [TEXT_A], voiceChannels: [VOICE_A], externalEvents: true },
+        },
+      },
+    });
+    discord.setMember(GUILD_A, f.subjects.host, true);
+    const host = await f.login('host');
+
+    const firstRes = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      title: 'Tonight Feature',
+      description: '',
+      ...windowTimes(25),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_A },
+      cardTarget: { guildId: GUILD_A, channelId: TEXT_A, autoPublish: true },
+    });
+    assert.equal(firstRes.body.status, 'applied');
+    const roomId = firstRes.body.roomId;
+
+    const secondRes = await host.call('/api/watch/events', {
+      room: roomId,
+      requestId: randomUUID(),
+      title: 'Later Double',
+      description: '',
+      ...windowTimes(240),
+      discord: { kind: 'external', guildId: GUILD_A },
+    });
+    assert.equal(secondRes.body.status, 'applied');
+
+    const lobbyEvents = (await host.call('/api/watch/events')).body.events;
+    const night1 = lobbyEvents.find(e => e.title === 'Tonight Feature');
+    const night2 = lobbyEvents.find(e => e.title === 'Later Double');
+    assert.equal(night1.qualifiesShowtime, true);
+    assert.equal(night2.qualifiesShowtime, false);
+
+    const tooEarlyReopen = await host.call('/api/watch/rooms/' + roomId + '/reopen', {
+      eventKey: night2.key,
+      eventVersion: night2.eventVersion,
+    });
+    assert.notEqual(tooEarlyReopen.status, 200);
+    assert.equal(f.app.watch.rooms.has(roomId), false);
+
+    const plainOpen = await host.call('/api/watch/rooms/' + roomId + '/reopen', {});
+    assert.equal(plainOpen.status, 200);
+    const viewerId = randomUUID();
+    const joinedPlain = await host.call('/api/watch/rooms/' + roomId + '?viewer=' + viewerId);
+    assert.equal(joinedPlain.status, 200);
+    assert.equal(joinedPlain.body.night, null);
+    assert.equal(joinedPlain.body.qualifyingNights.length, 1);
+    assert.equal(joinedPlain.body.qualifyingNights[0].key, night1.key);
+
+    const staleStart = await host.call('/api/watch/rooms/' + roomId + '/events', {
+      action: 'room.event.start',
+      eventKey: night1.key,
+      eventVersion: '0'.repeat(64),
+    });
+    assert.notEqual(staleStart.body.status, 'applied');
+
+    const validStart = await host.call('/api/watch/rooms/' + roomId + '/events', {
+      action: 'room.event.start',
+      eventKey: night1.key,
+      eventVersion: night1.eventVersion,
+    });
+    assert.equal(validStart.body.status, 'applied', JSON.stringify(validStart.body));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const afterStartView = await host.call('/api/watch/rooms/' + roomId + '?viewer=' + viewerId);
+    assert.equal(afterStartView.body.night.key, night1.key);
+    assert.equal(afterStartView.body.night.state, 'active');
+    const ev1Remote = [...discord.guilds.get(GUILD_A).remotes.values()].find(r => r.name === 'Tonight Feature');
+    assert.equal(ev1Remote.status, GuildScheduledEventStatus.Active, 'Discord event transitioned to Active');
+    assert.equal(discord.guilds.get(GUILD_A).messages.size, 1, 'showtime card auto-published');
+
+    const roomEpoch = afterStartView.body.epoch;
+    const closeWithoutComplete = await host.call('/api/watch/rooms/' + roomId + '/close', { epoch: roomEpoch });
+    assert.equal(closeWithoutComplete.status, 200);
+    assert.equal(f.app.watch.events.get(night1.key).state, 'active');
+    assert.equal(f.app.watch.events.get(night2.key).state, 'scheduled');
+
+    const n1Fresh = (await host.call('/api/watch/events')).body.events.find(e => e.key === night1.key);
+    const reopenWithN1 = await host.call('/api/watch/rooms/' + roomId + '/reopen', {
+      eventKey: n1Fresh.key,
+      eventVersion: n1Fresh.eventVersion,
+    });
+    assert.equal(reopenWithN1.status, 200);
+    const v2 = randomUUID();
+    const joinedActive = await host.call('/api/watch/rooms/' + roomId + '?viewer=' + v2);
+    const staleClose = await host.call('/api/watch/rooms/' + roomId + '/close', {
+      epoch: joinedActive.body.epoch,
+      completeEvent: true,
+      eventKey: n1Fresh.key,
+      eventVersion: '1'.repeat(64),
+    });
+    assert.equal(staleClose.status, 409);
+    assert.equal(Boolean(f.app.watch.rooms.get(roomId).closed), false);
+
+    const n1Current = (await host.call('/api/watch/rooms/' + roomId + '?viewer=' + v2)).body.night;
+    const scopedClose = await host.call('/api/watch/rooms/' + roomId + '/close', {
+      epoch: joinedActive.body.epoch,
+      completeEvent: true,
+      eventKey: n1Current.key,
+      eventVersion: n1Current.eventVersion,
+    });
+    assert.equal(scopedClose.status, 200);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(f.app.watch.events.get(night1.key).state, 'completed');
+    assert.equal(ev1Remote.status, GuildScheduledEventStatus.Completed, 'Night 1 Discord event marked Completed');
+    assert.equal(f.app.watch.events.get(night2.key).state, 'scheduled', 'unrelated future Night 2 untouched');
+    const cardMsgs = [...discord.guilds.get(GUILD_A).messages.values()];
+    assert.equal(cardMsgs.length, 1);
+    assert.match(cardMsgs[0].embeds[0].description, /closed/i);
+  },
+);
+
+test('Voice auto-completion and Discord outages never interrupt local playback or room controls', tls, async t => {
+  const GUILD_A = '100000000000000010';
+  const TEXT_A = '200000000000000011';
+  const VOICE_A = '300000000000000011';
+  const discord = makeMultiGuildDiscord();
+  discord.addGuild(GUILD_A, 'Alpha Guild');
+  discord.addChannel(GUILD_A, TEXT_A, 'cards', ChannelType.GuildText);
+  discord.addChannel(GUILD_A, VOICE_A, 'Voice Cinema', ChannelType.GuildVoice);
+
+  const f = await createMultiFixture(t, {
+    disk: true,
+    mockDiscord: discord,
+    settings: {
+      events: { schedulers: 'members' },
+      discordGuildDefaults: {
+        [GUILD_A]: { textChannels: [TEXT_A], voiceChannels: [VOICE_A], externalEvents: true },
+      },
+    },
+  });
+  discord.setMember(GUILD_A, f.subjects.host, true);
+  const host = await f.login('host');
+
+  const res = await host.call('/api/watch/events', {
+    room: 'new',
+    requestId: randomUUID(),
+    title: 'Voice Showtime',
+    description: '',
+    ...windowTimes(10),
+    discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_A },
+    cardTarget: { guildId: GUILD_A, channelId: TEXT_A, autoPublish: true },
+  });
+  const roomId = res.body.roomId;
+  const ev = (await host.call('/api/watch/events')).body.events[0];
+
+  discord.offline = true;
+  const reopen = await host.call('/api/watch/rooms/' + roomId + '/reopen', {
+    eventKey: ev.key,
+    eventVersion: ev.eventVersion,
+  });
+  assert.equal(reopen.status, 200, 'room opens locally despite Discord outage');
+  const vid = randomUUID();
+  const state1 = await host.call('/api/watch/rooms/' + roomId + '?viewer=' + vid);
+  assert.equal(state1.status, 200);
+  assert.equal(state1.body.night.key, ev.key);
+
+  discord.offline = false;
+  await f.app.watch.events.reconcile({ full: true });
+  const remoteVoice = [...discord.guilds.get(GUILD_A).remotes.values()][0];
+  remoteVoice.status = GuildScheduledEventStatus.Completed;
+  discord.client.emit(Events.GuildScheduledEventUpdate, remoteVoice, remoteVoice);
+  await new Promise(resolve => setTimeout(resolve, 40));
+
+  const liveRoom = f.app.watch.rooms.get(roomId);
+  assert.equal(Boolean(liveRoom.closed), false, 'local room stays open when Voice event auto-completes');
+  const state2 = await host.call('/api/watch/rooms/' + roomId + '?viewer=' + vid);
+  assert.equal(state2.body.night.key, ev.key);
+  assert.equal(state2.body.night.discord.ended, true);
+});
+
+test(
+  'activity.resolve follows server-verified voice location precedence, respects room privacy, and returns choose/lobby cleanly',
+  tls,
+  async t => {
+    const GUILD_A = '100000000000000010';
+    const VOICE_A = '300000000000000011';
+    const VOICE_B = '300000000000000012';
+    const discord = makeMultiGuildDiscord();
+    discord.addGuild(GUILD_A, 'Alpha Guild');
+    discord.addChannel(GUILD_A, VOICE_A, 'Lounge A', ChannelType.GuildVoice);
+    discord.addChannel(GUILD_A, VOICE_B, 'Lounge B', ChannelType.GuildVoice);
+
+    const f = await createMultiFixture(t, {
+      disk: true,
+      mockDiscord: discord,
+      settings: {
+        events: { schedulers: 'members' },
+        discordGuildDefaults: {
+          [GUILD_A]: { voiceChannels: [VOICE_A, VOICE_B], externalEvents: true },
+        },
+      },
+    });
+    discord.setMember(GUILD_A, f.subjects.host, true);
+    const host = await f.login('host');
+
+    await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      title: 'Private Night',
+      description: '',
+      visibility: 'private',
+      ...windowTimes(15),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_A },
+    });
+    const pubRes = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      title: 'Public Night',
+      description: '',
+      visibility: 'public',
+      ...windowTimes(20),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_A },
+    });
+    const pubRoom = pubRes.body.roomId;
+
+    const noVoice = await host.call('/api/watch/activity/resolve');
+    assert.equal(noVoice.status, 200);
+    assert.equal(noVoice.body.action, 'lobby');
+
+    const spoofed = await host.call('/api/watch/activity/resolve', { guildId: GUILD_A, channelId: VOICE_A });
+    assert.equal(spoofed.status, 400);
+
+    const guestActivity = await f.activityLogin(f.subjects.guest, GUILD_A, VOICE_A);
+    const guestResolve = await guestActivity.call('/api/watch/activity/resolve');
+    assert.equal(guestResolve.body.action, 'lounge');
+    assert.equal(guestResolve.body.roomId, pubRoom);
+
+    const hostActivity = await f.activityLogin(f.subjects.host, GUILD_A, VOICE_A);
+    const bothClosed = await hostActivity.call('/api/watch/activity/resolve');
+    assert.equal(bothClosed.body.action, 'choose');
+    assert.equal(bothClosed.body.choices.length, 2);
+
+    const pubEv = (await host.call('/api/watch/events')).body.events.find(e => e.roomId === pubRoom);
+    await host.call('/api/watch/rooms/' + pubRoom + '/reopen', {
+      eventKey: pubEv.key,
+      eventVersion: pubEv.eventVersion,
+    });
+    const livePriority = await hostActivity.call('/api/watch/activity/resolve');
+    assert.equal(livePriority.body.action, 'join');
+    assert.equal(livePriority.body.roomId, pubRoom);
+    assert.equal(livePriority.body.eventKey, pubEv.key);
   },
 );

@@ -90,11 +90,16 @@ function describeWasmSuite() {
   if (!hasFfmpeg) return;
   let tmpDir;
   let createWorkerEngine;
+  let UbuPlayerAudioCore;
+  let fixtures;
 
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-ubuplayer-test-'));
     const workerMod = await import(pathToFileURL(path.join(__dirname, '../../web/ubuplayer-worker.js')).href);
     createWorkerEngine = workerMod.createWorkerEngine;
+    UbuPlayerAudioCore = (await import(pathToFileURL(path.join(__dirname, '../../web/ubuplayer-worklet.js')).href))
+      .UbuPlayerAudioCore;
+    fixtures = await import(pathToFileURL(path.join(__dirname, '../helpers/ubuplayer-fixtures.mjs')).href);
 
     const fontPath = path.join(tmpDir, 'DummyFont.ttf');
     fs.writeFileSync(fontPath, Buffer.alloc(256, 0x42));
@@ -755,6 +760,375 @@ function describeWasmSuite() {
       );
       assert.equal(switched.appliedMsg?.outputLayout, 0x3);
       assert.equal(switched.channels.length, 2);
+    },
+  );
+
+  test('stereo-linked true-peak limiter prevents 5.1 clipping while preserving solo Center dialogue loudness', async () => {
+    const boomBuf = fs.readFileSync(fixtures.buildCoherent51Mkv(tmpDir));
+    const speechBuf = fs.readFileSync(fixtures.buildSoloCenterSpeechMkv(tmpDir));
+
+    async function decodeAndRenderThroughCore(buf, mode) {
+      const chunksL = [];
+      const chunksR = [];
+      await new Promise((resolve, reject) => {
+        const eng = createWorkerEngine(msg => {
+          if (msg.type === 'read') {
+            const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+            setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+          } else if (msg.type === 'audioPcm') {
+            if (msg.channels[0]?.length) {
+              chunksL.push(msg.channels[0]);
+              chunksR.push(msg.channels[1]);
+            }
+            if (msg.eof) void eng.cleanup().then(resolve);
+          } else if (msg.type === 'error') {
+            void eng.cleanup().then(() => reject(new Error(msg.message)));
+          }
+        }, createMockWebCodecs());
+        eng.onMessage({ type: 'init', fileSize: buf.length, audioMode: mode, aheadSeconds: 5, canvas: {} });
+      });
+
+      const core = new UbuPlayerAudioCore({ sampleRate: 48000 });
+      core.reset(0, { seekGen: 1, audioGen: 1 });
+      for (let i = 0; i < chunksL.length; i++) core.push([chunksL[i], chunksR[i]]);
+      core.eof = true;
+      core.playing = true;
+
+      const outL = [];
+      const outR = [];
+      const qL = new Float32Array(128);
+      const qR = new Float32Array(128);
+      while (true) {
+        const r = core.render([qL, qR]);
+        if (r.rendered > 0) {
+          outL.push(...qL.subarray(0, r.rendered));
+          outR.push(...qR.subarray(0, r.rendered));
+        }
+        if (r.ended || outL.length >= 48000) break;
+      }
+      let maxSamplePeak = 0;
+      let maxTruePeak = 0;
+      for (let i = 1; i < outL.length - 2; i++) {
+        for (const arr of [outL, outR]) {
+          const y0 = arr[i - 1],
+            y1 = arr[i],
+            y2 = arr[i + 1],
+            y3 = arr[i + 2];
+          maxSamplePeak = Math.max(maxSamplePeak, Math.abs(y1));
+          for (const tFrac of [0.0, 0.25, 0.5, 0.75]) {
+            const a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+            const a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            const a2 = -0.5 * y0 + 0.5 * y2;
+            const tp = Math.abs(((a0 * tFrac + a1) * tFrac + a2) * tFrac + y1);
+            if (tp > maxTruePeak) maxTruePeak = tp;
+          }
+        }
+      }
+      return { maxSamplePeak, maxTruePeakDbtp: 20 * Math.log10(Math.max(1e-9, maxTruePeak)) };
+    }
+
+    for (const mode of ['normal', 'dialogue', 'night']) {
+      const boom = await decodeAndRenderThroughCore(boomBuf, mode);
+      assert.ok(boom.maxSamplePeak <= 1.0, `${mode} sample peak ${boom.maxSamplePeak} clipped > 1.0`);
+      assert.ok(
+        boom.maxTruePeakDbtp <= -0.1,
+        `${mode} true peak ${boom.maxTruePeakDbtp.toFixed(2)} dBTP exceeded -0.1 dBTP`,
+      );
+    }
+
+    const speechNormal = await decodeAndRenderThroughCore(speechBuf, 'normal');
+    const speechDialogue = await decodeAndRenderThroughCore(speechBuf, 'dialogue');
+    assert.ok(Math.abs(20 * Math.log10(speechNormal.maxSamplePeak) - -21.07) < 0.1, 'Normal Center speech attenuated!');
+    assert.ok(Math.abs(20 * Math.log10(speechDialogue.maxSamplePeak) - -15.05) < 0.1, 'Dialogue Center boost lost!');
+  });
+
+  test('audio PTS gap resynchronizes within +-2ms, and Opus pre-skip and MPEG-TS start_time normalize cleanly', async () => {
+    const gapBuf = fs.readFileSync(fixtures.buildPtsGapMkv(tmpDir));
+    const core = new UbuPlayerAudioCore({ sampleRate: 48000 });
+    core.reset(0, { seekGen: 0, audioGen: 0 });
+    await new Promise((resolve, reject) => {
+      const eng = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const c = new Uint8Array(gapBuf.subarray(msg.start, Math.min(gapBuf.length, msg.end)));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
+        } else if (msg.type === 'audioPcm') {
+          if (msg.channels[0]?.length) core.push(msg.channels, msg.startSample);
+          if (msg.eof) void eng.cleanup().then(resolve);
+        } else if (msg.type === 'error') {
+          void eng.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, createMockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: gapBuf.length, audioMode: 'normal', aheadSeconds: 5, canvas: {} });
+    });
+    let impulseIdx = -1;
+    for (let i = 0; i < core.writtenTotal; i++) {
+      if (Math.abs(core.sampleRing(0, i)) > 0.05) {
+        impulseIdx = i;
+        break;
+      }
+    }
+    const impulseSec = impulseIdx / 48000;
+    assert.ok(
+      Math.abs(impulseSec - 1.515) <= 0.002,
+      `PTS-gap impulse landed at ${impulseSec.toFixed(4)}s instead of 1.5150s`,
+    );
+
+    const opusBuf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
+    const opusCore = new UbuPlayerAudioCore({ sampleRate: 48000 });
+    opusCore.reset(0, { seekGen: 0, audioGen: 0 });
+    let firstStartSample = null;
+    await new Promise((resolve, reject) => {
+      const eng = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const c = new Uint8Array(opusBuf.subarray(msg.start, Math.min(opusBuf.length, msg.end)));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
+        } else if (msg.type === 'audioPcm') {
+          if (msg.channels[0]?.length) {
+            if (firstStartSample === null) firstStartSample = msg.startSample;
+            opusCore.push(msg.channels, msg.startSample);
+          }
+          if (msg.eof) void eng.cleanup().then(resolve);
+        } else if (msg.type === 'error') {
+          void eng.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, createMockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: opusBuf.length, audioMode: 'normal', aheadSeconds: 5, canvas: {} });
+    });
+    assert.equal(firstStartSample, 0, 'Opus negative pre-skip should trim so first emitted sample starts at 0');
+    let opusImpulseIdx = -1;
+    for (let i = 0; i < opusCore.writtenTotal; i++) {
+      if (Math.abs(opusCore.sampleRing(0, i)) > 0.05) {
+        opusImpulseIdx = i;
+        break;
+      }
+    }
+    const opusImpulseSec = opusImpulseIdx / 48000;
+    assert.ok(
+      Math.abs(opusImpulseSec - 1.0) <= 0.004,
+      `Opus pre-skip impulse landed at ${opusImpulseSec.toFixed(4)}s instead of 1.0000s`,
+    );
+
+    const tsBuf = fs.readFileSync(fixtures.buildOffsetStartTimeTs(tmpDir, 12.345));
+    const tsCore = new UbuPlayerAudioCore({ sampleRate: 48000 });
+    tsCore.reset(0, { seekGen: 0, audioGen: 0 });
+    let tsFirstSample = null;
+    await new Promise((resolve, reject) => {
+      const eng = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const c = new Uint8Array(tsBuf.subarray(msg.start, Math.min(tsBuf.length, msg.end)));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
+        } else if (msg.type === 'audioPcm') {
+          if (msg.channels[0]?.length) {
+            if (tsFirstSample === null) tsFirstSample = msg.startSample;
+            tsCore.push(msg.channels, msg.startSample);
+          }
+          if (msg.eof) void eng.cleanup().then(resolve);
+        } else if (msg.type === 'error') {
+          void eng.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, createMockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: tsBuf.length, audioMode: 'normal', aheadSeconds: 5, canvas: {} });
+    });
+    assert.ok(
+      tsFirstSample !== null && tsFirstSample < 4800,
+      `Expected TS start_time normalized near 0, got first sample ${tsFirstSample}`,
+    );
+  });
+
+  test('worker caps MKV embedded fonts at 16 MiB and bounds sparse-subtitle read amplification', async () => {
+    const fontBuf = fs.readFileSync(fixtures.buildOversizeFontsMkv(tmpDir, 5, 4));
+    let subInitFontsBytes = 0;
+    let fontsTruncated = false;
+    await new Promise((resolve, reject) => {
+      const eng = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const c = new Uint8Array(fontBuf.subarray(msg.start, Math.min(fontBuf.length, msg.end)));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
+        } else if (msg.type === 'ready') {
+          eng.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: msg.subtitleTracks[0].id, time: 0 });
+        } else if (msg.type === 'subtitleInit') {
+          subInitFontsBytes = (msg.fonts || []).reduce((s, f) => s + f.byteLength, 0);
+          fontsTruncated = Boolean(msg.fontsTruncated);
+          void eng.cleanup().then(resolve);
+        } else if (msg.type === 'error') {
+          void eng.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, createMockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: fontBuf.length, aheadSeconds: 5, canvas: {} });
+    });
+    assert.ok(subInitFontsBytes <= 16 * 1024 * 1024, `Aggregate font bytes ${subInitFontsBytes} exceeded 16 MiB cap`);
+    assert.equal(fontsTruncated, true, 'subtitleInit must report fontsTruncated: true when aggregate exceeds 16 MiB');
+
+    const sparseBuf = fs.readFileSync(fixtures.buildSparseForcedSubMkv(tmpDir));
+    let bytesRead = 0;
+    await new Promise((resolve, reject) => {
+      let done = false;
+      const eng = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const end = Math.min(sparseBuf.length, msg.end);
+          bytesRead += Math.max(0, end - msg.start);
+          const c = new Uint8Array(sparseBuf.subarray(msg.start, end));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
+        } else if (msg.type === 'ready') {
+          eng.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: msg.subtitleTracks[0].id, time: 0 });
+          setTimeout(() => {
+            if (!done) {
+              done = true;
+              void eng.cleanup().then(resolve);
+            }
+          }, 150);
+        } else if (msg.type === 'error' && !done) {
+          done = true;
+          void eng.cleanup().then(() => reject(new Error(msg.message)));
+        }
+      }, createMockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: sparseBuf.length, aheadSeconds: 10, canvas: {} });
+    });
+    assert.ok(
+      bytesRead < sparseBuf.length * 1.35,
+      `Sparse subtitle read ${(bytesRead / 1048576).toFixed(2)} MiB (> 1.35x of ${(sparseBuf.length / 1048576).toFixed(2)} MiB file)`,
+    );
+  });
+
+  test('stereo tracks on a surround worklet node get Dialogue and Night in the worker', async () => {
+    const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
+
+    async function decode(mode, outputLayout) {
+      const left = [];
+      await new Promise((resolve, reject) => {
+        const eng = createWorkerEngine(msg => {
+          if (msg.type === 'read') {
+            const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+            setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+          } else if (msg.type === 'audioPcm') {
+            if (msg.channels[0]?.length) left.push(msg.channels[0]);
+            if (msg.eof) void eng.cleanup().then(resolve);
+          } else if (msg.type === 'error') {
+            void eng.cleanup().then(() => reject(new Error(msg.message)));
+          }
+        }, createMockWebCodecs());
+        eng.onMessage({
+          type: 'init',
+          fileSize: buf.length,
+          audioMode: mode,
+          outputLayout,
+          aheadSeconds: 5,
+          canvas: {},
+        });
+      });
+      let sum = 0;
+      let n = 0;
+      for (const chunk of left) for (const v of chunk) ((sum += v * v), n++);
+      return { rms: Math.sqrt(sum / Math.max(1, n)), frames: n };
+    }
+
+    const surround51 = 0x60f;
+    const plain = await decode('normal', surround51);
+    const night = await decode('night', surround51);
+    const dialogue = await decode('dialogue', surround51);
+    assert.ok(plain.frames > 0 && night.frames > 0 && dialogue.frames > 0, 'every mode decodes');
+    assert.ok(
+      Math.abs(night.rms - plain.rms) / plain.rms > 0.02,
+      `Night changes the stereo track (${plain.rms} vs ${night.rms})`,
+    );
+    assert.ok(Math.abs(dialogue.rms - plain.rms) / plain.rms > 0.02, 'Dialogue changes the stereo track');
+    const stereoNight = await decode('night', 0x3);
+    assert.ok(Math.abs(stereoNight.rms - plain.rms) / plain.rms < 1e-3, 'no double processing through the chain');
+  });
+
+  test('a paused in-place source swap presents the new source first frame', async () => {
+    const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
+    const presented = [];
+    let eng;
+    await new Promise((resolve, reject) => {
+      eng = createWorkerEngine(msg => {
+        if (msg.type === 'read') {
+          const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+        } else if (msg.type === 'framePresented') {
+          presented.push(msg.seekGen);
+          resolve();
+        } else if (msg.type === 'error') reject(new Error(msg.message));
+      }, createMockWebCodecs());
+      eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
+    });
+    eng.onMessage({ type: 'setSource', fileSize: buf.length, aheadSeconds: 5, seekGen: 2, audioGen: 2, subGen: 2 });
+    for (let i = 0; i < 500 && !presented.includes(2); i++) await new Promise(r => setTimeout(r, 10));
+    await eng.cleanup();
+    assert.ok(presented.includes(2), 'the new source shows its first frame while paused');
+  });
+
+  test(
+    'a seek during slow read-ahead runs promptly instead of waiting for the buffer to fill',
+    { timeout: 60000 },
+    async () => {
+      const file = path.join(tmpDir, 'seekahead.mkv');
+      execFileSync('ffmpeg', [
+        '-v',
+        'error',
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=640x360:rate=24:duration=120',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000:duration=120',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-b:v',
+        '2500k',
+        '-g',
+        '48',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '64k',
+        file,
+      ]);
+      const buf = fs.readFileSync(file);
+      let reads = 0;
+      let readsAtSeeked = -1;
+      /** @type {number[]} */
+      const seekFrames = [];
+      let readsAtSeekFrame = -1;
+      let eng;
+      await new Promise((resolve, reject) => {
+        eng = createWorkerEngine(msg => {
+          if (msg.type === 'read') {
+            reads++;
+            const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+            setTimeout(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }), 10);
+          } else if (msg.type === 'seeked' && msg.seekGen === 2) readsAtSeeked = reads;
+          else if (msg.type === 'framePresented' && msg.seekGen === 2) {
+            if (!seekFrames.length) readsAtSeekFrame = reads;
+            seekFrames.push(msg.mediaTime);
+          } else if (msg.type === 'framePresented') resolve();
+          else if (msg.type === 'error') reject(new Error(msg.message));
+        }, createMockWebCodecs());
+        eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 600, canvas: {}, seekGen: 1 });
+      });
+      eng.onMessage({ type: 'clockSync', mediaTime: 0, paused: false, playbackRate: 1 });
+      await new Promise(r => setTimeout(r, 100));
+      const readsAtSeek = reads;
+      eng.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 });
+      for (let i = 0; i < 1000 && readsAtSeeked < 0; i++) await new Promise(r => setTimeout(r, 10));
+      for (let i = 0; i < 300 && seekFrames.length === 0; i++) await new Promise(r => setTimeout(r, 10));
+      await eng.cleanup();
+      assert.ok(readsAtSeeked >= 0, 'the seek completed');
+      assert.ok(
+        readsAtSeeked - readsAtSeek <= 20,
+        `seek waited behind ${readsAtSeeked - readsAtSeek} read-ahead reads`,
+      );
+      assert.ok(seekFrames.length > 0, 'a frame was presented for the seek');
+      assert.ok(seekFrames[0] >= 98, 'the seek first presents a frame near 100 s, not ' + seekFrames[0]);
+      assert.ok(
+        readsAtSeekFrame - readsAtSeek <= 7,
+        `${readsAtSeekFrame - readsAtSeek} reads before the seek's first frame`,
+      );
     },
   );
 }

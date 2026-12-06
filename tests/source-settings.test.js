@@ -456,70 +456,7 @@ test('adding a folder browses this machine, and removing a source keeps the rest
   );
 });
 
-test('adding a folder can enable uploads immediately, and sources can be reordered preserving YAML', tls, async t => {
-  const f = await sourcesFixture(t);
-  const { flow } = (await f.call('/api/operator/sources/setup', { type: 'folders' })).body;
-  const filmsPath = path.join(f.directory, 'Home Films');
-
-  // Shows libraries refuse uploads during add.
-  const badShows = await f.step(flow, 'choose', {
-    path: filmsPath,
-    type: 'shows',
-    upload: { enabled: true, allow: 'trusted', maxFileMb: 1024, maxFolderGb: 10, deletePolicy: 'uploader_or_admin' },
-  });
-  assert.equal(badShows.status, 400);
-
-  // Movies libraries accept uploads during add and persist them to config.yaml.
-  const chosen = await f.step(flow, 'choose', {
-    path: filmsPath,
-    type: 'movies',
-    upload: { enabled: true, allow: 'admins', maxFileMb: 512, maxFolderGb: 20, deletePolicy: 'admins_only' },
-  });
-  assert.equal(chosen.status, 200);
-  let { revision } = (await f.operator.request('/api/operator/sources')).body;
-  const added = await f.call('/api/operator/sources', { revision, action: 'add', flow, name: 'Uploads' });
-  assert.equal(added.status, 200);
-  assert.equal(added.body.restartPending, true);
-  assert.deepEqual(f.read().sources[1].libraries[0].upload, {
-    enabled: true,
-    allow: 'admins',
-    max_file_mb: 512,
-    max_folder_gb: 20,
-    delete_policy: 'admins_only',
-  });
-
-  // Invalid reorder payloads (missing/duplicate/unknown ids) are refused.
-  revision = added.body.revision;
-  assert.equal((await f.call('/api/operator/sources', { revision, action: 'reorder', ids: ['plex'] })).status, 400);
-  assert.equal(
-    (await f.call('/api/operator/sources', { revision, action: 'reorder', ids: ['plex', 'plex'] })).status,
-    400,
-  );
-  assert.equal(
-    (await f.call('/api/operator/sources', { revision, action: 'reorder', ids: ['plex', 'nope'] })).status,
-    400,
-  );
-
-  // Valid reorder swaps source order in config.yaml and flags orderChanged / restartPending.
-  const reordered = await f.call('/api/operator/sources', {
-    revision,
-    action: 'reorder',
-    ids: ['uploads', 'plex'],
-  });
-  assert.equal(reordered.status, 200);
-  assert.equal(reordered.body.orderChanged, true);
-  assert.equal(reordered.body.restartPending, true);
-  assert.deepEqual(
-    reordered.body.sources.map(s => s.id),
-    ['uploads', 'plex'],
-  );
-  assert.deepEqual(
-    f.read().sources.map(s => s.id),
-    ['uploads', 'plex'],
-  );
-});
-
-test('Uploads web_links settings validate quota and round-trip through Source Settings', tls, async t => {
+test('Uploads web_links settings validate quota, round-trip, and reorder sources preserving YAML', tls, async t => {
   const f = await sourcesFixture(t);
   const { revision } = (await f.operator.request('/api/operator/sources')).body;
   const opened = await f.call('/api/operator/sources/setup', { type: 'uploads' });
@@ -557,4 +494,208 @@ test('Uploads web_links settings validate quota and round-trip through Source Se
   });
   assert.equal(updated.status, 200);
   assert.equal(f.read().sources.find(s => s.id === 'uploads').web_links.enabled, false);
+
+  // Invalid reorder payloads (missing/duplicate/unknown ids) are refused; valid reorder swaps order.
+  const nextRevision = updated.body.revision;
+  assert.equal(
+    (await f.call('/api/operator/sources', { revision: nextRevision, action: 'reorder', ids: ['plex'] })).status,
+    400,
+  );
+  assert.equal(
+    (await f.call('/api/operator/sources', { revision: nextRevision, action: 'reorder', ids: ['plex', 'plex'] }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await f.call('/api/operator/sources', { revision: nextRevision, action: 'reorder', ids: ['plex', 'nope'] }))
+      .status,
+    400,
+  );
+  const reordered = await f.call('/api/operator/sources', {
+    revision: nextRevision,
+    action: 'reorder',
+    ids: ['uploads', 'plex'],
+  });
+  assert.equal(reordered.status, 200);
+  assert.equal(reordered.body.orderChanged, true);
+  assert.equal(reordered.body.restartPending, true);
+  assert.deepEqual(
+    reordered.body.sources.map(s => s.id),
+    ['uploads', 'plex'],
+  );
+  assert.deepEqual(
+    f.read().sources.map(s => s.id),
+    ['uploads', 'plex'],
+  );
 });
+
+const FOLDER_SOURCES_YAML = `# Keep this sources comment
+sources:
+  - id: 'home'
+    type: 'folders'
+    name: 'Home'
+    libraries:
+      - id: 'films' # films keep this id
+        name: 'Films'
+        paths: ['media/films', 'media/more films'] # relative to this file
+        parse_names: false
+      - id: 'tv'
+        name: 'TV'
+        type: 'shows'
+        paths:
+          - 'media/tv'
+  - id: 'other'
+    type: 'folders'
+    libraries:
+      - id: 'kids'
+        name: 'Kids'
+        paths: ['media/kids']
+`;
+
+async function foldersEditFixture(t) {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'uburoom-folders-edit-'));
+  t.after(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  for (const name of ['films', 'more films', 'tv', 'kids', 'docs', 'extra'])
+    fs.mkdirSync(path.join(directory, 'media', name), { recursive: true });
+  fs.writeFileSync(path.join(directory, 'media', 'a file.txt'), '');
+  const file = path.join(directory, 'config.yaml');
+  await fs.promises.writeFile(
+    file,
+    `access:
+  discord_server: true
+operator:
+  identities: ['discord:100000000000000002']
+discord:
+  client_id: '100000000000000010'
+  client_secret: 'fixture-private-client-secret'
+  owner_id: '100000000000000001'
+${FOLDER_SOURCES_YAML}storage:
+  credential_key_file: './original.key'
+`,
+    { mode: 0o600 },
+  );
+  const f = await fixture(t, undefined, { ...loadConfig(file), accountFile: undefined, credentialKeyFile: undefined });
+  const operator = f.browser();
+  await operator.discord('guest');
+  const media = name => path.join(directory, 'media', name);
+  const read = () => YAML.parse(fs.readFileSync(file, 'utf8'));
+  const text = () => fs.readFileSync(file, 'utf8');
+  const shown = async () =>
+    (await operator.request('/api/operator/sources')).body.sources.find(source => source.id === 'home').folders;
+  const edit = async (libraries, extra = {}) => {
+    const { revision } = (await operator.request('/api/operator/sources')).body;
+    return operator.post('/api/operator/sources', {
+      revision,
+      action: 'update',
+      id: 'home',
+      settings: { libraries },
+      ...extra,
+    });
+  };
+  return { ...f, file, directory, operator, media, read, text, shown, edit };
+}
+const wantedFolders = libraries =>
+  libraries.map(({ id, name, type, paths }) => ({ id, name, type, paths: [...paths] }));
+
+test('folders source edits keep library ids, comments, and relative paths round-tripped', tls, async t => {
+  const f = await foldersEditFixture(t);
+  const before = f.text();
+  // Unchanged edit leaves the file byte-for-byte identical.
+  assert.equal((await f.edit(wantedFolders(await f.shown()))).status, 200);
+  assert.equal(f.text(), before);
+
+  let libraries = wantedFolders(await f.shown());
+  libraries[1].paths.push(f.media('docs'));
+  const added = await f.edit(libraries);
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.deepEqual(f.read().sources[0].libraries[1], {
+    id: 'tv',
+    name: 'TV',
+    type: 'shows',
+    paths: ['media/tv', f.media('docs')],
+  });
+  assert.match(f.text(), /- id: 'films' # films keep this id/);
+  assert.match(f.text(), /paths: \['media\/films', 'media\/more films'\] # relative to this file/);
+  assert.match(f.text(), /parse_names: false/);
+  assert.match(f.text(), /# Keep this sources comment/);
+  assert.equal(f.text().slice(f.text().indexOf("  - id: 'other'")), before.slice(before.indexOf("  - id: 'other'")));
+
+  libraries = wantedFolders(await f.shown());
+  libraries[0].paths = [f.media('more films')];
+  assert.equal((await f.edit(libraries)).status, 200);
+  assert.deepEqual(f.read().sources[0].libraries[0], {
+    id: 'films',
+    name: 'Films',
+    paths: ['media/more films'],
+    parse_names: false,
+  });
+
+  libraries = wantedFolders(await f.shown());
+  libraries[0].name = 'Movies';
+  libraries[0].type = 'shows';
+  assert.equal((await f.edit(libraries)).status, 200);
+  assert.deepEqual(f.read().sources[0].libraries[0], {
+    id: 'films',
+    name: 'Movies',
+    paths: ['media/more films'],
+    parse_names: false,
+    type: 'shows',
+  });
+});
+
+test('adding and removing a folders library gives a unique id across every folders source', tls, async t => {
+  const f = await foldersEditFixture(t);
+  const libraries = wantedFolders(await f.shown());
+  libraries.push({ name: 'Kids', type: 'movies', paths: [f.media('extra')] });
+  const added = await f.edit(libraries);
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  const saved = f.read().sources[0].libraries;
+  assert.deepEqual(
+    saved.map(library => library.id),
+    ['films', 'tv', 'kids-2'],
+  );
+  assert.deepEqual(saved[2], { id: 'kids-2', name: 'Kids', paths: [f.media('extra')], type: 'movies' });
+  const kept = wantedFolders(await f.shown()).filter(library => library.id !== 'tv');
+  assert.equal((await f.edit(kept)).status, 200);
+  assert.deepEqual(
+    f.read().sources[0].libraries.map(library => library.id),
+    ['films', 'kids-2'],
+  );
+  assert.ok(!/id: 'tv'/.test(f.text().slice(0, f.text().indexOf("- id: 'other'"))));
+});
+
+test(
+  'folders edits refuse empty libraries/folders, unreadable folders and duplicates without writing',
+  tls,
+  async t => {
+    const f = await foldersEditFixture(t);
+    const before = f.text();
+    const libraries = wantedFolders(await f.shown());
+    const refused = async (change, pattern, extra) => {
+      const response = await f.edit(change, extra);
+      assert.equal(response.status, 400, JSON.stringify(response.body));
+      assert.match(response.body.error, pattern);
+      assert.equal(f.text(), before);
+    };
+    await refused([{ ...libraries[0], paths: [] }, libraries[1]], /at least one folder/);
+    await refused([], /at least one library/);
+    await refused([libraries[0], { ...libraries[1], paths: [f.media('missing')] }], /can’t be opened/);
+    await refused([libraries[0], { ...libraries[1], paths: ['media/docs'] }], /Choose a folder/);
+    await refused(
+      [libraries[0], { ...libraries[1], paths: [path.join(f.directory, 'media', 'a file.txt')] }],
+      /Choose a folder/,
+    );
+    await refused([libraries[0], { ...libraries[1], id: 'gone' }], /no longer saved/);
+    await refused([libraries[0], { ...libraries[1], type: 'music' }], /Movies or Shows/);
+    await refused(
+      [libraries[0], { ...libraries[1], paths: [f.media('tv'), f.media('films')] }],
+      /must not repeat a folder/,
+    );
+    const twice = await f.edit([
+      libraries[0],
+      { ...libraries[1], paths: [f.media('tv'), f.media('tv'), f.media('docs')] },
+    ]);
+    assert.equal(twice.status, 200);
+    assert.deepEqual(f.read().sources[0].libraries[1].paths, ['media/tv', f.media('docs')]);
+  },
+);

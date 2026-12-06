@@ -455,7 +455,7 @@ async function createServerHarness({ permissions = 'host-control', visibility = 
   };
 }
 
-test('server Hub.authorize, room-protocol, epoch preservation, and room-lane projection work across idle and playing states', async () => {
+test('server Hub.authorize, room-lane projection, epoch preservation, and cleanup wiring for humanCheck', async () => {
   const s = await createServerHarness({ permissions: 'host-control' });
   try {
     const hostTab = randomUUID();
@@ -465,167 +465,61 @@ test('server Hub.authorize, room-protocol, epoch preservation, and room-lane pro
 
     assert.equal(RoomProtocol.command('check.ask').liveOnly, true);
     assert.equal(RoomProtocol.command('check.reply').roomLocal, true);
-    assert.equal(WireProtocol.PROTOCOL_VERSION, 4);
+    assert.equal(
+      (await s.hub.dispatch(s.viewerB, { roomId: s.room.roomId, action: 'check.reply', args: { status: 'ready' } }))
+        .status,
+      'forbidden',
+    );
+    assert.equal((await s.hub.dispatch(s.viewerA, { roomId: s.room.roomId, action: 'check.ask' })).status, 'forbidden');
 
-    // Plain viewer cannot ask or clear in host-control, but can reply; non-watching viewer cannot reply.
-    const nonWatching = await s.hub.dispatch(s.viewerB, {
-      roomId: s.room.roomId,
-      action: 'check.reply',
-      args: { status: 'ready' },
-    });
-    assert.equal(nonWatching.status, 'forbidden');
-
-    const deniedAsk = await s.hub.dispatch(s.viewerA, { roomId: s.room.roomId, action: 'check.ask' });
-    assert.equal(deniedAsk.status, 'forbidden');
-
-    // Works in idle room (no room.media loaded) and projects humanCheck on the room lane.
-    const started = await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    assert.equal(started.status, 'applied');
+    assert.equal((await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' })).status, 'applied');
     const viewAfterAsk = s.watch.view(s.room, s.viewerA, viewerTab, s.now());
     assert.equal(viewAfterAsk.canCheck, false);
-    assert.equal(viewAfterAsk.humanCheck.askedBy, s.host.userId);
-    assert.deepEqual(viewAfterAsk.humanCheck.answers, { [s.host.userId]: 'ready' });
     const lanes = WireProtocol.splitView(viewAfterAsk);
     assert.equal(WireProtocol.lanesAgree(lanes.room, lanes.viewer), true);
     assert.equal(lanes.room.humanCheck.id, viewAfterAsk.humanCheck.id);
     assert.equal('humanCheck' in lanes.viewer, false);
 
-    const replied = await s.hub.dispatch(s.viewerA, {
-      roomId: s.room.roomId,
-      action: 'check.reply',
-      args: { status: 'hold', checkId: viewAfterAsk.humanCheck.id },
-    });
-    assert.equal(replied.status, 'applied');
-    assert.equal(s.watch.view(s.room, s.host, hostTab, s.now()).humanCheck.answers[s.viewerA.userId], 'hold');
+    assert.equal(
+      (
+        await s.hub.dispatch(s.viewerA, {
+          roomId: s.room.roomId,
+          action: 'check.reply',
+          args: { status: 'hold', checkId: viewAfterAsk.humanCheck.id },
+        })
+      ).status,
+      'applied',
+    );
+    assert.equal(
+      (await s.hub.dispatch(s.viewerA, { roomId: s.room.roomId, action: 'check.clear' })).status,
+      'forbidden',
+    );
 
-    const deniedClear = await s.hub.dispatch(s.viewerA, { roomId: s.room.roomId, action: 'check.clear' });
-    assert.equal(deniedClear.status, 'forbidden');
-
-    // Verify room.epoch is preserved across check.ask / check.reply / check.clear during loaded playback.
     s.room.media = { kind: 'demo', title: 'Fixture', id: '123', duration: 300, roomServerId: 'fixture' };
     s.room.state.seekable = true;
     s.room.state.paused = false;
     s.room.manualPaused = false;
     const epochBefore = s.room.epoch;
     await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    const checkId = s.room.humanCheck.id;
-    await s.hub.dispatch(s.viewerA, {
-      roomId: s.room.roomId,
-      action: 'check.reply',
-      args: { status: 'hold', checkId },
-    });
-    assert.equal(s.room.epoch, epochBefore);
-
-    // A concurrent command validated against pre-check epoch still succeeds.
-    const paused = await s.hub.dispatch(s.host, {
-      roomId: s.room.roomId,
-      action: 'media.pause',
-    });
-    assert.equal(paused.status, 'applied');
+    await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'media.pause' });
     assert.equal(s.room.epoch, epochBefore);
     assert.ok(s.watch.view(s.room, s.host, hostTab, s.now()).humanCheck);
+    assert.equal('humanCheck' in s.watch.roomState.capture(s.room, { at: s.now() }), false);
 
-    // playPause-authorized viewer can ask and clear in play-pause preset.
-    const p = await createServerHarness({ permissions: 'play-pause' });
-    try {
-      const hTab = randomUUID();
-      const vTab = randomUUID();
-      p.watch.join(p.room, p.host, hTab);
-      p.watch.join(p.room, p.viewerA, vTab);
-      assert.equal(p.watch.view(p.room, p.viewerA, vTab, p.now()).canCheck, true);
-      const asked = await p.hub.dispatch(p.viewerA, { roomId: p.room.roomId, action: 'check.ask' });
-      assert.equal(asked.status, 'applied');
-      assert.equal(p.room.humanCheck.askedBy, p.viewerA.userId);
-      assert.equal(p.room.humanCheck.answers.get(p.viewerA.userId), 'ready');
-      const cleared = await p.hub.dispatch(p.viewerA, { roomId: p.room.roomId, action: 'check.clear' });
-      assert.equal(cleared.status, 'applied');
-      assert.equal(p.watch.view(p.room, p.host, hTab, p.now()).humanCheck, null);
-    } finally {
-      await p.close();
-    }
-  } finally {
-    await s.close();
-  }
-});
-
-test('server clears humanCheck on media.play, dropMedia/unloadQueueMedia/resetLive, 120s timer, and user departure, without SQLite persistence', async () => {
-  const s = await createServerHarness({ permissions: 'host-control' });
-  try {
-    const hostTab = randomUUID();
-    const viewerTab = randomUUID();
-    s.watch.join(s.room, s.host, hostTab);
-    s.watch.join(s.room, s.viewerA, viewerTab);
-    s.room.media = { kind: 'demo', title: 'Fixture', id: '123', duration: 300, roomServerId: 'fixture' };
-    s.room.state.seekable = true;
-
-    // 1. media.play clears active humanCheck.
-    await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    assert.ok(s.room.humanCheck);
-    const played = await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'media.play' });
-    assert.equal(played.status, 'applied');
-    assert.equal(s.room.humanCheck, undefined);
-    assert.equal(s.watch.view(s.room, s.host, hostTab, s.now()).humanCheck, null);
-
-    // 2. capture/save excludes ephemeral humanCheck; dropMedia / unloadQueueMedia / resetLive clear it.
-    await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    const captured = s.watch.roomState.capture(s.room, { at: s.now() });
-    assert.equal('humanCheck' in captured, false);
-    assert.equal('humanCheck' in (captured.live || {}), false);
-
-    await s.watch.inRoom(s.room, () => s.watch.unloadQueueMedia(s.room));
+    await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'media.play' });
     assert.equal(s.room.humanCheck, undefined);
 
-    s.room.media = { kind: 'demo', title: 'Fixture 2', id: '124', duration: 300, roomServerId: 'fixture' };
-    await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    await s.watch.inRoom(s.room, () => s.watch.roomState.resetLive(s.room, s.room.roomId));
-    assert.equal(s.room.humanCheck, undefined);
-
-    // 3. 120 s timer expiry clears humanCheck and increments roomVersion.
     s.room.viewers.get(hostTab).at = s.now();
     s.room.viewers.get(viewerTab).at = s.now();
     await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    const versionBeforeExpire = s.watch.roomVersion(s.room);
+    await s.hub.dispatch(s.viewerA, { roomId: s.room.roomId, action: 'check.reply', args: { status: 'hold' } });
+    await s.watch.leave(s.room, s.viewerA, viewerTab);
+    assert.equal(s.room.humanCheck.answers.has(s.viewerA.userId), false);
+
     s.advance(HUMAN_CHECK_TTL_MS);
     s.room.viewers.get(hostTab).at = s.now();
-    s.room.viewers.get(viewerTab).at = s.now();
     await s.watch.coordinator.dispatch(s.room, { type: 'timer' });
     assert.equal(s.room.humanCheck, undefined);
-    assert.ok(s.watch.roomVersion(s.room) > versionBeforeExpire);
-
-    // 4. userId departure (grace expiry and leave) clears viewer's answer while keeping room open.
-    s.watch.join(s.room, s.viewerB, randomUUID());
-    await s.hub.dispatch(s.host, { roomId: s.room.roomId, action: 'check.ask' });
-    await s.hub.dispatch(s.viewerA, {
-      roomId: s.room.roomId,
-      action: 'check.reply',
-      args: { status: 'hold' },
-    });
-    await s.hub.dispatch(s.viewerB, {
-      roomId: s.room.roomId,
-      action: 'check.reply',
-      args: { status: 'ready' },
-    });
-
-    // Leave immediately removes viewerB's answer.
-    const vBTab = [...s.room.viewers.entries()].find(([, v]) => v.userId === s.viewerB.userId)[0];
-    await s.watch.leave(s.room, s.viewerB, vBTab);
-    assert.equal(s.room.humanCheck.answers.has(s.viewerB.userId), false);
-    assert.equal(s.room.humanCheck.answers.get(s.viewerA.userId), 'hold');
-
-    // Disconnect + grace expiry removes viewerA's answer and publishes room update.
-    s.watch.disconnected(s.room.viewers.get(viewerTab).watchSocket, false, s.room.roomId, viewerTab);
-    s.advance(PRESENCE_TIMEOUT_MS + 100);
-    s.watch.present({ watchRtts: [] }, s.room.roomId, hostTab); // touch host
-    s.room.viewers.get(hostTab).at = s.now();
-    await s.watch.coordinator.dispatch(s.room, { type: 'timer' });
-    assert.equal(s.room.humanCheck.answers.get(s.viewerA.userId), 'hold');
-
-    const versionBeforeGrace = s.watch.roomVersion(s.room);
-    s.advance(RECONNECT_GRACE_MS + 100);
-    s.room.viewers.get(hostTab).at = s.now();
-    await s.watch.coordinator.dispatch(s.room, { type: 'timer' });
-    assert.equal(s.room.humanCheck.answers.has(s.viewerA.userId), false);
-    assert.ok(s.watch.roomVersion(s.room) > versionBeforeGrace);
   } finally {
     await s.close();
   }

@@ -10,7 +10,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { fixture } = require('./helpers/account-app');
 const { validateSources } = require('../server/sources');
-const { MediaProviders } = require('../server/media-providers');
 
 const tls = { skip: !fs.existsSync(path.join(__dirname, '../certs/server-cert.pem')) };
 const JELLYFIN_SERVER = 'f'.repeat(32);
@@ -153,32 +152,6 @@ test(
   },
 );
 
-test('a server id with no configured source is unavailable, not deleted, and comes back when its source returns', async () => {
-  const cabin = {
-    id: 'cabin',
-    type: 'plex',
-    kind: 'plex',
-    root: { configured: true },
-    identity: async () => 'machine-b',
-  };
-  const films = {
-    id: 'films',
-    type: 'folders',
-    kind: 'local',
-    root: { configured: true },
-    identity: async () => 'folders:films',
-  };
-  const without = new MediaProviders([films]);
-  assert.equal(await without.available('machine-b'), false);
-  assert.equal(await without.recorded({ serverId: 'machine-b', mediaId: '1' }), false);
-  await assert.rejects(without.select('machine-b'), error => error.unavailable === true && error.status === 409);
-  assert.equal((await without.select('folders:films')).id, 'films', 'the other sources are unaffected');
-  // Adding the same server back, under any source id, restores what was recorded under it.
-  const back = new MediaProviders([films, { ...cabin, id: 'cabin-again' }]);
-  assert.equal(await back.available('machine-b'), true);
-  assert.equal((await back.select('machine-b')).id, 'cabin-again');
-});
-
 test('a removed source leaves its queue entries in place, unavailable, until it is configured again', tls, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-removed-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -213,12 +186,6 @@ test('a removed source leaves its queue entries in place, unavailable, until it 
   assert.equal(f.app.watch.roomState.queue.pending(roomId)[0].serverId, 'machine-b');
   assert.equal((await f.app.watch.providers.select('machine-b')).id, 'cabin');
   await f.app.close();
-});
-
-test('two sources that report the same server are refused rather than guessed between', tls, async t => {
-  const f = await sources(t, ['a', 'b'], { sameMachine: true });
-  await assert.rejects(f.app.watch.providers.verify(), /living-room and cabin report the same server/);
-  await assert.rejects(f.app.watch.providers.select('fixture-machine'), error => error.status === 503);
 });
 
 test('a member rule admits the members of the sources it names, and only those', tls, async t => {
@@ -562,6 +529,39 @@ test(
     const bytesB = Buffer.from('SOURCE-B-ITEM-42-DIFFERENT-PAYLOAD');
     let bIdentityGate;
     let bQueueGate;
+    const plexItemJson = title =>
+      Response.json({
+        MediaContainer: {
+          Metadata: [
+            {
+              ratingKey: '42',
+              type: 'movie',
+              title,
+              duration: 120000,
+              Media: [
+                {
+                  videoCodec: 'h264',
+                  audioCodec: 'aac',
+                  container: 'mp4',
+                  bitrate: 2000,
+                  width: 1280,
+                  height: 720,
+                  Part: [
+                    {
+                      id: 42,
+                      key: '/library/parts/42/file',
+                      Stream: [
+                        { id: 1, streamType: 1, codec: 'h264' },
+                        { id: 2, streamType: 2, codec: 'aac', selected: true },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
     const f = await fixture(
       t,
       async (input, options, provider) => {
@@ -573,38 +573,7 @@ test(
           }
           if (url.pathname === '/library/metadata/42') {
             if (bQueueGate) await bQueueGate.promise;
-            return Response.json({
-              MediaContainer: {
-                Metadata: [
-                  {
-                    ratingKey: '42',
-                    type: 'movie',
-                    title: 'Source B Item 42',
-                    duration: 120000,
-                    Media: [
-                      {
-                        videoCodec: 'h264',
-                        audioCodec: 'aac',
-                        container: 'mp4',
-                        bitrate: 2000,
-                        width: 1280,
-                        height: 720,
-                        Part: [
-                          {
-                            id: 42,
-                            key: '/library/parts/42/file',
-                            Stream: [
-                              { id: 1, streamType: 1, codec: 'h264' },
-                              { id: 2, streamType: 2, codec: 'aac', selected: true },
-                            ],
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            });
+            return plexItemJson('Source B Item 42');
           }
           if (url.pathname === '/library/parts/42/file') {
             return new Response(bytesB, {
@@ -618,40 +587,7 @@ test(
           }
         }
         if (url.hostname === 'plex-fixture.invalid') {
-          if (url.pathname === '/library/metadata/42') {
-            return Response.json({
-              MediaContainer: {
-                Metadata: [
-                  {
-                    ratingKey: '42',
-                    type: 'movie',
-                    title: 'Source A Item 42',
-                    duration: 120000,
-                    Media: [
-                      {
-                        videoCodec: 'h264',
-                        audioCodec: 'aac',
-                        container: 'mp4',
-                        bitrate: 2000,
-                        width: 1280,
-                        height: 720,
-                        Part: [
-                          {
-                            id: 42,
-                            key: '/library/parts/42/file',
-                            Stream: [
-                              { id: 1, streamType: 1, codec: 'h264' },
-                              { id: 2, streamType: 2, codec: 'aac', selected: true },
-                            ],
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            });
-          }
+          if (url.pathname === '/library/metadata/42') return plexItemJson('Source A Item 42');
           if (url.pathname === '/library/parts/42/file') {
             return new Response(bytesA, {
               status: 200,

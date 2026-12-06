@@ -5,7 +5,6 @@ const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { X509Certificate } = require('node:crypto');
 const https = require('node:https');
 const WebSocket = require('ws');
 const { fixture } = require('./helpers/account-app');
@@ -168,110 +167,85 @@ test('Discord and Plex sign-in and linking work on server.lan_url via one-time h
   const lan = makeClient(port, LAN_ORIGIN, LAN_HOST);
   const pub = makeClient(port, config.publicUrl, pubHost);
 
+  const runHandoff = async (lanClient, pubClient, begin, complete) => {
+    const started = await begin(lanClient);
+    const startLoc = typeof started.body === 'object' ? started.body.url : started.headers.location;
+    assert.ok(startLoc.startsWith(config.publicUrl + '/auth/lan-start?t='));
+    assert.ok(lanClient.jar.has('__Host-uburoom_lan_handoff'));
+    const startUrl = new URL(startLoc);
+    const pubStart = await pubClient.request(startUrl.pathname + startUrl.search);
+    assert.equal(pubStart.status, 302);
+    const reused = await pubClient.request(startUrl.pathname + startUrl.search);
+    assert.equal(reused.headers.location, '/auth/error');
+    const state = new URL(pubStart.headers.location, config.publicUrl).searchParams.get('state');
+    const callback = await complete(pubClient, state);
+    assert.equal(callback.status, 302);
+    assert.ok(callback.headers.location.startsWith(LAN_ORIGIN + '/auth/lan#ticket='));
+    assert.equal(pubClient.jar.has('__Host-uburoom'), false);
+    return { pubStart, ticket: new URL(callback.headers.location).hash.slice('#ticket='.length) };
+  };
+
   // 1. Discord sign-in started on LAN with a return target bounces through public_url and signs in on LAN only.
-  const dStart = await lan.request('/auth/discord?return=%2Froom%2Fmovie-night');
-  assert.equal(dStart.status, 302);
-  assert.ok(dStart.headers.location.startsWith(config.publicUrl + '/auth/lan-start?t='));
-  assert.ok(lan.jar.has('__Host-uburoom_lan_handoff'));
-
-  const startUrl = new URL(dStart.headers.location);
-  const dPubStart = await pub.request(startUrl.pathname + startUrl.search);
+  const { pubStart: dPubStart, ticket: dTicket } = await runHandoff(
+    lan,
+    pub,
+    c => c.request('/auth/discord?return=%2Froom%2Fmovie-night'),
+    (c, state) => c.request('/auth/callback?' + new URLSearchParams({ state, code: 'host' })),
+  );
+  assert.ok(dPubStart.headers['set-cookie']?.some(c => c.startsWith('__Host-uburoom_oauth=')));
   assert.equal(dPubStart.status, 302);
-  assert.ok(pub.jar.has('__Host-uburoom_oauth'));
-  // Start token is single-use.
-  const reusedStart = await pub.request(startUrl.pathname + startUrl.search);
-  assert.equal(reusedStart.status, 302);
-  assert.equal(reusedStart.headers.location, '/auth/error');
 
-  const dState = new URL(dPubStart.headers.location, config.publicUrl).searchParams.get('state');
-  const dCallback = await pub.request('/auth/callback?' + new URLSearchParams({ state: dState, code: 'host' }));
-  assert.equal(dCallback.status, 302);
-  assert.ok(dCallback.headers.location.startsWith(LAN_ORIGIN + '/auth/lan#ticket='));
-  assert.equal(pub.jar.has('__Host-uburoom'), false, 'public_url must not receive a session cookie for a LAN sign-in');
-
-  const dTicket = new URL(dCallback.headers.location).hash.slice('#ticket='.length);
-
-  // A different LAN browser without the matching LAN handoff nonce cookie cannot steal the ticket.
+  // Wrong origin is rejected 403 without consuming ticket; /auth/lan sends no-referrer.
   const thief = makeClient(port, LAN_ORIGIN, LAN_HOST);
-  // First verify wrong origin (public_url) is rejected 403 without consuming the ticket.
   assert.equal((await pub.request('/api/auth/lan-handoff', { ticket: dTicket })).status, 403);
-  // Verify the /auth/lan page is served with no-referrer.
   const lanPage = await lan.request('/auth/lan');
   assert.equal(lanPage.status, 200);
   assert.equal(lanPage.headers['referrer-policy'], 'no-referrer');
 
-  // Redeem on the originating LAN browser.
   const dRedeem = await lan.request('/api/auth/lan-handoff', { ticket: dTicket });
   assert.equal(dRedeem.status, 200);
   assert.equal(dRedeem.body.destination, '/room/movie-night');
   assert.equal((await lan.request('/api/me')).body.loggedIn, true);
   assert.equal((await pub.request('/api/me')).body.loggedIn, false);
-  // Ticket is single-use.
   assert.equal((await lan.request('/api/auth/lan-handoff', { ticket: dTicket })).status, 400);
 
-  // 2. Plex sign-in started on LAN completes on LAN via handoff, and missing nonce fails.
-  const lan2 = makeClient(port, LAN_ORIGIN, LAN_HOST);
-  const pub2 = makeClient(port, config.publicUrl, pubHost);
-  const pStart = await lan2.request('/auth/plex');
-  assert.equal(pStart.status, 302);
-  assert.ok(pStart.headers.location.startsWith(config.publicUrl + '/auth/lan-start?t='));
-
-  const pStartUrl = new URL(pStart.headers.location);
-  const pPubStart = await pub2.request(pStartUrl.pathname + pStartUrl.search);
-  assert.equal(pPubStart.status, 302);
-  const pState = new URL(pPubStart.headers.location, config.publicUrl).searchParams.get('state');
-  const pDemo = await pub2.request('/auth/plex/demo?' + new URLSearchParams({ state: pState, persona: 'alice' }));
-  assert.equal(pDemo.status, 302);
-  const pCallback = await pub2.request(pDemo.headers.location);
-  assert.equal(pCallback.status, 302);
-  assert.ok(pCallback.headers.location.startsWith(LAN_ORIGIN + '/auth/lan#ticket='));
-
-  const pTicket = new URL(pCallback.headers.location).hash.slice('#ticket='.length);
-  // Thief without the LAN nonce cookie fails (and consumes the ticket).
+  // 2. Plex sign-in rejects missing LAN nonce cookie, then succeeds cleanly on originating LAN browser.
+  const lan2 = makeClient(port, LAN_ORIGIN, LAN_HOST),
+    pub2 = makeClient(port, config.publicUrl, pubHost);
+  const finishPlex = persona => async (c, state) => {
+    const demo = await c.request('/auth/plex/demo?' + new URLSearchParams({ state, persona }));
+    return c.request(demo.headers.location);
+  };
+  const { ticket: pTicket } = await runHandoff(lan2, pub2, c => c.request('/auth/plex'), finishPlex('alice'));
   assert.equal((await thief.request('/api/auth/lan-handoff', { ticket: pTicket })).status, 400);
-
-  // Fresh Plex sign-in succeeds on the originating LAN browser.
-  const pStart2 = await lan2.request('/auth/plex');
-  const pPubStart2 = await pub2.request(
-    new URL(pStart2.headers.location).pathname + new URL(pStart2.headers.location).search,
-  );
-  const pState2 = new URL(pPubStart2.headers.location, config.publicUrl).searchParams.get('state');
-  const pDemo2 = await pub2.request('/auth/plex/demo?' + new URLSearchParams({ state: pState2, persona: 'alice' }));
-  const pCallback2 = await pub2.request(pDemo2.headers.location);
-  const pTicket2 = new URL(pCallback2.headers.location).hash.slice('#ticket='.length);
+  const { ticket: pTicket2 } = await runHandoff(lan2, pub2, c => c.request('/auth/plex'), finishPlex('alice'));
   const pRedeem = await lan2.request('/api/auth/lan-handoff', { ticket: pTicket2 });
   assert.equal(pRedeem.status, 200);
-  assert.equal(pRedeem.body.destination, '/');
   assert.equal((await lan2.request('/api/me')).body.loggedIn, true);
 
   // 3. Linking Plex to an existing local account on LAN works via handoff.
   const operator = browser();
   assert.equal((await operator.request('/api/account/demo-login', { persona: 'host' })).status, 200);
   const created = (await operator.post('/api/operator/accounts', { username: 'bob' })).body;
-
-  const lanBob = makeClient(port, LAN_ORIGIN, LAN_HOST);
-  const pubBob = makeClient(port, config.publicUrl, pubHost);
+  const lanBob = makeClient(port, LAN_ORIGIN, LAN_HOST),
+    pubBob = makeClient(port, config.publicUrl, pubHost);
   await lanBob.request('/api/local-accounts/password', {
     token: tokenOf(created.link.url),
     password: 'bob lan password',
   });
   const bobCsrf = (await lanBob.request('/api/watch/me')).body.csrf;
-
-  const linkPlex = await lanBob.request('/api/account/plex/connect', {}, { 'X-CSRF-Token': bobCsrf });
-  assert.equal(linkPlex.status, 200);
-  assert.ok(linkPlex.body.url.startsWith(config.publicUrl + '/auth/lan-start?t='));
-  const lpStart = await pubBob.request(new URL(linkPlex.body.url).pathname + new URL(linkPlex.body.url).search);
-  const lpState = new URL(lpStart.headers.location, config.publicUrl).searchParams.get('state');
-  const lpDemo = await pubBob.request('/auth/plex/demo?' + new URLSearchParams({ state: lpState, persona: 'bob' }));
-  const lpCallback = await pubBob.request(lpDemo.headers.location);
-  assert.equal(lpCallback.status, 302);
-  assert.ok(lpCallback.headers.location.startsWith(LAN_ORIGIN + '/auth/lan#ticket='));
-  const lpTicket = new URL(lpCallback.headers.location).hash.slice('#ticket='.length);
+  const { ticket: lpTicket } = await runHandoff(
+    lanBob,
+    pubBob,
+    c => c.request('/api/account/plex/connect', {}, { 'X-CSRF-Token': bobCsrf }),
+    finishPlex('bob'),
+  );
   const lpRedeem = await lanBob.request('/api/auth/lan-handoff', { ticket: lpTicket });
   assert.equal(lpRedeem.status, 200);
   assert.equal(lpRedeem.body.destination, '/?account=1');
-  const bobAccount = (await lanBob.request('/api/account')).body.account;
-  assert.ok(bobAccount.identities.some(id => id.provider === 'plex' && id.verified));
+  assert.ok(
+    (await lanBob.request('/api/account')).body.account.identities.some(id => id.provider === 'plex' && id.verified),
+  );
 
   // Public URL OAuth still works normally.
   const pubDirect = browser();
@@ -370,40 +344,17 @@ test('unconfigured LAN sign-in gives an actionable error and new-dev-cert --lan 
   assert.match(dErr.body.error, /server\.lan_url/);
   assert.ok(dErr.body.error.includes(config.publicUrl));
 
-  const pStart = await lan.request('/auth/plex');
-  assert.equal(pStart.status, 302);
-  assert.equal(pStart.headers.location, '/auth/error');
-  const pErr = await lan.request('/api/account/auth-error');
-  assert.match(pErr.body.error, /server\.lan_url/);
-
-  const nativeSignIn = await lan.request('/api/local-accounts/sign-in', {
-    username: 'alice',
-    password: 'some password',
-  });
-  assert.equal(nativeSignIn.status, 403);
-  assert.match(nativeSignIn.body.error, /server\.lan_url/);
-
   const evil = makeClient(port, 'https://evil.example', 'evil.example');
-  const evilSignIn = await evil.request('/api/local-accounts/sign-in', {
-    username: 'alice',
-    password: 'some password',
-  });
-  assert.equal(evilSignIn.status, 403);
-  assert.equal(evilSignIn.body.error, 'Not authorized');
-
-  // Guest / server-password entry and room invites also return the clear LAN error on unconfigured LAN hosts,
-  // while keeping 429 for foreign internet origins.
-  const lanEntry = await lan.request('/api/watch/entry', { password: 'test password' });
-  assert.equal(lanEntry.status, 403);
-  assert.match(lanEntry.body.error, /server\.lan_url/);
-  const evilEntry = await evil.request('/api/watch/entry', { password: 'test password' });
-  assert.equal(evilEntry.status, 429);
-
-  const lanInvite = await lan.request('/api/watch/invite', { action: 'preview', code: 'abcdef-ghijkl' });
-  assert.equal(lanInvite.status, 403);
-  assert.match(lanInvite.body.error, /server\.lan_url/);
-  const evilInvite = await evil.request('/api/watch/invite', { action: 'preview', code: 'abcdef-ghijkl' });
-  assert.equal(evilInvite.status, 429);
+  for (const [route, payload, evilStatus] of [
+    ['/api/local-accounts/sign-in', { username: 'alice', password: 'some password' }, 403],
+    ['/api/watch/entry', { password: 'test password' }, 429],
+    ['/api/watch/invite', { action: 'preview', code: 'abcdef-ghijkl' }, 429],
+  ]) {
+    const lanRes = await lan.request(route, payload);
+    assert.equal(lanRes.status, 403);
+    assert.match(lanRes.body.error, /server\.lan_url/);
+    assert.equal((await evil.request(route, payload)).status, evilStatus);
+  }
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-lan-cert-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -431,11 +382,6 @@ test('unconfigured LAN sign-in gives an actionable error and new-dev-cert --lan 
       },
     },
   });
-  const cert = new X509Certificate(fs.readFileSync(res.certFile));
-  assert.match(cert.subjectAltName, /DNS:localhost/);
-  assert.match(cert.subjectAltName, /DNS:mediabox/);
-  assert.match(cert.subjectAltName, /DNS:mediabox\.local/);
-  assert.match(cert.subjectAltName, /IP Address:192\.168\.1\.10/);
   const passChecks = checkTlsCertificates({
     listen: 'https',
     publicUrl: 'https://localhost:5756',

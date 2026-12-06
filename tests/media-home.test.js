@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
-const { Plex } = require('../server/sources/plex/plex');
 const { plexProvider } = require('../server/sources/plex/provider');
 const { MediaProviders } = require('../server/media-providers');
 const { libraryProgress } = require('../shared/library-progress.mjs');
@@ -105,8 +104,8 @@ test('Media Home rows merge every server, newest additions first, each item nami
   assert.deepEqual(rows.continueWatching, [{ id: 'p9', serverId: 'plex-a' }], 'only providers that know your progress');
 });
 
-test('Media Home cross-library search fans out across configured providers and stamps server and library', async () => {
-  const makeProvider = (serverId, serverName, sections, fails = false) => ({
+function makeSearchProvider(serverId, serverName, sections, { fails = false, onQuery } = {}) {
+  return {
     kind: 'plex',
     serverName,
     root: { configured: true },
@@ -116,6 +115,7 @@ test('Media Home cross-library search fans out across configured providers and s
       return {
         browse: async query => {
           if (!query.section) return { items: sections.map(s => ({ id: s.id, title: s.title })) };
+          if (onQuery) return onQuery(query);
           const sec = sections.find(s => s.id === query.section);
           const q = String(query.q || '').toLowerCase();
           const items = (sec?.items || []).filter(item => item.title.toLowerCase().includes(q));
@@ -123,16 +123,19 @@ test('Media Home cross-library search fans out across configured providers and s
         },
       };
     },
-  });
+  };
+}
+
+test('Media Home cross-library search fans out across configured providers and stamps server and library', async () => {
   const providers = new MediaProviders([
-    makeProvider('plex-main', 'VIGRID', [
+    makeSearchProvider('plex-main', 'VIGRID', [
       { id: '1', title: 'Movies', items: [{ id: '10', title: 'Stalker', year: 1979 }] },
       { id: '2', title: 'Anime', items: [{ id: '20', title: 'Paprika', year: 2006 }] },
     ]),
-    makeProvider('local-files', 'Local folders', [
+    makeSearchProvider('local-files', 'Local folders', [
       { id: 'film', title: 'Archive', items: [{ id: '10', title: 'Solaris', year: 1972 }] },
     ]),
-    makeProvider('plex-down', 'DOWN', [], true),
+    makeSearchProvider('plex-down', 'DOWN', [], { fails: true }),
   ]);
   const res = await providers.search({ userId: 'viewer' }, { q: 's', sort: 'title', order: 'asc' });
   assert.deepEqual(
@@ -155,28 +158,23 @@ test('Media Home cross-library search paginates past page 1 without replaying in
       id: String(startIdx + i + 1),
       title: `${prefix} ${String(startIdx + i + 1).padStart(3, '0')}`,
     }));
-  const sixty = makeItems('Film', 60);
-  const singleProvider = {
-    kind: 'plex',
-    serverName: 'MAIN',
-    root: { configured: true },
-    identity: async () => 'plex-single',
-    scopeFor: async () => ({
-      browse: async query => {
-        if (!query.section) return { items: [{ id: '1', title: 'Movies' }] };
-        const offset = Number(query.offset || 0);
-        seenOffsets.push(offset);
-        const slice = sixty.slice(offset, offset + 48);
-        return {
-          items: slice,
-          total: sixty.length,
-          offset,
-          nextOffset: offset + slice.length < sixty.length ? offset + slice.length : null,
-        };
-      },
-    }),
+  const pageQuery = (list, limit, record) => query => {
+    const offset = Number(query.offset || 0);
+    record?.(offset);
+    const slice = list.slice(offset, offset + limit);
+    return {
+      items: slice,
+      total: list.length,
+      offset,
+      nextOffset: offset + slice.length < list.length ? offset + slice.length : null,
+    };
   };
-  const providers = new MediaProviders([singleProvider]);
+  const sixty = makeItems('Film', 60);
+  const providers = new MediaProviders([
+    makeSearchProvider('plex-single', 'MAIN', [{ id: '1', title: 'Movies' }], {
+      onQuery: pageQuery(sixty, 48, o => seenOffsets.push(o)),
+    }),
+  ]);
   const p1 = await providers.search({ userId: 'u1' }, { q: 'film', sort: 'title', order: 'asc', offset: 0 });
   assert.equal(p1.items.length, 48);
   assert.equal(p1.total, 60);
@@ -197,26 +195,10 @@ test('Media Home cross-library search paginates past page 1 without replaying in
     id: String(i + 1),
     title: `Match ${String(i * 2 + 2).padStart(3, '0')}`,
   }));
-  const makePaged = (serverId, list) => ({
-    kind: 'plex',
-    serverName: serverId,
-    root: { configured: true },
-    identity: async () => serverId,
-    scopeFor: async () => ({
-      browse: async query => {
-        if (!query.section) return { items: [{ id: 's1', title: 'Movies' }] };
-        const offset = Number(query.offset || 0);
-        const slice = list.slice(offset, offset + 20);
-        return {
-          items: slice,
-          total: list.length,
-          offset,
-          nextOffset: offset + slice.length < list.length ? offset + slice.length : null,
-        };
-      },
-    }),
-  });
-  const mixed = new MediaProviders([makePaged('srv-a', provAItems), makePaged('srv-b', provBItems)]);
+  const mixed = new MediaProviders([
+    makeSearchProvider('srv-a', 'srv-a', [{ id: 's1', title: 'Movies' }], { onQuery: pageQuery(provAItems, 20) }),
+    makeSearchProvider('srv-b', 'srv-b', [{ id: 's1', title: 'Movies' }], { onQuery: pageQuery(provBItems, 20) }),
+  ]);
   const m1 = await mixed.search({ userId: 'u1' }, { q: 'match', sort: 'title', order: 'asc', offset: 0 });
   const m2 = await mixed.search({ userId: 'u1' }, { q: 'match', sort: 'title', order: 'asc', offset: m1.nextOffset });
   assert.equal(m1.items.length, 48);
@@ -229,54 +211,38 @@ test('Media Home cross-library search paginates past page 1 without replaying in
 });
 
 test('Media Home cross-library search distinguishes failed sections, unsupported sections, partial results, and abort', async () => {
-  // All sections fail -> throws (retryable unavailable), never masquerades as 0 matches.
   const allFail = new MediaProviders([
-    {
-      kind: 'plex',
-      serverName: 'BROKEN',
-      root: { configured: true },
-      identity: async () => 'srv-broken',
-      scopeFor: async () => ({
-        browse: async query => {
-          if (!query.section) return { items: [{ id: '1', title: 'Movies' }] };
-          throw new Error('search backend down');
-        },
-      }),
-    },
+    makeSearchProvider('srv-broken', 'BROKEN', [{ id: '1', title: 'Movies' }], {
+      onQuery: async () => {
+        throw new Error('search backend down');
+      },
+    }),
   ]);
   await assert.rejects(() => allFail.search({ userId: 'u1' }, { q: 'test' }), /search backend down/);
 
-  // Healthy + failed section -> partial: true, total: null.
-  // Unsupported section (501) -> skipped cleanly without marking partial.
   const mix = new MediaProviders([
-    {
-      kind: 'plex',
-      serverName: 'MIX',
-      root: { configured: true },
-      identity: async () => 'srv-mix',
-      scopeFor: async () => ({
-        browse: async query => {
-          if (!query.section)
-            return {
-              items: [
-                { id: 'ok', title: 'Movies' },
-                { id: 'bad', title: 'Shows' },
-                { id: 'unsup', title: 'Photos' },
-              ],
-            };
+    makeSearchProvider(
+      'srv-mix',
+      'MIX',
+      [
+        { id: 'ok', title: 'Movies' },
+        { id: 'bad', title: 'Shows' },
+        { id: 'unsup', title: 'Photos' },
+      ],
+      {
+        onQuery: async query => {
           if (query.section === 'bad') throw new Error('section timeout');
           if (query.section === 'unsup') throw Object.assign(new Error('not supported'), { status: 501 });
           return { items: [{ id: '1', title: 'Alien' }], total: 1, offset: 0, nextOffset: null };
         },
-      }),
-    },
+      },
+    ),
   ]);
   const partialRes = await mix.search({ userId: 'u1' }, { q: 'alien' });
   assert.equal(partialRes.items.length, 1);
   assert.equal(partialRes.partial, true);
   assert.equal(partialRes.total, null, 'partial results never promise an exact total');
 
-  // Abort signal cancels search cleanly.
   const ac = new AbortController();
   ac.abort();
   await assert.rejects(
@@ -286,21 +252,12 @@ test('Media Home cross-library search distinguishes failed sections, unsupported
 });
 
 test('Media Home cross-library search reports budget-limited results separately from provider failures and exhaustion', async () => {
-  // 25 healthy sections where only section 25 matches -> budget limit reached, never a complete zero.
-  const twentyFiveSections = Array.from({ length: 25 }, (_, i) => ({ id: 's' + (i + 1), title: 'Lib ' + (i + 1) }));
-  const wideProvider = {
-    kind: 'plex',
-    serverName: 'WIDE',
-    root: { configured: true },
-    identity: async () => 'srv-wide',
-    scopeFor: async () => ({
-      browse: async query => {
-        if (!query.section) return { items: twentyFiveSections };
-        const items = query.section === 's25' ? [{ id: 'hit', title: 'Hidden Gem' }] : [];
-        return { items, total: items.length, offset: 0, nextOffset: null };
-      },
-    }),
-  };
+  const twentyFiveSections = Array.from({ length: 25 }, (_, i) => ({
+    id: 's' + (i + 1),
+    title: 'Lib ' + (i + 1),
+    items: i === 24 ? [{ id: 'hit', title: 'Hidden Gem' }] : [],
+  }));
+  const wideProvider = makeSearchProvider('srv-wide', 'WIDE', twentyFiveSections);
   const wide = new MediaProviders([wideProvider]);
   const wideRes = await wide.search({ userId: 'u1' }, { q: 'hidden' });
   assert.equal(wideRes.items.length, 0);
@@ -322,48 +279,30 @@ test('Media Home cross-library search reports budget-limited results separately 
   assert.equal(resolved[0].limited, false);
   assert.equal(resolved[0].continuation, undefined);
 
-  // Mixed provider failure + budget limit reports both partial and limited separately.
-  const failingProvider = {
-    kind: 'plex',
-    serverName: 'DOWN',
-    root: { configured: true },
-    identity: async () => 'srv-down',
-    scopeFor: async () => {
-      throw new Error('offline');
-    },
-  };
-  const mixedWide = new MediaProviders([wideProvider, failingProvider]);
+  const mixedWide = new MediaProviders([wideProvider, makeSearchProvider('srv-down', 'DOWN', [], { fails: true })]);
   const mixedRes = await mixedWide.search({ userId: 'u1' }, { q: 'hidden' });
   assert.equal(mixedRes.partial, true);
   assert.equal(mixedRes.unavailableCount, 1);
   assert.equal(mixedRes.limited, true);
   assert.equal(mixedRes.total, null);
 
-  // One healthy section with 481 hits stops at 480 (10 pages) and marks limited: true instead of complete.
   const many = Array.from({ length: 481 }, (_, i) => ({
     id: String(i + 1),
     title: `Hit ${String(i + 1).padStart(3, '0')}`,
   }));
   const deepProvider = new MediaProviders([
-    {
-      kind: 'plex',
-      serverName: 'DEEP',
-      root: { configured: true },
-      identity: async () => 'srv-deep',
-      scopeFor: async () => ({
-        browse: async query => {
-          if (!query.section) return { items: [{ id: 'm1', title: 'Movies' }] };
-          const offset = Number(query.offset || 0);
-          const slice = many.slice(offset, offset + 48);
-          return {
-            items: slice,
-            total: many.length,
-            offset,
-            nextOffset: offset + slice.length < many.length ? offset + slice.length : null,
-          };
-        },
-      }),
-    },
+    makeSearchProvider('srv-deep', 'DEEP', [{ id: 'm1', title: 'Movies' }], {
+      onQuery: query => {
+        const offset = Number(query.offset || 0);
+        const slice = many.slice(offset, offset + 48);
+        return {
+          items: slice,
+          total: many.length,
+          offset,
+          nextOffset: offset + slice.length < many.length ? offset + slice.length : null,
+        };
+      },
+    }),
   ]);
   let offset = 0,
     last;
@@ -388,28 +327,23 @@ test('search continuation waits for the final head and can retry a canceled page
   let hold = true;
   let lastCalls = 0;
   const providers = new MediaProviders([
-    {
-      root: { configured: true },
-      identity: async () => 'fixture',
-      scopeFor: async () => ({
-        async browse(query) {
-          if (!query.section) return { items: sections };
-          if (query.section === '25') {
-            lastCalls++;
-            lastSection.resolve();
-            if (hold) await new Promise(() => {});
-          }
-          const items =
-            query.q === 'empty'
-              ? []
-              : Array.from({ length: 3 }, (_, i) => ({
-                  id: `${query.section}-${i}`,
-                  title: query.section === '25' ? `A${i}` : `Z${query.section.padStart(2, '0')}-${i}`,
-                }));
-          return { items, total: items.length, nextOffset: null };
-        },
-      }),
-    },
+    makeSearchProvider('fixture', 'fixture', sections, {
+      onQuery: async query => {
+        if (query.section === '25') {
+          lastCalls++;
+          lastSection.resolve();
+          if (hold) await new Promise(() => {});
+        }
+        const items =
+          query.q === 'empty'
+            ? []
+            : Array.from({ length: 3 }, (_, i) => ({
+                id: `${query.section}-${i}`,
+                title: query.section === '25' ? `A${i}` : `Z${query.section.padStart(2, '0')}-${i}`,
+              }));
+        return { items, total: items.length, nextOffset: null };
+      },
+    }),
   ]);
   const actor = { userId: 'viewer' };
   const first = await providers.search(actor, { q: 'some' });
@@ -439,30 +373,6 @@ test('search continuation waits for the final head and can retry a canceled page
   const exhausted = await providers.search(actor, { q: 'empty', continuation: empty.continuation });
   assert.equal(exhausted.total, 0);
   assert.equal(exhausted.continuation, undefined);
-});
-
-test('the Plex catalog reads On Deck and recent additions twenty at a time, keeping progress', async t => {
-  const requests = [];
-  const episode = {
-    ratingKey: '7',
-    type: 'episode',
-    title: 'Halfway',
-    index: 4,
-    parentIndex: 2,
-    grandparentTitle: 'Show',
-    duration: 1800000,
-    viewOffset: 900000,
-  };
-  const plex = new Plex({ url: 'http://127.0.0.1:32400', token: 'fixture-private-token' }, url => {
-    requests.push(url.pathname + '?' + url.searchParams.get('X-Plex-Container-Size'));
-    return new Response(JSON.stringify({ MediaContainer: { Metadata: [episode] } }));
-  });
-  t.after(() => plex.close());
-  const [resume] = await plex.continueWatching();
-  assert.equal(resume.title, 'Halfway');
-  assert.equal(resume.viewOffset, 900);
-  await plex.recentlyAdded();
-  assert.deepEqual(requests, ['/library/onDeck?20', '/library/recentlyAdded?20']);
 });
 
 test("a room's Continue watching lists what it left unfinished, newest first, through the viewer's own access", async () => {

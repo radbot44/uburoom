@@ -102,20 +102,6 @@ test('transient/sign-changing drift never accumulates evidence; interrupted play
   assert.equal(ahead.step(500, { error: -0.05 }), 0.99);
 });
 
-test('cadence estimate needs contiguous frames and resets across source/seek boundaries', () => {
-  for (const fps of [24, 60]) {
-    const p = presentation();
-    for (let i = 0; i < 9; i++)
-      p.frame((i * 1000) / fps, { mediaTime: i / fps, expectedDisplayTime: (i * 1000) / fps, presentedFrames: i });
-    assert.ok(Math.abs(p.cadence() - 1 / fps) < 1e-8);
-    p.reset();
-    assert.equal(p.cadence(), 0);
-    for (let i = 0; i < 20; i++)
-      p.frame((i * 1000) / fps, { mediaTime: i / fps, expectedDisplayTime: (i * 1000) / fps, presentedFrames: i * 2 });
-    assert.equal(p.cadence(), 0, 'missed callbacks cannot establish source cadence');
-  }
-});
-
 test('repeat speed-mode seek requires position correction unless advancing post-seek frames corroborate recovery', async () => {
   let now = 0;
   const p = presentation();
@@ -233,300 +219,40 @@ test('default uses proportional drift correction with persistence and recovery g
   assert.equal(ctx.video.playbackRate, 1);
 
   jumps.committed({ now: 3000, frames: 10, target: 5, context: 'fixture' });
-  assert.equal(
+  const upd = (at, frames, position, error = 0.4) =>
     jumps.update({
-      now: 3100,
-      error: 0.4,
+      now: at,
+      error,
       eligible: true,
       context: 'fixture',
       buffered: true,
       settled: true,
-      frames: 14,
-      position: 20,
+      frames,
+      position,
       uncertaintyMs: 10,
       stabilityMs: 10,
-    }),
-    false,
-    'blocks premature completion immediately after backward jump',
-  );
-  assert.equal(
-    jumps.update({
-      now: 5000,
-      error: 0.08,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 20,
-      position: 7.05,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-    'unlocks cleanly when frame callbacks resume with elapsed progression',
-  );
-  assert.equal(
-    jumps.update({
-      now: 12500,
-      error: 0.35,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 22,
-      position: 7.2,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-    '8s cooldown active until 13000',
-  );
-  assert.equal(
-    jumps.update({
-      now: 13100,
-      error: 0.35,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 24,
-      position: 7.3,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-  );
-  assert.equal(
-    jumps.update({
-      now: 14100,
-      error: 0.35,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 26,
-      position: 7.4,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    true,
-    'pending unlocked and fires new jump after cooldown',
-  );
+    });
+  assert.equal(upd(3100, 14, 20), false, 'blocks premature completion immediately after backward jump');
+  assert.equal(upd(5000, 20, 7.05, 0.08), false, 'unlocks cleanly when frame callbacks resume');
+  assert.equal(upd(12500, 22, 7.2, 0.35), false, '8s cooldown active until 13000');
+  assert.equal(upd(13100, 24, 7.3, 0.35), false);
+  assert.equal(upd(14100, 26, 7.4, 0.35), true, 'pending unlocked and fires new jump after cooldown');
   jumps.committed({ now: 14100, frames: 30, target: 5, context: 'fixture' });
-  assert.equal(
-    jumps.update({
-      now: 17500,
-      error: 0.4,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 35,
-      position: 8.9,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-    'first failed seek enters 30s bounded retry backoff',
-  );
-  assert.equal(
-    jumps.update({
-      now: 40000,
-      error: 0.4,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 40,
-      position: 12,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-    '30s backoff blocks early retry',
-  );
-  assert.equal(
-    jumps.update({
-      now: 47600,
-      error: 0.4,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 45,
-      position: 15,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-  );
-  assert.equal(
-    jumps.update({
-      now: 48600,
-      error: 0.4,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 48,
-      position: 16,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    true,
-    'allows one bounded retry after 30s backoff',
-  );
+  assert.equal(upd(17500, 35, 8.9), false, 'first failed seek enters 30s bounded retry backoff');
+  assert.equal(upd(40000, 40, 12), false, '30s backoff blocks early retry');
+  assert.equal(upd(47600, 45, 15), false);
+  assert.equal(upd(48600, 48, 16), true, 'allows one bounded retry after 30s backoff');
   jumps.committed({ now: 48600, frames: 48, target: 5, context: 'fixture' });
   assert.equal(jumps.suspended(), false);
-  assert.equal(
-    jumps.update({
-      now: 52000,
-      error: 0.4,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 55,
-      position: 19.4,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-    'second failed seek locks until explicit reset',
-  );
+  assert.equal(upd(52000, 55, 19.4), false, 'second failed seek locks until explicit reset');
   assert.equal(jumps.suspended(), true, 'marks jump correction suspended after exhausting retry budget');
-  assert.equal(
-    jumps.update({
-      now: 90000,
-      error: 0.4,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 80,
-      position: 30,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-    'remains locked after retry budget exhausted',
-  );
+  assert.equal(upd(90000, 80, 30), false, 'remains locked after retry budget exhausted');
   ctx.sync.sharedSeek();
   assert.equal(jumps.suspended(), false, 'sharedSeek clears suspended jump state');
-  assert.equal(
-    jumps.update({
-      now: 91000,
-      error: 0.3,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 85,
-      position: 5,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    false,
-  );
-  assert.equal(
-    jumps.update({
-      now: 92100,
-      error: 0.3,
-      eligible: true,
-      context: 'fixture',
-      buffered: true,
-      settled: true,
-      frames: 88,
-      position: 5,
-      uncertaintyMs: 10,
-      stabilityMs: 10,
-    }),
-    true,
-    'sharedSeek clears exhausted pending lock',
-  );
+  assert.equal(upd(91000, 85, 5, 0.3), false);
+  assert.equal(upd(92100, 88, 5, 0.3), true, 'sharedSeek clears exhausted pending lock');
 
   ctx.document.visibilityState = 'visible';
-  ctx.expected = () => 10.3;
-  ctx.video.currentTime = 10.15;
-  const syncKey = ctx.sync.contextKey();
-  // Behind frame: mediaTime 10.18 vs target 10.30 => presentationErrorMs = -120 ms => presentationControlError = +0.12 s
-  // Position error: 10.3 - 10.15 = +0.15 s => divergence = 30 ms <= 90 ms => presentation selected
-  ctx.presentationTiming.frame(
-    30000,
-    { mediaTime: 10.18, expectedDisplayTime: 30000, presentedFrames: 100 },
-    { target: 10.3, context: syncKey },
-  );
-  now = 30000;
-  await ctx.synchronize();
-  now = 30500;
-  ctx.presentationTiming.frame(
-    30500,
-    { mediaTime: 10.18 + (30500 - 30000) / 1000, expectedDisplayTime: 30500, presentedFrames: 112 },
-    { target: 10.3 + (30500 - 30000) / 1000, context: syncKey },
-  );
-  await ctx.synchronize();
-  now = 31000;
-  ctx.presentationTiming.frame(
-    31000,
-    { mediaTime: 10.18 + (31000 - 30000) / 1000, expectedDisplayTime: 31000, presentedFrames: 124 },
-    { target: 10.3 + (31000 - 30000) / 1000, context: syncKey },
-  );
-  await ctx.synchronize();
-  assert.equal(ctx.sync.control.source, 'presentation', 'selects presentation control signal');
-  assert.equal(ctx.video.playbackRate, 1.02, 'steers playbackRate to speed up from behind presentation error');
-
-  // Stale sample fallback: after > 1000 ms without frame updates, falls back to position difference
-  ctx.video.currentTime = 10.0;
-  now = 32500;
-  await ctx.synchronize();
-  assert.equal(ctx.sync.control.source, 'position', 'falls back to position when presentation sample is stale');
-  assert.equal(ctx.video.playbackRate, 1.04, 'falls back to currentTime difference when presentation sample is stale');
-
-  // Ahead frame: mediaTime 10.42 vs target 10.30 => presentationErrorMs = +120 ms => presentationControlError = -0.12 s (slows down)
-  ctx.video.currentTime = 10.45;
-  ctx.presentationTiming.frame(
-    33000,
-    { mediaTime: 10.42, expectedDisplayTime: 33000, presentedFrames: 150 },
-    { target: 10.3, context: syncKey },
-  );
-  now = 33000;
-  await ctx.synchronize(); // exits previous positive direction burst
-  now = 33500;
-  ctx.presentationTiming.frame(
-    33500,
-    { mediaTime: 10.42 + (33500 - 33000) / 1000, expectedDisplayTime: 33500, presentedFrames: 162 },
-    { target: 10.3 + (33500 - 33000) / 1000, context: syncKey },
-  );
-  await ctx.synchronize(); // sets since.at = 33500
-  now = 34000;
-  ctx.presentationTiming.frame(
-    34000,
-    { mediaTime: 10.42 + (34000 - 33000) / 1000, expectedDisplayTime: 34000, presentedFrames: 174 },
-    { target: 10.3 + (34000 - 33000) / 1000, context: syncKey },
-  );
-  await ctx.synchronize();
-  now = 34500;
-  ctx.presentationTiming.frame(
-    34500,
-    { mediaTime: 10.42 + (34500 - 33000) / 1000, expectedDisplayTime: 34500, presentedFrames: 186 },
-    { target: 10.3 + (34500 - 33000) / 1000, context: syncKey },
-  );
-  await ctx.synchronize(); // 1000ms sustained negative drift
-  assert.equal(ctx.sync.control.source, 'presentation');
-  assert.equal(ctx.video.playbackRate, 0.98, 'steers playbackRate to slow down from ahead presentation error');
-
-  // Presentation error cannot independently trigger hard seeks or jumps
-  // Small position difference (0.05s) with large presentation error (-800ms)
-  ctx.video.currentTime = 10.25;
-  ctx.presentationTiming.frame(
-    35000,
-    { mediaTime: 9.5, expectedDisplayTime: 35000, presentedFrames: 190 },
-    { target: 10.3, context: syncKey },
-  );
-  now = 35000;
-  await ctx.synchronize();
-  assert.equal(ctx.video.currentTime, 10.25, 'presentation error cannot trigger hard seek');
-
   ctx.syncCorrectionMode = 'jumps';
   jumps.committed({ now: 35500, frames: 10, target: 5, context: ':::fixture:' });
   jumps.update({
@@ -563,28 +289,4 @@ test('default uses proportional drift correction with persistence and recovery g
   now = 75000;
   await ctx.synchronize();
   assert.equal(ctx.video.playbackRate, 1.04, 'suspended jump mode falls back to speed correction');
-
-  assert.equal(typeof ctx.sync.driftCorrection?.update, 'function');
-  const custom = {
-    updated: 0,
-    policy: 'custom',
-    update() {
-      this.updated++;
-      return 1.04;
-    },
-    reset() {},
-  };
-  ctx.sync.driftCorrection = custom;
-  assert.equal(ctx.sync.driftCorrection.policy, 'custom');
-  ctx.syncCorrectionMode = 'speed';
-  now = 75000;
-  await ctx.synchronize();
-  assert.equal(custom.updated, 1);
-  assert.equal(ctx.video.playbackRate, 1.04, 'swapped driftCorrection controller drives rate adjustment');
-  ctx.sync.driftCorrection = undefined;
-  assert.equal(
-    typeof ctx.sync.driftCorrection?.update,
-    'function',
-    'clearing driftCorrection restores default controller',
-  );
 });

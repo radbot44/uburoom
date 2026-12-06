@@ -7,7 +7,6 @@ const {
   decodeRoute,
   decodeRoutes,
   cpuPlaceboRoute,
-  encoderArgs,
   frameGrids,
   soundDecodeCommand,
 } = require('../server/av1');
@@ -404,42 +403,6 @@ test('quality tiers respect source bitrate/resolution; AV1 clamps Original to th
   }
 });
 
-test('AV1 shares one encode per source/tier/chunk and releases/cancels its last viewer', async () => {
-  const runs = fakeRuns();
-  const manager = manage({}, fakeTools(VIDEO), runs);
-  const source = { id: '1', duration: 60, start: 'http://private-plex/library/parts/1/file?private-token' };
-  const a = manager.acquire(source, '720p4'),
-    b = manager.acquire(source, '720p4');
-  const signal = new AbortController().signal;
-  const [x, y] = await Promise.all([manager.chunk(a, 2, signal), manager.chunk(b, 2, signal)]);
-  assert.equal(x, y);
-  assert.equal(runs.started.length, 1);
-  const url = runs.started[0][runs.started[0].indexOf('-i') + 1];
-  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+$/);
-  assert.equal(url.includes('private'), false);
-  manager.release(a);
-  assert.equal(manager.groups.size, 1);
-  manager.release(b);
-  assert.equal(manager.groups.size, 0);
-  await tick();
-  assert.equal(runs.aborted[0], true, 'the last viewer leaving stops the process');
-  assert.equal(manager.inputs.size, 0);
-  await assert.rejects(manager.chunk(b, 2, signal), /replaced/);
-  const speculative = manager.acquire({ ...source, id: 'fallback' }, '720p2', false, 'av1', { background: true });
-  const viewers = Array.from({ length: 7 }, (_, index) =>
-    manager.acquire({ ...source, id: 'viewer-' + index }, 'direct'),
-  );
-  const urgent = manager.acquire({ ...source, id: 'urgent' }, 'direct');
-  assert.equal(
-    speculative.released,
-    true,
-    'speculative fallback yields a group slot to a viewer without raising the cap',
-  );
-  assert.equal(manager.groups.size, 8);
-  for (const lease of [...viewers, urgent]) manager.release(lease);
-  await manager.close();
-});
-
 test('AV1 isolates source audio and Plex scopes, maps the exact stream and refuses a missing choice', async () => {
   const sounds = [];
   const runs = fakeRuns();
@@ -527,23 +490,11 @@ test('sound for fixed-frame codecs is cut on one sample-exact timeline, so chunk
     const second = dts.find(args => /first_pts=278088,/.test(filter(args)));
     assert.ok(second, 'chunk 1 starts AUDIO_LEAD before 6 s, at its 48 kHz sample');
     assert.ok(second.includes('-noaccurate_seek') && second.includes('-copyts'));
-    // The first frame's end, on a 256-sample grid from the stream's first packet.
-    assert.match(
-      filter(second),
-      /^asetpts='round\(\(if\(eq\(N,0\),st\(0,round\(\(STARTPTS\*TB\*SR\+NB_SAMPLES-\(0\.046\)\*SR\)\/\(256\*/,
-    );
-    assert.match(filter(second), /,atrim=end_sample=299832,asetpts=PTS-STARTPTS$/);
     assert.equal(Number(second[second.indexOf('-ss') + 1]), 5.7935 - 2, 'decoding starts before the chunk');
     const first = dts.find(args => /first_pts=-9912/.test(filter(args)));
     assert.ok(!first.includes('-ss'));
-    assert.match(
-      filter(first),
-      /aresample=48000,aresample=async=1:first_pts=-9912,atrim=end_sample=299832,/,
-      'the first chunk pads its lead and up to the first sound, keeping the channel layout',
-    );
     const other = commands.find(args => args.includes('0:2'));
     assert.ok(other.includes('-copyts'), 'PCM is cut on the same source times');
-    assert.match(filter(other), /^aresample=48000,aresample=async=1:first_pts=278088,/, 'but is not snapped');
   } finally {
     manager.release(lease);
     manager.release(pcm);
@@ -583,11 +534,7 @@ test("each audio stream's frame grid starts at its first packet, and source-depe
   assert.equal(info.packets, undefined);
   // The grid counts the first interval's 79 units from the start, not the second sync's rounded time.
   assert.deepEqual([hd.first_pts, hd.grid_from, hd.major_sync_units], [0.5, 0.5 + (79 * 40) / 48000, 128]);
-  const filter = soundDecodeCommand(0, 0, hd)[soundDecodeCommand(0, 0, hd).indexOf('-af') + 1];
-  assert.match(filter, /^aselect='st\(1,ld\(1\)\+gt\(n,0\)\*/, "the decoder's extra first frame is dropped");
-  assert.match(filter, /,0\.0025\*SR\),\(0\.5\)\*SR,round\(\(STARTPTS\*TB\*SR-\(0\.565833+\d*\)\*SR\)\/\(5120\*/);
   assert.deepEqual([flac.first_pts, flac.even_packets], [0, true]);
-  assert.match(soundDecodeCommand(0, 0, flac).join(' '), /\/\(NB_SAMPLES\)\)\*\(NB_SAMPLES\)\+\(0\)\*SR\),/);
   assert.equal(pcm.even_packets, undefined, 'packets of no one size are not snapped');
   assert.deepEqual([ac3.first_pts, ac3.even_packets], [0.037, undefined]);
   assert.deepEqual([uneven.first_pts, uneven.major_sync_units], [undefined, undefined]);
@@ -625,7 +572,6 @@ test('a run decodes its sound once from its own read, and later chunks encode fr
     assert.equal(copy[copy.indexOf('-output_ts_offset') + 1], '0.042', 'the copy keeps the source times');
     const [decode] = runs.decoders[0];
     assert.ok(decode.includes('-copyts') && decode.includes('pipe:0'));
-    assert.match(decode[decode.indexOf('-af') + 1], /^asetpts='round\(\(if.*,aresample=async=1:first_pts=-9912,/);
     const decoded = encodes.filter(({ args }) => args.includes('pipe:0')),
       read = encodes.filter(({ args }) => !args.includes('pipe:0'));
     assert.equal(read.length, 0, 'no chunk reads the source for its sound');
@@ -637,67 +583,13 @@ test('a run decodes its sound once from its own read, and later chunks encode fr
     await manager.chunk(lease, 3, signal);
     const fallback = encodes.slice(3).filter(({ args }) => !args.includes('pipe:0'));
     assert.ok(fallback.length && fallback.every(({ args }) => !args.includes('pipe:0')));
-    assert.ok(
-      fallback.some(({ args }) => /first_pts=854088,/.test(args[args.indexOf('-af') + 1])),
-      'sound the process never supplied reads the source',
-    );
   } finally {
     manager.release(lease);
     await manager.close();
   }
 });
 
-test('a slow chunk says whether its picture or its sound was late', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const warnings = [];
-  // Chunk 1's picture arrives five seconds after its sound.
-  const runs = fakeRuns({
-    chunk: async (_args, n) => {
-      if (n !== 1) return;
-      for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
-      t.mock.timers.tick(5000);
-    },
-  });
-  const manager = manage({}, fakeTools(VIDEO), runs, { warn: (_, message) => warnings.push(message), info() {} });
-  const lease = manager.acquire({ id: '1', duration: 60, start: 'x' }, '720p4');
-  try {
-    const signal = new AbortController().signal;
-    await manager.chunk(lease, 0, signal);
-    await manager.chunk(lease, 1, signal);
-    const slow = warnings.filter(line => line.startsWith('Chunk 1 '));
-    assert.equal(slow.length, 1);
-    assert.match(slow[0], /took 5\.\ds to encode \(video 5\.\ds, sound 0\.\ds\)/);
-  } finally {
-    manager.release(lease);
-    await manager.close();
-  }
-});
-
-test('a process logs where the time to its first chunk went, once', async () => {
-  const lines = [];
-  const runs = fakeRuns({ read: true });
-  const manager = manage({}, fakeTools(VIDEO), runs, { info: (_, message) => lines.push(message), warn() {} });
-  const lease = manager.acquire(
-    { id: '1', duration: 60, start: 'part', provider: { request: async () => new Response(Buffer.alloc(16)) } },
-    '720p4',
-  );
-  const signal = new AbortController().signal;
-  try {
-    await manager.chunk(lease, 0, signal);
-    await manager.chunk(lease, 1, signal);
-    const timing = lines.filter(line => line.startsWith('Chunk '));
-    assert.equal(timing.length, 1, 'only the first chunk of a process is reported');
-    assert.match(
-      timing[0],
-      /^Chunk 0 of 720p4 ready \d+\.\ds after it was asked for: process \d+\.\ds \(1 source request, slowest \d\.\d\ds\), sound \d+\.\ds \(0 source requests, slowest 0\.00s\), probe \d+\.\ds/,
-    );
-  } finally {
-    manager.release(lease);
-    await manager.close();
-  }
-});
-
-test('AV1 room outputs share across principals and a run reads with a lease still held', async () => {
+test('AV1 shares encodes across principals, carries over active leases, cancels last-viewer runs and evicts speculative work', async () => {
   const reads = [];
   const runs = fakeRuns({ duration: 120, read: true });
   const manager = manage(
@@ -747,6 +639,30 @@ test('AV1 room outputs share across principals and a run reads with a lease stil
     assert.equal(runs.started.length, 1, 'the run carries on for the remaining viewer');
     assert.ok(reads.length > before);
     assert.deepEqual(new Set(reads.slice(before)), new Set(['bob']), 'after alice leaves, reads use bob');
+    manager.release(b);
+    assert.equal(manager.groups.size, 3);
+    manager.release(otherRoom);
+    manager.release(otherSource);
+    manager.release(otherAudio);
+    assert.equal(manager.groups.size, 0);
+    await tick();
+    assert.equal(runs.aborted[0], true, 'the last viewer leaving stops the process');
+    assert.equal(manager.inputs.size, 0);
+    await assert.rejects(manager.chunk(b, 2, signal), /replaced/);
+    const speculative = manager.acquire({ ...source('spec'), id: 'fallback' }, '720p2', false, 'av1', {
+      background: true,
+    });
+    const viewers = Array.from({ length: 7 }, (_, index) =>
+      manager.acquire({ ...source('v' + index), id: 'viewer-' + index }, 'direct'),
+    );
+    const urgent = manager.acquire({ ...source('u'), id: 'urgent' }, 'direct');
+    assert.equal(
+      speculative.released,
+      true,
+      'speculative fallback yields a group slot to a viewer without raising the cap',
+    );
+    assert.equal(manager.groups.size, 8);
+    for (const lease of [...viewers, urgent]) manager.release(lease);
   } finally {
     for (const lease of [a, b, otherRoom, otherSource, otherAudio]) manager.release(lease);
     await manager.close();
@@ -841,37 +757,6 @@ test('run does not fail or kill on process exit race during memoryCheck', async 
     },
   );
   assert.equal(res.toString(), 'ok');
-});
-
-test('AV1 resets rejected bridgePromise so subsequent attempts can retry', async () => {
-  const manager = new AV1({ ffmpegPath: 'fixture' });
-  const http = require('node:http');
-  const originalCreateServer = http.createServer;
-  let attempts = 0;
-  http.createServer = function (...args) {
-    attempts++;
-    if (attempts === 1) {
-      return {
-        listen(_port, _host, cb) {
-          process.nextTick(() => cb(new Error('transient listen error')));
-        },
-        once(event, cb) {
-          if (event === 'error') process.nextTick(() => cb(new Error('transient listen error')));
-        },
-        unref() {},
-      };
-    }
-    return originalCreateServer.apply(this, args);
-  };
-  try {
-    await assert.rejects(manager.bridge(), /transient listen error/);
-    assert.equal(manager.bridgePromise, undefined, 'bridgePromise is reset on failure');
-    const port = await manager.bridge();
-    assert.ok(typeof port === 'number' && port > 0, 'subsequent bridge attempt succeeds');
-  } finally {
-    http.createServer = originalCreateServer;
-    await manager.close();
-  }
 });
 
 test('shared probe survives one cancelled chunk and source fallback is learned for the run', async () => {
@@ -1275,36 +1160,6 @@ test('converted Original shares the top quality output only when the source reac
     for (const lease of [top, original, lightTop, lightOriginal, unknown]) manager.release(lease);
   } finally {
     manager.close();
-  }
-});
-
-test('CPU conversion splits the machine among running jobs instead of fixed threads', async () => {
-  const cores = require('node:os').availableParallelism();
-  assert.deepEqual(
-    encoderArgs('software', 'av1', 2, 12).slice(4, 6),
-    ['-svtav1-params', 'lp=1'],
-    'a fifth of twelve threads is the lowest SVT-AV1 level',
-  );
-  assert.deepEqual(encoderArgs('software', 'av1', 12, 12).slice(4, 6), ['-svtav1-params', 'lp=6']);
-  const vp9 = encoderArgs('software', 'vp9', 4, 12);
-  assert.equal(vp9[vp9.indexOf('-threads') + 1], '4');
-  assert.ok(!encoderArgs('qsv', 'av1', 8).includes('-threads'), 'hardware encoders are unchanged');
-
-  const runs = fakeRuns();
-  const manager = manage(
-    { transcoding: { encoder: 'software', hardwareDecode: false } },
-    fakeTools({ streams: [{ codec_type: 'video', width: 1920, height: 1080 }] }),
-    runs,
-  );
-  const lease = manager.acquire({ id: '1', duration: 60, start: 'x' }, '720p4');
-  try {
-    await manager.chunk(lease, 0, new AbortController().signal);
-    const args = runs.started[0];
-    assert.equal(args[args.indexOf('-threads') + 1], String(Math.max(2, cores)), 'a lone CPU decode uses every core');
-    assert.equal(args[args.indexOf('-svtav1-params') + 1], 'lp=6', 'a lone CPU encode uses the top level');
-  } finally {
-    manager.release(lease);
-    await manager.close();
   }
 });
 

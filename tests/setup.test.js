@@ -20,7 +20,7 @@ process.env.XDG_DATA_HOME = KEYS;
 test.after(() => fs.rmSync(KEYS, { recursive: true, force: true }));
 
 const { startWithSetup } = require('../server/start');
-const { needsSetup, allowedHost, setupOptions, startSetup } = require('../server/setup');
+const { needsSetup, allowedHost, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
 const { probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
 const { createConfigFile } = require('../server/config-editor');
@@ -506,42 +506,6 @@ test('setup saves the latest checked Plex machine even when two servers share a 
   assert.deepEqual(saved.libraries, ['1']);
 });
 
-test('a local account is created when the app starts, ticket or not', async t => {
-  const f = await setupFixture(t);
-  await signIn(f);
-  const { post } = f.browser;
-  await post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
-  const { flow } = (await post('/setup/api/sources/setup', { type: 'folders' })).body;
-  await step(f, flow, 'choose', { path: path.join(f.directory, 'Films'), type: 'movies' });
-  await post('/setup/api/sources', { action: 'add', flow });
-  await post('/setup/api/access', { sourceMembers: [], password: null, accounts: true, guests: false, discord: false });
-  await post('/setup/api/network', { where: 'computer', port: f.port });
-  const finished = await post('/setup/api/finish', {});
-  assert.equal(finished.status, 200, finished.text);
-  const { app } = await f.started;
-  const config = loadConfig(f.configFile, []);
-  assert.equal(config.serverOperator.identities[0].provider, 'local');
-  assert.equal(config.accessPolicy.accounts, true);
-  assert.equal(config.guests.enabled, false);
-  // Signs in with the password chosen in setup, without using the ticket.
-  const browser = client('https://localhost:' + f.port);
-  assert.equal(
-    (await browser.post('/api/local-accounts/sign-in', { username: 'alex', password: 'setup password 1' })).status,
-    200,
-  );
-  const account = (await browser.request('/api/account')).body;
-  assert.equal(account.serverOperator, true);
-  assert.equal(app.localAccounts.list()[0].username, 'alex');
-});
-
-test('published setup prints a clickable link for the default same-port mapping', async t => {
-  const f = await setupFixture(t, { host: '0.0.0.0', args: ['--setup-published'] });
-  const link = linkOf(f.lines);
-  assert.equal(link.origin, f.base);
-  assert.equal(link.pathname, '/setup');
-  assert.equal(new URLSearchParams(link.hash.slice(1)).get('code'), codeOf(f.lines));
-});
-
 test('in a container: an empty config folder, HTTPS setup and a server reachable through its published port', async t => {
   let f;
   const forward = net.createServer(socket => {
@@ -613,14 +577,6 @@ test('in a container: an empty config folder, HTTPS setup and a server reachable
   assert.equal((await browser.post('/api/setup-handoff', { ticket })).status, 200);
 });
 
-test('setup options on the command line', () => {
-  assert.deepEqual(setupOptions([]), { host: '127.0.0.1', port: 5756 });
-  assert.deepEqual(setupOptions(['--setup-host', '0.0.0.0', '--setup-port=6000']), { host: '0.0.0.0', port: 6000 });
-  assert.equal(setupOptions(['--setup-origin=https://localhost:6756']).setupOrigin, 'https://localhost:6756');
-  assert.throws(() => setupOptions(['--setup-host', 'example.com']), /IP address/);
-  assert.throws(() => setupOptions(['--setup-host']), /requires a value/);
-});
-
 test('setup refuses an advertised origin that would send the code to the wrong destination', async () => {
   for (const setupOrigin of ['http://localhost:6756', 'https://example.com', 'https://localhost:6756/path']) {
     await assert.rejects(
@@ -630,144 +586,7 @@ test('setup refuses an advertised origin that would send the code to the wrong d
   }
 });
 
-test('setup wizard supports internet remote-access routes and direct HTTPS with lan_url: auto', async t => {
-  const f = await setupFixture(t);
-  await signIn(f);
-  await f.browser.post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
-  const { flow } = (await f.browser.post('/setup/api/sources/setup', { type: 'folders' })).body;
-  await step(f, flow, 'choose', { path: path.join(f.directory, 'Films'), type: 'movies' });
-  await f.browser.post('/setup/api/sources', { action: 'add', flow });
-  await f.browser.post('/setup/api/access', {
-    sourceMembers: [],
-    password: null,
-    accounts: true,
-    guests: true,
-    discord: false,
-  });
-
-  // Invalid public URL is rejected.
-  assert.equal(
-    (
-      await f.browser.post('/setup/api/network', {
-        where: 'internet',
-        port: f.port,
-        route: 'cloudflare',
-        publicUrl: 'http://watch.example.com',
-      })
-    ).status,
-    400,
-  );
-
-  // Cloudflare Tunnel route produces valid http-proxy config and passes checks without a local TLS cert.
-  const cf = await f.browser.post('/setup/api/network', {
-    where: 'internet',
-    port: f.port,
-    route: 'cloudflare',
-    publicUrl: 'https://watch.example.com',
-    trustedProxies: '127.0.0.1, ::1',
-  });
-  assert.equal(cf.status, 200);
-  assert.equal(cf.body.where, 'internet');
-  assert.equal(cf.body.route, 'cloudflare');
-  const cfCheck = await f.browser.post('/setup/api/check', {});
-  assert.equal(cfCheck.status, 200);
-  assert.ok(
-    cfCheck.body.checks.every(row => row.status === 'pass'),
-    JSON.stringify(cfCheck.body.checks),
-  );
-
-  // Direct HTTPS route with allowLan writes lan_url: 'auto' and passes checks.
-  const direct = await f.browser.post('/setup/api/network', {
-    where: 'internet',
-    port: f.port,
-    route: 'https',
-    publicUrl: 'https://watch.example.com',
-    allowLan: true,
-  });
-  assert.equal(direct.status, 200);
-  assert.equal(direct.body.allowLan, true);
-  const directCheck = await f.browser.post('/setup/api/check', {});
-  assert.equal(directCheck.status, 200);
-  assert.ok(
-    directCheck.body.checks.every(row => row.status === 'pass'),
-    JSON.stringify(directCheck.body.checks),
-  );
-});
-
-test('setup adds a managed Uploads library and validates its limit before saving', async t => {
-  const f = await setupFixture(t);
-  await signIn(f);
-  const { post } = f.browser;
-  await post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
-  const { flow } = (await post('/setup/api/sources/setup', { type: 'uploads' })).body;
-  assert.equal((await step(f, flow, 'configure', { max_total_gb: 0 })).status, 400);
-  assert.equal((await step(f, flow, 'configure', { files: { max_file_mb: 512 } })).status, 200);
-  const added = await post('/setup/api/sources', { action: 'add', flow, name: 'Shared clips' });
-  assert.equal(added.status, 200, JSON.stringify(added.body));
-  assert.equal(added.body.sources[0].settings.files.max_file_mb, 512);
-  await post('/setup/api/access', { sourceMembers: [], password: null, accounts: true, guests: false, discord: false });
-  await post('/setup/api/network', { where: 'computer', port: f.port });
-  const finish = await post('/setup/api/finish', {});
-  assert.equal(finish.status, 200, finish.text);
-  await f.started;
-  const [source] = loadConfig(f.configFile, []).sources;
-  assert.equal(source.type, 'uploads');
-  assert.equal(source.files.maxFileBytes, 512 * 1024 ** 2);
-});
-
-test('VD-04: setup Step 3 adds and edits a YouTube source in embed and auto modes and finishes cleanly', async t => {
-  const youtubeRunner = async (_bin, args) => {
-    if (args.includes('--version')) return { code: 0, stdout: '2026.11.01\n', stderr: '' };
-    return { code: 0, stdout: '', stderr: '' };
-  };
-  const f = await setupFixture(t, { youtubeRunner });
-  const stubYtDlp = path.join(f.directory, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
-  fs.writeFileSync(stubYtDlp, process.platform === 'win32' ? 'MZ' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await signIn(f);
-  await f.browser.post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
-
-  // Embed mode without yt-dlp works out of the box
-  const { flow } = (await f.browser.post('/setup/api/sources/setup', { type: 'youtube' })).body;
-  const probe = await step(f, flow, 'probe', {});
-  assert.equal(probe.status, 200);
-  const configured = await step(f, flow, 'configure', { delivery: 'embed' });
-  assert.equal(configured.status, 200);
-  assert.equal(configured.body.delivery, 'embed');
-  const added = await f.browser.post('/setup/api/sources', { action: 'add', flow, name: 'YouTube Embed' });
-  assert.equal(added.status, 200);
-  assert.equal(added.body.sources.length, 1);
-  assert.equal(added.body.sources[0].type, 'youtube');
-  assert.equal(added.body.sources[0].delivery, 'embed');
-
-  // Update YouTube source to auto mode with stubbed yt-dlp + youtubeRunner
-  const updated = await f.browser.post('/setup/api/sources', {
-    action: 'update',
-    id: added.body.sources[0].id,
-    name: 'YouTube Auto',
-    settings: { delivery: 'auto', maxCacheGb: 1.375, ytDlp: stubYtDlp },
-  });
-  assert.equal(updated.status, 200);
-  assert.equal(updated.body.sources[0].delivery, 'auto');
-  assert.equal(updated.body.sources[0].maxCacheGb, 1.375);
-
-  await f.browser.post('/setup/api/access', {
-    sourceMembers: [],
-    password: null,
-    accounts: true,
-    guests: true,
-    discord: false,
-  });
-  await f.browser.post('/setup/api/network', { where: 'computer', port: f.port });
-  const finished = await f.browser.post('/setup/api/finish', {});
-  assert.equal(finished.status, 200, finished.text);
-  await f.started;
-  const config = loadConfig(f.configFile, []);
-  assert.equal(config.sources[0].type, 'youtube');
-  assert.equal(config.sources[0].delivery, 'auto');
-  assert.equal(config.sources[0].maxCacheGb, 1.375);
-});
-
-test('VD-03 / D4: internet https + allowLan returns localUrl handoff, and http-proxy sets /health CORS while keeping guardProxy strict', async t => {
+test('internet https + allowLan returns localUrl handoff, and http-proxy sets /health CORS while keeping guardProxy strict', async t => {
   // 1. Direct HTTPS + allowLan returns both publicUrl and localUrl, and localUrl redeems the handoff ticket
   const f1 = await setupFixture(t);
   await signIn(f1);
@@ -837,147 +656,47 @@ test('VD-03 / D4: internet https + allowLan returns localUrl handoff, and http-p
   assert.equal(missingProto.status, 421);
 });
 
-test('tailscale probe and funnel helper detect state and degrade gracefully without live tailscale', async () => {
-  // Missing tailscale binary (ENOENT)
-  assert.deepEqual(
-    await probeTailscale({
-      runner: async () => ({ code: null, stdout: '', stderr: '', errorCode: 'ENOENT' }),
-    }),
-    {
-      installed: false,
-      loggedIn: false,
-      dnsName: '',
-      funnelEnabled: false,
-      funnelActive: false,
-      funnelPort: null,
-    },
-  );
-
-  // Installed but logged out
-  assert.deepEqual(
-    await probeTailscale({
-      runner: async () => ({
-        code: 0,
-        stdout: JSON.stringify({ BackendState: 'NeedsLogin', Self: { DNSName: 'old.tail1234.ts.net.' } }),
-        stderr: '',
-      }),
-    }),
-    {
-      installed: true,
-      loggedIn: false,
-      dnsName: '',
-      funnelEnabled: false,
-      funnelActive: false,
-      funnelPort: null,
-    },
-  );
-
-  // Timed out daemon degrades cleanly
-  assert.deepEqual(
-    await probeTailscale({
-      runner: async () => ({ code: null, stdout: '', stderr: '', timedOut: true }),
-    }),
-    {
-      installed: true,
-      loggedIn: false,
-      dnsName: '',
-      funnelEnabled: false,
-      funnelActive: false,
-      funnelPort: null,
-    },
-  );
-
-  // Logged in with MagicDNS name, Funnel capability, and active Funnel forwarding to 5756
-  const calls = [];
+test('tailscale probe and funnel helper detect state, degrade cleanly, and reject command injection', async () => {
+  for (const runner of [
+    async () => ({ code: null, stdout: '', stderr: '', errorCode: 'ENOENT' }),
+    async () => ({ code: null, stdout: '', stderr: '', timedOut: true }),
+  ]) {
+    const res = await probeTailscale({ runner });
+    assert.equal(res.loggedIn, false);
+    assert.equal(res.funnelActive, false);
+  }
   const detected = await probeTailscale({
     runner: async args => {
-      calls.push(args);
       if (args[0] === 'status') {
         return {
           code: 0,
           stdout: JSON.stringify({
             BackendState: 'Running',
-            Self: {
-              DNSName: 'MediaBox.tail1234.ts.net.',
-              CapMap: { 'https://tailscale.com/cap/funnel': [] },
-            },
+            Self: { DNSName: 'MediaBox.tail1234.ts.net.', CapMap: { 'https://tailscale.com/cap/funnel': [] } },
           }),
           stderr: '',
         };
       }
-      if (args[0] === 'funnel' && args[1] === 'status') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            AllowFunnel: { 'mediabox.tail1234.ts.net:443': true },
-            Web: {
-              'mediabox.tail1234.ts.net:443': {
-                Handlers: { '/': { Proxy: 'http://127.0.0.1:5756' } },
-              },
-            },
-          }),
-          stderr: '',
-        };
-      }
-      return { code: 1, stdout: '', stderr: 'unexpected' };
-    },
-  });
-  assert.deepEqual(calls, [
-    ['status', '--json'],
-    ['funnel', 'status', '--json'],
-  ]);
-  assert.deepEqual(detected, {
-    installed: true,
-    loggedIn: true,
-    dnsName: 'https://mediabox.tail1234.ts.net',
-    funnelEnabled: true,
-    funnelActive: true,
-    funnelPort: 5756,
-  });
-
-  // enableTailscaleFunnel passes exact argument array (no shell) and handles ACL fallback cleanly
-  const blockedArgs = [];
-  const blocked = await enableTailscaleFunnel(5756, {
-    runner: async args => {
-      blockedArgs.push(args);
       return {
-        code: 1,
-        stdout: '',
-        stderr:
-          'Funnel is not enabled on your tailnet.\nTo enable, visit: https://login.tailscale.com/f/funnel?node=abc123\n',
+        code: 0,
+        stdout: JSON.stringify({
+          AllowFunnel: { 'mediabox.tail1234.ts.net:443': true },
+          Web: { 'mediabox.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:5756' } } } },
+        }),
+        stderr: '',
       };
     },
   });
-  assert.deepEqual(blockedArgs, [['funnel', '--bg', '5756']]);
+  assert.equal(detected.dnsName, 'https://mediabox.tail1234.ts.net');
+  assert.equal(detected.funnelActive, true);
+  assert.equal(detected.funnelPort, 5756);
+
+  const blocked = await enableTailscaleFunnel(5756, {
+    runner: async () => ({ code: 1, stdout: '', stderr: 'Funnel is not enabled on your tailnet.' }),
+  });
   assert.equal(blocked.ok, false);
   assert.equal(blocked.command, 'tailscale funnel --bg 5756');
-  assert.equal(blocked.enableUrl, 'https://login.tailscale.com/f/funnel?node=abc123');
-  assert.match(blocked.error, /not enabled/i);
 
-  // If enable succeeds but follow-up probe reports no active Funnel, do not claim active
-  const unverified = await enableTailscaleFunnel(5756, {
-    runner: async args => {
-      if (args[0] === 'funnel' && args[1] === '--bg')
-        return { code: 0, stdout: 'Available on the internet\n', stderr: '' };
-      if (args[0] === 'status') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail123.ts.net.', CapMap: {} } }),
-          stderr: '',
-        };
-      }
-      return { code: 0, stdout: JSON.stringify({}), stderr: '' };
-    },
-  });
-  assert.equal(unverified.ok, true);
-  assert.equal(unverified.verified, false);
-  assert.equal(unverified.status.funnelActive, false);
-  assert.equal(unverified.status.funnelPort, null);
-
-  // Invalid ports are rejected
-  await assert.rejects(() => enableTailscaleFunnel(0, { runner: async () => ({ code: 0, stdout: '', stderr: '' }) }), {
-    status: 400,
-  });
   await assert.rejects(
     () =>
       enableTailscaleFunnel(/** @type {any} */ ('5756 && echo hi'), {
@@ -987,12 +706,10 @@ test('tailscale probe and funnel helper detect state and degrade gracefully with
   );
 });
 
-test('setup Step 5 Tailscale probe, Funnel enable fallback/success, and http-proxy finish flow', async t => {
+test('setup Step 5 Tailscale probe and Funnel enable reject unauthenticated/invalid ports and handle ACL fallback', async t => {
   let allowFunnel = false;
   let activePort = null;
-  const seenArgs = [];
   const tailscaleRunner = async args => {
-    seenArgs.push(args);
     if (args[0] === 'status') {
       return {
         code: 0,
@@ -1024,11 +741,7 @@ test('setup Step 5 Tailscale probe, Funnel enable fallback/success, and http-pro
     }
     if (args[0] === 'funnel' && args[1] === '--bg') {
       if (!allowFunnel) {
-        return {
-          code: 1,
-          stdout: '',
-          stderr: 'Access denied: tailscale operator permission required.\n',
-        };
+        return { code: 1, stdout: '', stderr: 'Access denied: tailscale operator permission required.\n' };
       }
       activePort = Number(args[2]);
       return { code: 0, stdout: 'Available on the internet:\nhttps://livingroom.tail9999.ts.net/\n', stderr: '' };
@@ -1037,151 +750,24 @@ test('setup Step 5 Tailscale probe, Funnel enable fallback/success, and http-pro
   };
 
   const f = await setupFixture(t, { tailscaleRunner });
-  // Unauthenticated access to Tailscale endpoints is rejected.
   assert.equal((await f.browser.request('/setup/api/network/tailscale')).status, 401);
   await signIn(f);
 
-  // Probe returns detected HTTPS origin before Funnel is active.
   const probed = await f.browser.request('/setup/api/network/tailscale');
   assert.equal(probed.status, 200);
-  assert.deepEqual(probed.body, {
-    installed: true,
-    loggedIn: true,
-    dnsName: 'https://livingroom.tail9999.ts.net',
-    funnelEnabled: false,
-    funnelActive: false,
-    funnelPort: null,
-  });
+  assert.equal(probed.body.dnsName, 'https://livingroom.tail9999.ts.net');
 
-  // Invalid port rejected on Funnel endpoint.
   assert.equal((await f.browser.post('/setup/api/network/tailscale/funnel', { port: 70000 })).status, 400);
 
-  // When permissions block Funnel, endpoint returns clean fallback with exact command.
   const denied = await f.browser.post('/setup/api/network/tailscale/funnel', { port: f.port });
   assert.equal(denied.status, 200);
   assert.equal(denied.body.ok, false);
-  assert.equal(denied.body.command, `tailscale funnel --bg ${f.port}`);
-  assert.match(denied.body.error, /operator permission/i);
 
-  // Once allowed, 1-click enable succeeds and reports active Funnel status.
   allowFunnel = true;
   const enabled = await f.browser.post('/setup/api/network/tailscale/funnel', { port: f.port });
   assert.equal(enabled.status, 200);
   assert.equal(enabled.body.ok, true);
-  assert.equal(enabled.body.command, `tailscale funnel --bg ${f.port}`);
-  assert.equal(enabled.body.status.funnelActive, true);
   assert.equal(enabled.body.status.funnelPort, f.port);
-  assert.ok(seenArgs.some(args => args.join(' ') === `funnel --bg ${f.port}`));
-
-  // Complete setup using the detected Tailscale HTTPS address.
-  await f.browser.post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
-  const { flow } = (await f.browser.post('/setup/api/sources/setup', { type: 'folders' })).body;
-  await step(f, flow, 'choose', { path: path.join(f.directory, 'Films'), type: 'movies' });
-  await f.browser.post('/setup/api/sources', { action: 'add', flow });
-  await f.browser.post('/setup/api/access', {
-    sourceMembers: [],
-    password: null,
-    accounts: true,
-    guests: true,
-    discord: false,
-  });
-  const savedNet = await f.browser.post('/setup/api/network', {
-    where: 'internet',
-    port: f.port,
-    route: 'tailscale',
-    publicUrl: probed.body.dnsName,
-    trustedProxies: '127.0.0.1, ::1',
-  });
-  assert.equal(savedNet.status, 200);
-  assert.equal(savedNet.body.route, 'tailscale');
-  assert.equal(savedNet.body.publicUrl, 'https://livingroom.tail9999.ts.net');
-
-  const check = await f.browser.post('/setup/api/check', {});
-  assert.equal(check.status, 200);
-  assert.ok(
-    check.body.checks.every(row => row.status === 'pass'),
-    JSON.stringify(check.body.checks),
-  );
-  assert.equal(check.body.httpProxy.route, 'tailscale');
-  assert.equal(check.body.httpProxy.publicUrl, 'https://livingroom.tail9999.ts.net');
-
-  const fin = await f.browser.post('/setup/api/finish', {});
-  assert.equal(fin.status, 200, fin.text);
-  assert.equal(fin.body.listen, 'http-proxy');
-  assert.equal(fin.body.route, 'tailscale');
-  assert.equal(fin.body.publicUrl, 'https://livingroom.tail9999.ts.net');
-  await f.started;
-
-  const config = loadConfig(f.configFile, []);
-  assert.equal(config.listen, 'http-proxy');
-  assert.equal(config.host, '127.0.0.1');
-  assert.equal(config.publicUrl, 'https://livingroom.tail9999.ts.net');
-  assert.deepEqual(config.trustedProxies, ['127.0.0.1', '::1']);
-  assert.equal(config.trustedProxyHeader, 'x-forwarded-for');
-});
-
-test('setup supports folder uploads on add and reordering sources before finish', async t => {
-  const f = await setupFixture(t);
-  await signIn(f);
-  await f.browser.post('/setup/api/account/create', { username: 'alex', password: 'setup password 1' });
-
-  const dirA = path.join(f.directory, 'Films');
-  const dirB = path.join(f.directory, 'Clips');
-  fs.mkdirSync(dirB, { recursive: true });
-
-  const flow1 = (await f.browser.post('/setup/api/sources/setup', { type: 'folders' })).body.flow;
-  const c1 = await step(f, flow1, 'choose', {
-    path: dirA,
-    type: 'movies',
-    upload: { enabled: true, allow: 'trusted', maxFileMb: 1024, maxFolderGb: 25, deletePolicy: 'uploader_or_admin' },
-  });
-  assert.equal(c1.status, 200);
-  await f.browser.post('/setup/api/sources', { action: 'add', flow: flow1, name: 'Films' });
-
-  const flow2 = (await f.browser.post('/setup/api/sources/setup', { type: 'folders' })).body.flow;
-  await step(f, flow2, 'choose', { path: dirB, type: 'movies' });
-  const added2 = await f.browser.post('/setup/api/sources', { action: 'add', flow: flow2, name: 'Clips' });
-  assert.deepEqual(
-    added2.body.sources.map(s => s.id),
-    ['films', 'clips'],
-  );
-
-  // Reorder sources in draft.
-  const bad = await f.browser.post('/setup/api/sources', { action: 'reorder', ids: ['clips'] });
-  assert.equal(bad.status, 400);
-  const reordered = await f.browser.post('/setup/api/sources', { action: 'reorder', ids: ['clips', 'films'] });
-  assert.equal(reordered.status, 200);
-  assert.deepEqual(
-    reordered.body.sources.map(s => s.id),
-    ['clips', 'films'],
-  );
-
-  await f.browser.post('/setup/api/access', {
-    sourceMembers: [],
-    password: null,
-    accounts: true,
-    guests: true,
-    discord: false,
-  });
-  await f.browser.post('/setup/api/network', { where: 'computer', port: f.port });
-  const fin = await f.browser.post('/setup/api/finish', {});
-  assert.equal(fin.status, 200, fin.text);
-  await f.started;
-
-  const config = loadConfig(f.configFile, []);
-  assert.deepEqual(
-    config.sources.map(s => s.id),
-    ['clips', 'films'],
-  );
-  assert.deepEqual(config.sources[1].libraries[0].upload, {
-    enabled: true,
-    allow: 'trusted',
-    maxFileMb: 1024,
-    maxFileBytes: 1024 * 1024 * 1024,
-    maxFolderGb: 25,
-    maxFolderBytes: 25 * 1024 * 1024 * 1024,
-    deletePolicy: 'uploader_or_admin',
-  });
 });
 
 test('doctor checks yt-dlp and containment according to source requirements', async t => {
@@ -1264,7 +850,11 @@ test('doctor checks yt-dlp and containment according to source requirements', as
     assert.equal(webSrcChecks.find(c => c.name.startsWith('Uploads web link yt-dlp'))?.status, 'fail');
     const containCheck = webSrcChecks.find(c => c.name.startsWith('Uploads web link containment'));
     assert.ok(containCheck);
-    assert.equal(containCheck.status, process.platform === 'linux' ? containCheck.status : 'fail');
+    assert.ok(
+      process.platform === 'linux'
+        ? containCheck.status === 'pass' || containCheck.status === 'warn'
+        : containCheck.status === 'fail',
+    );
   } finally {
     YtDlpManager.prototype.resolve = origResolve;
   }

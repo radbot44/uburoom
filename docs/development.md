@@ -56,18 +56,14 @@ Follow the [lean testing rules](../AGENTS.md#testing). Extend existing meaningfu
 | Installation diagnostics / doctor | `npm run doctor` / `node scripts/doctor.js` |
 | Node suite | `npm test` |
 | Full pass/fail/skip output | `npm run test:full` |
-| Re-record room scenario traces after an intended room behaviour change (review the diff) | `npm run traces:record` (`-- <name> --runs=10`, or `--check` to compare only) |
 | Decoded video/audio baseline | `npm run test:playback` |
 | Converter with real FFmpeg (CPU, about 30 s) | `npm run test:ffmpeg` |
-| UI smoke before a deploy (all four runners below, Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
-| Room lifecycle/permissions | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
+| UI smoke before a deploy (Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
+| Room lifecycle/permissions and queue controls | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
 | Quick first playback and same-tab reconnect in Chrome and Firefox | `node scripts/room-ui-smoke.js --playback-only` |
-| Queue / Media controls | `node scripts/queue-controls-smoke.js` / `node scripts/media-controls-smoke.js` |
 | Library browsing | `node scripts/plex-library-smoke.js` (Chrome and Firefox; `--browsers=` to choose) |
-| Scheduled controls | `node scripts/sync-controls-smoke.js --browser=chrome` |
-| Local WebM | `node scripts/local-webm-smoke.js --browser=chrome --codec=vp9` |
 
-`tests/room-scenarios.test.js` replays scripted multi-viewer room scenarios (`tests/helpers/room-scenarios/`) against a real fixture server over real sockets on a controlled clock, and compares each viewer's semantic room facts with `tests/fixtures/room-traces/`. Only `protocol.js` there knows the wire format.
+`tests/room-scenarios.test.js` replays controlled-clock multi-viewer room scenarios (`tests/helpers/room-scenarios/`) against a real fixture server over real sockets. Only `protocol.js` there knows the wire format.
 
 ## Windows installer smoke
 
@@ -93,22 +89,13 @@ Run on request; not part of `npm test` or a pass/fail gate. Fixture accounts and
 
 | Need | Command |
 | --- | --- |
-| Screenshot set: fixed surfaces × dark/light × 390/820/1360 px, Chrome and Firefox, into `ui-capture/<date>-<revision>/` in the evidence folder | `npm run ui:capture` (`-- --browsers=chrome --surfaces=lobby,gallery --out=<folder>`) |
-| Pixel comparison of two capture folders; per-image changed pixels and bounding box, HTML report in `ui-compare/` in the evidence folder, exit 1 on any difference | `npm run ui:compare -- <folderA> <folderB>` (`--tolerance=8` per channel) |
 | Shared-control gallery from the shipped helpers and stylesheets | `/__dev/gallery` on a demo server (`node scripts/watch-demo.js --accounts`); 404 otherwise |
-
-Captures switch theme through the appearance toggle and freeze motion, overlay scrollbars, the invite URL and room times in the capture context only; `manifest.json` lists what is hidden.
 
 Use both Chrome and Firefox for relevant browser checks. TLS, browser binaries and FFmpeg/FFprobe may be required. Missing prerequisites or unexpected skips are not a clean pass. Fixtures establish isolated behavior, not real Plex/Activity/device support.
 
 ## Targeted media tools
 
-```powershell
-node scripts/build-playback-fixtures.js --out=../uburoom-evidence/artifacts/playback-media-tracks --tracks=on
-node scripts/playback-tracks.js --media=../uburoom-evidence/artifacts/playback-media-tracks --out=../uburoom-evidence/artifacts/playback-track-run --browsers=firefox,chrome
-```
-
-Use `scripts/playback-recovery.js`, `scripts/sync-baseline.js`, `scripts/sync-startup.js` and `scripts/av1-probe.js` only for their corresponding investigation. `node scripts/codec-diagnostics.js` launches the isolated codec tester; it is not part of the normal server UI. `npm run build:player` rebuilds vendored player/subtitle bundles.
+Use `scripts/playback-recovery.js` (`--case=grant` or `--case=viewer-disconnect`) only for its corresponding investigation. `npm run build:player` rebuilds vendored player/subtitle bundles.
 
 **Kept diagnostics.** With `diagnostics.enabled` (on by default), the server writes one JSON Lines file per local day to `diagnostics/` in the data folder. Each line is a server log line at info or above (`source: "server"`) or a viewer's player row (`source: "viewer"`, with room, viewer name and title). Players upload every 30 seconds and on page close through `POST /api/watch/diagnostics`, outside the room command path. `shared/playback-diagnostics.mjs` holds the one field allowlist that the browser and server both apply, so player rows never carry links, sign-in details or error text. `diagnostics.keep_days` and `diagnostics.max_mb` bound the folder; the oldest days go first, and today's file stops growing at the limit. Player settings → Technical details → Copy diagnostic report gives the same rows for one viewer when a server is not keeping them. A host's report also has `sync-spread` rows (the room's viewer spread, at most one a minute), and the server logs a `Sync` line with the spread every 10 minutes of samples and when the video changes.
 

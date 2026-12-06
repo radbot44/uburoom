@@ -270,3 +270,44 @@ test('a shows library groups episodes into shows and seasons in playing order', 
   ]);
   assert.ok(await local.allows(shows[1].id), 'a show is visible like its episodes');
 });
+
+test('filmName, sortTitle and episodeName handle ambiguous years, editions, folder fallback and specials', () => {
+  const { filmName, sortTitle, episodeName } = require('../server/sources/folders/names');
+  const film = (file, folderName = '', alone = false) => filmName(file, folderName, alone, { latestYear: 2026 });
+  assert.deepEqual(film('2049.mkv'), { title: '2049' });
+  assert.deepEqual(film('2019.mkv'), { title: '2019' });
+  assert.deepEqual(film('2019 Christmas.mp4'), { title: '2019 Christmas' });
+  assert.deepEqual(film('Blade Runner (1982) {edition-The Final Cut} {imdb-tt0083658}.mkv'), {
+    title: 'Blade Runner',
+    year: 1982,
+    edition: 'The Final Cut',
+  });
+  assert.deepEqual(film('movie.mkv', 'Heat (1995)', true), { title: 'Heat', year: 1995 });
+  assert.deepEqual(film('movie.mkv', 'Heat (1995)', false), { title: 'movie' });
+  assert.deepEqual(film('Heat {edition-Director}.mkv', 'Heat (1995)', true), {
+    title: 'Heat',
+    year: 1995,
+    edition: 'Director',
+  });
+  assert.equal(sortTitle('A Quiet Place'), 'Quiet Place');
+  assert.equal(sortTitle('Theodore'), 'Theodore');
+  assert.equal(sortTitle('The'), 'The');
+
+  const ep = (file, folders = []) => episodeName(file, folders, { latestYear: 2026 });
+  assert.deepEqual(ep('03 - Pilot.mkv', ['Show', 'Season 2']), { show: 'Show', season: 2, episode: 3, title: 'Pilot' });
+  assert.deepEqual(ep('The.Office.US.s02e03e04.720p.mkv', ['The Office (US)']), {
+    show: 'The Office (US)',
+    season: 2,
+    episode: 3,
+    title: '',
+  });
+  assert.deepEqual(ep('Show 1x05 Name.avi'), { show: 'Show', season: 1, episode: 5, title: 'Name' });
+  assert.deepEqual(ep('Extras.mkv', ['Show', 'Specials']), { show: 'Show', season: 0, title: 'Extras' });
+  assert.deepEqual(ep('Doctor.Who.2005.S01E01.Rose.mkv'), {
+    show: 'Doctor Who',
+    year: 2005,
+    season: 1,
+    episode: 1,
+    title: 'Rose',
+  });
+});

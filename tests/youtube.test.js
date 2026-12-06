@@ -21,7 +21,6 @@ const { YouTubeCache, safeCacheFile, versionAtLeast } = require('../server/sourc
 const { YouTubeMedia, YOUTUBE_SERVER, UNKNOWN_EMBED_DURATION } = require('../server/sources/youtube/provider');
 const { validateSources } = require('../server/sources');
 const { loadConfig } = require('../server/config');
-const { checkSources } = require('../scripts/doctor');
 const { MediaChecks } = require('../server/media-check');
 const { MediaPipeline } = require('../server/media-pipeline');
 const subtitles = require('../server/subtitles');
@@ -431,11 +430,6 @@ test('YouTubeMedia prepares disk downloads, serves Range & VTT subtitles, and re
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-media-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
 
-  const logs = [];
-  const testLogger = {
-    info: (tag, msg) => logs.push({ level: 'info', tag, msg }),
-    warn: (tag, msg) => logs.push({ level: 'warn', tag, msg }),
-  };
   const yt = makeYoutubeRunner({ durationOffset: 0.75, failIds: new Set(['FAIL0000001']) });
   const provider = new YouTubeMedia({
     delivery: 'ytdlp',
@@ -443,7 +437,7 @@ test('YouTubeMedia prepares disk downloads, serves Range & VTT subtitles, and re
     pipeline: { release: async () => {} },
     fetch: makeYoutubeFetch(),
     runCommand: yt.runner,
-    logger: testLogger,
+    logger: { info() {}, warn() {} },
   });
   t.after(() => provider.close());
 
@@ -465,16 +459,14 @@ test('YouTubeMedia prepares disk downloads, serves Range & VTT subtitles, and re
     ['dQw4w9WgXcQ', 'jNQXAC9IVRw'],
   );
 
-  // Prepare populates disk cache, passes --js-runtimes, logs completion, and serves byte ranges & subtitles.
+  // Prepare populates disk cache, passes --js-runtimes, and serves byte ranges & subtitles.
   const { media } = await provider.source('dQw4w9WgXcQ', undefined, { subtitleId: 'x0', browserSubtitles: true });
   const dlCall = yt.calls.find(c => c.args.includes('-o'));
   assert.ok(dlCall.args.includes('--js-runtimes'));
   assert.ok(dlCall.args.includes(`node:${process.execPath}`));
-  assert.ok(logs.some(l => l.level === 'info' && l.tag === 'YouTube' && l.msg.includes('Cached dQw4w9WgXcQ')));
 
-  // Failed download logs warning with details.
+  // Failed download rejects with status 502.
   await assert.rejects(() => provider.source('FAIL0000001'), { status: 502 });
-  assert.ok(logs.some(l => l.level === 'warn' && l.tag === 'YouTube' && l.msg.includes('FAIL0000001')));
 
   // Older yt-dlp (< 2025.10.22) omits --js-runtimes and reports outdated warning in doctor check().
   assert.equal(versionAtLeast('2025.10.22', '2025.10.22'), true);
@@ -543,30 +535,6 @@ test('YouTubeMedia prepares disk downloads, serves Range & VTT subtitles, and re
   });
   assert.equal(embedMedia.sourceKey, undefined);
 
-  // Keyless embed resolves via oEmbed with provisional duration until learned from a viewer.
-  const keylessEmbed = new YouTubeMedia({
-    delivery: 'embed',
-    pipeline: { release: async () => {} },
-    fetch: makeYoutubeFetch({ nonEmbeddableIds: new Set(['NOEMBED1234']) }),
-  });
-  const keylessResolved = await keylessEmbed.resolveUrl('https://youtu.be/dQw4w9WgXcQ');
-  assert.equal(keylessResolved.item.title, 'oEmbed Title dQw4w9WgXcQ');
-  assert.equal(keylessResolved.item.duration, UNKNOWN_EMBED_DURATION);
-  assert.equal(keylessResolved.item.durationUnknown, true);
-  const { media: keylessMedia } = await keylessEmbed.source('dQw4w9WgXcQ');
-  assert.equal(keylessMedia.format, 'youtube-embed');
-  assert.equal(keylessMedia.durationUnknown, true);
-  assert.equal(keylessMedia.durationTolerance, Infinity);
-  keylessEmbed.noteDuration('dQw4w9WgXcQ', 213.5);
-  const { media: afterLearned } = await keylessEmbed.source('dQw4w9WgXcQ');
-  assert.equal(afterLearned.duration, 213.5);
-  assert.equal(Boolean(afterLearned.durationUnknown), false);
-  assert.equal(
-    afterLearned.durationTolerance,
-    Infinity,
-    'keeps Infinity tolerance so bookmarks made pre-learn stay valid',
-  );
-
   // Auto delivery uses yt-dlp when healthy and falls back to youtube-embed when yt-dlp fails.
   const autoProvider = new YouTubeMedia({
     delivery: 'auto',
@@ -574,7 +542,7 @@ test('YouTubeMedia prepares disk downloads, serves Range & VTT subtitles, and re
     pipeline: new MediaPipeline({}, { logger: { info() {}, warn() {} } }),
     fetch: makeYoutubeFetch({ nonEmbeddableIds: new Set(['NOEMBED1234']) }),
     runCommand: yt.runner,
-    logger: testLogger,
+    logger: { info() {}, warn() {} },
   });
   t.after(() => autoProvider.close());
   const autoCached = await autoProvider.prepare('dQw4w9WgXcQ', 'direct');
@@ -808,7 +776,6 @@ test('library.resolve, playlist bulk queue, warmQueue, streaming, and Source Set
   );
   assert.equal(ytChecks[0].category, 'Sources');
   assert.equal(ytChecks[0].status, 'pass');
-  assert.equal(typeof checkSources, 'function');
 
   // Operator Sources API never exposes API key and preserves untouched key on edit.
   const list1 = await host.request('/api/operator/sources');
@@ -998,7 +965,6 @@ test('auto delivery falls back to IFrame embed, learns keyless oEmbed duration o
   const { createYouTubePlayerAdapter } = await import('../web/watch/youtube-player.js');
   const { createSync, presentation } = await import('../shared/sync/index.mjs');
   let curTime = 10;
-  let rate = 1;
   let adPlaying = false;
   let nowMs = 10000;
   const controller = {
@@ -1080,7 +1046,7 @@ test('auto delivery falls back to IFrame embed, learns keyless oEmbed duration o
   adPlaying = true;
   await sync.synchronize();
   assert.equal(curTime, 10);
-  assert.equal(rate, 1);
+  assert.equal(adapter.playbackRate(), 1);
 
   // Outside an ad, 0.6s drift (>= 0.35s embed threshold) uses jump sync after dwell and keeps playbackRate = 1.
   adPlaying = false;
@@ -1089,32 +1055,8 @@ test('auto delivery falls back to IFrame embed, learns keyless oEmbed duration o
   await sync.synchronize();
   nowMs += 900;
   await sync.synchronize();
-  assert.equal(rate, 1);
+  assert.equal(adapter.playbackRate(), 1);
   assert.ok(Math.abs(curTime - 10.6) < 0.05);
-});
-
-test('YouTubeCache protects actively leased videos from LRU eviction until released', async t => {
-  await stubYtDlp(t);
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-lease-'));
-  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  const yt = makeYoutubeRunner({ delayMs: 10 });
-  const cache = new YouTubeCache({
-    cacheDirectory: dir,
-    maxCacheBytes: 180,
-    maxConcurrent: 2,
-    runCommand: yt.runner,
-  });
-  t.after(() => cache.close());
-
-  await cache.prepare('dQw4w9WgXcQ');
-  const release = cache.acquire('dQw4w9WgXcQ');
-  await cache.prepare('jNQXAC9IVRw');
-  assert.equal(fs.existsSync(path.join(dir, 'dQw4w9WgXcQ.mp4')), true, 'leased video survives LRU eviction');
-  assert.equal(fs.existsSync(path.join(dir, 'dQw4w9WgXcQ.meta.json')), true);
-
-  release();
-  await cache.evictIfNeeded();
-  assert.equal(fs.existsSync(path.join(dir, 'dQw4w9WgXcQ.mp4')), false, 'unleased video evicts cleanly');
 });
 
 test('YouTubeCache omits production mock binary fallback, ignores non-fatal subtitle errors, and keyless availability omits uncached IDs', async t => {

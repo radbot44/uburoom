@@ -57,8 +57,6 @@ const ROOT_WHITELIST = new Set([
   'tsconfig.web.json',
   'run-uburoom.bat',
   'install-uburoom.bat',
-  'test-uburoom.bat',
-  'run-watch-demo.bat',
 ]);
 
 const APP_TOP_LEVEL_FILES = new Set([

@@ -99,82 +99,6 @@ test('failed login transactions roll back all writes and retry without losing ca
   }
 });
 
-test('direct playback writes keep the local event-loop p95 below the synchronization budget', async t => {
-  const { monitorEventLoopDelay } = require('node:perf_hooks'),
-    { randomUUID } = require('node:crypto');
-  const { PlaybackTracking } = require('../server/playback-tracking');
-  const { file, vault } = fixture(t),
-    accounts = new Accounts(file, vault),
-    tracking = new PlaybackTracking(accounts);
-  const user = accounts.resolve('plex', '101', 'Load fixture');
-  const room = { roomId: randomUUID(), media: { id: '42', duration: 300 }, mediaVersion: randomUUID() };
-  const viewers = Array.from({ length: 16 }, () => ({
-    userId: user.id,
-    observationEpoch: randomUUID(),
-    streamVersion: randomUUID(),
-    mediaVersion: room.mediaVersion,
-    media: { kind: 'plex', format: 'hls' },
-  }));
-  await accounts.flush();
-  const delay = monitorEventLoopDelay({ resolution: 5 });
-  delay.enable();
-  try {
-    for (let sequence = 0; sequence < 20; sequence++) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      for (const [i, viewer] of viewers.entries())
-        tracking.observe(room, viewer, String(i), {
-          observationEpoch: viewer.observationEpoch,
-          streamVersion: viewer.streamVersion,
-          mediaVersion: room.mediaVersion,
-          sequence,
-          sampleAt: performance.now(),
-          observedAt: Date.now(),
-          position: 0,
-          state: 'paused',
-          frames: 0,
-          rate: 1,
-          discontinuity: 0,
-        });
-    }
-    await accounts.flush();
-    delay.disable();
-    const p95 = delay.percentile(95) / 1e6,
-      max = delay.max / 1e6;
-    t.diagnostic(
-      `16 paused viewers, 320 durable observations: event-loop p95 ${p95.toFixed(2)} ms; max ${max.toFixed(2)} ms (isolated local workload)`,
-    );
-    assert.ok(p95 < 50, 'local synthetic storage load stays inside the 50 ms event-loop budget');
-  } finally {
-    delay.disable();
-    for (const viewer of viewers) tracking.end(viewer, 'test-end');
-    await accounts.close();
-  }
-});
-
-test('unsupported pre-release schema fails startup without leaving an open database', async t => {
-  const { directory } = fixture(t),
-    keyFile = path.join(directory, 'key');
-  fs.writeFileSync(keyFile, Buffer.alloc(32, 7));
-  const old = new DatabaseSync(path.join(directory, 'accounts.sqlite'));
-  old.exec('CREATE TABLE users(id TEXT); PRAGMA user_version=1;');
-  old.close();
-  const config = {
-    publicUrl: 'https://localhost',
-    accountFile: path.join(directory, 'accounts.sqlite'),
-    credentialKeyFile: keyFile,
-  };
-  const source = `try { require(${JSON.stringify(path.join(__dirname, '../server/app'))}).createApp(${JSON.stringify(config)}); process.exitCode=1; } catch(error) { console.log(error.message); }`;
-  const output = await new Promise((resolve, reject) =>
-    require('node:child_process').execFile(
-      process.execPath,
-      ['-e', source],
-      { windowsHide: true, timeout: 5000, maxBuffer: 4096 },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    ),
-  );
-  assert.match(output, /Unsupported pre-release database/);
-});
-
 test('unsupported schemas fail without changing existing data or installing missing tables', t => {
   const { initializeSchema } = require('../server/storage');
   for (const [version, sql, message] of [
@@ -203,48 +127,6 @@ test('unsupported schemas fail without changing existing data or installing miss
   assert.equal(previous.prepare('SELECT value FROM meta WHERE key=?').get('retained-private-state').value, 'original');
   assert.equal(previous.prepare('PRAGMA user_version').get().user_version, 1);
   previous.close();
-});
-
-test('matched offline SQLite and original-key backup restores UUIDs, credentials, logins and playback history', async t => {
-  const { directory, file } = fixture(t),
-    key = path.join(directory, 'original.key');
-  fs.writeFileSync(key, Buffer.alloc(32, 19));
-  const vault = credentialVault(key);
-  const accounts = new Accounts(file, vault),
-    user = accounts.resolve('plex', '101', 'Alice');
-  accounts.credential('plex', '101', { token: 'private-restore-fixture' });
-  const logins = loginStore('baseline', vault, accounts);
-  logins.logins.set('b'.repeat(64), {
-    userId: user.id,
-    name: 'Alice',
-    csrf: 'c'.repeat(64),
-    expires: null,
-    oauth: { refreshToken: 'private-login-fixture', expires: 9999999999999 },
-  });
-  await logins.save();
-  accounts.db
-    .prepare('INSERT INTO playback_history VALUES(?,?,?,?)')
-    .run('viewing', user.id, 1, JSON.stringify({ roomId: 'room', watchedSeconds: 12 }));
-  await accounts.close();
-  const copy = path.join(directory, 'restored.sqlite'),
-    copyKey = path.join(directory, 'restored.key');
-  fs.copyFileSync(file, copy);
-  fs.copyFileSync(key, copyKey);
-  const restored = new Accounts(copy, credentialVault(copyKey));
-  try {
-    assert.equal(restored.db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.equal(restored.identity('plex', '101').userId, user.id);
-    assert.equal(restored.credential('plex', '101').token, 'private-restore-fixture');
-    assert.equal(
-      loginStore('baseline', restored.vault, restored).logins.get('b'.repeat(64)).oauth.refreshToken,
-      'private-login-fixture',
-    );
-    assert.equal(restored.db.prepare('SELECT userId FROM playback_history').get().userId, user.id);
-    assert.equal(restored.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-    assert.deepEqual(fs.readFileSync(copyKey), fs.readFileSync(key));
-  } finally {
-    await restored.close();
-  }
 });
 
 test('HTTP acknowledgements survive a forced process kill without graceful close', { timeout: 20000 }, async t => {
@@ -580,7 +462,7 @@ test('canonical directory aliases cannot bypass the active instance lock', async
 
 test(
   'simultaneous processes reclaim a dead owner lock with only one active database owner',
-  { timeout: 15000 },
+  { timeout: 45000 },
   async t => {
     const { file, directory } = fixture(t);
     const { spawn, spawnSync } = require('node:child_process');

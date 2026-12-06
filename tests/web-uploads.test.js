@@ -9,12 +9,11 @@ const path = require('node:path');
 const https = require('node:https');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { createApp } = require('../server/app');
 const { silentLogger } = require('../server/logger');
 const { validateSources } = require('../server/sources');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
 const { isPublicAddress, classifyUploadUrl } = require('../server/sources/uploads/web-policy');
-const { createJobProxy, detectContainmentSupport } = require('../server/sources/uploads/web-containment');
+const { createJobProxy } = require('../server/sources/uploads/web-containment');
 const { fixture } = require('./helpers/account-app');
 
 const tls = { skip: !fs.existsSync(path.join(__dirname, '../certs/server-cert.pem')) };
@@ -262,7 +261,6 @@ test('web link intake fails closed with 503 when OS containment is unavailable',
   });
   assert.equal(start.status, 503);
   assert.equal(JSON.stringify(start.body).includes('secret-path'), false);
-  assert.ok(detectContainmentSupport);
 });
 
 test(
@@ -485,6 +483,5 @@ test(
     assert.equal(logLines.join('\n').includes(secretToken), false, 'raw URL token must never be logged');
     const queueRows = fx.app.watch.roomState.queue.list(room.id);
     assert.equal(JSON.stringify(queueRows).includes(secretToken), false, 'raw URL token must never enter DB queue');
-    assert.ok(createApp);
   },
 );

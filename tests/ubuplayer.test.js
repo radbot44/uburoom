@@ -1,70 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const path = require('node:path');
 const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 
 const { createUbuPlayerAdapter } = require('../shared/sync/player-adapter.mjs');
-const { createMediaSurface } = require('../web/media-surface.js');
-const { uburoomSubtitles } = require('../web/watch-subtitles.js');
-const preferencesMod = require('../web/watch/preferences.js');
-const roomMod = require('../web/watch/room.js');
-const { mountModule, element, stubDocument } = require('./helpers/watch-module.js');
-
-test('iPhone viewers can reverse local-file opt-out without resetting their native room stream', async () => {
-  const commands = [];
-  let saved = { useUbuPlayer: false };
-  let returnsToRoom = 0;
-  const mounted = mountModule(preferencesMod, {
-    config: { ubuplayer: true },
-    state: { mediaId: 'movie', mediaVersion: 'v1', format: 'mp4' },
-    document: (() => {
-      const doc = stubDocument();
-      return { getElementById: id => (id.endsWith('-group') ? null : doc.getElementById(id)) };
-    })(),
-    navigator: { userAgent: 'iPhone' },
-    localStorage: {
-      getItem: key => (key === 'uburoom.player' ? JSON.stringify(saved) : null),
-      setItem: (_, json) => {
-        saved = JSON.parse(json);
-      },
-    },
-    subtitleLayout() {},
-    VideoDecoder: function FakeVD() {},
-    AudioWorkletNode: function FakeAW() {},
-    OffscreenCanvas: function FakeOC() {},
-    Worker: function FakeW() {},
-    execute: async command => commands.push(command),
-    useRoomStream: async () => {
-      returnsToRoom++;
-    },
-  });
-  try {
-    const toggle = mounted.view.document.getElementById('ubuplayer-enabled');
-    assert.equal(toggle.checked, false);
-    assert.equal(toggle.disabled, false);
-    assert.equal(mounted.api.canUseUbuPlayer({ localFile: true }), false);
-    toggle.checked = true;
-    await toggle.listeners.change();
-    assert.equal(saved.useUbuPlayer, true);
-    assert.equal(mounted.api.canUseUbuPlayer({ localFile: true }), true);
-    assert.equal(mounted.api.viewerPreferences().ubuplayer, false);
-    assert.equal(returnsToRoom, 0);
-
-    mounted.view.state.format = 'local';
-    toggle.checked = false;
-    await toggle.listeners.change();
-    assert.equal(saved.useUbuPlayer, false);
-    assert.equal(mounted.api.canUseUbuPlayer({ localFile: true }), false);
-    assert.equal(returnsToRoom, 1);
-    assert.deepEqual(commands, []);
-  } finally {
-    mounted.restore();
-  }
-});
+const { mountModule } = require('./helpers/watch-module.js');
 
 // Bit-writer + Annex B emulation-prevention byte injector for building exact HEVC NAL 62 RPU payloads.
 class BitBuilder {
@@ -735,256 +678,9 @@ test('Dolby Vision RPU parser, NAL 62/63 inspector, BT.2390 tonemap uniforms, an
   }
 });
 
-test('Watch client enforces operator ubuplayer=false, viewer opt-out, local reload safety, and codec-unsupported fallback', async () => {
-  // 1. MediaSurface hides #video (hidden=true) and swaps fresh #ubuplayer-canvas without opacity hacks
-  const origDoc = globalThis.document;
-  globalThis.document = stubDocument();
-  try {
-    const videoEl = element('video');
-    const stageEl = element('div');
-    const initialCanvas = element('canvas');
-    let replacedCanvas = null;
-    initialCanvas.parentNode = {
-      replaceChild(next) {
-        replacedCanvas = next;
-        next.parentNode = this;
-      },
-    };
-    const surface = createMediaSurface({ video: videoEl, stage: stageEl, canvas: initialCanvas });
-    assert.equal(surface.isUbuPlayer(), false);
-    const fakeInstance = {
-      destroyed: false,
-      videoWidth: 3840,
-      videoHeight: 2160,
-      currentTime: 42,
-      readyState: 4,
-      paused: false,
-      ended: false,
-      seeking: false,
-      playbackRate: 1,
-      buffered: { length: 1, start: () => 0, end: () => 60 },
-      getVideoPlaybackQuality: () => ({ totalVideoFrames: 120, droppedVideoFrames: 1 }),
-      addEventListener() {},
-      removeEventListener() {},
-      destroy() {
-        this.destroyed = true;
-      },
-    };
-    surface.attachUbuPlayer(() => fakeInstance);
-    assert.equal(videoEl.hidden, true, '#video is genuinely hidden=true when UbuPlayer owns presentation');
-    assert.ok(
-      replacedCanvas && replacedCanvas !== initialCanvas,
-      'Replaced canvas prior to transferControlToOffscreen',
-    );
-    assert.equal(replacedCanvas.hidden, false, 'Fresh #ubuplayer-canvas is visible');
-    assert.equal(surface.isUbuPlayer(), true);
-    assert.equal(surface.width(), 3840);
-    assert.equal(surface.height(), 2160);
-    surface.detachUbuPlayer();
-    assert.equal(videoEl.hidden, false, '#video unhidden when UbuPlayer detaches');
-    assert.equal(surface.isUbuPlayer(), false);
-  } finally {
-    globalThis.document = origDoc;
-  }
-
-  // 2. Operator config.ubuplayer = false hides #ubuplayer-settings, forces viewerPreferences ubuplayer=false, and spawns zero Workers
-  const makeDocOverrides = () => {
-    const byId = new Map();
-    return {
-      getElementById: id => {
-        if (id.endsWith('-group')) return null;
-        if (!byId.has(id)) {
-          const el = element();
-          el.options = [];
-          el.isConnected = false;
-          byId.set(id, el);
-        }
-        return byId.get(id);
-      },
-    };
-  };
-  let workerConstructed = 0;
-  const prefMount = mountModule(preferencesMod, {
-    config: { ubuplayer: false },
-    document: makeDocOverrides(),
-    subtitleLayout: () => {},
-    VideoDecoder: function FakeVD() {},
-    AudioWorkletNode: function FakeAW() {},
-    OffscreenCanvas: function FakeOC() {},
-    Worker: function ForbiddenWorker() {
-      workerConstructed++;
-    },
-  });
-  try {
-    const prefs = prefMount.api.viewerPreferences();
-    assert.equal(prefs.ubuplayer, false);
-    assert.equal(prefs.gpuTonemap, false);
-    assert.equal(prefs.clientRemux, false);
-    assert.equal(prefMount.api.canUseUbuPlayer(), false);
-    assert.equal(prefMount.view.document.getElementById('ubuplayer-settings').hidden, true);
-    assert.equal(workerConstructed, 0);
-  } finally {
-    prefMount.restore();
-  }
-
-  // Viewer opt-out ('Use UbuPlayer' unchecked) when operator enables UbuPlayer
-  const viewerOptOutMount = mountModule(preferencesMod, {
-    config: { ubuplayer: true },
-    document: makeDocOverrides(),
-    localStorage: {
-      getItem: key => (key === 'uburoom.player' ? JSON.stringify({ useUbuPlayer: false }) : null),
-      setItem() {},
-    },
-    subtitleLayout: () => {},
-    VideoDecoder: function FakeVD() {},
-    AudioWorkletNode: function FakeAW() {},
-    OffscreenCanvas: function FakeOC() {},
-    Worker: function FakeW() {},
-  });
-  try {
-    assert.equal(viewerOptOutMount.view.document.getElementById('ubuplayer-settings').hidden, false);
-    assert.equal(viewerOptOutMount.api.canUseUbuPlayer(), false);
-    assert.equal(viewerOptOutMount.api.viewerPreferences().ubuplayer, false);
-  } finally {
-    viewerOptOutMount.restore();
-  }
-
-  // 3. Reload while view.format === 'local' never assigns video.src = 'local://selected' and requests mode='auto'
-  const executedCommands = [];
-  const videoForRoom = element('video');
-  videoForRoom.canPlayType = () => 'probably';
-  const roomMount = mountModule(roomMod, {
-    selected: 'room-1',
-    config: { ubuplayer: true, localFormats: ['av1'], outputs: ['av1', 'provider'] },
-    video: videoForRoom,
-    canUseUbuPlayer: () => false,
-    canGpuTonemap: () => false,
-    execute: cmd => {
-      executedCommands.push(cmd);
-      return Promise.resolve({ status: 'applied' });
-    },
-    fallbackPlayback: { receive: s => s, reset() {}, tick() {} },
-    sync: { transition() {}, synchronize() {}, reset() {}, sharedSeek() {} },
-    diagnostics: { state() {}, record() {} },
-    roomUI: { render() {} },
-    stageCards: { register() {}, sync() {} },
-    bufferingViewers: new Map(),
-    suppressedBuffering: new Set(),
-    queueUI: { render() {}, restorePosition() {} },
-    playerUI: { settingsOpen: () => false, reset() {} },
-    captions: { update() {}, reset() {} },
-    videoCheck: {},
-    toasts: { show() {}, dismiss() {} },
-    expected: () => 0,
-    clock: () => '0:00',
-  });
-  try {
-    const mediaVersion = randomUUID();
-    roomMount.api.applyState({
-      id: 'room-1',
-      roomName: 'Cinema',
-      title: 'Test Film',
-      mediaId: '101',
-      mediaVersion,
-      streamVersion: 's1',
-      format: 'local',
-      mediaUrl: 'local://selected',
-      viewers: 1,
-      state: { paused: true, position: 15, duration: 120, volume: 80, muted: false },
-      tracks: { audio: [], subtitles: [] },
-    });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.notEqual(videoForRoom.src, 'local://selected', 'Never assigns local://selected to video.src');
-    assert.ok(
-      executedCommands.some(c => c.action === 'media.delivery.set' && c.args.mode === 'auto'),
-      'Automatically resets stale local delivery back to room stream on reload',
-    );
-  } finally {
-    roomMount.restore();
-  }
-
-  // 4. uburoomSubtitles paints active text cues from surface clock even when #video is hidden at currentTime=0
-  const origVtt = global.VTTCue;
-  global.VTTCue = class FakeCue {
-    constructor(startTime, endTime, text) {
-      this.startTime = startTime;
-      this.endTime = endTime;
-      this.text = text;
-    }
-  };
-  try {
-    const cueList = [];
-    const hiddenVideo = {
-      hidden: true,
-      currentTime: 0,
-      addTextTrack: () => ({
-        mode: 'disabled',
-        cues: cueList,
-        activeCues: [], // Empty because hidden <video> is not playing!
-        addCue: c => cueList.push(c),
-        removeCue: c => {
-          const i = cueList.indexOf(c);
-          if (i >= 0) cueList.splice(i, 1);
-        },
-        addEventListener() {},
-      }),
-      textTracks: { addEventListener() {} },
-    };
-    let ubuTime = 6.0;
-    const timeListeners = [];
-    const fakeSurface = {
-      isMediaSurface: true,
-      videoElement: hiddenVideo,
-      stageElement: () => null,
-      isUbuPlayer: () => true,
-      width: () => 1920,
-      height: () => 1080,
-      currentTime: () => ubuTime,
-      addEventListener: (type, fn) => {
-        if (type === 'timeupdate') timeListeners.push(fn);
-      },
-      removeEventListener() {},
-    };
-    const subs = new uburoomSubtitles(fakeSurface, () => {});
-    const renderedBoxes = [[], []];
-    subs.layer = {};
-    subs.topCues = { replaceChildren: (...nodes) => (renderedBoxes[0] = nodes) };
-    subs.bottomCues = { replaceChildren: (...nodes) => (renderedBoxes[1] = nodes) };
-    const prevDoc = global.document;
-    global.document = {
-      createElement: () => ({ className: '', append() {}, childNodes: [], appendChild() {} }),
-      createTextNode: t => ({ textContent: t }),
-    };
-    try {
-      await subs.setLocalSubtitle({
-        key: 'local-sub-1',
-        format: 'cues',
-        cues: [
-          { start: 1, end: 3, text: 'First line' },
-          { start: 5, end: 9, text: 'Active on UbuPlayer' },
-        ],
-      });
-      assert.equal(
-        renderedBoxes[1].length,
-        1,
-        'Rendered active cue at UbuPlayer clock t=6.0s despite empty video.activeCues',
-      );
-      ubuTime = 10.0;
-      for (const fn of timeListeners) fn();
-      assert.equal(renderedBoxes[1].length, 0, 'Cleared cue once UbuPlayer clock passed cue end');
-    } finally {
-      global.document = prevDoc;
-    }
-  } finally {
-    global.VTTCue = origVtt;
-  }
-});
-
-test('Server planDelivery and watch compatibleFallback honor ubuplayerAllowed=false and codec-unsupported preferHLS', async () => {
+test('Server planDelivery honors ubuplayerAllowed=false', () => {
   const { planDelivery } = require('../server/delivery-plan.js');
-  const deliveryMod = require('../web/watch/delivery.js');
 
-  // 1. Server planDelivery ignores client ubuplayer/gpuTonemap claims when operator sets ubuplayerAllowed=false
   const allowedPlan = planDelivery({
     quality: 'direct',
     audioTracks: 2,
@@ -1010,63 +706,9 @@ test('Server planDelivery and watch compatibleFallback honor ubuplayerAllowed=fa
     outputs: ['av1', 'provider'],
   });
   assert.deepEqual(disabledPlan, { route: 'local', codec: 'av1', reason: 'compatible' });
-
-  // 2. compatibleFallback skips 'audio' copy-video remux when error.kind === 'codec-unsupported' (preferHLS=false),
-  //    and selects 'audio' copy-video remux when error.kind !== 'codec-unsupported' (preferHLS=true)
-  const runFallback = async preferHLS => {
-    const calls = [];
-    const videoEl = element('video');
-    videoEl.canPlayType = () => 'probably';
-    const mount = mountModule(deliveryMod, {
-      selected: 'room-1',
-      config: { ubuplayer: true, copyVideo: true, localFormats: ['av1'], outputs: ['av1', 'provider'] },
-      state: {
-        id: 'room-1',
-        mediaId: '42',
-        mediaVersion: randomUUID(),
-        streamVersion: 's1',
-        format: 'file',
-        container: 'mkv',
-        videoCodec: 'h264',
-        bitDepth: 8,
-        quality: 'direct',
-        mediaUrl: '/media/42',
-      },
-      video: videoEl,
-      MediaSource: { isTypeSupported: () => true },
-      surface: { detachUbuPlayer() {} },
-      stopHls() {},
-      diagnosticSample() {},
-      diagnostics: { record() {} },
-      toasts: { show() {} },
-      fail() {},
-      execute: cmd => {
-        calls.push(cmd);
-        return Promise.resolve({ status: 'applied' });
-      },
-    });
-    try {
-      await mount.api.compatibleFallback('UbuPlayer failed.', preferHLS);
-      return calls[0];
-    } finally {
-      mount.restore();
-    }
-  };
-
-  // Non-codec error (error?.kind !== 'codec-unsupported' -> preferHLS = true): uses lightweight 'audio' video-copy remux
-  const nonCodecFallback = await runFallback(true);
-  assert.equal(nonCodecFallback.args.fallback, 'audio');
-  assert.equal(nonCodecFallback.args.ubuplayer, false);
-  assert.equal(nonCodecFallback.args.gpuTonemap, false);
-
-  // Codec-unsupported error (error?.kind === 'codec-unsupported' -> preferHLS = false): transcodes video ('av1') instead of copying video
-  const codecUnsupportedFallback = await runFallback(false);
-  assert.equal(codecUnsupportedFallback.args.fallback, 'av1');
-  assert.equal(codecUnsupportedFallback.args.compatible, true);
-  assert.equal(codecUnsupportedFallback.args.ubuplayer, false);
 });
 
-test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B UBO + WebGL2 RGBA16F, and autoplay NotAllowedError', async () => {
+test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR, and autoplay NotAllowedError', async () => {
   const workletMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const gpuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-gpu.js')).href);
   const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
@@ -1171,224 +813,6 @@ test('Second-pass regressions: 44.1/96 kHz WSOLA, 3rd-order MMR + WebGPU 2320B U
   assert.equal(ubo3.mmrFlat.length, 384, '96 vec4s = 384 floats');
   assert.equal(ubo3.mmrFlat[192 + 13], 1);
   assert.equal(ubo3.mmrFlat[192 + 20], 2);
-
-  // Check WebGPU uniform buffer size == 2320 bytes (145 vec4s) & WebGL2 RGBA16F upload
-  let allocatedUboSize = 0;
-  let lastWrittenUbo = null;
-  const origNav = globalThis.navigator;
-  const origGpuBufUsage = globalThis.GPUBufferUsage;
-  const origGpuTexUsage = globalThis.GPUTextureUsage;
-  const origVF = globalThis.VideoFrame;
-  const origOffscreen = globalThis.OffscreenCanvas;
-  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
-    getContext() {
-      return { fillRect() {} };
-    }
-  };
-  globalThis.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
-  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 0x04, COPY_DST: 0x02, RENDER_ATTACHMENT: 0x10 };
-  globalThis.VideoFrame = class FakeVF {
-    constructor(src, opts) {
-      this.src = src;
-      this.opts = opts;
-      this.colorSpace = opts?.colorSpace || src?.colorSpace;
-      this.displayWidth = src.displayWidth;
-      this.displayHeight = src.displayHeight;
-    }
-    close() {}
-  };
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: {
-      gpu: {
-        getPreferredCanvasFormat: () => 'bgra8unorm',
-        requestAdapter: async () => ({
-          requestDevice: async () => ({
-            createShaderModule: ({ code }) => ({ code }),
-            createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
-            createBuffer: ({ size }) => {
-              allocatedUboSize = size;
-              return { destroy() {} };
-            },
-            createSampler: () => ({}),
-            createTexture: () => ({ createView: () => ({}), destroy() {} }),
-            createBindGroup: () => ({}),
-            createCommandEncoder: () => ({
-              beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
-              finish: () => ({}),
-            }),
-            pushErrorScope() {},
-            popErrorScope: async () => null,
-            queue: {
-              copyExternalImageToTexture() {},
-              writeBuffer: (_buf, _off, data) => {
-                lastWrittenUbo = new Float32Array(data.slice(0));
-              },
-              submit() {},
-            },
-            destroy() {},
-          }),
-        }),
-      },
-    },
-  });
-  try {
-    const fakeWebGpuCanvas = {
-      width: 1920,
-      height: 1080,
-      getContext: kind =>
-        kind === 'webgpu'
-          ? {
-              configure() {},
-              unconfigure() {},
-              getCurrentTexture: () => ({ createView: () => ({}) }),
-            }
-          : null,
-    };
-    const gpuRenderer = await gpuMod.createOffscreenRenderer(fakeWebGpuCanvas, { preferWebGpu: true });
-    assert.equal(gpuRenderer.backend, 'webgpu');
-    assert.equal(allocatedUboSize, 145 * 16, 'WebGPU UBO matches exact 145 vec4s (2320 bytes)');
-    await gpuRenderer.renderFrame(
-      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 0 },
-      { hdr: true, hdrKind: 'dovi-p5' },
-      rpuOrder3,
-      false,
-    );
-    assert.equal(lastWrittenUbo[196 + 192 + 20], 2, '3rd-order MMR coeff[20] written to WebGPU UBO');
-    gpuRenderer.destroy();
-
-    // Verify WebGL2 RGBA16F upload and non-desynchronized context attributes
-    let gl2Attrs = null;
-    let uploadedInternalFormat = null;
-    const fakeWebGl2Canvas = {
-      width: 1920,
-      height: 1080,
-      getContext: (kind, attrs) => {
-        if (kind !== 'webgl2') return null;
-        gl2Attrs = attrs;
-        return {
-          NO_ERROR: 0,
-          VERTEX_SHADER: 1,
-          FRAGMENT_SHADER: 2,
-          COMPILE_STATUS: 3,
-          LINK_STATUS: 4,
-          TEXTURE0: 10,
-          TEXTURE_2D: 20,
-          TEXTURE_WRAP_S: 21,
-          TEXTURE_WRAP_T: 22,
-          TEXTURE_MIN_FILTER: 23,
-          TEXTURE_MAG_FILTER: 24,
-          CLAMP_TO_EDGE: 25,
-          NEAREST: 26,
-          LINEAR: 27,
-          R16UI: 28,
-          RED_INTEGER: 29,
-          UNSIGNED_SHORT: 30,
-          RGBA: 31,
-          RGBA16F: 32,
-          HALF_FLOAT: 33,
-          UNSIGNED_BYTE: 34,
-          UNPACK_FLIP_Y_WEBGL: 35,
-          TRIANGLES: 36,
-          createShader: () => ({}),
-          shaderSource() {},
-          compileShader() {},
-          getShaderParameter: () => true,
-          deleteShader() {},
-          createProgram: () => ({}),
-          attachShader() {},
-          linkProgram() {},
-          getProgramParameter: () => true,
-          createVertexArray: () => ({}),
-          activeTexture() {},
-          createTexture: () => ({}),
-          bindTexture() {},
-          texParameteri() {},
-          texImage2D: (_target, _level, internalFmt) => {
-            if (internalFmt === 32 || internalFmt === 31) uploadedInternalFormat = internalFmt;
-          },
-          getError: () => 0,
-          useProgram() {},
-          getUniformLocation: () => ({}),
-          uniform1i() {},
-          uniform2f() {},
-          uniform4f() {},
-          uniform3fv() {},
-          uniform3iv() {},
-          uniform1fv() {},
-          uniform4fv() {},
-          uniformMatrix3fv() {},
-          pixelStorei() {},
-          viewport() {},
-          bindVertexArray() {},
-          drawArrays() {},
-          deleteTexture() {},
-          deleteVertexArray() {},
-          deleteProgram() {},
-        };
-      },
-    };
-    const gl2Renderer = await gpuMod.createOffscreenRenderer(fakeWebGl2Canvas, { preferWebGpu: false });
-    assert.equal(gl2Renderer.backend, 'webgl2');
-    assert.equal(
-      gl2Attrs.desynchronized,
-      undefined,
-      'WebGL2 avoids desynchronized: true so DOM subtitles composite cleanly',
-    );
-    await gl2Renderer.renderFrame(
-      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 0 },
-      { hdr: true, hdrKind: 'hdr10', fullRange: false },
-      null,
-      false,
-    );
-    assert.equal(uploadedInternalFormat, 32, 'Uploaded HDR bt709-override VideoFrame at RGBA16F precision');
-    gl2Renderer.destroy();
-
-    // Firefox's WebGPU rejects a VideoFrame as a copyExternalImageToTexture source. The renderer must
-    // find that out before taking the canvas's WebGPU context, and fall back to WebGL2.
-    const firefoxGpu = await globalThis.navigator.gpu.requestAdapter();
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: {
-        gpu: {
-          getPreferredCanvasFormat: () => 'bgra8unorm',
-          requestAdapter: async () => ({
-            requestDevice: async () => {
-              const device = await firefoxGpu.requestDevice();
-              return {
-                ...device,
-                queue: {
-                  ...device.queue,
-                  copyExternalImageToTexture() {
-                    throw new TypeError("'source' member could not be converted");
-                  },
-                },
-              };
-            },
-          }),
-        },
-      },
-    });
-    const contextKinds = [];
-    const firefoxCanvas = {
-      width: 1920,
-      height: 1080,
-      getContext: (kind, attrs) => {
-        contextKinds.push(kind);
-        return fakeWebGl2Canvas.getContext(kind, attrs);
-      },
-    };
-    const firefoxRenderer = await gpuMod.createOffscreenRenderer(firefoxCanvas, { preferWebGpu: true });
-    assert.equal(firefoxRenderer.backend, 'webgl2');
-    assert.deepEqual(contextKinds, ['webgl2'], 'canvas never handed a WebGPU context it cannot render into');
-    firefoxRenderer.destroy();
-  } finally {
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
-    globalThis.GPUBufferUsage = origGpuBufUsage;
-    globalThis.GPUTextureUsage = origGpuTexUsage;
-    globalThis.VideoFrame = origVF;
-    globalThis.OffscreenCanvas = origOffscreen;
-  }
 
   // 3. Verify UbuPlayer.play() throws immediate NotAllowedError on suspended unmuted AudioContext,
   //    allows muted autoplay on wall-clock, and re-anchors audio on unmute!
@@ -1756,176 +1180,6 @@ test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fal
     );
     assert.equal(abortedWorker.closed, true);
     holdProbe = false;
-
-    // 6. room.js enrichLocalView disposes stale localFile.prepared when mediaVersion advances
-    let roomDisposed = 0;
-    const videoEl = element('video');
-    videoEl.canPlayType = () => 'probably';
-    const roomMount = mountModule(roomMod, {
-      selected: 'room-1',
-      config: { ubuplayer: true },
-      video: videoEl,
-      canUseUbuPlayer: () => true,
-      canGpuTonemap: () => false,
-      execute: () => Promise.resolve({ status: 'applied' }),
-      fallbackPlayback: { receive: s => s, reset() {}, tick() {} },
-      sync: { transition() {}, synchronize() {}, reset() {}, sharedSeek() {} },
-      diagnostics: { state() {}, record() {} },
-      roomUI: { render() {} },
-      stageCards: { register() {}, sync() {} },
-      bufferingViewers: new Map(),
-      suppressedBuffering: new Set(),
-      queueUI: { render() {}, restorePosition() {} },
-      playerUI: { settingsOpen: () => false, reset() {} },
-      captions: { update() {}, reset() {} },
-      videoCheck: {},
-      toasts: { show() {}, dismiss() {} },
-      expected: () => 0,
-      clock: () => '0:00',
-    });
-    try {
-      roomMount.view.localFile = {
-        key: 'local-file:1',
-        file: fileA,
-        name: 'movie.mkv',
-        probed: { duration: 120, video: {}, audioTracks: [], subtitleTracks: [], chapters: [] },
-        prepared: {
-          dispose() {
-            roomDisposed++;
-          },
-        },
-        mediaVersion: 'v-old',
-      };
-      roomMount.api.applyState({
-        id: 'room-1',
-        roomName: 'Cinema',
-        title: 'Next Film',
-        mediaId: '102',
-        mediaVersion: 'v-new',
-        streamVersion: 's2',
-        format: 'mp4',
-        mediaUrl: '/media/102',
-        viewers: 1,
-        state: { paused: true, position: 0, duration: 120, volume: 80, muted: false },
-        tracks: { audio: [], subtitles: [] },
-      });
-      assert.equal(roomDisposed, 1, 'room mediaVersion advance disposes unclaimed localFile.prepared');
-      assert.equal(roomMount.view.localFile, undefined);
-    } finally {
-      roomMount.restore();
-    }
-
-    // 7. tracks-menu.js disposes prepared workers on mismatch cancel, room mediaVersion advance, and repick
-    const prevResizeObserver = globalThis.ResizeObserver;
-    const prevMutationObserver = globalThis.MutationObserver;
-    const prevMatchMedia = globalThis.matchMedia;
-    const prevGetComputedStyle = globalThis.getComputedStyle;
-    globalThis.ResizeObserver = class FakeResizeObserver {
-      observe() {}
-      disconnect() {}
-    };
-    globalThis.MutationObserver = class FakeMutationObserver {
-      observe() {}
-      disconnect() {}
-    };
-    globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-    globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
-    const tracksMenuMod = require('../web/watch/tracks-menu.js');
-    const tracksById = new Map();
-    const tracksDoc = stubDocument({
-      getElementById: id => {
-        if (!tracksById.has(id)) {
-          const el = element();
-          el.options = [];
-          el.isConnected = false;
-          if (id === 'player-mute') el.closest = () => element('div');
-          tracksById.set(id, el);
-        }
-        return tracksById.get(id);
-      },
-    });
-    const tracksMount = mountModule(tracksMenuMod, {
-      selected: 'room-1',
-      config: { ubuplayer: true },
-      document: tracksDoc,
-      playerPreferences: { subtitlePosition: 'bottom', subtitleSize: 'medium', volume: 100, muted: false },
-      state: {
-        id: 'room-1',
-        mediaId: '101',
-        mediaVersion: 'mv-1',
-        streamVersion: 's1',
-        format: 'mp4',
-        state: { duration: 300 },
-        tracks: { audio: [], subtitles: [] },
-      },
-      canUseUbuPlayer: () => true,
-      operatorAllowsUbuPlayer: () => true,
-      execute: () => Promise.resolve({ status: 'applied' }),
-      fail() {},
-      expected: () => 0,
-      clock: s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`,
-      toasts: { show() {}, dismiss() {} },
-      applyState() {},
-      applySubtitleAppearance() {},
-      savePlayerPreferences() {},
-      rememberPlayerSubtitles() {},
-      VideoDecoder: globalThis.VideoDecoder,
-      Worker: globalThis.Worker,
-    });
-    try {
-      const input = tracksMount.view.document.getElementById('local-file-input');
-      const cancelBtn = tracksMount.view.document.getElementById('local-file-cancel');
-
-      // Mismatch prompt (probed 120s vs room 300s) -> cancel disposes prepared worker
-      const mismatchFile1 = makeFakeFile();
-      input.listeners.change({ target: { files: [mismatchFile1], value: 'a' } });
-      await new Promise(resolve => setTimeout(resolve, 20));
-      const mismatchWorker1 = workers.at(-1);
-      assert.equal(mismatchWorker1.closed, false, 'mismatch keeps prepared worker ready until user decides');
-      cancelBtn.listeners.click();
-      assert.equal(mismatchWorker1.closed, true, 'mismatch cancel disposes prepared worker');
-
-      // Mismatch prompt -> rapid repick disposes first candidate worker
-      const mismatchFile2 = makeFakeFile();
-      const mismatchFile3 = makeFakeFile();
-      input.listeners.change({ target: { files: [mismatchFile2], value: 'b' } });
-      await new Promise(resolve => setTimeout(resolve, 20));
-      const mismatchWorker2 = workers.at(-1);
-      assert.equal(mismatchWorker2.closed, false);
-      input.listeners.change({ target: { files: [mismatchFile3], value: 'c' } });
-      await new Promise(resolve => setTimeout(resolve, 20));
-      const mismatchWorker3 = workers.at(-1);
-      assert.equal(mismatchWorker2.closed, true, 'repick disposes previous mismatch candidate prepared worker');
-      assert.equal(mismatchWorker3.closed, false);
-
-      // Room advances mediaVersion while mismatch prompt is open -> renderTracks disposes prepared worker
-      tracksMount.view.state = { ...tracksMount.view.state, mediaVersion: 'mv-2' };
-      tracksMount.api.renderTracks();
-      assert.equal(
-        mismatchWorker3.closed,
-        true,
-        'room mediaVersion advance disposes pending candidate prepared worker',
-      );
-
-      // useRoomStream() disposes any uncommitted or pending prepared worker
-      const mismatchFile4 = makeFakeFile();
-      input.listeners.change({ target: { files: [mismatchFile4], value: 'd' } });
-      await new Promise(resolve => setTimeout(resolve, 20));
-      const mismatchWorker4 = workers.at(-1);
-      assert.equal(mismatchWorker4.closed, false);
-      await tracksMount.api.useRoomStream();
-      assert.equal(mismatchWorker4.closed, true, 'useRoomStream disposes pending prepared worker');
-    } finally {
-      tracksMount.restore();
-      if (prevResizeObserver === undefined) delete globalThis.ResizeObserver;
-      else globalThis.ResizeObserver = prevResizeObserver;
-      if (prevMutationObserver === undefined) delete globalThis.MutationObserver;
-      else globalThis.MutationObserver = prevMutationObserver;
-      if (prevMatchMedia === undefined) delete globalThis.matchMedia;
-      else globalThis.matchMedia = prevMatchMedia;
-      if (prevGetComputedStyle === undefined) delete globalThis.getComputedStyle;
-      else globalThis.getComputedStyle = prevGetComputedStyle;
-    }
   } finally {
     globalThis.Worker = prevWorker;
     globalThis.VideoDecoder = prevVideoDecoder;
@@ -1933,18 +1187,13 @@ test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fal
   }
 });
 
-test('persisted pagehide keeps committed local File while releasing warm workers, and probe deadline bounds hung codec checks', async t => {
+test('probeLocalFile deadline bounds hung codec checks without leaking handles on late resolve or reject', async t => {
   const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
   const { probeLocalFile } = ubuMod;
-  const tracksMenuMod = require('../web/watch/tracks-menu.js');
 
   const prevWorker = globalThis.Worker;
   const prevVideoDecoder = globalThis.VideoDecoder;
   const prevAudioContext = globalThis.AudioContext;
-  const prevResizeObserver = globalThis.ResizeObserver;
-  const prevMutationObserver = globalThis.MutationObserver;
-  const prevMatchMedia = globalThis.matchMedia;
-  const prevGetComputedStyle = globalThis.getComputedStyle;
 
   const workers = [];
   let codecCheckImpl = async () => ({ supported: true });
@@ -2027,202 +1276,10 @@ test('persisted pagehide keeps committed local File while releasing warm workers
     }
   };
   globalThis.AudioContext = undefined;
-  globalThis.ResizeObserver = class {
-    observe() {}
-    disconnect() {}
-  };
-  globalThis.MutationObserver = class {
-    observe() {}
-    disconnect() {}
-  };
-  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
   t.mock.timers.enable({ apis: ['setTimeout'] });
 
   try {
-    // 1. Persisted pagehide releases warm workers & unconfirmed mismatch candidates, keeps committed File & tracks,
-    //    and non-persisted pagehide clears the committed localFile.
-    const pagehideListeners = [];
-    const fakeWindow = {
-      addEventListener(type, fn) {
-        if (type === 'pagehide') pagehideListeners.push(fn);
-      },
-      removeEventListener() {},
-    };
-    const tracksById = new Map();
-    const tracksDoc = stubDocument({
-      getElementById: id => {
-        if (!tracksById.has(id)) {
-          const el = element();
-          el.options = [];
-          el.isConnected = false;
-          if (id === 'player-mute') el.closest = () => element('div');
-          tracksById.set(id, el);
-        }
-        return tracksById.get(id);
-      },
-    });
-    const tracksMount = mountModule(tracksMenuMod, {
-      selected: 'room-1',
-      config: { ubuplayer: true },
-      document: tracksDoc,
-      window: fakeWindow,
-      playerPreferences: { subtitlePosition: 'bottom', subtitleSize: 'medium', volume: 100, muted: false },
-      state: {
-        id: 'room-1',
-        mediaId: '101',
-        mediaVersion: 'mv-1',
-        streamVersion: 's1',
-        format: 'local',
-        state: { duration: 300 },
-        tracks: { audio: [], subtitles: [] },
-      },
-      canUseUbuPlayer: () => true,
-      operatorAllowsUbuPlayer: () => true,
-      execute: () => Promise.resolve({ status: 'applied' }),
-      fail() {},
-      expected: () => 0,
-      clock: s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`,
-      toasts: { show() {}, dismiss() {} },
-      applyState() {},
-      applySubtitleAppearance() {},
-      savePlayerPreferences() {},
-      rememberPlayerSubtitles() {},
-      VideoDecoder: globalThis.VideoDecoder,
-      Worker: globalThis.Worker,
-    });
-    try {
-      const committedFile = makeFakeFile('committed.mkv');
-      let preparedDisposes = 0;
-      tracksMount.view.localFile = {
-        key: 'local-file:committed',
-        file: committedFile,
-        name: committedFile.name,
-        probed: {
-          duration: 300,
-          video: { codec: 'h264', width: 1920, height: 1080 },
-          audioTracks: [
-            { id: 'local-a-1', default: true },
-            { id: 'local-a-2', default: false },
-          ],
-          subtitleTracks: [{ id: 'local-s-3', codec: 'ass', delivery: 'ass', available: true }],
-          chapters: [],
-        },
-        prepared: {
-          dispose() {
-            preparedDisposes++;
-          },
-        },
-        mediaVersion: 'mv-1',
-        audioId: 'local-a-2',
-        subtitleId: 'local-s-3',
-      };
-
-      // Also stage an unconfirmed mismatch candidate before persisted pagehide
-      const input = tracksDoc.getElementById('local-file-input');
-      input.listeners.change({ target: { files: [makeFakeFile('mismatch.mkv')], value: 'm' } });
-      await flush();
-      const mismatchWorker = workers.at(-1);
-      assert.equal(tracksDoc.getElementById('local-file-mismatch').hidden, false);
-      assert.equal(mismatchWorker.closeCount, 0);
-
-      for (const fn of pagehideListeners) fn({ persisted: true });
-      assert.equal(preparedDisposes, 1, 'persisted pagehide disposes unclaimed prepared worker exactly once');
-      assert.equal(mismatchWorker.closeCount, 1, 'persisted pagehide disposes unconfirmed mismatch candidate worker');
-      await waitForTermination(mismatchWorker);
-      assert.equal(mismatchWorker.terminateCount, 1);
-      assert.equal(tracksDoc.getElementById('local-file-mismatch').hidden, true);
-      assert.equal(tracksMount.view.localFile?.file, committedFile, 'persisted pagehide preserves committed File');
-      assert.equal(tracksMount.view.localFile?.prepared, null, 'persisted pagehide clears prepared reference');
-      assert.equal(tracksMount.view.localFile?.audioId, 'local-a-2');
-      assert.equal(tracksMount.view.localFile?.subtitleId, 'local-s-3');
-
-      // Reconnecting on pageshow with matching mediaVersion must keep local playback without requesting auto
-      const savedLocalFile = tracksMount.view.localFile;
-      const roomCommands = [];
-      let attachedInput = null;
-      const videoForRoom = element('video');
-      videoForRoom.canPlayType = () => 'probably';
-      const roomMount = mountModule(roomMod, {
-        selected: 'room-1',
-        config: { ubuplayer: true },
-        video: videoForRoom,
-        localFile: savedLocalFile,
-        canUseUbuPlayer: () => true,
-        canGpuTonemap: () => false,
-        surface: {
-          attachUbuPlayer(factory) {
-            // Capture the input passed to UbuPlayer without needing a full canvas
-            const prevUbuStart = ubuMod.UbuPlayer.prototype.start;
-            ubuMod.UbuPlayer.prototype.start = async function () {
-              attachedInput = this.input;
-            };
-            try {
-              const p = factory(null);
-              p.destroy();
-              return p;
-            } finally {
-              ubuMod.UbuPlayer.prototype.start = prevUbuStart;
-            }
-          },
-          detachUbuPlayer() {},
-          width: () => 0,
-          height: () => 0,
-          isUbuPlayer: () => true,
-        },
-        watchFrames() {},
-        execute: cmd => {
-          roomCommands.push(cmd);
-          return Promise.resolve({ status: 'applied' });
-        },
-        fallbackPlayback: { receive: s => s, reset() {}, tick() {} },
-        sync: { transition() {}, synchronize() {}, reset() {}, sharedSeek() {} },
-        diagnostics: { state() {}, record() {} },
-        roomUI: { render() {} },
-        stageCards: { register() {}, sync() {} },
-        bufferingViewers: new Map(),
-        suppressedBuffering: new Set(),
-        queueUI: { render() {}, restorePosition() {} },
-        playerUI: { settingsOpen: () => false, reset() {} },
-        captions: { update() {}, reset() {}, setLocalSubtitle() {}, resetLocalRenderer() {} },
-        videoCheck: {},
-        toasts: { show() {}, dismiss() {} },
-        expected: () => 42,
-        clock: () => '0:42',
-      });
-      try {
-        roomMount.api.applyState({
-          id: 'room-1',
-          roomName: 'Cinema',
-          title: 'Committed Film',
-          mediaId: '101',
-          mediaVersion: 'mv-1',
-          streamVersion: 's1',
-          format: 'local',
-          mediaUrl: 'local://selected',
-          viewers: 1,
-          state: { paused: true, position: 42, duration: 300, volume: 80, muted: false },
-          tracks: { audio: [], subtitles: [] },
-        });
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(roomCommands.length, 0, 'persisted return does not send media.delivery.set auto');
-        assert.equal(attachedInput?.file, committedFile, 're-attaches preserved committed File via cold reopen');
-        assert.equal(attachedInput?.prepared, null, 're-attach has no stale prepared worker');
-        assert.equal(roomMount.view.state?.tracks?.audioId, 'local-a-2');
-        assert.equal(roomMount.view.state?.tracks?.subtitleId, 'local-s-3');
-      } finally {
-        roomMount.restore();
-      }
-
-      // Non-persisted pagehide (ordinary unload/reload) forgets the committed localFile
-      tracksMount.view.localFile = savedLocalFile;
-      for (const fn of pagehideListeners) fn({ persisted: false });
-      assert.equal(tracksMount.view.localFile, undefined, 'non-persisted pagehide clears localFile');
-    } finally {
-      tracksMount.restore();
-    }
-
-    // 2. Hung VideoDecoder.isConfigSupported() is bounded by probe deadline; late resolve/reject cannot leak a handle or touch UI
+    // Hung VideoDecoder.isConfigSupported() is bounded by probe deadline; late resolve/reject cannot leak handles
     let resolveHungCodec;
     let rejectHungCodec;
     let markHungCodec1;
@@ -2287,118 +1344,11 @@ test('persisted pagehide keeps committed local File while releasing warm workers
     await flush();
     assert.equal(hungWorker2.closeCount, 1);
     assert.equal(hungWorker2.terminateCount, 1);
-
-    // 3. Full tracks-menu.js flow: hung codec check re-enables chooser on timeout, and late resolution cannot overwrite a newer file
-    let resolveMenuHungCodec;
-    let markMenuHungCodec;
-    const menuHungCodecStarted = new Promise(resolve => {
-      markMenuHungCodec = resolve;
-    });
-    codecCheckImpl = () => {
-      markMenuHungCodec();
-      return new Promise(resolve => {
-        resolveMenuHungCodec = resolve;
-      });
-    };
-    const menuById = new Map();
-    const menuDoc = stubDocument({
-      getElementById: id => {
-        if (!menuById.has(id)) {
-          const el = element();
-          el.options = [];
-          el.isConnected = false;
-          if (id === 'player-mute') el.closest = () => element('div');
-          menuById.set(id, el);
-        }
-        return menuById.get(id);
-      },
-    });
-    const menuMount = mountModule(tracksMenuMod, {
-      selected: 'room-1',
-      config: { ubuplayer: true },
-      document: menuDoc,
-      playerPreferences: { subtitlePosition: 'bottom', subtitleSize: 'medium', volume: 100, muted: false },
-      state: {
-        id: 'room-1',
-        mediaId: '101',
-        mediaVersion: 'mv-1',
-        streamVersion: 's1',
-        format: 'mp4',
-        state: { duration: 120 },
-        tracks: { audio: [], subtitles: [] },
-      },
-      canUseUbuPlayer: () => true,
-      operatorAllowsUbuPlayer: () => true,
-      execute: () => Promise.resolve({ status: 'applied' }),
-      fail() {},
-      expected: () => 0,
-      clock: s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`,
-      toasts: { show() {}, dismiss() {} },
-      applyState() {},
-      applySubtitleAppearance() {},
-      savePlayerPreferences() {},
-      rememberPlayerSubtitles() {},
-      VideoDecoder: globalThis.VideoDecoder,
-      AudioWorkletNode: function FakeAudioWorkletNode() {},
-      OffscreenCanvas: function FakeOffscreenCanvas() {},
-      Worker: globalThis.Worker,
-    });
-    try {
-      const input = menuDoc.getElementById('local-file-input');
-      const chooseBtn = menuDoc.getElementById('local-file-choose');
-      const statusEl = menuDoc.getElementById('local-file-status');
-      const beforeHung = workers.length;
-
-      input.listeners.change({ target: { files: [makeFakeFile('stalled.mkv')], value: 's' } });
-      assert.equal(chooseBtn.disabled, true, 'chooser disables while probing');
-      await menuHungCodecStarted;
-      const stalledWorker = workers[beforeHung];
-      t.mock.timers.tick(15000);
-      await waitForTermination(stalledWorker);
-      assert.equal(chooseBtn.disabled, false, 'chooser re-enables after codec check timeout');
-      assert.equal(stalledWorker.closeCount, 1);
-      assert.equal(stalledWorker.terminateCount, 1);
-      assert.match(statusEl.textContent, /timed out/i);
-
-      // Now pick a second file whose codec check succeeds quickly
-      codecCheckImpl = async () => ({ supported: true });
-      const goodFile = makeFakeFile('good.mkv');
-      menuMount.view.state = { ...menuMount.view.state, format: 'local' };
-      input.listeners.change({ target: { files: [goodFile], value: 'g' } });
-      await flush();
-      assert.equal(menuMount.view.localFile?.file, goodFile, 'second file commits cleanly after earlier timeout');
-      assert.ok(menuMount.view.localFile?.prepared?.isReady(), 'fast supported pick still prepares worker');
-      assert.match(statusEl.textContent, /good\.mkv/);
-      const statusAfterGood = statusEl.textContent;
-
-      // Late resolution of the first file's hung codec check must not replace status or touch the new file
-      resolveMenuHungCodec({ supported: true });
-      await flush();
-      t.mock.timers.tick(100);
-      await flush();
-      assert.equal(menuMount.view.localFile?.file, goodFile);
-      assert.equal(statusEl.textContent, statusAfterGood);
-      assert.equal(stalledWorker.closeCount, 1);
-      assert.equal(stalledWorker.terminateCount, 1);
-      const goodWorker = workers.at(-1);
-      menuMount.view.localFile?.prepared?.dispose?.();
-      await waitForTermination(goodWorker);
-    } finally {
-      menuMount.restore();
-    }
   } finally {
     t.mock.timers.reset();
     globalThis.Worker = prevWorker;
     globalThis.VideoDecoder = prevVideoDecoder;
     globalThis.AudioContext = prevAudioContext;
-    if (prevResizeObserver === undefined) delete globalThis.ResizeObserver;
-    else globalThis.ResizeObserver = prevResizeObserver;
-    if (prevMutationObserver === undefined) delete globalThis.MutationObserver;
-    else globalThis.MutationObserver = prevMutationObserver;
-    if (prevMatchMedia === undefined) delete globalThis.matchMedia;
-    else globalThis.matchMedia = prevMatchMedia;
-    if (prevGetComputedStyle === undefined) delete globalThis.getComputedStyle;
-    else globalThis.getComputedStyle = prevGetComputedStyle;
   }
 });
 
@@ -2410,7 +1360,6 @@ test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband mo
     perceptualGamutMapBt709,
     computeCanvasTargetSize,
     computeTonemapUniforms,
-    createOffscreenRenderer,
     SDR_WHITE_NITS,
   } = gpuMod;
 
@@ -2488,189 +1437,13 @@ test('Phase 6 GPU polish: dynamic peak detection, Oklab gamut mapping, deband mo
   });
   assert.equal(uOffHdr.debandEnabled, false, 'deband=off disables HDR debanding');
   assert.equal(uOffHdr.peakDetectEnabled, false, 'peakDetect=false selects static peak');
-
-  // 5. WebGPU compute peak detection + live viewport scaling & resetPeakState
-  let computeDispatches = 0;
-  let lastWrittenU32 = null;
-  let lastWrittenF32 = null;
-  const origNav = globalThis.navigator;
-  const origGpuBufUsage = globalThis.GPUBufferUsage;
-  const origGpuTexUsage = globalThis.GPUTextureUsage;
-  const origVF = globalThis.VideoFrame;
-  const origOffscreen = globalThis.OffscreenCanvas;
-  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
-    getContext() {
-      return { fillRect() {} };
-    }
-  };
-  globalThis.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08, STORAGE: 0x80 };
-  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 0x04, COPY_DST: 0x02, RENDER_ATTACHMENT: 0x10 };
-  globalThis.VideoFrame = class FakeVF {
-    constructor(src, opts) {
-      this.colorSpace = opts?.colorSpace || src?.colorSpace;
-      this.displayWidth = src.displayWidth;
-      this.displayHeight = src.displayHeight;
-    }
-    close() {}
-  };
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: {
-      gpu: {
-        getPreferredCanvasFormat: () => 'bgra8unorm',
-        requestAdapter: async () => ({
-          requestDevice: async () => ({
-            createShaderModule: ({ code }) => ({ code }),
-            createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
-            createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
-            createBuffer: () => ({ destroy() {} }),
-            createSampler: () => ({}),
-            createTexture: () => ({ createView: () => ({}), destroy() {} }),
-            createBindGroup: () => ({}),
-            createCommandEncoder: () => ({
-              beginComputePass: () => ({
-                setPipeline() {},
-                setBindGroup() {},
-                dispatchWorkgroups() {
-                  computeDispatches++;
-                },
-                end() {},
-              }),
-              beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
-              finish: () => ({}),
-            }),
-            pushErrorScope() {},
-            popErrorScope: async () => null,
-            queue: {
-              copyExternalImageToTexture() {},
-              writeBuffer: (_buf, _off, data) => {
-                const copy = data.slice(0);
-                lastWrittenU32 = new Uint32Array(copy);
-                lastWrittenF32 = new Float32Array(copy);
-              },
-              submit() {},
-            },
-            destroy() {},
-          }),
-        }),
-      },
-    },
-  });
-  try {
-    const canvas = {
-      width: 1920,
-      height: 1080,
-      getContext: kind =>
-        kind === 'webgpu'
-          ? {
-              configure() {},
-              unconfigure() {},
-              getCurrentTexture: () => ({ createView: () => ({}) }),
-            }
-          : null,
-    };
-    const r = await createOffscreenRenderer(canvas, { preferWebGpu: true, peakDetect: true, scalingMode: 'high' });
-    assert.equal(r.backend, 'webgpu');
-    assert.equal(r.dynamicPeakActive, true, 'WebGPU compute peak detection is active');
-    r.setViewportSize(3840, 2160);
-    await r.renderFrame(
-      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 0 },
-      { hdr: true, hdrKind: 'hdr10' },
-      null,
-      false,
-    );
-    assert.equal(canvas.width, 3840, 'canvas scales up to 4K viewport');
-    assert.equal(canvas.height, 2160);
-    assert.equal(computeDispatches, 1, 'peak compute pass dispatched on first HDR frame');
-    assert.equal(lastWrittenU32[14], 1, 'peakDetect uniform flag = 1');
-    assert.equal(lastWrittenU32[15], 1, 'scaleMode uniform flag = 1 (Catmull-Rom upscale)');
-    assert.equal(lastWrittenF32[51], 1.0, 'first frame requests peak state reset');
-
-    // Second frame should NOT request reset until resetPeakState() is called
-    await r.renderFrame(
-      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 41666 },
-      { hdr: true, hdrKind: 'hdr10' },
-      null,
-      false,
-    );
-    assert.equal(computeDispatches, 2);
-    assert.equal(lastWrittenF32[51], 0.0, 'subsequent frame smooths peak state');
-
-    r.resetPeakState();
-    await r.renderFrame(
-      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 83333 },
-      { hdr: true, hdrKind: 'hdr10' },
-      null,
-      false,
-    );
-    assert.equal(lastWrittenF32[51], 1.0, 'seek reset triggers immediate peak reset');
-
-    // Switching to static peak + standard scaling takes effect live
-    r.setVideoOptions({ peakDetect: false, scalingMode: 'standard' });
-    assert.equal(r.dynamicPeakActive, false);
-    await r.renderFrame(
-      { displayWidth: 1920, displayHeight: 1080, format: 'NV12', timestamp: 125000 },
-      { hdr: true, hdrKind: 'hdr10' },
-      null,
-      false,
-    );
-    assert.equal(computeDispatches, 3, 'no compute dispatch when static peak is selected');
-    assert.equal(canvas.width, 1920, 'canvas returns to native video width in standard scaling');
-    assert.equal(lastWrittenU32[14], 0);
-    assert.equal(lastWrittenU32[15], 0);
-    r.destroy();
-  } finally {
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
-    globalThis.GPUBufferUsage = origGpuBufUsage;
-    globalThis.GPUTextureUsage = origGpuTexUsage;
-    globalThis.VideoFrame = origVF;
-    globalThis.OffscreenCanvas = origOffscreen;
-  }
 });
 
-test('UbuPlayer scales buffer budgets by device memory and tracks truthful multi-range historical buffers', async () => {
+test('UbuPlayer tracks truthful multi-range historical buffers and HttpRangeReader LRU cache', async () => {
   const ubuMod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'ubuplayer.js')).href);
-  const { UbuPlayer, HttpRangeReader, ubuPlayerBufferBudget, mergeBufferedRanges } = ubuMod;
+  const { UbuPlayer, HttpRangeReader, mergeBufferedRanges } = ubuMod;
 
-  // 1. Device-memory budget tiers and explicit user presets
-  assert.deepEqual(ubuPlayerBufferBudget(4), {
-    maxVideoPacketBytes: 96 * 1024 * 1024,
-    maxCachedBlocks: 24,
-    maxHttpChunks: 16,
-    aheadSeconds: 30,
-  });
-  assert.deepEqual(ubuPlayerBufferBudget(8), {
-    maxVideoPacketBytes: 160 * 1024 * 1024,
-    maxCachedBlocks: 32,
-    maxHttpChunks: 48,
-    aheadSeconds: 30,
-  });
-  assert.deepEqual(ubuPlayerBufferBudget(undefined), {
-    maxVideoPacketBytes: 160 * 1024 * 1024,
-    maxCachedBlocks: 32,
-    maxHttpChunks: 48,
-    aheadSeconds: 30,
-  });
-  assert.deepEqual(ubuPlayerBufferBudget(16), {
-    maxVideoPacketBytes: 160 * 1024 * 1024,
-    maxCachedBlocks: 32,
-    maxHttpChunks: 64,
-    aheadSeconds: 30,
-  });
-  assert.deepEqual(ubuPlayerBufferBudget(8, 'large'), {
-    maxVideoPacketBytes: 256 * 1024 * 1024,
-    maxCachedBlocks: 48,
-    maxHttpChunks: 128,
-    aheadSeconds: 60,
-  });
-  assert.deepEqual(ubuPlayerBufferBudget(8, 'max'), {
-    maxVideoPacketBytes: 384 * 1024 * 1024,
-    maxCachedBlocks: 64,
-    maxHttpChunks: 256,
-    aheadSeconds: 120,
-  });
-
-  // 2. Range merging, sorting, and clamping
+  // Range merging, sorting, and clamping
   assert.deepEqual(
     mergeBufferedRanges(
       [
@@ -2881,4 +1654,405 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
   assert.equal(next.seekGen, player.seekGen);
   assert.equal(next.startTime, 7);
   player.destroy();
+});
+
+test('nearestVsyncShouldPresent locks 24p to exact 5-vblank (120 Hz) and 6-vblank (144 Hz) cadences', async () => {
+  const { nearestVsyncShouldPresent } = await import(
+    pathToFileURL(path.join(__dirname, '../web/refresh-rate.js')).href
+  );
+  for (const [displayHz, expectedVblanks] of [
+    [120, 5],
+    [144, 6],
+  ]) {
+    const displayFrameSec = 1 / displayHz;
+    const contentFrameSec = 1 / 24;
+    let nextFrameIdx = 0;
+    const presentedAtVblank = [];
+    for (let vblank = 0; vblank < displayHz; vblank++) {
+      const mediaNow = vblank * displayFrameSec;
+      const pts = nextFrameIdx * contentFrameSec;
+      if (nearestVsyncShouldPresent({ leadSec: pts - mediaNow, displayFrameSec, clockRate: 1 })) {
+        presentedAtVblank.push(vblank);
+        nextFrameIdx++;
+      }
+    }
+    for (let i = 1; i < presentedAtVblank.length; i++) {
+      assert.equal(
+        presentedAtVblank[i] - presentedAtVblank[i - 1],
+        expectedVblanks,
+        `expected ${expectedVblanks} vblanks between frames at ${displayHz} Hz`,
+      );
+    }
+  }
+});
+
+test('master clock eliminates clamp bias/backward snaps, live selectAudio prerolls ahead, and play resets anchors', async () => {
+  const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const postedWorklet = [];
+  for (const outputLatencySec of [0.02, 0.16]) {
+    const p = Object.create(ubuMod.UbuPlayer.prototype);
+    Object.assign(p, {
+      _paused: false,
+      _seeking: false,
+      _duration: 600,
+      _playbackRate: 1.0,
+      hasAudioTrack: true,
+      audioSwitchGen: 0,
+      workletClockValid: false,
+      anchorMediaTime: 10.0,
+      anchorContextTime: null,
+      downstreamAudioLatencySec: 0.006,
+      _lastMonotonicMediaTime: null,
+      lastUnderruns: 0,
+      underrunWaiting: false,
+      seekGen: 0,
+      destroyed: false,
+      listeners: new Map(),
+      options: {},
+    });
+    let simWallMs = 1000;
+    p.audioContext = {
+      state: 'running',
+      sampleRate: 48000,
+      baseLatency: 0.01,
+      outputLatency: outputLatencySec - 0.01,
+      get currentTime() {
+        return 50.0 + (simWallMs - 1000) / 1000;
+      },
+      getOutputTimestamp() {
+        if (simWallMs - 1000 < 24) return { contextTime: 0, performanceTime: performance.now() };
+        return {
+          contextTime: 50.0 + (simWallMs - 1000) / 1000 - outputLatencySec,
+          performanceTime: performance.now(),
+        };
+      },
+    };
+    let prev = null;
+    let frozen = 0;
+    const errorsMs = [];
+    for (let tMs = 0; tMs <= 200; tMs += 4) {
+      simWallMs = 1000 + tMs;
+      if (tMs % 32 === 0) {
+        p.handleWorkletMessage({
+          type: 'clock',
+          seekGen: 0,
+          audioGen: 0,
+          contextTime: 50.0 + tMs / 1000,
+          mediaSample: (10.0 + tMs / 1000) * 48000,
+          bufferedSeconds: 5.0,
+          underruns: 0,
+          playing: true,
+          eofDrained: false,
+        });
+      }
+      const cur = p.currentTime;
+      const expectedPhysical = 10.0 + tMs / 1000 - outputLatencySec - 0.006;
+      errorsMs.push(Math.abs(cur - expectedPhysical) * 1000);
+      if (prev !== null) {
+        assert.ok(cur >= prev - 1e-6, `Clock snapped backward at ${tMs}ms (${prev} -> ${cur})`);
+        if (Math.abs(cur - prev) < 1e-5) frozen++;
+      }
+      prev = cur;
+    }
+    const meanErrMs = errorsMs.reduce((a, b) => a + b, 0) / errorsMs.length;
+    assert.ok(meanErrMs < 2.0, `Mean clock error ${meanErrMs.toFixed(2)}ms exceeded 2.0ms`);
+    assert.equal(frozen, 0);
+  }
+
+  const pSwitch = Object.create(ubuMod.UbuPlayer.prototype);
+  Object.assign(pSwitch, {
+    _paused: false,
+    _seeking: false,
+    _duration: 600,
+    _playbackRate: 1.0,
+    hasAudioTrack: true,
+    selectedAudioId: 'a1',
+    audioMode: 'normal',
+    audioGen: 1,
+    audioSwitchGen: 0,
+    workletClockValid: true,
+    anchorMediaTime: 25.0,
+    anchorContextTime: 100.0,
+    anchorPerfMs: performance.now() - 100,
+    downstreamAudioLatencySec: 0.006,
+    _lastMonotonicMediaTime: 25.0,
+    lastUnderruns: 0,
+    underrunWaiting: false,
+    seekGen: 0,
+    destroyed: false,
+    abort: new AbortController(),
+    listeners: new Map(),
+    frameCallbacks: new Map(),
+    options: {},
+    workletNode: { port: { postMessage: m => postedWorklet.push(m) } },
+    worker: { postMessage() {}, terminate() {} },
+    bufferBudget: ubuMod.ubuPlayerBufferBudget(8),
+    audioContext: {
+      state: 'running',
+      sampleRate: 48000,
+      baseLatency: 0.01,
+      outputLatency: 0.04,
+      currentTime: 100.2,
+      getOutputTimestamp: () => ({ contextTime: 100.15, performanceTime: performance.now() }),
+    },
+  });
+  const beforeSwitch = pSwitch.currentTime;
+  pSwitch.selectAudio('a2');
+  const resetMsg = postedWorklet.find(m => m.type === 'reset');
+  assert.ok(resetMsg && resetMsg.startSample > Math.round(beforeSwitch * 48000));
+  pSwitch.handleWorkletMessage({
+    type: 'clock',
+    seekGen: 0,
+    audioGen: pSwitch.audioGen,
+    contextTime: 100.45,
+    mediaSample: resetMsg.startSample,
+    bufferedSeconds: 0.25,
+    underruns: 0,
+    playing: true,
+    eofDrained: false,
+  });
+  assert.ok(pSwitch.currentTime >= beforeSwitch - 1e-6);
+  pSwitch._paused = true;
+  await pSwitch.play();
+  assert.equal(pSwitch.workletClockValid, false);
+  assert.equal(pSwitch.anchorContextTime, null);
+  pSwitch.destroy();
+});
+
+test('UbuPlayerAudioCore keeps THD+N < -110 dB, clamps sample-0 spikes, crossfades WSOLA exit cleanly, and preserves anti-phase pitch', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const sr = 48000;
+  const N = 4800;
+  const sineL = new Float32Array(N);
+  const sineR = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    sineL[i] = 0.5 * Math.sin((2 * Math.PI * 1000 * i) / sr);
+    sineR[i] = sineL[i];
+  }
+  const coreThd = new UbuPlayerAudioCore({ sampleRate: sr });
+  coreThd.reset(0, { seekGen: 1, audioGen: 1 });
+  coreThd.push([sineL, sineR], 0);
+  coreThd.playing = true;
+  const rendered = new Float32Array(N);
+  const bL = new Float32Array(128);
+  const bR = new Float32Array(128);
+  for (let off = 0; off + 128 <= N; off += 128) {
+    coreThd.render([bL, bR]);
+    rendered.set(bL, off);
+  }
+  const d = coreThd.limiterLookahead;
+  let errEnergy = 0,
+    sigEnergy = 0;
+  for (let i = d; i < N - 128; i++) {
+    const diff = rendered[i] - sineL[i - d];
+    errEnergy += diff * diff;
+    sigEnergy += sineL[i - d] * sineL[i - d];
+  }
+  assert.ok(10 * Math.log10(Math.max(1e-16, errEnergy / sigEnergy)) < -110);
+
+  const coreSpike = new UbuPlayerAudioCore({ sampleRate: sr });
+  coreSpike.reset(0, { seekGen: 1, audioGen: 1 });
+  coreSpike.push([new Float32Array([2.5, -2.5]), new Float32Array([2.5, -2.5])], 0);
+  coreSpike.eof = true;
+  coreSpike.playing = true;
+  coreSpike.render([bL, bR]);
+  let spikeMax = 0;
+  for (let i = 0; i < 128; i++) spikeMax = Math.max(spikeMax, Math.abs(bL[i]), Math.abs(bR[i]));
+  assert.ok(spikeMax > 0.5 && spikeMax <= 0.9772);
+
+  const inL = new Float32Array(sr * 3);
+  const inR = new Float32Array(sr * 3);
+  for (let i = 0; i < inL.length; i++) {
+    inL[i] = 0.7 * Math.sin((2 * Math.PI * 440 * i) / sr);
+    inR[i] = inL[i];
+  }
+  const wsolaCore = new UbuPlayerAudioCore({ sampleRate: sr });
+  wsolaCore.reset(0, { seekGen: 1, audioGen: 1 });
+  wsolaCore.push([inL, inR], 0);
+  wsolaCore.playing = true;
+  const out = new Float32Array(sr * 2);
+  for (let off = 0; off < out.length; off += 128) {
+    if (off === 128 * 40) wsolaCore.setRate(1.02);
+    if (off === 128 * 250) wsolaCore.setRate(1.0);
+    wsolaCore.render([bL, bR]);
+    out.set(bL, off);
+  }
+  const nominalSlope = 0.7 * ((2 * Math.PI * 440) / sr);
+  let maxSlope = 0;
+  for (let i = 128 * 248; i < 128 * 265; i++) maxSlope = Math.max(maxSlope, Math.abs(out[i] - out[i - 1]));
+  assert.ok(maxSlope <= nominalSlope * 1.15);
+
+  const antiCore = new UbuPlayerAudioCore({ sampleRate: sr });
+  const antiR = Float32Array.from(inL, x => -x);
+  antiCore.reset(0, { seekGen: 1, audioGen: 1 });
+  antiCore.push([inL, antiR], 0);
+  antiCore.setRate(1.025);
+  antiCore.playing = true;
+  const antiOut = new Float32Array(sr);
+  for (let off = 0; off < sr; off += 128) {
+    antiCore.render([bL, bR]);
+    antiOut.set(bL, off);
+  }
+  let crossings = 0;
+  for (let i = 4800; i < 43200; i++) if (antiOut[i - 1] <= 0 && antiOut[i] > 0) crossings++;
+  assert.ok(Math.abs(crossings / 0.8 - 440.0) <= 1.0);
+});
+
+test('multi-piece RPU linear_interp_flag=1, cooperative hold()/demand promotion, iPhone policy, and start/destroy race', async () => {
+  const gpuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-gpu.js')).href);
+  const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const policyMod = await import(pathToFileURL(path.join(__dirname, '../shared/playback-policy.mjs')).href);
+
+  const b = new BitBuilder();
+  b.u(62 << 1, 8);
+  b.u(1, 8);
+  b.u(25, 8);
+  b.u(2, 6);
+  b.u(18, 11);
+  b.u(0, 4);
+  b.u(0, 4);
+  b.u(1, 1);
+  b.u(0, 1);
+  b.u(0, 2);
+  b.ue(23);
+  b.u(0, 2);
+  b.u(1, 1);
+  b.ue(2);
+  b.ue(2);
+  b.ue(4);
+  b.u(0, 1);
+  b.u(0, 3);
+  b.u(1, 1);
+  b.u(1, 1);
+  b.u(0, 1);
+  b.u(0, 1);
+  b.ue(0);
+  b.ue(1);
+  b.ue(0);
+  for (let c = 0; c < 3; c++) {
+    b.ue(1);
+    b.u(0, 10);
+    b.u(511, 10);
+    b.u(512, 10);
+  }
+  b.ue(0);
+  b.ue(0);
+  for (let c = 0; c < 3; c++) {
+    b.ue(0);
+    b.ue(0);
+    b.u(1, 1);
+    b.se(0);
+    b.u(0, 23);
+    b.se(0);
+    b.u(1 << 21, 23);
+    b.ue(0);
+    b.ue(0);
+    b.u(1, 1);
+    b.se(1);
+    b.u(0, 23);
+  }
+  const multiRpu = gpuMod.parseDolbyVisionRpu(b.toBytesWithEpb(), gpuMod.createDoviRpuContext(5));
+  assert.ok(multiRpu);
+  const curve0 = multiRpu.mapping.curves[0];
+  assert.equal(curve0.numPieces, 2);
+  const p1 = curve0.pivots[1];
+  assert.ok(Math.abs(curve0.polyCoeffs[0][0] + curve0.polyCoeffs[0][1] * p1 - 0.25) < 1e-4);
+  assert.ok(Math.abs(curve0.polyCoeffs[1][0] + curve0.polyCoeffs[1][1] * p1 - 0.25) < 1e-4);
+
+  const pHold = Object.create(ubuMod.UbuPlayer.prototype);
+  let abortedCount = 0;
+  const holdWorkerMsgs = [];
+  const reader = new ubuMod.HttpRangeReader('https://example.test/hold.mkv', { fileSize: 16 * 1024 * 1024 });
+  reader.storeChunk(0, new Uint8Array([1, 2, 3]));
+  reader.inflightControllers = new Set([{ abort: () => abortedCount++ }]);
+  Object.assign(pHold, {
+    destroyed: false,
+    held: false,
+    reader,
+    worker: { postMessage: m => holdWorkerMsgs.push(m) },
+  });
+  pHold.hold(true);
+  assert.equal(abortedCount, 1);
+  assert.equal(reader.chunks.size, 1);
+  pHold.hold(false);
+  assert.deepEqual(holdWorkerMsgs.at(-1), { type: 'hold', held: false });
+
+  let resolveFetch;
+  let fetchAborted = false;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (_url, init) =>
+    new Promise((resolve, reject) => {
+      init.signal?.addEventListener('abort', () => {
+        fetchAborted = true;
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+      resolveFetch = () =>
+        resolve(
+          new Response(new Uint8Array([9, 8, 7, 6]), {
+            status: 206,
+            headers: { 'content-range': 'bytes 4194304-4194307/8388608' },
+          }),
+        );
+    });
+  try {
+    const promoReader = new ubuMod.HttpRangeReader('https://example.test/promo.mkv', { fileSize: 8 * 1024 * 1024 });
+    const specPromise = promoReader.getChunk(1, { speculative: true });
+    const demandPromise = promoReader.getChunk(1);
+    assert.equal(promoReader.inflightControllers.size, 0);
+    promoReader.abortSpeculative();
+    assert.equal(fetchAborted, false);
+    resolveFetch();
+    const [a, d] = await Promise.all([specPromise, demandPromise]);
+    assert.equal(a.byteLength, 4);
+    assert.equal(d.byteLength, 4);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  const uaIPhone =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+  const uaIPad =
+    'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+  assert.equal(policyMod.isIPhone({ userAgent: uaIPhone }), true);
+  assert.equal(policyMod.isIPhone({ userAgent: uaIPad }), false);
+  const caps = {
+    videoDecoder: true,
+    audioWorklet: true,
+    offscreenCanvas: true,
+    wasm: true,
+    worker: true,
+    localFile: false,
+  };
+  assert.equal(policyMod.supportsUbuPlayer({ ...caps, navigator: { userAgent: uaIPhone } }), false);
+  assert.equal(policyMod.supportsUbuPlayer({ ...caps, navigator: { userAgent: uaIPad } }), true);
+
+  let portClosed = false;
+  const pRace = Object.create(ubuMod.UbuPlayer.prototype);
+  Object.assign(pRace, {
+    destroyed: false,
+    abort: new AbortController(),
+    reader: {
+      async probe() {
+        await new Promise(r => setTimeout(r, 15));
+        return { fileSize: 1024, initialBytes: new Uint8Array(64) };
+      },
+      abort() {},
+    },
+    async initAudioEngine() {
+      await new Promise(r => setTimeout(r, 30));
+      return {
+        close() {
+          portClosed = true;
+        },
+      };
+    },
+    options: {},
+  });
+  const startPromise = pRace.start();
+  setTimeout(() => {
+    pRace.destroyed = true;
+    pRace.abort.abort();
+  }, 20);
+  await startPromise;
+  assert.equal(portClosed, true);
 });

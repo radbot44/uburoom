@@ -5,7 +5,7 @@ const test = require('node:test'),
 const { randomUUID } = require('node:crypto');
 const { Hub } = require('../server/core');
 const { liveWatch } = require('./helpers/live-room');
-const { target } = require('../shared/sync/timing.mjs');
+const { target, alarm, startDelay } = require('../shared/sync/timing.mjs');
 
 async function fixture(t) {
   let now = 100000,
@@ -396,3 +396,335 @@ for (const wallStep of [30000, -10000]) {
     assert.ok(f.watch.position(f.room) > 0, 'the scheduled start advances on the unchanged room clock');
   });
 }
+
+test('scheduled targets hold nonzero positions and then interpolate from the shared deadline', () => {
+  const state = { serverNow: 100000, startAt: 101750, state: { position: 35, paused: false, duration: 120 } };
+  assert.equal(target(state, 100500), 35);
+  assert.equal(target(state, 101750), 35);
+  assert.equal(target(state, 102750), 36);
+  assert.equal(target({ ...state, serverNow: 102000, state: { ...state.state, position: 35.25 } }, 102750), 36);
+});
+
+test('start alarms recheck clock refinements, reject stale timers, and stop on clock loss', () => {
+  let time = 1000;
+  const timers = [],
+    fired = [];
+  const a = alarm({
+    now: () => time,
+    set: (callback, delay) => {
+      timers.push({ callback, delay });
+      return timers.length;
+    },
+    clear: () => {},
+  });
+  a.arm('first', 2000, () => fired.push('first'));
+  assert.equal(timers[0].delay, 1000);
+  a.arm('first', 2000, () => fired.push('duplicate'));
+  assert.equal(timers.length, 1);
+  time = 1998;
+  timers[0].callback();
+  assert.equal(timers[1].delay, 2);
+  a.cancel();
+  time = 2001;
+  timers[1].callback();
+  assert.deepEqual(fired, []);
+  a.arm('new', 2100, () => fired.push('new'));
+  time = undefined;
+  timers[2].callback();
+  time = 2200;
+  timers[2].callback();
+  assert.deepEqual(fired, []);
+  a.arm('current', 2250, () => fired.push('current'));
+  time = 2251;
+  timers.at(-1).callback();
+  assert.deepEqual(fired, ['current']);
+  timers.at(-1).callback();
+  assert.deepEqual(fired, ['current'], 'a completed alarm is one-shot');
+});
+
+test('a superseded native play promise cannot mark replacement media ready or autoplay-blocked', async () => {
+  for (const rejected of [false, true]) {
+    let resolve, reject;
+    const play = new Promise((a, b) => {
+      resolve = a;
+      reject = b;
+    });
+    const ctx = {
+      state: {
+        mediaUrl: 'fixture',
+        mediaVersion: 'old',
+        streamVersion: 'old-stream',
+        state: { paused: false, volume: 50, muted: false },
+      },
+      selected: 'room',
+      mediaSource: 'old-source',
+      readyVersion: undefined,
+      playbackClock: { read: () => ({ valid: true }) },
+      expected: () => 0,
+      hlsPreparationUntil: 0,
+      hlsTimelinePending: false,
+      syncSeekPending: false,
+      probing: false,
+      playbackError: '',
+      hlsNetworkFailure: undefined,
+      autoplayBlocked: false,
+      performance: { now: () => 0 },
+      document: { visibilityState: 'visible' },
+      syncCorrectionMode: 'speed',
+      pauseAlarm: { cancel() {} },
+      driftCorrection: require('../shared/sync/timing.mjs').correction(),
+      startKey: () => 'fixture',
+      presentationTiming: require('../shared/sync/timing.mjs').presentation(),
+      uburoomPlayback: require('../web/playback-policy'),
+      playerWaiting: false,
+      video: {
+        readyState: 4,
+        currentTime: 0,
+        seeking: false,
+        paused: true,
+        playbackRate: 1,
+        buffered: { length: 0 },
+        play: () => play,
+      },
+      renderTransport() {},
+      checkVideoFrames() {},
+    };
+    await install(ctx);
+    const pending = ctx.synchronize();
+    ctx.state.mediaVersion = 'replacement';
+    ctx.state.streamVersion = 'replacement-stream';
+    ctx.mediaSource = 'replacement-source';
+    if (rejected) reject(Object.assign(new Error('Old play blocked'), { name: 'NotAllowedError' }));
+    else resolve();
+    await pending;
+    assert.equal(ctx.readyVersion, undefined);
+    assert.equal(ctx.autoplayBlocked, false);
+  }
+});
+
+test('scheduled preparation stays paused on clock loss and fences stale or expired callbacks', async () => {
+  let key = 'old',
+    callback,
+    cancelled = 0,
+    plays = 0,
+    now = 0;
+  const events = [];
+  let clock = { valid: false };
+  const ctx = {
+    state: {
+      startAt: 2000,
+      serverNow: 0,
+      mediaUrl: 'fixture',
+      state: { paused: false, duration: 60, volume: 50, muted: false },
+    },
+    mediaSource: 'fixture',
+    video: {
+      currentTime: 0.1,
+      readyState: 4,
+      seeking: false,
+      paused: false,
+      buffered: { length: 0 },
+      playbackRate: 1.04,
+      pause() {
+        this.paused = true;
+      },
+      async play() {
+        plays++;
+        this.paused = false;
+      },
+    },
+    startKey: () => key,
+    startAlarm: {
+      cancel: () => {
+        cancelled++;
+      },
+      arm: (_, at, fire) => {
+        assert.equal(at, 2000);
+        callback = fire;
+      },
+    },
+    expected: () => 0,
+    diagnosticSample: e => events.push(e),
+    performance: { now: () => now },
+    receivedAt: 0,
+    playbackClock: { read: () => clock },
+  };
+  const sync = await install(ctx);
+  await sync.synchronize();
+  assert.equal(cancelled, 1);
+  assert.equal(callback, undefined);
+  assert.equal(ctx.video.playbackRate, 1);
+  assert.equal(ctx.video.currentTime, 0);
+  assert.deepEqual(events, ['start-prepare']);
+  clock = { valid: true, serverTime: 1000 };
+  await sync.synchronize();
+  assert.deepEqual(events, ['start-prepare'], 'paused alignment happens once per start');
+  key = 'replacement';
+  callback();
+  assert.equal(plays, 0);
+  key = 'old';
+  now = 4000;
+  callback();
+  assert.equal(plays, 0);
+  now = 0;
+  clock = { valid: true, serverTime: 2001 };
+  callback();
+  assert.equal(plays, 1);
+  assert.deepEqual(events, ['start-prepare', 'start-timer']);
+});
+
+test('startup and seek buffering consume the start lead; late readiness uses only the delivery margin', async t => {
+  const f = await fixture(t);
+  await f.load();
+  const startup = f.room.readinessStartAt;
+  assert.equal(startup, f.now() + 1750);
+  f.advance(1000);
+  await f.ready(f.h);
+  await f.ready(f.g);
+  assert.equal(f.room.startAt, startup, 'startup buffering overlaps the countdown');
+  await f.dispatch('media.seek.relative', { seconds: 15 });
+  const seek = f.room.readinessStartAt;
+  f.advance(1200);
+  await f.ready(f.h);
+  await f.ready(f.g);
+  assert.equal(f.room.startAt, seek, 'buffered seek retains its original deadline');
+  assert.equal(f.watch.position(f.room, seek - 1), 15);
+  await f.dispatch('media.seek.absolute', { seconds: 40 });
+  const slow = f.room.readinessStartAt;
+  f.advance(2500);
+  await f.ready(f.h);
+  assert.equal(f.room.state.paused, true, 'expiry alone cannot release unready viewers');
+  assert.equal(f.watch.position(f.room), 40);
+  await f.ready(f.g);
+  assert.ok(f.room.startAt > slow);
+  assert.equal(f.room.startAt, f.now() + 400, 'slow buffering adds a delivery margin, not a second full lead');
+  await f.dispatch('media.seek.start');
+  await f.dispatch('media.pause');
+  assert.equal(f.room.readinessStartAt, undefined);
+  f.advance(2000);
+  await f.ready(f.h);
+  await f.ready(f.g);
+  assert.equal(f.room.state.paused, true);
+  await f.dispatch('media.play');
+  assert.equal(f.room.startAt, f.now() + 1750, 'deliberate pause cancels the old countdown');
+});
+
+test('mid-playback seek triggers reportReadiness when readyVersion matches mediaVersion', async () => {
+  let readinessReported = 0,
+    unlocked = 0;
+  const ctx = {
+    state: {
+      mediaUrl: 'fixture',
+      mediaVersion: 'v1',
+      streamVersion: 's1',
+      waitingForReady: true,
+      state: { paused: true, volume: 50, muted: false, duration: 120 },
+    },
+    selected: 'room',
+    mediaSource: 'source-1',
+    readyVersion: 'v1',
+    playbackClock: { read: () => ({ valid: true }) },
+    expected: () => 15,
+    hlsPreparationUntil: 0,
+    hlsTimelinePending: false,
+    syncSeekPending: false,
+    probing: false,
+    playbackError: '',
+    hlsNetworkFailure: undefined,
+    autoplayBlocked: false,
+    performance: { now: () => 0 },
+    document: { visibilityState: 'visible' },
+    syncCorrectionMode: 'speed',
+    pauseAlarm: { cancel() {} },
+    driftCorrection: require('../shared/sync/timing.mjs').correction(),
+    startKey: () => 'fixture',
+    presentationTiming: require('../shared/sync/timing.mjs').presentation(),
+    uburoomPlayback: require('../web/playback-policy'),
+    playerWaiting: false,
+    video: {
+      readyState: 4,
+      currentTime: 15,
+      seeking: false,
+      paused: true,
+      playbackRate: 1,
+      buffered: { length: 1, start: () => 0, end: () => 30 },
+      pause() {},
+      play: async () => {},
+    },
+    reportReadiness: () => {
+      readinessReported++;
+    },
+    unlockLocal: async () => {
+      unlocked++;
+    },
+    renderTransport() {},
+    checkVideoFrames() {},
+  };
+  await install(ctx);
+  await ctx.synchronize();
+  assert.equal(readinessReported, 1, 'reportReadiness triggered on mid-playback seek');
+  assert.equal(unlocked, 0, 'unlockLocal skipped when readyVersion already matches');
+});
+
+test('G1 start compensation arms alarm early without seeking an already-aligned warm paused decoder', async () => {
+  const estimator = startDelay();
+  estimator.record('hls', 150);
+  estimator.record('hls', 150);
+  let armedAt,
+    seeks = 0,
+    plays = 0,
+    now = 0,
+    serverTime = 1000;
+  const ctx = {
+    state: {
+      startAt: 2000,
+      serverNow: 1000,
+      format: 'hls',
+      mediaUrl: 'fixture',
+      state: { paused: false, duration: 60, volume: 50, muted: false },
+    },
+    mediaSource: 'fixture',
+    video: {
+      currentTime: 0.005,
+      readyState: 4,
+      seeking: false,
+      paused: true,
+      playbackRate: 1,
+      buffered: { length: 1, start: () => 0, end: () => 10 },
+      seek() {},
+      pause() {
+        this.paused = true;
+      },
+      async play() {
+        plays++;
+        this.paused = false;
+      },
+    },
+    startDelay: estimator,
+    streamKind: ({ state }) => state?.format || 'default',
+    startAlarm: {
+      cancel() {},
+      arm(_, at) {
+        armedAt = at;
+      },
+    },
+    expected: () => 0,
+    performance: { now: () => now },
+    receivedAt: 0,
+    playbackClock: { read: () => ({ valid: true, serverTime, clockUncertaintyMs: 5 }) },
+  };
+  Object.defineProperty(ctx.video, 'currentTime', {
+    get: () => 0.005,
+    set: () => {
+      seeks++;
+    },
+  });
+  await install(ctx);
+  await ctx.synchronize();
+  assert.equal(seeks, 0, 'warm aligned decoder keeps target without forward seek');
+  assert.equal(armedAt, 1850, 'start alarm fires compMs early');
+  serverTime = 1860;
+  await ctx.synchronize();
+  assert.equal(plays, 1, 'starts playback at triggerAt during pre-startAt lead window');
+  assert.equal(seeks, 0, 'pre-startAt lead window does not seek backwards against target');
+});

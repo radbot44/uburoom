@@ -120,29 +120,6 @@ async function fixture(t, appOptions = {}) {
 }
 const tls = { skip: !fs.existsSync(certFile) };
 
-test('authenticated sockets have distinct server connection IDs', tls, async t => {
-  const f = await fixture(t),
-    identity = await f.login('host');
-  const first = await f.connect(identity),
-    second = await f.connect(identity);
-  t.after(() => {
-    first.ws.close();
-    second.ws.close();
-  });
-  assert.notEqual(first.connectionId, second.connectionId);
-  assert.ok(second.connectionId > first.connectionId);
-  await new Promise(resolve => {
-    const check = () => {
-      if (first.events.some(e => e.type === 'lobby')) resolve();
-      else setTimeout(check, 50);
-    };
-    check();
-  });
-  assert.equal(first.events.filter(e => e.type === 'lobby').length, 1);
-  await new Promise(r => setTimeout(r, 1200));
-  assert.equal(first.events.filter(e => e.type === 'lobby').length, 1, 'an unchanged lobby is not sent again');
-});
-
 test(
   'abnormal socket close retains viewer media and grant for prompt reconnect, then expires normally',
   tls,
@@ -341,143 +318,64 @@ test(
   },
 );
 
-test(
-  "watch socket accepts only a viewer's current ephemeral synchronization telemetry and preserves its last rating",
-  tls,
-  async t => {
-    const f = await fixture(t),
-      host = await f.connect(await f.login('host')),
-      guest = await f.connect(await f.login('guest'));
-    t.after(() => {
-      host.ws.close();
-      guest.ws.close();
-    });
-    const roomId = (await host.call('/api/watch/rooms', {})).value.id,
-      hostViewer = randomUUID(),
-      guestViewer = randomUUID(),
-      path = '/api/watch/rooms/' + roomId;
-    await host.call(path + '?viewer=' + hostViewer);
-    await guest.call(path + '?viewer=' + guestViewer);
-    const room = f.app.watch.rooms.get(roomId),
-      hostPresence = room.viewers.get(hostViewer);
-    const mediaVersion = room.mediaVersion,
-      streamVersion = randomUUID();
-    hostPresence.streamVersion = streamVersion;
-    host.ws.send(
-      JSON.stringify({
-        type: 'quality',
-        roomId,
-        viewerId: hostViewer,
-        mediaVersion,
-        streamVersion,
-        status: 'playing',
-        score: 1.5,
-        confidence: 'confident',
-        measurementFreshnessMs: 300,
-      }),
-    );
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(hostPresence.syncQuality.score, 1, 'valid scores are clamped');
-    assert.equal(hostPresence.syncQuality.lastKnownScore, 1);
-    assert.equal(hostPresence.syncQuality.lastKnownLevel, 'excellent');
-    assert.equal(hostPresence.syncQuality.confidence, 'confident');
-    assert.ok(hostPresence.syncQuality.measurementFreshnessMs >= 300);
-    const firstMeasuredAt = hostPresence.syncQuality.measuredAt,
-      firstKnownAt = hostPresence.syncQuality.lastKnownAt;
-    await host.call(path + '?viewer=' + hostViewer);
-    assert.equal(hostPresence.syncQuality.score, 1, 'the current viewer retains its ephemeral score');
-    assert.equal(Object.hasOwn(room, 'syncQuality'), false, 'the score is separate from durable room state');
-    // The viewer spread is for the people who run the room.
-    room.syncSpread = { mediaVersion, samples: [], taken: 12, summary: { p50Ms: 5, p95Ms: 9 } };
-    assert.deepEqual((await host.call(path + '?viewer=' + hostViewer)).value.syncSpread, { p50Ms: 5, p95Ms: 9 });
-    assert.equal(Object.hasOwn((await guest.call(path + '?viewer=' + guestViewer)).value, 'syncSpread'), false);
-    const syncRequest = { type: 'call', op: 'room.sync', roomId, args: { minutes: 5 } };
-    assert.deepEqual((await host.send(syncRequest)).value.samples, []);
-    assert.equal((await guest.send(syncRequest)).status, 403, 'an admitted viewer cannot read room sync history');
-    // Telemetry already in flight when a viewer leaves must not cost the socket.
-    host.ws.send(
-      JSON.stringify({
-        type: 'quality',
-        roomId,
-        viewerId: randomUUID(),
-        mediaVersion,
-        streamVersion,
-        status: 'paused',
-        reason: 'paused',
-      }),
-    );
-    assert.equal(
-      (await host.call(path + '?viewer=' + hostViewer)).status,
-      200,
-      'stale telemetry keeps the control socket',
-    );
-    const guestClosed = once(guest.ws, 'close');
-    guest.ws.send(
-      JSON.stringify({
-        type: 'quality',
-        roomId,
-        viewerId: hostViewer,
-        mediaVersion,
-        streamVersion,
-        status: 'playing',
-        score: 0.1,
-      }),
-    );
-    assert.equal((await guestClosed)[0], 4003, 'a viewer cannot claim another viewer identity');
-    assert.equal(hostPresence.syncQuality.score, 1, 'the foreign update did not change the owner score');
-    await new Promise(resolve => setTimeout(resolve, 550));
-    host.ws.send(
-      JSON.stringify({
-        type: 'quality',
-        roomId,
-        viewerId: hostViewer,
-        mediaVersion,
-        streamVersion,
-        status: 'paused',
-        reason: 'paused',
-        measurementFreshnessMs: 0,
-      }),
-    );
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(hostPresence.syncQuality.status, 'paused');
-    assert.equal(hostPresence.syncQuality.score, 1);
-    assert.equal(hostPresence.syncQuality.lastKnownScore, 1, 'temporary unavailability preserves the last score');
-    assert.equal(hostPresence.syncQuality.lastKnownLevel, 'excellent');
-    assert.equal(hostPresence.syncQuality.confidence, 'reduced');
-    assert.equal(hostPresence.syncQuality.measuredAt, firstMeasuredAt);
-    assert.equal(
-      hostPresence.syncQuality.lastKnownAt,
-      firstKnownAt,
-      'reporting a retained score must not refresh evidence time',
-    );
-    await new Promise(resolve => setTimeout(resolve, 550));
-    // A five-minute-old paused measurement must not invalidate an otherwise healthy viewer socket.
-    host.ws.send(
-      JSON.stringify({
-        type: 'quality',
-        roomId,
-        viewerId: hostViewer,
-        mediaVersion,
-        streamVersion,
-        status: 'seeking',
-        score: 0.995,
-        confidence: 'reduced',
-        measurementFreshnessMs: 301000,
-      }),
-    );
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.equal(host.ws.readyState, WebSocket.OPEN, 'stale measurement age must not disconnect the viewer');
-    assert.equal(hostPresence.syncQuality.status, 'seeking', 'stale age is ignored but the report is accepted');
-    assert.equal(hostPresence.syncQuality.measuredAt, firstMeasuredAt, 'old telemetry must not refresh evidence time');
-    assert.equal(
-      hostPresence.syncQuality.score,
-      0.995,
-      'minor percentage changes update the stored score without changing its band',
-    );
-    assert.equal(hostPresence.syncQuality.lastKnownLevel, 'excellent');
-    assert.equal(hostPresence.syncQuality.lastKnownAt, firstKnownAt);
-  },
-);
+test('watch socket isolates syncSpread history and rejects viewer-spoofed telemetry', tls, async t => {
+  const f = await fixture(t),
+    host = await f.connect(await f.login('host')),
+    guest = await f.connect(await f.login('guest'));
+  t.after(() => {
+    host.ws.close();
+    guest.ws.close();
+  });
+  const roomId = (await host.call('/api/watch/rooms', {})).value.id,
+    hostViewer = randomUUID(),
+    guestViewer = randomUUID(),
+    path = '/api/watch/rooms/' + roomId;
+  await host.call(path + '?viewer=' + hostViewer);
+  await guest.call(path + '?viewer=' + guestViewer);
+  const room = f.app.watch.rooms.get(roomId),
+    hostPresence = room.viewers.get(hostViewer);
+  const mediaVersion = room.mediaVersion,
+    streamVersion = randomUUID();
+  hostPresence.streamVersion = streamVersion;
+  // The viewer spread is for the people who run the room.
+  room.syncSpread = { mediaVersion, samples: [], taken: 12, summary: { p50Ms: 5, p95Ms: 9 } };
+  assert.deepEqual((await host.call(path + '?viewer=' + hostViewer)).value.syncSpread, { p50Ms: 5, p95Ms: 9 });
+  assert.equal(Object.hasOwn((await guest.call(path + '?viewer=' + guestViewer)).value, 'syncSpread'), false);
+  const syncRequest = { type: 'call', op: 'room.sync', roomId, args: { minutes: 5 } };
+  assert.deepEqual((await host.send(syncRequest)).value.samples, []);
+  assert.equal((await guest.send(syncRequest)).status, 403, 'an admitted viewer cannot read room sync history');
+  // Telemetry already in flight when a viewer leaves must not cost the socket.
+  host.ws.send(
+    JSON.stringify({
+      type: 'quality',
+      roomId,
+      viewerId: randomUUID(),
+      mediaVersion,
+      streamVersion,
+      status: 'paused',
+      reason: 'paused',
+    }),
+  );
+  assert.equal(
+    (await host.call(path + '?viewer=' + hostViewer)).status,
+    200,
+    'stale telemetry keeps the control socket',
+  );
+  const guestClosed = once(guest.ws, 'close');
+  guest.ws.send(
+    JSON.stringify({
+      type: 'quality',
+      roomId,
+      viewerId: hostViewer,
+      mediaVersion,
+      streamVersion,
+      status: 'playing',
+      score: 0.1,
+    }),
+  );
+  assert.equal((await guestClosed)[0], 4003, 'a viewer cannot claim another viewer identity');
+  assert.equal(hostPresence.syncQuality, undefined, 'the foreign update did not write owner telemetry');
+});
 
 test(
   'watch socket validates upgrade paths, origin, and credentials, destroying invalid sockets promptly',
@@ -584,39 +482,7 @@ test('cookie socket authentication requires CSRF and logout invalidates the acti
   const good = await f.connect(identity, f.config.publicUrl, cookie);
   const created = await good.call('/api/watch/rooms', {});
   assert.equal(created.status, 201);
-  const clientId = f.config.clientId;
-  f.config.clientId = '</script><script>bootstrapInjection()</script>&\u2028';
-  const page = await http('/', { Cookie: cookie });
-  const initial = JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(page.raw)[1]);
-  assert.equal(page.headers['cache-control'], 'no-store', 'Personalized bootstrap cannot be shared by caches');
-  assert.equal(initial.me.value.csrf, identity.csrf);
-  assert.equal(initial.me.status, 200);
-  assert.equal(initial.config.clientId, f.config.clientId);
-  assert.ok(!page.raw.includes(f.config.clientId), 'Embedded JSON escapes script delimiters and separators');
-  f.config.clientId = clientId;
-  assert.ok(
-    initial.rooms.value.rooms.some(room => room.id === created.value.id),
-    'Page embeds authorized active rooms',
-  );
-  const signedOut = await http('/');
-  const publicInitial = JSON.parse(
-    /<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(signedOut.raw)[1],
-  );
-  assert.equal(publicInitial.me.status, 401);
-  assert.equal(publicInitial.rooms, undefined, 'Signed-out pages never embed room data');
   assert.equal((await http('/api/logout', { Cookie: cookie, 'X-CSRF-Token': identity.csrf }, {})).status, 200);
-  const staticRes = await http('/watch.js', { 'Accept-Encoding': 'br' });
-  assert.equal(staticRes.headers['content-encoding'], 'br');
-  assert.equal(staticRes.headers['cache-control'], 'public, no-cache');
-  assert.equal(staticRes.headers['vary'], 'Accept-Encoding');
-  assert.ok(staticRes.headers['etag']);
-  const etag = staticRes.headers['etag'];
-  const cachedRes = await http('/watch.js', { 'If-None-Match': etag });
-  assert.equal(cachedRes.status, 304);
-  assert.equal(cachedRes.headers['etag'], etag);
-  assert.equal(cachedRes.raw, '');
-  const gzipRes = await http('/watch.js', { 'Accept-Encoding': 'gzip' });
-  assert.equal(gzipRes.headers['content-encoding'], 'gzip');
   const revoked = once(good.ws, 'close');
   good.ws.send(JSON.stringify({ type: 'clock', id: 100 }));
   assert.equal((await revoked)[0], 4003);

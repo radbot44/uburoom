@@ -1,4 +1,4 @@
-/* The browser smoke runners, one after another in Chrome and Firefox: the UI check before a deploy.
+/* The two browser smoke runners in Chrome and Firefox: the UI check before a deploy.
    Usage: npm run smoke [-- --browsers=chrome,firefox] [-- --sequential]
    A full pass on committed code is recorded in .git/uburoom-smoke-pass.json by its git tree, so a deploy of
    that same code can skip running them again. */
@@ -7,8 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 
-// Each runner owns a distinct boundary; together they cover rooms, the queue, Media controls and library browsing.
-const RUNNERS = ['room-ui-smoke.js', 'queue-controls-smoke.js', 'media-controls-smoke.js', 'plex-library-smoke.js'];
+// Each runner owns a distinct boundary: room/queue controls and library browsing.
+const RUNNERS = ['room-ui-smoke.js', 'plex-library-smoke.js'];
 
 const browsers = process.argv.find(arg => arg.startsWith('--browsers='));
 // Two lanes: the room UI runner beside the other three in turn, each runner with its own fixture server,

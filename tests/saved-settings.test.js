@@ -48,26 +48,6 @@ rooms:
   return { ...f, directory, file, other, source, save };
 }
 
-test('bulk Discord channel selection and defaults round-trip through saved settings', async t => {
-  const f = await savedSettingsFixture(t);
-  const browser = f.browser();
-  await browser.discord('guest');
-  const endpoint = '/api/operator/settings/saved';
-  const { revision } = (await browser.request(endpoint)).body;
-  const ids = Array.from({ length: 300 }, (_, index) => String(100000000000000000n + BigInt(index)));
-  const guilds = {
-    100000000000000020: {
-      externalEvents: false,
-      textChannels: ids.slice(0, 230),
-      voiceChannels: ids.slice(230),
-      defaultTextChannel: ids[180],
-      defaultVoiceChannel: ids[295],
-    },
-  };
-  assert.equal((await f.save(browser, { revision, changes: { 'discord.guild_defaults': guilds } })).status, 200);
-  assert.deepEqual((await browser.request(endpoint)).body.settings['discord.guild_defaults'], guilds);
-});
-
 test('saved operator settings HTTP uses the startup path, preserves the allowlist, rejects stale/unauthorized saves and audits names only', async t => {
   const f = await savedSettingsFixture(t),
     endpoint = '/api/operator/settings/saved';
@@ -110,6 +90,14 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
   const initial = response.body;
   assert.equal(initial.source, 'file');
   assert.match(initial.revision, /^[a-f0-9]{64}$/);
+  assert.equal(initial.access.runningAccounts, false);
+  assert.equal(initial.access.publicWeb, true);
+  assert.equal(initial.access.operatorSignIn.discord, true);
+  assert.equal(initial.access.operatorSignIn.accounts, false);
+  assert.equal(
+    initial.access.sources.some(source => source.type === 'plex'),
+    true,
+  );
   assert.equal(initial.settings['rooms.max_members'], 20);
   assert.deepEqual(initial.settings['transcoding.formats'], ['av1']);
   for (const key of [
@@ -123,6 +111,7 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
     'storage.credential_key_file',
   ])
     assert.equal(Object.hasOwn(initial.settings, key), false);
+  const secret = 'super-secret-room-pass';
   const payload = {
     revision: initial.revision,
     changes: {
@@ -130,6 +119,10 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
       'discord.excluded_guild_ids': [server.id],
       'rooms.max_members': 12,
       'transcoding.max_jobs': 2,
+      'access.accounts': true,
+      'access.password': true,
+      'secrets.server_password': secret,
+      'guests.enabled': true,
     },
   };
   assert.equal((await browser.request(endpoint, payload)).status, 403, 'save requires CSRF proof');
@@ -147,6 +140,8 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
   assert.equal(response.headers['cache-control'], 'no-store');
   const saved = await browser.request(endpoint);
   assert.equal(saved.body.settings['rooms.max_members'], 12);
+  assert.equal(saved.body.settings['access.accounts'], true);
+  assert.equal(saved.body.settings['guests.enabled'], true);
   assert.deepEqual(saved.body.settings['discord.excluded_guild_ids'], [server.id]);
   assert.deepEqual(f.config.discordExcludedGuildIds, [], 'saved exclusions apply after restart');
   assert.notEqual(saved.body.revision, initial.revision);
@@ -156,7 +151,6 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
     'saving does not change running configuration',
   );
   const contents = await fs.promises.readFile(f.file, 'utf8');
-  assert.ok(contents.includes('fixture-private-password'));
   assert.ok(contents.includes('keep this capacity comment'));
   assert.equal(await fs.promises.readFile(f.other, 'utf8'), f.source.replace('max_members: 20', 'max_members: 77'));
   response = await f.save(browser, payload);
@@ -182,6 +176,7 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
     'fixture-private-password',
     'fixture-private-client-secret',
     'fixture-owner',
+    secret,
     f.file,
     f.other,
     f.directory,
@@ -504,43 +499,3 @@ test(
     assert.equal((await browser.request(endpoint, undefined, { Cookie: '__Host-uburoom=' + staleCookie })).status, 401);
   },
 );
-
-test('saved operator settings HTTP exposes non-secret access context and saves access rules without leaking passwords', async t => {
-  const f = await savedSettingsFixture(t),
-    endpoint = '/api/operator/settings/saved';
-  const browser = f.browser();
-  await browser.discord('guest');
-  const initial = (await browser.request(endpoint)).body;
-  assert.equal(initial.access.runningAccounts, false);
-  assert.equal(initial.access.publicWeb, true);
-  assert.equal(initial.access.operatorSignIn.discord, true);
-  assert.equal(initial.access.operatorSignIn.accounts, false);
-  assert.equal(
-    initial.access.sources.some(source => source.type === 'plex'),
-    true,
-    'lists member-capable sources for the Access tab',
-  );
-  const secret = 'super-secret-room-pass';
-  const res = await f.save(browser, {
-    revision: initial.revision,
-    changes: {
-      'access.accounts': true,
-      'access.source_members': [initial.access.sources[0].id],
-      'access.password': true,
-      'secrets.server_password': secret,
-      'guests.enabled': true,
-    },
-  });
-  assert.equal(res.status, 200);
-  const reloaded = (await browser.request(endpoint)).body;
-  assert.equal(reloaded.settings['access.accounts'], true);
-  assert.deepEqual(reloaded.settings['access.source_members'], [initial.access.sources[0].id]);
-  assert.equal(reloaded.settings['access.password'], true);
-  assert.equal(reloaded.settings['guests.enabled'], true);
-  assert.equal(JSON.stringify(reloaded).includes(secret), false, 'write-only password is never returned');
-  const auditRow = f.app.registry.db
-    .prepare("SELECT actor, detail FROM audit WHERE action='operator-settings-save' ORDER BY rowid DESC LIMIT 1")
-    .get();
-  assert.equal(auditRow.detail.includes(secret), false, 'audit log records setting names only');
-  assert.equal(auditRow.detail.includes('secrets.server_password'), true);
-});

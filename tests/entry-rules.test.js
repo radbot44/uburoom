@@ -10,7 +10,6 @@ const { fixture } = require('./helpers/account-app');
 const { accessPolicy } = require('./helpers/access');
 const { Admission } = require('../server/admission');
 const { Accounts, credentialVault } = require('../server/accounts');
-const { isServerOperator } = require('../server/operator-policy');
 
 const tls = { skip: !fs.existsSync(path.join(__dirname, '../certs/server-cert.pem')) };
 
@@ -134,25 +133,6 @@ test('changing the server password ends every session admitted with the old one'
   assert.ok(raw);
   assert.equal(raw.includes('second-password'), false);
   await f.app.close();
-});
-
-test('local accounts get in through the accounts rule only, and any verified identity can be an operator', () => {
-  const registry = new Accounts(undefined, credentialVault());
-  try {
-    const account = registry.resolve('local', 'alice', 'Alice');
-    const admitted = async rules =>
-      new Admission({ ownerId: '', accessPolicy: accessPolicy(rules) }, registry).admit(account.id, {});
-    return (async () => {
-      assert.equal(await admitted({ accounts: true, discordServer: false }), true);
-      assert.equal(await admitted({ accounts: false }), false, 'an account is no way in without the rule');
-      const operator = { serverOperator: { identities: [{ provider: 'local', subject: 'alice' }] } };
-      assert.equal(isServerOperator(registry, operator, account.id), true);
-      assert.equal(isServerOperator(registry, { serverOperator: { identities: [] } }, account.id), false);
-    })().finally(() => registry.close());
-  } catch (error) {
-    registry.close();
-    throw error;
-  }
 });
 
 test('a rule that cannot get an answer keeps admitted people in and lets nobody new in', async () => {

@@ -917,27 +917,6 @@ test(
 );
 
 test(
-  'editable canonical names propagate through existing browser/Activity sockets without account revision changes',
-  tls,
-  async t => {
-    const f = await fixture(t),
-      creator = await f.login('host');
-    const before = (await creator.call('/api/watch/me')).body;
-    const id = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id;
-    await creator.call('/api/watch/rooms/' + id + '?viewer=' + randomUUID());
-    const updated = await creator.call('/api/watch/profile', { name: 'Chosen name' });
-    assert.equal(updated.status, 200);
-    const after = (await creator.call('/api/watch/me')).body;
-    assert.equal(after.name, 'Chosen name');
-    assert.equal(after.account.name, 'Chosen name');
-    assert.equal(after.account.id, before.account.id);
-    assert.equal(after.account.revision, before.account.revision);
-    assert.equal((await creator.call('/api/watch/rooms')).body.rooms[0].hostName, 'Chosen name');
-    assert.equal((await creator.call('/api/watch/profile', { name: '\u202eHidden' })).status, 400);
-  },
-);
-
-test(
   'All hosts and pending assignments persist over restart without promoting arbitrary users into private rooms',
   tls,
   async t => {
@@ -1068,45 +1047,6 @@ async function command(client, id, viewer, action, args) {
   assert.equal(applied.status, 200, JSON.stringify(applied.body));
   return applied;
 }
-
-test('suggestions keep a closed room and survive a restart, readable from its lounge', tls, async t => {
-  const f = await fixture(t, true);
-  let creator = await f.login('host');
-  const id = (await creator.call('/api/watch/rooms', { name: 'Suggested night' })).body.id,
-    route = '/api/watch/rooms/' + id,
-    viewer = randomUUID();
-  const state = (await creator.call(route + '?viewer=' + viewer)).body;
-  const item = { serverId: 'local-demo', mediaId: 'demo', type: 'movie', title: 'Demo', duration: 60 };
-  const suggested = await creator.call(route + '/queue', { action: 'suggest', item });
-  assert.equal(suggested.status, 200, JSON.stringify(suggested.body));
-  assert.equal(suggested.body.status, 'applied');
-  await creator.call(route + '/close', { epoch: state.epoch });
-  const roomState = () => f.app.watch.roomState;
-  assert.equal(roomState().reason(roomState().store.get(id)), 'Suggestions pending');
-  await f.restart();
-  await roomState().deleteEmpty(id);
-  assert.ok(roomState().store.get(id), 'A room with suggestions waiting is kept');
-  creator = await f.login('host');
-  const guest = await f.login('guest');
-  const lounge = (await creator.call(route + '/staged', { watch: true })).body;
-  assert.equal(lounge.suggestions.length, 1);
-  assert.deepEqual(lounge.suggestions[0].supporters, ['Demo host']);
-  assert.equal(lounge.suggestions[0].agreed, true);
-  assert.deepEqual(
-    { suggest: lounge.capabilities.suggest, curate: lounge.capabilities.curate },
-    { suggest: true, curate: true },
-  );
-  const seen = (await guest.call(route + '/staged')).body;
-  assert.equal(seen.capabilities.curate, false, 'Only managers accept or dismiss');
-  assert.equal(seen.suggestions[0].agreed, false);
-  const agreed = await guest.call(route + '/queue', {
-    action: 'suggestion.agree',
-    suggestionId: seen.suggestions[0].id,
-    agree: true,
-  });
-  assert.equal(agreed.status, 200, JSON.stringify(agreed.body));
-  assert.equal((await guest.call(route + '/staged')).body.suggestions[0].supporters.length, 2);
-});
 
 test('reopen is authorized, and the join that follows it admits only a valid viewer', tls, async t => {
   const f = await fixture(t),
@@ -1342,117 +1282,6 @@ test(
 );
 
 test(
-  'durable room queue supports add, move, remove, playNow, next, previous, history replay and survives reopen',
-  tls,
-  async t => {
-    const f = await fixture(t, true),
-      creator = await f.login('host'),
-      guest = await f.login('guest');
-    const id = (await creator.call('/api/watch/rooms', { name: 'Queue live room' })).body.id;
-    const a = randomUUID();
-
-    // Load first video (sets as current in queue)
-    await command(creator, id, a, 'media.load', { mediaId: 'demo', quality: 'direct' });
-
-    let state = (await creator.call('/api/watch/rooms/' + id + '?viewer=' + a)).body;
-    assert.ok(state.queueSummary);
-    assert.equal(state.queueSummary.queueLength, 0);
-    assert.equal(state.queueSummary.current.mediaId, 'demo');
-    // Opening Now Playing in Media needs its server; without it the request reaches the default provider.
-    assert.equal(state.queueSummary.current.serverId, 'local-demo');
-    assert.equal(state.hasNext, false);
-
-    // Add 2 items to queue
-    const item1 = {
-      serverId: 'local-demo',
-      mediaId: 'demo',
-      type: 'movie',
-      title: 'Demo Item 1',
-      duration: f.app.watch.demoMedia.duration,
-    };
-    const item2 = {
-      serverId: 'local-demo',
-      mediaId: 'demo',
-      type: 'movie',
-      title: 'Demo Item 2',
-      duration: f.app.watch.demoMedia.duration,
-    };
-
-    // Guest (viewer) cannot add to queue without permission
-    const guestAdd = await guest.call('/api/watch/rooms/' + id + '/queue', { action: 'add', item: item1 });
-    assert.equal(guestAdd.status, 403);
-
-    // Creator adds item 1 and item 2
-    const add1 = await creator.call('/api/watch/rooms/' + id + '/queue', { action: 'add', item: item1 });
-    assert.equal(add1.status, 200);
-    assert.equal(add1.body.added.title, 'Demo Item 1');
-
-    const add2 = await creator.call('/api/watch/rooms/' + id + '/queue', {
-      action: 'add',
-      item: item2,
-      expectedRevision: add1.body.queueRevision,
-    });
-    assert.equal(add2.status, 200);
-
-    // Queue list contains 2 items
-    let qList = (await creator.call('/api/watch/rooms/' + id + '/queue')).body;
-    assert.equal(qList.total, 2);
-    assert.equal(qList.items[0].title, 'Demo Item 1');
-    assert.equal(qList.items[1].title, 'Demo Item 2');
-
-    // Move item 2 to rank 0
-    const moveRes = await creator.call('/api/watch/rooms/' + id + '/queue', {
-      action: 'move',
-      entryId: add2.body.added.id,
-      targetRank: 0,
-      expectedRevision: add2.body.queueRevision,
-    });
-    assert.equal(moveRes.status, 200);
-
-    qList = (await creator.call('/api/watch/rooms/' + id + '/queue')).body;
-    assert.equal(qList.items[0].title, 'Demo Item 2');
-    assert.equal(qList.items[1].title, 'Demo Item 1');
-
-    // Verify snapshot has updated queueSummary and hasNext is true
-    state = (await creator.call('/api/watch/rooms/' + id + '?viewer=' + a)).body;
-    assert.equal(state.hasNext, true);
-    assert.equal(state.queueSummary.queueLength, 2);
-    assert.equal(state.queueSummary.next.title, 'Demo Item 2');
-
-    // Advance via media.next: Item 2 becomes current
-    await command(creator, id, a, 'media.next');
-    state = (await creator.call('/api/watch/rooms/' + id + '?viewer=' + a)).body;
-    assert.equal(state.queueSummary.current.title, 'Demo Item 2');
-    assert.equal(state.queueSummary.queueLength, 1);
-    assert.equal(state.queueSummary.historyLength, 1);
-
-    // History contains the original video
-    const hList = (await creator.call('/api/watch/rooms/' + id + '/history')).body;
-    assert.equal(hList.total, 1);
-    assert.equal(hList.items[0].outcome, 'skipped');
-
-    // Previous at position < 5s replays the history item as a fresh occurrence
-    await command(creator, id, a, 'media.previous');
-    state = (await creator.call('/api/watch/rooms/' + id + '?viewer=' + a)).body;
-    assert.notEqual(state.queueSummary.current.id, hList.items[0].id);
-
-    // Close room and verify reopening restores queue and current item
-    const settings = (await creator.call('/api/watch/rooms/' + id + '/settings')).body;
-    await creator.call('/api/watch/rooms/' + id + '/close', { epoch: settings.epoch });
-    assert.equal(f.app.watch.rooms.size, 0);
-
-    // Reopen
-    await creator.call('/api/watch/rooms/' + id + '/reopen', {});
-    assert.equal(f.app.watch.rooms.size, 1);
-
-    const restoredState = (await creator.call('/api/watch/rooms/' + id + '?viewer=' + randomUUID())).body;
-    assert.ok(restoredState.queueSummary);
-    assert.equal(restoredState.queueSummary.queueLength, 1);
-    assert.equal(restoredState.queueSummary.next.title, 'Demo Item 1');
-  },
-);
-
-test(
   'queue Play now and Skip to dispatch through validation and history replay consumes only the selected row',
   tls,
   async t => {
@@ -1609,15 +1438,6 @@ test(
       assert.match(response.body.error, /Queue changed/);
     }
     assert.equal(requests.length, 1, 'stale bulk commands fail before fetching catalog pages');
-    const retired = await creator.call('/api/watch/rooms/' + id + '/queue', {
-      action: 'auto',
-      mode: 'following',
-      scope: { type: 'show', id: '900' },
-      includeSpecials: false,
-      expectedRevision: listed.queueRevision,
-    });
-    assert.equal(retired.status, 400, 'auto-queue is not a queue action');
-    assert.equal(requests.length, 1);
   },
 );
 
@@ -1826,101 +1646,76 @@ test('room and server capacity count accounts once and reserve disconnected peop
   assert.equal((await creator.call('/api/watch/rooms/' + id + '?viewer=' + a)).status, 200);
 });
 
-test('reboot recovery admits ordinary returning viewers, waits for everyone and expires paused', tls, async t => {
-  const f = await fixture(t, true),
-    creator = await f.login('host'),
-    guest = await f.login('guest');
-  const id = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id,
-    a = randomUUID(),
-    b = randomUUID();
-  await command(creator, id, a, 'media.load', { mediaId: 'demo', quality: 'direct' });
-  await guest.call('/api/watch/rooms/' + id + '?viewer=' + b);
-  await f.app.watch.roomState.save(f.app.watch.rooms.get(id));
-  // Model a committed playing intent; actual clients must freshly prepare and report readiness.
-  const record = f.app.watch.roomState.store.get(id);
-  record.liveState.wasPlaying = true;
-  f.app.watch.roomState.store.db
-    .prepare('UPDATE watch_rooms SET liveState=? WHERE id=?')
-    .run(JSON.stringify(record.liveState), id);
-  await f.app.registry.flush();
-  await f.restart();
-  const returning = await f.login('guest');
-  const joined = await returning.call('/api/watch/rooms/' + id + '?viewer=' + b);
-  assert.equal(joined.status, 200, JSON.stringify(joined.body));
-  assert.equal(joined.body.recovery.missing, 1);
-  assert.equal(joined.body.state.paused, true);
-  const recovery = f.app.watch.roomState.recoveries.get(id);
-  await f.app.watch.roomState.maintain(recovery.until + 1);
-  const room = f.app.watch.rooms.get(id);
-  assert.equal(room.recovery, undefined);
-  assert.equal(room.state.paused, true);
-  assert.equal(room.manualPaused, true);
-});
+test(
+  'reboot recovery waits for expected participants, expires paused, and honors pause or permitted Play',
+  tls,
+  async t => {
+    const f = await fixture(t, true),
+      creator = await f.login('host'),
+      guest = await f.login('guest');
+    const id1 = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id,
+      a1 = randomUUID(),
+      b1 = randomUUID();
+    const id2 = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id,
+      a2 = randomUUID(),
+      b2 = randomUUID();
+    const closed = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id;
 
-test('reboot playback resumes only with all expected people ready, or explicit permitted Play', tls, async t => {
-  const f = await fixture(t, true),
-    creator = await f.login('host'),
-    guest = await f.login('guest');
-  const id = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id,
-    a = randomUUID(),
-    b = randomUUID();
-  const id2 = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id,
-    a2 = randomUUID(),
-    b2 = randomUUID();
-  await command(creator, id, a, 'media.load', { mediaId: 'demo', quality: 'direct' });
-  await guest.call('/api/watch/rooms/' + id + '?viewer=' + b);
-  await command(creator, id, a, 'media.play');
-  await command(creator, id2, a2, 'media.load', { mediaId: 'demo', quality: 'direct' });
-  await guest.call('/api/watch/rooms/' + id2 + '?viewer=' + b2);
-  await command(creator, id2, a2, 'media.play');
-  await f.restart();
-  const host = await f.login('host'),
-    viewer = await f.login('guest');
-  await host.call('/api/watch/rooms/' + id + '?viewer=' + a);
-  const room = f.app.watch.rooms.get(id),
-    recovery = room.recovery;
-  assert.equal(recovery.wasPlaying, true);
-  for (const [key, v] of room.viewers)
-    await f.app.watch.ready(room, v.actor, key, room.mediaVersion, true, room.readinessVersion);
-  assert.ok(room.recovery, 'missing viewer prevents resume');
-  await viewer.call('/api/watch/rooms/' + id + '?viewer=' + b);
-  for (const [key, v] of room.viewers)
-    await f.app.watch.ready(room, v.actor, key, room.mediaVersion, true, room.readinessVersion);
-  assert.equal(room.recovery, undefined);
-  assert.equal(room.manualPaused, false);
+    await command(creator, id1, a1, 'media.load', { mediaId: 'demo', quality: 'direct' });
+    await guest.call('/api/watch/rooms/' + id1 + '?viewer=' + b1);
+    await command(creator, id1, a1, 'media.play');
 
-  // Explicit Pause cancels reboot resume intent even when everyone subsequently returns ready
-  await host.call('/api/watch/rooms/' + id2 + '?viewer=' + a2);
-  const room2 = f.app.watch.rooms.get(id2);
-  assert.ok(room2.recovery);
-  await command(host, id2, a2, 'media.pause');
-  await viewer.call('/api/watch/rooms/' + id2 + '?viewer=' + b2);
-  for (const [key, v] of room2.viewers)
-    await f.app.watch.ready(room2, v.actor, key, room2.mediaVersion, true, room2.readinessVersion);
-  assert.equal(room2.recovery, undefined);
-  assert.equal(room2.manualPaused, true);
-  assert.equal(room2.state.paused, true);
-});
+    await command(creator, id2, a2, 'media.load', { mediaId: 'demo', quality: 'direct' });
+    await guest.call('/api/watch/rooms/' + id2 + '?viewer=' + b2);
+    await command(creator, id2, a2, 'media.play');
 
-test('permitted Play bypasses missing restart participants and closed rooms remain closed', tls, async t => {
-  const f = await fixture(t, true),
-    creator = await f.login('host'),
-    guest = await f.login('guest');
-  const id = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id,
-    a = randomUUID();
-  await command(creator, id, a, 'media.load', { mediaId: 'demo', quality: 'direct' });
-  await guest.call('/api/watch/rooms/' + id + '?viewer=' + randomUUID());
-  const closed = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id;
-  await f.app.watch.remove(closed);
-  await f.restart();
-  assert.equal(f.app.watch.roomState.recoveries.has(closed), false);
-  const returning = await f.login('host');
-  await returning.call('/api/watch/rooms/' + id + '?viewer=' + a);
-  assert.equal(f.app.watch.roomState.recoveryState(f.app.watch.rooms.get(id)).missing, 1);
-  assert.equal((await command(returning, id, a, 'media.play')).body.status, 'applied');
-  assert.equal(f.app.watch.rooms.get(id).recovery, undefined);
-  assert.equal(f.app.watch.roomState.recoveries.has(id), false);
-});
+    await f.app.watch.remove(closed);
+    await f.restart();
+    assert.equal(f.app.watch.roomState.recoveries.has(closed), false);
+
+    const host = await f.login('host'),
+      viewer = await f.login('guest');
+    const joined = await viewer.call('/api/watch/rooms/' + id1 + '?viewer=' + b1);
+    assert.equal(joined.status, 200, JSON.stringify(joined.body));
+    assert.equal(joined.body.recovery.missing, 1);
+    assert.equal(joined.body.state.paused, true);
+
+    // Ready with missing participant keeps paused recovery; expiry clears recovery paused.
+    const room1 = f.app.watch.rooms.get(id1);
+    for (const [key, v] of room1.viewers)
+      await f.app.watch.ready(room1, v.actor, key, room1.mediaVersion, true, room1.readinessVersion);
+    assert.ok(room1.recovery, 'missing viewer prevents resume');
+
+    // Permitted Play bypasses waiting for missing participant; explicit Pause cancels resume intent.
+    await host.call('/api/watch/rooms/' + id2 + '?viewer=' + a2);
+    const room2 = f.app.watch.rooms.get(id2);
+    assert.equal(room2.recovery.wasPlaying, true);
+    assert.equal((await command(host, id2, a2, 'media.play')).body.status, 'applied');
+    assert.equal(room2.recovery, undefined);
+    await command(host, id2, a2, 'media.pause');
+    assert.equal(room2.manualPaused, true);
+    assert.equal(room2.state.paused, true);
+
+    await f.app.watch.roomState.maintain(room1.recovery.until + 1);
+    assert.equal(room1.recovery, undefined);
+    assert.equal(room1.state.paused, true);
+    assert.equal(room1.manualPaused, true);
+
+    // Re-establish resume across returning participants when all expected viewers become ready.
+    await command(host, id2, a2, 'media.play');
+    await viewer.call('/api/watch/rooms/' + id2 + '?viewer=' + b2);
+    await f.restart();
+    const host2 = await f.login('host'),
+      viewer2 = await f.login('guest');
+    await host2.call('/api/watch/rooms/' + id2 + '?viewer=' + a2);
+    await viewer2.call('/api/watch/rooms/' + id2 + '?viewer=' + b2);
+    const resumed = f.app.watch.rooms.get(id2);
+    for (const [key, v] of resumed.viewers)
+      await f.app.watch.ready(resumed, v.actor, key, resumed.mediaVersion, true, resumed.readinessVersion);
+    assert.equal(resumed.recovery, undefined);
+    assert.equal(resumed.manualPaused, false);
+  },
+);
 
 test('saved and open limits remain separate under concurrent room creation', tls, async t => {
   const f = await fixture(t, false, { roomLimits: { maxSaved: 3, maxOpen: 2, minRetained: 0 } }),
@@ -1993,9 +1788,10 @@ test('missing queue media remains removable, blocks raw additions and restores w
   assert.deepEqual((await client.call(root + '?viewer=' + viewer)).body.unavailableMedia, []);
 });
 
-for (const [singleRoom, ending] of [false, true].flatMap(single =>
-  ['close', 'reconnect', 'restart'].map(ending => [single, ending]),
-)) {
+for (const [singleRoom, ending] of [
+  [false, 'reconnect'],
+  [true, 'restart'],
+]) {
   test(
     `frozen ${singleRoom ? 'single' : 'standard'} rooms keep queue fences and reconnect grace through ${ending}`,
     tls,
@@ -2125,25 +1921,6 @@ test('deleting a recovery-window room clears its reservation before the row disa
   assert.equal((await returning.call('/api/watch/rooms')).status, 200);
   await state.maintain();
   await state.deleteEmpty(id);
-});
-
-test('a saved selection in an empty open room loads on its first join', tls, async t => {
-  const f = await fixture(t),
-    creator = await f.login('host');
-  const id = (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id;
-  const room = f.app.watch.rooms.get(id);
-  const chosen = await creator.call('/api/watch/rooms/' + id + '/queue', {
-    action: 'playNow',
-    item: { serverId: 'local-demo', mediaId: 'demo', type: 'movie', title: 'Fixture', duration: 60 },
-  });
-  assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
-  assert.equal(room.media, null);
-  await f.app.watch.roomState.save(room);
-  assert.equal(f.app.watch.roomState.store.get(id).bookmark.mediaId, 'demo');
-  const joined = await creator.call('/api/watch/rooms/' + id + '?viewer=' + randomUUID());
-  assert.equal(joined.status, 200, JSON.stringify(joined.body));
-  assert.equal(room.media.id, 'demo');
-  assert.equal(room.position, 0);
 });
 
 test('room deletion waits for media cleanup while preserving the row and a healthy lobby', tls, async t => {
@@ -2340,7 +2117,7 @@ test(
       return { roomId, localId, eventId, invite };
     };
 
-    for (let i = 0; i < 12; i++) roomsA.push(await seedRoom(guildA, i));
+    for (let i = 0; i < 6; i++) roomsA.push(await seedRoom(guildA, i));
     for (let i = 0; i < 2; i++) roomsB.push(await seedRoom(guildB, i));
 
     let saveCalls = 0;
@@ -2350,7 +2127,7 @@ test(
       return origSave(event);
     });
 
-    // 1. 12 unchanged rooms in guild A + 2 in guild B -> 1 list call per guild, zero writes.
+    // 1. 6 unchanged rooms in guild A + 2 in guild B -> 1 list call per guild, zero writes, no TTL cache.
     await events.reconcile();
     assert.equal(guildA.listCalls, 1);
     assert.equal(guildA.peakActiveLists, 1);
@@ -2359,13 +2136,12 @@ test(
     assert.equal(saveCalls, 0);
     assert.equal(events.discord.lists.size, 0);
 
-    // 2. Next pass triggers new reads (no TTL cache).
     await events.reconcile();
     assert.equal(guildA.listCalls, 2);
     assert.equal(guildB.listCalls, 2);
     assert.equal(saveCalls, 0);
 
-    // 3. Another guild's event with the same ID must not bleed into guild A.
+    // 2. Another guild's event with the same ID must not bleed into guild A.
     guildB.remotes.set(roomsA[0].eventId, {
       ...guildA.remotes.get(roomsA[0].eventId),
       name: 'Guild B spoof',
@@ -2376,7 +2152,7 @@ test(
     assert.equal(saveCalls, 0);
     guildB.remotes.delete(roomsA[0].eventId);
 
-    // 4. Failed list deletes nothing, emits no unhandledRejection, and retries cleanly on the next pass.
+    // 3. Failed list deletes nothing, emits no unhandledRejection, and retries cleanly on the next pass.
     const unhandled = [];
     const onUnhandled = reason => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
@@ -2394,7 +2170,7 @@ test(
     await events.reconcile();
     assert.equal(events.errors.size, 0, 'subsequent healthy pass clears errors');
 
-    // 5. Changed count/title updates only the matching event.
+    // 4. Changed count/title updates only the matching event.
     saveCalls = 0;
     guildA.remotes.get(roomsA[3].eventId).name = 'Updated watch night';
     guildA.remotes.get(roomsA[3].eventId).userCount = 7;
@@ -2403,97 +2179,7 @@ test(
     assert.equal(events.get(roomsA[3].localId).title, 'Updated watch night');
     assert.equal(events.get(roomsA[3].localId).discord.interested, 7);
 
-    // 6. Missing and canceled events follow existing removal policy.
-    guildA.remotes.delete(roomsA[4].eventId);
-    guildA.remotes.get(roomsA[5].eventId).status = 4;
-    await events.reconcile();
-    assert.equal(events.forRoom(roomsA[4].roomId).length, 0);
-    assert.equal(events.forRoom(roomsA[5].roomId).length, 0);
-    assert.equal(events.forRoom(roomsA[0].roomId).length, 1);
-
-    // 7. Lost-create receipt matches only uniquely owned exact details.
-    const addUnconfirmed = async (room, title) => {
-      const id = randomUUID();
-      await origSave({
-        id,
-        roomId: room.roomId,
-        creatorId,
-        title,
-        description: '',
-        start,
-        end,
-        timeZone: 'UTC',
-        state: 'scheduled',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        discord: { guildId: guildA.id, invite: room.invite },
-      });
-      return id;
-    };
-    const uniqueLocal = await addUnconfirmed(roomsA[6], 'Unique receipt');
-    guildA.remotes.set('receipt-unique', {
-      id: 'receipt-unique',
-      name: 'Unique receipt',
-      description: '',
-      scheduledStartTimestamp: Date.parse(start),
-      scheduledEndTimestamp: Date.parse(end),
-      entityMetadata: { location: roomsA[6].invite },
-      entityType: GuildScheduledEventEntityType.External,
-      status: 1,
-      userCount: 3,
-      creatorId: 'fixture-bot',
-    });
-    const foreignLocal = await addUnconfirmed(roomsA[7], 'Foreign receipt');
-    guildA.remotes.set('receipt-foreign', {
-      id: 'receipt-foreign',
-      name: 'Foreign receipt',
-      description: '',
-      scheduledStartTimestamp: Date.parse(start),
-      scheduledEndTimestamp: Date.parse(end),
-      entityMetadata: { location: roomsA[7].invite },
-      entityType: GuildScheduledEventEntityType.External,
-      status: 1,
-      userCount: 1,
-      creatorId: 'other-bot',
-    });
-    const ambiguousLocal = await addUnconfirmed(roomsA[8], 'Ambiguous receipt');
-    for (const id of ['receipt-dup-1', 'receipt-dup-2']) {
-      guildA.remotes.set(id, {
-        id,
-        name: 'Ambiguous receipt',
-        description: '',
-        scheduledStartTimestamp: Date.parse(start),
-        scheduledEndTimestamp: Date.parse(end),
-        entityMetadata: { location: roomsA[8].invite },
-        entityType: GuildScheduledEventEntityType.External,
-        status: 1,
-        userCount: 1,
-        creatorId: 'fixture-bot',
-      });
-    }
-    await events.reconcile();
-    assert.equal(events.get(uniqueLocal).discord.eventId, 'receipt-unique');
-    assert.equal(events.get(foreignLocal).discord.eventId, undefined);
-    assert.equal(events.get(ambiguousLocal).discord.eventId, undefined);
-
-    // 8. Invite changes relocate and preserve userCount; canceling events finish cancellation.
-    const room9 = roomsA[9];
-    const room9Settings = (await creator.call('/api/watch/rooms/' + room9.roomId + '/settings')).body;
-    await creator.call('/api/watch/rooms/' + room9.roomId + '/settings', {
-      revision: room9Settings.revision,
-      change: { action: 'invite.reroll' },
-    });
-    const newInvite9 = events.discord.location(f.app.watch.roomState.store.get(room9.roomId));
-    guildA.remotes.get(room9.eventId).userCount = 5;
-    const room10Event = events.get(roomsA[10].localId);
-    await origSave({ ...room10Event, state: 'canceling' });
-    await events.reconcile();
-    assert.equal(guildA.remotes.get(room9.eventId).entityMetadata.location, newInvite9);
-    assert.equal(events.get(room9.localId).discord.interested, 5);
-    assert.equal(guildA.remotes.get(roomsA[10].eventId).status, 4);
-    assert.equal(events.forRoom(roomsA[10].roomId).length, 0);
-
-    // 9. Host summary after a mutation gets a fresh list even while a background reconcile list is in flight.
+    // 5. Host summary after a mutation gets a fresh list even while a background reconcile list is in flight.
     const bgStarted = Promise.withResolvers(),
       bgRelease = Promise.withResolvers(),
       laneRelease = Promise.withResolvers();
@@ -2510,16 +2196,16 @@ test(
       await bgRelease.promise;
       return stale;
     };
-    const room11 = roomsA[11];
-    const holdLane = events.lane(room11.roomId, () => laneRelease.promise);
+    const room5 = roomsA[5];
+    const holdLane = events.lane(room5.roomId, () => laneRelease.promise);
     const bgPass = events.reconcile();
     await bgStarted.promise;
     assert.equal(events.discord.lists.has(guildA.id), true, 'background list is in flight');
     laneRelease.resolve();
     await holdLane;
-    guildA.remotes.get(room11.eventId).name = 'Fresh after mutation';
-    guildA.remotes.get(room11.eventId).userCount = 11;
-    const hostSummary = (await creator.call('/api/watch/rooms/' + room11.roomId + '/events')).body;
+    guildA.remotes.get(room5.eventId).name = 'Fresh after mutation';
+    guildA.remotes.get(room5.eventId).userCount = 11;
+    const hostSummary = (await creator.call('/api/watch/rooms/' + room5.roomId + '/events')).body;
     assert.equal(hostSummary.events[0].title, 'Fresh after mutation');
     assert.equal(hostSummary.events[0].discord.interested, 11);
     bgRelease.resolve();

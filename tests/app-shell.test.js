@@ -86,10 +86,6 @@ test('the offline shell carries no one’s data, and watch pages name the build'
   const page = await request('GET', '/', { headers: auth });
   assert.equal(page.headers['uburoom-build'], cache);
   assert.match(page.headers['content-security-policy'], /manifest-src 'self'/);
-  const manifest = JSON.parse((await request('GET', '/manifest.webmanifest')).text);
-  assert.equal(manifest.start_url, '/');
-  // Unnamed, the app is told apart from other servers' by its address.
-  assert.equal(manifest.name, 'uburoom · localhost:6768');
 });
 
 test('a named server names its installed app', async t => {

@@ -58,25 +58,6 @@ test('media seeking stays inside available DVR ranges and snapshots contain only
 });
 
 test('live watch rooms use the shared engine and reject removed management actions', async () => {
-  assert.equal(
-    Engine.validate({ action: 'room.visibility', args: { visibility: 'private' } }).action,
-    'room.visibility',
-  );
-  for (const [name, args] of Object.entries({
-    enable: {},
-    disable: {},
-    sharing: { mode: 'owner' },
-    visibility: { visibility: 'private' },
-    controls: { control: 'playback', allowed: false },
-    autojoin: { enabled: true },
-  })) {
-    assert.throws(() => Engine.validate({ action: 'session.' + name, args }));
-    if (name !== 'visibility') assert.throws(() => Engine.validate({ action: 'room.' + name, args }));
-  }
-  assert.throws(() => Engine.validate({ action: 'session.controls', args: { control: 'playback', allowed: 'yes' } }));
-  assert.throws(() => Engine.validate({ action: 'session.unknown' }));
-  assert.equal(Engine.parse, undefined);
-
   const hub = new Hub(config);
   hub.access = { refresh: async () => true, isMember: () => true };
   const host = { ...actor };

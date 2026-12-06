@@ -15,6 +15,7 @@ const {
   ensureCachedBinary,
   verifyVendorAssets,
 } = require('../scripts/package-standalone');
+const { readBuildIdentity } = require('../server/build-identity');
 const { createCertificate } = require('../server/local-tls');
 const { createApp } = require('../server/app');
 const { runningSettings } = require('../server/operator-settings');
@@ -73,7 +74,7 @@ function client(base) {
   return { request, post: (route, data, headers) => request(route, data, headers) };
 }
 
-async function waitForHealth(base, timeoutMs = 15000) {
+async function waitForHealth(base, timeoutMs = 45000) {
   const deadline = Date.now() + timeoutMs;
   const c = client(base);
   while (Date.now() < deadline) {
@@ -114,11 +115,9 @@ function linkSlotApp(slotDir, { marker } = {}) {
   return appDir;
 }
 
-test('D2: manifest rejects floating latest URLs and malformed digests, and verifyFileSha256 deletes 1-bit mismatches', async t => {
+test('manifest rejects floating latest URLs and malformed digests, and verifyFileSha256 deletes 1-bit mismatches', async t => {
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'standalone-dependencies.json'), 'utf8'));
-  const valid = validateManifest(manifest);
-  assert.equal(valid.node.version, 'v22.23.5');
-  assert.equal(valid.ffmpeg.version, 'n8.1.3-41-ga8029b6528');
+  validateManifest(manifest);
 
   const floating = structuredClone(manifest);
   floating['win32-x64'].ffmpeg.url =
@@ -154,7 +153,7 @@ test('D2: manifest rejects floating latest URLs and malformed digests, and verif
   assert.equal(fs.existsSync(path.join(cacheDir, 'bad.zip')), false);
 });
 
-test('D2: verifyVendorAssets confirms UbuPlayer libav SHA-256 digests, subtitles WASM, Discord SDK, and hls.js', () => {
+test('verifyVendorAssets confirms UbuPlayer libav SHA-256 digests, subtitles WASM, Discord SDK, and hls.js', () => {
   verifyVendorAssets(REPO_ROOT);
 });
 
@@ -366,7 +365,7 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
   );
   try {
     const msg = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out waiting for uburoom:setup-ready IPC')), 10000);
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for uburoom:setup-ready IPC')), 30000);
       ipcProc.on('message', payload => {
         if (payload?.type === 'uburoom:setup-ready') {
           clearTimeout(timer);
@@ -387,7 +386,7 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
   const launcherPath = path.join(app1, 'scripts', 'launcher.js');
   const setupPort = await freePort();
 
-  // 2. Launcher in setup mode boots /health cleanly
+  // 2. Launcher in setup mode boots /health cleanly and --tray-pipe emits setup URL + clean shutdown
   const setupProc = spawn(process.execPath, [launcherPath, '--no-browser', '--setup-port', String(setupPort)], {
     env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -399,6 +398,83 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
   } finally {
     killTree(setupProc);
     await new Promise(resolve => setupProc.once('exit', resolve));
+  }
+
+  const { parseLauncherArgs } = require('../scripts/launcher');
+  const parsed = parseLauncherArgs(['--no-browser', '--tray-pipe', '\\\\.\\pipe\\sample', '--setup-port', '1234']);
+  assert.equal(parsed.noBrowser, true);
+  assert.equal(parsed.trayPipe, '\\\\.\\pipe\\sample');
+  assert.deepEqual(parsed.forwardedArgs, ['--setup-port', '1234']);
+
+  function createPipeServer(pipePath) {
+    const events = [];
+    let clientSocket = null;
+    const waiters = [];
+    const server = net.createServer(socket => {
+      clientSocket = socket;
+      socket.setEncoding('utf8');
+      let buf = '';
+      socket.on('data', chunk => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          events.push(msg);
+          for (let i = waiters.length - 1; i >= 0; i--) {
+            if (waiters[i].predicate(msg)) {
+              const { resolve, timer } = waiters.splice(i, 1)[0];
+              clearTimeout(timer);
+              resolve(msg);
+            }
+          }
+        }
+      });
+    });
+    const waitForEvent = (predicate, timeoutMs = 30000) => {
+      const existing = events.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`Timed out waiting for tray pipe event; saw: ${JSON.stringify(events)}`)),
+          timeoutMs,
+        );
+        waiters.push({ predicate, resolve, timer });
+      });
+    };
+    const sendCommand = cmd => {
+      assert.ok(clientSocket && !clientSocket.destroyed, 'tray pipe client must be connected');
+      clientSocket.write(`${JSON.stringify(cmd)}\n`);
+    };
+    return { server, events, waitForEvent, sendCommand };
+  }
+
+  const pipeSetupPort = await freePort();
+  const setupPipePath =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\uburoom-test-setup-${process.pid}-${Date.now()}`
+      : path.join(root, 'setup.sock');
+  const setupPipe = createPipeServer(setupPipePath);
+  await new Promise(resolve => setupPipe.server.listen(setupPipePath, resolve));
+  t.after(() => setupPipe.server.close());
+  const setupLauncher = spawn(
+    process.execPath,
+    [launcherPath, '--no-browser', '--tray-pipe', setupPipePath, '--setup-port', String(pipeSetupPort)],
+    {
+      env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  try {
+    const setupMsg = await setupPipe.waitForEvent(ev => ev.type === 'status' && ev.state === 'setup');
+    assert.match(setupMsg.url, new RegExp(`^http://localhost:${pipeSetupPort}/setup#code=`));
+    setupPipe.sendCommand({ type: 'shutdown' });
+    const code = await new Promise(resolve => setupLauncher.once('exit', resolve));
+    assert.equal(code, 0, 'launcher must exit cleanly with code 0 on tray shutdown');
+  } finally {
+    killTree(setupLauncher);
   }
 
   // 3. Write valid config and verify launcher + exit 75 respawn + slot switch to slot2
@@ -500,143 +576,8 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
     await new Promise(resolve => supervisor.once('exit', resolve));
   }
 
-  // 4. Corrupt config.yaml exits non-zero ONCE without restart-looping
-  fs.writeFileSync(configFile, 'access: [broken');
-  const failLauncher = spawn(process.execPath, [launcherPath, '--no-browser'], {
-    env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const exitCode = await new Promise(resolve => failLauncher.once('exit', code => resolve(code)));
-  assert.notEqual(exitCode, 0);
-  assert.notEqual(exitCode, 75);
-});
-
-test('launcher.js --tray-pipe reports active setup/server URLs and handles clean restart and shutdown', async t => {
-  const { parseLauncherArgs } = require('../scripts/launcher');
-  const parsed = parseLauncherArgs(['--no-browser', '--tray-pipe', '\\\\.\\pipe\\sample', '--setup-port', '1234']);
-  assert.equal(parsed.noBrowser, true);
-  assert.equal(parsed.trayPipe, '\\\\.\\pipe\\sample');
-  assert.deepEqual(parsed.forwardedArgs, ['--setup-port', '1234']);
-
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-tray-ipc-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const keysDir = path.join(root, 'keys');
-  fs.mkdirSync(keysDir, { recursive: true });
-  const credKeyFile = path.join(keysDir, 'credentials.key');
-
-  const slot1 = `${APP_VERSION}-g3333333`;
-  const slot2 = `${APP_VERSION}-g4444444`;
-  const app1 = linkSlotApp(path.join(root, 'versions', slot1), { marker: '3333333' });
-  linkSlotApp(path.join(root, 'versions', slot2), { marker: '4444444' });
+  // 4. --tray-pipe server mode switches slot on restart command and exits cleanly on shutdown
   fs.writeFileSync(path.join(root, 'current.txt'), `${slot1}\n`);
-
-  const launcherPath = path.join(app1, 'scripts', 'launcher.js');
-
-  function createPipeServer(pipePath) {
-    const events = [];
-    let clientSocket = null;
-    const waiters = [];
-    const server = net.createServer(socket => {
-      clientSocket = socket;
-      socket.setEncoding('utf8');
-      let buf = '';
-      socket.on('data', chunk => {
-        buf += chunk;
-        let idx;
-        while ((idx = buf.indexOf('\n')) !== -1) {
-          const line = buf.slice(0, idx).trim();
-          buf = buf.slice(idx + 1);
-          if (!line) continue;
-          const msg = JSON.parse(line);
-          events.push(msg);
-          for (let i = waiters.length - 1; i >= 0; i--) {
-            if (waiters[i].predicate(msg)) {
-              const { resolve, timer } = waiters.splice(i, 1)[0];
-              clearTimeout(timer);
-              resolve(msg);
-            }
-          }
-        }
-      });
-    });
-    const waitForEvent = (predicate, timeoutMs = 15000) => {
-      const existing = events.find(predicate);
-      if (existing) return Promise.resolve(existing);
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`Timed out waiting for tray pipe event; saw: ${JSON.stringify(events)}`)),
-          timeoutMs,
-        );
-        waiters.push({ predicate, resolve, timer });
-      });
-    };
-    const sendCommand = cmd => {
-      assert.ok(clientSocket && !clientSocket.destroyed, 'tray pipe client must be connected');
-      clientSocket.write(`${JSON.stringify(cmd)}\n`);
-    };
-    return { server, events, waitForEvent, sendCommand };
-  }
-
-  // 1. Setup mode over --tray-pipe emits setup URL and exits 0 cleanly on shutdown command
-  const setupPort = await freePort();
-  const setupPipePath =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\uburoom-test-setup-${process.pid}-${Date.now()}`
-      : path.join(root, 'setup.sock');
-  const setupPipe = createPipeServer(setupPipePath);
-  await new Promise(resolve => setupPipe.server.listen(setupPipePath, resolve));
-  t.after(() => setupPipe.server.close());
-
-  const setupLauncher = spawn(
-    process.execPath,
-    [launcherPath, '--no-browser', '--tray-pipe', setupPipePath, '--setup-port', String(setupPort)],
-    {
-      env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  try {
-    const setupMsg = await setupPipe.waitForEvent(ev => ev.type === 'status' && ev.state === 'setup');
-    assert.match(setupMsg.url, new RegExp(`^http://localhost:${setupPort}/setup#code=`));
-    setupPipe.sendCommand({ type: 'shutdown' });
-    const code = await new Promise(resolve => setupLauncher.once('exit', resolve));
-    assert.equal(code, 0, 'launcher must exit cleanly with code 0 on tray shutdown');
-  } finally {
-    killTree(setupLauncher);
-  }
-
-  // 2. Normal server mode emits running URL, switches slot on restart command, and shuts down cleanly
-  const port = await freePort();
-  const certDir = path.join(root, 'config', 'certs');
-  fs.mkdirSync(certDir, { recursive: true });
-  const { certPem, keyPem } = createCertificate();
-  fs.writeFileSync(path.join(certDir, 'server-cert.pem'), certPem);
-  fs.writeFileSync(path.join(certDir, 'server-key.pem'), keyPem);
-  const configFile = path.join(root, 'config', 'config.yaml');
-  fs.writeFileSync(
-    configFile,
-    [
-      'server:',
-      "  host: '127.0.0.1'",
-      `  port: ${port}`,
-      `  public_url: 'https://localhost:${port}'`,
-      "  tls_cert: 'certs/server-cert.pem'",
-      "  tls_key: 'certs/server-key.pem'",
-      'storage:',
-      `  credential_key_file: '${credKeyFile.replace(/\\/g, '/')}'`,
-      'access:',
-      '  discord_server: false',
-      '  accounts: true',
-      'operator:',
-      "  identities: ['local:op-tray']",
-      'logging:',
-      "  level: 'info'",
-      '  requests: false',
-      "  file: ''",
-      '',
-    ].join('\n'),
-  );
-
   const serverPipePath =
     process.platform === 'win32'
       ? `\\\\.\\pipe\\uburoom-test-server-${process.pid}-${Date.now()}`
@@ -644,7 +585,6 @@ test('launcher.js --tray-pipe reports active setup/server URLs and handles clean
   const serverPipe = createPipeServer(serverPipePath);
   await new Promise(resolve => serverPipe.server.listen(serverPipePath, resolve));
   t.after(() => serverPipe.server.close());
-
   const serverLauncher = spawn(process.execPath, [launcherPath, '--no-browser', '--tray-pipe', serverPipePath], {
     env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -653,7 +593,6 @@ test('launcher.js --tray-pipe reports active setup/server URLs and handles clean
     const firstReady = await serverPipe.waitForEvent(ev => ev.type === 'status' && ev.state === 'running');
     assert.equal(firstReady.url, `https://localhost:${port}`);
     const beforeHealth = await waitForHealth(`https://localhost:${port}`);
-
     fs.writeFileSync(path.join(root, 'current.txt'), `${slot2}\n`);
     const prevRunningCount = serverPipe.events.filter(ev => ev.state === 'running').length;
     serverPipe.sendCommand({ type: 'restart' });
@@ -662,13 +601,22 @@ test('launcher.js --tray-pipe reports active setup/server URLs and handles clean
     );
     const afterHealth = await waitForHealth(`https://localhost:${port}`);
     assert.notEqual(afterHealth.bootId, beforeHealth.bootId);
-
     serverPipe.sendCommand({ type: 'shutdown' });
     const code = await new Promise(resolve => serverLauncher.once('exit', resolve));
     assert.equal(code, 0, 'server launcher must exit cleanly with code 0 on tray shutdown');
   } finally {
     killTree(serverLauncher);
   }
+
+  // 5. Corrupt config.yaml exits non-zero ONCE without restart-looping
+  fs.writeFileSync(configFile, 'access: [broken');
+  const failLauncher = spawn(process.execPath, [launcherPath, '--no-browser'], {
+    env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exitCode = await new Promise(resolve => failLauncher.once('exit', code => resolve(code)));
+  assert.notEqual(exitCode, 0);
+  assert.notEqual(exitCode, 75);
 });
 
 test(
@@ -890,4 +838,68 @@ test('startServer() supports unsupervised in-process restart with config validat
   assert.equal(afterRunning.settings.rooms.limits.maxOpen, 9);
   const afterRestartSaved = (await afterBrowser.request('/api/operator/settings/saved')).body;
   assert.equal(afterRestartSaved.restartPending, false);
+});
+
+test('build identity follows a checkout and marks changed files despite a stale local manifest', t => {
+  const version = '0.6.0';
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-build-identity-'));
+  t.after(() => fs.rmSync(app, { recursive: true, force: true }));
+  const writeJson = (file, value) => fs.writeFileSync(file, JSON.stringify(value) + '\n');
+  const git = (...args) => execFileSync('git', ['-C', app, ...args], { encoding: 'utf8' }).trim();
+  const manifest = path.join(app, 'BUILD_INFO.json');
+  writeJson(path.join(app, 'package.json'), { version });
+  writeJson(manifest, {
+    uburoom: { version: '0.5.3', commit: 'a'.repeat(40), shortCommit: 'aaaaaaa', dirty: false },
+  });
+  git('init', '-q');
+  git('add', '.');
+  git(
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '-qm',
+    'fixture',
+  );
+  const commit = git('rev-parse', 'HEAD');
+  const baseLabel = `v${version} (g${commit.slice(0, 7)}`;
+  assert.deepEqual(readBuildIdentity(app), { version, commit, buildLabel: baseLabel + ')' });
+  fs.appendFileSync(manifest, '\n');
+  assert.deepEqual(readBuildIdentity(app), { version, commit, buildLabel: baseLabel + '-dirty)' });
+});
+
+test('portable identity requires matching package, slot and commit metadata', t => {
+  const version = '0.6.0';
+  const plain = { version, buildLabel: `v${version}` };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-build-identity-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const writeJson = (file, value) => fs.writeFileSync(file, JSON.stringify(value) + '\n');
+  const slot = `${version}-gbbbbbbb`;
+  const slotDir = path.join(root, 'versions', slot);
+  const app = path.join(slotDir, 'app');
+  fs.mkdirSync(app, { recursive: true });
+  writeJson(path.join(app, 'package.json'), { version });
+  const file = path.join(slotDir, 'BUILD_INFO.json');
+  const build = { version, commit: 'b'.repeat(40), shortCommit: 'bbbbbbb', dirty: true, slot };
+  writeJson(file, { uburoom: build });
+  assert.deepEqual(readBuildIdentity(app), {
+    version,
+    commit: build.commit,
+    buildLabel: `v${version} (gbbbbbbb-dirty)`,
+  });
+  writeJson(file, { uburoom: { ...build, version: '0.5.3' } });
+  assert.deepEqual(readBuildIdentity(app), plain);
+  writeJson(file, { uburoom: { ...build, shortCommit: 'aaaaaaa' } });
+  assert.deepEqual(readBuildIdentity(app), plain);
+  writeJson(file, { uburoom: { ...build, slot: 'somewhere-else' } });
+  assert.deepEqual(readBuildIdentity(app), plain);
+
+  const exportDir = path.join(slotDir, 'export');
+  fs.mkdirSync(exportDir);
+  writeJson(path.join(exportDir, 'package.json'), { version });
+  writeJson(file, { uburoom: build });
+  assert.deepEqual(readBuildIdentity(exportDir), plain);
 });

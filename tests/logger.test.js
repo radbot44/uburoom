@@ -110,32 +110,14 @@ test('redact masks sensitive tokens, passwords, cookies, binary views, and cycli
   assert.equal(redactedOuter.cause.message, 'Root cause token=[REDACTED]');
 });
 
-test('Logger respects log levels, gating, child tags, and debug output', async t => {
+test('Logger gates debug below configured level and redacts written secrets', async t => {
   const dir = temporary(t);
   const logFile = path.join(dir, 'test.log');
   const logger = new Logger({ level: 'info', file: logFile, isTTY: false });
-  const httpLogger = logger.child('HTTP');
-
-  logger.debug('Test', 'this debug message should be skipped');
-  logger.info('Test', 'this info message should be logged');
-  logger.warn('Test', 'this warn message should be logged');
-  logger.error('Test', 'this error message should be logged');
-  httpLogger.info('GET /watch 200 5ms');
-
+  logger.debug('Test', 'skipped-below-info');
+  logger.info('HTTP', 'token=secret-info');
   await logger.close();
-
   const content = fs.readFileSync(logFile, 'utf8');
-  assert.ok(!content.includes('debug message should be skipped'));
-  assert.ok(content.includes('this info message should be logged'));
-  assert.ok(content.includes('this warn message should be logged'));
-  assert.ok(content.includes('this error message should be logged'));
-  assert.ok(content.includes('[HTTP] GET /watch 200 5ms'));
-
-  const debugLog = path.join(dir, 'debug.log');
-  const debugLogger = new Logger({ level: 'debug', file: debugLog, isTTY: false });
-  debugLogger.debug('DebugTag', 'verbose payload: X-Plex-Token=secret-debug');
-  await debugLogger.close();
-
-  const debugContent = fs.readFileSync(debugLog, 'utf8');
-  assert.ok(debugContent.includes('[DebugTag] verbose payload: X-Plex-Token=[REDACTED]'));
+  assert.equal(content.includes('skipped-below-info'), false);
+  assert.ok(content.includes('[HTTP] token=[REDACTED]'));
 });

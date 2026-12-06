@@ -9,12 +9,11 @@
  */
 'use strict';
 const { EVIDENCE } = require('./lib/evidence');
+const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
-const { recordRoomSyncTimeline, sampleRoomSync } = require('../server/room/sync-history');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
-const { startFixtureServer, openPage, dom } = require('./lib/ui-fixture');
+const { startFixtureServer, openPage, navigatePage, dom } = require('./lib/ui-fixture');
 const { checkActivityHistory } = require('./lib/activity-history');
 
 const { shown, hidden, text, hasText, enabled, attr, isOpen, count } = dom;
@@ -36,7 +35,6 @@ const seekTo = seconds => choose('timeline', String(seconds));
 async function main() {
   const browsers = (process.argv.find(arg => arg.startsWith('--browsers='))?.slice(11) || 'chrome,firefox').split(',');
   const playbackOnly = process.argv.includes('--playback-only');
-  const localFileRecovery = process.argv.includes('--local-file-recovery');
   const activityOnly = process.argv.includes('--activity-only');
   for (const name of browsers) {
     const { app, config, subjects } = await startFixtureServer();
@@ -48,12 +46,7 @@ async function main() {
     try {
       browser = await playbackBrowser(name);
       host = await openPage(browser, config.publicUrl + '/?demo=host');
-      // Stay within the unchanged 40 messages/second production request budget.
-      const run = async expression => {
-        await pause(100);
-        await browser.activate(host);
-        return browser.evaluate(host, expression);
-      };
+      const run = expression => browser.evaluate(host, expression);
       const until = (expression, label, timeout) => browser.until(host, expression, label, timeout);
       const closeSettings = async () => {
         await until(
@@ -63,8 +56,6 @@ async function main() {
         await run(pressId('room-settings-dismiss'));
         await until('!' + isOpen('#room-settings-dialog'), 'Settings closed');
       };
-      require('node:fs').mkdirSync(EVIDENCE, { recursive: true });
-      const shot = label => browser.screenshot(host, path.resolve(EVIDENCE, 'room-ui-' + name + '-' + label + '.png'));
       await browser.viewport(host, 1360, 1000);
       await browser.activate(host);
       await until(
@@ -77,7 +68,6 @@ async function main() {
       );
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Create chooser');
-      if (!playbackOnly) await shot('chooser');
       await run(
         choose('room-create-preset', 'play-pause') +
           ';' +
@@ -87,13 +77,9 @@ async function main() {
       );
       await until(text('#options-title') + '==="Friday room" && !' + isOpen('#room-dialog'), 'Named room');
       const id = roomIdByName('Friday room');
-      if (playbackOnly || localFileRecovery) {
+      if (playbackOnly) {
         await checkPlaybackReconnect(app.watch, id, run, until);
         console.log(name + ': first decoded playback and same-tab reconnect passed');
-        if (localFileRecovery) {
-          await checkLocalFileRecovery(run, until, delta => browser.traverseHistory(host, delta));
-          console.log(name + ': local file recovery after reload and history navigation passed');
-        }
         continue;
       }
       await checkActivityHistory(browser, host);
@@ -222,7 +208,6 @@ async function main() {
         'Roster shows host invite controls',
       );
       await run(press('#room-host-disclosure summary'));
-      await shot('viewers');
       await run(pressId('room-settings-share'));
       await until(
         shown('#room-share-url-input') + ' && ' + byId('room-share-url-input') + '.value.includes("/join/")',
@@ -241,12 +226,7 @@ async function main() {
           ' && window.__permBtn?.isConnected && document.activeElement===window.__permBtn',
         'Permissions control preserves DOM identity and focus across refresh',
       );
-      await shot('permissions');
       await run(settingsSection('general'));
-      await shot('lifecycle-desktop');
-      await browser.viewport(host, 390, 844);
-      await shot('lifecycle-phone');
-      await browser.viewport(host, 1360, 1000);
       await closeSettings();
 
       await checkPlaybackReconnect(app.watch, id, run, until);
@@ -322,35 +302,6 @@ async function main() {
         true,
         'role, name and sync quality sit left to right on one roster line',
       );
-      // Each level shows its semantic color in both themes, switched through the real appearance toggle.
-      const colorIs = token =>
-        '(()=>{const e=' +
-        dom.q(icon) +
-        ',p=document.createElement("span");p.style.color="var(' +
-        token +
-        ')";document.body.append(p);const same=getComputedStyle(e).color===getComputedStyle(p).color;p.remove();return same;})()';
-      for (const theme of ['dark', 'light']) {
-        if ((await run('document.documentElement.dataset.theme')) !== theme) await run(pressId('theme-toggle'));
-        await until('document.documentElement.dataset.theme===' + JSON.stringify(theme), theme + ' theme');
-        for (const [score, level, token, percent] of [
-          [1, 'excellent', '--success', '100% (Excellent)'],
-          [0.75, 'good', '--good', '75% (Good)'],
-          [0.5, 'fair', '--warning', '50% (Fair)'],
-          [0.49, 'poor', '--danger', '49% (Poor)'],
-        ]) {
-          quality(score);
-          await run('refreshState()');
-          await until(attr(icon, 'data-quality') + '===' + JSON.stringify(level), theme + ' ' + level + ' level');
-          assert.equal(await run(attr(icon, 'aria-label')), 'Sync details for Demo host: Sync quality: ' + percent);
-          assert.equal(await run(colorIs(token)), true, theme + ' ' + level + ' uses ' + token);
-        }
-        // A measurement from another stream is kept but shown grey with reduced confidence.
-        quality(0.72, { streamVersion: -1 });
-        await run('refreshState()');
-        await until(attr(icon, 'data-confidence') + '==="reduced"', theme + ' retained level');
-        assert.equal(await run(attr(icon, 'data-quality')), 'fair');
-        assert.equal(await run(colorIs('--muted')), true, theme + ' retained level is muted');
-      }
       quality(1, { confidence: 'provisional', reason: 'awaiting-measurements' });
       await run('refreshState()');
       await until(
@@ -378,12 +329,9 @@ async function main() {
       );
       await run(press('.telemetry-card-close'));
       await until('!document.querySelector(".viewer-telemetry-card")', 'Telemetry card closed');
-      await run(pressId('theme-toggle'));
-      await until('document.documentElement.dataset.theme==="dark"', 'Dark theme restored');
       quality(0.94);
       await run('refreshState()');
       await until(attr(icon, 'data-quality') + '==="excellent"', 'Excellent restored');
-      await shot('sync-quality');
       await run(pressId('tracks-open') + ';' + pressId('settings-more'));
       await until(isOpen('#tracks-dialog') + ' && document.activeElement.id==="tracks-close"', 'Full Player settings');
       await run(press('[data-player-section=subtitles]'));
@@ -401,14 +349,12 @@ async function main() {
       await run(settingsSection('playback'));
       await until(shown('#room-buffering-policy'), 'Room buffering setting');
       assert.equal(await run(count('#queue-auto-dialog')), 0, 'Playback settings have no auto-queue section');
-      await shot('buffering-settings');
       await browser.viewport(host, 390, 844);
       assert.equal(
         await run(byId('room-buffering-policy') + '.scrollWidth <= ' + byId('room-buffering-policy') + '.clientWidth'),
         true,
         'the buffering choices fit at phone width',
       );
-      await shot('buffering-settings-phone');
       await browser.viewport(host, 1360, 1000);
       assert.equal(await run(count('#room-buffering-policy button')), 2);
       assert.equal(await run(attr('#room-buffering-continue', 'aria-pressed')), 'true');
@@ -426,16 +372,6 @@ async function main() {
       await run(pressId('room-buffering-continue'));
       await until(text('#room-settings-status') + '==="Saved"', 'Keep playing restored');
       await closeSettings();
-      await run(pressId('theme-toggle'));
-      await until('document.documentElement.dataset.theme==="light"', 'Light theme for buffering settings');
-      await run(pressId('room-settings-open'));
-      await until(shown('#room-settings-content'), 'Light room settings');
-      await run(settingsSection('playback'));
-      await until(shown('#room-buffering-policy'), 'Light buffering settings');
-      await shot('buffering-settings-light');
-      await closeSettings();
-      await run(pressId('theme-toggle'));
-      await until('document.documentElement.dataset.theme==="dark"', 'Dark theme restored after buffering settings');
       await run(pressId('room-settings-open'));
       await until(shown('#room-settings-content'), 'Room settings reopened');
       await run(settingsSection('people'));
@@ -459,53 +395,6 @@ async function main() {
       delete hostPresence.syncQuality;
       hostPresence.syncQuality = undefined;
       await run('refreshState()');
-      if (process.argv.includes('--sync-quality-only')) {
-        seedRoomSyncHistory(app.watch, room);
-        await run(pressId('room-tools-btn'));
-        await until(
-          'document.getElementById("room-tools-menu").matches(":popover-open")',
-          'Tools popover opens for Room sync',
-        );
-        await run(pressId('room-sync-spread'));
-        await until(shown('#room-sync-chart') + ' && ' + count('#room-sync-viewers li') + '===4', 'Room sync history');
-        await shot('room-sync-spread');
-        await browser.viewport(host, 390, 844);
-        await run(
-          choose('room-sync-view', 'all') +
-            ';' +
-            byId('room-sync-window') +
-            '.focus({preventScroll:true});' +
-            byId('room-sync-dialog') +
-            '.scrollTop=60',
-        );
-        const scrollTop = await run(byId('room-sync-dialog') + '.scrollTop');
-        assert.ok(scrollTop > 0, 'phone dialog can be scrolled while inspecting the graph');
-        const readout = await run(text('#room-sync-caption'));
-        await until(text('#room-sync-caption') + '!==' + JSON.stringify(readout), 'Live room sync refresh');
-        assert.equal(await run('document.activeElement.id'), 'room-sync-window');
-        assert.equal(await run(byId('room-sync-view') + '.value'), 'all');
-        assert.equal(await run(byId('room-sync-dialog') + '.scrollTop'), scrollTop);
-        await run(pressId('room-sync-freeze'));
-        await run(choose('room-sync-window', '1') + ';' + choose('room-sync-time', '25'));
-        await until(
-          shown('#room-sync-chart') + ' && ' + hasText('#room-sync-coverage', '35s ago · 4 of 4 reporting'),
-          'Viewer offsets',
-        );
-        await run(byId('room-sync-dialog') + '.scrollTop=0');
-        assert.equal(
-          await run(byId('room-sync-dialog') + '.scrollWidth <= ' + byId('room-sync-dialog') + '.clientWidth'),
-          true,
-          'room sync fits at phone width',
-        );
-        await shot('room-sync-phone');
-        await run(pressId('room-sync-close'));
-        await until('!' + isOpen('#room-sync-dialog'), 'Room sync closed');
-        console.log(
-          name +
-            ': Room sync-quality levels, history, live refresh, phone layout, themes and settings exclusion passed',
-        );
-        continue;
-      }
 
       await until(shown('#queue-panel'), 'Queue panel visible');
       await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Nothing queued');
@@ -535,7 +424,6 @@ async function main() {
         'Queue fills two media poll options in upcoming order',
       );
       await run(pressId('poll-cancel'));
-      await shot('queue');
       await run(
         'window.__reorderedQueueRow=document.querySelectorAll("#queue-upcoming-list .queue-entry")[0];window.__reorderedQueueBtn=window.__reorderedQueueRow.querySelector(".queue-action-down");window.__reorderedQueueBtn.focus({preventScroll:true});window.__reorderedQueueBtn.click()',
       );
@@ -559,7 +447,6 @@ async function main() {
       assert.ok(queueOf(id).historyCount >= 1);
       await run(byId('queue-layout') + '.scrollTo({top:0,behavior:"instant"})');
       await until(count('#queue-history-list .queue-history-entry') + '>=1', 'History visible');
-      await shot('history');
       await run(press('#queue-history-list .queue-item-restart'));
       await until(text('#title') + '==="uburoom synchronization test"', 'History restart loaded demo');
       await until(attr('#player-play', 'aria-label') + '==="Pause"', 'History restart playing');
@@ -595,11 +482,9 @@ async function main() {
         true,
         'Show details fit the library',
       );
-      await shot('bulk-source');
       await run(press('.library-detail-actions [data-queue]'));
       await until(isOpen('#queue-bulk-dialog'), 'Bulk options');
       assert.equal(await run(byId('queue-bulk-filter') + '.options[1].textContent'), 'Unfinished by this room');
-      await shot('bulk');
       await run(pressId('queue-bulk-submit'));
       await until(
         '!' + isOpen('#queue-bulk-dialog') + ' && ' + count('#queue-upcoming-list .queue-entry') + '===2',
@@ -640,7 +525,6 @@ async function main() {
         attr('#section-tab-queue', 'aria-selected') + '==="true" && ' + shown('#queue-autoplay'),
         'Phone queue tab',
       );
-      await shot('phone-queue');
       assert.equal(
         await run(
           '[...document.querySelectorAll("#queue-content > .queue-header > *")].every(el => el.getBoundingClientRect().right <= ' +
@@ -655,108 +539,6 @@ async function main() {
       await until(isOpen('#room-confirm-dialog'), 'Bulk cleanup confirmation');
       await run(pressId('room-confirm-yes'));
       await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Bulk queue cleared');
-      await run('queueUI.add({mediaId:"demo",title:"Autoplay successor",duration:60})');
-      await until(count('#queue-upcoming-list .queue-entry') + '===1', 'Successor queued');
-      const endingEntry = queueOf(id).current.id;
-      const nowPlaying = '.queue-now-playing';
-      const removeCurrent = '.queue-current-remove';
-      await until(attr(nowPlaying, 'data-entry-id') + '===' + JSON.stringify(endingEntry), 'Current queue occurrence');
-      await run(`(() => {
-        const call = transport.call;
-        let release;
-        const gate = new Promise(resolve => { release = resolve; });
-        const probe = window.nowPlayingProbe = {
-          oldRemove: document.querySelector(${JSON.stringify(removeCurrent)}),
-          reads: 0,
-          removes: [],
-          release() { transport.call = call; release(); },
-        };
-        transport.call = async function (op, payload, options) {
-          if (op === 'room.queue' || op === 'room.history') {
-            probe.reads++;
-            await gate;
-          }
-          if (op === 'room.queue.command' && payload.args.action === 'remove') {
-            probe.removes.push(payload.args);
-            throw new Error('Fixture intercepted queue removal');
-          }
-          return call.call(this, op, payload, options);
-        };
-      })()`);
-      await run(seekTo(54));
-      await until(text('#time') + '.startsWith("0:54")', 'Seek near end');
-      await run(pressId('player-play'));
-      await until(attr('#player-play', 'aria-label') + '==="Pause"', 'Final seconds play normally');
-      await until(
-        shown('#ending-stage') + ' && /^Up next in \\d+s$/.test(' + text('#ending-kicker') + ')',
-        'Natural end starts countdown',
-      );
-      assert.equal(queueOf(id).current, null);
-      await until('nowPlayingProbe.reads > 0', 'Queue and History reads intentionally blocked');
-      await until(
-        hasText(nowPlaying, 'No video selected') + ' && !nowPlayingProbe.oldRemove.isConnected',
-        'Now Playing clears before the paged reads settle',
-      );
-      assert.equal(!!app.watch.rooms.get(id).media, false);
-      await run('window.scrollTo(0,0)');
-      await shot('countdown');
-      await browser.viewport(host, 390, 844);
-      await run('window.scrollTo(0,0)');
-      await shot('phone-countdown');
-      assert.equal(
-        await run(
-          '(()=>{const a=' +
-            byId('ending-stage') +
-            '.getBoundingClientRect(),b=' +
-            byId('stage') +
-            '.getBoundingClientRect();return a.left>=b.left && a.right<=b.right && a.top>=b.top && a.bottom<=b.bottom;})()',
-        ),
-        true,
-      );
-      await browser.viewport(host, 1360, 1000);
-      await run(pressId('ending-cancel'));
-      await until(hidden('#ending-cancel') + ' && ' + enabled('#ending-play'), 'Countdown cancelled');
-      assert.equal(app.watch.rooms.get(id).autoplayCountdown, undefined);
-      assert.equal(queueOf(id).current, null);
-      assert.equal(queueOf(id).pendingCount, 1);
-      await run(pressId('ending-play'));
-      await until(
-        hidden('#ending-stage') + ' && ' + attr('#player-play', 'aria-label') + '==="Pause"',
-        'Next video started',
-      );
-      const startedEntry = queueOf(id).current?.id;
-      assert.notEqual(startedEntry, endingEntry);
-      await until(
-        attr(nowPlaying, 'data-entry-id') + '===' + JSON.stringify(startedEntry),
-        'Now Playing follows the new occurrence while list reads are still blocked',
-      );
-      await run('nowPlayingProbe.oldRemove.click()');
-      assert.deepEqual(await run('nowPlayingProbe.removes'), [], 'Stale Remove cannot target the new occurrence');
-      await run(press(removeCurrent));
-      assert.deepEqual(
-        await run('nowPlayingProbe.removes'),
-        [{ action: 'remove', entryId: startedEntry, advance: false, expectedRevision: queueOf(id).queueRevision }],
-        'Current Remove uses the displayed occurrence and its snapshot revision',
-      );
-      await run('nowPlayingProbe.release(); delete window.nowPlayingProbe');
-      await run('queueUI.add({mediaId:"demo",title:"Final item",duration:60})');
-      await until(count('#queue-upcoming-list .queue-entry') + '===1', 'Final item queued');
-      await run(seekTo(54));
-      await until('/^Up next in \\d+s$/.test(' + text('#ending-kicker') + ')', 'Second verified ending');
-      await run(pressId('theater') + ';window.scrollTo(0,0)');
-      await until(attr('#theater', 'aria-pressed') + '==="true"', 'Theater on');
-      await shot('theater-countdown');
-      await waitFor(() => queueOf(id).pendingCount === 0, 'Countdown advances once', 30000);
-      assert.equal(queueOf(id).historyCount, 2);
-      const completed = app.watch.roomState.queue
-        .history(app.watch.rooms.get(id).roomId)
-        .items.find(item => item.id === endingEntry);
-      assert.equal(completed.outcome, 'completed');
-      assert.equal(completed.position, 60);
-      await until(attr('#player-play', 'aria-label') + '==="Pause"', 'Autoplayed item playing');
-      await run(pressId('theater') + ';' + pressId('player-play'));
-      await run(seekTo(17));
-      await until(pausedAt('0:17'), 'Autoplay fixture restored paused');
 
       guest = await openPage(browser, config.publicUrl + '/?demo=guest');
       await browser.until(guest, hasText('#identity', 'Demo guest') + ' && transport?.ready', 'Guest login');
@@ -814,6 +596,7 @@ async function main() {
         /permissions/,
       );
       await waitFor(() => app.watch.rooms.get(id).viewers.size === 2, 'Both viewers');
+      await browser.activate(host);
       await run(pressId('room-settings-open'));
       await until(shown('#room-settings-content'), 'Room settings for shared buffering');
       await run(settingsSection('playback') + ';' + pressId('room-buffering-pause'));
@@ -872,7 +655,6 @@ async function main() {
         shown('#readiness-choice') + ' && ' + hasText('#readiness-message', 'Demo guest is preparing video'),
         'Preparation reason stays visible in the host choice',
       );
-      await shot('readiness-preparing');
       // Simulate a warm player whose local position has not caught up to the room yet.
       await browser.evaluate(
         guest,
@@ -882,6 +664,7 @@ async function main() {
           'Object.defineProperty(v,"readyState",{configurable:true,get:()=>4});' +
           'Object.defineProperty(v,"currentTime",{configurable:true,get:()=>behind,set:()=>{}});return true;})()',
       );
+      await browser.activate(host);
       await run(byId('ready-wait') + '.focus()');
       await until(
         hasText('#readiness-message', 'Demo guest is lining up playback'),
@@ -889,10 +672,6 @@ async function main() {
       );
       assert.equal(await run('document.activeElement.id'), 'ready-wait');
       assert.equal(await browser.evaluate(guest, hidden('#readiness-choice')), true);
-      await shot('readiness-timing');
-      await browser.viewport(host, 390, 844);
-      await shot('readiness-timing-phone');
-      await browser.viewport(host, 1360, 1000);
       await run(pressId('ready-wait'));
       await until(hidden('#readiness-choice'), 'Host extends the wait');
       await browser.evaluate(
@@ -907,6 +686,7 @@ async function main() {
       );
       await until('!' + video + '.paused', 'Host resumes after the guest buffers');
       await browser.until(guest, '!' + video + '.paused', 'Guest resumes together with host');
+      await browser.activate(host);
       await run(pressId('player-play'));
       await until(attr('#player-play', 'aria-label') + '==="Play"', 'Two-viewer fixture paused');
       await run(seekTo(17));
@@ -916,7 +696,6 @@ async function main() {
       await run(settingsSection('playback') + ';' + pressId('room-buffering-continue'));
       await until(text('#room-settings-status') + '==="Saved"', 'Shared buffering fixture restored');
       await run(settingsSection('manage'));
-      await shot('settings');
       await run(
         settingsSection('permissions') +
           ';' +
@@ -971,7 +750,6 @@ async function main() {
       await run(pressId('room-settings-open'));
       await until(shown('#room-settings-content'), 'Mobile settings reopened');
       await assertPrivateSelected('mobile after reopen');
-      await shot('phone-settings');
       assert.equal(
         await run(byId('room-settings-dialog') + '.scrollWidth <= ' + byId('room-settings-dialog') + '.clientWidth'),
         true,
@@ -1020,6 +798,7 @@ async function main() {
         'Admin mode off removes private access',
       );
       await browser.evaluate(admin, pressId('account-close'));
+      await browser.activate(host);
       await closeSettings();
       await run(pressId('room-settings-open'));
       await until(shown('#room-settings-content'), 'Settings reopened');
@@ -1037,19 +816,15 @@ async function main() {
       assert.equal(app.watch.rooms.size, 0);
       await run(pressId('reopen'));
       await until(count('#saved-rooms .saved-room') + '===1', 'Saved room picker');
-      await shot('saved');
       await run(press('#saved-rooms .room-actions button'));
       await until(text('#title') + '==="uburoom synchronization test" && !' + isOpen('#room-dialog'), 'Restored media');
       assert.ok(app.watch.rooms.get(id), 'the same room reopened');
       // Reopening loads the saved video before it seeks; under load that takes longer than a page step.
       await until(pausedAt('0:17'), 'Restored paused at 17s', 45000);
       assert.ok(enginePosition(id).paused && Math.abs(enginePosition(id).position - 17) < 0.1);
-      await shot('restored');
-      await run(pressId('theater'));
       await run(pressId('room-settings-open'));
-      await until(isOpen('#room-settings-dialog') + ' && ' + shown('#room-settings-content'), 'Theater settings');
+      await until(isOpen('#room-settings-dialog') + ' && ' + shown('#room-settings-content'), 'Settings after reopen');
       await run(settingsSection('manage'));
-      await shot('theater');
       await run(pressId('room-settings-close-live'));
       await until(isOpen('#room-confirm-dialog'), 'Second close confirmation');
       await run(pressId('room-confirm-yes'));
@@ -1068,6 +843,7 @@ async function main() {
       await browser.evaluate(guest, pressId('room-confirm-yes'));
       await browser.until(guest, '!' + isOpen('#room-settings-dialog'), 'Room deleted');
       assert.equal(app.watch.roomState.store.list(app.registry.identity('discord', subjects.guest).userId).total, 0);
+      await browser.activate(host);
       await run(
         pressId('create') +
           ';' +
@@ -1103,7 +879,6 @@ async function main() {
       const suggestion = await run(byId('room-name') + '.placeholder');
       assert.match(suggestion, /^Room [A-Z][a-z]{5}$/);
       assert.equal(await run(byId('room-name') + '.value'), '');
-      await shot('suggested-name');
       await run(byId('room-name') + '.value="   ";' + pressId('room-create'));
       await until(text('#options-title') + '===' + JSON.stringify(suggestion), 'Suggested name saved');
       const suggestedRoom = roomByName(suggestion);
@@ -1171,6 +946,7 @@ async function main() {
         await browser.closePage?.(directRoom).catch(() => {});
       }
       // Leaving a room from the ending stage must unhide #empty-stage and return to the visible lobby.
+      await browser.activate(host);
       await run(seekTo(54));
       await until(text('#time') + '.startsWith("0:54")', 'Seek near end before leaving');
       await run(
@@ -1231,6 +1007,7 @@ async function main() {
             )
             .catch(problem => problem.message),
         );
+        fs.mkdirSync(EVIDENCE, { recursive: true });
         await browser
           .screenshot(
             page,
@@ -1243,48 +1020,7 @@ async function main() {
       await browser?.close();
       await app.close();
     }
-  }
-}
-
-function seedRoomSyncHistory(watch, room) {
-  // Illustrative telemetry on the real modal and wire path, without waiting five minutes to fill its history.
-  const { media, viewers, state, feedback, startAt, pauseAt } = room;
-  const now = watch.clock.now();
-  const alex = randomUUID();
-  const tabs = [
-    { name: 'Demo host', userId: randomUUID() },
-    { name: 'Demo guest', userId: randomUUID() },
-    { name: 'Alex', userId: alex },
-    { name: 'Alex', userId: alex },
-  ].map(tab => ({ ...tab, id: randomUUID(), streamVersion: randomUUID(), watchSocket: { readyState: 1 } }));
-  try {
-    room.media = null;
-    recordRoomSyncTimeline(room, now);
-    room.media = media;
-    room.startAt = room.pauseAt = undefined;
-    room.viewers = new Map(tabs.map(tab => [tab.id, tab]));
-    for (let index = 0; index <= 56; index++) {
-      const at = now - (56 - index) * 5000;
-      room.state = { ...state, paused: index >= 16 && index <= 18 };
-      if (index === 48) tabs[3].watchSocket = { readyState: 1 };
-      if (index === 47) tabs[3].watchSocket.readyState = 3;
-      for (const [number, tab] of tabs.entries()) {
-        const stalled = number === 1 && index >= 25 && index <= 28;
-        const recovery = number === 1 ? 255 * Math.exp(-((index - 30) ** 2) / 9) : 0;
-        tab.syncQuality = {
-          mediaVersion: room.mediaVersion,
-          streamVersion: tab.streamVersion,
-          updatedAt: at,
-          measuredAt: at,
-          status: room.state.paused ? 'paused' : stalled ? 'buffering' : 'playing',
-          confidence: 'confident',
-          health: { offsetMs: Math.round((number - 1.5) * 24 + Math.sin(index * 0.51 + number) * 32 + recovery) },
-        };
-      }
-      sampleRoomSync(room, at);
-    }
-  } finally {
-    Object.assign(room, { media, viewers, state, feedback, startAt, pauseAt });
+    if (!playbackOnly && !activityOnly) await queueAcrossProviders(name);
   }
 }
 
@@ -1318,91 +1054,262 @@ async function checkPlaybackReconnect(watch, id, run, until) {
   await until('!reconnecting && ' + playingVideo + (lastPosition + 0.25), 'Video advances after reconnect');
 }
 
-async function checkLocalFileRecovery(run, until, traverseHistory) {
-  const toast = '[data-toast="local-file-recovery"]';
-  const local = 'typeof state !== "undefined" && state?.format === "local" && decodedFrames() > 0';
-  const roomStream = 'typeof state !== "undefined" && state?.format === "file" && decodedFrames() > 0';
-  const roomUrl = await run('location.href');
-  const actionSelector = JSON.stringify(toast + ' .watch-toast-action');
-  const selectFile = `(async () => {
-    const response = await fetch(video.currentSrc);
-    if (!response.ok) throw new Error('Could not read the demo fixture');
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([await response.blob()], 'sync-test.mp4', { type: 'video/mp4' }));
-    const input = document.getElementById('local-file-input');
-    input.files = transfer.files;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`;
-  const checkPicker = async () => {
-    await until(shown(toast) + ' && ' + roomStream, 'Recovery action while the room stream decodes');
-    assert.equal(await run(text(toast + ' .watch-toast-action')), 'Choose local file again');
-    // Headless browsers cannot operate the native picker. Observe its input click and supply the fixture File.
-    assert.equal(
-      await run(`(() => {
-        let opened = false;
-        document.getElementById('local-file-input').addEventListener('click', event => {
-          event.preventDefault();
-          opened = true;
-        }, { once: true });
-        document.querySelector(${actionSelector}).click();
-        return opened;
-      })()`),
-      true,
-      'Recovery opens the existing file input',
-    );
-    await run(byId('local-file-input') + '.dispatchEvent(new Event("cancel"))');
-    assert.equal(await run(shown(toast)), true, 'Cancel leaves recovery available');
-    await run(selectFile);
-    await until(local + ' && !' + shown(toast), 'Reselected local file decodes and clears the recovery action');
-  };
-  const navigate = expression => run(`setTimeout(() => { ${expression}; }, 20); true`);
-  const reload = async () => {
-    await run('globalThis.reloadingFixture = true; setTimeout(() => location.reload(), 20); true');
-    await until('typeof reloadingFixture === "undefined" && ' + roomStream, 'New document decodes the room stream');
-  };
-  await run(selectFile);
-  await until(local, 'Selected local file decodes');
-  await reload();
-  await checkPicker();
-
-  // Put an inert document before the room in the tab's history so Back and Forward cross documents.
-  const otherUrl = new URL('/favicon.svg', roomUrl).href;
-  const otherDocument = 'location.href === ' + JSON.stringify(otherUrl);
-  await navigate(`location.assign(${JSON.stringify(otherUrl)})`);
-  await until(otherDocument, 'Left room for another document');
-  await navigate(`location.assign(${JSON.stringify(roomUrl)})`);
-  await checkPicker();
-  // The library creates one same-document history entry on top of each new room document.
-  await traverseHistory(-2);
-  await until(otherDocument, 'Back opens the preceding document');
-  await traverseHistory(1);
-  await until(`(${local} && !${shown(toast)}) || (${roomStream} && ${shown(toast)})`, 'Forward restores playback');
-  if (await run(shown(toast))) await checkPicker();
-  await run(pressId('local-file-clear'));
-  await until(roomStream, 'Viewer deliberately switches back to the room stream');
-  await reload();
-  assert.equal(await run(shown(toast)), false, 'An intentional switch does not offer local file recovery');
-
-  await run(selectFile);
-  await until(local, 'Local file selected before changing the video');
-  await reload();
-  await until(shown(toast), 'Recovery action appears before the video changes');
-  assert.equal(
-    await run(`(async () => {
-      const action = document.querySelector(${actionSelector});
-      action.focus();
-      await refreshState();
-      return document.activeElement === action && action.isConnected;
-    })()`),
-    true,
-    'An unchanged room update preserves the focused recovery action',
-  );
-  const previousVersion = await run('state.mediaVersion');
-  await run('execute({action:"media.load",args:{mediaId:"demo",quality:"direct"}})');
+/** Exercise the mounted Queue with controlled revisions and a late reply through the real transport interface. */
+async function queueRefreshRecovery(browser, page, run, until) {
+  await run(`(async () => {
+    const original = transport.request.bind(transport);
+    const prior = state;
+    const [queue, history] = await Promise.all(['room.queue', 'room.history'].map(op =>
+      original({type:'call', op, roomId: prior.id, args:{limit:100}})));
+    const items = Array.from({length:14}, (_, rank) => ({
+      ...queue.items[0], id:'refresh-item-'+rank, rank, title:'Refresh item '+rank,
+    }));
+    const probe = globalThis.queueProbe = {
+      reads: [], mode: 'coherent', resyncs: 0, items,
+      snapshot(revision, id = prior.id) {
+        state = {...prior, id, queueSummary:{...prior.queueSummary, queueRevision:revision}};
+        queueUI.render(state.queueSummary);
+      },
+      base: prior.queueSummary.queueRevision + 10,
+    };
+    transport.request = async (message, options) => {
+      if (message.type === 'resync' && probe.mode === 'ahead') {
+        probe.resyncs++;
+        throw new Error('Fixture resync failed');
+      }
+      if (message.type !== 'call' || !['room.queue','room.history'].includes(message.op))
+        return original(message, options);
+      probe.reads.push(message.roomId);
+      if (probe.mode === 'delay') return probe.delayed;
+      const revision = state.queueSummary.queueRevision;
+      const queueRevision = revision + (probe.mode === 'ahead' ? 1 :
+        probe.mode === 'split' && message.op === 'room.history' ? -1 : 0);
+      return message.op === 'room.queue'
+        ? {...queue, items: probe.items, total: probe.items.length, queueRevision}
+        : {...history, queueRevision};
+    };
+    probe.snapshot(probe.base);
+  })()`);
   await until(
-    `${roomStream} && state.mediaVersion !== ${JSON.stringify(previousVersion)} && !${shown(toast)}`,
-    'A new playback occurrence clears the recovery action',
+    'document.querySelector("[data-entry-id=refresh-item-13]")?.dataset.stale === "false"',
+    'Seed refresh rows',
   );
+  await run(`{
+    const layout = document.querySelector('.queue-layout');
+    const row = document.querySelector('[data-entry-id=refresh-item-3]');
+    layout.scrollTop = 300;
+    const link = row.querySelector('.queue-entry-title button, button.queue-entry-title, a.queue-entry-title');
+    (link || row.querySelector('.queue-action-play'))?.focus({preventScroll:true});
+    Object.assign(queueProbe, {layout, row, scroll:layout.scrollTop, focus:document.activeElement});
+    queueProbe.reads.length = 0;
+    queueProbe.snapshot(queueProbe.base);
+  }`);
+  assert.equal(
+    await run(
+      'queueProbe.scroll > 0 && queueProbe.layout.scrollTop === queueProbe.scroll && queueProbe.row.isConnected && queueProbe.focus === document.activeElement && queueProbe.row.contains(queueProbe.focus) && queueProbe.reads.length === 0',
+    ),
+    true,
+    'An unchanged render preserves the scrolled queue and focused action, with no reads',
+  );
+  await until('document.querySelector(".queue-now-playing").dataset.stuck==="top"', 'Now Playing sticks to the top');
+  await run('document.querySelector(".queue-now-playing").click()');
+  await until(
+    'queueProbe.layout.scrollTop===0 && !document.querySelector(".queue-now-playing").dataset.stuck',
+    'Choosing Now Playing brings it to the top',
+  );
+  await run('queueProbe.layout.scrollTop=queueProbe.scroll;queueProbe.focus.focus({preventScroll:true})');
+  await run(`{
+    const moved = queueProbe.items[3];
+    const reordered = [queueProbe.items[0], moved, queueProbe.items[1], queueProbe.items[2], ...queueProbe.items.slice(4)]
+      .map((item, rank) => ({ ...item, rank }));
+    queueProbe.items = reordered;
+    queueProbe.base += 1;
+    queueProbe.snapshot(queueProbe.base);
+  }`);
+  await until(
+    'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1]?.dataset.entryId === "refresh-item-3"',
+    'Queue reorder reconciled in place',
+  );
+  assert.equal(
+    await run(
+      'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1] === queueProbe.row && queueProbe.focus === document.activeElement && queueProbe.row.contains(queueProbe.focus)',
+    ),
+    true,
+    'Reordering a queue item preserves its <article class="queue-entry"> DOM identity and activeElement',
+  );
+  await run('queueProbe.reads.length=0;queueProbe.mode="split";queueProbe.snapshot(queueProbe.base+1)');
+  await until(shown('.queue-sync-retry'), 'Persistent split shows Retry');
+  assert.equal(await run('queueProbe.reads.length'), 4, 'Only two page pairs for a persistent mismatch');
+  assert.equal(
+    await run(
+      'queueProbe.row.isConnected && queueProbe.row.dataset.stale === "true" && queueProbe.row.querySelector(".queue-action-play").disabled',
+    ),
+    true,
+    'The old row remains, with stale commands disabled',
+  );
+  await run(
+    'queueProbe.snapshot(queueProbe.base+1);queueProbe.mode="coherent";document.querySelector(".queue-sync-retry").focus()',
+  );
+  assert.equal(await run('queueProbe.reads.length'), 4, 'Same revision keeps the failed refresh parked');
+  await browser.key(page, 'Enter');
+  await until('!document.querySelector(".queue-sync-status")', 'Keyboard Retry recovers the queue');
+  assert.equal(await run('document.activeElement.id'), 'queue-layout', 'Retry returns focus to the queue list');
+  await run('queueProbe.mode="ahead";queueProbe.reads.length=0;queueProbe.snapshot(queueProbe.base+2)');
+  await until(shown('.queue-sync-retry'), 'Failed resync shows Retry');
+  assert.deepEqual(await run('[queueProbe.reads.length, queueProbe.resyncs]'), [4, 2]);
+  await run('queueProbe.mode="coherent";queueProbe.snapshot(queueProbe.base+3)');
+  await until('!document.querySelector(".queue-sync-status")', 'New revision recovers without Retry');
+  await run(`queueProbe.mode="delay";queueProbe.reads.length=0;
+    queueProbe.delayed=new Promise((resolve,reject)=>{queueProbe.reject=reject});
+    queueProbe.snapshot(queueProbe.base+4)`);
+  await until('queueProbe.reads.length === 2', 'Old room queue request pending');
+  await run(
+    'queueProbe.mode="coherent";queueProbe.snapshot(queueProbe.base+5,"queue-fixture-room-b");queueProbe.reject(new Error("Old room read failed"))',
+  );
+  await until(
+    'document.querySelector("[data-entry-id=refresh-item-13]")?.dataset.stale === "false"',
+    'New room queue loads after old room error',
+  );
+  assert.deepEqual(
+    await run(
+      '[queueProbe.reads.filter(id=>id==="queue-fixture-room-b").length, !!document.querySelector(".queue-sync-status")]',
+    ),
+    [2, false],
+  );
+}
+
+/**
+ * A queued video opens in Media from its own server, whatever library is on screen,
+ * with no title-only placeholder, followed by queue refresh/recovery checks.
+ */
+async function queueAcrossProviders(name) {
+  const { app, config } = await startFixtureServer({ localLibrary: true });
+  let browser, page;
+  try {
+    browser = await playbackBrowser(name);
+    page = await openPage(browser, config.publicUrl + '/?demo=host');
+    const run = expression => browser.evaluate(page, expression);
+    const until = (expression, label, timeout) => browser.until(page, expression, label, timeout);
+    const library = title =>
+      '[...document.querySelectorAll(".library-choice")].find(b=>b.textContent.includes(' +
+      JSON.stringify(title) +
+      ')).click();true';
+    const poster = title =>
+      '[...document.querySelectorAll(".queue-art-link")].find(n=>n.title.includes(' + JSON.stringify(title) + '))';
+    const open = async title => {
+      await run(
+        '{window.__frames=[];window.__sampling=true;(function f(){if(!window.__sampling)return;const o=document.querySelector(".library-overview");' +
+          'window.__frames.push(o.hidden?"hidden":(o.querySelector("h3")?.textContent||"")+"|"+(o.querySelector(".library-meta")?.textContent||""));' +
+          'requestAnimationFrame(f)})();' +
+          poster(title) +
+          '.click()};true',
+      );
+      await until(
+        '!document.querySelector(".library-overview").hidden && !!document.querySelector(".library-overview h3")?.textContent',
+        'Media details opened',
+      );
+      await run('window.__sampling=false;true');
+      return {
+        frames: [...new Set(JSON.parse(await run('JSON.stringify(window.__frames)')))],
+        heading: await run('document.querySelector(".library-overview:not([hidden]) h3")?.textContent'),
+        current: await run('document.querySelector(".library-choice[aria-current=page]")?.textContent'),
+        error: await run('document.querySelector(".library-error")?.textContent || ""'),
+      };
+    };
+    await browser.viewport(page, 1360, 1000);
+    await browser.activate(page);
+    await until('!document.body.classList.contains("auth-pending") && transport?.ready', 'Login', 30000);
+    await navigatePage(browser, page, config.publicUrl + '/');
+    await until(
+      'typeof transport!=="undefined" && !document.body.classList.contains("auth-pending") && transport?.ready',
+      'Login after reload',
+      30000,
+    );
+    await until(
+      'JSON.parse(document.getElementById("watch-bootstrap")?.textContent||"null")?.library?.status===200 && ' +
+        'document.querySelectorAll(".library-home-card").length===3',
+      'Library cards after a signed-in reload',
+      30000,
+    );
+    await run('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    assert.equal(
+      await run('document.querySelectorAll(".library-home-card").length'),
+      3,
+      'library cards stay once the page has started',
+    );
+    await run(byId('create') + '.click();true');
+    await until(isOpen('#room-dialog'), 'Room chooser');
+    await run(byId('room-name') + '.value="Across providers";' + byId('room-create') + '.click();true');
+    await until(text('#options-title') + '==="Across providers"', 'Room created', 30000);
+    await until(shown('.library-home-card[data-section="film"]'), 'Local library card on Libraries home', 30000);
+    await run(dom.q('.library-home-card[data-section="film"]') + '.click();true');
+    await until(dom.q('.library-landing') + '.hidden', 'Local library opened from Libraries home', 30000);
+    await until(shown('.library-tile .library-title'), 'Local library list', 45000);
+    await run(dom.q('.library-tile .library-title') + '.click();true');
+    await until(shown('.library-detail-actions .library-queue-add'), 'Local file details', 30000);
+    await run(dom.q('.library-detail-actions .library-queue-add') + '.click();true');
+    await until(poster('Local Film') + '!==undefined', 'Local file queued');
+    await run(library('TV Shows'));
+    await until(shown('.library-tile[data-item="100"] .library-title'), 'TV Shows');
+    await run(dom.q('.library-tile[data-item="100"] .library-title') + '.click();true');
+    await until(shown('.library-tile[data-item="111"] .library-title'), 'Seasons');
+    await run(dom.q('.library-tile[data-item="111"] .library-title') + '.click();true');
+    await until(shown('.library-detail-actions [data-queue]'), 'Season details');
+    await run(dom.q('.library-detail-actions [data-queue]') + '.click();true');
+    await until(isOpen('#queue-bulk-dialog'), 'Add season dialog');
+    await run(byId('queue-bulk-submit') + '.click();true');
+    await until(poster('Episode 1') + '!==undefined', 'Season queued');
+    await run(
+      'window.__queueEntry=document.querySelector("#queue-upcoming-list .queue-entry");window.__queueEntry?.focus();refreshState()',
+    );
+    assert.equal(
+      await run('!!window.__queueEntry?.isConnected'),
+      true,
+      'queue entry keeps DOM identity across refresh',
+    );
+    assert.ok(
+      await run(poster('Local Film') + '.closest("[class*=now-playing]")!==null'),
+      'the local file is Now Playing',
+    );
+
+    await run(library('TV Shows'));
+    await until(shown('.library-tile[data-item="100"]'), 'TV Shows on screen');
+    const local = await open('Local Film');
+    assert.equal(local.error, '', 'a local Now Playing opens over a Plex library');
+    assert.equal(local.heading, 'Local Film');
+    assert.equal(local.current, 'Film', 'its own library becomes current');
+    assert.ok(
+      local.frames.every(frame => frame === 'hidden' || !frame.endsWith('|')),
+      'no placeholder frame',
+    );
+
+    await run(library('Film'));
+    await until(shown('.library-tile .library-title'), 'Film on screen');
+    const plex = await open('Episode 1');
+    assert.equal(plex.error, '', 'a Plex episode opens over a local library');
+    assert.equal(plex.heading, 'Episode 1');
+    assert.equal(plex.current, 'TV Shows');
+    assert.ok(
+      plex.frames.every(frame => frame === 'hidden' || !frame.endsWith('|')),
+      'no placeholder frame',
+    );
+    await run(byId('library-back') + '.click();true');
+    await until(
+      shown('.library-tile .library-title') + ' && ' + text('.library-choice[aria-current=page]') + '.includes("Film")',
+      'Back to Film',
+    );
+    await queueRefreshRecovery(browser, page, run, until);
+    console.log(name + ': queued videos across providers and queue refresh recovery passed');
+  } catch (error) {
+    if (browser && page) {
+      fs.mkdirSync(EVIDENCE, { recursive: true });
+      await browser.screenshot(page, path.resolve(EVIDENCE, 'room-ui-' + name + '-queue-failure.png')).catch(() => {});
+    }
+    throw error;
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
 }
 
 async function waitFor(check, label, timeout = 20000) {

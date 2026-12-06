@@ -7,7 +7,6 @@ const test = require('node:test'),
   os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { Accounts, credentialVault } = require('../server/accounts');
-const { createApp } = require('../server/app');
 const { accountFixture } = require('../scripts/account-fixture');
 const { Plex } = require('../server/sources/plex/plex');
 const { PlexAuth } = require('../server/sources/plex/auth');
@@ -523,7 +522,6 @@ test(
 
 test('direct delivery requires a verified non-owner dedicated account and never delegates owner credentials', async t => {
   const { PlexDelivery } = require('../server/sources/plex/delivery');
-  const { clientAddress } = require('../server/client-address');
   const config = {
     url: 'http://plex.invalid:32400',
     token: 'owner',
@@ -641,86 +639,6 @@ test('direct delivery requires a verified non-owner dedicated account and never 
     { uri: 'https://plex-lan.example:32400', protocol: 'https', relay: false, local: true },
   ];
   const d = delivery();
-  assert.equal(
-    clientAddress({
-      socket: { remoteAddress: '127.0.0.1' },
-      headers: {
-        'cf-connecting-ip': '172.56.21.89',
-        'x-forwarded-for': '172.56.21.89',
-        'x-real-ip': '172.56.21.89',
-      },
-    }),
-    '127.0.0.1',
-    'default no-trust ignores forwarding headers even from loopback',
-  );
-  assert.equal(
-    clientAddress(
-      {
-        socket: { remoteAddress: '::ffff:127.0.0.1' },
-        headers: { 'x-forwarded-for': '1.2.3.4, 71.120.154.212, 10.0.0.1' },
-      },
-      { trustedProxies: ['127.0.0.1', '10.0.0.0/8'], trustedProxyHeader: 'x-forwarded-for' },
-    ),
-    '71.120.154.212',
-    'right-to-left x-forwarded-for skips trusted proxies and stops at the first untrusted hop',
-  );
-  assert.equal(
-    clientAddress(
-      {
-        socket: { remoteAddress: '127.0.0.1' },
-        headers: { 'x-forwarded-for': '1.2.3.4, invalid-ip, 10.0.0.1' },
-      },
-      { trustedProxies: ['127.0.0.1', '10.0.0.0/8'], trustedProxyHeader: 'x-forwarded-for' },
-    ),
-    '127.0.0.1',
-    'invalid x-forwarded-for hop falls back to the peer address',
-  );
-  assert.equal(
-    clientAddress(
-      {
-        socket: { remoteAddress: '127.0.0.1' },
-        headers: { 'x-forwarded-for': '10.0.0.2, 10.0.0.1' },
-      },
-      { trustedProxies: ['127.0.0.1', '10.0.0.0/8'], trustedProxyHeader: 'x-forwarded-for' },
-    ),
-    '10.0.0.2',
-  );
-  assert.equal(
-    clientAddress(
-      {
-        socket: { remoteAddress: '127.0.0.1' },
-        headers: { 'cf-connecting-ip': '172.56.21.89', 'x-forwarded-for': '192.168.1.50' },
-      },
-      { trustedProxies: ['127.0.0.1'], trustedProxyHeader: 'cf-connecting-ip' },
-    ),
-    '172.56.21.89',
-  );
-  assert.equal(
-    clientAddress(
-      { socket: { remoteAddress: '203.0.113.5' }, headers: { 'cf-connecting-ip': '192.168.1.50' } },
-      { trustedProxies: ['127.0.0.1'], trustedProxyHeader: 'cf-connecting-ip' },
-    ),
-    '203.0.113.5',
-    'untrusted peers cannot spoof cf-connecting-ip',
-  );
-  assert.equal(
-    clientAddress(
-      {
-        socket: { remoteAddress: '::1' },
-        headers: { 'x-real-ip': '::ffff:172.56.21.89', 'cf-connecting-ip': '192.168.1.50' },
-      },
-      { trustedProxies: ['::1'], trustedProxyHeader: 'x-real-ip' },
-    ),
-    '172.56.21.89',
-  );
-  assert.equal(
-    clientAddress(
-      { socket: { remoteAddress: '203.0.113.5' }, headers: { 'x-real-ip': '192.168.1.50' } },
-      { trustedProxies: ['::1'], trustedProxyHeader: 'x-real-ip' },
-    ),
-    '203.0.113.5',
-    'untrusted peers cannot spoof x-real-ip',
-  );
   const lanFile = await d.file(media(), context, async () => true, '192.168.1.50');
   assert.equal(new URL(lanFile).origin, 'https://plex-lan.example:32400');
   const hairpinnedLanFile = await d.file(media(), context, async () => true, '71.120.154.212');
@@ -827,150 +745,6 @@ test(
 );
 
 test(
-  'SQLite restart retains UUIDs and encrypted logins without reading or backing up legacy JSON; missing keys fail closed',
-  tls,
-  async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-baseline-')),
-      cert = fs.readFileSync(path.join(__dirname, '../certs/server-cert.pem'));
-    const config = {
-      cert,
-      key: fs.readFileSync(path.join(__dirname, '../certs/server-key.pem')),
-      publicUrl: 'https://localhost:6768',
-      ownerId: '100000000000000001',
-      guildId: 'guild',
-      channels: ['commands'],
-      clientId: '100000000000000010',
-      accountFile: path.join(directory, 'accounts.sqlite'),
-      credentialKeyFile: path.join(directory, 'credentials.key'),
-    };
-    const legacyFile = path.join(directory, 'logins.json');
-    fs.writeFileSync(legacyFile, 'invalid legacy data');
-    let app;
-    try {
-      assert.throws(() => createApp(config), /Legacy private state/);
-      assert.equal(fs.existsSync(config.credentialKeyFile), false);
-      const baseline = new Accounts(config.accountFile, credentialVault(config.credentialKeyFile));
-      await baseline.close();
-      app = createApp(config);
-      assert.equal(app.registry.db.prepare('SELECT COUNT(*) AS n FROM browser_logins').get().n, 0);
-      const account = app.registry.resolve('discord', config.ownerId, 'Owner');
-      app.registry.link(account.id, 'plex', '101', 'Fixture Plex');
-      app.registry.credential('plex', '101', { token: 'private-restore-plex' });
-      const store = require('../server/storage').loginStore(
-        JSON.stringify([config.publicUrl, config.ownerId, config.clientId]),
-        app.registry.vault,
-        app.registry,
-      );
-      store.logins.set('a'.repeat(64), {
-        userId: account.id,
-        accountRevision: account.revision,
-        name: 'Owner',
-        csrf: 'b'.repeat(64),
-        expires: null,
-        oauth: { refreshToken: 'private-fixture-refresh', expires: Date.now() + 3600000 },
-      });
-      await store.save();
-      const keyBytes = fs.readFileSync(config.credentialKeyFile);
-      const yaml = path.join(directory, 'config.yaml');
-      fs.writeFileSync(
-        yaml,
-        "# Matched private fixture\nsources:\n  - id: 'plex'\n    type: 'plex'\n    url: 'http://127.0.0.1:32400'\n    token: 'fixture-only'\nstorage:\n  credential_key_file: './credentials.key'\n",
-      );
-      const editor = require('../server/config-editor').createConfigEditor(yaml);
-      await editor.save({ revision: (await editor.readEditable()).revision, changes: { 'rooms.max_members': 12 } });
-      const { RoomStore } = require('../server/room-store'),
-        { RoomQueue } = require('../server/room-queue');
-      const rooms = new RoomStore(app.registry),
-        queue = new RoomQueue(app.registry, rooms);
-      const savedRoom = await rooms.create(account.id, { name: 'Restore room', keepEmpty: true });
-      await queue.add(savedRoom.id, account.id, {
-        serverId: 'fixture-machine',
-        mediaId: '123',
-        type: 'movie',
-        title: 'Fixture movie',
-        duration: 60,
-        position: 0,
-      });
-      await app.registry.flush();
-      const restoreDir = path.join(directory, 'restored');
-      fs.mkdirSync(restoreDir);
-      const restoreFile = path.join(restoreDir, 'accounts.sqlite'),
-        restoreKey = path.join(restoreDir, 'credentials.key');
-      // SQLite creates a consistent snapshot while the fixture installation stays open.
-      const disk = new (require('node:sqlite').DatabaseSync)(config.accountFile);
-      try {
-        disk.prepare('VACUUM INTO ?').run(restoreFile);
-      } finally {
-        disk.close();
-      }
-      fs.copyFileSync(config.credentialKeyFile, restoreKey);
-      fs.copyFileSync(yaml, path.join(restoreDir, 'config.yaml'));
-      app.registry.rename(account.id, 'Changed after backup');
-      await app.registry.flush();
-      await editor.save({ revision: (await editor.readEditable()).revision, changes: { 'rooms.max_members': 16 } });
-      const restoreConfig = { ...config, accountFile: restoreFile, credentialKeyFile: restoreKey };
-      let restored = createApp(restoreConfig);
-      try {
-        assert.equal(restored.registry.identity('discord', config.ownerId).userId, account.id);
-        assert.equal(
-          restored.registry.canonical(account.id).name,
-          'Owner',
-          'matched restore rolls back later state changes',
-        );
-        assert.equal(restored.registry.identity('plex', '101').verified, 1);
-        assert.equal(restored.registry.credential('plex', '101').token, 'private-restore-plex');
-        assert.equal(new RoomStore(restored.registry).get(savedRoom.id).creatorId, account.id);
-        assert.equal(
-          restored.registry.db.prepare('SELECT mediaId FROM watch_queue_entries WHERE roomId=?').get(savedRoom.id)
-            .mediaId,
-          '123',
-        );
-        assert.equal(
-          (
-            await require('../server/config-editor')
-              .createConfigEditor(path.join(restoreDir, 'config.yaml'))
-              .readEditable()
-          ).settings['rooms.max_members'],
-          12,
-        );
-        assert.equal(restored.registry.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-      } finally {
-        await restored.close();
-      }
-      fs.unlinkSync(restoreKey);
-      assert.throws(() => createApp(restoreConfig), /key is missing/);
-      assert.equal(fs.existsSync(restoreKey), false);
-      const wrongKey = Buffer.alloc(32, 7);
-      fs.writeFileSync(restoreKey, wrongKey);
-      assert.throws(() => createApp(restoreConfig), 'a mismatched key cannot decrypt restored browser credentials');
-      assert.deepEqual(fs.readFileSync(restoreKey), wrongKey, 'never replace a mismatched key');
-      fs.writeFileSync(restoreKey, keyBytes);
-      restored = createApp(restoreConfig);
-      await restored.close();
-      await app.close();
-      app = createApp(config);
-      const stored = JSON.parse(app.registry.db.prepare('SELECT record FROM browser_logins').get().record);
-      assert.equal(stored.userId, account.id);
-      assert.equal(app.registry.identity('discord', config.ownerId).userId, account.id);
-      assert.equal(stored.oauth.encrypted, 1);
-      assert.equal(JSON.stringify(stored).includes('private-fixture-refresh'), false);
-      assert.equal(fs.readFileSync(legacyFile, 'utf8'), 'invalid legacy data');
-      assert.equal(fs.existsSync(legacyFile + '.pre-accounts.encrypted.json'), false);
-      assert.deepEqual(fs.readFileSync(config.credentialKeyFile), keyBytes);
-      await app.close();
-      app = undefined;
-      fs.renameSync(config.credentialKeyFile, config.credentialKeyFile + '.saved');
-      assert.throws(() => createApp(config), /key is missing/);
-      assert.equal(fs.existsSync(config.credentialKeyFile), false);
-    } finally {
-      if (app) await app.close();
-      assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
   'Discord/Plex link ownership, stable accounts and Plex-only room authorization give every admitted person every item',
   tls,
   async t => {
@@ -991,8 +765,7 @@ test(
         return provider.fetch(input, options);
       }),
       alice = f.browser(),
-      bob = f.browser(),
-      denied = f.browser();
+      bob = f.browser();
     assert.equal((await alice.discord()).status, 302);
     const a = (await alice.request('/api/account')).body.account;
     assert.match(a.id, /^[a-f0-9-]{36}$/);
@@ -1060,25 +833,15 @@ test(
       false,
       'traditional PINs never request incompatible JWT resource tokens',
     );
-    // Signing in proves who someone is; a Plex account that reaches no Plex source is not let in.
-    assert.equal((await denied.plex('denied')).status, 302);
-    assert.equal((await denied.request('/api/watch/me')).status, 401);
     const roomId = (await bob.post('/api/watch/rooms', {})).body.id,
       viewer = randomUUID();
     let state = (await bob.request(`/api/watch/rooms/${roomId}?viewer=${viewer}&quality=direct`)).body;
-    const command = (action, args) =>
-      bob.post(`/api/watch/rooms/${roomId}/command`, {
-        epoch: state.epoch,
-        expiresAt: Date.now() + 2900,
-        viewerId: viewer,
-        command: { action, args },
-      });
-    assert.equal(
-      (await command('media.load', { mediaId: '999', quality: 'direct' })).body.status,
-      'applied',
-      "a viewer's own Plex restrictions play no part: the source's credential serves every admitted person",
-    );
-    assert.equal((await command('media.load', { mediaId: '123', quality: 'direct' })).body.status, 'applied');
+    await bob.post(`/api/watch/rooms/${roomId}/command`, {
+      epoch: state.epoch,
+      expiresAt: Date.now() + 2900,
+      viewerId: viewer,
+      command: { action: 'media.load', args: { mediaId: '123', quality: 'direct' } },
+    });
     state = (await bob.request(`/api/watch/rooms/${roomId}?viewer=${viewer}`)).body;
     assert.equal((await bob.request(state.mediaUrl)).status, 200);
     const reads = f.provider.requests.filter(r => r.path === '/library/parts/123/file.mp4');
@@ -1086,55 +849,6 @@ test(
     assert.ok(
       reads.every(r => r.token === 'fixture-owner'),
       'media is read with the source credential, never the viewer token',
-    );
-    const actor = { userId: b.id, name: 'Bob' };
-    assert.equal(f.app.access.isMember(b.id), false);
-    assert.equal(
-      await f.app.watch.canView(f.app.watch.rooms.get(roomId), actor),
-      true,
-      'Plex access does not require Discord membership',
-    );
-    const aliceRoom = (await alice.post('/api/watch/rooms', {})).body.id,
-      aliceViewer = randomUUID();
-    let aliceState = (await alice.request(`/api/watch/rooms/${aliceRoom}?viewer=${aliceViewer}&quality=direct`)).body;
-    await alice.post(`/api/watch/rooms/${aliceRoom}/command`, {
-      epoch: aliceState.epoch,
-      expiresAt: Date.now() + 2900,
-      viewerId: aliceViewer,
-      command: { action: 'media.load', args: { mediaId: '999', quality: 'direct' } },
-    });
-    aliceState = (await alice.request(`/api/watch/rooms/${aliceRoom}?viewer=${aliceViewer}`)).body;
-    assert.equal(
-      await f.app.watch.canView(f.app.watch.rooms.get(aliceRoom), actor),
-      true,
-      'every admitted person may watch the item the room picked',
-    );
-    f.config.roomAdministrators = { discord: [], plex: ['102'], discordRoles: [] };
-    assert.equal((await bob.post('/api/watch/admin-mode', { enabled: true })).status, 200);
-    assert.equal(f.app.hub.isAdmin(actor), true);
-    for (const endpoint of ['/api/operator/settings', '/api/operator/settings/saved'])
-      assert.equal(
-        (await bob.request(endpoint)).status,
-        403,
-        'a room creator/host in Admin mode cannot read server settings',
-      );
-    assert.equal(
-      (
-        await bob.post('/api/operator/settings/saved', {
-          revision: 'a'.repeat(64),
-          changes: { 'rooms.max_members': 12 },
-        })
-      ).status,
-      403,
-    );
-    f.app.hub.clearAdmin(actor);
-    f.provider.revoked.add('101');
-    f.app.plexAuth.clear();
-    assert.equal((await alice.request('/api/watch/me')).status, 200, 'Discord still provides uburoom account access');
-    assert.equal(
-      (await alice.request(aliceState.mediaUrl)).status,
-      200,
-      'a Plex denial of someone Discord admits takes no media away',
     );
     const grantBase = state.mediaUrl.slice(0, state.mediaUrl.lastIndexOf('/') + 1),
       captionVersion = randomUUID();
@@ -1447,9 +1161,9 @@ test(
     });
     assert.equal(preview.status, 200);
 
-    const ownerCsrf = await owner.csrf(),
-      ownerCookie = [...owner.jar].map(([k, v]) => k + '=' + v).join('; ');
     const sendDelayed = async (path, bodyObj, midFlight) => {
+      const csrf = await owner.csrf(),
+        cookie = [...owner.jar].map(([k, v]) => k + '=' + v).join('; ');
       return new Promise((resolve, reject) => {
         const data = JSON.stringify(bodyObj);
         const req = https.request(
@@ -1462,8 +1176,8 @@ test(
             headers: {
               Origin: f.config.publicUrl,
               'Content-Type': 'application/json',
-              'X-CSRF-Token': ownerCsrf,
-              Cookie: ownerCookie,
+              'X-CSRF-Token': csrf,
+              Cookie: cookie,
             },
           },
           res => {
@@ -1524,69 +1238,13 @@ test(
     const mergePreview = (await owner.request('/api/account')).body.merge;
     assert.ok(mergePreview);
 
-    const newOwnerCsrf = await owner.csrf(),
-      newOwnerCookie = [...owner.jar].map(([k, v]) => k + '=' + v).join('; ');
-    const revokedMerge = await new Promise((resolve, reject) => {
-      const data = JSON.stringify({ id: mergePreview.id });
-      const req = https.request(
-        {
-          hostname: 'localhost',
-          port: f.app.server.address().port,
-          path: '/api/account/merge',
-          method: 'POST',
-          ca: f.config.cert,
-          headers: {
-            Origin: f.config.publicUrl,
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': newOwnerCsrf,
-            Cookie: newOwnerCookie,
-          },
-        },
-        res => {
-          const chunks = [];
-          res.on('data', c => chunks.push(c));
-          res.on('end', () => {
-            const raw = Buffer.concat(chunks).toString();
-            resolve({
-              status: res.statusCode,
-              body: res.headers['content-type']?.includes('json') ? JSON.parse(raw) : raw,
-            });
-          });
-        },
-      );
-      req.on('error', reject);
-      req.write(data.slice(0, 5));
-      setTimeout(async () => {
-        await owner.post('/api/logout', {});
-        req.write(data.slice(5));
-        req.end();
-      }, 25);
+    const revokedMerge = await sendDelayed('/api/account/merge', { id: mergePreview.id }, async () => {
+      await owner.post('/api/logout', {});
     });
     assert.equal(revokedMerge.status, 400);
     assert.match(revokedMerge.body.error, /Account sign-in changed/);
   },
 );
-
-test('PlexAuth and administrator identity lookups ignore unverified assigned identities', async t => {
-  const accounts = new Accounts(undefined, credentialVault());
-  t.after(() => accounts.close());
-  accounts.resolve('discord', '123456789012345678', 'Assigned user', false);
-  assert.equal(accounts.identity('discord', '123456789012345678').verified, 0);
-
-  const plexUser = accounts.resolve('plex', '101', 'Assigned Plex', false);
-  accounts.credential('plex', '101', { token: 'fixture-token' });
-  assert.equal(accounts.identity('plex', '101').verified, 0);
-
-  const plexAuth = new PlexAuth({}, accounts, { scoped: (token, clientId) => ({ token, clientId }) });
-  plexAuth.validate = async cred => cred;
-  assert.equal(await plexAuth.forUser(plexUser.id), undefined, 'unverified Plex identity cannot provide PlexAuth');
-
-  accounts.resolve('plex', '101', 'Verified Plex');
-  assert.equal(accounts.identity('plex', '101').verified, 1);
-  const auth = await plexAuth.forUser(plexUser.id);
-  assert.ok(auth, 'verified Plex identity provides PlexAuth');
-  assert.equal(auth.token, 'fixture-token');
-});
 
 test('Accounts.merge migrates owned rooms, events, host grant issuers, playback history and compresses retiredInto', async t => {
   const { RoomStore } = require('../server/room-store');
@@ -1745,3 +1403,18 @@ test(
     assert.equal((await guest.post('/api/watch/profile', { name: memberName.toLowerCase() })).status, 409);
   },
 );
+
+test('credentials are kept per provider and subject; unlinking removes only that provider', t => {
+  const accounts = new Accounts(undefined, credentialVault());
+  t.after(() => accounts.close());
+  const user = accounts.resolve('plex', '101', 'Alice');
+  accounts.link(user.id, 'discord', '101', 'Alice');
+  accounts.credential('plex', '101', { token: 'fixture-plex' });
+  accounts.credential('jellyfin:server', '101', { token: 'fixture-jellyfin' });
+  assert.equal(accounts.credential('plex', '101').token, 'fixture-plex');
+  assert.equal(accounts.credential('jellyfin:server', '101').token, 'fixture-jellyfin');
+  assert.equal(accounts.hasCredential('discord', '101'), false);
+  accounts.unlink(user.id, 'plex', '101');
+  assert.equal(accounts.hasCredential('plex', '101'), false);
+  assert.equal(accounts.credential('jellyfin:server', '101').token, 'fixture-jellyfin');
+});

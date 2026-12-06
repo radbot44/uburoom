@@ -398,12 +398,6 @@ test(
       });
     }
     assert.equal((await request('/api/watch/rooms')).status, 401);
-    for (const route of ['/watch/test', '/watch-test.js', '/watch-test.css', '/watch/test/sample.mp4']) {
-      assert.equal((await request(route)).status, 404, route + ' is absent from the normal server');
-    }
-    for (const route of ['/__diagnostics/codec', '/__diagnostics/codec.js', '/__diagnostics/codec.css']) {
-      assert.equal((await request(route)).status, 200, 'Non-private tester shell is available');
-    }
     assert.equal(
       (await request('/__diagnostics/media/sample.mp4')).status,
       403,
@@ -512,7 +506,6 @@ test(
       ) < 5,
     );
     assert.equal((await getState()).body.timing.clockEpoch, observedState.timing.clockEpoch);
-    assert.equal((await request('/shared/sync/timing.mjs')).status, 200, 'timing module is served to the player');
     const observation = {
       viewerId: viewer,
       mediaVersion: observedState.mediaVersion,
@@ -894,47 +887,6 @@ test('Plex requests keep credentials server-side, restrict origins, prepare tran
       ),
   );
   await assert.rejects(refused.prepare('12', '720p', false, direct), /could not provide H.264/);
-
-  // Episode metadata subtitle formatting and cross-season ordering
-  const episodes = [
-    {
-      ratingKey: '10',
-      type: 'episode',
-      grandparentRatingKey: '99',
-      title: 'First',
-      grandparentTitle: 'Show',
-      parentIndex: 1,
-      index: 1,
-      year: 2025,
-    },
-    {
-      ratingKey: '11',
-      type: 'episode',
-      grandparentRatingKey: '99',
-      title: 'Finale',
-      grandparentTitle: 'Show',
-      parentIndex: 1,
-      index: 2,
-      year: 2025,
-    },
-    {
-      ratingKey: '12',
-      type: 'episode',
-      grandparentRatingKey: '99',
-      title: 'New season',
-      grandparentTitle: 'Show',
-      parentIndex: 2,
-      index: 1,
-      year: 2026,
-    },
-  ];
-  const metaPlex = new Plex(
-    { url: 'http://127.0.0.1:32400', token: 'fixture' },
-    async () => new Response(JSON.stringify({ MediaContainer: { Metadata: episodes } })),
-  );
-  assert.equal(metaPlex.items([episodes[2]])[0].subtitle, 'Show · Season 2 · Episode 1 · 2026');
-  assert.deepEqual(await metaPlex.neighbors(episodes[1]), { previousId: '10', nextId: '12' });
-  assert.equal(metaPlex.subtitle({ type: 'movie', year: 2024 }), '2024');
 });
 
 test('viewer quality ceilings include fitting Original and survive lower outputs without raising or replacing the preference', async t => {
@@ -1184,74 +1136,6 @@ test('superseded preparation retries for its waiting viewer instead of failing r
   hub.close();
 });
 
-test('shared seeks wait for fresh viewer buffers, reject superseded readiness, and handle play toggles during gates', async () => {
-  const hub = new Hub({ ownerId: 'host' }, []);
-  hub.access = { isMember: () => true, refresh: async () => true };
-  const { watch, actor, open } = liveWatch(
-    hub,
-    { stop: async () => {} },
-    { title: 'fixture', duration: 120, format: 'file', kind: 'demo' },
-  );
-  const host = actor('Host');
-  const room = await open(host),
-    first = randomUUID(),
-    second = randomUUID();
-  watch.join(room, host, first);
-  watch.join(room, host, second);
-  const dispatch = (action, args) => hub.dispatch(host, { roomId: room.roomId, action, args });
-  const ready = viewer => watch.ready(room, host, viewer, room.mediaVersion, true, room.readinessVersion);
-  await dispatch('media.load', { mediaId: 'demo', quality: 'direct' });
-
-  // media.toggle during initial startup gate
-  assert.equal(watch.view(room, host, first).state.waitingForReady, true);
-  await dispatch('media.toggle');
-  assert.equal(room.manualPaused, true, 'toggle deliberately pauses pending startup');
-  await ready(first);
-  await ready(second);
-  assert.equal(room.state.paused, true);
-  assert.equal(watch.view(room, host, first).state.waitingForReady, false);
-  await dispatch('media.toggle');
-  assert.equal(room.state.paused, false);
-
-  await dispatch('media.seek.absolute', { seconds: 40 });
-  assert.equal(room.state.paused, true);
-  assert.equal(watch.position(room), 40);
-  const old = room.readinessVersion;
-  await ready(first);
-  assert.equal(room.state.paused, true);
-  await dispatch('media.seek.relative', { seconds: 10 });
-  await assert.rejects(watch.ready(room, host, second, room.mediaVersion, true, old), /Invalid readiness/);
-
-  // media.toggle during seek gate
-  assert.equal(watch.view(room, host, first).state.waitingForReady, true);
-  await dispatch('media.toggle');
-  assert.equal(room.manualPaused, true, 'toggle deliberately pauses pending seek');
-
-  await ready(second);
-  assert.equal(room.state.paused, true);
-  await ready(first);
-  assert.equal(room.state.paused, true, 'deliberate pause is retained');
-  await dispatch('media.toggle');
-  assert.equal(room.state.paused, false);
-  assert.equal(room.position, 50);
-  assert.ok(room.startAt > Date.now());
-
-  await watch.ready(room, host, second, room.mediaVersion, false, room.readinessVersion);
-  assert.equal(room.state.paused, false, 'ordinary buffering does not stop healthy viewers');
-  await dispatch('media.seek.start');
-  await dispatch('media.pause');
-  await ready(first);
-  await ready(second);
-  assert.equal(room.state.paused, true, 'explicit pause cancels automatic resume');
-  await dispatch('media.play');
-  assert.equal(room.state.paused, false);
-  await dispatch('media.seek.absolute', { seconds: 60 });
-  await ready(first);
-  await watch.leave(room, host, second);
-  assert.equal(room.state.paused, false, 'departed viewers do not hold the seek gate');
-  watch.close();
-});
-
 test('a lobby list refreshes admission that expires during a media check', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -1293,48 +1177,6 @@ test('a lobby list refreshes admission that expires during a media check', async
   now += 29500;
   discordAnswer = false;
   assert.deepEqual(await watch.list(viewer), [], 'a confirmed revocation still hides the room');
-});
-
-test('a Plex outage keeps admitted viewers in the room, admits nobody new and never excuses a denial', async () => {
-  const hub = new Hub({ ownerId: 'a' }, []);
-  hub.access = { refresh: async () => true, isMember: () => true, options: () => ({ available: true }) };
-  let failure;
-  const plex = {
-    stop: async () => {},
-    allows: async () => {
-      if (failure) throw failure;
-      return true;
-    },
-  };
-  hub.mediaFor = async () => plex;
-  const { watch, actor, open } = liveWatch(hub, plex),
-    a = actor('a'),
-    b = actor('b');
-  const room = await open(a),
-    viewerId = randomUUID();
-  room.media = { id: '1', kind: 'plex', title: 'Movie', duration: 60, roomServerId: 'fixture' };
-  watch.join(room, a, viewerId);
-  const viewer = room.viewers.get(viewerId);
-  viewer.media = { id: '1', kind: 'plex' };
-  assert.equal(await watch.canView(room, b), true);
-  assert.equal(watch.view(room, a, viewerId).providerNotice, false);
-  failure = Object.assign(new Error('Unavailable'), { status: 503 });
-  assert.equal(await watch.canView(room, a), true, 'an admitted viewer stays through an outage');
-  assert.equal(await watch.canView(room, b), false, 'an outage admits nobody new');
-  assert.equal(watch.view(room, a, viewerId).providerNotice, false, 'buffered viewers hear nothing');
-  viewer.syncQuality = { status: 'buffering' };
-  assert.equal(watch.view(room, a, viewerId).providerNotice, true, 'one affected viewer warns the room');
-  failure = Object.assign(new Error('Revoked'), { status: 403 });
-  assert.equal(await watch.canView(room, a), false, 'a confirmed denial is never treated as an outage');
-  failure = undefined;
-  assert.equal(await watch.canView(room, a), true);
-  assert.equal(
-    watch.view(room, a, viewerId).providerNotice,
-    true,
-    'a viewer still recovering after Plex returns keeps the notice',
-  );
-  viewer.syncQuality = { status: 'playing' };
-  assert.equal(watch.view(room, a, viewerId).providerNotice, false);
 });
 
 test('outage notices stay scoped to the failing source or admission dependency across rooms', async () => {

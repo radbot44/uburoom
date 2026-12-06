@@ -14,8 +14,6 @@ const {
   parseOpenPgpPublicKey,
   verifyReleaseSignature,
 } = require('../server/ytdlp-manager');
-const { createApp } = require('../server/app');
-const { runDoctor } = require('../scripts/doctor');
 
 function encodePgpMpi(buf) {
   let i = 0;
@@ -304,6 +302,4 @@ test('YtDlpManager resolution precedence, signature/hash verification, atomic sw
     assert.equal(st.body.source, 'managed');
     assert.equal(st.body.version, '2026.02.01');
   }
-  assert.ok(createApp);
-  assert.ok(runDoctor);
 });

@@ -9,7 +9,7 @@ const { createCertificate } = require('../../server/local-tls');
 const { accountFixture } = require('../../scripts/account-fixture');
 
 async function fixture(t, deliveryFetch, overrides = {}, services = {}) {
-  const provider = accountFixture();
+  const provider = services.provider || accountFixture();
   const certFile = path.join(__dirname, '../../certs/server-cert.pem');
   const keyFile = path.join(__dirname, '../../certs/server-key.pem');
   let cert = overrides.cert;

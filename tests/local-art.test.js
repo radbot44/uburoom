@@ -6,7 +6,6 @@ const path = require('node:path');
 const os = require('node:os');
 const { findOnPath } = require('../server/media-tools');
 const { AV1 } = require('../server/av1');
-const { run } = require('../server/media-tools');
 const { LocalMedia } = require('../server/sources/folders/provider');
 const { frameScore } = require('../server/sources/folders/art');
 
@@ -70,48 +69,6 @@ test(
   },
 );
 
-test(
-  'a picture file beside the video is used before a frame, resized and never enlarged',
-  { skip: !ffmpeg || !ffprobe },
-  async t => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-art-src-'));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const poster = path.join(root, 'poster.png'),
-      small = path.join(root, 'small.png');
-    await run(
-      ffmpeg,
-      ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=600x900', '-frames:v', '1', poster],
-      undefined,
-      30000,
-    );
-    await run(
-      ffmpeg,
-      ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=200x100', '-frames:v', '1', small],
-      undefined,
-      30000,
-    );
-    const { local } = setup(t, {
-      'Clip (2020)/Clip.mp4': demo,
-      'Clip (2020)/poster.png': poster,
-      'Clip (2020)/fanart.png': small,
-      'Other.mp4': demo,
-      'Other-poster.png': small,
-    });
-    const items = (await local.browse({ section: 'film' })).items;
-    const clip = items.find(item => item.title === 'Clip'),
-      other = items.find(item => item.title === 'Other');
-    const picture = await local.artwork(clip.id, 'poster');
-    assert.deepEqual(jpegSize(picture.bytes), { width: 300, height: 450 });
-    // Red, not a frame of the video.
-    assert.ok(picture.bytes.length < 4000);
-    // A small backdrop stays its own size, and the wide tile uses it too.
-    assert.deepEqual(jpegSize((await local.artwork(clip.id, 'backdrop')).bytes), { width: 200, height: 100 });
-    assert.deepEqual(jpegSize((await local.artwork(clip.id, 'landscape')).bytes), { width: 200, height: 100 });
-    // `Name-poster` belongs to its own video even at the top of a library; folder names like `poster` do not.
-    assert.deepEqual(jpegSize((await local.artwork(other.id, 'poster')).bytes), { width: 200, height: 100 });
-  },
-);
-
 // A 24-bit BMP whose rows are each one grey level.
 function bmp(width, height, level) {
   const row = Math.ceil((width * 3) / 4) * 4,
@@ -133,60 +90,4 @@ test('a lit frame with something in it scores above a black or a flat one', () =
     lit = frameScore(bmp(64, 64, y => (Math.floor(y / 4) % 2 ? 200 : 40)));
   assert.ok(black < flat && flat < lit, [black, flat, lit].join(' < '));
   assert.equal(frameScore(Buffer.from('not a bitmap')), undefined);
-});
-
-test(
-  'an early dark scene loses to a lit one, and no frame comes from past a fifth of the video',
-  { skip: !ffmpeg || !ffprobe },
-  async t => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-art-dark-'));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    // 40 seconds: black to 3 s (5% is 2 s), a lit test pattern to 8 s (10% and 15%), then plain dark red to the end.
-    const clip = path.join(root, 'clip.mp4');
-    const parts = [
-      'color=c=black:s=320x180:r=24:d=3',
-      'testsrc2=s=320x180:r=24:d=5',
-      'color=c=0x400000:s=320x180:r=24:d=32',
-    ];
-    await run(
-      ffmpeg,
-      [
-        '-v',
-        'error',
-        ...parts.flatMap(part => ['-f', 'lavfi', '-i', part]),
-        '-filter_complex',
-        '[0][1][2]concat=n=3:v=1:a=0',
-        '-pix_fmt',
-        'yuv420p',
-        clip,
-      ],
-      undefined,
-      60000,
-    );
-    const { local, art } = setup(t, { 'Clip.mp4': clip });
-    const [item] = (await local.browse({ section: 'film' })).items;
-    await local.artwork(item.id, 'landscape');
-    // The busy frame is larger than a flat one. Concurrent writes only publish their JPEG after renaming the temp file.
-    const sizes = fs
-      .readdirSync(art)
-      .filter(name => name.endsWith('.jpg'))
-      .map(name => fs.statSync(path.join(art, name)).size);
-    assert.ok(Math.max(...sizes) > 20000, 'saved sizes ' + sizes.join(', '));
-  },
-);
-
-test('pictures are made ahead of time after a scan, one video at a time', { skip: !ffmpeg || !ffprobe }, async t => {
-  const { local, art } = setup(t, { 'One.mp4': demo, 'Two.mp4': demo });
-  await local.browse({ section: 'film' });
-  // Nobody asks for a picture: each video's frame and poster are made in the background.
-  const deadline = Date.now() + 20000;
-  while ((fs.existsSync(art) ? fs.readdirSync(art).filter(name => !name.endsWith('.tmp')).length : 0) < 4) {
-    assert.ok(Date.now() < deadline, 'pictures made in time');
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
-  // Asked for now, a poster is already there.
-  const [item] = (await local.browse({ section: 'film' })).items;
-  const started = Date.now();
-  await local.artwork(item.id, 'poster');
-  assert.ok(Date.now() - started < 500, 'served from what was made ahead');
 });

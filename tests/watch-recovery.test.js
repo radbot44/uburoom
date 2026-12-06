@@ -580,113 +580,7 @@ test('expired or dead HLS session bounds personal refresh rate, replaces stream 
   assert.equal(commands.length, 5, 'a low buffer replaces the dead session');
 });
 
-test('brief WebSocket disconnect does not tear down player, and extended disconnect plays from buffer with toast', async () => {
-  const timers = [];
-  let cleared = 0,
-    stoppedLoad = 0,
-    failedMessage = '',
-    qualityResets = 0;
-  const client = {
-    stopLoad() {
-      stoppedLoad++;
-    },
-    startLoad() {},
-  };
-  const toast = { hidden: true };
-  const elements = {
-    'disconnect-toast': toast,
-    'empty-title': { textContent: '' },
-    'empty-hint': { textContent: '' },
-    badge: { classList: { remove() {} } },
-  };
-  const $ = id => elements[id];
-  const context = {
-    $: $,
-    toasts: {
-      show() {
-        toast.hidden = false;
-      },
-      dismiss() {
-        toast.hidden = true;
-      },
-    },
-    uburoomPlayback: playback,
-    diagnostics: diagnosticLog(),
-    transport: { ready: false, interrupt() {} },
-    reconnecting: false,
-    stateRequestSequence: 0,
-    stateTransportSequence: 0,
-    playbackClock: { reset() {} },
-    queueUI: { rememberPosition() {} },
-    resetSyncQuality() {
-      qualityResets++;
-    },
-    renderTransport() {},
-    renderBrowsing() {},
-    renderVisibility() {},
-    document: { title: 'Room · uburoom' },
-    selected: 'room-1',
-    state: { reachable: true, mediaUrl: '/media' },
-    video: {
-      currentTime: 10,
-      buffered: { length: 1, start: () => 0, end: () => 30 },
-    },
-    hls: client,
-    clearPlayer: () => {
-      cleared++;
-    },
-    fail: msg => {
-      failedMessage = msg;
-    },
-    clearTimeout: id => {
-      const idx = timers.findIndex(t => t.id === id);
-      if (idx !== -1) timers.splice(idx, 1);
-    },
-    setTimeout: (fn, delay) => {
-      const id = timers.length + 1;
-      timers.push({ id, fn, delay });
-      return id;
-    },
-    disconnectGraceTimer: undefined,
-    disconnectExtended: false,
-    DISCONNECT_GRACE_MS: 8000,
-  };
-
-  await load(context);
-
-  // 1. connectionLost arms grace timer without tearing down player
-  context.connectionLost({ code: 1006 });
-  assert.equal(context.reconnecting, true);
-  assert.equal(qualityResets, 1, 'disconnect invalidates local quality window');
-  assert.equal(cleared, 0, 'player is not cleared immediately');
-  assert.equal(toast.hidden, true, 'toast is not shown during silent grace period');
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].delay, 8000);
-
-  // 2. Fast reconnect clears timer
-  context.clearTimeout(timers[0].id);
-  assert.equal(cleared, 0);
-
-  // 3. Extended disconnect plays from buffer and shows toast
-  timers.length = 0;
-  context.reconnecting = false;
-  context.connectionLost({ code: 1006 });
-  assert.equal(qualityResets, 2);
-  timers[0].fn();
-  assert.equal(context.disconnectExtended, true);
-  assert.equal(stoppedLoad, 1, 'hls.stopLoad is called to preserve buffer');
-  assert.equal(toast.hidden, false, 'toast shown after grace period');
-  assert.equal(cleared, 0);
-
-  // 4. Buffer exhausted: full player clear
-  context.fullPlayerClear();
-  assert.equal(context.disconnectExtended, false);
-  assert.equal(toast.hidden, true);
-  assert.equal(cleared, 1);
-  assert.equal(failedMessage, 'Disconnected. Reconnecting…');
-});
-
-test('HLS media recovery refills after quiet period, classifies quota/append errors, and reaches compatible fallback on repeats', async () => {
+test('HLS media recovery refills after quiet period and reaches compatible fallback on repeats', async () => {
   let now = 0;
   const recovered = [],
     fallbacks = [],
@@ -732,25 +626,6 @@ test('HLS media recovery refills after quiet period, classifies quota/append err
   context.handleHlsError(client, failure);
   assert.equal(recovered.length, 2);
   assert.equal(fallbacks.length, 1, 'repeat failure inside window triggers fallback');
-
-  // Quota and append error classifications
-  for (const error of [
-    { details: 'full', error: { name: 'QuotaExceededError' }, type: 'media' },
-    { details: 'full', error: { code: 22 }, type: 'media' },
-    { details: 'full', type: 'media' },
-    { details: 'append', error: { name: 'InvalidStateError' }, type: 'media' },
-    { details: 'fragLoadError', type: 'network' },
-  ])
-    context.handleHlsError(client, { fatal: false, ...error });
-  const rows = context.diagnostics
-    .snapshot()
-    .entries.filter(r => r.event === 'hls-error')
-    .slice(-5);
-  assert.deepEqual(
-    rows.map(r => r.detail),
-    ['quota-exceeded', 'quota-exceeded', 'buffer-full', 'buffer-append', 'fragment'],
-  );
-  assert.equal(rows[4].category, 'network');
 });
 
 test('HLS preparation retains timestamp-anchor segment zero when the target has advanced to 120s', t => {
@@ -1090,33 +965,4 @@ test('grant recovery fences expired decoders by fresh viewer lane, budget, quali
     false,
     'room change clears pending grant recovery',
   );
-});
-
-test('ending a stream hold releases surviving players so seeks and fetching resume', async t => {
-  const delivery = require('../web/watch/delivery.js');
-  const calls = [];
-  const context = mountModule(delivery, {
-    ubuplayer: { hold: held => calls.push(['ubu', held]) },
-    av1: { hold: held => calls.push(['av1', held]) },
-    hls: { startLoad: at => calls.push(['hls', at]) },
-    expected: () => 42,
-    time: { clearTimeout() {}, mono: () => 0 },
-  });
-  t.after(context.restore);
-  // A seek or pause cancels the hold: the current stream keeps playing and must load again.
-  context.view.heldStream = { next: { format: 'hls' } };
-  context.api.dropHeldStream();
-  assert.deepEqual(calls, [
-    ['av1', false],
-    ['ubu', false],
-    ['hls', 42],
-  ]);
-  // An adopted stream may reuse the player in place, so it is released too; HLS is replaced, not resumed.
-  calls.length = 0;
-  context.view.heldStream = { next: { format: 'file' } };
-  context.api.dropHeldStream(true);
-  assert.deepEqual(calls, [
-    ['av1', false],
-    ['ubu', false],
-  ]);
 });

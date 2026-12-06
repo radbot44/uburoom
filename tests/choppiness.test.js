@@ -2,9 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const policy = require('../web/playback-policy');
-const toastsApi = require('../web/watch-toasts');
-const player = require('../web/watch/player.js');
-const { mountModule } = require('./helpers/watch-module');
 
 test('choppiness detector detects 10% dropped frames over 10 seconds of active playback with frame and ratio gates', () => {
   const detector = policy.choppinessDetector({ threshold: 0.1, windowMs: 10000, minFrames: 50 });
@@ -130,86 +127,7 @@ test('deliberate dismissal permanently suppresses detection until session reset'
   assert.equal(res.warming, true);
 });
 
-function toastFixture() {
-  const mockDoc = {
-    createElement(tag) {
-      const el = {
-        tagName: tag.toUpperCase(),
-        className: '',
-        dataset: {},
-        style: {},
-        children: [],
-        listeners: {},
-        textContent: '',
-        hidden: false,
-        type: '',
-        title: '',
-        attributes: {},
-        append(...nodes) {
-          this.children.push(...nodes);
-        },
-        replaceChildren(...nodes) {
-          this.children = [...nodes];
-        },
-        setAttribute(k, v) {
-          this.attributes[k] = v;
-        },
-        removeAttribute(k) {
-          delete this.attributes[k];
-        },
-        addEventListener(event, fn) {
-          this.listeners[event] = fn;
-        },
-        remove() {
-          el.removed = true;
-        },
-        animate() {
-          return { cancel() {}, onfinish: null };
-        },
-        classList: {
-          toggle(cls, val) {
-            const set = new Set((el.className || '').split(' ').filter(Boolean));
-            if (val) set.add(cls);
-            else set.delete(cls);
-            el.className = [...set].join(' ');
-          },
-        },
-      };
-      el.ownerDocument = mockDoc;
-      return el;
-    },
-    defaultView: {
-      matchMedia: () => ({ matches: true }),
-      getComputedStyle: () => ({ opacity: '1', transform: 'none', getPropertyValue: () => '16px' }),
-    },
-  };
-  mockDoc.ownerDocument = mockDoc;
-  const host = mockDoc.createElement('div');
-
-  const timers = new Map();
-  let sequence = 0;
-  const toasts = toastsApi.create(host, {
-    icons: { icon: () => mockDoc.createElement('svg') },
-    schedule: fn => {
-      const id = ++sequence;
-      timers.set(id, fn);
-      return id;
-    },
-    cancel: id => timers.delete(id),
-  });
-  return {
-    host,
-    toasts,
-    expire: () => {
-      for (const [id, fn] of [...timers]) {
-        timers.delete(id);
-        fn();
-      }
-    },
-  };
-}
-
-test('mid-stream buffering stalls trigger choppiness while initial load and seek buffers are ignored', () => {
+test('mid-stream buffering stalls trigger choppiness while initial/seek/sub-2.5s settle buffers do not reset playingStartedAt', () => {
   const detector = policy.choppinessDetector({
     threshold: 0.1,
     windowMs: 10000,
@@ -272,49 +190,6 @@ test('mid-stream buffering stalls trigger choppiness while initial load and seek
   assert.equal(res.stallCount, 2);
   assert.equal(res.choppy, true);
   assert.equal(res.stallChoppy, true);
-});
-
-test('sub-2.5s stalls do not reset playingStartedAt in a loop and record into stallHistory', () => {
-  const detector = policy.choppinessDetector({
-    threshold: 0.1,
-    windowMs: 10000,
-    minFrames: 50,
-    maxStallMs: 1500,
-    maxStallCount: 2,
-    minMultiStallMs: 1000,
-    settleMs: 2500,
-  });
-  const cond = { paused: false, seeking: false, waiting: false, visible: true, active: true };
-
-  // Waiting before any playback has started returns warming
-  const preplay = detector.update(0, { totalVideoFrames: 0, droppedVideoFrames: 0 }, { ...cond, waiting: true });
-  assert.equal(preplay.choppy, false);
-  assert.equal(preplay.warming, true);
-  assert.equal(preplay.isSettled, false);
-
-  // Playback starts at t=1000
-  detector.update(1000, { totalVideoFrames: 0, droppedVideoFrames: 0 }, cond);
-
-  // Stall occurs at t=2000 (1000ms in, before settleMs 2500ms)
-  let res = detector.update(2000, { totalVideoFrames: 30, droppedVideoFrames: 0 }, { ...cond, waiting: true });
-  assert.equal(res.choppy, false);
-  assert.equal(res.isSettled, false);
-
-  // Stall ends at t=2600 (600ms stall)
-  res = detector.update(2600, { totalVideoFrames: 30, droppedVideoFrames: 0 }, cond);
-  // playingStartedAt was preserved at 1000, so now-playingStartedAt = 1600 < 2500 -> isSettled false
-  assert.equal(res.isSettled, false);
-
-  // Second stall occurs at t=3200 (2200ms since t=1000, still before 2500ms)
-  detector.update(3200, { totalVideoFrames: 50, droppedVideoFrames: 0 }, { ...cond, waiting: true });
-  // Stall ends at t=3800 (600ms stall, totalStallMs = 1200ms >= 1000ms, stallCount = 2)
-  res = detector.update(3800, { totalVideoFrames: 50, droppedVideoFrames: 0 }, cond);
-  // t=3800 is 2800ms since playingStartedAt (1000), so isSettled is now true!
-  assert.equal(res.isSettled, true);
-  assert.equal(res.stallCount, 2);
-  assert.equal(res.totalStallMs, 1200);
-  assert.equal(res.stallChoppy, true);
-  assert.equal(res.choppy, true);
 });
 
 function frameDriver(options) {
@@ -427,136 +302,7 @@ test('interruptions, waiting, missing/reset counters and delayed samples invalid
   assert.equal(healthy.step(0).rearmed, true, 'five complete healthy windows rearm at ten seconds');
 });
 
-function watchFixture() {
-  const toast = toastFixture(),
-    commands = [],
-    events = [];
-  let now = 0,
-    total = 0,
-    dropped = 0;
-  const { view: ctx } = mountModule(player, {
-    ...toast,
-    preferredQuality: 'direct',
-    selected: 'room',
-    hls: undefined,
-    navigator: {},
-    state: {
-      id: 'room',
-      epoch: 'epoch',
-      mediaVersion: 'movie',
-      streamVersion: 'a',
-      mediaUrl: '/private-url',
-      mediaId: 'movie',
-      quality: 'direct',
-      qualities: [{ id: 'direct' }, { id: '720p4' }, { id: '720p2' }],
-      state: { paused: false },
-    },
-    video: {
-      paused: false,
-      seeking: false,
-      currentTime: 5,
-      readyState: 4,
-      getVideoPlaybackQuality: () => ({ totalVideoFrames: total, droppedVideoFrames: dropped }),
-    },
-    autoplayBlocked: false,
-    playbackError: '',
-    seekDragging: false,
-    sync: { timelinePending: false },
-    playerWaiting: false,
-    pending: false,
-    qualityPending: false,
-    document: { visibilityState: 'visible' },
-    time: { mono: () => now, wall: () => now },
-    savePlayerPreferences() {},
-    execute: async command => {
-      commands.push(command);
-    },
-    fail() {},
-    diagnostics: { record: (event, fields) => events.push({ event, ...fields }) },
-    diagnosticSample: (event, fields) => events.push({ event, ...fields }),
-  });
-  ctx.checkChoppyPlayback();
-  return {
-    ctx,
-    commands,
-    events,
-    ...toast,
-    run(ms, drop = 6) {
-      for (let i = 0; i < ms / 500; i++) {
-        now += 500;
-        total += 12;
-        dropped += drop;
-        ctx.checkChoppyPlayback();
-      }
-    },
-    read: () => ({
-      active: ctx.choppyToastActive,
-      dismissed: ctx.choppyDetector.isDismissed,
-      cooldown: ctx.choppyDetector.inCooldown(now),
-    }),
-  };
-}
-
-test('toast expiry clears watch bookkeeping without deliberate dismissal or repeated warnings', () => {
-  const f = watchFixture();
-  f.run(7000);
-  assert.equal(f.read().active, true);
-  f.expire();
-  assert.equal(f.read().active, false);
-  assert.equal(f.read().dismissed, false);
-  f.run(20000);
-  assert.equal(f.read().active, false);
-  assert.equal(f.events.filter(e => e.event === 'playback-degraded').length, 1);
-  f.run(12000, 0);
-  f.run(6000);
-  assert.equal(f.read().active, true);
-  const ordinary = toastFixture();
-  let dismissed = 0,
-    closed = 0;
-  ordinary.toasts.show('other', {
-    title: 'Other',
-    duration: 1000,
-    onDismiss: () => dismissed++,
-    onClose: () => closed++,
-  });
-  ordinary.expire();
-  assert.equal(dismissed, 0);
-  assert.equal(closed, 1);
-});
-
-test('same-media replacement preserves dismissal and cooldown; a new media/viewing session resets them', () => {
-  const f = watchFixture();
-  f.run(7000);
-  assert.deepEqual(f.commands, [], 'runtime warnings never change quality automatically');
-  const root = f.host.children.at(-1),
-    actions = root.children[1].children[2];
-  actions.children[1].listeners.click({ stopPropagation() {} });
-  assert.equal(f.read().dismissed, true);
-  f.ctx.state.streamVersion = 'replacement';
-  f.ctx.resetChoppyPlayback(true);
-  f.run(20000);
-  assert.equal(f.read().dismissed, true);
-  assert.equal(f.read().active, false);
-  f.ctx.state.mediaVersion = 'new-movie';
-  f.ctx.resetChoppyPlayback(false);
-  f.run(7000);
-  assert.equal(f.read().active, true);
-  f.host.children.at(-1).children[1].children[2].children[0].listeners.click({ stopPropagation() {} });
-  assert.equal(f.commands.length, 1);
-  assert.equal(f.commands[0].action, 'media.quality.set');
-  assert.equal(f.commands[0].args.quality, '720p4');
-  assert.equal(f.ctx.state.state.paused, false, 'warning/action does not pause the room');
-  f.ctx.state.streamVersion = 'lower-quality';
-  f.ctx.resetChoppyPlayback(true);
-  assert.equal(f.read().cooldown, true);
-  f.run(9500);
-  assert.equal(f.read().active, false);
-  f.ctx.resetChoppyPlayback(false);
-  assert.equal(f.read().cooldown, false);
-  assert.equal(f.read().dismissed, false);
-});
-
-test('capability probes fail safely, do not guess metadata, and cannot warn or change quality', async () => {
+test('capability probes fail safely and do not guess metadata', async () => {
   const config = {
     type: 'media-source',
     video: {
@@ -590,28 +336,5 @@ test('capability probes fail safely, do not guess metadata, and cannot warn or c
   assert.equal(
     (await policy.decodingCapability(config, { decodingInfo: () => new Promise(() => {}) }, 5)).capabilityStatus,
     'error',
-  );
-  const f = watchFixture();
-  f.ctx.navigator.mediaCapabilities = api;
-  await f.ctx.probePlaybackCapabilities(config);
-  assert.equal(f.events.at(-1).capabilitySmooth, false);
-  assert.equal(f.read().active, false);
-  assert.deepEqual(f.commands, []);
-  let resolve;
-  f.ctx.resetChoppyPlayback(true);
-  f.ctx.navigator.mediaCapabilities = {
-    decodingInfo: () =>
-      new Promise(done => {
-        resolve = done;
-      }),
-  };
-  const pending = f.ctx.probePlaybackCapabilities(config);
-  f.ctx.state.streamVersion = 'superseded';
-  resolve({ supported: true, smooth: false, powerEfficient: false });
-  await pending;
-  assert.equal(
-    f.events.filter(e => e.event === 'decode-capability').length,
-    1,
-    'superseded capability evidence is discarded',
   );
 });

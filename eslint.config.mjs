@@ -71,33 +71,11 @@ export default [
     rules: defects,
   },
   {
-    files: ['scripts/frame-callback-probe.js'],
-    languageOptions: { globals: { ...globals.browser } },
-  },
-  {
     files: ['scripts/playback-baseline.js'],
     languageOptions: {
       globals: {
         ...globals.browser,
         ...watchPageBindings(['decodedFrames', 'expected', 'playbackError', 'playerWaiting', 'state']),
-      },
-    },
-  },
-  {
-    files: ['scripts/sync-startup.js'],
-    languageOptions: {
-      globals: {
-        ...globals.browser,
-        ...watchPageBindings([
-          'applyState',
-          'playbackClock',
-          'startupFixture',
-          'sync',
-          'transport',
-          'uburoomTiming',
-          'video',
-          'videoFrames',
-        ]),
       },
     },
   },

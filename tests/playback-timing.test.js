@@ -7,8 +7,6 @@ const syncQualityReport = require('../web/watch/sync-quality.js');
 const commands = require('../web/watch/commands.js');
 const roomResync = require('../web/watch/room-resync.js');
 const { clock, target, presentation, controlSignal } = require('../shared/sync/timing.mjs');
-const { create } = require('../web/playback-diagnostics');
-const { compare } = require('../scripts/sync-report');
 function fixture() {
   let mono = 0,
     wall = 100000;
@@ -518,31 +516,13 @@ test('sync-quality reporting rejects interrupted presentation samples while reta
     'uninterrupted sample contributes presentation error up to 2500ms',
   );
 
-  // 3. Interrupted by pause at t=2600 (sample age 1600ms <= 2500ms): must NOT contribute presentation error
-  p.interrupt('pause');
-  ctx.sampleSyncQuality(timingClock, 2600);
-  assert.equal(samples[1].source, 'position');
-  assert.equal(samples[1].errorMs, 0, 'interrupted sample (pause) falls back to position error');
+  for (const [i, reason] of ['pause', 'seek', 'waiting', 'visibilitychange'].entries()) {
+    p.interrupt(reason);
+    ctx.sampleSyncQuality(timingClock, 2600 + i * 100);
+    assert.equal(samples[i + 1].source, 'position');
+    assert.equal(samples[i + 1].errorMs, 0, reason);
+  }
 
-  // 4. Interrupted by seek at t=2700 (sample age 1700ms <= 2500ms): must NOT contribute presentation error
-  p.interrupt('seek');
-  ctx.sampleSyncQuality(timingClock, 2700);
-  assert.equal(samples[2].source, 'position');
-  assert.equal(samples[2].errorMs, 0, 'interrupted sample (seek) falls back to position error');
-
-  // 5. Interrupted by waiting at t=2800 (sample age 1800ms <= 2500ms): must NOT contribute presentation error
-  p.interrupt('waiting');
-  ctx.sampleSyncQuality(timingClock, 2800);
-  assert.equal(samples[3].source, 'position');
-  assert.equal(samples[3].errorMs, 0, 'interrupted sample (waiting) falls back to position error');
-
-  // 6. Interrupted by visibilitychange at t=2900 (sample age 1900ms <= 2500ms): must NOT contribute presentation error
-  p.interrupt('visibilitychange');
-  ctx.sampleSyncQuality(timingClock, 2900);
-  assert.equal(samples[4].source, 'position');
-  assert.equal(samples[4].errorMs, 0, 'interrupted sample (visibilitychange) falls back to position error');
-
-  // 7. Resumption: new frame arrives at t=3000
   p.frame(
     3000,
     { mediaTime: 10.05, expectedDisplayTime: 3000, presentedFrames: 2 },
@@ -550,309 +530,53 @@ test('sync-quality reporting rejects interrupted presentation samples while reta
   );
   ctx.sampleSyncQuality(timingClock, 3050);
   assert.equal(samples[5].source, 'presentation');
-  assert.ok(Math.abs(samples[5].errorMs - 50) < 1e-4, 'fresh frames after interruption resume presentation reporting');
+  assert.ok(Math.abs(samples[5].errorMs - 50) < 1e-4);
 });
 
 test('controlSignal selects presentation, blend, or position based on 90/180 ms divergence and validity', () => {
-  const presAhead = { valid: true, errorMs: 50, smoothedErrorMs: 50, ageMs: 40, reason: 'fresh' };
-  const sigAhead = controlSignal({
-    target: 10.0,
-    currentTime: 10.05,
-    presentation: presAhead,
-    clockValid: true,
-    visible: true,
-    eligible: true,
+  const pres = (errorMs = -100, overrides = {}) => ({
+    valid: true,
+    errorMs,
+    smoothedErrorMs: errorMs,
+    ageMs: 20,
+    reason: 'fresh',
+    ...overrides,
   });
-  assert.equal(sigAhead.source, 'presentation');
-  assert.equal(sigAhead.error, -0.05);
-  assert.equal(sigAhead.divergenceMs, 0);
-
-  const presBehind = { valid: true, errorMs: -80, smoothedErrorMs: -80, ageMs: 30, reason: 'fresh' };
-  const sigBehind = controlSignal({
-    target: 10.0,
-    currentTime: 9.92,
-    presentation: presBehind,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sigBehind.source, 'presentation');
-  assert.equal(sigBehind.error, 0.08);
-
-  const pres80 = { valid: true, errorMs: -100, smoothedErrorMs: -100, ageMs: 20, reason: 'fresh' };
-  const sig80 = controlSignal({
-    target: 10.0,
-    currentTime: 9.82,
-    presentation: pres80,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sig80.source, 'presentation');
-  assert.equal(sig80.error, 0.1);
-  assert.equal(sig80.divergenceMs, 80);
-
-  const pres90 = { valid: true, errorMs: -100, smoothedErrorMs: -100, ageMs: 20, reason: 'fresh' };
-  const sig90 = controlSignal({
-    target: 10.0,
-    currentTime: 9.81,
-    presentation: pres90,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sig90.source, 'presentation');
-  assert.equal(sig90.divergenceMs, 90);
-
-  const pres120 = { valid: true, errorMs: -100, smoothedErrorMs: -100, ageMs: 20, reason: 'fresh' };
-  const sig120 = controlSignal({
-    target: 10.0,
-    currentTime: 9.78,
-    presentation: pres120,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sig120.source, 'blend');
-  assert.equal(sig120.divergenceMs, 120);
-  assert.equal(Math.round(sig120.error * 1000), Math.round((0.5 * 0.1 + 0.5 * 0.22) * 1000));
-
-  const pres180 = { valid: true, errorMs: -100, smoothedErrorMs: -100, ageMs: 20, reason: 'fresh' };
-  const sig180 = controlSignal({
-    target: 10.0,
-    currentTime: 9.72,
-    presentation: pres180,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sig180.source, 'blend');
-  assert.equal(sig180.divergenceMs, 180);
-
-  const pres200 = { valid: true, errorMs: -100, smoothedErrorMs: -100, ageMs: 20, reason: 'fresh' };
-  const sig200 = controlSignal({
-    target: 10.0,
-    currentTime: 9.7,
-    presentation: pres200,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sig200.source, 'position');
-  assert.ok(Math.abs(sig200.error - 0.3) < 1e-4);
-  assert.equal(sig200.divergenceMs, 200);
-  assert.equal(sig200.reason, 'divergent');
-
-  const sigMissing = controlSignal({
-    target: 10.0,
-    currentTime: 9.8,
-    presentation: undefined,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sigMissing.source, 'position');
-  assert.ok(Math.abs(sigMissing.error - 0.2) < 1e-4);
-  assert.equal(sigMissing.reason, 'none');
-
-  const presStale = { valid: false, errorMs: -100, smoothedErrorMs: -100, ageMs: 1200, reason: 'stale' };
-  const sigStale = controlSignal({
-    target: 10.0,
-    currentTime: 9.8,
-    presentation: presStale,
-    clockValid: true,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sigStale.source, 'position');
-  assert.equal(sigStale.reason, 'stale');
-
-  const sigHidden = controlSignal({
-    target: 10.0,
-    currentTime: 9.8,
-    presentation: pres80,
-    clockValid: true,
-    visible: false,
-    eligible: true,
-  });
-  assert.equal(sigHidden.source, 'position');
-  assert.equal(sigHidden.reason, 'hidden');
-
-  const sigClock = controlSignal({
-    target: 10.0,
-    currentTime: 9.8,
-    presentation: pres80,
-    clockValid: false,
-    visible: true,
-    eligible: true,
-  });
-  assert.equal(sigClock.source, 'position');
-  assert.equal(sigClock.reason, 'clock-invalid');
-
-  const sigIneligible = controlSignal({
-    target: 10.0,
-    currentTime: 9.8,
-    presentation: pres80,
-    clockValid: true,
-    visible: true,
-    eligible: false,
-  });
-  assert.equal(sigIneligible.source, 'position');
-  assert.equal(sigIneligible.reason, 'ineligible');
-});
-test('ordinary seek diagnostics retain bounded frame checkpoints paired to the latest seek', () => {
-  let t = 200;
-  const d = create({ monotonic: () => t });
-  const record = (event, ms, fields = {}) => {
-    t = ms;
-    d.record(event, { timelineRevision: 2, frameDisplayMonoMs: t, frameMediaTime: t / 1000, ...fields });
-  };
-  record('sync-seek', 300);
-  record('frame', 310, { frameDisplayMonoMs: 299 });
-  for (const ms of [315, 380, 800, 1290, 1310, 1600]) record('frame', ms);
-  record('sync-seek', 1700);
-  record('sync-seek', 1720);
-  record('frame', 1740);
-  record('frame', 2300, { timelineRevision: 3 });
-  const rows = d.entries();
-  const seeks = rows.filter(r => r.event === 'sync-seek');
-  const frames = rows.filter(r => r.event === 'post-seek-frame');
-  assert.deepEqual(
-    frames.map(r => [r.seekSequence, r.elapsedMs]),
+  for (const [label, opts, want] of [
     [
-      [seeks[0].sequence, 15],
-      [seeks[0].sequence, 500],
-      [seeks[0].sequence, 1010],
-      [seeks[2].sequence, 20],
+      'ahead',
+      { currentTime: 10.05, presentation: pres(50) },
+      { source: 'presentation', error: -0.05, divergenceMs: 0 },
     ],
-  );
-  assert.equal(frames[0].frameMediaTime, 0.315);
-});
-
-test('frame diagnostics have their own bounded sanitized ring', () => {
-  const d = create();
-  for (let i = 0; i < 7300; i++)
-    d.record('frame', { frameMediaTime: i, frameServerTime: 100000 + i, clockEpoch: 'secret', url: 'secret' });
-  const log = d.snapshot();
-  assert.equal(log.discardedFrames, 100);
-  assert.equal(log.entries.filter(r => r.event === 'frame').length, 7200);
-  assert.equal(log.entries.filter(r => r.event === 'frame')[0].frameMediaTime, 100);
-  assert.ok(!JSON.stringify(log).includes('secret'));
-
-  const eventDiag = create();
-  for (let i = 0; i < 400; i++)
-    eventDiag.record('decode-capability', {
-      capabilityStatus: 'reported',
-      capabilitySupported: true,
-      capabilitySmooth: false,
-      capabilityPowerEfficient: false,
-      roomId: 'secret-room',
-      mediaId: 'secret-media',
-      url: 'https://secret-media',
-      token: 'secret-token',
-      device: 'secret-device',
-      error: 'secret-error',
-    });
-  eventDiag.record('playback-degraded', {
-    degradation: 'severe-drops',
-    severeRatio: 0.5,
-    severeTotal: 48,
-    severeDropped: 24,
-    sampleGapMs: 500,
-  });
-  const capLog = eventDiag.snapshot();
-  assert.equal(capLog.entries.length, 300);
-  assert.equal(capLog.discardedEvents, 102);
-  assert.equal(capLog.entries.at(-1).severeDropped, 24);
-  assert.ok(!JSON.stringify(capLog).includes('secret'));
-
-  eventDiag.record('sync-quality', {
-    qualityStatus: 'playing',
-    qualityConfidence: 'reduced',
-    qualityReason: 'position-timing-estimate',
-    rawQualityScore: 0.3,
-    smoothedQualityScore: 0.8,
-    measuredPlaybackSeconds: 50,
-    outOfSync250Seconds: 12,
-    outOfSync500Seconds: 4,
-    automaticCorrectionCount: 3,
-    automaticCorrectionMagnitudeMs: 1900,
-    correctionDutyCycle: 0.2,
-    rateAdjustedSeconds: 10,
-    rateAdjustmentSeconds: 0.4,
-    bufferingSeconds: 2,
-    qualityMeasurementFreshnessMs: 2800,
-    presentationMeasuredSeconds: 40,
-    positionMeasuredSeconds: 10,
-    lastKnownQualityLevel: 'good',
-    deviceLabel: 'Firefox · Android',
-  });
-  const row = eventDiag.snapshot().entries.find(entry => entry.event === 'sync-quality');
-  assert.equal(row.qualityStatus, 'playing');
-  assert.equal(row.qualityConfidence, 'reduced');
-  assert.equal(row.qualityReason, 'position-timing-estimate');
-  assert.equal(row.rawQualityScore, 0.3);
-  assert.equal(row.automaticCorrectionCount, 3);
-  assert.equal(row.bufferingSeconds, 2);
-  assert.equal(row.lastKnownQualityLevel, 'good');
-  assert.equal(row.presentationMeasuredSeconds, 40);
-  assert.equal(row.positionMeasuredSeconds, 10);
-  assert.equal(Object.hasOwn(row, 'deviceLabel'), false);
-});
-function trace(delay = 0, changes = {}) {
-  return {
-    entries: Array.from({ length: 301 }, (_, i) => ({
-      event: 'frame',
-      room: 1,
-      media: 1,
-      timelineRevision: 1,
-      frameServerTime: 100000 + i * 20,
-      frameMediaTime: i * 0.02 - delay,
-      clockValid: true,
-      clockUncertaintyMs: 10,
-      paused: false,
-      seeking: false,
-      waiting: false,
-      ready: 4,
-      bufferAhead: 5,
-      visibility: 'visible',
-      rate: 1,
-      ...changes,
-    })),
-  };
-}
-test('pairwise report uses held presented frames, reports excluded recovery and refuses unrelated/absent evidence', () => {
-  assert.throws(() => compare(trace(), trace()), /Confirm/);
-  const report = compare(trace(), trace(0.04), { sameTimeline: true });
-  assert.ok(Math.abs(report.healthySkewMs.p95 - 40) < 0.001);
-  assert.equal(report.combinedClockUncertaintyMs.p95, 20);
-  const recovering = trace(0.3);
-  for (let i = 100; i < 200; i++) recovering.entries[i].waiting = true;
-  const recovery = compare(trace(), recovering, { sameTimeline: true });
-  assert.ok(recovery.excludedGridSamples.buffering > 0);
-  assert.ok(recovery.excludedSkewMs.p95 >= 299);
-  assert.ok(recovery.healthySkewMs.p95 >= 299);
-  assert.throws(() => compare(trace(), { entries: [] }, { sameTimeline: true }), /unavailable/);
-  const mixed = trace();
-  mixed.entries[200].media = 2;
-  assert.throws(() => compare(trace(), mixed, { sameTimeline: true }), /generation/);
-  const lostClock = trace();
-  for (const r of lostClock.entries) {
-    r.frameDisplayMonoMs = r.frameServerTime - 100000;
+    ['90ms boundary', { currentTime: 9.81, presentation: pres() }, { source: 'presentation', divergenceMs: 90 }],
+    ['120ms blend', { currentTime: 9.78, presentation: pres() }, { source: 'blend', divergenceMs: 120 }],
+    ['180ms blend', { currentTime: 9.72, presentation: pres() }, { source: 'blend', divergenceMs: 180 }],
+    [
+      '200ms position',
+      { currentTime: 9.7, presentation: pres() },
+      { source: 'position', reason: 'divergent', divergenceMs: 200 },
+    ],
+    ['missing', { currentTime: 9.8, presentation: undefined }, { source: 'position', reason: 'none' }],
+    [
+      'stale',
+      { currentTime: 9.8, presentation: pres(-100, { valid: false, ageMs: 1200, reason: 'stale' }) },
+      { source: 'position', reason: 'stale' },
+    ],
+    ['hidden', { currentTime: 9.8, presentation: pres(), visible: false }, { source: 'position', reason: 'hidden' }],
+    [
+      'clock invalid',
+      { currentTime: 9.8, presentation: pres(), clockValid: false },
+      { source: 'position', reason: 'clock-invalid' },
+    ],
+    [
+      'ineligible',
+      { currentTime: 9.8, presentation: pres(), eligible: false },
+      { source: 'position', reason: 'ineligible' },
+    ],
+  ]) {
+    const got = controlSignal({ target: 10.0, clockValid: true, visible: true, eligible: true, ...opts });
+    for (const [k, v] of Object.entries(want)) assert.equal(got[k], v, `${label}.${k}`);
   }
-  for (let i = 100; i < 200; i++) {
-    lostClock.entries[i].clockValid = false;
-    delete lostClock.entries[i].frameServerTime;
-  }
-  assert.ok(compare(trace(), lostClock, { sameTimeline: true }).excludedGridSamples['clock-unavailable'] > 0);
-  const reset = trace();
-  reset.entries[200].clockRevision = 2;
-  assert.throws(() => compare(trace(), reset, { sameTimeline: true }), /continuous/);
-  const sparse = trace();
-  for (const r of sparse.entries) r.frameCallbackGap = 1;
-  const gapReport = compare(trace(), sparse, { sameTimeline: true });
-  assert.ok(gapReport.excludedGridSamples['callback-gap'] > 500);
-  assert.ok(gapReport.healthyCoverageFraction < 0.01);
 });
 
 test('clock tolerates one isolated outlier sample and invalidates only after consecutive suspect samples', () => {

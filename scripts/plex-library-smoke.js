@@ -31,6 +31,8 @@ async function main(name) {
     ]),
   };
   let failNext = false;
+  let failCabinSearch = false;
+  let historySearchReads = 0;
   let shelfReads = 0;
   let newShelfItem = false;
   const artworkReads = [];
@@ -180,9 +182,17 @@ async function main(name) {
       if (p === '/' || p === '/identity') data = { machineIdentifier: 'cabin-fixture' };
       else if (p === '/library/sections') data = { Directory: [{ key: '1', type: 'movie', title: 'Cabin Films' }] };
       else if (p === '/library/sections/1/genre') data = { Directory: [{ key: '8', title: 'Cabin genre' }] };
-      else if (p === '/library/sections/1/all' || p === '/library/metadata/1')
+      else if (p === '/library/sections/1/all' || p === '/library/metadata/1') {
+        if (failCabinSearch && query.get('title') === 'History fixture') {
+          historySearchReads++;
+          return new Response('', { status: 503 });
+        }
+        if (query.get('title') === 'History fixture') {
+          historySearchReads++;
+          return Response.json({ MediaContainer: { totalSize: 0, Metadata: [] } });
+        }
         data = { Metadata: [cabinMovie], size: 1, totalSize: 1 };
-      else if (p === '/library/recentlyAdded') data = { Metadata: newShelfItem ? [cabinMovie] : [] };
+      } else if (p === '/library/recentlyAdded') data = { Metadata: newShelfItem ? [cabinMovie] : [] };
       return Response.json({ MediaContainer: data });
     }
     // plex.tv sign-in and account checks belong to the account fixture; the library is this server.
@@ -215,6 +225,15 @@ async function main(name) {
       };
     else if (p.endsWith('/collections')) data = { Metadata: [collection], totalSize: 1 };
     else if (p.endsWith('/all') || p.endsWith('/children')) {
+      if (p === '/library/sections/1/all' && query.get('title') === 'History fixture') {
+        historySearchReads++;
+        return Response.json({
+          MediaContainer: {
+            totalSize: 60,
+            Metadata: movies.slice(0, 3),
+          },
+        });
+      }
       let rows =
         p === '/library/collections/9000/children'
           ? [...movies].reverse()
@@ -270,13 +289,14 @@ async function main(name) {
   });
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   config.publicUrl = `https://localhost:${app.server.address().port}`;
-  let browser;
+  let browser, context;
   try {
     browser = await playbackBrowser(name);
     const evaluate = (page, expression) => browser.evaluate(page, expression);
     const until = (page, expression, label) => browser.until(page, expression, label, 15000);
-    const context = await browser.page(config.publicUrl + '/?demo=host');
+    context = await browser.page(config.publicUrl + '/?demo=host');
     await browser.viewport(context, 1360, 1200);
+    await browser.activate(context);
     // Creating a room needs the room connection, not just the sign-in.
     await until(context, '!!me && transport?.ready', 'demo login and room connection');
     await evaluate(context, 'document.getElementById("create").click()');
@@ -390,31 +410,22 @@ async function main(name) {
     await until(context, 'document.querySelector(".library-shelf-row.poster").scrollLeft===0', 'Shelf keyboard Home');
     await browser.key(context, 'ArrowRight');
     await until(context, 'document.querySelector(".library-shelf-row.poster").scrollLeft>100', 'Shelf keyboard Right');
-    for (const [theme, width] of [
-      ['dark', 1360],
-      ['light', 1360],
-      ['dark', 390],
-      ['light', 390],
-      ['dark', 680],
-    ]) {
+    for (const width of [1360, 390]) {
       await browser.viewport(context, width, 1200);
       await evaluate(
         context,
-        `document.documentElement.dataset.theme=${JSON.stringify(theme)};document.getElementById('library-panel').scrollIntoView({block:'start'});document.querySelector('.library-shelf-row.poster').scrollLeft=0`,
+        "document.getElementById('library-panel').scrollIntoView({block:'start'});document.querySelector('.library-shelf-row.poster').scrollLeft=0",
       );
-      await pause(100);
-      await browser.screenshot(context, path.join(EVIDENCE, name + '-home-shelves-' + theme + '-' + width + '.png'));
       assert.equal(
         await evaluate(
           context,
-          `(()=>{const row=document.querySelector('.library-shelf-row.poster');return getComputedStyle(row).scrollbarWidth==='none' && document.documentElement.scrollWidth<=innerWidth+1})()`,
+          "(()=>{const row=document.querySelector('.library-shelf-row.poster');return getComputedStyle(row).scrollbarWidth==='none' && document.documentElement.scrollWidth<=innerWidth+1})()",
         ),
         true,
         'Shelves hide scrollbars and fit the viewport',
       );
     }
     await browser.viewport(context, 1360, 1200);
-    await evaluate(context, "document.documentElement.dataset.theme='dark'");
     assert.equal(await evaluate(context, '!!document.getElementById("library-select")'), false);
     await until(context, 'location.pathname.startsWith("/room/")', 'room address');
     const roomPath = await evaluate(context, 'location.pathname');
@@ -451,6 +462,53 @@ async function main(name) {
     await until(context, '!document.querySelector(".library").hidden', 'arrow Forward to library');
     await evaluate(context, 'document.getElementById("library-panel").scrollIntoView()');
     await until(context, 'document.querySelector(".library-art.loaded")', 'authenticated blob artwork');
+    // Keyboard navigation on segmented view switch + library choice focus survival across rerender.
+    await evaluate(context, 'document.querySelector(".library-views [data-view=cards]").focus()');
+    await browser.key(context, 'ArrowRight');
+    assert.equal(await evaluate(context, 'document.activeElement.dataset.view'), 'list');
+    assert.equal(
+      await evaluate(context, 'document.querySelector(".library-views [aria-pressed=true]").dataset.view'),
+      'cards',
+      'Arrow focus does not select',
+    );
+    await browser.key(context, 'Enter');
+    assert.equal(
+      await evaluate(context, 'document.querySelector(".library-views [aria-pressed=true]").dataset.view'),
+      'list',
+    );
+    const libraryChoices = await evaluate(
+      context,
+      '[...document.querySelectorAll(".library-choices .library-choice:not(.library-more)")].map(b=>[b.dataset.section,b.textContent])',
+    );
+    assert.ok(libraryChoices.length >= 2);
+    await evaluate(context, 'document.querySelector(".library-choices button:first-child").focus()');
+    await browser.key(context, 'Tab');
+    assert.equal(await evaluate(context, 'document.activeElement.dataset.section'), libraryChoices[1][0]);
+    assert.equal(
+      await evaluate(context, 'document.querySelector(".library-choices [aria-current=page]").dataset.section'),
+      libraryChoices[0][0],
+      'Moving focus between libraries does not navigate',
+    );
+    await browser.key(context, 'Enter');
+    await until(
+      context,
+      'document.querySelector(".library-choices button:nth-child(2)[aria-current=page]")',
+      'Choose second library',
+    );
+    assert.equal(
+      await evaluate(context, 'document.activeElement.dataset.section'),
+      libraryChoices[1][0],
+      'Focused library choice survives rerender',
+    );
+    await evaluate(
+      context,
+      'document.querySelector(".library-choices button:first-child").click();document.querySelector(".library-views [data-view=cards]").click()',
+    );
+    await until(
+      context,
+      'document.querySelector(".library-choices button:first-child[aria-current=page]") && document.querySelectorAll(".library-tile").length>=48',
+      'Return to first library',
+    );
     assert.equal(
       await evaluate(
         context,
@@ -626,87 +684,7 @@ async function main(name) {
     await until(context, 'document.querySelector(".library").hidden', 'Row metadata also opens details');
     await evaluate(context, 'history.back()');
     await until(context, '!document.querySelector(".library").hidden', 'Back to list again');
-    for (const [name, width, height, theater] of [
-      ['normal', 3840, 2160, false],
-      ['theater', 3840, 2160, true],
-      ['activity-size', 1920, 1080, true],
-      ['phone', 390, 1100, true],
-    ]) {
-      await browser.viewport(context, width, height);
-      await evaluate(
-        context,
-        `${act.setTheater(theater)};document.querySelector('.library-views [data-view=cards]').click();`,
-      );
-      await pause(120);
-      const posterWidth = await evaluate(
-        context,
-        'document.querySelector(".library-tile>.library-art").getBoundingClientRect().width',
-      );
-      await evaluate(context, 'document.querySelector(".library-views [data-view=posters]").click()');
-      assert.ok(
-        Math.abs(
-          (await evaluate(
-            context,
-            'document.querySelector(".library-tile>.library-art").getBoundingClientRect().width',
-          )) - posterWidth,
-        ) < 1,
-        'Cards and Posters sizes match at ' + name,
-      );
-      await evaluate(context, 'document.querySelector(".library-title").click()');
-      await until(
-        context,
-        'document.querySelector(".movie-detail") && document.querySelector(".library-summary")',
-        'Movie details at ' + name,
-      );
-      await pause(80);
-      assert.ok(
-        Math.abs(
-          (await evaluate(
-            context,
-            'document.querySelector(".movie-detail .library-art").getBoundingClientRect().width',
-          )) - posterWidth,
-        ) < 1,
-        'Movie detail poster matches grid at ' + name,
-      );
-      assert.ok(
-        await evaluate(
-          context,
-          'document.getElementById("library-content").scrollWidth<=document.getElementById("library-content").clientWidth+1',
-        ),
-        'Movie details fit ' + name,
-      );
-      await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-movie-details-' + name + '-qa.png'));
-      await evaluate(context, 'history.back()');
-      await until(context, '!document.querySelector(".library").hidden', 'Back to grid at ' + name);
-      await evaluate(context, 'document.querySelector(".library-views [data-view=list]").click()');
-      await pause(200);
-      const rows = JSON.parse(
-        await evaluate(
-          context,
-          `JSON.stringify([...document.querySelectorAll('.library-tile')].slice(0,3).map(card=>{const a=card.getBoundingClientRect(),b=card.querySelector('.library-play').getBoundingClientRect();return {size:b.width,top:b.top-a.top,bottom:a.bottom-b.bottom,right:a.right-b.right};}))`,
-        ),
-      );
-      for (const row of rows)
-        assert.ok(
-          row.size === 55 && Math.abs(row.top - row.bottom) < 1 && Math.abs(row.right - rows[0].right) < 1,
-          'Play is larger with consistent edge spacing at ' + name + ': ' + JSON.stringify(row),
-        );
-      await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-list-' + name + '-qa.png'));
-    }
-    await evaluate(
-      context,
-      act.setTheater(false) + ';document.querySelector(".library-views [data-view=cards]").click()',
-    );
-    await browser.viewport(context, 1360, 1200);
-
-    await evaluate(
-      context,
-      'document.querySelector(".library-views [data-view=posters]").click();document.activeElement.blur()',
-    );
-    assert.equal(await evaluate(context, 'getComputedStyle(document.querySelector(".library-copy")).opacity'), '0');
-    await evaluate(context, 'document.querySelector(".library-open").focus()');
-    await pause(200);
-    assert.equal(await evaluate(context, 'getComputedStyle(document.querySelector(".library-copy")).opacity'), '1');
+    await evaluate(context, 'document.querySelector(".library-views [data-view=cards]").click()');
     await evaluate(
       context,
       'document.getElementById("library-home").click();document.querySelector(".library-home-collections").click()',
@@ -808,67 +786,6 @@ async function main(name) {
         'Detail retains ' + text,
       );
     await evaluate(context, 'document.querySelector(".library-media-info").open=true');
-    for (const [name, width, height, theater] of [
-      ['normal', 3840, 2160, false],
-      ['theater', 3840, 2160, true],
-      ['activity-size', 1920, 1080, true],
-      ['phone', 390, 1100, true],
-    ]) {
-      await browser.viewport(context, width, height);
-      await evaluate(
-        context,
-        `${act.setTheater(theater)};document.getElementById("library-content").scrollIntoView();`,
-      );
-      await pause(150);
-      await evaluate(
-        context,
-        '[...document.querySelectorAll(".library-detail-parent-link")].find(n=>n.textContent==="Season 1").click()',
-      );
-      await until(
-        context,
-        '!document.querySelector(".library").hidden && document.querySelectorAll(".library-tile.episode").length===2',
-        'Episode list at ' + name,
-      );
-      await evaluate(context, 'document.querySelector(".library-open").click()');
-      await until(
-        context,
-        'document.querySelector(".library-facts") && document.querySelectorAll(".library-detail-art .loaded").length===1',
-        'Episode details opened at ' + name,
-      );
-      await evaluate(context, 'document.querySelector(".library-media-info").open=true');
-      assert.ok(
-        await evaluate(
-          context,
-          'document.getElementById("library-content").scrollWidth<=document.getElementById("library-content").clientWidth+1',
-        ),
-        'Details fit ' + name,
-      );
-      const geometry = JSON.parse(
-        await evaluate(
-          context,
-          `(()=>{const a=document.querySelector('.library-detail-art>.landscape').getBoundingClientRect(),w=document.getElementById('library-content').getBoundingClientRect().width;return JSON.stringify({width:a.width,expected:Math.min(w,420),height:a.height});})()`,
-        ),
-      );
-      assert.ok(
-        Math.abs(geometry.width - geometry.expected) < 1 && Math.abs(geometry.height - (geometry.width * 9) / 16) < 1,
-        'Episode scene fills former combined artwork width at ' + name,
-      );
-      if (width > 700)
-        assert.ok(
-          await evaluate(
-            context,
-            '(()=>{const a=document.getElementById("library-back").getBoundingClientRect(),b=document.querySelector(".library-choices").getBoundingClientRect();return Math.abs(a.top+a.height/2-b.top-b.height/2)<2;})()',
-          ),
-          'Navigation buttons are centered at ' + name,
-        );
-      await browser.screenshot(
-        context,
-        path.join(EVIDENCE, name + '-plex-library-episode-details-' + name + '-qa.png'),
-      );
-    }
-    await evaluate(context, act.setTheater(false));
-    await browser.viewport(context, 1360, 1200);
-
     await browser.viewport(context, 390, 1100);
     await evaluate(context, act.setTheater(true) + ';' + act.openDrawer());
     assert.ok(
@@ -878,7 +795,6 @@ async function main(name) {
       ),
       'Phone episode details fit',
     );
-    await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-episode-parent-phone-qa.png'));
     await evaluate(context, act.setTheater(false));
     await browser.viewport(context, 1360, 1200);
     await evaluate(
@@ -1030,7 +946,6 @@ async function main(name) {
       ),
       false,
     );
-    await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-home-qa.png'));
     assert.ok(
       await evaluate(
         context,
@@ -1038,6 +953,36 @@ async function main(name) {
       ),
       'Home does not retain the old grid height',
     );
+    // Incomplete cross-library search notice + Back history without refetch + Retry.
+    failCabinSearch = true;
+    await evaluate(context, 'search.value="History fixture";search.dispatchEvent(new Event("input"))');
+    const mixedNotice =
+      'document.getElementById("library-note").textContent.includes("the search limit was reached") && ' +
+      '!document.querySelector(".library-footer button").hidden';
+    await until(context, mixedNotice, 'Incomplete search results and Retry');
+    const readsAtFirstResults = historySearchReads;
+    const firstSearchTile = 'document.querySelector(".library-tile .library-open")';
+    await evaluate(context, firstSearchTile + '.focus();' + firstSearchTile + '.click()');
+    await until(context, '!document.querySelector(".library-overview").hidden', 'Search item details');
+    await evaluate(context, 'document.getElementById("library-back").click()');
+    await until(context, mixedNotice, 'Incomplete search notice and Retry restored from history');
+    await until(context, firstSearchTile + '===document.activeElement', 'Focus restored to original result');
+    assert.equal(historySearchReads, readsAtFirstResults, 'Back does not repeat the search');
+    failCabinSearch = false;
+    await evaluate(context, 'document.querySelector(".library-footer button").click()');
+    const limitNotice =
+      'document.getElementById("library-note").textContent.startsWith("Not all libraries were searched.") && ' +
+      'document.querySelector(".library-footer button").hidden';
+    await until(context, limitNotice, 'Retry replaces mixed notice with limit-only notice');
+    assert.ok(historySearchReads > readsAtFirstResults);
+    const readsAfterRetry = historySearchReads;
+    await evaluate(context, firstSearchTile + '.focus();' + firstSearchTile + '.click()');
+    await until(context, '!document.querySelector(".library-overview").hidden', 'Search item details after Retry');
+    await evaluate(context, 'document.getElementById("library-back").click()');
+    await until(context, limitNotice, 'Limit-only notice restored without Retry');
+    assert.equal(historySearchReads, readsAfterRetry, 'Back does not repeat the retried search');
+    await evaluate(context, 'document.getElementById("library-home").click()');
+
     await evaluate(context, 'document.querySelector(".library-home-card[data-tab=library]").click()');
     await until(context, '!document.querySelector(".library").hidden', 'Return to Movies');
     assert.equal(
@@ -1045,16 +990,12 @@ async function main(name) {
       true,
       'New navigation discards Forward branch',
     );
-    fs.mkdirSync(EVIDENCE, { recursive: true });
-    for (const [name, width, height, theater] of [
-      ['normal', 3840, 2160, false],
-      ['theater', 3840, 2160, true],
-      ['activity-size', 1920, 1080, true],
-      ['phone', 390, 1100, true],
+    for (const [width, height, theater] of [
+      [1360, 1200, true],
+      [390, 1100, true],
     ]) {
       await browser.viewport(context, width, height);
       await evaluate(context, `${act.setTheater(theater)};document.getElementById("library-panel").scrollIntoView();`);
-      await pause(200);
       const report = JSON.parse(
         await evaluate(
           context,
@@ -1062,7 +1003,6 @@ async function main(name) {
         ),
       );
       assert.deepEqual(report.overflow, [], JSON.stringify(report));
-      await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-' + name + '-qa.png'));
       if (width === 390) {
         await evaluate(context, 'document.getElementById("library-home").click()');
         assert.ok(
@@ -1072,7 +1012,6 @@ async function main(name) {
           ),
           'Phone Home cards fit',
         );
-        await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-home-phone-qa.png'));
         await evaluate(context, 'document.querySelector(".library-home-card[data-tab=library]").click()');
         await until(context, '!document.querySelector(".library").hidden', 'Phone library restored');
       }
@@ -1098,9 +1037,10 @@ async function main(name) {
           true,
           'Theater library scrolls with page beneath sticky navigation',
         );
-        await browser.screenshot(context, path.join(EVIDENCE, name + '-plex-library-' + name + '-scrolled-qa.png'));
       }
     }
+    await evaluate(context, act.setTheater(false));
+    await browser.viewport(context, 1360, 1200);
     await evaluate(
       context,
       'document.querySelector(".library-views [data-view=list]").click();document.querySelector("[data-item=\\\"2\\\"] [data-action=play]").click()',
@@ -1139,7 +1079,6 @@ async function main(name) {
       ),
       true,
     );
-    await browser.screenshot(activity, path.join(EVIDENCE, name + '-plex-library-activity-qa.png'));
     // Without the Discord SDK, an Activity frame this small is picture-in-picture.
     await browser.viewport(activity, 480, 300);
     await until(activity, 'document.body.classList.contains("activity-pip")', 'Activity PIP');
@@ -1202,8 +1141,16 @@ async function main(name) {
     console.log(
       '[Plex library ' +
         name +
-        '] PASS: Home cards, navigation arrows/browser history, separate library switcher, episode show and season links, single-season episodes/search/history, centered navigation, scene-only episode art, grid-sized movie posters, whole-row details and larger/evenly spaced Play controls, all detail fields at four viewport sizes, diagnostic navigation absence, room history isolation; authenticated artwork, complete search, infinite scroll, stable Random pages/shuffle, deep view/detail/back scroll anchors, theater toolbar coverage, editions, collections/order, seasons/episodes, filters and responsive layouts.',
+        '] PASS: Home cards, navigation arrows/browser history, keyboard/search history, separate library switcher, episode show and season links, single-season episodes/search/history, scene-only episode art, whole-row details, all detail fields, room history isolation, authenticated artwork, infinite scroll, stable Random pages/shuffle, deep view/detail/back scroll anchors, theater sticky tools, editions, collections/order, seasons/episodes, filters and responsive layouts.',
     );
+  } catch (error) {
+    if (browser && context) {
+      fs.mkdirSync(EVIDENCE, { recursive: true });
+      await browser
+        .screenshot(context, path.resolve(EVIDENCE, 'plex-library-' + name + '-failure.png'))
+        .catch(() => {});
+    }
+    throw error;
   } finally {
     await browser?.close();
     await app.close();

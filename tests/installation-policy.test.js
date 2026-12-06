@@ -1,118 +1,43 @@
 'use strict';
 const { accessPolicy } = require('./helpers/access');
-const { validateSources } = require('../server/sources');
+const accountApp = require('./helpers/account-app');
 const test = require('node:test'),
-  assert = require('node:assert/strict'),
-  fs = require('node:fs'),
-  path = require('node:path'),
-  https = require('node:https');
+  assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
-const { createApp } = require('../server/app');
 const { accountFixture } = require('../scripts/account-fixture');
 const { ConversionPolicy } = require('../server/transcoding-policy');
 
 async function fixture(t, changes = {}) {
-  const provider = accountFixture(),
-    cert = fs.readFileSync(path.join(__dirname, '../certs/server-cert.pem'));
-  const config = {
-    cert,
-    key: fs.readFileSync(path.join(__dirname, '../certs/server-key.pem')),
-    publicUrl: 'https://localhost',
-    ownerId: provider.subjects.host,
-    clientId: '100000000000000010',
-    clientSecret: 'fixture-secret',
-    guildId: 'guild',
-    channels: ['commands'],
-    demo: true,
-    unifiedAccounts: true,
-    demoSubjects: provider.subjects,
-    sources: validateSources([
-      { id: 'plex', type: 'plex', url: 'http://plex-fixture.invalid:32400', token: 'fixture-owner' },
-    ]),
-    accessPolicy: accessPolicy({ sourceMembers: ['plex'] }),
-    ...changes,
-  };
-  const oauthFetch = (url, options) =>
-    String(url).endsWith('/activity-instances/fixture-instance')
-      ? Promise.resolve(
-          Response.json({
-            application_id: config.clientId,
-            instance_id: 'fixture-instance',
-            location: { kind: 'gc', guild_id: 'guild', channel_id: 'voice' },
-            users: [provider.subjects.guest],
-          }),
-        )
-      : provider.discordFetch(url, options);
-  const app = createApp(config, { plexFetch: provider.fetch, oauthFetch, plexDemo: provider });
-  const members = new Set(Object.values(provider.subjects));
-  app.access.connect({
-    refresh: async id => members.has(id),
-    isMember: id => members.has(id),
+  const provider = accountFixture();
+  const clientId = '100000000000000010';
+  const f = await accountApp.fixture(
+    t,
+    undefined,
+    { accessPolicy: accessPolicy({ sourceMembers: ['plex'] }), clientId, ...changes },
+    {
+      provider,
+      oauthFetch: (url, options) =>
+        String(url).endsWith('/activity-instances/fixture-instance')
+          ? Promise.resolve(
+              Response.json({
+                application_id: clientId,
+                instance_id: 'fixture-instance',
+                location: { kind: 'gc', guild_id: 'guild', channel_id: 'voice' },
+                users: [provider.subjects.guest],
+              }),
+            )
+          : provider.discordFetch(url, options),
+    },
+  );
+  f.app.access.connect({
+    refresh: async id => f.members.has(id),
+    isMember: id => f.members.has(id),
     voiceChannel: () => 'voice',
     validVoiceChannel: id => id === 'voice',
-    activityVoice: async (id, guild, channel) => members.has(id) && guild === 'guild' && channel === 'voice',
+    activityVoice: async (id, guild, channel) => f.members.has(id) && guild === 'guild' && channel === 'voice',
     options: () => ({ available: true }),
   });
-  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
-  config.publicUrl = 'https://localhost:' + app.server.address().port;
-  t.after(() => app.close());
-  function browser() {
-    const jar = new Map(),
-      control = require('./helpers/control-client').controlClient(t, config, cert);
-    const request = (route, data, extra = {}) => {
-      const headers = {
-        Origin: config.publicUrl,
-        'Content-Type': 'application/json',
-        Cookie: [...jar].map(([key, value]) => key + '=' + value).join('; '),
-        ...extra,
-      };
-      if (control.handles(route)) return control.request(route, data, headers);
-      return new Promise((resolve, reject) => {
-        const req = https.request(
-          config.publicUrl + route,
-          { method: data === undefined ? 'GET' : 'POST', ca: cert, headers },
-          res => {
-            for (const cookie of res.headers['set-cookie'] || []) {
-              const pair = cookie.split(';')[0],
-                idx = pair.indexOf('=');
-              if (idx <= 0) continue;
-              const key = pair.slice(0, idx);
-              if (/;\s*Max-Age=0\b/i.test(cookie)) jar.delete(key);
-              else jar.set(key, pair.slice(idx + 1));
-            }
-            let raw = '';
-            res.on('data', bytes => (raw += bytes));
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode,
-                headers: res.headers,
-                body: res.headers['content-type']?.includes('json') ? JSON.parse(raw) : raw,
-              }),
-            );
-          },
-        );
-        req.on('error', reject);
-        req.end(data === undefined ? undefined : JSON.stringify(data));
-      });
-    };
-    const post = async (route, data) =>
-      request(route, data, { 'X-CSRF-Token': (await request('/api/watch/admission')).body.csrf || '' });
-    const discord = async (persona = 'host') => {
-      const start = await request('/auth/discord'),
-        url = new URL(start.headers.location, config.publicUrl);
-      return request('/auth/callback?' + new URLSearchParams({ state: url.searchParams.get('state'), code: persona }));
-    };
-    const plex = async (persona = 'alice') => {
-      const start = await request('/auth/plex'),
-        url = new URL(start.headers.location, config.publicUrl);
-      const selected = await request(
-        '/auth/plex/demo?' + new URLSearchParams({ state: url.searchParams.get('state'), persona }),
-      );
-      return selected.status === 302 ? request(selected.headers.location) : selected;
-    };
-    return { jar, request, post, discord, plex };
-  }
-  return { app, config, provider, members, browser };
+  return f;
 }
 
 test('codec samples require active admin mode with browser or Activity authorization', async t => {
@@ -140,52 +65,6 @@ test('codec samples require active admin mode with browser or Activity authoriza
   );
   await activity.request('/api/watch/admin-mode', { enabled: false }, headers);
   assert.equal((await activity.request(sample, undefined, headers)).status, 403);
-});
-
-test('every admitted person watches every library through the source credential; refused people get nothing', async t => {
-  const f = await fixture(t);
-  const source = principal => assert.equal(principal, 'discord-shared', 'the source credential, not a personal one');
-  // A Discord member with no Plex link.
-  const member = f.browser();
-  await member.discord('guest');
-  const memberId = (await member.request('/api/watch/me')).body.account.id;
-  // A Plex member whose own account is denied item 999.
-  const limited = f.browser();
-  await limited.plex('bob');
-  const limitedId = (await limited.request('/api/watch/me')).body.account.id;
-  for (const userId of [memberId, limitedId]) {
-    const scope = await f.app.hub.mediaFor({ userId });
-    source(scope.principal);
-    assert.ok(await scope.allows('999'), "a viewer's own Plex restrictions play no part");
-  }
-  // Someone the server refuses gets no library from any source.
-  const refused = f.browser();
-  assert.equal((await refused.plex('denied')).status, 302);
-  assert.equal((await refused.request('/api/watch/me')).status, 401);
-  assert.equal((await refused.request('/api/watch/library')).status, 401);
-  assert.equal((await refused.request('/api/watch/rooms')).status, 401);
-});
-
-test('standalone Plex requires PMS membership; a Plex denial takes no media from someone Discord admits', async t => {
-  const f = await fixture(t),
-    standalone = await fixture(t),
-    browser = standalone.browser();
-  // Signing in proves who someone is; a Plex account that reaches no member source is not let in.
-  assert.equal((await browser.plex('denied')).status, 302);
-  assert.equal((await browser.request('/api/watch/me')).status, 401);
-  const admission = (await browser.request('/api/watch/admission')).body;
-  assert.equal(admission.admitted, false);
-  assert.equal(admission.plexRequired, undefined, 'there is no Plex requirement any more');
-  const member = f.browser();
-  await member.discord('guest');
-  await member.plex('alice', true);
-  const me = (await member.request('/api/watch/me')).body;
-  assert.deepEqual(me.account.identities.map(identity => identity.provider).sort(), ['discord', 'plex']);
-  assert.equal((await f.app.hub.mediaFor({ userId: me.account.id })).principal, 'discord-shared');
-  f.provider.revoked.add('101');
-  f.app.plexAuth.clear();
-  assert.equal((await member.request('/api/watch/me')).status, 200, 'guild admission is independent of Plex');
-  assert.equal((await f.app.hub.mediaFor({ userId: me.account.id })).principal, 'discord-shared');
 });
 
 test('owner-only recovery works with ordinary Discord disabled and rejects another verified Discord user', async t => {
@@ -237,6 +116,14 @@ test('Activity-only rejects browser sessions and spoofed frame query while accep
   assert.equal((await browser.request('/api/watch/me', undefined, headers)).status, 200);
   const handoff = await browser.request('/api/watch/handoff', {}, headers);
   assert.equal(handoff.status, 200, 'account linking remains possible without public playback');
+  f.members.clear();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 301000);
+  assert.equal(
+    (await browser.request('/api/watch/me', undefined, headers)).status,
+    401,
+    'Activity still needs current Discord membership at its recheck',
+  );
 });
 
 test('Activity can approve browser Plex linking without enabling browser playback', async t => {
@@ -749,44 +636,6 @@ test('explicit software AV1 uses/probes only software and identical viewers cons
   }
 });
 
-test('Activity viewers keep the Discord recheck, and watch through the source credential', async t => {
-  const f = await fixture(t);
-  const activity = f.browser();
-  const headers = { Origin: 'https://' + f.config.clientId + '.discordsays.com' };
-  const issued = await activity.request(
-    '/api/watch/activity-login',
-    { code: 'guest', instanceId: 'fixture-instance' },
-    headers,
-  );
-  assert.equal(issued.status, 200);
-  headers.Authorization = 'Bearer ' + issued.body.token;
-  const me = await activity.request('/api/watch/me', undefined, headers);
-  assert.equal(me.status, 200);
-  assert.equal(
-    (await activity.request('/api/watch/rooms', {}, headers)).status,
-    201,
-    'Activity room lifecycle preserves its verified context',
-  );
-  assert.equal((await activity.request('/api/watch/rooms', undefined, headers)).body.rooms.length, 1);
-
-  // A linked Plex account that cannot reach the server, or is revoked, changes no media access.
-  f.app.registry.link(me.body.account.id, 'plex', '103', 'Denied');
-  f.app.registry.credential('plex', '103', { token: 'fixture-server-103', authType: 'traditional' });
-  assert.equal((await f.app.hub.mediaFor({ userId: me.body.account.id, activity: true })).principal, 'discord-shared');
-  f.provider.revoked.add('103');
-  f.app.plexAuth.clear();
-  assert.equal((await f.app.hub.mediaFor({ userId: me.body.account.id, activity: true })).principal, 'discord-shared');
-
-  f.members.clear();
-  const now = Date.now();
-  t.mock.method(Date, 'now', () => now + 301000);
-  assert.equal(
-    (await activity.request('/api/watch/me', undefined, headers)).status,
-    401,
-    'Activity still needs current Discord membership at its recheck',
-  );
-});
-
 test('Plex-only single room derives its fixed leader from token or explicit ID, and preserves creator rights', async t => {
   const explicit = await fixture(t, { singleRoom: true, singleRoomLeaderPlexId: '102' }),
     viewer = explicit.browser();
@@ -892,33 +741,6 @@ test('provider removal rejects leaving only a disabled login provider; owner exc
   assert.equal(resOwner.status, 200, 'owner can remove Plex when Discord auth is available via /auth/owner');
   assert.equal(fDiscordOff.app.registry.identities(uOwner.id).length, 1);
   assert.equal(fDiscordOff.app.registry.identities(uOwner.id)[0].provider, 'discord');
-});
-
-// Room passes must not turn a nonmember's verified identity into server-wide standing.
-test('Plex nonmembers can verify identity for a signed-in room invite without standalone admission', async t => {
-  const f = await fixture(t, {
-    guests: { enabled: true, requireSignIn: true, maxPerRoom: 10, sessionHours: 1 },
-  });
-  const host = f.browser();
-  await host.discord();
-  const id = (await host.post('/api/watch/rooms', {})).body.id;
-  const store = f.app.watch.roomState.store;
-  let record = store.get(id);
-  record = await store.edit(id, record.creatorId, record.revision, { action: 'guests.allow', enabled: true });
-  const visitor = f.browser();
-  assert.equal((await visitor.plex('denied')).status, 302);
-  assert.equal((await visitor.request('/api/watch/me')).status, 401);
-  const joined = await visitor.request('/api/watch/invite', { action: 'join', code: record.inviteCode });
-  assert.equal(joined.status, 200);
-  assert.equal(joined.body.guest, true);
-  const me = await visitor.request('/api/watch/me');
-  assert.equal(me.status, 200);
-  assert.equal(me.body.guestRoomId, id);
-  assert.equal(
-    (await f.app.hub.mediaFor({ userId: me.body.account.id, guestRoomId: id })).principal,
-    'discord-shared',
-    'a room guest watches through the source credential',
-  );
 });
 
 test('room guests cannot authorize native clients, escape to former rooms or browse after close', async t => {

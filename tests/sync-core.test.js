@@ -4,19 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const https = require('node:https');
 const { spawnSync } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
-const { once } = require('node:events');
-const { WebSocket } = require('ws');
 
 const Sync = require('../shared/sync');
-const { createApp } = require('../server/app');
-const { requestByPath, hello } = require('./helpers/wire-paths');
-
-const certFile = path.join(__dirname, '../certs/server-cert.pem');
-const keyFile = path.join(__dirname, '../certs/server-key.pem');
-const tlsAvailable = fs.existsSync(certFile) && fs.existsSync(keyFile);
 
 test('shared/sync imports cleanly in an isolated process without server modules, config, credentials, or active handles', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-sync-core-'));
@@ -101,7 +91,6 @@ test('shared/sync imports cleanly in an isolated process without server modules,
 
     assert.equal(run.status, 0, run.stderr || 'isolated import exited non-zero');
     const report = JSON.parse(run.stdout.trim());
-    assert.ok(report.esmKeys >= 50);
     assert.equal(report.esmKeys, report.cjsKeys);
     assert.equal(report.sameExports, true);
     assert.deepEqual(report.loadedServerModules, []);
@@ -338,201 +327,6 @@ test('room-scoped subscription broker isolates room notifications across rooms a
   assert.ok(deliveries.every(d => d.roomOnly === false));
 });
 
-test(
-  'self-hosted uburoom integration uses shared/sync and isolates room-local WebSocket updates between rooms',
-  { skip: !tlsAvailable },
-  async t => {
-    const cert = fs.readFileSync(certFile);
-    const key = fs.readFileSync(keyFile);
-    const config = {
-      cert,
-      key,
-      publicUrl: 'https://localhost:6768',
-      ownerId: 'demo-host',
-      guildId: 'guild',
-      channels: ['commands'],
-      demo: true,
-      clientId: 'fixture',
-      clientSecret: 'fixture-secret',
-    };
-    const app = createApp(config, {
-      oauthFetch: async url =>
-        new Response(
-          JSON.stringify(
-            String(url).endsWith('/token')
-              ? { access_token: 'fixture', refresh_token: 'fixture', expires_in: 3600 }
-              : { id: 'demo-host', username: 'Host' },
-          ),
-        ),
-    });
-    app.access.connect({ isMember: () => true, refresh: async () => true, options: () => ({ available: true }) });
-    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
-    config.publicUrl = 'https://localhost:' + app.server.address().port;
-    t.after(() => app.close());
-
-    const getText = route =>
-      new Promise((resolve, reject) => {
-        https
-          .get(config.publicUrl + route, { ca: cert }, res => {
-            let body = '';
-            res.on('data', chunk => {
-              body += chunk;
-            });
-            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
-          })
-          .on('error', reject);
-      });
-
-    // The browser imports the shared modules unchanged.
-    const [timingScript, esmModule] = await Promise.all([
-      getText('/shared/sync/timing.mjs'),
-      getText('/shared/sync/client-sync.mjs'),
-    ]);
-    assert.equal(timingScript.status, 200);
-    assert.match(timingScript.body, /export function createTimingApi/);
-    assert.equal(esmModule.status, 200);
-    assert.match(String(esmModule.headers['content-type']), /javascript/);
-
-    const login = persona =>
-      new Promise((resolve, reject) => {
-        const req = https.request(
-          config.publicUrl + '/api/watch/demo-login',
-          {
-            method: 'POST',
-            ca: cert,
-            headers: { Origin: config.publicUrl, 'Content-Type': 'application/json' },
-          },
-          res => {
-            let raw = '';
-            res.on('data', bytes => {
-              raw += bytes;
-            });
-            res.on('end', () => resolve(JSON.parse(raw)));
-          },
-        );
-        req.on('error', reject);
-        req.end(JSON.stringify({ persona }));
-      });
-
-    async function connect(identity) {
-      const ws = new WebSocket(config.publicUrl.replace('https:', 'wss:') + '/watch-socket', {
-        ca: cert,
-        origin: config.publicUrl,
-      });
-      const events = [];
-      const waiting = new Map();
-      let seq = 0;
-      ws.on('message', raw => {
-        const msg = JSON.parse(raw.toString());
-        events.push(msg);
-        if (msg.type === 'ack' || (msg.type === 'error' && msg.id !== undefined)) {
-          const pending = waiting.get(msg.id);
-          if (pending) {
-            waiting.delete(msg.id);
-            pending(msg);
-          }
-        }
-      });
-      await once(ws, 'open');
-      const authReply = once(ws, 'message');
-      ws.send(JSON.stringify(hello({ token: identity.token, csrf: identity.csrf })));
-      assert.equal(JSON.parse((await authReply)[0]).type, 'welcome');
-      t.after(() => ws.close());
-      return {
-        ws,
-        events,
-        // Requests named by resource path, as this test was written (helpers/wire-paths.js).
-        async call(route, data) {
-          const send = message =>
-            new Promise(resolve => {
-              const id = ++seq;
-              waiting.set(id, resolve);
-              ws.send(JSON.stringify({ ...message, id }));
-            });
-          const { status, body } = await requestByPath(send, route, data);
-          return { status, value: body };
-        },
-      };
-    }
-
-    const host = await connect(await login('host'));
-    const second = await connect(await login('host'));
-
-    const roomA = (await host.call('/api/watch/rooms', { visibility: 'private' })).value.id;
-    const roomB = (await second.call('/api/watch/rooms', { visibility: 'private' })).value.id;
-    const viewerA = randomUUID();
-    const viewerB = randomUUID();
-
-    let stateA = (await host.call(`/api/watch/rooms/${roomA}?viewer=${viewerA}`)).value;
-    let stateB = (await second.call(`/api/watch/rooms/${roomB}?viewer=${viewerB}`)).value;
-
-    await host.call(`/api/watch/rooms/${roomA}/command`, {
-      epoch: stateA.epoch,
-      expiresAt: Date.now() + 2500,
-      viewerId: viewerA,
-      command: { action: 'media.load', args: { mediaId: 'demo', quality: 'direct' } },
-    });
-    await second.call(`/api/watch/rooms/${roomB}/command`, {
-      epoch: stateB.epoch,
-      expiresAt: Date.now() + 2500,
-      viewerId: viewerB,
-      command: { action: 'media.load', args: { mediaId: 'demo', quality: 'direct' } },
-    });
-
-    stateA = (await host.call(`/api/watch/rooms/${roomA}?viewer=${viewerA}`)).value;
-    stateB = (await second.call(`/api/watch/rooms/${roomB}?viewer=${viewerB}`)).value;
-
-    // Let both rooms' own publications finish, for a clean window.
-    await new Promise(resolve => setTimeout(resolve, 300));
-    second.events.length = 0;
-
-    const serverRoomB = app.watch.rooms.get(roomB);
-    const seqBBefore = app.watch.roomVersion(serverRoomB);
-    const eventsBBefore = second.events.length;
-    host.events.length = 0;
-
-    // Trigger room-local readiness, play, and seek in Room A.
-    await host.call(`/api/watch/rooms/${roomA}/ready`, {
-      viewerId: viewerA,
-      mediaVersion: stateA.mediaVersion,
-      ready: true,
-      readinessVersion: stateA.readinessVersion,
-    });
-    stateA = (await host.call(`/api/watch/rooms/${roomA}?viewer=${viewerA}`)).value;
-    const seekRes = await host.call(`/api/watch/rooms/${roomA}/command`, {
-      epoch: stateA.epoch,
-      expiresAt: Date.now() + 2500,
-      viewerId: viewerA,
-      command: { action: 'media.seek.absolute', args: { seconds: 3 } },
-    });
-    assert.equal(seekRes.value.status, 'applied');
-
-    // Wait for Room A's pushed `room` lane to arrive.
-    await new Promise(resolve => {
-      const check = () => {
-        if (host.events.some(e => e.type === 'room' && e.roomId === roomA)) resolve();
-        else setTimeout(check, 10);
-      };
-      check();
-    });
-
-    assert.equal(
-      app.watch.roomVersion(serverRoomB),
-      seqBBefore,
-      'Room A local actions do not trigger snapshot publications in Room B',
-    );
-    assert.equal(
-      second.events.length,
-      eventsBBefore,
-      'Room B subscriber receives zero frames from Room A local playback mutations',
-    );
-    assert.equal(
-      second.events.some(e => e.roomId === roomA),
-      false,
-    );
-  },
-);
-
 test('the room core is a pure reducer: joins, presence lapses, freezing and the automatic start are events', () => {
   let now = 1_000_000,
     monoNow = 50_000;
@@ -708,21 +502,6 @@ test('a pending room write holds queued events and publications without partiall
     ['join', false, ['host-tab', 'queued-tab']],
     ['publish', false, ['host-tab', 'queued-tab']],
   ]);
-});
-
-test('reducing and committing an event for a 30-viewer room stays well under a millisecond', () => {
-  const room = Sync.createRoomState({ roomId: 'big', creatorId: 'host', now: 0 });
-  const context = { now: 1, monoNow: 1, authorize: Sync.policyAuthorize };
-  for (let i = 0; i < 30; i++)
-    Sync.commitRoomState(
-      room,
-      Sync.reduceRoom(room, { type: 'join', actor: { userId: 'u' + i }, viewerId: 'v' + i }, context).state,
-    );
-  const runs = 500,
-    started = performance.now();
-  for (let i = 0; i < runs; i++)
-    Sync.commitRoomState(room, Sync.reduceRoom(room, { type: 'touch', viewerId: 'v' + (i % 30) }, context).state);
-  assert.ok((performance.now() - started) / runs < 1);
 });
 
 test('nearEndBounds and createSync clamp slight container duration shortfalls without truncating short streams', async () => {

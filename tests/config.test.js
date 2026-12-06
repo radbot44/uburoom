@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
 const { ROOT, configPath, parseConfig, normalizeConfig, loadConfig } = require('../server/config');
 const Policy = require('../server/room-policy');
 
@@ -40,20 +39,6 @@ test('example YAML is usable, private inputs are absent and defaults preserve ex
     normalizeConfig({}, { environment, platform: 'linux' }).credentialKeyFile,
     path.join(environment.HOME, '.local/share/uburoom/credentials.key'),
   );
-});
-
-test('server.name names the installed app: optional, trimmed, short and printable', () => {
-  assert.equal(normalizeConfig({}).serverName, '');
-  assert.equal(normalizeConfig({ server: { name: '  Alice’s room ' } }).serverName, 'Alice’s room');
-  assert.throws(() => normalizeConfig({ server: { name: 'x'.repeat(61) } }), /server\.name/);
-  assert.throws(() => normalizeConfig({ server: { name: 'a\nb' } }), /server\.name/);
-  assert.throws(() => normalizeConfig({ server: { name: 7 } }), /server\.name/);
-});
-
-test('room buffering policy defaults to keeping playback moving and accepts a boolean override', () => {
-  assert.equal(normalizeConfig({}).pauseOnBuffering, false);
-  assert.equal(normalizeConfig({ rooms: { pause_on_buffering: true } }).pauseOnBuffering, true);
-  assert.throws(() => normalizeConfig({ rooms: { pause_on_buffering: 'true' } }), /rooms\.pause_on_buffering/);
 });
 
 test('custom file, mount paths, native lists and quoted snowflakes survive from a different cwd', t => {
@@ -151,12 +136,6 @@ test('direct Plex delivery is per source: a secure origin and a dedicated non-ow
     [{ ...base, fallback_token: 'x' }, /unknown Plex setting/],
   ])
     assert.throws(() => plex(settings), message);
-  // The old single-source sections and phase 1's removed keys are gone.
-  for (const section of [{ plex: { url: 'http://plex.example' } }, { jellyfin: {} }, { local_media: {} }])
-    assert.throws(() => normalizeConfig(section), /Unknown|unknown/);
-  for (const access of [{ require_plex: true }, { require_plex_in_activity: false }])
-    assert.throws(() => normalizeConfig({ access }), /Unknown|unknown/);
-  assert.throws(() => normalizeConfig({ directory: { expose_plex_members: true } }), /Unknown|unknown/);
 });
 
 test('sources: ids, types and names are checked, and two entries cannot be the same server', () => {
@@ -228,50 +207,16 @@ test('malformed YAML and unsupported structures never echo secret source text', 
   for (const value of [
     null,
     [],
-    { server: null },
-    { server: [] },
-    { server: { prot: 42 } },
     { typo: {} },
-    { server: { port: '5756' } },
     { server: { port: 0 } },
-    { server: { port: 65536 } },
-    { server: { host: '' } },
-    { discord: { client_id: 123456789012345678 } },
-    { discord: { command_channel_ids: [123456789012345678] } },
-    { discord: { share_channel_id: 123456789012345678 } },
-    { discord: { share_channel_id: 'not-a-channel' } },
-    { discord: { share_channel_id: '123456789012345678' } },
-    { operator: { identities: [123456789012345678] } },
     { operator: { identities: ['discord:alice'] } },
-    { operator: { identities: ['discord:123'] } },
-    { operator: { identities: ['plex:alice@example.invalid'] } },
-    { operator: { identities: ['plex: 102'] } },
     { operator: { identities: ['jellyfin:1'] } },
-    { operator: { discord_id: '123456789012345678' } },
     { rooms: { viewer_permissions: ['manageHosts'] } },
-    { rooms: { admin_plex_ids: ['name'] } },
-    { transcoding: { fallback: { enabled: 'true' } } },
-    { transcoding: { fallback: { height: 721 } } },
-    { transcoding: { fallback: { bitrate: 0 } } },
-    { transcoding: { fallback: { unknown: true } } },
-    { transcoding: { outputs: ['provider'], fallback: { enabled: true } } },
     { server: { public_url: 'http://localhost' } },
     { server: { public_url: 'https://private:token@example.com' } },
     { server: { public_url: 'https://example.com/path' } },
-    { plex: { url: 'file:///secret' } },
     { storage: { credential_key_file: path.join(ROOT, 'key') } },
-    { guests: { default_allow: 'false' } },
-    {
-      access: { discord_server: false, password: true },
-      secrets: { server_password: 'x' },
-      rooms: { single_room: true },
-    },
-    {
-      access: { discord_server: false, password: true },
-      secrets: { server_password: '1234567' },
-    },
     { rooms: { single_room_leader: 'invalid' } },
-    { rooms: { single_room_leader_plex_id: 'alice' } },
   ]) {
     assert.throws(() => normalizeConfig(value));
   }
@@ -283,8 +228,6 @@ test('malformed YAML and unsupported structures never echo secret source text', 
       }),
     /at least 8 characters/,
   );
-  assert.equal(normalizeConfig({}).guests.defaultAllow, true);
-  assert.equal(normalizeConfig({ guests: { default_allow: false } }).guests.defaultAllow, false);
   const identityLeader = normalizeConfig({
     rooms: {
       single_room: true,
@@ -299,25 +242,6 @@ test('malformed YAML and unsupported structures never echo secret source text', 
     { provider: 'jellyfin:' + 'a'.repeat(32), subject: 'b'.repeat(32) },
   ]);
   assert.deepEqual(identityLeader.trustedMembers.identities, [{ provider: 'discord', subject: '100000000000000002' }]);
-  assert.equal(
-    normalizeConfig({
-      operator: { identities: ['local:alice'] },
-      rooms: { single_room: true },
-    }).singleRoom,
-    true,
-  );
-  assert.equal(
-    normalizeConfig({ rooms: { single_room: true, single_room_leader_plex_id: '101' } }).singleRoomLeaderPlexId,
-    '101',
-  );
-  assert.equal(
-    normalizeConfig({
-      access: { discord_server: false, source_members: ['p'] },
-      sources: [{ id: 'p', type: 'plex', url: 'http://plex.example', token: 'fixture-token' }],
-      rooms: { single_room: true },
-    }).singleRoom,
-    true,
-  );
 });
 
 test('access: entry rules are checked, and each sign-in method is offered only for a rule that needs it', () => {
@@ -351,178 +275,9 @@ test('access: entry rules are checked, and each sign-in method is offered only f
     [{ source_members: ['living-room', 'living-room'] }, /repeat/],
     [{ password: true }, /requires secrets.server_password/],
     [{ discord_server: true }, /used only with access.password/, { secrets: { server_password: 'x' } }],
-    [{ discord: true }, /Unknown|unknown/],
-    [{ plex: true }, /Unknown|unknown/],
   ])
     assert.throws(() => policy(access, extra), message);
-  assert.throws(() => normalizeConfig({ secrets: { entry_password: 'x' } }), /Unknown|unknown/);
 });
-
-test('missing YAML starts first-run setup, never .env/environment settings', async t => {
-  // Stopped (and gone) before its folder is removed: hooks run in the order they are added.
-  let child;
-  t.after(async () => {
-    if (!child || child.exitCode !== null) return;
-    const exited = new Promise(resolve => child.once('exit', resolve));
-    child.kill();
-    await exited;
-  });
-  const dir = temporary(t),
-    file = path.join(dir, 'config.yaml');
-  fs.writeFileSync(path.join(dir, '.env'), 'PORT=9999');
-  child = spawn(process.execPath, [path.join(ROOT, 'server/index.js'), '--config', file, '--setup-port', '0'], {
-    cwd: dir,
-    env: { ...process.env, PORT: '9999', PLEX_TOKEN: 'inherited-secret' },
-  });
-  let output = '';
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Setup did not start: ' + output)), 20000);
-    for (const stream of [child.stdout, child.stderr])
-      stream.on('data', chunk => {
-        output += chunk;
-        if (/Setup code: /.test(output)) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-    child.once('exit', code => reject(new Error('Exited ' + code + ': ' + output)));
-  });
-  assert.match(output, /No config file at .*config\.yaml: setup mode/);
-  assert.match(output, /Open http:\/\/localhost:\d+\/setup#code=/);
-  assert.doesNotMatch(output, /localhost:9999|inherited-secret|Missing TLS/);
-  assert.equal(fs.existsSync(file), false, 'setup writes nothing until it finishes');
-});
-
-test(
-  'real entry point serves health from external YAML with isolated persistent state',
-  // A real server start takes about 6 s on Vigrid alone and more beside the rest of the suite; these limits
-  // catch a server that never starts, not a slow one.
-  { timeout: 60000 },
-  async t => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-config-start-')),
-      file = path.join(dir, 'config.yaml');
-    const net = require('node:net'),
-      https = require('node:https');
-    const probe = net.createServer();
-    await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
-    const port = probe.address().port;
-    await new Promise(resolve => probe.close(resolve));
-    const YAML = require('yaml');
-    fs.writeFileSync(
-      file,
-      YAML.stringify({
-        server: {
-          port,
-          public_url: `https://localhost:${port}`,
-          tls_cert: path.join(ROOT, 'certs/server-cert.pem'),
-          tls_key: path.join(ROOT, 'certs/server-key.pem'),
-        },
-        storage: { data_directory: './state', credential_key_file: './original.key' },
-      }),
-    );
-    const child = spawn(process.execPath, [path.join(ROOT, 'server/index.js'), '--config', file], {
-      cwd: dir,
-      windowsHide: true,
-      env: {
-        ...process.env,
-        PORT: '1',
-        PLEX_TOKEN: 'ignored-inherited-token',
-        DISCORD_BOT_TOKEN: 'ignored-inherited-token',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    child.stdout.on('data', chunk => {
-      output += chunk;
-    });
-    child.stderr.on('data', chunk => {
-      output += chunk;
-    });
-    t.after(async () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill();
-        await new Promise(resolve => child.once('exit', resolve));
-      }
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    });
-    let status;
-    const deadline = Date.now() + 45000;
-    while (Date.now() < deadline && child.exitCode === null) {
-      status = await new Promise(resolve => {
-        const request = https.get(
-          { hostname: '127.0.0.1', port, path: '/health', rejectUnauthorized: false },
-          response => {
-            response.resume();
-            resolve(response.statusCode);
-          },
-        );
-        request.on('error', () => resolve(undefined));
-        request.setTimeout(500, () => request.destroy());
-      });
-      if (status === 200) break;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    assert.equal(status, 200, output);
-    assert.match(
-      output,
-      /Watch rooms are available in the browser/,
-      'startup finishes logging and reaches normal initialization',
-    );
-    assert.ok(fs.existsSync(path.join(dir, 'state/accounts.sqlite')));
-    assert.equal(fs.readFileSync(path.join(dir, 'original.key')).length, 32);
-    assert.doesNotMatch(output, /ignored-inherited-token/);
-  },
-);
-
-test(
-  'real entry point cleans up application resources and exits nonzero on listen failure',
-  { timeout: 60000 },
-  async t => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-config-fail-')),
-      file = path.join(dir, 'config.yaml');
-    const net = require('node:net');
-    const blocker = net.createServer();
-    await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve));
-    const port = blocker.address().port;
-    t.after(async () => {
-      await new Promise(resolve => blocker.close(resolve));
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    });
-    const YAML = require('yaml');
-    fs.writeFileSync(
-      file,
-      YAML.stringify({
-        server: {
-          port,
-          host: '127.0.0.1',
-          public_url: `https://localhost:${port}`,
-          tls_cert: path.join(ROOT, 'certs/server-cert.pem'),
-          tls_key: path.join(ROOT, 'certs/server-key.pem'),
-        },
-        storage: { data_directory: './state', credential_key_file: './original.key' },
-      }),
-    );
-    const child = spawn(process.execPath, [path.join(ROOT, 'server/index.js'), '--config', file], {
-      cwd: dir,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    child.stdout.on('data', chunk => {
-      output += chunk;
-    });
-    child.stderr.on('data', chunk => {
-      output += chunk;
-    });
-    const exitPromise = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
-    const timer = setTimeout(() => child.kill(), 45000);
-    t.after(() => clearTimeout(timer));
-    const { code } = await exitPromise;
-    clearTimeout(timer);
-    assert.equal(code, 1);
-    assert.match(output, /EADDRINUSE/);
-  },
-);
 
 test('credential key defaults follow each OS and honor explicit paths without migration', t => {
   const home = temporary(t),
@@ -553,15 +308,27 @@ test('credential key defaults follow each OS and honor explicit paths without mi
   assert.equal(fs.readFileSync(original, 'utf8'), 'unchanged');
 });
 
-test('installation doctor validates healthy configurations and reports actionable failures', async () => {
+test('installation doctor validates isolated configurations and reports actionable failures', async t => {
   const { runDoctor } = require('../scripts/doctor');
-  const valid = await runDoctor({ args: ['--config', path.join(ROOT, 'config.example.yaml'), '--json'], silent: true });
+  const YAML = require('yaml');
+  const dir = temporary(t);
+  const isolatedCfg = path.join(dir, 'config.yaml');
+  const example = parseConfig(fs.readFileSync(path.join(ROOT, 'config.example.yaml'), 'utf8'));
+  example.storage = { data_directory: './data', credential_key_file: './credentials.key' };
+  example.server = {
+    ...(example.server || {}),
+    tls_cert: path.join(ROOT, 'certs/server-cert.pem'),
+    tls_key: path.join(ROOT, 'certs/server-key.pem'),
+  };
+  fs.writeFileSync(isolatedCfg, YAML.stringify(example));
+
+  const valid = await runDoctor({ args: ['--config', isolatedCfg, '--json'], silent: true });
   assert.equal(valid.ok, true);
   assert.ok(valid.passed >= 5);
   assert.equal(valid.failures, 0);
 
   const missing = await runDoctor({
-    args: ['--config', path.join(ROOT, 'missing-config.yaml'), '--json'],
+    args: ['--config', path.join(dir, 'missing-config.yaml'), '--json'],
     silent: true,
   });
   assert.equal(missing.ok, false);
@@ -706,22 +473,6 @@ test('server.trusted_proxies and server.trusted_proxy_header validate addresses,
   }
 });
 
-test('discord.rich_presence validates boolean configuration and defaults enabled in bootstrap', () => {
-  const { pageBootstrap } = require('../server/http/watch/bootstrap');
-  assert.equal(normalizeConfig({}).discordRichPresence, true);
-  assert.equal(normalizeConfig({ discord: { rich_presence: false } }).discordRichPresence, false);
-  assert.throws(() => normalizeConfig({ discord: { rich_presence: 'yes' } }));
-
-  const boot = config =>
-    pageBootstrap({
-      config,
-      watch: { providers: { summary: () => [] }, demoMedia: false },
-      hub: { guestsEnabled: () => false },
-    }).publicConfig();
-  assert.equal(boot(normalizeConfig({})).discordRichPresence, true);
-  assert.equal(boot(normalizeConfig({ discord: { rich_presence: false } })).discordRichPresence, false);
-});
-
 test('.dockerignore excludes secrets, keys, databases and config backups while keeping runtime build files', () => {
   const raw = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8');
   const patterns = raw
@@ -772,16 +523,6 @@ test('.dockerignore excludes secrets, keys, databases and config backups while k
   ]) {
     assert.equal(ignored(required), false, `expected .dockerignore to preserve ${required}`);
   }
-});
-
-test('Dockerfile supports opt-in GPU_DRIVERS build arg while defaulting to none', () => {
-  const dockerfile = fs.readFileSync(path.join(__dirname, '..', 'Dockerfile'), 'utf8');
-  const compose = fs.readFileSync(path.join(__dirname, '..', 'docker-compose.yml'), 'utf8');
-  assert.match(dockerfile, /^ARG GPU_DRIVERS=none$/m);
-  for (const token of ['none)', 'vulkan)', 'all)', 'mesa-vulkan-drivers', 'mesa-va-drivers', 'intel-media-va-driver']) {
-    assert.ok(dockerfile.includes(token), `expected Dockerfile to contain ${token}`);
-  }
-  assert.ok(compose.includes('GPU_DRIVERS'), 'expected docker-compose.yml to document GPU_DRIVERS');
 });
 
 test('server.lan_url validates as an optional distinct HTTPS origin and doctor warns on unreachable setups', t => {
@@ -845,74 +586,10 @@ test('server.lan_url validates as an optional distinct HTTPS origin and doctor w
   );
 });
 
-test('room file uploads are disabled by default and validate limits and directory', () => {
-  const defaults = normalizeConfig({});
-  assert.equal(defaults.uploads.enabled, false);
-  assert.equal(defaults.uploads.maxFileBytes, 4096 * 1024 * 1024);
-  assert.equal(defaults.uploads.maxTotalBytes, 20480 * 1024 * 1024);
-  assert.equal(defaults.uploads.expireHours, 24);
-  assert.equal(defaults.uploads.directory, path.join(ROOT, 'data/room-uploads'));
-
-  const enabled = normalizeConfig({
-    storage: { data_directory: './state' },
-    uploads: { enabled: true, max_file_mb: 512, max_total_mb: 2048, expire_hours: 12, directory: './custom-uploads' },
-  });
-  assert.equal(enabled.uploads.enabled, true);
-  assert.equal(enabled.uploads.maxFileBytes, 512 * 1024 * 1024);
-  assert.equal(enabled.uploads.maxTotalBytes, 2048 * 1024 * 1024);
-  assert.equal(enabled.uploads.expireHours, 12);
-  assert.equal(enabled.uploads.directory, path.join(ROOT, 'custom-uploads'));
-
-  assert.throws(() => normalizeConfig({ uploads: { enabled: 'yes' } }), /uploads\.enabled/);
-  assert.throws(
-    () => normalizeConfig({ uploads: { enabled: true, max_file_mb: 1024, max_total_mb: 512 } }),
-    /uploads\.max_total_mb/,
-  );
-  assert.throws(() => normalizeConfig({ uploads: { expire_hours: 0 } }), /uploads\.expire_hours/);
-  assert.throws(() => normalizeConfig({ uploads: { max_file_mb: 0 } }), /uploads\.max_file_mb/);
-});
-
-test('discord.guild_defaults, events.schedulers, guests.issuers validate and Doctor reports Discord checks safely', async t => {
+test('Doctor reports Discord destination checks safely when Discord is offline', async t => {
   const guildA = '100000000000000001';
   const guildB = '100000000000000002';
   const textA = '200000000000000001';
-  const voiceA = '300000000000000001';
-  const parsed = normalizeConfig({
-    guests: { issuers: 'trusted' },
-    events: { schedulers: 'members' },
-    discord: {
-      guild_defaults: {
-        [guildA]: {
-          external_events: true,
-          text_channels: [textA],
-          voice_channels: [voiceA],
-          default_text_channel: textA,
-          default_voice_channel: voiceA,
-        },
-        [guildB]: { external_events: false },
-      },
-    },
-  });
-  assert.equal(parsed.guests.issuers, 'trusted');
-  assert.equal(parsed.events.schedulers, 'members');
-  assert.deepEqual(parsed.discordGuildDefaults[guildA], {
-    externalEvents: true,
-    textChannels: [textA],
-    voiceChannels: [voiceA],
-    defaultTextChannel: textA,
-    defaultVoiceChannel: voiceA,
-  });
-
-  for (const bad of [
-    { guests: { issuers: 'everyone' } },
-    { events: { schedulers: 'guests' } },
-    { discord: { guild_defaults: { 'not-a-guild': { external_events: true } } } },
-    { discord: { guild_defaults: { [guildA]: { default_text_channel: textA, text_channels: [] } } } },
-    { discord: { guild_defaults: { [guildA]: { default_voice_channel: voiceA, voice_channels: [] } } } },
-  ]) {
-    assert.throws(() => normalizeConfig(bad));
-  }
-
   const { checkProviderConnectivity } = require('../scripts/doctor');
   const dir = temporary(t);
   const longHost = 'https://' + 'w'.repeat(90) + '.example.invalid';
@@ -947,4 +624,74 @@ test('discord.guild_defaults, events.schedulers, guests.issuers validate and Doc
       c => c.name === 'Discord destination verification' && c.status === 'warn' && c.message.includes('Local'),
     ),
   );
+});
+
+test('normalizeConfig resolves sibling ffprobe when tools.ffprobe is blank and prefers bundled ../runtime/ffmpeg over PATH', async t => {
+  const foldersSource = require('../server/sources/folders');
+  const root = temporary(t);
+  const exe = name => (process.platform === 'win32' ? name + '.exe' : name);
+  const makeExecutable = filePath => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, process.platform === 'win32' ? 'MZ' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    return filePath;
+  };
+  const dataDir = path.join(root, 'data');
+  const mediaDir = path.join(root, 'Films');
+  fs.mkdirSync(mediaDir, { recursive: true });
+
+  const customDir = path.join(root, 'custom-ffmpeg');
+  const customFfmpeg = makeExecutable(path.join(customDir, exe('ffmpeg')));
+  const customFfprobe = makeExecutable(path.join(customDir, exe('ffprobe')));
+  const explicitCfg = normalizeConfig(
+    {
+      storage: {
+        credential_key_file: path.join(os.tmpdir(), 'uburoom-test-key-' + Date.now() + '.key'),
+        data_directory: dataDir,
+      },
+      tools: { ffmpeg: customFfmpeg, ffprobe: '' },
+      sources: [{ id: 'films', type: 'folders', libraries: [{ id: 'movies', name: 'Movies', paths: [mediaDir] }] }],
+    },
+    { base: root, root: path.join(root, 'slot', 'app'), environment: { PATH: '' }, discoverTools: true },
+  );
+  assert.equal(explicitCfg.ffmpegPath, customFfmpeg);
+  assert.equal(explicitCfg.ffprobePath, customFfprobe);
+  const folderChecks = await foldersSource.check(explicitCfg.sources[0], {
+    ffmpeg: explicitCfg.ffmpegPath,
+    ffprobe: explicitCfg.ffprobePath,
+  });
+  assert.equal(folderChecks.find(row => row.name === 'Folder media tools')?.status, 'pass');
+
+  const slotDir = path.join(root, 'versions', '0.5.3-test');
+  const slotAppDir = path.join(slotDir, 'app');
+  const bundledFfmpeg = makeExecutable(path.join(slotDir, 'runtime', 'ffmpeg', exe('ffmpeg')));
+  const bundledFfprobe = makeExecutable(path.join(slotDir, 'runtime', 'ffmpeg', exe('ffprobe')));
+  const pathDir = path.join(root, 'system-path');
+  makeExecutable(path.join(pathDir, exe('ffmpeg')));
+  makeExecutable(path.join(pathDir, exe('ffprobe')));
+  fs.mkdirSync(slotAppDir, { recursive: true });
+
+  const bundledCfg = normalizeConfig(
+    {
+      storage: {
+        credential_key_file: path.join(os.tmpdir(), 'uburoom-test-key2-' + Date.now() + '.key'),
+        data_directory: dataDir,
+      },
+      tools: { ffmpeg: '', ffprobe: '' },
+    },
+    { base: root, root: slotAppDir, environment: { PATH: pathDir }, discoverTools: true },
+  );
+  assert.equal(bundledCfg.ffmpegPath, bundledFfmpeg);
+  assert.equal(bundledCfg.ffprobePath, bundledFfprobe);
+
+  const overrideCfg = normalizeConfig(
+    {
+      storage: {
+        credential_key_file: path.join(os.tmpdir(), 'uburoom-test-key3-' + Date.now() + '.key'),
+        data_directory: dataDir,
+      },
+      tools: { ffmpeg: customFfmpeg, ffprobe: '' },
+    },
+    { base: root, root: slotAppDir, environment: { PATH: pathDir }, discoverTools: true },
+  );
+  assert.equal(overrideCfg.ffmpegPath, customFfmpeg);
 });

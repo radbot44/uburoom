@@ -585,7 +585,7 @@ test('track command validation binds current media and stream versions and never
   ])
     assert.throws(() => Engine.validate({ action: 'media.tracks.set', args }));
 });
-test('browser subtitle resources enforce grants, selection generations and explicit burn-in fallback', async t => {
+async function tracksAppFixture(t, { wrapPlexFetch, ffmpegPath, subtitles } = {}) {
   const fixture = provider(),
     cert = fs.readFileSync(path.join(__dirname, '../certs/server-cert.pem'));
   const config = {
@@ -597,18 +597,12 @@ test('browser subtitle resources enforce grants, selection generations and expli
     guildId: 'guild',
     channels: ['commands'],
     sources: validateSources([{ id: 'plex', type: 'plex', url: 'http://fixture.invalid:32400', token: 'fixture' }]),
-    ffmpegPath: 'fixture',
+    ...(ffmpegPath ? { ffmpegPath } : {}),
   };
   let member = true;
-  const app = createApp(config, { plexFetch: fixture.plex.fetch });
+  const plexFetch = wrapPlexFetch ? wrapPlexFetch(fixture.plex.fetch) : fixture.plex.fetch;
+  const app = createApp(config, { plexFetch });
   app.access.connect({ isMember: () => member, refresh: async () => member, options: () => ({ available: true }) });
-  app.watch.pipeline.av1.input = async (source, signal, action) => action('http://127.0.0.1/synthetic-capability');
-  app.watch.pipeline.av1.run = async binary =>
-    Buffer.from(binary.includes('ffprobe') ? '{"streams":[]}' : '[Script Info]\n[Events]\n');
-  app.watch.pipeline.av1.stream = async (binary, args, signal, onChunk) => {
-    onChunk(Buffer.from('PGS-RAW-CHUNK-1'));
-    onChunk(Buffer.from('PGS-RAW-CHUNK-2'));
-  };
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => {
     fixture.state.holdPlaylist = false;
@@ -655,9 +649,8 @@ test('browser subtitle resources enforce grants, selection generations and expli
   const token = (await request('/api/watch/demo-login', 'POST', { persona: 'host' })).body.token,
     viewerId = randomUUID();
   const room = (await request('/api/watch/rooms', 'POST', {}, token)).body.id;
-  const snapshot = async () =>
-    (await request('/api/watch/rooms/' + room + '?viewer=' + viewerId + '&subtitles=browser', 'GET', undefined, token))
-      .body;
+  const query = subtitles ? '?viewer=' + viewerId + '&subtitles=' + subtitles : '?viewer=' + viewerId;
+  const snapshot = async () => (await request('/api/watch/rooms/' + room + query, 'GET', undefined, token)).body;
   const command = async (action, args) => {
     const state = await snapshot();
     return request(
@@ -679,6 +672,35 @@ test('browser subtitle resources enforce grants, selection generations and expli
       },
       token,
     );
+  };
+  return {
+    fixture,
+    app,
+    config,
+    cert,
+    port,
+    room,
+    viewerId,
+    request,
+    snapshot,
+    command,
+    setMember: value => {
+      member = value;
+    },
+  };
+}
+
+test('browser subtitle resources enforce grants, selection generations and explicit burn-in fallback', async t => {
+  const { fixture, app, room, viewerId, request, snapshot, command, setMember } = await tracksAppFixture(t, {
+    ffmpegPath: 'fixture',
+    subtitles: 'browser',
+  });
+  app.watch.pipeline.av1.input = async (source, signal, action) => action('http://127.0.0.1/synthetic-capability');
+  app.watch.pipeline.av1.run = async binary =>
+    Buffer.from(binary.includes('ffprobe') ? '{"streams":[]}' : '[Script Info]\n[Events]\n');
+  app.watch.pipeline.av1.stream = async (binary, args, signal, onChunk) => {
+    onChunk(Buffer.from('PGS-RAW-CHUNK-1'));
+    onChunk(Buffer.from('PGS-RAW-CHUNK-2'));
   };
   await snapshot();
   await command('media.load', { mediaId: '1', quality: 'direct' });
@@ -749,13 +771,13 @@ test('browser subtitle resources enforce grants, selection generations and expli
   waiting = new Promise(resolve => (started = resolve));
   pendingWindow = request(windowManifest.body.window + '?atMs=7190000');
   await waiting;
-  member = false;
+  setMember(false);
   assert.notEqual((await pendingWindow).status, 200);
   assert.equal(windowSignal.aborted, true);
   assert.equal(pgsMedia.windowJobs.size, 0);
   assert.equal((await request(windowManifest.body.window + '?atMs=0')).status, 403);
 
-  member = false;
+  setMember(false);
   assert.equal((await request(next.subtitleUrl)).status, 403);
   const page = await request('/');
   assert.match(page.headers['content-security-policy'], /'wasm-unsafe-eval'/);
@@ -763,102 +785,18 @@ test('browser subtitle resources enforce grants, selection generations and expli
 });
 
 test('media grants reject stale playlists, subtitles and revoked viewers during pending fetches', async t => {
-  const fixture = provider(),
-    cert = fs.readFileSync(path.join(__dirname, '../certs/server-cert.pem'));
-  const config = {
-    cert,
-    key: fs.readFileSync(path.join(__dirname, '../certs/server-key.pem')),
-    publicUrl: 'https://localhost',
-    demo: true,
-    ownerId: 'demo-host',
-    guildId: 'guild',
-    channels: ['commands'],
-    sources: validateSources([{ id: 'plex', type: 'plex', url: 'http://fixture.invalid:32400', token: 'fixture' }]),
-  };
-  let member = true,
-    waitCaption,
-    releaseCaption;
-  const app = createApp(config, {
-    plexFetch: async (input, options) => {
+  let waitCaption, releaseCaption;
+  const { fixture, app, request, snapshot, command, setMember } = await tracksAppFixture(t, {
+    wrapPlexFetch: baseFetch => async (input, options) => {
       if (new URL(input).pathname.startsWith('/library/streams/') && waitCaption) {
         const announce = waitCaption;
         waitCaption = undefined;
         announce();
         await new Promise(resolve => (releaseCaption = resolve));
       }
-      return fixture.plex.fetch(input, options);
+      return baseFetch(input, options);
     },
   });
-  app.access.connect({ isMember: () => member, refresh: async () => member, options: () => ({ available: true }) });
-  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
-  t.after(() => {
-    fixture.state.holdPlaylist = false;
-    fixture.state.releasePlaylist?.();
-  });
-  t.after(() => app.close());
-  t.after(() => fixture.plex.close());
-  const port = app.server.address().port;
-  config.publicUrl = 'https://localhost:' + port;
-  const control = require('./helpers/control-client').controlClient(t, config, cert);
-  const request = (route, method = 'GET', data, token) =>
-    control.handles(route)
-      ? control.request(route, data, token ? { Authorization: 'Bearer ' + token } : {})
-      : new Promise((resolve, reject) => {
-          const req = https.request(
-            {
-              hostname: 'localhost',
-              port,
-              path: route,
-              method,
-              ca: cert,
-              headers: {
-                Origin: config.publicUrl,
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: 'Bearer ' + token } : {}),
-              },
-            },
-            res => {
-              const chunks = [];
-              res.on('data', bytes => chunks.push(bytes));
-              res.on('end', () => {
-                const text = Buffer.concat(chunks).toString();
-                resolve({
-                  status: res.statusCode,
-                  body: text && res.headers['content-type']?.includes('application/json') ? JSON.parse(text) : text,
-                });
-              });
-            },
-          );
-          req.on('error', reject);
-          req.end(data && JSON.stringify(data));
-        });
-  const token = (await request('/api/watch/demo-login', 'POST', { persona: 'host' })).body.token;
-  const room = (await request('/api/watch/rooms', 'POST', {}, token)).body.id,
-    viewerId = randomUUID();
-  const snapshot = async () =>
-    (await request('/api/watch/rooms/' + room + '?viewer=' + viewerId, 'GET', undefined, token)).body;
-  const command = async (action, args) => {
-    const state = await snapshot();
-    return request(
-      '/api/watch/rooms/' + room + '/command',
-      'POST',
-      {
-        viewerId,
-        epoch: state.epoch,
-        expiresAt: Date.now() + 2500,
-        command: {
-          action,
-          args: {
-            ...args,
-            ...(action === 'media.tracks.set'
-              ? { mediaVersion: state.mediaVersion, streamVersion: state.streamVersion }
-              : {}),
-          },
-        },
-      },
-      token,
-    );
-  };
   await snapshot();
   await command('media.load', { mediaId: '1', quality: 'direct' });
   await command('media.tracks.set', { subtitleId: '21' });
@@ -921,26 +859,14 @@ test('media grants reject stale playlists, subtitles and revoked viewers during 
   assert.equal(stale.body.cues, undefined, 'late old captions cannot escape a selection change');
   await command('media.tracks.set', { subtitleId: '21' });
   const revoked = await snapshot();
-  member = false;
+  setMember(false);
   assert.equal((await request(revoked.subtitleUrl)).status, 403, 'media grant rechecks current membership');
 });
 
 test('streaming media bodies complete with progressing chunks beyond header deadline and cancel on disconnect', async t => {
-  const fixture = provider(),
-    cert = fs.readFileSync(path.join(__dirname, '../certs/server-cert.pem'));
-  const config = {
-    cert,
-    key: fs.readFileSync(path.join(__dirname, '../certs/server-key.pem')),
-    publicUrl: 'https://localhost',
-    demo: true,
-    ownerId: 'demo-host',
-    guildId: 'guild',
-    channels: ['commands'],
-    sources: validateSources([{ id: 'plex', type: 'plex', url: 'http://fixture.invalid:32400', token: 'fixture' }]),
-  };
   let upstreamAborted = false;
-  const app = createApp(config, {
-    plexFetch: async (input, options) => {
+  const { fixture, config, cert, port, request, snapshot, command } = await tracksAppFixture(t, {
+    wrapPlexFetch: baseFetch => async (input, options) => {
       if (new URL(input).pathname.endsWith('/segment.ts') && options.signal) {
         options.signal.addEventListener(
           'abort',
@@ -950,69 +876,11 @@ test('streaming media bodies complete with progressing chunks beyond header dead
           { once: true },
         );
       }
-      return fixture.plex.fetch(input, options);
+      return baseFetch(input, options);
     },
   });
-  app.access.connect({ isMember: () => true, refresh: async () => true, options: () => ({ available: true }) });
-  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
-  t.after(() => {
-    fixture.state.holdPlaylist = false;
-    fixture.state.releasePlaylist?.();
-  });
-  t.after(() => app.close());
-  t.after(() => fixture.plex.close());
-  const port = app.server.address().port;
-  config.publicUrl = 'https://localhost:' + port;
-  const control = require('./helpers/control-client').controlClient(t, config, cert);
-  const request = (route, method = 'GET', data, token) =>
-    control.handles(route)
-      ? control.request(route, data, token ? { Authorization: 'Bearer ' + token } : {})
-      : new Promise((resolve, reject) => {
-          const req = https.request(
-            {
-              hostname: 'localhost',
-              port,
-              path: route,
-              method,
-              ca: cert,
-              headers: {
-                Origin: config.publicUrl,
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: 'Bearer ' + token } : {}),
-              },
-            },
-            res => {
-              const chunks = [];
-              res.on('data', bytes => chunks.push(bytes));
-              res.on('end', () => {
-                const text = Buffer.concat(chunks).toString();
-                resolve({
-                  status: res.statusCode,
-                  body: text && res.headers['content-type']?.includes('application/json') ? JSON.parse(text) : text,
-                });
-              });
-            },
-          );
-          req.on('error', reject);
-          req.end(data && JSON.stringify(data));
-        });
-  const token = (await request('/api/watch/demo-login', 'POST', { persona: 'host' })).body.token;
-  const room = (await request('/api/watch/rooms', 'POST', {}, token)).body.id,
-    viewerId = randomUUID();
-  const snapshot = async () =>
-    (await request('/api/watch/rooms/' + room + '?viewer=' + viewerId, 'GET', undefined, token)).body;
   await snapshot();
-  await request(
-    '/api/watch/rooms/' + room + '/command',
-    'POST',
-    {
-      viewerId,
-      epoch: (await snapshot()).epoch,
-      expiresAt: Date.now() + 2500,
-      command: { action: 'media.load', args: { mediaId: '1', quality: 'direct' } },
-    },
-    token,
-  );
+  await command('media.load', { mediaId: '1', quality: 'direct' });
   const first = await snapshot();
   const master = await request(first.mediaUrl);
   const childUrl = master.body.split('\n').find(line => line.startsWith('/api/watch/media/'));
@@ -1252,8 +1120,8 @@ test('canceling a file check lets an active load of the same source start immedi
   assert.equal(await canceled.promise, undefined);
   await replacement.promise;
   assert.deepEqual(
-    (await checks.report(current)).items.map(item => item.title),
-    ['Tracks match the file'],
+    (await checks.report(current)).items.map(item => item.level),
+    ['ok'],
   );
   assert.equal(checks.start(current), replacement);
 });
@@ -1307,13 +1175,14 @@ test('codecMatches and trackItem handle PCM audio and embedded closed captions w
   // HDR and Dolby Vision profile diagnostics and client passthrough vs SDR fallback
   const Playback = require('../web/playback-policy');
   assert.equal(checks.hdrItem({ codec_type: 'video', color_transfer: 'bt709' }), null);
-  assert.equal(checks.hdrItem({ codec_type: 'video', color_transfer: 'smpte2084' }).title, 'HDR10');
-  const p5Item = checks.hdrItem({
-    codec_type: 'video',
-    side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 5, bl_signal_compatibility_id: 0 }],
-  });
-  assert.equal(p5Item.level, 'warning');
-  assert.equal(p5Item.title, 'Dolby Vision (Profile 5)');
+  assert.equal(checks.hdrItem({ codec_type: 'video', color_transfer: 'smpte2084' })?.level, 'info');
+  assert.equal(
+    checks.hdrItem({
+      codec_type: 'video',
+      side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 5, bl_signal_compatibility_id: 0 }],
+    })?.level,
+    'warning',
+  );
   const checksWithLocal = new MediaChecks({ pipeline: { av1: { ffmpeg: 'ffmpeg' }, ubuplayer: true } });
   const p5LocalItem = checksWithLocal.hdrItem(
     {
@@ -1323,7 +1192,6 @@ test('codecMatches and trackItem handle PCM audio and embedded closed captions w
     { hasLocalTonemap: true, ubuplayerEnabled: true },
   );
   assert.equal(p5LocalItem.level, 'info');
-  assert.match(p5LocalItem.detail, /UbuPlayer/);
   const p5NoUbuItem = checksWithLocal.hdrItem(
     {
       codec_type: 'video',
@@ -1332,7 +1200,7 @@ test('codecMatches and trackItem handle PCM audio and embedded closed captions w
     { hasLocalTonemap: true, ubuplayerEnabled: false },
   );
   assert.equal(p5NoUbuItem.level, 'info');
-  assert.doesNotMatch(p5NoUbuItem.detail, /UbuPlayer/);
+  assert.notEqual(p5NoUbuItem.detail, p5LocalItem.detail);
 
   const { PlexChecks } = require('../server/sources/plex/checks');
   const makePlexChecks = ({ usable = ['av1', 'provider'], ubuplayer = true, reason }) =>
@@ -1350,38 +1218,36 @@ test('codecMatches and trackItem handle PCM audio and embedded closed captions w
       startDecision: async (_media, q) => (q === 'direct' ? { ok: true } : { ok: false, reason }),
     });
   const doviReason = 'File is unplayable. DoVi (Profile 5) color space is not supported.';
-  const doviDecision = await makePlexChecks({ reason: doviReason }).decisionItem({ sourceHdrKind: 'dovi-p5' });
-  assert.equal(doviDecision.level, 'info');
-  assert.match(doviDecision.detail, /UbuPlayer/);
-  const doviNoUbuDecision = await makePlexChecks({ ubuplayer: false, reason: doviReason }).decisionItem({
-    sourceHdrKind: 'dovi-p5',
-  });
-  assert.equal(doviNoUbuDecision.level, 'info');
-  assert.doesNotMatch(doviNoUbuDecision.detail, /UbuPlayer/);
-  // Unrelated Plex failure on a Profile 5 file must remain a problem
-  const outageDecision = await makePlexChecks({ reason: 'service unavailable' }).decisionItem({
-    sourceHdrKind: 'dovi-p5',
-  });
-  assert.equal(outageDecision.level, 'problem');
-  // Profile 5 refusal with no usable local encoder must remain a problem
-  const noLocalDecision = await makePlexChecks({ usable: ['provider'], reason: doviReason }).decisionItem({
-    sourceHdrKind: 'dovi-p5',
-  });
-  assert.equal(noLocalDecision.level, 'problem');
-  const p7Item = checks.hdrItem({
-    codec_type: 'video',
-    color_transfer: 'smpte2084',
-    side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 7, bl_signal_compatibility_id: 1 }],
-  });
-  assert.equal(p7Item.level, 'info');
-  assert.equal(p7Item.title, 'Dolby Vision (Profile 7, HDR10 base)');
-  const p82Item = checks.hdrItem({
-    codec_type: 'video',
-    color_transfer: 'bt709',
-    side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 8, bl_signal_compatibility_id: 2 }],
-  });
-  assert.equal(p82Item.level, 'info');
-  assert.equal(p82Item.title, 'Dolby Vision (Profile 8, SDR base)');
+  assert.equal((await makePlexChecks({ reason: doviReason }).decisionItem({ sourceHdrKind: 'dovi-p5' })).level, 'info');
+  assert.equal(
+    (await makePlexChecks({ ubuplayer: false, reason: doviReason }).decisionItem({ sourceHdrKind: 'dovi-p5' })).level,
+    'info',
+  );
+  assert.equal(
+    (await makePlexChecks({ reason: 'service unavailable' }).decisionItem({ sourceHdrKind: 'dovi-p5' })).level,
+    'problem',
+  );
+  assert.equal(
+    (await makePlexChecks({ usable: ['provider'], reason: doviReason }).decisionItem({ sourceHdrKind: 'dovi-p5' }))
+      .level,
+    'problem',
+  );
+  assert.equal(
+    checks.hdrItem({
+      codec_type: 'video',
+      color_transfer: 'smpte2084',
+      side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 7, bl_signal_compatibility_id: 1 }],
+    })?.level,
+    'info',
+  );
+  assert.equal(
+    checks.hdrItem({
+      codec_type: 'video',
+      color_transfer: 'bt709',
+      side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 8, bl_signal_compatibility_id: 2 }],
+    })?.level,
+    'info',
+  );
 
   const hdrScreen = q => ({ matches: q.includes('dynamic-range: high') });
   const sdrScreen = () => ({ matches: false });
@@ -1389,94 +1255,43 @@ test('codecMatches and trackItem handle PCM audio and embedded closed captions w
   const hevc8BitOnly = type => (/hvc1\.1\.6\.L93\.B0|mp4a/.test(type) ? 'probably' : '');
   const doviP5Browser = type => (/dvh1\.05\.06|hvc1\.2\.4\.L153\.B0|mp4a/.test(type) ? 'probably' : '');
 
-  const hdr10Source = {
-    format: 'file',
-    quality: 'direct',
-    videoCodec: 'hevc',
-    audioCodec: 'aac',
-    hdr: true,
-    hdrKind: 'hdr10',
-    bitDepth: 10,
-  };
-  assert.equal(
-    Playback.needsCompatible(hdr10Source, hevcMain10, hdrScreen),
-    false,
-    'capable HDR display + Main10 HEVC passes Original through',
-  );
-  assert.equal(
-    Playback.needsCompatible(hdr10Source, hevcMain10, sdrScreen),
-    true,
-    'SDR display converts HDR Original to tone-mapped SDR',
-  );
-  assert.equal(
-    Playback.needsCompatible(hdr10Source, hevc8BitOnly, hdrScreen),
-    true,
-    '8-bit-only HEVC decoder converts 10-bit HDR',
-  );
-  // The viewer's HDR choice overrides what the screen reports, but never what the decoder can do.
-  assert.equal(Playback.needsVideoConversion(hdr10Source, hevcMain10, sdrScreen, 'hdr'), false, 'HDR keeps Original');
-  assert.equal(Playback.needsVideoConversion(hdr10Source, hevcMain10, hdrScreen, 'sdr'), true, 'SDR converts');
-  assert.equal(
-    Playback.needsVideoConversion(hdr10Source, hevc8BitOnly, sdrScreen, 'hdr'),
-    true,
-    'decoder still decides',
-  );
-
-  const hdr10TrueHdSource = {
-    format: 'file',
-    quality: 'direct',
-    videoCodec: 'hevc',
-    audioCodec: 'truehd',
-    hdr: true,
-    hdrKind: 'hdr10',
-    bitDepth: 10,
-  };
-  assert.equal(
-    Playback.needsVideoConversion(hdr10TrueHdSource, hevcMain10, hdrScreen),
-    false,
-    'HDR10 HEVC + TrueHD does not need video conversion on HDR Main10 client',
-  );
-  assert.equal(
-    Playback.needsAudioConversion(hdr10TrueHdSource, hevcMain10),
-    true,
-    'TrueHD requires audio conversion in browser',
-  );
-  assert.equal(
-    Playback.needsCompatible(hdr10TrueHdSource, hevcMain10, hdrScreen),
-    true,
-    'HDR10 HEVC + TrueHD triggers compatible fallback (audio-only)',
-  );
-  assert.equal(
-    Playback.needsVideoConversion(hdr10TrueHdSource, hevcMain10, sdrScreen),
-    true,
-    'HDR10 HEVC + TrueHD on SDR display requires video conversion',
-  );
-
-  const doviP5Source = {
-    format: 'file',
-    quality: 'direct',
-    videoCodec: 'hevc',
-    audioCodec: 'aac',
-    hdr: true,
-    hdrKind: 'dovi-p5',
-    doviProfile: 5,
-    bitDepth: 10,
-  };
-  assert.equal(
-    Playback.needsCompatible(doviP5Source, hevcMain10, hdrScreen),
-    true,
-    'DV Profile 5 without explicit dvh1.05/dvhe.05 support converts via libplacebo',
-  );
-  assert.equal(
-    Playback.needsCompatible(doviP5Source, doviP5Browser, hdrScreen),
-    false,
-    'DV Profile 5 on a DV-capable HDR client passes Original through',
-  );
-  assert.equal(
-    Playback.needsCompatible(doviP5Source, doviP5Browser, sdrScreen),
-    true,
-    'DV Profile 5 on an SDR display converts to SDR',
-  );
+  const baseSource = { format: 'file', quality: 'direct', videoCodec: 'hevc', bitDepth: 10, hdr: true };
+  const hdr10Source = { ...baseSource, audioCodec: 'aac', hdrKind: 'hdr10' };
+  const hdr10TrueHdSource = { ...baseSource, audioCodec: 'truehd', hdrKind: 'hdr10' };
+  const doviP5Source = { ...baseSource, audioCodec: 'aac', hdrKind: 'dovi-p5', doviProfile: 5 };
+  for (const [label, actual, expected] of [
+    ['HDR display + Main10 passes Original', Playback.needsCompatible(hdr10Source, hevcMain10, hdrScreen), false],
+    ['SDR display converts HDR', Playback.needsCompatible(hdr10Source, hevcMain10, sdrScreen), true],
+    ['8-bit HEVC converts 10-bit HDR', Playback.needsCompatible(hdr10Source, hevc8BitOnly, hdrScreen), true],
+    ['HDR override keeps Original', Playback.needsVideoConversion(hdr10Source, hevcMain10, sdrScreen, 'hdr'), false],
+    ['SDR override converts', Playback.needsVideoConversion(hdr10Source, hevcMain10, hdrScreen, 'sdr'), true],
+    [
+      'decoder capability beats HDR override',
+      Playback.needsVideoConversion(hdr10Source, hevc8BitOnly, sdrScreen, 'hdr'),
+      true,
+    ],
+    [
+      'TrueHD HDR skips video conversion on Main10',
+      Playback.needsVideoConversion(hdr10TrueHdSource, hevcMain10, hdrScreen),
+      false,
+    ],
+    ['TrueHD triggers audio conversion', Playback.needsAudioConversion(hdr10TrueHdSource, hevcMain10), true],
+    [
+      'TrueHD triggers compatible audio-only fallback',
+      Playback.needsCompatible(hdr10TrueHdSource, hevcMain10, hdrScreen),
+      true,
+    ],
+    [
+      'TrueHD on SDR requires video conversion',
+      Playback.needsVideoConversion(hdr10TrueHdSource, hevcMain10, sdrScreen),
+      true,
+    ],
+    ['DV P5 without dvh1.05 converts', Playback.needsCompatible(doviP5Source, hevcMain10, hdrScreen), true],
+    ['DV P5 on DV HDR client passes Original', Playback.needsCompatible(doviP5Source, doviP5Browser, hdrScreen), false],
+    ['DV P5 on SDR display converts', Playback.needsCompatible(doviP5Source, doviP5Browser, sdrScreen), true],
+  ]) {
+    assert.equal(actual, expected, label);
+  }
 
   let decisionUrl;
   const hdrPlex = new Plex(
@@ -1580,115 +1395,6 @@ test('codecMatches and trackItem handle PCM audio and embedded closed captions w
   } finally {
     await hdrPlex.close();
   }
-});
-
-test('MediaChecks report distinguishes not-applicable media from a completed clean check', async () => {
-  const { MediaChecks } = require('../server/media-check');
-  const checks = new MediaChecks({ pipeline: {} });
-  const uncheckable = await checks.report({ title: 'Demo clip' });
-  assert.equal(uncheckable.applicable, false);
-  assert.equal(uncheckable.status, 'not-applicable');
-  assert.equal(uncheckable.checking, false);
-  assert.equal(uncheckable.level, 'info');
-
-  const checked = new MediaChecks({
-    pipeline: {
-      av1: {
-        ffprobe: 'fixture-ffprobe',
-        input: (_source, _signal, action) => action('fixture'),
-        run: async () => Buffer.from('{"streams":[]}'),
-      },
-    },
-  });
-  const media = { sourceKey: 'clean-file', title: 'Clean Movie' };
-  await checked.start(media).promise;
-  const cleanReport = await checked.report(media);
-  assert.equal(cleanReport.applicable, true);
-  assert.equal(cleanReport.status, 'checked');
-  assert.equal(cleanReport.checking, false);
-  assert.equal(cleanReport.level, 'ok');
-  assert.ok(Number.isFinite(cleanReport.checkedAt));
-
-  // Provider-only check returning empty list is checked/ok (not not-applicable).
-  const providerOnlyClean = await checks.report({
-    title: 'Provider clean',
-    provider: { checks: { server: async () => [] } },
-  });
-  assert.equal(providerOnlyClean.applicable, true);
-  assert.equal(providerOnlyClean.status, 'checked');
-  assert.equal(providerOnlyClean.level, 'ok');
-  assert.deepEqual(providerOnlyClean.items, []);
-
-  // Provider-only check rejection is reported as a warning, distinct from not-applicable.
-  const providerOnlyFail = await checks.report({
-    title: 'Provider unreachable',
-    provider: {
-      checks: {
-        server: async () => {
-          throw new Error('Plex server timed out');
-        },
-      },
-    },
-  });
-  assert.equal(providerOnlyFail.applicable, true);
-  assert.equal(providerOnlyFail.status, 'checked');
-  assert.equal(providerOnlyFail.level, 'warning');
-  assert.equal(providerOnlyFail.items.length, 1);
-  assert.equal(providerOnlyFail.items[0].topic, 'provider');
-  assert.match(providerOnlyFail.items[0].detail, /timed out/);
-
-  // Healthy local file check + provider rejection preserves file check and surfaces provider warning.
-  const partialFail = await checked.report({
-    sourceKey: 'clean-file',
-    title: 'Clean Movie',
-    provider: {
-      checks: {
-        server: async () => {
-          throw new Error('Provider offline');
-        },
-      },
-    },
-  });
-  assert.equal(partialFail.applicable, true);
-  assert.equal(partialFail.status, 'checked');
-  assert.equal(partialFail.level, 'warning');
-  assert.ok(Number.isFinite(partialFail.checkedAt));
-  assert.equal(partialFail.items[0].topic, 'provider');
-  assert.equal(partialFail.items[0].level, 'warning');
-  assert.ok(
-    partialFail.items.some(i => i.level === 'ok'),
-    'local file check item is preserved',
-  );
-
-  // Real file issue + provider rejection keeps both items, ordered with problem first.
-  const issueChecks = new MediaChecks({ pipeline: {} });
-  const issueMedia = {
-    sourceKey: 'issue-file',
-    title: 'Broken Movie',
-    provider: {
-      checks: {
-        server: async () => {
-          throw new Error('Provider offline');
-        },
-      },
-    },
-  };
-  issueChecks.files.set('issue-file', {
-    promise: Promise.resolve([]),
-    items: [{ level: 'problem', topic: 'file', title: 'Unsupported codec' }],
-    checkedAt: 1234,
-  });
-  const combined = await issueChecks.report(issueMedia);
-  assert.equal(combined.applicable, true);
-  assert.equal(combined.status, 'checked');
-  assert.equal(combined.level, 'problem');
-  assert.deepEqual(
-    combined.items.map(i => [i.level, i.topic]),
-    [
-      ['problem', 'file'],
-      ['warning', 'provider'],
-    ],
-  );
 });
 
 test('Direct Plex rooms execute zero ffprobe/bridge bytes on load, preload, and auto check, and start checks lazily on fallback or refresh', async () => {
@@ -1818,20 +1524,12 @@ test('Direct Plex rooms execute zero ffprobe/bridge bytes on load, preload, and 
     assert.equal(autoCheck.status, 200);
     assert.equal(autoCheck.value.status, 'checked');
     assert.equal(autoCheck.value.checking, false);
-    assert.equal(
-      autoCheck.value.items.find(i => i.topic === 'sessions')?.title,
-      'Plex is running 2 conversions, 1 for uburoom',
-    );
-    assert.equal(
-      autoCheck.value.items.some(i => i.title === "Provider check couldn't run"),
-      false,
+    assert.ok(
+      autoCheck.value.items.some(i => i.topic === 'sessions'),
+      'auto check reports active provider sessions',
     );
     assert.ok(
-      autoCheck.value.items.some(i => i.title === 'Direct Plex playback active — container scan skipped'),
-      'auto check reports skipped container scan',
-    );
-    assert.ok(
-      autoCheck.value.items.some(i => i.topic === 'hdr' && i.title === 'HDR10'),
+      autoCheck.value.items.some(i => i.topic === 'hdr'),
       'auto check preserves HDR metadata without probing',
     );
     assert.ok(

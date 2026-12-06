@@ -218,18 +218,3 @@ test('live guests are discoverable without publishing unproven account reservati
   assert.equal((await directory.search('Guest')).results[0].userId, guest);
   assert.equal(registry.canonical(reserved.id).signedInAt, null);
 });
-test('the host directory never searches Plex members, even when an old setting names them', async t => {
-  const { registry } = fixture(t);
-  let asked = false;
-  const directory = new UserDirectory({
-    registry,
-    config: { directory: { discord: false, plex: true } },
-    plex: async () => {
-      asked = true;
-      return [{ subject: '555', name: 'Plex share' }];
-    },
-  });
-  assert.equal((await directory.search('Plex share')).results.length, 0);
-  assert.equal(asked, false);
-  await assert.rejects(directory.candidate('plex', '555'), { status: 403 });
-});

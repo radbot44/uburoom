@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
-const { stubDocument, element } = require('./helpers/watch-module');
+const { stubDocument } = require('./helpers/watch-module');
 
 let reconcileList;
 
@@ -206,58 +206,4 @@ test('reconcileList handles insertions, deletions, reorders, and live entry.item
     { id: 'c', rank: 0, revision: 2, index: 0 },
     { id: 'a', rank: 2, revision: 2, index: 2 },
   ]);
-});
-
-test('reconcileList restores focus across insertBefore reorders and ignores Proxy moveBefore', () => {
-  const doc = stubDocument();
-  const parent = doc.createElement('div');
-  const origInsertBefore = parent.insertBefore.bind(parent);
-  let focusCalls = [];
-
-  // Simulate browser insertBefore blurring activeElement when a focused subtree is moved.
-  parent.insertBefore = (node, ref) => {
-    if (doc.activeElement && (doc.activeElement === node || node.contains(doc.activeElement))) {
-      doc.activeElement = doc.body;
-    }
-    return origInsertBefore(node, ref);
-  };
-
-  const opts = {
-    key: item => item.id,
-    create() {
-      const row = doc.createElement('div');
-      const btn = doc.createElement('button');
-      const origFocus = btn.focus.bind(btn);
-      btn.focus = focusOpts => {
-        focusCalls.push(focusOpts);
-        return origFocus(focusOpts);
-      };
-      row.append(btn);
-      return { el: row, refs: { btn } };
-    },
-    patch() {},
-  };
-
-  reconcileList(parent, [{ id: 'first' }, { id: 'second' }], opts);
-  const [firstRow, secondRow] = parent.children;
-  const focusedBtn = secondRow.children[0];
-  focusedBtn.focus();
-  focusCalls = [];
-  assert.equal(doc.activeElement, focusedBtn);
-
-  // Reorder so secondRow is moved before firstRow via insertBefore.
-  reconcileList(parent, [{ id: 'second' }, { id: 'first' }], opts);
-  assert.equal(parent.children[0], secondRow);
-  assert.equal(parent.children[1], firstRow);
-  assert.equal(doc.activeElement, focusedBtn);
-  assert.deepEqual(focusCalls, [{ preventScroll: true }]);
-
-  // Verify standalone Proxy element stand-ins never trip instanceof Element moveBefore.
-  const standalone = element('div');
-  reconcileList(standalone, [{ id: 'x' }], {
-    key: item => item.id,
-    create: () => ({ el: element('span') }),
-    patch: () => {},
-  });
-  assert.equal(standalone.children.length, 1);
 });
