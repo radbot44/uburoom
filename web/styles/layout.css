@@ -377,11 +377,17 @@
     padding-top: 0;
   }
   .options-panel > .watch-panel-header,
-  .library-panel > .library-header,
   .queue-content > .queue-header {
     height: auto;
     min-height: 80px;
     padding: var(--space-20) 0 var(--space-16);
+    margin: 0;
+    box-sizing: border-box;
+  }
+  .library-panel > .library-header {
+    height: auto;
+    min-height: 0;
+    padding: var(--space-20) 0 var(--space-12);
     margin: 0;
     box-sizing: border-box;
   }

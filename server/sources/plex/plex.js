@@ -200,8 +200,8 @@ class Plex {
   artwork(...args) {
     return this.catalogs.artwork(...args);
   }
-  items(items) {
-    return this.catalogs.items(items);
+  items(items, defaultSection) {
+    return this.catalogs.items(items, defaultSection);
   }
   subtitle(item) {
     return this.catalogs.subtitle(item);

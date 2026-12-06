@@ -805,3 +805,24 @@ test('a failed availability check rejects its callers without crashing the serve
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(plex.fileCache.size, 0, 'failed checks are not cached');
 });
+
+test('details and browse propagate container-level librarySectionID when metadata omits it', async t => {
+  const plex = fixture(url => {
+    if (url.pathname === '/library/metadata/301')
+      return json({
+        librarySectionID: 2,
+        Metadata: [{ ratingKey: '301', type: 'season', title: 'Season 1', parentRatingKey: '300' }],
+      });
+    if (url.pathname === '/library/metadata/301/children')
+      return json({
+        librarySectionID: 2,
+        Metadata: [{ ratingKey: '302', type: 'episode', title: 'Pilot', index: 1, parentIndex: 1 }],
+      });
+    return json({ Metadata: [] });
+  });
+  t.after(() => plex.close());
+  const season = await plex.details('301', 'season');
+  assert.equal(season.section, '2');
+  const episodes = await plex.browse({ parent: '301' });
+  assert.equal(episodes.items[0].section, '2');
+});

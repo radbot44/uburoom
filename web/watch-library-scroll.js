@@ -103,7 +103,7 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
       box = viewport(root),
       rect = host.getBoundingClientRect(),
       hostTop = root.scrollTop + rect.top - box.top;
-    const end = Math.max(...ends.map(element => (element.hidden ? 0 : element.getBoundingClientRect().bottom)));
+    const end = Math.max(...ends.map(element => (element.hidden ? -Infinity : element.getBoundingClientRect().bottom)));
     host.style.minHeight = Math.ceil(Math.max(0, end - rect.top + 8, desired + root.clientHeight - hostTop)) + 'px';
   }
   function restoreAnchor(anchor) {

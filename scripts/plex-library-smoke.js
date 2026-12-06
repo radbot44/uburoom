@@ -1023,7 +1023,9 @@ async function main(name) {
           '&&Math.abs(' +
           (tucked ? 't.bottom' : 't.top') +
           '-h.bottom)<2})()';
-        await evaluate(context, 'document.getElementById("library-content").scrollIntoView();window.scrollBy(0,600)');
+        await evaluate(context, 'document.getElementById("library-content").scrollIntoView()');
+        await pause(TOOLS_SLIDE);
+        await evaluate(context, 'window.scrollBy(0,600)');
         await pause(TOOLS_SLIDE);
         assert.equal(
           await evaluate(context, pinned(true)),

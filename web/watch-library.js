@@ -172,9 +172,6 @@ function mount(
   const year = select(yearLabel, 'Year');
   const filterStatus = node('span', filters, undefined, 'hint');
   const chips = node('div', tools, undefined, 'library-filter-chips');
-  const count = node('p', tools, '', 'library-count');
-  count.setAttribute('role', 'status');
-  count.setAttribute('aria-live', 'polite');
   const overview = node('div', host, undefined, 'library-overview');
   overview.hidden = true;
   const linkBar = node('div', host, undefined, 'library-link-bar');
@@ -213,6 +210,9 @@ function mount(
   const sentinel = node('div', host, undefined, 'library-sentinel');
   sentinel.setAttribute('aria-hidden', 'true');
   sentinel.hidden = true;
+  const count = node('p', host, '', 'library-count visually-hidden');
+  count.setAttribute('role', 'status');
+  count.setAttribute('aria-live', 'polite');
   const landing = node('div', host, undefined, 'library-landing');
   landing.hidden = true;
   linkBar.before(landing);
@@ -1624,11 +1624,15 @@ function mount(
       signalError(error.message, () => void loadPage(append, { uploadRefresh }));
     }
   }
+  function findLibrary(sectionId, serverId) {
+    if (!sectionId) return undefined;
+    const key = libraryKey({ id: sectionId, serverId });
+    return sections.find(section => libraryKey(section) === key);
+  }
   // A page opened outside any library takes on its item's library, on the same server, as the current one.
   function adoptLibrary(current, full) {
     if (current.section || !full.section) return;
-    const key = libraryKey({ id: full.section, serverId: current.server ?? full.serverId });
-    const library = sections.find(section => libraryKey(section) === key);
+    const library = findLibrary(full.section, current.server ?? full.serverId);
     if (!library) return;
     current.section = library.id;
     current.library = library;
@@ -1771,14 +1775,15 @@ function mount(
     screen.focusItem = item.id;
     trail.push(screen);
     const from = outside ? homeContext() : screen;
+    const itemLibrary = from.library || findLibrary(item.section, item.serverId ?? from.server);
     screen = {
-      ...context(from.library, from.tab),
+      ...context(itemLibrary, from.tab),
       title: item.title,
       kind: playable(item) ? 'details' : item.type,
       detail: item,
       sort: 'default',
     };
-    if (!from.section && (item.serverId || from.server)) screen.server = item.serverId || from.server;
+    if (!screen.section && (item.serverId || from.server)) screen.server = item.serverId || from.server;
     if (outside) screen.outside = true;
     if (item.type === 'collection') screen.collection = item.id;
     else if (!playable(item)) screen.parent = item.id;
@@ -1876,7 +1881,13 @@ function mount(
     }
   }
   async function chooseLibrary(library, tab = 'library') {
-    if (screen?.kind === 'library' && screen.library === library && screen.tab === tab) return;
+    if (
+      screen?.kind === 'library' &&
+      screen.library &&
+      libraryKey(screen.library) === libraryKey(library) &&
+      screen.tab === tab
+    )
+      return;
     prepareNavigation();
     trail = [];
     const saved = homes.get(JSON.stringify([libraryKey(library), tab]));
@@ -2132,9 +2143,11 @@ function mount(
     scopeActions.hidden = true;
     sort.dataset.signature = '';
     resetStatus();
+    if (catalog) signalNotice('Loading libraries…');
+    footer.hidden = !catalog;
     count.hidden = !catalog;
     count.textContent = catalog ? 'Loading libraries…' : '';
-    tools.hidden = !catalog;
+    tools.hidden = true;
     navigationControls.forEach(n => {
       n.disabled = true;
     });
@@ -2159,6 +2172,7 @@ function mount(
       const data = bootstrap;
       sections = data.items || [];
       testVideo = !!data.testVideo;
+      resetStatus();
       renderResults();
       saveVisit();
       return;
@@ -2171,6 +2185,7 @@ function mount(
         if (version !== generation) return;
         sections = data.items;
         testVideo = !!data.testVideo;
+        resetStatus();
         renderResults();
         saveVisit();
       } catch (error) {

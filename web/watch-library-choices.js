@@ -34,6 +34,8 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
     choiceMore = null,
     overflowSections = [];
 
+  const isCurrent = section => Boolean(current && libraryKey(section) === libraryKey(current));
+
   function menuItems() {
     return [...choiceList.querySelectorAll('button:not([hidden])')];
   }
@@ -45,7 +47,7 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
       b.setAttribute('role', 'menuitem');
       controls.content(b, { label: section.title, icon: sectionIcon(section) });
       b.dataset.section = section.id;
-      if (section === current) b.setAttribute('aria-current', 'page');
+      if (isCurrent(section)) b.setAttribute('aria-current', 'page');
       b.hidden = !!term && !section.title.toLowerCase().includes(term);
       b.onclick = () => {
         choiceMenu.hidePopover();
@@ -165,7 +167,7 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
       controls.content(b, { label: section.title, icon: sectionIcon(section), responsive: false });
       b.dataset.section = section.id;
       b.dataset.library = libraryKey(section);
-      if (section === current) b.setAttribute('aria-current', 'page');
+      if (isCurrent(section)) b.setAttribute('aria-current', 'page');
       b.onclick = () => onChoose(section);
     });
     choiceMore = button(choices, 'More libraries', undefined, 'library-key library-choice library-more');

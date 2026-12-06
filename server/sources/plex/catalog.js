@@ -158,7 +158,7 @@ class PlexCatalog {
     if (!source || !['movie', 'episode'].includes(source.type)) throw new Error('Select a movie or episode');
     if (!Sources.available(source)) throw Sources.unavailableError(source);
     if (identity.mediaId) Sources.select(source, { mediaId: identity.mediaId });
-    const items = this.plex.items([source]);
+    const items = this.plex.items([source], data.librarySectionID);
     return { ...(identity.mediaId ? items.find(item => item.id === id) || items[0] : items[0]), id };
   }
   async allItems(resource, pageSize = 120, maxItems = 20000, budget) {
@@ -409,7 +409,7 @@ class PlexCatalog {
     const total = data.totalSize == null ? null : Number(data.totalSize),
       end = offset + rows.length;
     return {
-      items: this.plex.cachedAvailability(this.plex.items(rows)),
+      items: this.plex.cachedAvailability(this.plex.items(rows, section ?? data.librarySectionID)),
       total: Number.isFinite(total) ? total : null,
       offset,
       nextOffset: rows.length && (total == null ? rows.length >= limit : end < total) ? end : null,
@@ -435,7 +435,8 @@ class PlexCatalog {
     );
     const source = data.Metadata?.[0];
     if (!source) throw new Error('Title unavailable');
-    const items = this.plex.cachedAvailability(this.plex.items([source]));
+    const sectionId = source.librarySectionID ?? data.librarySectionID;
+    const items = this.plex.cachedAvailability(this.plex.items([source], sectionId));
     if (targetMediaId && !source.Media?.some(media => String(media.id) === targetMediaId))
       throw new Error('Selected version unavailable');
     const item = targetMediaId ? { ...(items.find(x => x.id === id) || items[0]), id } : items[0];
@@ -519,10 +520,10 @@ class PlexCatalog {
         });
       }
     }
-    if (source.librarySectionID && source.type === 'movie') {
+    if (sectionId && source.type === 'movie') {
       try {
         const query = new URLSearchParams({ title: source.title });
-        const sectionCatalog = await this.plex.catalog(`/library/sections/${source.librarySectionID}/all?${query}`);
+        const sectionCatalog = await this.plex.catalog(`/library/sections/${sectionId}/all?${query}`);
         const siblings = (sectionCatalog.Metadata || []).filter(
           s =>
             String(s.ratingKey) !== String(ratingKey) &&
@@ -616,7 +617,7 @@ class PlexCatalog {
       return { type, bytes };
     });
   }
-  items(items = []) {
+  items(items = [], defaultSection) {
     const text = value => String(value || '').slice(0, 200);
     const thumb = value =>
       typeof value === 'string' && /^\/library\/(metadata|collections)\/\d{1,20}\/(thumb|art)(\/\d+)?$/.test(value)
@@ -671,7 +672,9 @@ class PlexCatalog {
           hasLandscape: !!landscape,
           hasBackdrop: !!backdrop,
           hasLogo: !!logo,
-          ...(/^\d{1,20}$/.test(String(x.librarySectionID ?? '')) ? { section: String(x.librarySectionID) } : {}),
+          ...(/^\d{1,20}$/.test(String(x.librarySectionID ?? defaultSection ?? ''))
+            ? { section: String(x.librarySectionID ?? defaultSection) }
+            : {}),
           ...(['movie', 'episode'].includes(x.type) ? { summary: String(x.summary || '').slice(0, 500) } : {}),
           ...(hasValidProgress ? { viewOffset: viewOffsetSec } : {}),
         };
@@ -752,7 +755,7 @@ class PlexCatalog {
       return this.plex.cachedAvailability(this.plex.items(merged.slice(0, SHELF)));
     }
     const data = await this.catalog('/library/onDeck?X-Plex-Container-Start=0&X-Plex-Container-Size=' + SHELF);
-    return this.plex.cachedAvailability(this.plex.items((data.Metadata || []).slice(0, SHELF)));
+    return this.plex.cachedAvailability(this.plex.items((data.Metadata || []).slice(0, SHELF), data.librarySectionID));
   }
   /** The newest additions across the libraries this catalog can see. */
   async recentlyAdded() {
@@ -782,7 +785,7 @@ class PlexCatalog {
       return this.plex.cachedAvailability(this.plex.items(merged.slice(0, SHELF)));
     }
     const data = await this.catalog('/library/recentlyAdded?X-Plex-Container-Start=0&X-Plex-Container-Size=' + SHELF);
-    return this.plex.cachedAvailability(this.plex.items((data.Metadata || []).slice(0, SHELF)));
+    return this.plex.cachedAvailability(this.plex.items((data.Metadata || []).slice(0, SHELF), data.librarySectionID));
   }
   async neighbors(item) {
     const { previous, next } = await this.episodeNeighbors(item);
