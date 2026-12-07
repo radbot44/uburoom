@@ -26,70 +26,85 @@ The [TLS and remote access reference](tls-and-remote-access.md) explains proxy c
 
 ## Route 1: Cloudflare Tunnel
 
-1. **Domain.** Add your domain to Cloudflare (Websites → Add a site) and move its nameservers there. Pick a hostname, for example `watch.example.com`.
-2. **Create the tunnel.** In the Cloudflare dashboard open Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared. Name it `uburoom`. Copy the **tunnel token** it shows (a long string). Menu names change; the token is what you need.
-3. **Public hostname.** In the tunnel's Public Hostname tab add `watch.example.com`, service type `HTTP`, URL `uburoom:5756`. Use HTTP, not HTTPS: the tunnel already encrypts everything between the browser and your machine, and uburoom only accepts plain HTTP from the proxies you list. Cloudflare creates the DNS record for you.
-4. **uburoom config** (`config/config.yaml`):
+Check the [video delivery caveat](#caveat-about-cloudflare-and-video) before choosing this route.
 
-   ```yaml
-   server:
-     listen: 'http-proxy'
-     host: '0.0.0.0'
-     port: 5756
-     public_url: 'https://watch.example.com'
-     trusted_proxies: ['172.30.0.0/24'] # the Compose network below
-     trusted_proxy_header: 'cf-connecting-ip'
-   ```
+This example is for a **fresh Docker installation on Linux amd64**. If you already run uburoom, back up first, keep your existing Compose project, `config.yaml`, and both config and secrets mounts, and configure the [proxy settings](#before-you-connect-a-proxy) on that installation. Do not switch existing bind mounts to the empty named volumes shown below.
 
-5. **Compose** (`docker-compose.yml`). Only the tunnel token is left for you. uburoom has no `ports:`.
+1. **Domain and tunnel.** In Cloudflare, choose a hostname on your domain, such as `watch.example.com`. In Zero Trust, create a Cloudflared tunnel and copy its tunnel token. Add a public hostname for `watch.example.com` with service type **HTTP** and URL `uburoom:5756`. This route is for the configured app, not the setup wizard; leave DNS and HTTPS to Cloudflare.
+2. **Save `compose.yml`** in a new directory. Set `TUNNEL_TOKEN` to the token from step 1. Keep this file private and do not commit it.
 
    ```yaml
    services:
      uburoom:
-       build: .
-       container_name: uburoom
+       image: ghcr.io/radbot44/uburoom:0.11.0
        restart: unless-stopped
        stop_grace_period: 45s
        expose:
          - "5756"
        volumes:
-         - ./config:/config
-         - ./secrets:/var/lib/uburoom
+         - uburoom_config:/config
+         - uburoom_secrets:/var/lib/uburoom
        networks:
          - edge
 
      cloudflared:
        image: cloudflare/cloudflared:latest
-       container_name: uburoom-tunnel
        restart: unless-stopped
        command: tunnel --no-autoupdate run
        environment:
-         TUNNEL_TOKEN: "" # paste the tunnel token from step 2
+         TUNNEL_TOKEN: "" # paste your tunnel token
        depends_on:
          - uburoom
        networks:
-         - edge
+         edge:
+           ipv4_address: 172.30.0.2
 
    networks:
      edge:
        ipam:
          config:
            - subnet: 172.30.0.0/24
+
+   volumes:
+     uburoom_config:
+     uburoom_secrets:
    ```
 
-   Keep the token private; anyone holding it can run your tunnel. Do not commit this file with the token in it.
-6. **Discord (optional).** For Discord login or an Activity, register `https://watch.example.com/auth/callback` as the OAuth redirect URI. For the Activity, also configure the URL mapping for your public host. See [Discord setup](self-hosting.md#discord-optional).
-7. **Start and verify.**
+   If that subnet overlaps another network on the Docker host, choose an unused private subnet and update both Cloudflared’s address and the trusted proxy address in step 4.
+
+   If you intend to use media folders on the host, [mount them into the uburoom service](docker.md#host-folder-mounts-optional) before setup.
+
+3. **Open setup locally.** In the same directory, save the temporary port mapping below as `compose.setup.yml`. It binds only to the Docker host's loopback interface; do not publish the setup port to the internet.
+
+   ```yaml
+   services:
+     uburoom:
+       ports:
+         - "127.0.0.1:5756:5756"
+   ```
 
    ```sh
-   docker compose up -d
-   docker compose logs cloudflared   # look for "Registered tunnel connection"
+   docker compose -f compose.yml -f compose.setup.yml up -d
+   docker compose -f compose.yml -f compose.setup.yml logs uburoom
+   ```
+
+   On the Docker host, open the printed setup link. If the code is printed separately, enter it at `https://localhost:5756/setup`. The browser may warn about the self-signed certificate; only proceed at this expected local setup address. Do not open the wizard through the tunnel.
+
+4. **Finish the wizard.** Create or sign in to choose your operator account, add a media source, and choose who can join. On the network screen, choose **The internet → Cloudflare Tunnel**, enter `https://watch.example.com` (your own public HTTPS address), and replace the default **Trusted proxy addresses** with just `172.30.0.2`. Leave the port at `5756`. The wizard selects plain HTTP for the tunnel and writes `/config/config.yaml` in the config volume; both mounts persist when the container is recreated. Use **Open uburoom** at the public address once the wizard reports it can connect.
+
+5. **Remove the local port and verify.** In the same directory, start the stack using only the base Compose file. This removes the temporary host port without deleting either volume. Remove the temporary `compose.setup.yml` so you don't reuse it.
+
+   ```sh
+   docker compose -f compose.yml up -d
+   docker compose -f compose.yml logs cloudflared
    curl https://watch.example.com/health
    ```
 
-   A healthy reply on the setup computer confirms the tunnel reaches uburoom. Try the room link on mobile data before sharing it. If the tunnel fails, check `docker compose logs uburoom`.
+   Sign in again at the public address and confirm your media source is still there. Test a room link from another network before sharing it. If the tunnel doesn't connect, check the Cloudflared and uburoom logs.
 
-Without Docker: run `cloudflared` on the same machine, point the public hostname at `http://localhost:5756`, and use `host: '127.0.0.1'` and `trusted_proxies: ['127.0.0.1', '::1']`.
+6. **Discord (optional).** For Discord login or an Activity, register `https://watch.example.com/auth/callback` as the OAuth redirect URI. For the Activity, also configure the URL mapping for your public host. See [Discord setup](self-hosting.md#discord-optional).
+
+Without Docker: run `cloudflared` on the same machine, point the public hostname at `http://localhost:5756`, and configure uburoom's `server` with `listen: 'http-proxy'`, `host: '127.0.0.1'`, `public_url: 'https://watch.example.com'`, `trusted_proxies: ['127.0.0.1', '::1']`, and `trusted_proxy_header: 'cf-connecting-ip'`.
 
 ### Caveat about Cloudflare and video
 
