@@ -209,7 +209,10 @@ export function createQualityApi() {
       return undefined;
     const out250 = clamp(outOfSync250Seconds / measuredSeconds, 0, 1);
     const out500 = clamp(outOfSync500Seconds / measuredSeconds, 0, 1);
-    const rateDuty = clamp(rateAdjustedSeconds / measuredSeconds, 0, 1);
+    // Speed correction counts against a full window, like buffering: it is what keeps a viewer in sync, and a
+    // player settling a small start offset at 1.01x is not a sustained duty cycle. Over the first seconds a
+    // share of the measured time would read as a whole minute of correction and flag an in-sync viewer.
+    const rateDuty = clamp(rateAdjustedSeconds / Math.max(measuredSeconds, WINDOW_MS / 1000), 0, 1);
     const penalty =
       out250 +
       2 * out500 +
