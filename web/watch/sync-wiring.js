@@ -209,9 +209,10 @@ export function mount(host, deps) {
     const hasFrames = active.readyState() >= 3 && (active.hasFrameEvidence === false || deps.decodedFrames() > 0);
     const ready = bufferedReady && hasFrames && store.stream.readyVersion === version && !store.player.playbackError;
     let blocker;
-    if (!ready && readinessId && streamVersion && !store.player.playbackError && !store.player.autoplayBlocked) {
-      const reason =
-        store.stream.probing || !hasFrames
+    if (!ready && readinessId && streamVersion && !store.player.playbackError) {
+      const reason = store.player.autoplayBlocked
+        ? 'autoplay'
+        : store.stream.probing || !hasFrames
           ? 'preparing'
           : !aligned
             ? 'timing'

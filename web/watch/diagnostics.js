@@ -12,8 +12,33 @@ export function mount(host, deps) {
     diagnostics = uburoomDiagnostics.create({ soak: soakMode });
   // Player helpers in other files report timings here; the recorder drops anything it does not allow.
   setTraceSink((event, fields) => diagnostics.record(event, fields));
+  const PAGE_ERROR_NAMES = new Set([
+    'Error',
+    'TypeError',
+    'ReferenceError',
+    'RangeError',
+    'SyntaxError',
+    'DOMException',
+    'AbortError',
+    'NotAllowedError',
+    'NotSupportedError',
+    'InvalidStateError',
+    'QuotaExceededError',
+    'SecurityError',
+    'NetworkError',
+  ]);
   for (const event of ['error', 'unhandledrejection'])
-    window.addEventListener(event, () => diagnostics.record('page-error'));
+    window.addEventListener(event, ev => {
+      const err = event === 'unhandledrejection' ? ev?.reason : ev?.error;
+      const rawName = typeof err?.name === 'string' ? err.name : '';
+      const pageErrorName = PAGE_ERROR_NAMES.has(rawName) ? rawName : 'other';
+      const lineno = event === 'error' && Number.isInteger(ev?.lineno) && ev.lineno > 0 ? ev.lineno : undefined;
+      diagnostics.record('page-error', {
+        pageErrorKind: event === 'unhandledrejection' ? 'rejection' : 'error',
+        pageErrorName,
+        ...(lineno !== undefined ? { lineno } : {}),
+      });
+    });
   let soak;
   $('soak-start').hidden = !soakMode;
   $('soak-status').hidden = !soakMode;

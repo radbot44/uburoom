@@ -281,7 +281,7 @@ export function recordViewerReadiness(
     blocker.id === room.readinessId &&
     blocker.streamVersion &&
     blocker.streamVersion === viewer.streamVersion &&
-    ['preparing', 'timing'].includes(blocker.reason)
+    ['preparing', 'timing', 'autoplay'].includes(blocker.reason)
   ) {
     viewer.readinessBlocker = { id: blocker.id, streamVersion: blocker.streamVersion, reason: blocker.reason };
   }

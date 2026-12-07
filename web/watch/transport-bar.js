@@ -3,7 +3,11 @@ import * as uburoomPlayback from '../playback-policy.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
-const readinessReasons = Object.freeze({ preparing: 'preparing video', timing: 'lining up playback' });
+const readinessReasons = Object.freeze({
+  preparing: 'preparing video',
+  timing: 'lining up playback',
+  autoplay: 'waiting to allow audio',
+});
 
 /* The transport bar: play state and labels, volume, the timeline with chapters and skip markers, and keyboard shortcuts. */
 export function mount(host, deps) {
