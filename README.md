@@ -35,7 +35,7 @@ Before switching computers, choose **Server settings → Backup → Back up this
 
 1. **Choose your account.** Sign in with Plex or create a local account. You'll use this account to manage uburoom.
 2. **Choose what to share and who can join.** Add your media sources and select the libraries you want people to watch. **Everyone you let in can watch every library you share through uburoom.** Turn on guest access if you want friends to join a room by link without an account.
-3. **Choose where people will watch.** For a first watch party at home, select your home network. For friends outside your home, the [remote access guide](docs/remote-access.md) covers public HTTPS links and private browser access with Tailscale.
+3. **Choose where people will watch.** Watching with people at home? Choose **My home network**. Inviting friends from outside your home? Install Tailscale on the computer running uburoom and sign in. In setup, choose **The internet → Tailscale** and follow the prompts to enable **Funnel**. Friends open the room link in their browser; they don't need to install Tailscale or create a Tailscale account. [Tailscale setup and other ways to connect](docs/remote-access.md#tailscale-funnel-friends-over-the-internet--simplest).
 4. **Invite a friend.** Finish setup, select **Open uburoom**, and open a room. For friends joining as guests, enable **Allow guests** in that room. Choose **Share → Copy invite link**, then send the link to your friends.
 
 ## Documentation
