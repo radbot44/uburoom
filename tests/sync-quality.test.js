@@ -74,6 +74,16 @@ test('scoring rewards clean playback and penalizes drift, seeks, and speed corre
   assert.ok(corrected > 0);
 });
 
+test('a buffer holding everything that has arrived of a video is not low', () => {
+  const health = { bufferAhead: 1.5, stalls: 0, stalledSeconds: 0, droppedPercent: 0 };
+  assert.equal(quality.healthIssue(health, { status: 'playing' }), 'low-buffer');
+  assert.equal(quality.healthIssue(health, { status: 'playing', availableAhead: 2 }), undefined);
+  assert.equal(
+    quality.healthIssue({ ...health, bufferAhead: 0.5 }, { status: 'playing', availableAhead: 4 }),
+    'low-buffer',
+  );
+});
+
 test('actual rebuffering lowers the score while healthy prebuffered playback does not', () => {
   assert.equal(quality.calculate(clean), 1);
   const stalled = quality.calculate({ ...clean, bufferingSeconds: 15 });

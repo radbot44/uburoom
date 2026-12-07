@@ -457,10 +457,13 @@ function watchSockets({
     const confidenceChanged = client.lastSyncQualityConfidence !== message.confidence;
     const minimumInterval = statusChanged || confidenceChanged ? 500 : 4000;
     if (client.lastSyncQualityAt !== undefined && now - client.lastSyncQualityAt < minimumInterval) return;
+    // A video still arriving ends at the same place for everyone; buffering all of it is not low.
+    const ingest = room.media?.ingest?.live ? room.media.ingest : undefined;
     const { next, displayChanged } = reduceViewerSyncQuality(viewer.syncQuality, message, {
       now,
       mediaVersion: room.mediaVersion,
       streamVersion: viewer.streamVersion,
+      availableAhead: ingest ? Math.max(0, ingest.playableDuration() - watch.position(room, now)) : undefined,
     });
     viewer.syncQuality = next;
     client.lastSyncQualityAt = now;

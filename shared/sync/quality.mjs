@@ -137,16 +137,20 @@ export function createQualityApi() {
   /**
    * The one rule for whether a viewer is having trouble right now.
    * @param {any} health
-   * @param {{status?: string, score?: number, confidence?: string}} [report]
+   * @param {{status?: string, score?: number, confidence?: string, availableAhead?: number}} [report]
+   *   `availableAhead`: media seconds that exist past the room's position, for a video still
+   *   arriving; a buffer that holds all of them is not a viewer's problem.
    * @returns {string|undefined} one of HEALTH_ISSUES
    */
-  function healthIssue(health, { status, score, confidence } = {}) {
+  function healthIssue(health, { status, score, confidence, availableAhead } = {}) {
     if (status === 'error') return 'error';
     if (!health || !['playing', 'buffering'].includes(status)) return undefined;
     if (health.stalls >= HEALTH_LIMITS.stalls || health.stalledSeconds >= HEALTH_LIMITS.stalledSeconds)
       return 'stalling';
-    if (status === 'playing' && finite(health.bufferAhead) && health.bufferAhead < HEALTH_LIMITS.lowBufferSeconds)
-      return 'low-buffer';
+    const enough = finite(availableAhead)
+      ? Math.min(HEALTH_LIMITS.lowBufferSeconds, availableAhead - 1)
+      : HEALTH_LIMITS.lowBufferSeconds;
+    if (status === 'playing' && finite(health.bufferAhead) && health.bufferAhead < enough) return 'low-buffer';
     if (health.droppedPercent >= HEALTH_LIMITS.droppedPercent) return 'dropping-frames';
     if (confidence === 'confident' && level(score) === 'poor') return 'out-of-sync';
     return undefined;
@@ -522,12 +526,12 @@ export function createQualityApi() {
    * @param {any} previous
    * @param {any} message
    * @param {{now?: number, mediaVersion?: string, streamVersion?: string, lastAt?: number, lastStatus?: string,
-   *   lastConfidence?: string}} [options]
+   *   lastConfidence?: string, availableAhead?: number}} [options] `availableAhead` as for healthIssue
    */
   function reduceViewerSyncQuality(
     previous = {},
     message,
-    { now = Date.now(), mediaVersion, streamVersion, lastAt, lastStatus, lastConfidence } = {},
+    { now = Date.now(), mediaVersion, streamVersion, lastAt, lastStatus, lastConfidence, availableAhead } = {},
   ) {
     const statusChanged = lastStatus !== message.status;
     const confidenceChanged = lastConfidence !== message.confidence;
@@ -564,7 +568,7 @@ export function createQualityApi() {
     const measurementFreshnessMs = finite(measuredAt) ? Math.max(0, now - measuredAt) : undefined;
     // An issue stays shown for a short while after it clears, so the warning cannot flicker.
     const health = message.health && { ...message.health };
-    const found = healthIssue(health, { status: message.status, score, confidence });
+    const found = healthIssue(health, { status: message.status, score, confidence, availableAhead });
     const held = !found && previous.issue && finite(previous.issueAt) && now - previous.issueAt < HEALTH_LIMITS.holdMs;
     const issue = found || (held ? previous.issue : undefined),
       issueAt = found ? now : held ? previous.issueAt : undefined;
