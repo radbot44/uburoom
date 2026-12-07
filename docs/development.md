@@ -77,6 +77,8 @@ The command returns exit code 0 for pass and 1 for a failed check. It prints the
 
 The smoke uses the packaged launcher’s configuration to start the installed server. The wizard uses a disposable local account and a folder of bundled media. The test picks **This computer only** and runs headless Edge with a disposable browser profile for loopback HTTPS. To expose the **Sync test video** card, it temporarily adds the fixture operator to `rooms.admin_identities` and turns on uburoom’s room Admin mode. The command restores the generated config and stops the fixture server on exit. The Windows account remains a standard user throughout.
 
+In VirtualBox VMs where multi-vCPU clock drift triggers a Node/libuv clock assertion, pin the guest PowerShell/Node process to 1 vCPU while keeping `msedge.exe` and `ffmpeg.exe` on all vCPUs so initial video buffering does not trip the room readiness gate. When testing an in-place installer upgrade over a running tray, wait for `update-recovery.json` and `update-owner.lock` to clear before polling `/health` (Inno Setup launches `update-windows.js bootstrap` asynchronously), and capture fixture stderr.
+
 Run the [Edge history check](testing.md#manual-edge-backforward-check) separately.
 
 ## Evidence folder
