@@ -34,13 +34,17 @@ async function prepareStream(provider, id, quality, compatible = false, source, 
   const ubuplayerAllowed = pipeline.ubuplayer !== false;
   const ubuplayer = ubuplayerAllowed && Boolean(choices.ubuplayer ?? choices.clientRemux);
   const gpuTonemap = ubuplayer && Boolean(choices.gpuTonemap);
-  const conversion =
-    !choices.sourceOnly &&
-    (!fallback || fallback === 'audio') &&
-    (burn || compatible || quality !== 'direct' || (effectiveAudioTracks > 1 && !ubuplayer));
   // A provider with a transcoder of its own keeps the picture through that instead.
   const remux =
     !choices.sourceOnly && typeof provider.startTranscode !== 'function' && !!pipeline.remux?.available(media);
+  const conversion =
+    !choices.sourceOnly &&
+    (!fallback || fallback === 'audio') &&
+    (burn ||
+      compatible ||
+      quality !== 'direct' ||
+      (effectiveAudioTracks > 1 && !ubuplayer) ||
+      (fallback === 'audio' && !remux));
   const plan = planDelivery({
     quality,
     compatible,

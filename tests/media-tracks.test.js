@@ -1040,6 +1040,12 @@ test('embedded text stays client-rendered, so Original is not forced into a conv
   assert.equal(planDelivery({ ...copy, quality: 'direct', burn: true, audioTracks: 2 }).route, 'local');
   assert.equal(planDelivery({ ...copy, quality: '720p4', audioTracks: 2 }).route, 'local');
   assert.equal(planDelivery({ ...copy, quality: 'direct', audioTracks: 1 }).route, 'file');
+  // Where nothing can copy the picture (a file still arriving), uburoom converts it all.
+  assert.deepEqual(planDelivery({ quality: 'direct', fallback: 'audio', audioTracks: 1, outputs: ['av1'] }), {
+    route: 'local',
+    codec: 'av1',
+    reason: 'audio-conversion',
+  });
 });
 
 test('loading and replacing a room video keeps its file check live and allows a fresh check', async () => {

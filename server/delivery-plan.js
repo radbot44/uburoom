@@ -58,8 +58,16 @@ function planDelivery({
   if (fallback === 'provider') return { route: 'provider-hls', reason: 'provider-fallback' };
   const canUbuPlayer = ubuplayerAllowed !== false && Boolean(ubuplayer ?? clientRemux);
   const canGpuTonemap = canUbuPlayer && Boolean(gpuTonemap);
-  if (fallback === 'audio' && quality === 'direct' && !burn)
-    return { route: remux ? 'remux' : 'provider-hls', reason: 'audio-conversion' };
+  // Unplayable sound alone keeps the picture where uburoom or the provider can copy it;
+  // otherwise (a file still arriving cannot be copied yet) uburoom converts the whole video.
+  if (fallback === 'audio' && quality === 'direct' && !burn) {
+    if (remux) return { route: 'remux', reason: 'audio-conversion' };
+    if (outputs.includes('provider')) return { route: 'provider-hls', reason: 'audio-conversion' };
+    const first = outputs[0];
+    return localFormat(first)
+      ? { route: 'local', codec: first, reason: 'audio-conversion' }
+      : { route: 'provider-hls', reason: 'audio-conversion' };
+  }
   const hdrIncompatible =
     hdrKind === 'dovi-p5'
       ? hdrDisplay !== undefined
