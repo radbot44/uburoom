@@ -278,6 +278,41 @@ function uploadIntakeRoutes({
         return true;
       }
 
+      // POST /api/watch/uploads/web/:jobId/queue
+      const queueMatch = /^\/api\/watch\/uploads\/web\/([a-f0-9]{24})\/queue$/.exec(url.pathname);
+      if (req.method === 'POST' && queueMatch) {
+        if (!allowedOrigin(req)) {
+          json(res, 403, { error: 'Forbidden origin' });
+          return true;
+        }
+        const auth = await authorized(req, true);
+        if (!auth) {
+          json(res, 401, { error: 'Sign in required' });
+          return true;
+        }
+        const managed = findManagedUploads();
+        if (!managed?.webIngest) {
+          json(res, 404, { error: 'Web upload job not found.' });
+          return true;
+        }
+        const data = await body(req);
+        const roomId = typeof data.roomId === 'string' ? data.roomId : '';
+        const room = await resolveRoom(roomId, auth.actor);
+        if (!room) {
+          json(res, 409, { error: 'The selected room is unavailable.' });
+          return true;
+        }
+        const queued = await uploadQueue.attach(req, auth.actor, {
+          roomId,
+          serverId: await managed.identity(),
+          uploadId: queueMatch[1],
+          store: managed.webIngest,
+          initialState: 'fetching',
+        });
+        json(res, 200, queued);
+        return true;
+      }
+
       // DELETE /api/watch/uploads/web/:jobId
       const delMatch = /^\/api\/watch\/uploads\/web\/([a-f0-9]{24})$/.exec(url.pathname);
       if (req.method === 'DELETE' && delMatch) {

@@ -111,6 +111,7 @@ export function createUploadClient({ getToken, getCsrf }) {
     signal,
     onStart,
     onProgress,
+    onChunk,
     onVerifying,
   }) {
     const started = await requestJson(startUrl, {
@@ -134,13 +135,14 @@ export function createUploadClient({ getToken, getCsrf }) {
       for (let offset = start; offset < stop;) {
         const end = Math.min(offset + chunkBytes, stop);
         const chunk = file.slice(offset, end);
-        await sendChunk(chunkUrl(uploadId, offset), chunk, {
+        const chunkResult = await sendChunk(chunkUrl(uploadId, offset), chunk, {
           signal,
           onProgress: loaded => onProgress?.(sent + loaded, file.size),
         });
         sent += chunk.size;
         offset = end;
         onProgress?.(sent, file.size);
+        onChunk?.(chunkResult);
       }
     }
 

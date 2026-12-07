@@ -889,14 +889,20 @@ class RoomUploads {
     }).then(result => {
       // An indexed file heading toward playing early also says roughly when it will.
       const readyIn = upload.ingest?.readySeconds(0);
+      const roundedReadyIn = Number.isFinite(readyIn) ? Math.ceil(readyIn) : null;
       if (!upload.playable)
         void upload
           .publishQueue?.('uploading', {
             progress: Math.min(100, Math.floor((upload.receivedBytes / upload.declaredSize) * 100)),
-            readyIn: Number.isFinite(readyIn) ? Math.ceil(readyIn) : null,
+            readyIn: roundedReadyIn,
           })
           ?.catch(() => {});
-      return result;
+      return {
+        ...result,
+        playable: Boolean(upload.playable),
+        readyIn: roundedReadyIn,
+        ...(upload.playable && upload.liveEntry ? { item: this.publicItem(upload.liveEntry) } : {}),
+      };
     });
   }
 

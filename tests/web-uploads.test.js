@@ -1110,12 +1110,21 @@ test(
       url: 'https://cdn.example.org/movies/progressive.mp4',
       scope: 'room',
       roomId: room.id,
-      addToQueue: true,
-      requestId: randomUUID(),
     });
     assert.equal(start.status, 202, start.text);
     const jobId = start.body.job.jobId;
-    const entryId = start.body.job.queueEntryId;
+    assert.equal(start.body.job.queueEntryId, undefined);
+
+    // Queue the in-progress web link AFTER starting (before it is playable)
+    const queuedAfterStart = await host.post(`/api/watch/uploads/web/${jobId}/queue`, { roomId: room.id });
+    assert.equal(queuedAfterStart.status, 200, JSON.stringify(queuedAfterStart.body));
+    const entryId = queuedAfterStart.body.queueEntryId;
+    assert.ok(entryId, 'post-start queue attach should return queueEntryId');
+    // Re-attaching is idempotent
+    const queuedAgain = await host.post(`/api/watch/uploads/web/${jobId}/queue`, { roomId: room.id });
+    assert.equal(queuedAgain.status, 200);
+    assert.equal(queuedAgain.body.queueEntryId, entryId);
+    assert.equal(queuedAgain.body.alreadyQueued, true);
 
     // Wait for queue entry to promote to 'arriving' BEFORE download completes
     const arrivingRow = await waitUntil(() => {

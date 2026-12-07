@@ -70,7 +70,9 @@ function libraryUploadRoutes({
 
   async function route(req, res, url) {
     const uploadMatch =
-      /^\/api\/watch\/library\/uploads\/(?:(targets|start)|([a-f0-9]{24})(?:\/(chunk|complete))?)$/.exec(url.pathname);
+      /^\/api\/watch\/library\/uploads\/(?:(targets|start)|([a-f0-9]{24})(?:\/(chunk|complete|queue))?)$/.exec(
+        url.pathname,
+      );
     const deleteItemMatch =
       req.method === 'DELETE' ? /^\/api\/watch\/library\/items\/([^/]+)\/([^/]+)$/.exec(url.pathname) : null;
 
@@ -183,6 +185,27 @@ function libraryUploadRoutes({
         res.setTimeout?.(120000);
         const result = await provider.uploads.writeChunk(uploadId, ctx.auth.actor, offset, req);
         json(res, 200, result);
+        return true;
+      }
+
+      // POST /api/watch/library/uploads/:uploadId/queue
+      if (req.method === 'POST' && uploadId && chunkAction === 'queue') {
+        const ctx = await requireMember(req, res, true);
+        if (!ctx) return true;
+        const provider = findPartialProvider(uploadId);
+        if (!provider?.uploads?.managed) {
+          json(res, 404, { error: 'Upload session not found.' });
+          return true;
+        }
+        const data = await body(req);
+        const queued = await uploadQueue.attach(req, ctx.auth.actor, {
+          roomId: typeof data.roomId === 'string' ? data.roomId : '',
+          serverId: await provider.identity(),
+          uploadId,
+          store: provider.uploads,
+          initialState: 'uploading',
+        });
+        json(res, 200, queued);
         return true;
       }
 

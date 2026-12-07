@@ -28,13 +28,23 @@ function uploadQueueIntake({ watch, hub, authorized }) {
       {
         roomId,
         action: 'queue.add',
-        args: { item: { serverId, mediaId: pending.id, title: started.title, type: 'movie', duration: 1 } },
+        args: {
+          item: {
+            serverId,
+            mediaId: pending.id,
+            title: started.title,
+            type: 'movie',
+            duration: started.duration || 1,
+          },
+        },
       },
     );
     if (result.status !== 'applied' || !result.added?.id)
       throw failure(result.message || 'Unable to add an entry to this room.', result.httpStatus || 403);
     const binding = { room, epoch, entryId: result.added.id };
     job.queueServerId = serverId;
+    job.queueEntryId = binding.entryId;
+    job.queueRoomId = roomId;
     let lastUpdate = Date.now();
     let terminal = false;
     job.publishQueue = async (state, details) => {
@@ -93,7 +103,27 @@ function uploadQueueIntake({ watch, hub, authorized }) {
       throw error;
     }
   }
-  return { start };
+  async function attach(req, actor, { roomId, serverId, uploadId, store, initialState = 'uploading' }) {
+    if (!UUID.test(roomId || '')) throw failure('Select a room to queue this upload.');
+    const job = store?.inProgress?.get(uploadId);
+    if (!job || job.canceled) throw failure('Upload session not found.', 404);
+    if (job.userId !== actor.userId) throw failure('Only the uploader can queue this upload.', 403);
+    if (job.queueEntryId && job.queueRoomId === roomId) {
+      return { uploadId, queueEntryId: job.queueEntryId, alreadyQueued: true };
+    }
+    const state = job.playable ? 'arriving' : initialState;
+    const duration = Number(job.liveEntry?.duration) || Number(job.info?.duration) || 1;
+    return accept(
+      req,
+      actor,
+      roomId,
+      { uploadId, title: job.title, initialUploadState: state, duration },
+      job,
+      serverId,
+    );
+  }
+
+  return { start, attach };
 }
 
 module.exports = { uploadQueueIntake };

@@ -363,6 +363,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
     return library?.openItem(item, { outside: true });
   },
   onLibraryUploaded: target => library?.onLibraryUploaded(target),
+  onTransferStateChange: transfer => queueUI?.setUploadProgress?.(transfer),
   returnToVideo: () => deps.returnToVideo?.(),
   resolveYouTubeUrl: (url, server) => deps.call('library.resolve', { args: { url, ...(server ? { server } : {}) } }),
   openYouTubeLink: async url => {

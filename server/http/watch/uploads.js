@@ -88,7 +88,7 @@ function roomUploadRoutes({
 
   async function route(req, res, url) {
     const match =
-      /^\/api\/watch\/rooms\/([a-f0-9-]{36})\/uploads(?:\/(start)|\/([a-f0-9]{24})(?:\/(chunk|complete|promote))?)?$/.exec(
+      /^\/api\/watch\/rooms\/([a-f0-9-]{36})\/uploads(?:\/(start)|\/([a-f0-9]{24})(?:\/(chunk|complete|promote|queue))?)?$/.exec(
         url.pathname,
       );
     if (!match) return false;
@@ -215,6 +215,22 @@ function roomUploadRoutes({
           return true;
         }
         json(res, 200, { item: roomUploads.promote(roomId, uploadId) });
+        return true;
+      }
+
+      // POST /api/watch/rooms/:roomId/uploads/:uploadId/queue
+      if (req.method === 'POST' && uploadId && action === 'queue') {
+        const ctx = await requireRoom(req, res, roomId, true, true);
+        if (!ctx) return true;
+        if (!(await checkJobEpoch(res, ctx, roomId, uploadId))) return true;
+        const queued = await uploadQueue.attach(req, ctx.auth.actor, {
+          roomId,
+          serverId: roomUploads.serverId || roomUploadServer(roomId),
+          uploadId,
+          store: roomUploads,
+          initialState: 'uploading',
+        });
+        json(res, 200, queued);
         return true;
       }
 

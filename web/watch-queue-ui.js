@@ -2029,8 +2029,25 @@ function mount(
     if (file) void openRoomUploadsDraft({ file });
   });
 
+  function setUploadProgress(transfer) {
+    const active = Boolean(transfer?.active);
+    uploadOpen.classList.toggle('is-uploading', active);
+    if (active) {
+      const compact = transfer.indeterminate ? '…' : `${transfer.percent ?? 0}%`;
+      const detail = transfer.phase ? `${transfer.phase} (${compact})` : `Uploading (${compact})`;
+      uburoomControls.content(uploadOpen, { label: compact, icon: 'upload', iconOnly: false });
+      uploadOpen.title = detail;
+      uploadOpen.setAttribute('aria-label', detail);
+    } else {
+      uburoomControls.content(uploadOpen, { label: 'Add a file to this room', icon: 'upload', iconOnly: true });
+      uploadOpen.title = 'Add a file to this room';
+      uploadOpen.setAttribute('aria-label', 'Add a file to this room');
+    }
+  }
+
   let rememberedPosition;
   return {
+    setUploadProgress,
     rememberPosition() {
       if (layout.clientWidth) rememberedPosition = { room: getState()?.id, top: layout.scrollTop };
     },
