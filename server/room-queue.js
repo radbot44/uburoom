@@ -701,17 +701,23 @@ class RoomQueue {
     };
   }
 
-  async completeCurrent(roomId) {
+  /** @param {string} roomId @param {{interruptedAt?: number}} [options] */
+  async completeCurrent(roomId, { interruptedAt } = {}) {
     this.healthy();
     const room = this.room(roomId);
     const current = this.current(roomId);
     if (!current) return { queueRevision: room.queueRevision };
     const at = this.now();
     this.registry.transaction(() => {
-      repositories(this.db).queue.completeCurrent(at, at, current.id);
-      repositories(this.db).queue.insertRoomProgress(roomId, current.serverId, current.mediaId);
+      const { queue, rooms } = repositories(this.db);
+      if (interruptedAt === undefined) {
+        queue.completeCurrent(at, at, current.id);
+        queue.insertRoomProgress(roomId, current.serverId, current.mediaId);
+      } else {
+        queue.interruptCurrent(Math.min(current.duration, Math.max(0, interruptedAt)), at, at, current.id);
+      }
 
-      repositories(this.db).rooms.clearQueueBookmark(at, roomId);
+      rooms.clearQueueBookmark(at, roomId);
 
       this.pruneHistory(roomId);
     });

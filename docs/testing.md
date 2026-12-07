@@ -15,6 +15,18 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Tail-first progressive uploads
+
+**A/B, December 7, Windows, `291ff16` plus Phase 2 changes.** Reviewed the upload range ledger, index discovery, finalization and the room readiness contract. The room and remux tests cover overlap rejection, gap reads, incomplete uploads, reads during rename, and play, hold and resume through completion for trailing-index MP4 and MKV. `npm run test:ffmpeg` exercised conversion and indexed picture copy of HEVC/E-AC-3 from both arriving containers. `npm run smoke:uploads` passed upload cancellation and cleanup, two-viewer playback, history, and room isolation.
+
+Headed Chrome and Firefox decoded both a trailing-`moov` MP4 and a trailing-`Cues` MKV before their uploads finished on a throttled fixture at about 0.9× media bitrate. The fixture confirmed that the browser sent the tail first and the room kept the same video through completion. The initial MP4 browser run timed out waiting for guest playback. A sequential rerun with the guest tab activated passed. Production integration and hands-on acceptance remain open (C/D).
+
+## Progressive YouTube playback
+
+**A/B, December 7, Windows, `291ff16` plus Phase 2 and 3 changes.** With eight seconds of simulated extraction and a throttled local transfer, the pre-change fixture decoded its first frames at 8.34 s in Chrome and 8.19 s in Firefox. An unrestricted 30-second seek opened a read past the arrived prefix. The existing clamp stayed within the prefix, which avoids a separate upstream range fetch.
+
+The application fixture then decoded YouTube HLS at about 11.3 s from click in Chrome and Firefox, including the simulated extraction. Both refused a 52-second seek while only 10 seconds were available. The late viewer decoded the same DASH generation after the merged MP4 was published. An interrupted audio download unloaded the room and displayed the transfer error in Chrome. Native yt-dlp wrote two selected formats from a loopback server byte-for-byte. The local FFmpeg and YouTube tests exercise separate picture and audio inputs, byte ranges, inactivity timeout, and generation cleanup. Live YouTube and Vigrid acceptance remain open (C/D).
+
 ## 0.9.0 release candidate
 
 On December 3, Windows local and GitHub Windows `npm run check` passed at `130c383`. The version check covers the actual package version including its RC suffix. The startup test uses a fixed clock for its scheduled resume assertion. The first concurrent browser run failed Firefox startup in queue controls and a media-controls assertion. The complete `npm run smoke -- --sequential` passed in Chrome and Firefox.

@@ -7,6 +7,9 @@ const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { findOnPath, classifyHdr } = require('../../media-tools');
 const { VIDEO_ID, parseYouTubeUrl, isAllowedThumbnailUrl } = require('./urls');
+const { DASH_FORMAT, googleMediaHost, dashFormats, DashGeneration, withActivity } = require('./dash');
+const { createJobProxy } = require('../uploads/web-containment');
+const { PlaybackError } = require('../../errors');
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SAFE_TRACK = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -126,7 +129,7 @@ function defaultSpawnRunner(children) {
       let stdoutLen = 0;
       const stderrChunks = [];
       let stderrLen = 0;
-      let settled = false;
+      let failure;
       let timer;
 
       const cleanup = () => {
@@ -135,11 +138,9 @@ function defaultSpawnRunner(children) {
         children.delete(child);
       };
       const finishError = err => {
-        if (settled) return;
-        settled = true;
-        cleanup();
+        if (failure) return;
+        failure = err;
         killChild(child);
-        reject(err);
       };
       const onAbort = () => {
         finishError(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
@@ -174,9 +175,8 @@ function defaultSpawnRunner(children) {
         );
       });
       child.on('close', code => {
-        if (settled) return;
-        settled = true;
         cleanup();
+        if (failure) return reject(failure);
         resolve({
           code: code ?? 1,
           stdout: Buffer.concat(stdoutChunks).toString('utf8'),
@@ -214,7 +214,8 @@ function normalizeSubTag(name, videoId) {
 function entryToVideoMeta(raw, fallbackId = '') {
   const id = String(raw?.id || fallbackId || '');
   const duration = Number(raw?.duration || 0);
-  const isLive = !!raw?.is_live || raw?.live_status === 'is_live' || raw?.live_status === 'is_upcoming';
+  const isLive =
+    !!raw?.is_live || !!raw?.is_upcoming || raw?.live_status === 'is_live' || raw?.live_status === 'is_upcoming';
   const thumb = typeof raw?.thumbnail === 'string' && isAllowedThumbnailUrl(raw.thumbnail) ? raw.thumbnail : undefined;
   return {
     id,
@@ -246,12 +247,17 @@ class YouTubeCache {
     platform = process.platform,
     environment = process.env,
     ytdlpManager,
+    processGate,
     runCommand,
     logger,
   } = {}) {
     if (!cacheDirectory) throw new Error('YouTube cacheDirectory is required');
     this.cacheDirectory = path.resolve(cacheDirectory);
     this.tmpDirectory = path.join(this.cacheDirectory, '_tmp');
+    this.generationDirectory = path.join(this.cacheDirectory, '_generations');
+    this.generations = new Map();
+    this.cleanups = new Set();
+    this.abort = new AbortController();
     this.maxCacheBytes = Math.max(0, Number(maxCacheBytes) || 0);
     this.maxConcurrent = Math.max(1, Math.min(Number(maxConcurrent) || 2, 4));
     this.ytDlpPathConfig = ytDlpPath || '';
@@ -262,6 +268,7 @@ class YouTubeCache {
     this.platform = platform;
     this.environment = environment;
     this.ytdlpManager = ytdlpManager || null;
+    this.processGate = processGate;
     this.logger = logger;
 
     this.children = new Set();
@@ -401,6 +408,7 @@ class YouTubeCache {
   async loadExisting() {
     await fsp.mkdir(this.cacheDirectory, { recursive: true });
     await fsp.rm(this.tmpDirectory, { recursive: true, force: true });
+    await fsp.rm(this.generationDirectory, { recursive: true, force: true });
     await fsp.mkdir(this.tmpDirectory, { recursive: true });
 
     let entries;
@@ -442,14 +450,14 @@ class YouTubeCache {
 
   async cacheStats() {
     await this.ensureReady();
-    let bytes = 0;
+    let bytes = this.generationBytes();
     for (const rec of this.ready.values()) bytes += await this.entryBytes(rec);
     return { files: this.ready.size, bytes, maxBytes: this.maxCacheBytes };
   }
 
   async evictIfNeeded(protect = new Set()) {
     if (this.maxCacheBytes <= 0) return;
-    let total = 0;
+    let total = this.generationBytes();
     const sizes = new Map();
     for (const rec of this.ready.values()) {
       const bytes = await this.entryBytes(rec);
@@ -476,6 +484,35 @@ class YouTubeCache {
         this.evictions.delete(rec.id);
       }
     }
+  }
+
+  generationBytes(reserved = false) {
+    return [...this.generations.values()].reduce(
+      (total, generation) => total + generation.bytes * (reserved && !generation.done ? 2 : 1),
+      0,
+    );
+  }
+
+  pinGeneration(generation) {
+    if (this.generations.get(generation.id) !== generation || generation.ingest?.error)
+      throw generation.ingest?.error || new PlaybackError('This YouTube playback is no longer available.');
+    generation.users++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      generation.users--;
+      this.collectGeneration(generation);
+    };
+  }
+
+  collectGeneration(generation) {
+    if (!generation.done || generation.users || generation.readers || !this.generations.delete(generation.id)) return;
+    const cleanup = fsp
+      .rm(generation.directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+      .catch(() => {})
+      .finally(() => this.cleanups.delete(cleanup));
+    this.cleanups.add(cleanup);
   }
 
   async removeEntry(record, primary) {
@@ -645,7 +682,7 @@ class YouTubeCache {
     };
   }
 
-  async prepare(videoId, { signal } = {}) {
+  async prepare(videoId, { signal, progressive = false } = {}) {
     if (!VIDEO_ID.test(videoId || '')) throw Object.assign(new Error('Invalid video ID'), { status: 400 });
     await this.ensureReady();
     const removing = this.evictions.get(videoId);
@@ -668,7 +705,8 @@ class YouTubeCache {
       await fsp.unlink(this.metaPath(videoId)).catch(() => {});
     }
 
-    const jobPromise = this.enqueueJob(videoId, 1);
+    const job = this.enqueueJob(videoId, 1);
+    const jobPromise = progressive ? Promise.race([this.jobs.get(videoId).preview, job]) : job;
     if (!signal) return jobPromise;
 
     return new Promise((resolve, reject) => {
@@ -715,10 +753,13 @@ class YouTubeCache {
       return existing.promise;
     }
 
-    let resolveJob, rejectJob;
+    let resolveJob, rejectJob, publish;
     const promise = new Promise((resolve, reject) => {
       resolveJob = resolve;
       rejectJob = reject;
+    });
+    const preview = new Promise(resolve => {
+      publish = resolve;
     });
     const entry = {
       videoId,
@@ -726,8 +767,9 @@ class YouTubeCache {
       priority,
       resolve: resolveJob,
       reject: rejectJob,
+      publish,
     };
-    this.jobs.set(videoId, { promise, priority, reject: rejectJob });
+    this.jobs.set(videoId, { promise, preview, priority });
     this.queue.push(entry);
     this.pumpQueue();
     return promise;
@@ -741,7 +783,7 @@ class YouTubeCache {
         if (this.queue[i].priority > this.queue[bestIndex].priority) bestIndex = i;
       }
       const [item] = this.queue.splice(bestIndex, 1);
-      const task = this.downloadVideo(item.videoId, item.canonicalUrl)
+      const task = this.downloadVideo(item.videoId, item.canonicalUrl, item.publish)
         .then(
           record => item.resolve(record),
           error => item.reject(error),
@@ -759,11 +801,12 @@ class YouTubeCache {
     const ffprobe = this.resolveFfprobe();
     if (!ffprobe) return {};
     try {
-      const res = await this.runCommand(
-        ffprobe,
-        ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', mediaFile],
-        { timeoutMs: 15000 },
-      );
+      const probe = () =>
+        this.runCommand(ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', mediaFile], {
+          timeoutMs: 15000,
+          signal: this.abort.signal,
+        });
+      const res = await (this.processGate ? this.processGate.run(this.abort.signal, probe) : probe());
       if (res.code !== 0) return {};
       const data = JSON.parse(res.stdout);
       const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
@@ -813,7 +856,7 @@ class YouTubeCache {
     }
   }
 
-  async downloadVideo(videoId, canonicalUrl) {
+  async downloadVideo(videoId, canonicalUrl, publish) {
     if (this.closed) throw Object.assign(new Error('YouTube cache is closing'), { status: 503 });
     const ytDlp = this.resolveYtDlp();
     if (!ytDlp) {
@@ -824,9 +867,14 @@ class YouTubeCache {
     await this.detectRuntime(ytDlp);
     this.logger?.info?.('YouTube', `Downloading ${videoId} (yt-dlp ${this.ytdlpVersion || 'unknown'})`);
     const ffmpeg = this.resolveFfmpeg();
+    const releaseJob = this.ytdlpManager?.acquireJob?.();
     const stage = path.join(this.tmpDirectory, `${videoId}-${randomUUID().slice(0, 8)}`);
-    await fsp.mkdir(stage, { recursive: true });
     try {
+      if (ffmpeg && this.maxCacheBytes > 0) {
+        const result = await this.downloadDash({ videoId, canonicalUrl, ytDlp, ffmpeg, publish });
+        if (result) return result;
+      }
+      await fsp.mkdir(stage, { recursive: true });
       const outTemplate = path.join(stage, `${videoId}.%(ext)s`);
       const formatArgs = ffmpeg
         ? [
@@ -855,10 +903,27 @@ class YouTubeCache {
         '--',
         canonicalUrl,
       ];
-      const res = await (() => {
-        const releaseJob = this.ytdlpManager?.acquireJob?.();
-        return this.runCommand(ytDlp, args, { cwd: stage, timeoutMs: 110000 }).finally(() => releaseJob?.());
-      })();
+      const res = await withActivity(
+        signal => this.runCommand(ytDlp, args, { cwd: stage, timeoutMs: 0, signal }),
+        async () => {
+          const names = await fsp.readdir(stage, { withFileTypes: true });
+          const sizes = await Promise.all(
+            names
+              .filter(entry => entry.isFile())
+              .map(entry =>
+                fsp.stat(path.join(stage, entry.name)).then(
+                  stat => stat.size,
+                  error => {
+                    if (error.code === 'ENOENT') return 0;
+                    throw error;
+                  },
+                ),
+              ),
+          );
+          return sizes.reduce((total, size) => total + size, 0);
+        },
+        this.abort.signal,
+      );
       if (this.closed) throw Object.assign(new Error('YouTube cache closed during download'), { status: 503 });
 
       const stageFiles = await fsp.readdir(stage, { withFileTypes: true });
@@ -890,47 +955,244 @@ class YouTubeCache {
       if (meta.isLive)
         throw Object.assign(new Error('Live streams and upcoming premieres are not supported'), { status: 400 });
 
-      const ext = path.extname(mediaEntry.name).toLowerCase();
-      const destFilename = `${videoId}${ext}`;
-      const destMedia = path.join(this.cacheDirectory, destFilename);
-      await fsp.rename(path.join(stage, mediaEntry.name), destMedia);
-
-      const subtitles = [];
-      const vttEntries = stageFiles
-        .filter(e => e.isFile() && e.name.toLowerCase().endsWith('.vtt'))
-        .sort((a, b) => a.name.localeCompare(b.name));
-      for (const vttEntry of vttEntries) {
-        const { trackId, language } = normalizeSubTag(vttEntry.name, videoId);
-        const subFilename = `${videoId}.${trackId}.vtt`;
-        await fsp.rename(path.join(stage, vttEntry.name), path.join(this.cacheDirectory, subFilename));
-        subtitles.push({ id: trackId, language, label: language.toUpperCase(), file: subFilename });
-      }
-
-      const probed = await this.probeMedia(destMedia);
-      const stat = await fsp.stat(destMedia);
-      const ts = this.nextTick();
-      const record = {
-        ...meta,
-        ...probed,
-        status: 'ready',
-        filename: destFilename,
-        container: ext.slice(1),
-        size: stat.size,
-        mtimeMs: stat.mtimeMs || ts,
-        lastUsedMs: ts,
-        subtitles,
-      };
-      await this.writeMeta(record);
-      this.ready.set(videoId, record);
-      this.logger?.info?.(
-        'YouTube',
-        `Cached ${videoId} (${destFilename}, ${Math.round(stat.size / 1024)} KB, ${Math.round(record.duration || 0)}s)`,
-      );
-      await this.evictIfNeeded(new Set([videoId]));
-      return record;
+      return await this.publishMedia(videoId, meta, stage, mediaEntry.name, await this.stageSubtitles(stage, videoId));
     } finally {
+      releaseJob?.();
       await fsp.rm(stage, { recursive: true, force: true }).catch(() => {});
     }
+  }
+
+  async stageSubtitles(stage, stem) {
+    const files = await fsp.readdir(stage, { withFileTypes: true });
+    return files
+      .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.vtt'))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(entry => {
+        const { trackId, language } = normalizeSubTag(entry.name, stem);
+        return { id: trackId, language, label: language.toUpperCase(), file: entry.name };
+      });
+  }
+
+  async downloadDash({ videoId, canonicalUrl, ytDlp, ffmpeg, publish }) {
+    let raw;
+    try {
+      const extracted = await this.runCommand(
+        ytDlp,
+        [
+          ...this.baseYtDlpArgs({ includeJsRuntime: true }),
+          '--no-playlist',
+          '--skip-download',
+          '-J',
+          '--format',
+          `${DASH_FORMAT}/b`,
+          '--',
+          canonicalUrl,
+        ],
+        { timeoutMs: 30000, signal: this.abort.signal },
+      );
+      if (extracted.code !== 0) return;
+      raw = JSON.parse(extracted.stdout);
+    } catch (error) {
+      this.abort.signal.throwIfAborted();
+      return;
+    }
+    const meta = entryToVideoMeta(raw, videoId);
+    if (meta.isLive)
+      throw Object.assign(new Error('Live streams and upcoming premieres are not supported'), { status: 400 });
+    const formats = raw.id === videoId && dashFormats(raw);
+    if (!formats) return;
+    const id = randomUUID();
+    const generation = new DashGeneration(id, path.join(this.generationDirectory, `${videoId}-${id}`), formats);
+    generation.videoId = videoId;
+    // The raw pair and its merged cache copy can coexist while a room holds a lease.
+    if (generation.bytes * 2 + this.generationBytes(true) > this.maxCacheBytes) return;
+    this.generations.set(id, generation);
+    let proxy;
+    const signal = AbortSignal.any([this.abort.signal, generation.abort.signal]);
+    try {
+      await this.evictIfNeeded();
+      await fsp.mkdir(generation.directory, { recursive: true });
+      const info = path.join(generation.directory, 'download.json');
+      // Reload only the selected transfers. If either URL fails, the cache owns retry and fallback.
+      const selected = { ...raw, formats: raw.requested_formats };
+      delete selected.webpage_url;
+      await fsp.writeFile(info, JSON.stringify(selected), { mode: 0o600 });
+      proxy = await createJobProxy({
+        maxBytes: Math.ceil(generation.bytes * 1.15) + 8 * 1024 * 1024,
+        isBlockedTarget: ({ hostname }) => !googleMediaHost(hostname) && hostname !== 'www.youtube.com',
+        onLimitExceeded: () =>
+          generation.abort.abort(new PlaybackError('The YouTube download exceeded its byte limit.')),
+      });
+      const { video, audio } = generation.tracks;
+      const observe = async () => {
+        const bytes = await generation.measure();
+        const ingest = generation.prepare();
+        if (!generation.published && ingest?.canPlayFrom(0) && bytes < generation.bytes) {
+          generation.subtitles = await this.stageSubtitles(generation.directory, 'video');
+          generation.published = true;
+          generation.record = {
+            ...meta,
+            dash: generation,
+            duration: ingest.duration,
+            container: 'mp4',
+            size: generation.bytes,
+            bitrate: Math.round((generation.bytes * 8) / ingest.duration / 1000),
+            width: formats.video.width,
+            height: formats.video.height,
+            videoCodec: 'h264',
+            audioCodec: 'aac',
+            streams: [{ codec_type: 'audio', codec_name: 'aac', index: 0, default: true }],
+            subtitles: generation.subtitles,
+          };
+          publish?.(generation.record);
+        }
+        return bytes;
+      };
+      await withActivity(
+        async activity => {
+          const stop = new AbortController();
+          const downloadSignal = AbortSignal.any([activity, stop.signal]);
+          const jobs = Object.entries(generation.tracks).map(async ([kind, track]) => {
+            const result = await this.runCommand(
+              ytDlp,
+              [
+                ...this.baseYtDlpArgs({ includeJsRuntime: true }),
+                '--load-info-json',
+                info,
+                '--no-playlist',
+                '--downloader',
+                'native',
+                '--proxy',
+                proxy.proxyUrl,
+                '--fixup',
+                'never',
+                '--no-part',
+                '--retries',
+                '0',
+                '--no-continue',
+                '--max-filesize',
+                String(track.file.size),
+                ...(kind === 'video'
+                  ? [
+                      '--ignore-errors',
+                      '--write-subs',
+                      '--write-auto-subs',
+                      '--sub-langs',
+                      'en.*,en',
+                      '--sub-format',
+                      'vtt',
+                    ]
+                  : []),
+                '--format',
+                formats[kind].format_id,
+                '-o',
+                track.file.path,
+              ],
+              { cwd: generation.directory, timeoutMs: 0, signal: downloadSignal },
+            );
+            const stat = await fsp.lstat(track.file.path).catch(() => null);
+            if (!stat?.isFile() || stat.size !== track.file.size || (kind === 'audio' && result.code !== 0))
+              throw new PlaybackError(`The YouTube ${kind} download ended before its declared length.`);
+          });
+          try {
+            await Promise.all(jobs);
+          } catch (error) {
+            stop.abort(error);
+            await Promise.allSettled(jobs);
+            throw error;
+          }
+        },
+        observe,
+        signal,
+      );
+      await fsp.unlink(info);
+      await generation.measure();
+      if (!generation.prepare()) throw new PlaybackError('The YouTube download had no usable DASH indexes.');
+      await generation.finish();
+      const merged = 'merged.mp4';
+      const merge = () =>
+        this.runCommand(
+          ffmpeg,
+          [
+            '-v',
+            'error',
+            '-nostdin',
+            '-i',
+            video.file.path,
+            '-i',
+            audio.file.path,
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
+            '-c',
+            'copy',
+            '-movflags',
+            '+faststart',
+            path.join(generation.directory, merged),
+          ],
+          { signal, timeoutMs: 180000 },
+        );
+      const result = await (this.processGate
+        ? this.processGate.run(signal, merge, { priority: 'background' })
+        : merge());
+      if (result.code !== 0) throw new PlaybackError('The YouTube download could not be merged for the cache.');
+      const captions = generation.subtitles || (await this.stageSubtitles(generation.directory, 'video'));
+      return await this.publishMedia(videoId, meta, generation.directory, merged, captions, { copyCaptions: true });
+    } catch (error) {
+      const failed = signal.aborted ? signal.reason : error;
+      generation.fail(
+        failed instanceof PlaybackError ? failed : new PlaybackError('The YouTube download stopped before finishing.'),
+      );
+      this.abort.signal.throwIfAborted();
+      if (generation.published) throw failed;
+      this.logger?.info?.('YouTube', `No playable DASH stream for ${videoId}; using the complete-file download.`);
+    } finally {
+      await proxy?.close().catch(() => {});
+      await fsp.rm(path.join(generation.directory, 'download.json'), { force: true }).catch(() => {});
+      generation.done = true;
+      this.collectGeneration(generation);
+    }
+  }
+
+  async publishMedia(videoId, meta, stage, filename, captions, { copyCaptions = false } = {}) {
+    const ext = path.extname(filename).toLowerCase();
+    const destFilename = `${videoId}${ext}`;
+    const destMedia = path.join(this.cacheDirectory, destFilename);
+    await fsp.rename(path.join(stage, filename), destMedia);
+
+    const subtitles = [];
+    for (const sub of captions) {
+      const subFilename = `${videoId}.${sub.id}.vtt`;
+      await (copyCaptions ? fsp.copyFile : fsp.rename)(
+        path.join(stage, sub.file),
+        path.join(this.cacheDirectory, subFilename),
+      );
+      subtitles.push({ ...sub, file: subFilename });
+    }
+
+    const probed = await this.probeMedia(destMedia);
+    const stat = await fsp.stat(destMedia);
+    const ts = this.nextTick();
+    const record = {
+      ...meta,
+      ...probed,
+      status: 'ready',
+      filename: destFilename,
+      container: ext.slice(1),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs || ts,
+      lastUsedMs: ts,
+      subtitles,
+    };
+    await this.writeMeta(record);
+    this.ready.set(videoId, record);
+    this.logger?.info?.(
+      'YouTube',
+      `Cached ${videoId} (${destFilename}, ${Math.round(stat.size / 1024)} KB, ${Math.round(record.duration || 0)}s)`,
+    );
+    await this.evictIfNeeded(new Set([videoId]));
+    return record;
   }
 
   async resolveMediaFile(videoId) {
@@ -969,6 +1231,7 @@ class YouTubeCache {
 
   async close() {
     this.closed = true;
+    this.abort.abort(new PlaybackError('YouTube source shutting down.'));
     for (const timer of this.metaTimers.values()) clearTimeout(timer);
     this.metaTimers.clear();
     const cancelled = Object.assign(new Error('YouTube source shutting down'), { status: 503 });
@@ -978,6 +1241,8 @@ class YouTubeCache {
     }
     for (const child of [...this.children]) killChild(child);
     await Promise.allSettled([...this.active.values()]);
+    await Promise.allSettled([...this.cleanups]);
+    await fsp.rm(this.generationDirectory, { recursive: true, force: true }).catch(() => {});
     await fsp.rm(this.tmpDirectory, { recursive: true, force: true }).catch(() => {});
   }
 }

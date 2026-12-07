@@ -68,6 +68,27 @@ test('real remux isolates rooms, shares same-room leases and serves concurrent a
   assert.equal(b.session.closed, true);
 });
 
+test('remux uses verified presentation and decode boundaries without seeking into an arriving file', async t => {
+  const { owner } = fixture(t);
+  const media = {
+    videoCodec: 'hevc',
+    sourceStart: 'fixture',
+    duration: 10,
+    ingest: { live: true },
+    keyframes: [
+      { pts: 0, dts: -0.08 },
+      { pts: 2, dts: 1.92 },
+      { pts: 7, dts: 6.92 },
+    ],
+    provider: { filePath: async () => assert.fail('The indexed file should not be probed') },
+  };
+  assert.equal(owner.available(media), true);
+  const points = await owner.boundaries(media, AbortSignal.timeout(1000));
+  assert.deepEqual(points, [0, 2, 7]);
+  assert.deepEqual(points.dts, [-0.08, 1.92, 6.92]);
+  assert.equal(owner.available({ ...media, keyframes: [{ pts: 0 }] }), false, 'cues alone cannot supply reordered DTS');
+});
+
 test('remux preemption settles skipped waiters promptly and cancellation removes pending waiters', async t => {
   const f = fixture(t, true),
     a = await f.acquire();

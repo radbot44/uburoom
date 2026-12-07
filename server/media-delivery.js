@@ -36,7 +36,10 @@ async function prepareStream(provider, id, quality, compatible = false, source, 
   const gpuTonemap = ubuplayer && Boolean(choices.gpuTonemap);
   // A provider with a transcoder of its own keeps the picture through that instead.
   const remux =
-    !choices.sourceOnly && typeof provider.startTranscode !== 'function' && !!pipeline.remux?.available(media);
+    !choices.sourceOnly &&
+    !media.audioSourceStart &&
+    typeof provider.startTranscode !== 'function' &&
+    !!pipeline.remux?.available(media);
   const conversion =
     !choices.sourceOnly &&
     (!fallback || fallback === 'audio') &&
@@ -154,8 +157,8 @@ async function prepareStream(provider, id, quality, compatible = false, source, 
     return media;
   }
   if (plan.route === 'file') {
-    media.format = 'file';
-    media.start = media.sourceStart;
+    media.format = media.originalManifest ? 'hls' : 'file';
+    media.start = media.originalManifest || media.sourceStart;
   } else if (plan.route === 'remux') {
     try {
       pipeline.conversionPolicy.copy();

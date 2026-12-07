@@ -25,7 +25,7 @@ module.exports = {
     this.stopIngest(room);
     const media = room.media,
       ingest = media?.ingest;
-    if (!ingest?.live) return;
+    if (!ingest?.live && !ingest?.error) return;
     /** @type {any} */
     const watch = { media, stops: [], timer: undefined, progressTimer: undefined, reviewedAt: 0 };
     room.ingestWatch = watch;
@@ -89,6 +89,19 @@ module.exports = {
     if (!watch || !ingest) return;
     clearTimeout(watch.timer);
     const now = this.clock.now();
+    if (ingest.error) {
+      if (room.transition) {
+        watch.timer = setTimeout(() => watch.step(false), 250);
+        watch.timer.unref?.();
+      } else if (!watch.failing) {
+        watch.failing = true;
+        void this.finishQueueMedia(room, {
+          failedMediaVersion: room.mediaVersion,
+          ingestError: ingest.error.message,
+        }).catch(() => {});
+      }
+      return;
+    }
     if (!ingest.live) {
       const held = !!room.ingestHold;
       this.stopIngest(room);

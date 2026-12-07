@@ -1,6 +1,7 @@
 'use strict';
 
 const fsp = require('node:fs').promises;
+const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { PlaybackError } = require('../../errors');
 const { fileStream } = require('../../file-stream');
@@ -21,6 +22,7 @@ const PLAYLIST_CACHE_MAX = 50;
 const PAGE = 30;
 const UNKNOWN_EMBED_DURATION = 3600;
 const CACHE_LEASE = Symbol('cache lease');
+const PREPARED = Symbol('prepared YouTube media');
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -78,6 +80,7 @@ class YouTubeMedia {
             cookiesFile,
             poTokenUrl,
             ytdlpManager,
+            processGate: pipeline?.processGate,
             platform,
             runCommand,
             logger,
@@ -597,35 +600,39 @@ class YouTubeMedia {
     if (this.delivery === 'embed') {
       return this.prepareEmbed(id, choices);
     }
-    const release = this.cache?.acquire(id);
+    if (!VIDEO_ID.test(id || '')) throw Object.assign(new PlaybackError('Invalid YouTube video ID.'), { status: 400 });
+    const releaseCache = this.cache?.acquire(id);
+    let releaseDash, prepared;
+    const release = () => {
+      releaseDash?.();
+      releaseCache?.();
+    };
     let media;
     try {
-      if (this.delivery === 'auto' && !source?.sourceStart) {
-        try {
-          if (!this.cache) throw new Error('YouTube cache directory is not configured');
-          const prepared = await this.cache.prepare(id, { signal: choices.signal || currentSignal() });
-          if (!(Number(prepared.duration) > 0)) {
-            throw Object.assign(new PlaybackError('This YouTube video has no playable duration.'), { status: 400 });
-          }
-        } catch (error) {
-          if (
-            error?.name === 'AbortError' ||
-            choices.signal?.aborted ||
-            currentSignal()?.aborted ||
-            error?.status === 400
-          ) {
-            throw error;
-          }
-          this.logger?.warn?.(
-            'YouTube',
-            `yt-dlp failed for ${id} (${error?.message || error}); falling back to IFrame embed`,
-          );
-          return this.prepareEmbed(id, choices, { fallbackFromYtdlp: true });
+      try {
+        prepared = await this.prepareSource(id, source, choices);
+        if (prepared.dash) releaseDash = this.cache.pinGeneration(prepared.dash);
+      } catch (error) {
+        if (
+          this.delivery !== 'auto' ||
+          source?.sourceStart ||
+          error?.name === 'AbortError' ||
+          choices.signal?.aborted ||
+          currentSignal()?.aborted ||
+          error?.status === 400
+        ) {
+          throw error;
         }
+        this.logger?.warn?.(
+          'YouTube',
+          `yt-dlp failed for ${id} (${error?.message || error}); falling back to IFrame embed`,
+        );
+        return this.prepareEmbed(id, choices, { fallbackFromYtdlp: true });
       }
       media = await prepareStream(this, id, quality, compatible, source, fallback, {
         ...choices,
         [CACHE_LEASE]: release,
+        [PREPARED]: prepared,
       });
       return media;
     } finally {
@@ -633,7 +640,19 @@ class YouTubeMedia {
     }
   }
 
-  async source(id, _previous, choices = {}) {
+  async prepareSource(id, previous, choices) {
+    if (!this.cache) throw new PlaybackError('YouTube cache directory is not configured.');
+    const signal = choices.signal || currentSignal();
+    signal?.throwIfAborted();
+    const pinned = previous?.dashGeneration;
+    const prepared =
+      pinned?.videoId === id ? pinned.record : await this.cache.prepare(id, { signal, progressive: true });
+    if (!(Number(prepared?.duration) > 0))
+      throw Object.assign(new PlaybackError('This YouTube video has no playable duration.'), { status: 400 });
+    return prepared;
+  }
+
+  async source(id, previous, choices = {}) {
     if (!VIDEO_ID.test(id || '')) throw Object.assign(new PlaybackError('Invalid YouTube video ID.'), { status: 400 });
     if (this.delivery === 'embed') {
       return { media: await this.prepareEmbed(id, choices), detail: {} };
@@ -643,9 +662,17 @@ class YouTubeMedia {
     }
 
     const sharedLease = choices[CACHE_LEASE];
-    const release = sharedLease || this.cache.acquire(id);
+    const releaseCache = sharedLease ? undefined : this.cache.acquire(id);
+    let releaseDash;
+    const release =
+      sharedLease ||
+      (() => {
+        releaseDash?.();
+        releaseCache();
+      });
     try {
-      const prepared = await this.cache.prepare(id, { signal: choices.signal || currentSignal() });
+      const prepared = choices[PREPARED] || (await this.prepareSource(id, previous, choices));
+      if (!sharedLease && prepared.dash) releaseDash = this.cache.pinGeneration(prepared.dash);
       const media = this.cachedMedia(id, prepared, choices);
       media.releaseCacheLease = release;
       return { media, detail: {} };
@@ -656,7 +683,8 @@ class YouTubeMedia {
   }
 
   cachedMedia(id, prepared, choices) {
-    const cached = this.cacheVideo({ ...prepared, status: 'ready' });
+    const { dash, ...metadata } = prepared;
+    const cached = this.cacheVideo({ ...metadata, status: 'ready' });
     if (!(Number(prepared.duration) > 0)) {
       throw Object.assign(new PlaybackError('This YouTube video has no playable duration.'), { status: 400 });
     }
@@ -696,8 +724,11 @@ class YouTubeMedia {
         default: true,
       });
     }
+    const dashBase = prepared.dash && `${ORIGIN}/dash/${prepared.dash.id}/`;
     for (const [idx, sub] of (prepared.subtitles || []).entries()) {
-      const subBase = `${ORIGIN}/sub/${encodeURIComponent(id)}/${encodeURIComponent(sub.id)}/`;
+      const subBase = dashBase
+        ? `${dashBase}sub/${encodeURIComponent(sub.id)}/`
+        : `${ORIGIN}/sub/${encodeURIComponent(id)}/${encodeURIComponent(sub.id)}/`;
       sources.push({
         kind: 'subtitles',
         id: 'x' + idx,
@@ -753,13 +784,21 @@ class YouTubeMedia {
     const name = prepared.filename || `${id}.${container}`;
     media.sourceStart = `${ORIGIN}/file/${encodeURIComponent(id)}/${encodeURIComponent(name)}`;
     media.sourceKey = JSON.stringify([YOUTUBE_SERVER, id, prepared.size || 0, prepared.mtimeMs || 0]);
+    if (dashBase) {
+      media.sourceStart = dashBase + 'video.mp4';
+      media.audioSourceStart = dashBase + 'audio.m4a';
+      media.originalManifest = dashBase + 'master.m3u8';
+      media.sourceKey = JSON.stringify([YOUTUBE_SERVER, id, prepared.dash.id]);
+      media.ingest = prepared.dash.ingest;
+      media.dashGeneration = prepared.dash;
+    }
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return media;
   }
 
   async filePath(media) {
-    if (!this.cache || !media?.id) return undefined;
+    if (!this.cache || !media?.id || media.dashGeneration) return undefined;
     const hit = await this.cache.resolveMediaFile(media.id);
     return hit ? hit.file : undefined;
   }
@@ -780,6 +819,18 @@ class YouTubeMedia {
   async request(resource, options = {}) {
     const url = this.url(resource);
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    if (parts[0] === 'dash') {
+      const generation = this.cache?.generations.get(parts[1]);
+      if (!generation?.users || generation.ingest?.error)
+        throw generation?.ingest?.error || fail('YouTube playback is unavailable', 404);
+      if (parts.length === 3)
+        return generation.response(parts[2], options, () => this.cache.collectGeneration(generation));
+      if (parts.length === 5 && parts[2] === 'sub' && ['data', 'text'].includes(parts[4])) {
+        const subtitle = generation.subtitles.find(sub => sub.id === parts[3]);
+        if (subtitle) return this.subtitleResponse(path.join(generation.directory, subtitle.file), options);
+      }
+      throw fail('Invalid YouTube playback resource', 404);
+    }
     if (parts[0] === 'file' && SAFE_ID.test(parts[1] || '')) {
       if (!this.cache) throw fail('YouTube cache is not configured', 500);
       const release = this.cache.acquire(parts[1]);
@@ -825,25 +876,23 @@ class YouTubeMedia {
       try {
         const subFile = await this.cache.resolveSubtitleFile(parts[1], parts[2]);
         if (!subFile) throw fail('Subtitle track unavailable', 404);
-        const stat = await fsp.stat(subFile);
-        if (stat.size > TEXT_LIMIT) throw fail('Subtitle file exceeds the supported size', 413);
-        if (options.method === 'HEAD') {
-          return new Response(null, {
-            status: 200,
-            headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Content-Length': String(stat.size) },
-          });
-        }
-        const text = await fsp.readFile(subFile, { encoding: 'utf8', signal: options.signal });
-        return new Response(text, {
-          status: 200,
-          headers: { 'Content-Type': 'text/vtt; charset=utf-8' },
-        });
+        return await this.subtitleResponse(subFile, options);
       } finally {
         release();
       }
     }
 
     throw fail('Invalid YouTube media resource', 400);
+  }
+
+  async subtitleResponse(file, options) {
+    const stat = await fsp.stat(file);
+    if (stat.size > TEXT_LIMIT) throw fail('Subtitle file exceeds the supported size', 413);
+    const text =
+      options.method === 'HEAD' ? null : await fsp.readFile(file, { encoding: 'utf8', signal: options.signal });
+    return new Response(text, {
+      headers: { 'Content-Type': 'text/vtt; charset=utf-8', 'Content-Length': String(stat.size) },
+    });
   }
 
   /**

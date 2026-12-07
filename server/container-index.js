@@ -1,5 +1,6 @@
 // @ts-check
 'use strict';
+const { ebmlChildren, ebmlUint } = require('../shared/upload-index.mjs');
 
 /**
  * Pure readers of container indexes: which bytes of a file a player needs to decode
@@ -7,6 +8,7 @@
  */
 
 const MAX_SAMPLES = 4_000_000;
+const MAX_CUE_POINTS = 250_000;
 
 /** @param {Buffer} buf @param {number} at */
 function u64(buf, at) {
@@ -21,16 +23,17 @@ function u64(buf, at) {
  */
 function* boxes(buf, start, end) {
   let at = start;
-  while (at + 8 <= end) {
+  while (at + 8 <= Math.min(end, buf.length)) {
     let size = buf.readUInt32BE(at);
     const type = buf.toString('latin1', at + 4, at + 8);
     let body = at + 8;
     if (size === 1) {
-      if (at + 16 > end) return;
+      if (at + 16 > Math.min(end, buf.length)) return;
       size = u64(buf, at + 8);
       body = at + 16;
     } else if (size === 0) size = end - at;
     if (size < body - at) throw new Error('Invalid box size');
+    if (end <= buf.length && at + size > end) throw new Error('Box exceeds its parent');
     yield { type, start: at, body, end: at + size };
     at += size;
   }
@@ -66,9 +69,9 @@ function findMoov(head) {
 
 /**
  * The decode time and file extent of every sample in one track.
- * @param {Buffer} buf @param {{body: number, end: number}} trak
+ * @param {Buffer} buf @param {{body: number, end: number}} trak @param {number} sampleBudget
  */
-function trackSamples(buf, trak) {
+function trackSamples(buf, trak, sampleBudget) {
   const mdia = child(buf, trak.body, trak.end, 'mdia');
   if (!mdia) return;
   const mdhd = child(buf, mdia.body, mdia.end, 'mdhd');
@@ -88,7 +91,7 @@ function trackSamples(buf, trak) {
 
   const fixedSize = buf.readUInt32BE(stsz.body + 4);
   const count = buf.readUInt32BE(stsz.body + 8);
-  if (count > MAX_SAMPLES || (!fixedSize && stsz.body + 12 + count * 4 > stsz.end)) throw new Error('Invalid stsz');
+  if (count > sampleBudget || (!fixedSize && stsz.body + 12 + count * 4 > stsz.end)) throw new Error('Invalid stsz');
   const sizeOf = i => fixedSize || buf.readUInt32BE(stsz.body + 12 + i * 4);
 
   const times = new Float64Array(count);
@@ -119,6 +122,8 @@ function trackSamples(buf, trak) {
     const firstChunk = buf.readUInt32BE(at) - 1,
       perChunk = buf.readUInt32BE(at + 4);
     const lastChunk = e + 1 < stscEntries ? buf.readUInt32BE(at + 12) - 1 : chunkCount;
+    if (firstChunk < 0 || firstChunk >= lastChunk || lastChunk > chunkCount || !perChunk)
+      throw new Error('Invalid stsc');
     for (let c = firstChunk; c < lastChunk && sample < count; c++) {
       let offset = chunkOffset(c);
       for (let k = 0; k < perChunk && sample < count; k++, sample++) {
@@ -128,18 +133,67 @@ function trackSamples(buf, trak) {
     }
   }
   if (sample < count) throw new Error('Sample table is incomplete');
-  return { times, ends };
+  return { times, ends, timescale, stbl };
+}
+
+/** MP4 sync samples with presentation and decode times, including a simple rate-1 edit. */
+function mp4Keyframes(buf, trak, { times, timescale, stbl }, movieScale) {
+  const edit = child(buf, trak.body, trak.end, 'edts');
+  const elst = edit && child(buf, edit.body, edit.end, 'elst');
+  let shift = 0;
+  if (elst) {
+    const v1 = buf[elst.body] === 1;
+    const count = buf.readUInt32BE(elst.body + 4);
+    const width = v1 ? 20 : 12;
+    if (count < 1 || count > 2 || elst.body + 8 + count * width > elst.end) return [];
+    let at = elst.body + 8;
+    const mediaTime = () => (v1 ? Number(buf.readBigInt64BE(at + 8)) : buf.readInt32BE(at + 4));
+    if (count === 2) {
+      if (mediaTime() !== -1) return [];
+      shift = (v1 ? u64(buf, at) : buf.readUInt32BE(at)) / movieScale;
+      at += width;
+    }
+    const from = mediaTime();
+    if (!Number.isSafeInteger(from) || from < 0 || buf.readUInt32BE(at + width - 4) !== 65536) return [];
+    shift -= from / timescale;
+  }
+  const sync = child(buf, stbl.body, stbl.end, 'stss');
+  const count = sync ? buf.readUInt32BE(sync.body + 4) : times.length;
+  if (count > MAX_SAMPLES || (sync && sync.body + 8 + count * 4 > sync.end)) return [];
+  const ctts = child(buf, stbl.body, stbl.end, 'ctts');
+  let run = ctts ? ctts.body + 8 : 0,
+    through = 0,
+    composition = 0,
+    previous = -1;
+  const keyframes = [];
+  for (let n = 0; n < count; n++) {
+    const sample = sync ? buf.readUInt32BE(sync.body + 8 + n * 4) - 1 : n;
+    if (sample <= previous || sample >= times.length) return [];
+    previous = sample;
+    while (ctts && sample >= through) {
+      if (run + 8 > ctts.end) return [];
+      through += buf.readUInt32BE(run);
+      composition = buf[ctts.body] === 1 ? buf.readInt32BE(run + 4) : buf.readUInt32BE(run + 4);
+      run += 8;
+    }
+    const dts = times[sample] + shift;
+    const pts = dts + composition / timescale;
+    // Keep the GOP containing the start and sample subsequent seek points for the playlist.
+    if (!keyframes.length || pts - keyframes.at(-1).pts >= 1) keyframes.push({ pts, dts });
+  }
+  return keyframes;
 }
 
 /**
- * Reads a fast-start MP4 movie box into its byte demand: for each decode time, the
+ * Reads an MP4 movie box into its byte demand: for each decode time, the
  * furthest byte any track needs to reach it.
- * @param {Buffer} head the file's first bytes, holding the whole moov box
+ * @param {Buffer} head the file's first bytes, or the exact movie box when `movie` is supplied
+ * @param {{start: number, end: number, headerEnd: number, size: number}} [movie]
  * @returns {MoovIndex}
  */
-function parseMoovIndex(head) {
-  const found = findMoov(head);
-  if (!found || !('moov' in found)) throw new Error('No complete fast-start movie box');
+function parseMoovIndex(head, movie) {
+  const found = movie ? { moov: movie } : findMoov(head);
+  if (!found || !('moov' in found)) throw new Error('No complete movie box');
   const { start, end } = found.moov;
   const mvhd = child(head, start, end, 'mvhd');
   if (!mvhd) throw new Error('No movie header');
@@ -148,14 +202,20 @@ function parseMoovIndex(head) {
   const duration = (v1 ? u64(head, mvhd.body + 24) : head.readUInt32BE(mvhd.body + 16)) / timescale;
   /** @type {{times: Float64Array, ends: Float64Array}[]} */
   const tracks = [];
+  let keyframes,
+    total = 0;
   for (const box of boxes(head, start, end)) {
     if (box.type !== 'trak') continue;
-    const samples = trackSamples(head, box);
-    if (samples?.times.length) tracks.push(samples);
+    const samples = trackSamples(head, box, MAX_SAMPLES - total);
+    if (!samples?.times.length) continue;
+    tracks.push(samples);
+    total += samples.times.length;
+    const mdia = child(head, box.body, box.end, 'mdia');
+    const handler = child(head, mdia.body, mdia.end, 'hdlr');
+    if (!keyframes && handler && head.toString('latin1', handler.body + 8, handler.body + 12) === 'vide')
+      keyframes = mp4Keyframes(head, box, samples, timescale);
   }
   if (!tracks.length || !(duration > 0)) throw new Error('No samples');
-  const total = tracks.reduce((sum, track) => sum + track.times.length, 0);
-  if (total > MAX_SAMPLES) throw new Error('Too many samples');
   const order = new Uint32Array(total);
   const times = new Float64Array(total),
     ends = new Float64Array(total);
@@ -173,18 +233,86 @@ function parseMoovIndex(head) {
   for (let i = 0; i < total; i++) {
     sortedTimes[i] = times[order[i]];
     furthest = Math.max(furthest, ends[order[i]]);
+    if (furthest > (movie?.size ?? Infinity)) throw new Error('Media sample lies outside the file');
     demand[i] = furthest;
   }
-  return new MoovIndex(duration, sortedTimes, demand, end);
+  return new MoovIndex(duration, sortedTimes, demand, movie?.headerEnd ?? end, keyframes);
+}
+
+/** Matroska cue timestamps and conservative byte demand through each cued cluster. */
+function parseMkvCues(info, tracks, cues, { segment, firstCluster, index }) {
+  let scale = 1e6,
+    duration = 0;
+  for (const field of ebmlChildren(info)) {
+    if (field.id === 0x2ad7b1) scale = ebmlUint(info, field);
+    if (field.id === 0x4489) {
+      const width = field.end - field.body;
+      duration = width === 4 ? info.readFloatBE(field.body) : width === 8 ? info.readDoubleBE(field.body) : 0;
+    }
+  }
+  duration *= scale / 1e9;
+  let video;
+  for (const entry of ebmlChildren(tracks)) {
+    if (entry.id !== 0xae) continue;
+    let number, type;
+    for (const field of ebmlChildren(tracks, entry.body, entry.end)) {
+      if (field.id === 0xd7) number = ebmlUint(tracks, field);
+      if (field.id === 0x83) type = ebmlUint(tracks, field);
+    }
+    if (type === 1 && number > 0) {
+      video = number;
+      break;
+    }
+  }
+  if (!video || !Number.isFinite(duration) || duration <= 0) throw new Error('No indexed Matroska video duration');
+  const mediaEnd = index.start > firstCluster ? index.start : segment.end;
+  const demand = [],
+    times = [],
+    keyframes = [];
+  for (const point of ebmlChildren(cues)) {
+    if (point.id !== 0xbb) continue;
+    let time, position;
+    for (const field of ebmlChildren(cues, point.body, point.end)) {
+      if (field.id === 0xb3) time = (ebmlUint(cues, field) * scale) / 1e9;
+      if (field.id !== 0xb7) continue;
+      let track, cluster;
+      for (const item of ebmlChildren(cues, field.body, field.end)) {
+        if (item.id === 0xf7) track = ebmlUint(cues, item);
+        if (item.id === 0xf1) cluster = ebmlUint(cues, item);
+      }
+      if (track === video && cluster !== undefined) position = segment.body + cluster;
+    }
+    if (time === undefined || position === undefined) continue;
+    if (
+      position < firstCluster ||
+      position >= mediaEnd ||
+      time < 0 ||
+      time >= duration ||
+      (keyframes.length && time <= keyframes.at(-1).pts) ||
+      keyframes.length >= MAX_CUE_POINTS
+    )
+      throw new Error('Invalid Matroska cue');
+    keyframes.push({ pts: time, dts: undefined });
+    if (demand.at(-1) === position) continue;
+    if (demand.at(-1) > position) throw new Error('Unordered Matroska clusters');
+    // An interval is playable only after the entire set of clusters before the next cue is here.
+    times.push(times.length ? time : 0);
+    demand.push(position);
+  }
+  if (!times.length) throw new Error('No Matroska video cues');
+  demand.shift();
+  demand.push(mediaEnd);
+  return new MoovIndex(duration, Float64Array.from(times), Float64Array.from(demand), firstCluster, keyframes);
 }
 
 class MoovIndex {
-  /** @param {number} duration @param {Float64Array} times @param {Float64Array} demand @param {number} headerEnd */
-  constructor(duration, times, demand, headerEnd) {
+  /** @param {number} duration @param {Float64Array} times @param {Float64Array} demand @param {number} headerEnd @param {{pts: number, dts?: number}[]} [keyframes] */
+  constructor(duration, times, demand, headerEnd, keyframes = []) {
     this.duration = duration;
     this.times = times;
     this.demand = demand;
     this.headerEnd = headerEnd;
+    this.keyframes = keyframes;
   }
   /** Bytes [0, B(t)) a player needs to decode through media time t. */
   bytesFor(t) {
@@ -203,17 +331,18 @@ class MoovIndex {
   /** The media time playable from bytes [0, bytes): the first sample still missing starts there. */
   secondsFor(bytes) {
     if (bytes < this.headerEnd) return 0;
-    let lo = 0,
-      hi = this.demand.length - 1,
-      first = this.demand.length;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.demand[mid] > bytes) {
-        first = mid;
-        hi = mid - 1;
-      } else lo = mid + 1;
-    }
+    const first = this.firstMissing(bytes);
     return first >= this.demand.length ? this.duration : Math.min(this.duration, this.times[first]);
+  }
+  firstMissing(bytes) {
+    let lo = 0,
+      hi = this.demand.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.demand[mid] > bytes) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
   }
   /**
    * Each sample's (time, bytes) step for a readiness check over the bytes not yet here.
@@ -222,12 +351,54 @@ class MoovIndex {
    */
   *stepsAfter(after) {
     let previous = -1;
-    for (let i = 0; i < this.demand.length; i++) {
-      if (this.demand[i] <= after || this.demand[i] === previous) continue;
+    for (let i = this.firstMissing(after); i < this.demand.length; i++) {
+      if (this.demand[i] === previous) continue;
       previous = this.demand[i];
       yield [this.times[i], this.demand[i]];
     }
   }
 }
 
-module.exports = { findMoov, parseMoovIndex, MoovIndex };
+/** A single-level DASH sidx for one fragmented ISO-BMFF track. */
+function parseSidx(head, size) {
+  let movie = false;
+  for (const box of boxes(head, 0, size)) {
+    if (box.end > head.length) return;
+    if (box.start === 0 && box.type !== 'ftyp') throw new Error('No DASH file type box');
+    if (box.type === 'moov') movie = true;
+    if (box.type === 'moof' || box.type === 'mdat') throw new Error('No DASH index before the fragments');
+    if (box.type !== 'sidx') continue;
+    if (!movie) throw new Error('No DASH initialization metadata');
+    const v = head[box.body];
+    if ((v !== 0 && v !== 1) || box.end - box.body < (v ? 32 : 24)) throw new Error('Invalid DASH index');
+    const scale = head.readUInt32BE(box.body + 8);
+    const firstOffset = v ? u64(head, box.body + 20) : head.readUInt32BE(box.body + 16);
+    const firstTime = (v ? u64(head, box.body + 12) : head.readUInt32BE(box.body + 12)) / scale;
+    let at = box.body + (v ? 30 : 22);
+    const count = head.readUInt16BE(at);
+    at += 2;
+    if (!scale || !count || at + count * 12 > box.end) throw new Error('Invalid DASH index table');
+    const segments = [];
+    let offset = box.end + firstOffset,
+      ticks = 0;
+    for (let n = 0; n < count; n++, at += 12) {
+      const length = head.readUInt32BE(at),
+        duration = head.readUInt32BE(at + 4);
+      if (!length || length >= 0x80000000 || !duration || offset > size - length)
+        throw new Error('Invalid DASH segment range');
+      segments.push({ offset, size: length, startSec: ticks / scale, durationSec: duration / scale });
+      offset += length;
+      ticks += duration;
+    }
+    const duration = ticks / scale;
+    const index = new MoovIndex(
+      duration,
+      Float64Array.from(segments, segment => segment.startSec),
+      Float64Array.from(segments, segment => segment.offset + segment.size),
+      box.end,
+    );
+    return { initEnd: box.end, mediaEnd: offset, duration, firstTime, segments, index };
+  }
+}
+
+module.exports = { findMoov, parseMoovIndex, parseMkvCues, parseSidx };

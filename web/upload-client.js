@@ -1,4 +1,5 @@
 /* Shared browser chunked HTTP upload client for room uploads and writable folder libraries. */
+import { uploadTailStart } from '/shared/upload-index.mjs';
 
 export const ACCEPT = '.mp4,.m4v,.mov,.webm,.mkv,.ts,.m2ts,.avi,.mpg,.mpeg,.wmv,video/*';
 
@@ -121,20 +122,26 @@ export function createUploadClient({ getToken, getCsrf }) {
     onStart?.(started);
     const chunkBytes = Math.max(65536, Number(started.chunkBytes) || 8 * 1024 * 1024);
 
-    let offset = 0;
-    while (offset < file.size) {
-      if (signal?.aborted) throw Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' });
-      const end = Math.min(offset + chunkBytes, file.size);
-      const chunk = file.slice(offset, end);
-      const baseOffset = offset;
-      const result = await sendChunk(chunkUrl(uploadId, offset), chunk, {
-        signal,
-        onProgress: loaded => {
-          onProgress?.(Math.min(file.size, baseOffset + loaded), file.size);
-        },
-      });
-      offset = Number(result.receivedBytes) || end;
-      onProgress?.(offset, file.size);
+    const tail = started.sparse ? await uploadTailStart(file, signal) : 0;
+    const ranges = tail
+      ? [
+          [tail, file.size],
+          [0, tail],
+        ]
+      : [[0, file.size]];
+    let sent = 0;
+    for (const [start, stop] of ranges) {
+      for (let offset = start; offset < stop;) {
+        const end = Math.min(offset + chunkBytes, stop);
+        const chunk = file.slice(offset, end);
+        await sendChunk(chunkUrl(uploadId, offset), chunk, {
+          signal,
+          onProgress: loaded => onProgress?.(sent + loaded, file.size),
+        });
+        sent += chunk.size;
+        offset = end;
+        onProgress?.(sent, file.size);
+      }
     }
 
     if (signal?.aborted) throw Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' });

@@ -41,7 +41,7 @@ class IngestTracker {
     this.byteRate = 0;
     this.samples = 0;
     this.sampleAt = now();
-    this.sampleBytes = file.contiguousBytes;
+    this.sampleBytes = file.writtenBytes;
     /** @type {IngestSnapshot} */
     this.published = this.measure();
     this.publishedAt = -Infinity;
@@ -76,7 +76,7 @@ class IngestTracker {
     const here = this.file.contiguousBytes;
     const at = this.index.secondsFor(here);
     const ahead = Math.min(this.duration, at + 30);
-    const bytes = this.index.bytesFor(ahead) - here;
+    const bytes = this.file.missingBytesBefore(this.index.bytesFor(ahead));
     return bytes > 0 ? ((ahead - at) * rate) / bytes : 0;
   }
 
@@ -94,7 +94,7 @@ class IngestTracker {
       if (t < position) continue;
       any = true;
       if (!rate) return Infinity;
-      wait = Math.max(wait, (bytes - here) / rate - Math.max(0, t - position - LEAD_SECONDS));
+      wait = Math.max(wait, this.file.missingBytesBefore(bytes) / rate - Math.max(0, t - position - LEAD_SECONDS));
     }
     return any ? wait : 0;
   }
@@ -115,7 +115,7 @@ class IngestTracker {
     const rate = this.effectiveByteRate();
     if (!rate) return Infinity;
     const need = Math.min(this.duration, position + READY_SECONDS);
-    const bytes = Math.max(0, this.index.bytesFor(need) - this.file.contiguousBytes);
+    const bytes = this.file.missingBytesBefore(this.index.bytesFor(need));
     return Math.max(this.waitSeconds(position), bytes / rate);
   }
 
@@ -143,7 +143,7 @@ class IngestTracker {
 
   changed() {
     const now = this.now();
-    const bytes = this.file.contiguousBytes;
+    const bytes = this.file.writtenBytes;
     if (now - this.sampleAt >= RATE_SAMPLE_MS && bytes >= this.sampleBytes) {
       const rate = ((bytes - this.sampleBytes) * 1000) / (now - this.sampleAt);
       this.byteRate = this.samples ? this.byteRate * (1 - RATE_WEIGHT) + rate * RATE_WEIGHT : rate;
@@ -169,7 +169,7 @@ class IngestTracker {
     if (now - this.sampleAt >= 5 * RATE_SAMPLE_MS && this.samples) {
       this.byteRate *= 0.5;
       this.sampleAt = now;
-      this.sampleBytes = this.file.contiguousBytes;
+      this.sampleBytes = this.file.writtenBytes;
     }
     const { at, playableSeconds, rate } = this.published;
     const projected = Math.min(this.duration, playableSeconds + (Math.max(0, now - at) / 1000) * rate);

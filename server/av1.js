@@ -13,7 +13,7 @@ const { QUALITIES, qualityDefinition, qualityId } = require('../shared/room-prot
 const Playback = require('../shared/playback-policy.mjs');
 const { PlaybackError } = require('./errors');
 const { run, segments, stream, fileIndex, classifyHdr, cpuTonemap } = require('./media-tools');
-const { frameGrids, FRAME_GRID } = require('./media-facts');
+const { frameGrids, FRAME_GRID, FRAGMENT_INDEX_INPUT, MediaFacts } = require('./media-facts');
 const SubtitleResources = require('./subtitle-resources');
 const CHUNK = Playback.BUFFER.chunkSeconds;
 // Audio starts this early so Opus has settled before the chunk's first sample, and the
@@ -513,7 +513,7 @@ const decoderArgs = stream => (['ac3', 'eac3'].includes(stream?.codec_name) ? ['
 const PAD = first => `aresample=48000,aresample=async=1:first_pts=${first}`;
 // Each chunk decodes from 2 s before its lead (the first from the source's start), on the
 // source's own times, and is laid down exactly as the run's decoder lays down its sound.
-function audioCommand(url, spec, audioMap, start, duration, stream) {
+function audioCommand(url, spec, audioMap, start, duration, stream, split) {
   const from = start - AUDIO_LEAD,
     length = duration + AUDIO_LEAD + 0.04;
   let input, filter;
@@ -526,6 +526,7 @@ function audioCommand(url, spec, audioMap, start, duration, stream) {
       '-noaccurate_seek',
       '-copyts',
       ...decoderArgs(stream),
+      ...(split ? FRAGMENT_INDEX_INPUT : []),
       '-i',
       url,
     ];
@@ -1051,7 +1052,8 @@ class AV1 {
           for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges'])
             if (response.headers.has(key)) headers[key] = response.headers.get(key);
           res.writeHead(response.status, headers);
-          if (req.method === 'HEAD') res.end();
+          if (source.ingest?.live) res.flushHeaders();
+          if (req.method === 'HEAD' || !response.body) res.end();
           else if (!entry.gate) await pipeline(Readable.fromWeb(response.body), res);
           else {
             // A held run stops here: FFmpeg's reads block and the whole process waits.
@@ -1112,6 +1114,43 @@ class AV1 {
     } finally {
       this.inputs.delete(key);
     }
+  }
+  inputPair(source, signal, action, gate) {
+    return this.input(
+      source,
+      signal,
+      (url, video) => {
+        if (!source()?.audioSourceStart) return action(url, video);
+        const audioSource = () => {
+          const active = source();
+          return active?.audioSourceStart ? { ...active, start: active.audioSourceStart } : undefined;
+        };
+        return this.input(
+          audioSource,
+          signal,
+          (audioUrl, audio) => {
+            const state = {
+              get requests() {
+                return (video.requests || 0) + (audio.requests || 0);
+              },
+              get slowest() {
+                return Math.max(video.slowest || 0, audio.slowest || 0);
+              },
+              get waiting() {
+                return (video.waiting || 0) + (audio.waiting || 0);
+              },
+              get upstreamFailed() {
+                return video.upstreamFailed || audio.upstreamFailed;
+              },
+            };
+            video.onWaitChange = audio.onWaitChange = () => state.onWaitChange?.(state.waiting > 0);
+            return action(url, state, audioUrl);
+          },
+          gate,
+        );
+      },
+      gate,
+    );
   }
   // Prepare what one chunk needs to burn the selected subtitle. Each process sees
   // only its own window, so cue timing comes from the same source position.
@@ -1589,17 +1628,17 @@ class AV1 {
       signal = controller.signal;
     let routes, lead;
     try {
-      return await this.input(
+      return await this.inputPair(
         () => this.runSource(run),
         signal,
-        async (url, state) => {
+        async (url, state, audioUrl) => {
           const spawned = Date.now();
           const outputs = live.map(({ group, source }) => {
             const spec = outputSpec(info, group.quality, this.maxQuality);
             const audio = this.audioChoice(source, info);
             if (spec.audio && !audio.selected)
               throw new PlaybackError('The selected audio track is not present in the source.');
-            return { group, source, spec, audio, sound: spec.audio ? audio.map(0) : 'silence' };
+            return { group, source, spec, audio, sound: spec.audio ? audio.map(audioUrl ? 1 : 0) : 'silence' };
           });
           // Decode and tonemap at the largest size; smaller outputs scale from it.
           lead = outputs.reduce((best, output) =>
@@ -1638,13 +1677,26 @@ class AV1 {
           const sound = choices.length
             ? {
                 maps: choices.map(o => o.sound),
-                offset: start * CHUNK - runIn + (Number(info.format?.start_time) || 0),
+                offset: start * CHUNK - runIn + (Number((info.audioFormat || info.format)?.start_time) || 0),
                 length: run.end <= lastChunk ? (run.end - start) * CHUNK + runIn + 1 : undefined,
               }
             : undefined;
           let current;
           try {
-            const args = this.runCommand(url, outputs, lead, route, start, run, burned, chosen, encoder, codec, sound);
+            const args = this.runCommand(
+              url,
+              outputs,
+              lead,
+              route,
+              start,
+              run,
+              burned,
+              chosen,
+              encoder,
+              codec,
+              sound,
+              audioUrl,
+            );
             run.spawned = true;
             current = run.current = {
               start,
@@ -1727,7 +1779,7 @@ class AV1 {
       run.controller.signal.removeEventListener('abort', abort);
     }
   }
-  runCommand(url, outputs, lead, route, start, run, burn, chosen, encoder, codec, sound) {
+  runCommand(url, outputs, lead, route, start, run, burn, chosen, encoder, codec, sound, audioUrl) {
     const count = outputs.length,
       runIn = burn?.runIn || 0,
       // Burned subtitles overlay in system memory; otherwise a route may keep its frames on the GPU.
@@ -1765,10 +1817,12 @@ class AV1 {
       '-threads',
       String(route ? 2 : this.cpuShare()),
       ...(route?.input || []),
+      ...(audioUrl ? FRAGMENT_INDEX_INPUT : []),
       '-ss',
       String(start * CHUNK - runIn),
       '-i',
       url,
+      ...(audioUrl && sound ? [...FRAGMENT_INDEX_INPUT, '-ss', String(start * CHUNK - runIn), '-i', audioUrl] : []),
       '-filter_threads',
       String(count > 1 ? 4 : 2),
       ...graph,
@@ -1906,12 +1960,23 @@ class AV1 {
       const asked = Date.now();
       const read = () =>
         this.input(
-          () => this.runSource(run),
+          () => {
+            const source = this.runSource(run);
+            return source?.audioSourceStart ? { ...source, start: source.audioSourceStart } : source;
+          },
           run.controller.signal,
           (url, state) =>
             this.run(
               this.ffmpeg,
-              audioCommand(url, output.spec, output.audio.map, start, duration, output.audio.selected),
+              audioCommand(
+                url,
+                output.spec,
+                output.audio.map,
+                start,
+                duration,
+                output.audio.selected,
+                !!output.source.audioSourceStart,
+              ),
               run.controller.signal,
               30000,
               4 * 1024 * 1024,
@@ -2038,8 +2103,10 @@ class AV1 {
   }
   async sourceInfo(group, source, signal) {
     if (group.info) return group.info;
-    if (this.mediaFacts && source?.sourceKey) {
-      const facts = await this.mediaFacts.inspect(source, { signal });
+    if ((this.mediaFacts && source?.sourceKey) || source?.audioSourceStart) {
+      const facts = this.mediaFacts
+        ? await this.mediaFacts.inspect(source, { signal })
+        : await new MediaFacts({ av1: this }).runProbe(new Set([{ media: source, signal }]), source, signal);
       group.probed ||= facts.probeStats;
       group.info = facts.frameGridInfo;
       return group.info;

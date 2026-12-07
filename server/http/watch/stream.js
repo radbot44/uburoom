@@ -340,7 +340,8 @@ function mediaStream({ config, watch, json, grants, validCaptionGrant, validGran
       for (const name of ['content-length', 'content-range', 'accept-ranges'])
         if (response.headers.has(name)) headers[name] = response.headers.get(name);
       res.writeHead(response.status, headers);
-      if (req.method === 'HEAD') return res.end();
+      if (req.method === 'HEAD' || !response.body) return res.end();
+      if (media.ingest?.live) res.flushHeaders();
       endRangeStream = watch.pipeline?.beginRangeStream?.();
       await pipeline(Readable.fromWeb(response.body), res, { signal: abort.signal });
     } catch (error) {

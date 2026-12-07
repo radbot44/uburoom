@@ -5,6 +5,9 @@ const { PlaybackError } = require('./errors');
 const { SharedTask, currentSignal } = require('./operation');
 
 const FRAME_GRID = { aac: 1024, ac3: 1536, eac3: 256, mp3: 576, mp2: 1152, dts: '256*max(1,floor(SR/48000))' };
+// Separate fragmented MP4 inputs have their segment index at the front.
+// Looking for a movie-fragment random access box at EOF waits out the whole download.
+const FRAGMENT_INDEX_INPUT = ['-use_mfra_for', '0'];
 
 /**
  * Derive audio packet frame grids from a probe's initial packets. Mutates stream entries
@@ -262,32 +265,49 @@ class MediaFacts {
     const av1 = this.av1;
     if (!av1?.ffprobe) throw new PlaybackError('FFprobe is not configured.');
     const sourceResolver = () => pickLiveSource(activeSources, fallbackMedia);
-    return av1.input(sourceResolver, signal, async (url, state) => {
-      const asked = Date.now();
-      this.counters.probes++;
-      const raw = await av1.run(
-        av1.ffprobe,
-        [
-          '-v',
-          'error',
-          '-analyzeduration',
-          '1000000',
-          '-probesize',
-          '1048576',
-          '-read_intervals',
-          '%+0.5',
-          '-show_entries',
-          PROBE_ENTRIES,
-          '-of',
-          'json',
-          url,
-        ],
-        signal,
-        this.timeoutMs,
-        16 * 1024 * 1024,
-      );
-      const parsed = JSON.parse(raw.toString());
-      return normalizeFacts(parsed, { seconds: (Date.now() - asked) / 1000, ...state });
+    const split = !!sourceResolver()?.audioSourceStart;
+    const probe = source =>
+      av1.input(source, signal, async (url, state) => {
+        const asked = Date.now();
+        this.counters.probes++;
+        const raw = await av1.run(
+          av1.ffprobe,
+          [
+            '-v',
+            'error',
+            '-analyzeduration',
+            '1000000',
+            '-probesize',
+            '1048576',
+            '-read_intervals',
+            '%+0.5',
+            ...(split ? FRAGMENT_INDEX_INPUT : []),
+            '-show_entries',
+            PROBE_ENTRIES,
+            '-of',
+            'json',
+            url,
+          ],
+          signal,
+          this.timeoutMs,
+          16 * 1024 * 1024,
+        );
+        const parsed = JSON.parse(raw.toString());
+        return normalizeFacts(parsed, { seconds: (Date.now() - asked) / 1000, ...state });
+      });
+    if (!split) return probe(sourceResolver);
+    const [video, audio] = await Promise.all([
+      probe(sourceResolver),
+      probe(() => {
+        const source = sourceResolver();
+        return source?.audioSourceStart ? { ...source, start: source.audioSourceStart } : undefined;
+      }),
+    ]);
+    const streams = [...video.streams, ...audio.streams.filter(stream => stream.codec_type === 'audio')];
+    return Object.freeze({
+      ...video,
+      streams,
+      frameGridInfo: { ...video.frameGridInfo, streams, audioFormat: audio.frameGridInfo.format },
     });
   }
 
@@ -327,4 +347,4 @@ class MediaFacts {
   }
 }
 
-module.exports = { MediaFacts, frameGrids, FRAME_GRID, scopeKey, pickLiveSource };
+module.exports = { MediaFacts, frameGrids, FRAME_GRID, FRAGMENT_INDEX_INPUT, scopeKey, pickLiveSource };

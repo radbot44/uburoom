@@ -147,12 +147,15 @@
  * @property {string} principal - That scope's principal.
  * @property {Map<string,string>} resources - Provider resources handed to a viewer under opaque keys.
  * @property {string} sourceStart - The provider resource of the whole original file.
+ * @property {string} [audioSourceStart] - The original audio resource when it is delivered separately.
+ * @property {string} [originalManifest] - An original HLS manifest when the source serves segmented media.
  * @property {string} sourceKey - Identifies these exact bytes, so identical outputs can be shared.
  * @property {number} [sourceBitrate] - kbit/s.
  * @property {number} [sourceWidth]
  * @property {number} [sourceHeight]
  * @property {string} [videoCodec]
  * @property {string} [audioCodec]
+ * @property {{pts: number, dts: number}[]} [keyframes] - Indexed copy boundaries, with room-relative PTS and source DTS.
  * @property {{audio: any[], subtitles: any[]}} tracks - `Tracks.catalog` of its `TrackSource`s (server/media-tracks.js).
  * @property {any} selection - `Tracks.select` of those tracks for this viewer.
  * @property {any[]} chapters

@@ -64,6 +64,24 @@ function sweep() {
 
 const failure = message => new PlaybackError(message);
 
+/** Verified keyframes need no further seeks. Sparse or reordered indexes fall back to probing after completion. */
+function indexedBoundaries(source) {
+  const frames = [];
+  for (const { pts, dts } of source.keyframes || []) {
+    if (pts < -0.1 || pts >= source.duration || !Number.isFinite(pts) || !Number.isFinite(dts)) continue;
+    const previous = frames.at(-1);
+    if (previous && pts - previous.pts < 1) continue;
+    if (previous && dts <= previous.dts) return;
+    frames.push({ pts: Math.max(0, pts), dts });
+  }
+  if (!frames.length || frames[0].pts > 0.1) return;
+  if (source.ingest?.live && frames.some((frame, i) => (frames[i + 1]?.pts ?? source.duration) - frame.pts > 12))
+    return;
+  const starts = frames.map(frame => frame.pts);
+  Object.defineProperty(starts, 'dts', { value: frames.map(frame => frame.dts) });
+  return starts;
+}
+
 /** Top-level MP4 boxes from a growing byte stream. */
 class Boxes {
   constructor() {
@@ -535,6 +553,8 @@ class Remux {
   }
   /** Where a file's segments start: one seek per step, each reading the keyframe at or before it. */
   boundaries(source, signal) {
+    const indexed = indexedBoundaries(source);
+    if (indexed) return Promise.resolve(indexed);
     const known = this.known.get(source.sourceKey);
     if (known) {
       this.known.delete(source.sourceKey);
@@ -625,8 +645,7 @@ class Remux {
       media.sourceHdrKind !== 'dovi-p5' &&
       media.duration > 0 &&
       !!media.sourceStart &&
-      // Finding segment boundaries reads the whole file, which has not all arrived yet.
-      !media.ingest?.live
+      (!media.ingest?.live || !!indexedBoundaries(media))
     );
   }
   /**

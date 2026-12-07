@@ -5,7 +5,7 @@ const fsp = require('node:fs/promises');
 const PIECE = 256 * 1024;
 
 /**
- * One file on disk that is still being written from its start, read by any number of
+ * One file on disk that is still being written, read by any number of
  * ranged readers at once. It knows bytes only: nothing about rooms, queues or grants.
  *
  * Readers block on bytes that have not arrived yet instead of ending early, and fail with
@@ -20,11 +20,14 @@ class GrowingFile {
     /** Where the bytes are now: the staging path, then the final path once finalized. */
     this.path = path;
     this.size = size;
-    /** Bytes [0, contiguousBytes) are written. */
-    this.contiguousBytes = 0;
+    /** @type {[number, number][]} Sorted, coalesced half-open ranges written to disk. */
+    this.ranges = [];
+    this.writtenBytes = 0;
     this.live = true;
     /** @type {Error | null} */
     this.error = null;
+    /** @type {Promise<void> | undefined} */
+    this.renaming = undefined;
     /** @type {Set<() => void>} */
     this.waiters = new Set();
     /** @type {Set<() => void>} */
@@ -32,10 +35,51 @@ class GrowingFile {
     this.openReaders = 0;
   }
 
-  /** Records that every byte before `bytes` is on disk. */
-  noteWrite(bytes) {
-    if (!this.live || !(bytes > this.contiguousBytes)) return;
-    this.contiguousBytes = Math.min(this.size, bytes);
+  get contiguousBytes() {
+    return this.coveredEnd(0);
+  }
+
+  firstRangeAfter(offset) {
+    let left = 0,
+      right = this.ranges.length;
+    while (left < right) {
+      const mid = Math.floor((left + right) / 2);
+      if (this.ranges[mid][1] <= offset) left = mid + 1;
+      else right = mid;
+    }
+    return left;
+  }
+
+  coveredEnd(offset) {
+    const range = this.ranges[this.firstRangeAfter(offset)];
+    return range && range[0] <= offset ? range[1] : offset;
+  }
+
+  nextWrittenByte(offset) {
+    const range = this.ranges[this.firstRangeAfter(offset)];
+    return range ? Math.max(range[0], offset) : this.size;
+  }
+
+  missingBytesBefore(end) {
+    let missing = end;
+    for (const [start, stop] of this.ranges) {
+      if (start >= end) break;
+      missing -= Math.min(stop, end) - start;
+    }
+    return missing;
+  }
+
+  /** Records a newly written range; the writer must exclude overlap. */
+  noteWrite(start, end) {
+    if (!this.live || end <= start) return;
+    const index = this.firstRangeAfter(start);
+    const left = this.ranges[index - 1]?.[1] === start;
+    const right = this.ranges[index]?.[0] === end;
+    this.ranges.splice(index - Number(left), Number(left) + Number(right), [
+      left ? this.ranges[index - 1][0] : start,
+      right ? this.ranges[index][1] : end,
+    ]);
+    this.writtenBytes += end - start;
     this.wake();
   }
 
@@ -53,12 +97,19 @@ class GrowingFile {
    * @param {(from: string, to: string) => Promise<void>} rename
    */
   async finalize(to, rename) {
-    if (!this.live) throw this.error || new Error('This file is already final');
+    if (!this.live || this.renaming) throw this.error || new Error('This file is already finalizing or final');
     if (this.contiguousBytes !== this.size) throw new Error('The file is incomplete');
-    await rename(this.path, to);
-    this.path = to;
-    this.live = false;
-    this.wake();
+    this.renaming = (async () => {
+      await rename(this.path, to);
+      this.path = to;
+      this.live = false;
+      this.wake();
+    })();
+    try {
+      await this.renaming;
+    } finally {
+      this.renaming = undefined;
+    }
   }
 
   /** @param {() => void} listener called after each change; returns an unsubscribe function */
@@ -86,7 +137,7 @@ class GrowingFile {
    * @param {AbortSignal} [signal]
    */
   waitFor(offset, signal) {
-    if (offset < this.contiguousBytes || !this.live || signal?.aborted) return Promise.resolve();
+    if (this.coveredEnd(offset) > offset || !this.live || signal?.aborted) return Promise.resolve();
     return new Promise(resolve => {
       const done = () => {
         this.waiters.delete(done);
@@ -100,14 +151,16 @@ class GrowingFile {
 
   /** @returns {Promise<import('node:fs/promises').FileHandle>} */
   async open() {
-    for (let attempt = 0; ; attempt++) {
-      const at = this.path;
-      try {
-        return await fsp.open(at, 'r');
-      } catch (error) {
-        // finalize() renamed the file between reading the path and opening it.
-        if (/** @type {any} */ (error)?.code !== 'ENOENT' || at === this.path || attempt > 2) throw error;
-      }
+    if (this.renaming) await this.renaming;
+    const at = this.path;
+    try {
+      return await fsp.open(at, 'r');
+    } catch (error) {
+      // An open already submitted to the OS can lose the rename race.
+      if (/** @type {any} */ (error)?.code !== 'ENOENT') throw error;
+      if (this.renaming) await this.renaming;
+      if (at === this.path) throw error;
+      return fsp.open(this.path, 'r');
     }
   }
 
@@ -125,6 +178,7 @@ class GrowingFile {
     let at = start,
       done = false,
       waiting = false;
+    const closed = new AbortController();
     this.openReaders++;
     const setWaiting = value => {
       if (waiting === value) return;
@@ -138,6 +192,7 @@ class GrowingFile {
     const close = async () => {
       if (done) return;
       done = true;
+      closed.abort();
       this.openReaders--;
       setWaiting(false);
       signal?.removeEventListener('abort', aborted);
@@ -172,13 +227,13 @@ class GrowingFile {
             c.close();
             return;
           }
-          while (at >= this.contiguousBytes && this.live) {
+          while (this.coveredEnd(at) === at && this.live) {
             setWaiting(true);
-            await this.waitFor(at, signal);
+            await this.waitFor(at, closed.signal);
             if (done) return;
           }
           setWaiting(false);
-          if (at >= this.contiguousBytes) {
+          if (this.error || this.coveredEnd(at) === at) {
             // The transfer ended before this byte arrived: an error, never a short clean end.
             await close();
             throw this.error || new Error('The file ended early');
@@ -189,8 +244,11 @@ class GrowingFile {
             await close();
             throw error;
           }
-          if (done) return;
-          const length = Math.min(PIECE, end + 1 - at, this.contiguousBytes - at);
+          if (done) {
+            await handle.close().catch(() => {});
+            return;
+          }
+          const length = Math.min(PIECE, end + 1 - at, this.coveredEnd(at) - at);
           const buffer = Buffer.allocUnsafe(length);
           let bytesRead;
           try {

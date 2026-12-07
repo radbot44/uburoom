@@ -92,7 +92,7 @@ function sanitizeDiskStem(raw, fallback = 'video') {
 }
 
 /** Verifies a staged file with FFprobe and returns stream, duration and chapter metadata. */
-async function probeUploadedVideo(pipeline, file) {
+async function probeUploadedVideo(pipeline, file, { early = false, signal = currentSignal() } = {}) {
   const av1 = pipeline?.av1;
   if (!av1?.ffprobe) {
     throw uploadFailure('FFprobe is required to verify uploaded videos; set tools.ffprobe or add it to PATH.', 503);
@@ -103,8 +103,29 @@ async function probeUploadedVideo(pipeline, file) {
       (
         await av1.run(
           av1.ffprobe,
-          ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', file],
-          currentSignal() || AbortSignal.timeout(30000),
+          [
+            '-v',
+            'error',
+            ...(early
+              ? [
+                  '-multiple_requests',
+                  '1',
+                  '-probesize',
+                  '4194304',
+                  '-analyzeduration',
+                  '2000000',
+                  '-read_intervals',
+                  '%+0.5',
+                ]
+              : []),
+            '-show_format',
+            '-show_streams',
+            '-show_chapters',
+            '-of',
+            'json',
+            file,
+          ],
+          signal || AbortSignal.timeout(30000),
           30000,
           8 * 1024 * 1024,
         )
@@ -125,6 +146,7 @@ async function probeUploadedVideo(pipeline, file) {
     video,
     streams,
     container: String(data.format?.format_name || '').split(',')[0],
+    startTime: Number(data.format?.start_time) || 0,
     chapters: (Array.isArray(data.chapters) ? data.chapters : [])
       .map((chapter, index) => {
         const start = seconds(chapter.start_time),
@@ -161,6 +183,7 @@ function abortUploadPartial(inProgress, upload) {
   if (upload.abortPromise) return upload.abortPromise;
   upload.canceled = true;
   inProgress.delete(upload.id);
+  upload.arrival?.abort.abort();
   // Readers of an arriving file fail with the real cause rather than a short, clean end.
   upload.growing?.fail(uploadFailure('The upload stopped before finishing.', 409));
   upload.ingest?.close();
@@ -179,8 +202,7 @@ function abortUploadPartial(inProgress, upload) {
 }
 
 /**
- * Serializes and writes one ordered chunk to an active partial upload session.
- * Rejects out-of-order offsets, empty chunks, and chunks exceeding `chunkBytes` or `declaredSize`.
+ * Serializes positional chunks. Published ranges are immutable, including during partial HTTP writes.
  */
 function writeUploadChunk({ inProgress, upload, offset, streamOrBuffer, chunkBytes, now, abort }) {
   if (upload.canceled) return Promise.reject(uploadFailure('Upload was cancelled.', 409));
@@ -191,53 +213,50 @@ function writeUploadChunk({ inProgress, upload, offset, streamOrBuffer, chunkByt
     if (upload.canceled || inProgress.get(upload.id) !== upload) {
       throw uploadFailure('Upload was cancelled.', 409);
     }
-    if (offset !== upload.receivedBytes) {
-      throw uploadFailure(`Unexpected chunk offset (expected ${upload.receivedBytes}, got ${offset}).`, 409);
-    }
-    const maxAllowed = Math.min(chunkBytes, upload.declaredSize - upload.receivedBytes);
+    const file = upload.growing;
+    const buffer = Buffer.isBuffer(streamOrBuffer);
+    const length = buffer ? streamOrBuffer.length : Number(streamOrBuffer.headers['content-length']);
+    const maxAllowed = Math.min(chunkBytes, upload.declaredSize - offset);
+    if (offset >= upload.declaredSize || length > maxAllowed)
+      throw uploadFailure('Upload chunk exceeds file size or chunk limit.', 413);
+    if (length === 0) throw uploadFailure('Empty upload chunk.', 400);
+    const gap = file.nextWrittenByte(offset) - offset;
+    const overlap = () => uploadFailure('Upload chunk overlaps bytes already received.', 409);
+    if (gap <= 0 || length > gap) throw overlap();
+
     let written = 0;
-    if (Buffer.isBuffer(streamOrBuffer)) {
-      if (!streamOrBuffer.length) throw uploadFailure('Empty upload chunk.', 400);
-      if (streamOrBuffer.length > maxAllowed)
-        throw uploadFailure('Upload chunk exceeds file size or chunk limit.', 413);
-      try {
-        upload.activeWrite = upload.handle.write(streamOrBuffer, 0, streamOrBuffer.length, upload.receivedBytes);
-        await upload.activeWrite;
-      } finally {
-        upload.activeWrite = null;
-      }
-      written = streamOrBuffer.length;
-      upload.receivedBytes += written;
-      upload.lastActivityAt = now();
-      upload.growing?.noteWrite(upload.receivedBytes);
-    } else {
-      const req = streamOrBuffer;
-      const contentLength = Number(req.headers['content-length']);
-      if (Number.isFinite(contentLength) && contentLength > maxAllowed) {
-        throw uploadFailure('Upload chunk exceeds file size or chunk limit.', 413);
-      }
-      for await (const raw of req) {
+    try {
+      for await (const raw of buffer ? [streamOrBuffer] : streamOrBuffer) {
         if (upload.canceled || inProgress.get(upload.id) !== upload) {
           throw uploadFailure('Upload was cancelled.', 409);
         }
         const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-        if (written + chunk.length > maxAllowed) {
-          await abort(upload);
+        if (written + chunk.length > gap && gap < maxAllowed) throw overlap();
+        if (written + chunk.length > maxAllowed || written + chunk.length > length)
           throw uploadFailure('Upload exceeded its declared file size or chunk limit.', 413);
+        for (let at = 0; at < chunk.length;) {
+          let bytesWritten;
+          try {
+            upload.activeWrite = upload.handle.write(chunk, at, chunk.length - at, offset + written);
+            ({ bytesWritten } = await upload.activeWrite);
+          } finally {
+            upload.activeWrite = null;
+          }
+          if (!bytesWritten) throw new Error('The upload could not write to disk.');
+          at += bytesWritten;
+          const start = offset + written;
+          written += bytesWritten;
+          upload.lastActivityAt = now();
+          file.noteWrite(start, start + bytesWritten);
+          if (upload.canceled) throw uploadFailure('Upload was cancelled.', 409);
         }
-        try {
-          upload.activeWrite = upload.handle.write(chunk, 0, chunk.length, upload.receivedBytes + written);
-          await upload.activeWrite;
-        } finally {
-          upload.activeWrite = null;
-        }
-        written += chunk.length;
-        upload.lastActivityAt = now();
-        upload.growing?.noteWrite(upload.receivedBytes + written);
       }
       if (written === 0) throw uploadFailure('Empty upload chunk.', 400);
-      upload.receivedBytes += written;
-      upload.lastActivityAt = now();
+      if (Number.isFinite(length) && written !== length) throw uploadFailure('Upload chunk ended early.', 400);
+    } catch (error) {
+      // A failed partial write may already have been read. Never accept a retry over it.
+      if (!upload.canceled && (written || !error?.status)) await abort(upload);
+      throw error;
     }
     return {
       uploadId: upload.id,

@@ -12,7 +12,8 @@ const Tracks = require('./media-tracks');
 const { prepareStream } = require('./media-delivery');
 const { runOperation } = require('./operation');
 const { GrowingFile } = require('./growing-file');
-const { findMoov, parseMoovIndex } = require('./container-index');
+const { parseMoovIndex, parseMkvCues } = require('./container-index');
+const { uploadContainer, uploadIndexLayout } = require('../shared/upload-index.mjs');
 const { IngestTracker } = require('./ingest');
 const {
   CHUNK_BYTES,
@@ -37,8 +38,33 @@ const DEFAULT_EXPIRE_HOURS = 24;
 const SAFE_SUBTITLE_FILE = /^[a-f0-9]{24}\.[a-z0-9_-]{1,24}\.vtt$/;
 const SAFE_SUBTITLE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // Files that may play while they are still arriving: fast-start MP4 only, read through its index.
-const ARRIVING_TYPES = new Set(['.mp4', '.m4v', '.mov']);
-const MAX_HEADER_BYTES = 64 * 1024 * 1024;
+const UNWRITTEN = Symbol('unwritten upload range');
+
+function uploadResponse(size, type, options, stream) {
+  const range = Object.entries(options.headers || {}).find(([name]) => name.toLowerCase() === 'range')?.[1];
+  let start = 0,
+    end = size - 1;
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (match && !match[1] && match[2]) start = Math.max(0, size - Number(match[2]));
+    else if (match?.[1]) {
+      start = Number(match[1]);
+      if (match[2]) end = Math.min(end, Number(match[2]));
+    }
+    if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(start) || start > end || start >= size)
+      throw failure('Requested range is outside this file', 416);
+  }
+  const headers = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  const body = options.method === 'HEAD' || !size ? null : stream(start, end);
+  return new Response(body, { status: range ? 206 : 200, headers });
+}
+
+function arrivingResponse(growing, type, options) {
+  return uploadResponse(growing.size, type, options, (start, end) =>
+    growing.stream({ start, end, signal: options.signal, onWaitChange: options.onWaitChange }),
+  );
+}
 
 function subtitleBytes(entry) {
   let total = 0;
@@ -194,61 +220,40 @@ class RoomUploadScope {
   /** The file on disk for local readers; none while it is still arriving, so they read through request(). */
   async filePath(media) {
     const located = await this.locate(media.sourceStart);
-    return located.growing?.live ? undefined : located.file;
+    if (located.growing) return located.growing.live ? undefined : located.growing.path;
+    return located.file;
   }
   async request(resource, options = {}) {
     const { file, type, size, entry, growing } = await this.locate(resource);
-    if (!growing?.live) {
-      let stat;
-      try {
-        stat = await fsp.lstat(file);
-      } catch {
-        throw failure(this.unavailable, 404);
-      }
-      if (!stat.isFile() || stat.size !== size) throw failure(this.unavailable, 404);
+    if (growing) {
+      // The verified entry can replace the arriving one between locate() and this turn.
+      const current = this.store.playableEntry(this.roomId, entry.id, { allowInUseExpired: true });
+      if (!current || (options.rejectRetired && current.deleting)) throw failure(this.unavailable, 404);
+      return arrivingResponse(growing, type, options);
     }
+    let stat;
+    try {
+      stat = await fsp.lstat(file);
+    } catch {
+      throw failure(this.unavailable, 404);
+    }
+    if (!stat.isFile() || stat.size !== size) throw failure(this.unavailable, 404);
     if (
       (options.rejectRetired && entry.deleting) ||
       this.store.playableEntry(this.roomId, entry.id, { allowInUseExpired: true }) !== entry
     )
       throw failure(this.unavailable, 404);
-    const range = Object.entries(options.headers || {}).find(([name]) => name.toLowerCase() === 'range')?.[1];
-    let start = 0,
-      end = size - 1;
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (match && !match[1] && match[2]) start = Math.max(0, size - Number(match[2]));
-      else if (match?.[1]) {
-        start = Number(match[1]);
-        if (match[2]) end = Math.min(end, Number(match[2]));
-      }
-      if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(start) || start > end || start >= size)
-        throw failure('Requested range is outside this file', 416);
-    }
-    const headers = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
-    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-    if (options.method === 'HEAD' || !size) return new Response(null, { status: range ? 206 : 200, headers });
-    if (growing?.live)
-      // Headers now; the body waits for bytes still arriving and fails with the upload's own error.
-      return new Response(growing.stream({ start, end, signal: options.signal, onWaitChange: options.onWaitChange }), {
-        status: range ? 206 : 200,
-        headers,
-      });
-    entry.openReaders = (entry.openReaders || 0) + 1;
-    return new Response(
-      fileStream(file, {
+    return uploadResponse(size, type, options, (start, end) => {
+      entry.openReaders = (entry.openReaders || 0) + 1;
+      return fileStream(file, {
         start,
         end,
         signal: options.signal,
         onClose: () => {
           entry.openReaders--;
         },
-      }),
-      {
-        status: range ? 206 : 200,
-        headers,
-      },
-    );
+      });
+    });
   }
   prepare(id, quality, compatible = false, source, fallback, choices = {}) {
     return prepareStream(this, id, quality, compatible, source, fallback, choices);
@@ -350,7 +355,10 @@ class RoomUploadScope {
     media.sourceStart = `${ORIGIN}/file/${this.roomId}/${entry.id}`;
     // An upload's id names immutable content, so the key holds across the file finishing arriving.
     media.sourceKey = JSON.stringify([this.serverId, entry.id]);
-    if (entry.live?.ingest?.live) media.ingest = entry.live.ingest;
+    if (entry.live?.ingest?.live) {
+      media.ingest = entry.live.ingest;
+      media.keyframes = entry.live.keyframes;
+    }
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };
@@ -587,58 +595,93 @@ class RoomUploads {
   }
 
   /**
-   * Whether this upload can start playing before its last byte: once the movie header of a
-   * fast-start MP4 has arrived, its index gives the bytes each moment needs and the readiness
-   * gate opens when the rest should keep arriving ahead of playback.
+   * An index can live at either end. Read only covered ranges, then verify the stream through
+   * the same byte bridge playback uses so FFprobe can seek without reading holes as zeros.
    */
   considerArrival(upload) {
     const arrival = upload.arrival;
-    if (arrival?.running) return arrival.running;
-    const running = this.advanceArrival(upload);
-    if (upload.arrival) upload.arrival.running = running;
-    return running.finally(() => {
-      if (upload.arrival?.running === running) upload.arrival.running = undefined;
+    if (!arrival || arrival.running || upload.canceled || upload.completing) return;
+    if (arrival.state === 'tracking') return this.checkArrival(upload);
+    if (arrival.state === 'off') return;
+    const { growing } = upload;
+    if (growing.contiguousBytes < Math.min(256 * 1024, growing.size)) return;
+    if (arrival.need && growing.coveredEnd(arrival.need.start) < arrival.need.end) return;
+    const written = growing.writtenBytes;
+    arrival.running = this.advanceArrival(upload).finally(() => {
+      arrival.running = undefined;
+      if (written !== growing.writtenBytes) this.considerArrival(upload);
     });
   }
 
   async advanceArrival(upload) {
-    const arrival = (upload.arrival ||= { state: ARRIVING_TYPES.has(upload.ext) ? 'header' : 'off', need: 256 * 1024 });
-    if (arrival.busy || arrival.state === 'off' || upload.canceled || upload.completing) return;
-    if (arrival.state === 'tracking') return this.checkArrival(upload);
-    const need = Math.min(arrival.need, upload.declaredSize);
-    if (upload.growing.contiguousBytes < need) return;
-    arrival.busy = true;
+    const { arrival, growing } = upload;
     try {
-      if (arrival.state === 'header') {
-        const head = Buffer.alloc(need);
-        const handle = await fsp.open(upload.partFile, 'r');
-        try {
-          await handle.read(head, 0, need, 0);
-        } finally {
-          await handle.close();
+      const handle = await growing.open();
+      let index;
+      try {
+        const read = async (start, end) => {
+          if (growing.coveredEnd(start) < end) {
+            arrival.need = { start, end };
+            throw UNWRITTEN;
+          }
+          const bytes = Buffer.allocUnsafe(end - start);
+          const { bytesRead } = await handle.read(bytes, 0, bytes.length, start);
+          if (bytesRead !== bytes.length) throw new Error('Could not read the uploaded index');
+          return bytes;
+        };
+        const layout = await uploadIndexLayout(arrival.container, growing.size, read);
+        if (!layout) {
+          arrival.state = 'off';
+          return;
         }
-        const found = findMoov(head);
-        if (!found || 'notFastStart' in found) arrival.state = 'off';
-        else if ('needBytes' in found) {
-          arrival.need = found.needBytes;
-          if (arrival.need > MAX_HEADER_BYTES || arrival.need > upload.declaredSize) arrival.state = 'off';
+        const movie = layout.index;
+        if (!('info' in layout)) {
+          index = parseMoovIndex(await read(movie.start, movie.end), {
+            start: movie.body - movie.start,
+            end: movie.end - movie.start,
+            headerEnd: layout.tail ? 0 : movie.end,
+            size: growing.size,
+          });
         } else {
-          arrival.index = parseMoovIndex(head);
-          arrival.state = 'probing';
+          const { info, tracks } = layout;
+          if (info.end - info.body + tracks.end - tracks.body > 4 * 1024 * 1024)
+            throw new Error('Matroska headers are too large for early playback');
+          index = parseMkvCues(
+            await read(info.body, info.end),
+            await read(tracks.body, tracks.end),
+            await read(movie.body, movie.end),
+            layout,
+          );
         }
+      } finally {
+        await handle.close();
       }
-      if (arrival.state === 'probing' && !upload.canceled) {
-        upload.info = await this.probe(upload.partFile);
-        if (upload.canceled) return;
-        upload.ingest = new IngestTracker({ file: upload.growing, index: arrival.index, now: this.now });
-        arrival.state = 'tracking';
-        this.checkArrival(upload);
+      if (upload.canceled || upload.completing) return;
+      upload.ingest = new IngestTracker({ file: growing, index, now: this.now });
+      arrival.state = 'probing';
+      const av1 = this.pipeline.av1;
+      const signal = AbortSignal.any([arrival.abort.signal, AbortSignal.timeout(30000)]);
+      const provider = { request: (_, options) => arrivingResponse(growing, TYPES[upload.ext], options) };
+      upload.info = await av1.input({ provider, start: '' }, signal, url =>
+        probeUploadedVideo(this.pipeline, url, { early: true, signal }),
+      );
+      if (upload.canceled || upload.completing) return;
+      if (Math.abs(index.duration - upload.info.duration) > 0.5)
+        throw new Error('Container index duration disagrees with verification');
+      const matroska = arrival.container === 'mkv';
+      // Cues give PTS, so they can supply exact copy boundaries only without frame reordering.
+      if (!matroska || Number(upload.info.video.has_b_frames) === 0) {
+        const origin = upload.info.startTime;
+        upload.keyframes = index.keyframes.map(({ pts, dts }) => ({ pts: pts - origin, dts: dts ?? pts }));
       }
+      arrival.state = 'tracking';
+      this.checkArrival(upload);
     } catch (error) {
+      if (error === UNWRITTEN || upload.canceled) return;
+      upload.ingest?.close();
+      upload.ingest = undefined;
       arrival.state = 'off';
       this.logger?.info?.('Uploads', `Upload ${upload.id} will play once complete: ${error?.message || error}`);
-    } finally {
-      arrival.busy = false;
     }
   }
 
@@ -713,6 +756,7 @@ class RoomUploads {
       throw failure('FFprobe is required to verify uploaded videos; set tools.ffprobe or add it to PATH.', 503);
     this.sweep(true);
     const parsed = sanitizeFileName(fileName);
+    const container = uploadContainer(parsed.ext);
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
       throw failure('File size must be a positive number of bytes.', 400);
     }
@@ -750,7 +794,9 @@ class RoomUploads {
       ext: parsed.ext,
       title: cleanTitle,
       declaredSize: sizeBytes,
-      receivedBytes: 0,
+      get receivedBytes() {
+        return this.growing?.writtenBytes ?? 0;
+      },
       partFile: '',
       handle: /** @type {import('node:fs/promises').FileHandle | null} */ (null),
       createdAt: now,
@@ -760,6 +806,7 @@ class RoomUploads {
       activeWrite: /** @type {Promise<unknown> | null} */ (null),
       abortPromise: null,
       chain: Promise.resolve(),
+      arrival: container && { container, state: 'header', abort: new AbortController() },
     };
     this.inProgress.set(id, upload);
     // Count the reservation immediately. Closing the room can wait for the same
@@ -769,7 +816,7 @@ class RoomUploads {
       upload.partFile = partFile;
       upload.growing = new GrowingFile({ path: partFile, size: sizeBytes });
       // Chunks can be many megabytes: follow the bytes as they land, not chunk by chunk.
-      upload.growing.subscribe(() => void this.considerArrival(upload).catch(() => {}));
+      upload.growing.subscribe(() => this.considerArrival(upload));
     });
     try {
       await upload.activeWrite;
@@ -786,6 +833,7 @@ class RoomUploads {
       sizeBytes,
       title: cleanTitle,
       maxFileBytes: this.maxFileBytes,
+      sparse: true,
     };
   }
 
@@ -805,7 +853,7 @@ class RoomUploads {
       now: this.now,
       abort: item => this.abortPartial(item),
     }).then(result => {
-      // A fast-start file heading toward playing early also says roughly when it will.
+      // An indexed file heading toward playing early also says roughly when it will.
       const readyIn = upload.ingest?.readySeconds(0);
       if (!upload.playable)
         void upload
@@ -829,15 +877,16 @@ class RoomUploads {
     upload.completing = true;
 
     await upload.chain;
-    // An early probe of the staged file finishes before the file is verified and renamed.
-    await upload.arrival?.running?.catch(() => {});
     if (upload.canceled || this.inProgress.get(uploadId) !== upload) {
       throw failure('Upload was cancelled.', 409);
     }
-    if (upload.receivedBytes !== upload.declaredSize) {
+    if (upload.growing.contiguousBytes !== upload.declaredSize) {
       await this.abortPartial(upload);
       throw failure('Upload is incomplete; retry from the beginning.', 400);
     }
+    // Release the early probe's readers and process lease before full verification.
+    upload.arrival?.abort.abort();
+    await upload.arrival?.running;
 
     let movedDest;
     try {

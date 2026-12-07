@@ -10,6 +10,11 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { AV1, CHUNK, AUDIO_LEAD } = require('../../server/av1');
 const { run, findOnPath } = require('../../server/media-tools');
+const { RoomUploads } = require('../../server/room-uploads');
+const { Remux } = require('../../server/remux');
+const { uploadIndexLayout } = require('../../shared/upload-index.mjs');
+const { parseSidx } = require('../../server/container-index');
+const { DashGeneration } = require('../../server/sources/youtube/dash');
 
 const ffmpeg = findOnPath('ffmpeg'),
   ffprobe = findOnPath('ffprobe');
@@ -71,6 +76,99 @@ function tone({ k, samples }) {
   return { phase: (Math.atan2(cos, sin) / (2 * Math.PI * TONE)) * 1000, level: Math.hypot(sin, cos) };
 }
 
+test(
+  'local conversion combines two growing DASH inputs on one picture and sound timeline',
+  { skip: !ffmpeg || !ffprobe, timeout: 60000 },
+  async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-dual-dash-'));
+    const staging = path.join(directory, 'staged');
+    fs.mkdirSync(staging);
+    const av1 = new AV1({ ffmpegPath: ffmpeg, ffprobePath: ffprobe, transcoding: { encoder: 'software' } });
+    let generation;
+    t.after(async () => {
+      generation?.fail(new Error('Fixture closed'));
+      await av1.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const args = ['-v', 'error', '-f', 'lavfi'];
+    const flags = ['-movflags', '+empty_moov+frag_keyframe+global_sidx+dash', '-frag_duration', '2000000', '-f', 'mp4'];
+    const video = path.join(directory, 'video.mp4'),
+      audio = path.join(directory, 'audio.m4a');
+    execFileSync(ffmpeg, [
+      ...args,
+      '-i',
+      `testsrc2=s=320x180:r=24:d=${SECONDS}`,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      '-g',
+      '48',
+      ...flags,
+      video,
+    ]);
+    execFileSync(ffmpeg, [
+      ...args,
+      '-i',
+      `sine=frequency=${TONE}:sample_rate=${RATE}:duration=${SECONDS}`,
+      '-c:a',
+      'aac',
+      ...flags,
+      audio,
+    ]);
+    const picture = fs.readFileSync(video),
+      sound = fs.readFileSync(audio);
+    generation = new DashGeneration('fixture', staging, {
+      video: { filesize: picture.length, width: 320, height: 180, vcodec: 'avc1.42c00b' },
+      audio: { filesize: sound.length, acodec: 'mp4a.40.2' },
+    });
+    for (const [track, bytes] of [
+      [generation.tracks.video, picture],
+      [generation.tracks.audio, sound],
+    ]) {
+      const { segments } = parseSidx(bytes, bytes.length);
+      fs.writeFileSync(track.file.path, bytes.subarray(0, segments.at(-1).offset));
+    }
+    await generation.measure();
+    const ingest = generation.prepare();
+    assert.ok(ingest.live);
+    const seen = [];
+    const source = {
+      id: 'fixture',
+      principal: 'fixture',
+      sourceKey: 'dual-dash-fixture',
+      duration: ingest.duration,
+      start: 'video.mp4',
+      sourceStart: 'video.mp4',
+      audioSourceStart: 'audio.m4a',
+      ingest,
+      audioIndex: 0,
+      provider: {
+        request(name, options) {
+          seen.push(name);
+          return generation.response(name, options, () => {});
+        },
+      },
+    };
+    const lease = av1.acquire(source, '720p4', false, 'vp9');
+    const seekLease = av1.acquire({ ...source, sourceKey: 'dual-dash-seek-fixture' }, '720p4', false, 'vp9');
+    try {
+      const baseline = await av1.chunk(lease, 0, AbortSignal.timeout(25000));
+      const seeked = await av1.chunk(seekLease, 2, AbortSignal.timeout(25000));
+      assert.ok(baseline.video.length > 100 && seeked.video.length > 100);
+      const firstTone = tone(window(baseline.audio, 0));
+      const seekTone = tone(window(seeked.audio, 2));
+      assert.ok(firstTone.level > 100 && seekTone.level > 100, 'audio comes from the second input');
+      assert.ok(Math.abs(firstTone.phase - seekTone.phase) < 0.3, 'the seek preserves stream alignment');
+      assert.deepEqual(new Set(seen), new Set(['video.mp4', 'audio.m4a']));
+      assert.ok(ingest.live, 'both chunks arrived before the final fragments');
+    } finally {
+      av1.release(lease);
+      av1.release(seekLease);
+    }
+  },
+);
+
 test('converted chunks come from one read of the source and join on one sound timeline', { skip: !ffmpeg }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-converter-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -130,3 +228,89 @@ test('converted chunks come from one read of the source and join on one sound ti
     }
   });
 });
+
+for (const ext of ['mkv', 'mp4']) {
+  test(
+    `the converter decodes an arriving HEVC/E-AC-3 ${ext} through its trailing index`,
+    { skip: !ffmpeg || !ffprobe, timeout: 60000 },
+    async t => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-sparse-converter-'));
+      const film = path.join(directory, `film.${ext}`);
+      const av1 = new AV1({ ffmpegPath: ffmpeg, ffprobePath: ffprobe, transcoding: { encoder: 'software' } });
+      const remux = new Remux(av1);
+      let now = 0;
+      const store = new RoomUploads({ config: { enabled: true, directory }, pipeline: { av1 }, now: () => now });
+      t.after(async () => {
+        await store.close();
+        await remux.close();
+        await av1.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+      });
+      execFileSync(ffmpeg, [
+        ...['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=320x180:r=24:d=${SECONDS}`],
+        ...['-f', 'lavfi', '-i', `sine=frequency=${TONE}:sample_rate=${RATE}:duration=${SECONDS}`],
+        ...['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48', '-b:v', '800k'],
+        ...['-x265-params', 'pools=2:frame-threads=2:log-level=error'],
+        ...(ext === 'mkv' ? ['-bf', '0'] : []),
+        ...['-c:a', 'eac3', film],
+      ]);
+      const bytes = fs.readFileSync(film);
+      const layout = await uploadIndexLayout(ext, bytes.length, (start, end) => bytes.subarray(start, end));
+      assert.ok(layout?.tail > bytes.length / 2);
+      const tail = layout.tail - 4096;
+      const room = 'fixture',
+        actor = { userId: 'host' };
+      const { uploadId } = await store.start(room, actor, { fileName: `film.${ext}`, sizeBytes: bytes.length });
+      const upload = store.inProgress.get(uploadId);
+      const write = (start, end) => store.writeChunk(room, uploadId, actor, start, bytes.subarray(start, end));
+      await write(tail, bytes.length);
+      const step = Math.ceil(tail / 7);
+      for (let start = 0; start < tail - step && !upload.playable; start += step) {
+        now += 1000;
+        await write(start, start + step);
+        if (start >= 2 * step) await upload.arrival.running;
+      }
+      const { root } = store.providerForRoom(room);
+      const { media } = await root.source(uploadId);
+      assert.equal(media.videoCodec, 'hevc');
+      assert.equal(media.audioCodec, 'eac3');
+      assert.ok(media.ingest.live);
+      assert.ok(upload.growing.contiguousBytes < tail);
+      const lease = av1.acquire({ ...media, start: media.sourceStart }, '720p4', false, 'vp9');
+      try {
+        const chunk = await av1.chunk(lease, 0, AbortSignal.timeout(30000));
+        assert.ok(chunk.video.length > 100);
+        assert.ok(tone(window(chunk.audio, 0)).level > 100);
+        assert.ok(upload.growing.writtenBytes < bytes.length, 'the converter finished despite the unwritten gap');
+      } finally {
+        av1.release(lease);
+      }
+      assert.equal(remux.available(media), true, 'the index gives copy boundaries while the file is still arriving');
+      const copied = await remux.acquire(media, media.selection.audio);
+      try {
+        const get = async name => {
+          const response = await media.hlsProvider.request(new URL(name, media.start).href, {
+            signal: AbortSignal.timeout(10000),
+          });
+          return Buffer.from(await response.arrayBuffer());
+        };
+        const [init, segment] = await Promise.all([get('init.mp4'), get('seg-1.m4s')]);
+        const frames = execFileSync(
+          ffmpeg,
+          ['-v', 'error', '-i', 'pipe:0', '-map', '0:v', '-f', 'framehash', 'pipe:1'],
+          {
+            input: Buffer.concat([init, segment]),
+          },
+        );
+        assert.ok(
+          frames
+            .toString()
+            .split('\n')
+            .filter(line => line.startsWith('0,')).length > 20,
+        );
+      } finally {
+        await copied.release();
+      }
+    },
+  );
+}

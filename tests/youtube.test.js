@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const os = require('node:os');
@@ -23,12 +24,188 @@ const { validateSources } = require('../server/sources');
 const { loadConfig } = require('../server/config');
 const { MediaChecks } = require('../server/media-check');
 const { MediaPipeline } = require('../server/media-pipeline');
+const { parseSidx } = require('../server/container-index');
+const { withActivity } = require('../server/sources/youtube/dash');
 const subtitles = require('../server/subtitles');
 const { fixture } = require('./helpers/account-app');
 
 const VIDEO_BYTES = Buffer.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz');
 const VTT_TEXT = 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nBuilt-in yt-dlp caption\n';
 const SECRET_API_KEY = 'YT_SECRET_KEY_TEST_999';
+
+function dashBytes(version = 0) {
+  const box = (type, data) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(header.length + data.length);
+    header.write(type, 4);
+    return Buffer.concat([header, data]);
+  };
+  const count = 30;
+  const start = version ? 32 : 24;
+  const data = Buffer.alloc(start + count * 12);
+  data[0] = version;
+  data.writeUInt32BE(1000, 8);
+  if (version) data.writeBigUInt64BE(8n, 20);
+  else data.writeUInt32BE(8, 16);
+  data.writeUInt16BE(count, start - 2);
+  for (let i = 0; i < count; i++) {
+    data.writeUInt32BE(100, start + 12 * i);
+    data.writeUInt32BE(2000, start + 12 * i + 4);
+  }
+  return Buffer.concat([
+    box('ftyp', Buffer.alloc(0)),
+    box('moov', Buffer.alloc(0)),
+    box('sidx', data),
+    box('free', Buffer.alloc(0)),
+    Buffer.alloc(count * 100, 7),
+  ]);
+}
+
+test('DASH indexes map direct references to exact ranges and reject nested indexes', () => {
+  for (const version of [0, 1]) {
+    const bytes = dashBytes(version);
+    const parsed = parseSidx(bytes, bytes.length);
+    assert.equal(parsed.duration, 60);
+    assert.equal(parsed.segments[0].offset, parsed.initEnd + 8);
+    assert.equal(parsed.index.secondsFor(parsed.segments[1].offset), 2);
+    assert.equal(parsed.segments.at(-1).offset + parsed.segments.at(-1).size, bytes.length);
+    assert.equal(parseSidx(bytes.subarray(0, parsed.initEnd - 1), bytes.length), undefined);
+    bytes.writeUInt32BE(0x80000064, 24 + (version ? 32 : 24));
+    assert.throws(() => parseSidx(bytes, bytes.length), /Invalid DASH segment range/);
+  }
+});
+
+test('yt-dlp inactivity timeout aborts an unwritten transfer', async () => {
+  await assert.rejects(
+    withActivity(
+      signal =>
+        delay(1000, undefined, { signal }).catch(() => {
+          throw signal.reason;
+        }),
+      () => 0,
+      undefined,
+      25,
+    ),
+    { status: 504 },
+  );
+});
+
+test('an arriving YouTube generation serves exact ranges and stays pinned after the merged download is published', async t => {
+  const binary = await stubYtDlp(t);
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-youtube-dash-'));
+  const id = 'dQw4w9WgXcQ';
+  const bytes = { video: dashBytes(0), audio: dashBytes(1) };
+  let finish;
+  const releaseDownload = new Promise(resolve => {
+    finish = resolve;
+  });
+  const prepares = [];
+  const provider = new YouTubeMedia({
+    delivery: 'ytdlp',
+    cacheDirectory: directory,
+    ytDlpPath: binary,
+    ffmpegPath: process.execPath,
+    ffprobePath: process.execPath,
+    pipeline: { qualityOptions: [{ id: 'direct' }], av1: { logger: { info() {} } }, release() {} },
+    runCommand: async (_bin, args, { signal, cwd } = {}) => {
+      if (args.includes('--version')) return { code: 0, stdout: '2026.02.01' };
+      if (args.includes('-J'))
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id,
+            title: 'Dual DASH',
+            duration: 60,
+            requested_formats: ['video', 'audio'].map(kind => ({
+              format_id: kind === 'video' ? '137' : '140',
+              ext: kind === 'video' ? 'mp4' : 'm4a',
+              filesize: bytes[kind].length,
+              url: 'https://r1.googlevideo.com/videoplayback',
+              protocol: 'https',
+              vcodec: kind === 'video' ? 'avc1.640028' : 'none',
+              acodec: kind === 'audio' ? 'mp4a.40.2' : 'none',
+            })),
+          }),
+        };
+      if (args.includes('--load-info-json')) {
+        const target = args.at(-1);
+        const kind = target.endsWith('.m4a') ? 'audio' : 'video';
+        assert.ok(args.includes('--no-part') && args.includes('never') && args.includes('--proxy'));
+        const data = bytes[kind];
+        const { segments } = parseSidx(data, data.length);
+        if (kind === 'video') await fsp.writeFile(path.join(cwd, 'video.en.vtt'), VTT_TEXT);
+        let offset = 0;
+        for (const i of [2, 5, 8]) {
+          await fsp.appendFile(target, data.subarray(offset, segments[i].offset));
+          offset = segments[i].offset;
+          await delay(1150, undefined, { signal });
+        }
+        await Promise.race([
+          releaseDownload,
+          delay(10000, undefined, { signal, ref: false }).then(() => {
+            throw new Error('Fixture did not release the transfer');
+          }),
+        ]);
+        await fsp.appendFile(target, data.subarray(offset));
+        return { code: 0 };
+      }
+      if (args.includes('+faststart')) await fsp.writeFile(args.at(-1), VIDEO_BYTES);
+      return { code: 0, stdout: '{}' };
+    },
+  });
+  t.after(async () => {
+    finish();
+    await Promise.all(prepares.map(media => provider.stop(media)));
+    await provider.close();
+    await fsp.rm(directory, { recursive: true, force: true });
+  });
+  const prepare = async previous => {
+    const media = await provider.prepare(id, 'direct', false, previous);
+    prepares.push(media);
+    return media;
+  };
+  const room = await prepare();
+  assert.equal(room.format, 'hls');
+  assert.equal(room.ingest.live, true);
+  assert.ok(room.ingest.playableDuration() < room.duration);
+  assert.equal(await provider.filePath(room), undefined);
+  const master = await (await provider.request(room.start)).text();
+  assert.match(master, /#EXT-X-MEDIA:TYPE=AUDIO/);
+  const playlist = await (await provider.request(new URL('audio.m3u8', room.start))).text();
+  assert.match(playlist, /#EXT-X-PLAYLIST-TYPE:VOD/);
+  const { offset, size } = parseSidx(bytes.audio, bytes.audio.length).segments[20];
+  const waiting = await provider.request(room.audioSourceStart, {
+    headers: { Range: `bytes=${offset}-${offset + size - 1}` },
+  });
+  assert.equal(waiting.status, 206);
+  assert.equal(waiting.headers.get('content-range'), `bytes ${offset}-${offset + size - 1}/${bytes.audio.length}`);
+  let arrived = false;
+  const pending = waiting.arrayBuffer().then(result => {
+    arrived = true;
+    return Buffer.from(result);
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(arrived, false, 'a response header does not mean the future fragment is already present');
+  finish();
+  assert.deepEqual(await pending, bytes.audio.subarray(offset, offset + size));
+  const ready = await provider.cache.prepare(id);
+  assert.equal(ready.filename, `${id}.mp4`);
+  const late = await prepare(room);
+  const fresh = await prepare();
+  assert.equal(room.ingest.live, false);
+  assert.equal(late.sourceKey, room.sourceKey);
+  assert.equal(late.start, room.start);
+  assert.equal(fresh.format, 'file');
+  assert.notEqual(fresh.sourceKey, room.sourceKey);
+  const captions = late.tracks.subtitles[0];
+  assert.equal(await (await provider.request(captions.resources.text)).text(), VTT_TEXT);
+  const raw = room.dashGeneration.directory;
+  await provider.stop(room);
+  assert.ok(fs.existsSync(raw), 'late viewer still owns a lease');
+  await provider.stop(late);
+  await Promise.all([...provider.cache.cleanups]);
+  assert.equal(fs.existsSync(raw), false);
+});
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {

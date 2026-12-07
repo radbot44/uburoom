@@ -281,13 +281,16 @@ module.exports = {
   },
   async finishQueueMediaOwned(room, data, work) {
     if (!room.media || room.autoplayCountdown || room.transition || room.endedVersion === room.mediaVersion) return;
+    const interrupted = !!data?.failedMediaVersion;
+    if (interrupted && data.failedMediaVersion !== room.mediaVersion) return;
+    const interruptedAt = interrupted ? this.position(room) : undefined;
     const endedVersion = room.mediaVersion;
     room.initialGate = false;
     room.bufferingViewerId = undefined;
     room.readinessTimedOut = false;
     room.readinessVersion = randomUUID();
     room.readinessStartAt = room.pauseAt = room.startAt = undefined;
-    if (room.media) room.position = room.media.duration;
+    room.position = interruptedAt ?? room.media.duration;
     room.changedAt = this.clock.now();
     room.state.paused = true;
     room.revision++;
@@ -304,13 +307,14 @@ module.exports = {
         await room.saving?.catch(() => {});
         work.signal.throwIfAborted();
         work.committing = true;
-        if (current) await this.roomState.queue.completeCurrent(record.id);
+        if (current) await this.roomState.queue.completeCurrent(record.id, { interruptedAt });
         await this.inRoom(
           room,
           () => {
             this.unloadQueueMedia(room);
             room.endedVersion = endedVersion;
             room.manualPaused = false;
+            if (interrupted) room.autoplayError = data.ingestError;
             delete token.commit;
           },
           undefined,
@@ -339,7 +343,7 @@ module.exports = {
     }
     if (next && latestRecord?.autoplay) {
       await this.startAutoplayCountdown(room, { intent: room.playbackIntent || 0, data });
-    } else if (!next && current?.type === 'episode' && latestRecord) {
+    } else if (!interrupted && !next && current?.type === 'episode' && latestRecord) {
       await this.resolveEndingOffer(room, current);
     }
   },

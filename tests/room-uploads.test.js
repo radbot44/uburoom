@@ -1512,16 +1512,48 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   const part = path.join(dir, 'x.part');
   fs.writeFileSync(part, bytes.subarray(0, 1000));
   const file = new GrowingFile({ path: part, size: bytes.length });
-  file.noteWrite(1000);
-  const waits = [];
-  const reader = file.stream({ start: 500, onWaitChange: waiting => waits.push(waiting) });
-  const reading = new Response(reader).arrayBuffer();
-  await new Promise(resolve => setImmediate(resolve));
+  file.noteWrite(0, 1000);
+  const tail = bytes.length - 200;
   const handle = await fs.promises.open(part, 'r+');
-  await handle.write(bytes, 1000, bytes.length - 1000, 1000);
+  await handle.write(bytes, tail, bytes.length - tail, tail);
+  file.noteWrite(tail, bytes.length);
+  assert.equal(file.contiguousBytes, 1000, 'the sparse file size does not count as available media');
+  assert.deepEqual(Buffer.from(await new Response(file.stream({ start: tail })).arrayBuffer()), bytes.subarray(tail));
+  const waits = [];
+  let waitingForGap;
+  const gap = new Promise(resolve => {
+    waitingForGap = resolve;
+  });
+  const reader = file.stream({
+    start: 500,
+    onWaitChange: waiting => {
+      waits.push(waiting);
+      if (waiting) waitingForGap();
+    },
+  });
+  const reading = new Response(reader).arrayBuffer();
+  await gap;
+  await handle.write(bytes, 1000, tail - 1000, 1000);
   await handle.close();
-  file.noteWrite(bytes.length);
-  await file.finalize(path.join(dir, 'x.mp4'), (from, to) => fs.promises.rename(from, to));
+  file.noteWrite(1000, tail);
+  let renamed, releaseRename;
+  const moved = new Promise(resolve => {
+    renamed = resolve;
+  });
+  const pauseRename = new Promise(resolve => {
+    releaseRename = resolve;
+  });
+  const finalizing = file.finalize(path.join(dir, 'x.mp4'), async (from, to) => {
+    await fs.promises.rename(from, to);
+    renamed();
+    await pauseRename;
+  });
+  await moved;
+  const lateRead = new Response(file.stream({ start: tail })).arrayBuffer();
+  await new Promise(resolve => setImmediate(resolve));
+  releaseRename();
+  await finalizing;
+  assert.deepEqual(Buffer.from(await lateRead), bytes.subarray(tail));
   assert.deepEqual(Buffer.from(await reading), bytes.subarray(500));
   assert.deepEqual(waits, [true, false]);
   assert.equal(file.openReaders, 0);
@@ -1529,7 +1561,7 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   // A failed transfer errors a waiting reader instead of ending it cleanly.
   fs.writeFileSync(part, bytes.subarray(0, 10));
   const broken = new GrowingFile({ path: part, size: bytes.length });
-  broken.noteWrite(10);
+  broken.noteWrite(0, 10);
   const pending = new Response(broken.stream()).arrayBuffer();
   broken.fail(new Error('The upload stopped before finishing.'));
   await assert.rejects(pending, /upload stopped/);
@@ -1544,23 +1576,44 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   const step = Math.ceil(bytes.length / 40);
   for (let at = step; at < bytes.length; at += step) {
     now += 1000;
-    growing.noteWrite(at);
+    growing.noteWrite(growing.contiguousBytes, at);
   }
   assert.ok(tracker.effectiveByteRate() > 0);
   assert.ok(tracker.waitSeconds(0) > 0, 'two seconds of media at 1/40 of the file per second needs a head start');
   assert.ok(tracker.readySeconds(0) >= tracker.waitSeconds(0) && Number.isFinite(tracker.readySeconds(0)));
-  growing.noteWrite(bytes.length);
+  growing.noteWrite(growing.contiguousBytes, bytes.length);
   assert.equal(tracker.waitSeconds(0), 0);
   assert.equal(tracker.playableDuration(), index.duration);
   assert.equal(tracker.canPlayFrom(0), true);
 });
 
-let cachedLongSample;
-function longSampleMp4Bytes() {
-  if (!cachedLongSample) {
+test('sparse uploads reject overlap and cannot finalize a file with a gap', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-overlapping-upload-'));
+  const store = new RoomUploads({ config: { enabled: true, directory }, pipeline: { av1: { ffprobe: 'unused' } } });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  store.probe = async () => assert.fail('A file with a gap must not be probed');
+  const roomId = randomUUID(),
+    actor = { userId: 'uploader' };
+  const { uploadId } = await store.start(roomId, actor, { fileName: 'sparse.mp4', sizeBytes: 100 });
+  const write = (offset, length) => store.writeChunk(roomId, uploadId, actor, offset, Buffer.alloc(length, 1));
+  assert.equal((await write(90, 10)).receivedBytes, 10);
+  const [first, second] = await Promise.allSettled([write(0, 50), write(49, 2)]);
+  assert.equal(first.value.receivedBytes, 60);
+  assert.equal(second.reason.status, 409);
+  assert.equal(fs.statSync(store.partPath(uploadId)).size, 100);
+  await assert.rejects(store.complete(roomId, uploadId, actor), { status: 400, message: /incomplete/ });
+  assert.equal(fs.existsSync(store.partPath(uploadId)), false);
+});
+
+const longSamples = new Map();
+function longSampleBytes(format) {
+  if (!longSamples.has(format)) {
     const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-uploads-long-'));
-    const file = path.join(dir, 'long.mp4');
+    const file = path.join(dir, `long.${format === 'mkv' ? 'mkv' : 'mp4'}`);
     execFileSync(
       ffmpeg,
       [
@@ -1580,26 +1633,32 @@ function longSampleMp4Bytes() {
         'libx264',
         '-preset',
         'ultrafast',
+        '-g',
+        '48',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
         'aac',
         '-b:a',
         '32k',
-        '-movflags',
-        '+faststart',
+        ...(format === 'faststart' ? ['-movflags', '+faststart'] : []),
         file,
       ],
       { windowsHide: true },
     );
-    cachedLongSample = fs.readFileSync(file);
+    longSamples.set(format, fs.readFileSync(file));
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  return cachedLongSample;
+  return longSamples.get(format);
 }
 
-for (const ending of ['complete', 'cancel']) {
-  test(`an upload plays while it arrives, holds the room at its frontier and ${ending}s in place`, async t => {
+for (const [format, ending] of [
+  ['faststart', 'complete'],
+  ['faststart', 'cancel'],
+  ['tail-moov', 'complete'],
+  ['mkv', 'complete'],
+]) {
+  test(`a ${format} upload plays while it arrives, holds the room at its frontier and ${ending}s in place`, async t => {
     let clock = Date.now();
     const fx = await createFixture(t, { managed: {}, uploadsNow: () => clock });
     const host = await fx.login('host');
@@ -1609,7 +1668,7 @@ for (const ending of ['complete', 'cancel']) {
     assert.equal((await ws.join(roomId, viewerId)).type, 'ack');
     const room = fx.app.watch.rooms.get(roomId);
     const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
-    const media = longSampleMp4Bytes();
+    const media = longSampleBytes(format);
     const base = `/api/watch/rooms/${roomId}/uploads`;
     const post = (suffix, data) =>
       fx.httpRequest('POST', base + suffix, {
@@ -1618,7 +1677,7 @@ for (const ending of ['complete', 'cancel']) {
       });
     const job = (
       await post('/start', {
-        fileName: 'Arriving.mp4',
+        fileName: format === 'mkv' ? 'Arriving.mkv' : 'Arriving.mp4',
         sizeBytes: media.length,
         addToQueue: true,
         requestId: randomUUID(),
@@ -1631,11 +1690,27 @@ for (const ending of ['complete', 'cancel']) {
     assert.equal(listed().uploadReadyIn, 90);
     const step = Math.ceil(media.length / 12); // two media seconds per wall second
     let sent = 0;
-    const put = async end => {
-      const res = await fx.httpRequest('PUT', `${base}/${job.uploadId}/chunk?offset=${sent}`, {
+    const putRange = (start, end) =>
+      fx.httpRequest('PUT', `${base}/${job.uploadId}/chunk?offset=${start}`, {
         headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
-        body: media.subarray(sent, end),
+        body: media.subarray(start, end),
       });
+    let stop = media.length;
+    if (format !== 'faststart') {
+      const { uploadIndexLayout } = require('../shared/upload-index.mjs');
+      const layout = await uploadIndexLayout(format === 'mkv' ? 'mkv' : 'mp4', media.length, (start, end) =>
+        media.subarray(start, end),
+      );
+      stop = layout.tail - 16384;
+      assert.ok(stop > media.length / 2, 'fixture has a trailing index');
+      assert.equal(job.sparse, true);
+      const tail = await putRange(stop, media.length);
+      assert.equal(tail.status, 200, JSON.stringify(tail.json));
+      assert.equal(tail.json.receivedBytes, media.length - stop);
+      assert.equal((await putRange(stop - 1, stop + 1)).status, 409);
+    }
+    const put = async end => {
+      const res = await putRange(sent, end);
       assert.equal(res.status, 200, JSON.stringify(res.json));
       sent = end;
       clock += 1000;
@@ -1648,8 +1723,8 @@ for (const ending of ['complete', 'cancel']) {
       }
     };
     while (queue.getEntry(job.queueEntryId).uploadState !== 'arriving') {
-      assert.ok(sent < media.length - step, 'the upload never became playable before its end');
-      await put(Math.min(media.length, sent + step));
+      assert.ok(sent < stop - step, 'the upload never became playable before its end');
+      await put(Math.min(stop, sent + step));
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(listed().uploadReadyIn, undefined);
@@ -1682,16 +1757,16 @@ for (const ending of ['complete', 'cancel']) {
     assert.ok(room.ingestHold, 'play waits for the upload instead of resuming at the frontier');
     // While held, the published horizon still moves as more arrives, never ahead of it.
     const heldAnchor = room.ingestAnchor;
-    await put(Math.min(media.length, sent + step));
-    await put(Math.min(media.length, sent + step));
-    await until(() => room.ingestAnchor !== heldAnchor, 'the held horizon never moved');
+    await put(Math.min(stop, sent + step));
+    await put(Math.min(stop, sent + step));
+    await until(() => room.ingestAnchor.playableSeconds > heldAnchor.playableSeconds, 'the held horizon never moved');
     assert.ok(room.ingestHold);
     assert.equal(room.ingestAnchor.rate, 0);
     assert.ok(room.ingestAnchor.playableSeconds > heldAnchor.playableSeconds);
     assert.ok(room.ingestAnchor.playableSeconds <= room.media.ingest.playableDuration());
 
     if (ending === 'complete') {
-      while (sent < media.length) await put(Math.min(media.length, sent + step));
+      while (sent < stop) await put(Math.min(stop, sent + step));
       await until(() => !room.ingestHold, 'the hold did not release once the rest arrived');
       assert.equal(room.initialGate, true, 'release starts everyone together through the readiness gate');
       const completed = await post('/' + job.uploadId + '/complete', {});
