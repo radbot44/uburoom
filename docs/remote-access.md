@@ -64,13 +64,14 @@ This example is for a **fresh Docker installation on Linux amd64**. If you alrea
        ipam:
          config:
            - subnet: 172.30.0.0/24
+             ip_range: 172.30.0.128/25
 
    volumes:
      uburoom_config:
      uburoom_secrets:
    ```
 
-   If that subnet overlaps another network on the Docker host, choose an unused private subnet and update both Cloudflared’s address and the trusted proxy address in step 4.
+   The `ip_range` keeps Docker's automatic assignments away from Cloudflared's fixed address. If this subnet overlaps another network on the Docker host, choose an unused private subnet and adjust `ip_range` to stay inside it without covering Cloudflared's fixed address. Set Cloudflared's fixed address within the new subnet, then use the same address for the trusted proxy in step 4.
 
    If you intend to use media folders on the host, [mount them into the uburoom service](docker.md#host-folder-mounts-optional) before setup.
 
