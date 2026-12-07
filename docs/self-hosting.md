@@ -14,7 +14,7 @@ On Windows, start with the installer. It includes Node.js and the media tools an
 
 Unzip the portable package and run `uburoom-tray.exe`, or use `start-uburoom.bat` for a console window. To launch it at sign-in, put a shortcut to the launcher in `shell:startup`. Run `doctor.bat` to check settings, certificates, media tools, and sources.
 
-The portable folder holds your settings and database in `config/`. Windows stores the encryption key outside that folder, normally at `%LOCALAPPDATA%\uburoom\credentials.key`. Before switching PCs, choose **Server settings → Backup → Back up this server**. [Back up and restore](upgrading.md#restore-on-another-computer)
+The portable folder holds your settings and database in `config/`. Windows stores the encryption key outside that folder, normally at `%LOCALAPPDATA%\uburoom\credentials.key`. Before switching PCs, choose **Server settings → System & backup → Back up this server**. [Back up and restore](upgrading.md#restore-on-another-computer)
 
 For a second, independent installation under the same Windows user, give that installation its own `storage.credential_key_file` outside the application folder before starting it.
 
@@ -24,7 +24,7 @@ Install Node.js 22.13.0 or later and FFmpeg (including FFprobe). In the reposito
 
 ### First-run setup
 
-1. Open the setup link printed when uburoom starts. Under Compose, look in `docker compose logs uburoom`. You can also open the plain `/setup` address and enter the code shown in the same output.
+1. Open the setup link printed when uburoom starts. Under Compose, look in `docker compose logs uburoom`. If the logs give you a code separately, enter it at the setup address. An HTTPS Docker setup uses a self-signed certificate, so your browser may warn you. Only proceed if the address matches the local setup address you expect for your Docker host.
 2. Sign in with Plex or create a local account. This is the account you'll use to manage the server. Add your sources and select the libraries to share.
 3. Choose [who can join](#sign-in-and-access) and where they'll watch. Use your home network for nearby devices. For friends elsewhere, choose a route in [Remote access](remote-access.md).
 4. Review **Who can watch what** before you finish setup. Anyone admitted to the server can watch all shared libraries across sources. Room guests can watch shared titles inside their invited room.
@@ -280,7 +280,7 @@ See [rooms and queues](rooms-and-queues.md) for detailed recovery, cleanup and p
 
 ## Backups and upgrades
 
-Use **Server settings → Backup → Back up this server** if your version offers it. For a manual backup, stop uburoom first. Back up the SQLite data, private `config.yaml`, TLS files and the **exact original credential-encryption key** as a matched set.
+Use **Server settings → System & backup → Back up this server** (under **Backup** on v0.9.0). For a manual backup, stop uburoom first. Back up the SQLite data, private `config.yaml`, TLS files and the **exact original credential-encryption key** as a matched set.
 
 `storage.data_directory` defaults to `data` beside the selected YAML file. The credential key must be outside the project directory; `storage.credential_key_file` selects a custom location. Platform defaults are:
 
