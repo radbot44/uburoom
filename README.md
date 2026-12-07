@@ -19,16 +19,16 @@ Use a computer you can leave on while people watch. See the [latest release note
 ### Windows
 
 1. Open [GitHub Releases](https://github.com/radbot44/uburoom/releases) and download the Windows installer ending in `-setup.exe`.
-2. Run the installer, then open **uburoom** from the finish screen or Start Menu. The installer includes everything you need and runs without administrator access.
+2. Run the installer, then open **uburoom** from the finish screen or Start Menu. The installer includes everything you need and runs without administrator access. The installer is unsigned, so Windows SmartScreen may show a warning. Check that the file came from the official GitHub release before running it.
 3. Your browser opens [first-time setup](#first-time-setup). After setup, you can reopen uburoom from its system tray icon.
 
 **Prefer a portable copy?** Download the release file ending in `-win-x64.zip`, unzip it, and run `uburoom-tray.exe`.
 On Windows the encryption key lives outside the portable folder, normally at `%LOCALAPPDATA%\uburoom\credentials.key`.
-Before switching computers, choose **Server settings → Backup → Back up this server** and keep the backup ZIP private. [Move and restore guide](docs/upgrading.md#restore-on-another-computer)
+Before switching computers, choose **Server settings → System & backup → Back up this server** and keep the backup ZIP private. [Move and restore guide](docs/upgrading.md#restore-on-another-computer)
 
 ### Docker or source
 
-- **Docker Compose** — Download `compose.yml` from [uburoom.com](https://uburoom.com/#install) or the [latest release](https://github.com/radbot44/uburoom/releases/latest), run `docker compose up -d`, and open setup from `docker compose logs uburoom`. See the [Docker guide](docs/docker.md).
+- **Docker Compose** — Download `compose.yml` from [uburoom.com](https://uburoom.com/#install) or the [latest release](https://github.com/radbot44/uburoom/releases/latest), run `docker compose up -d`, and open the setup link printed by `docker compose logs uburoom`. See the [Docker guide](docs/docker.md).
 - **From source** — Install Node.js 22.13.0 or later and FFmpeg, then download the source ZIP from the [latest release](https://github.com/radbot44/uburoom/releases/latest). Extract it, run `npm ci` followed by `npm start`, and open the setup link it prints. On Windows you can use `install-uburoom.bat` and `run-uburoom.bat` for those two steps.
 
 ## First-time setup
