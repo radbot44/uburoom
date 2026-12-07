@@ -106,6 +106,19 @@ class IngestTracker {
     return this.playableDuration() >= need && this.waitSeconds(position) === 0;
   }
 
+  /**
+   * Seconds until playback from `position` should pass the readiness gate at the current rate:
+   * enough media on disk and no wait. Infinity while the rate is unknown.
+   */
+  readySeconds(position = 0) {
+    if (this.canPlayFrom(position)) return 0;
+    const rate = this.effectiveByteRate();
+    if (!rate) return Infinity;
+    const need = Math.min(this.duration, position + READY_SECONDS);
+    const bytes = Math.max(0, this.index.bytesFor(need) - this.file.contiguousBytes);
+    return Math.max(this.waitSeconds(position), bytes / rate);
+  }
+
   /** @returns {IngestSnapshot} */
   measure() {
     return { at: this.now(), playableSeconds: this.playableDuration(), rate: this.live ? this.mediaRate() : 0 };

@@ -805,10 +805,13 @@ class RoomUploads {
       now: this.now,
       abort: item => this.abortPartial(item),
     }).then(result => {
+      // A fast-start file heading toward playing early also says roughly when it will.
+      const readyIn = upload.ingest?.readySeconds(0);
       if (!upload.playable)
         void upload
           .publishQueue?.('uploading', {
             progress: Math.min(100, Math.floor((upload.receivedBytes / upload.declaredSize) * 100)),
+            readyIn: Number.isFinite(readyIn) ? Math.ceil(readyIn) : null,
           })
           ?.catch(() => {});
       return result;

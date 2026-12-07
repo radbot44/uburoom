@@ -127,6 +127,8 @@ class RoomQueue {
     this.db = registry.db;
     this.store = store;
     this.randomIndex = randomIndex;
+    /** @type {Map<string, number>} Seconds until a blocked upload should play early; kept in memory, sent with progress. */
+    this.uploadReadyIn = new Map();
     this.maxPending = store.limits.maxQueue;
     this.maxHistory = store.limits.maxHistory;
     let lastNow = 0;
@@ -279,11 +281,15 @@ class RoomQueue {
    * Moves an upload's queue entry through its lifecycle. A pending entry is blocked while
    * uploading, fetching or probing; 'arriving' makes it playable while its file still comes in,
    * so it may also be current or already in history when the upload ends with 'ready' or a failure.
+   * `readyIn` estimates when an uploading entry will turn 'arriving'; it is never stored and
+   * reaches browsers only with the next change this makes.
    * @returns {false | {previous: string}} the entry's state before the change
    */
-  updateUpload(roomId, id, state, { progress = null, item = null } = {}) {
+  updateUpload(roomId, id, state, { progress = null, item = null, readyIn = null } = {}) {
     const entry = this.getEntry(id);
     if (entry?.roomId !== roomId || !entry.uploadState) return false;
+    if (state === 'uploading' && Number.isFinite(readyIn)) this.uploadReadyIn.set(id, readyIn);
+    else this.uploadReadyIn.delete(id);
     const arriving = entry.uploadState === 'arriving';
     if (entry.state !== 'pending' && !arriving) return false;
     if (state === entry.uploadState && progress === entry.uploadProgress) return false;
@@ -1033,7 +1039,12 @@ class RoomQueue {
     const room = this.room(roomId);
     const rows = repositories(this.db).queue.pagePending(roomId, limit, offset);
     const count = repositories(this.db).queue.countPending(roomId).count;
-    return { items: rows.map(rowToEntry), total: count, queueRevision: room.queueRevision };
+    const items = rows.map(rowToEntry);
+    for (const item of items) {
+      const readyIn = item.uploadState === 'uploading' ? this.uploadReadyIn.get(item.id) : undefined;
+      if (readyIn !== undefined) item.uploadReadyIn = readyIn;
+    }
+    return { items, total: count, queueRevision: room.queueRevision };
   }
 
   history(roomId, { offset = 0, limit = 50 } = {}) {

@@ -1540,6 +1540,7 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   const tracker = new IngestTracker({ file: growing, index, now: () => now });
   t.after(() => tracker.close());
   assert.equal(tracker.canPlayFrom(0), false);
+  assert.equal(tracker.readySeconds(0), Infinity, 'no estimate before a rate is known');
   const step = Math.ceil(bytes.length / 40);
   for (let at = step; at < bytes.length; at += step) {
     now += 1000;
@@ -1547,6 +1548,7 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   }
   assert.ok(tracker.effectiveByteRate() > 0);
   assert.ok(tracker.waitSeconds(0) > 0, 'two seconds of media at 1/40 of the file per second needs a head start');
+  assert.ok(tracker.readySeconds(0) >= tracker.waitSeconds(0) && Number.isFinite(tracker.readySeconds(0)));
   growing.noteWrite(bytes.length);
   assert.equal(tracker.waitSeconds(0), 0);
   assert.equal(tracker.playableDuration(), index.duration);
@@ -1623,6 +1625,10 @@ for (const ending of ['complete', 'cancel']) {
       })
     ).json;
     const queue = fx.app.watch.roomState.queue;
+    // A blocked upload's estimate rides along with its progress and ends once it can play.
+    const listed = () => queue.list(roomId).items.find(entry => entry.id === job.queueEntryId);
+    assert.ok(queue.updateUpload(roomId, job.queueEntryId, 'uploading', { progress: 1, readyIn: 90 }));
+    assert.equal(listed().uploadReadyIn, 90);
     const step = Math.ceil(media.length / 12); // two media seconds per wall second
     let sent = 0;
     const put = async end => {
@@ -1646,6 +1652,7 @@ for (const ending of ['complete', 'cancel']) {
       await put(Math.min(media.length, sent + step));
       await new Promise(resolve => setTimeout(resolve, 50));
     }
+    assert.equal(listed().uploadReadyIn, undefined);
     // Saved promotion, listings and Downloads still see only finished files.
     assert.equal(fx.app.roomUploads.list(roomId).uploads.length, 0);
 

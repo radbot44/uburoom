@@ -1142,7 +1142,11 @@ function mount(
             : item.uploadState === 'fetching'
               ? 'Fetching' + (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…')
               : item.uploadState === 'uploading'
-                ? 'Uploading' + (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…')
+                ? 'Uploading' +
+                  (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…') +
+                  (Number.isFinite(item.uploadReadyIn)
+                    ? ' · Ready in ~' + Math.max(1, Math.round(item.uploadReadyIn / 60)) + ' min'
+                    : '')
                 : item.uploadState === 'arriving'
                   ? formatTime(item.duration) + ' · Still uploading'
                   : formatTime(item.duration);
