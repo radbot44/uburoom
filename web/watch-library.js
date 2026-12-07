@@ -1579,28 +1579,52 @@ function mount(
           total: 1,
           nextOffset: null,
         };
-      else if (!append && current.library?.linkedYouTube && current.tab === 'library' && !current.parent) {
+      else if (current.library?.linkedYouTube && current.tab === 'library' && !current.parent) {
         const sf = current.sourceFilter || 'all';
         const ytLib = current.library.linkedYouTube;
+        const fetchUp = sf !== 'youtube' && (!append || current.upNextOffset != null);
+        const fetchYt = sf !== 'saved' && (!append || current.ytNextOffset != null);
+        const upOffset = append ? current.upNextOffset : 0;
+        const ytOffset = append ? current.ytNextOffset : 0;
         const ytQuery = {
           section: ytLib.id,
           tab: 'library',
           q: current.q,
           sort: current.sort,
           order: current.order,
-          offset: 0,
+          offset: ytOffset,
           server: ytLib.serverId,
           ...(room ? { room } : {}),
         };
         const [upData, ytData] = await Promise.all([
-          sf === 'youtube'
-            ? Promise.resolve({ items: [], total: 0 })
-            : request('library.browse', scoped(query), controller.signal),
-          sf === 'saved'
-            ? Promise.resolve({ items: [], total: 0 })
-            : request('library.browse', ytQuery, controller.signal).catch(() => ({ items: [], total: 0 })),
+          fetchUp
+            ? request('library.browse', scoped({ ...query, offset: upOffset }), controller.signal)
+            : Promise.resolve(null),
+          fetchYt
+            ? request('library.browse', ytQuery, controller.signal).catch(() => ({
+                items: [],
+                total: 0,
+                nextOffset: null,
+              }))
+            : Promise.resolve(null),
         ]);
-        const mergedItems = [...(upData.items || []), ...(ytData.items || [])];
+        if (version !== requestVersion || catalogVersion !== generation || current !== screen) return;
+        if (!append) {
+          current.upNextOffset = upData ? (upData.nextOffset ?? null) : null;
+          current.ytNextOffset = ytData ? (ytData.nextOffset ?? null) : null;
+          current.upTotal = upData ? (upData.total ?? upData.items?.length ?? 0) : 0;
+          current.ytTotal = ytData ? (ytData.total ?? ytData.items?.length ?? 0) : 0;
+        } else {
+          if (upData) {
+            current.upNextOffset = upData.nextOffset ?? null;
+            if (upData.total != null) current.upTotal = upData.total;
+          }
+          if (ytData) {
+            current.ytNextOffset = ytData.nextOffset ?? null;
+            if (ytData.total != null) current.ytTotal = ytData.total;
+          }
+        }
+        const mergedItems = [...(upData?.items || []), ...(ytData?.items || [])];
         if (current.sort === 'title') {
           const dir = current.order === 'desc' ? -1 : 1;
           mergedItems.sort((a, b) => dir * String(a.title || '').localeCompare(String(b.title || '')));
@@ -1614,10 +1638,13 @@ function mount(
           const dir = current.order === 'asc' ? 1 : -1;
           mergedItems.sort((a, b) => dir * ((Number(a.addedAt) || 0) - (Number(b.addedAt) || 0)));
         }
+        const hasMore = current.upNextOffset != null || current.ytNextOffset != null;
+        const baseCount = append ? current.items.length : 0;
         data = {
-          ...upData,
+          ...(upData || ytData || {}),
           items: mergedItems,
-          total: (upData.total ?? upData.items?.length ?? 0) + (ytData.total ?? ytData.items?.length ?? 0),
+          total: (sf === 'youtube' ? 0 : current.upTotal || 0) + (sf === 'saved' ? 0 : current.ytTotal || 0),
+          nextOffset: hasMore ? baseCount + mergedItems.length : null,
         };
       } else data = await request('library.browse', scoped(query), controller.signal);
       if (version !== requestVersion || catalogVersion !== generation || current !== screen) return;
