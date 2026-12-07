@@ -1058,6 +1058,9 @@ async function checkPlaybackReconnect(watch, id, run, until) {
 async function queueRefreshRecovery(browser, page, run, until) {
   await run(`(async () => {
     const original = transport.request.bind(transport);
+    // The probe stands in for the room's revisions; real room pushes would replace them mid-check.
+    const deliver = transport.onMessage;
+    transport.onMessage = message => (message.type === 'room' || message.type === 'viewer' ? undefined : deliver(message));
     const prior = state;
     const [queue, history] = await Promise.all(['room.queue', 'room.history'].map(op =>
       original({type:'call', op, roomId: prior.id, args:{limit:100}})));

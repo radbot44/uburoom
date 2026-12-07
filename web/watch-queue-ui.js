@@ -1455,6 +1455,45 @@ function mount(
     scheduleStuck();
   }
 
+  // A queue page can arrive moments before the room push that carries its revision. Wait for
+  // that push instead of asking for the whole room again; only a push that never comes needs a resync.
+  const LANE_WAIT_MS = 2000;
+  const laneWaiters = new Set();
+  function laneCaughtUp() {
+    const revision = getState()?.queueSummary?.queueRevision ?? 0;
+    for (const waiter of [...laneWaiters]) if (revision >= waiter.revision) waiter.done(true);
+  }
+  function awaitLane(revision) {
+    if ((getState()?.queueSummary?.queueRevision ?? 0) >= revision) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const waiter = {
+        revision,
+        done: ok => {
+          laneWaiters.delete(waiter);
+          clearTimeout(waiter.timer);
+          resolve(ok);
+        },
+      };
+      waiter.timer = setTimeout(() => waiter.done(false), LANE_WAIT_MS);
+      laneWaiters.add(waiter);
+    });
+  }
+
+  // After a queue command, pages read after it was sent are enough: the server pushes the room's
+  // new queue revision too, and a newer revision is fetched through the normal check.
+  let commandSentAt = -Infinity,
+    readFrom = -Infinity,
+    completedFrom = -Infinity;
+  function sendCommand(...args) {
+    commandSentAt = performance.now();
+    return request(...args);
+  }
+  function fetchAfterCommand() {
+    if (completedFrom >= commandSentAt) return Promise.resolve();
+    if (fetching && readFrom >= commandSentAt) return fetching;
+    return fetchData(true);
+  }
+
   function fetchData(force = false) {
     refetchForce ||= force;
     if (fetching) {
@@ -1465,6 +1504,7 @@ function mount(
       let retrySelection, retryRevision;
       do {
         refetchNeeded = false;
+        readFrom = performance.now();
         const force = refetchForce;
         refetchForce = false;
         const state = getState();
@@ -1487,7 +1527,7 @@ function mount(
             refetchNeeded = true;
             continue;
           }
-          if ((getState()?.queueSummary?.queueRevision ?? 0) < qRes.queueRevision) await changed();
+          if (!(await awaitLane(qRes.queueRevision))) await changed();
           if (!stillSelected()) {
             refetchNeeded = true;
             continue;
@@ -1516,6 +1556,7 @@ function mount(
           fetchRetrying = false;
           currentQueue = qRes;
           currentHistory = hRes;
+          completedFrom = readFrom;
           lastFetchedRevision = qRes.queueRevision;
           lastFetchedRoomId = roomId;
           if (centerAfterFetch) {
@@ -1558,14 +1599,14 @@ function mount(
     if (!state?.id || !state.durable) throw new Error('Durable room required');
     const roomId = state.id;
     const rev = queueRevision(state);
-    const res = await request('room.queue.command', {
+    const res = await sendCommand('room.queue.command', {
       roomId,
       args: { action: 'add', item, expectedRevision: rev },
     });
     if (trigger) {
       uburoomPopover.show(trigger, { text: 'Added ' + (item.title || 'item') + ' to queue.', state: 'success' });
     }
-    await fetchData(true);
+    await fetchAfterCommand();
     return res;
   }
 
@@ -1574,7 +1615,7 @@ function mount(
     if (!state?.id || !state.durable) throw new Error('Durable room required');
     const roomId = state.id;
     const rev = queueRevision(state);
-    const res = await request(
+    const res = await sendCommand(
       'room.queue.command',
       {
         roomId,
@@ -1582,7 +1623,7 @@ function mount(
       },
       { timeoutMs: 35000 },
     );
-    await fetchData(true);
+    await fetchAfterCommand();
     await changed();
     return res;
   }
@@ -1591,12 +1632,12 @@ function mount(
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
     const expectedRevision = queueRevision(state);
-    const result = await request(
+    const result = await sendCommand(
       'room.queue.command',
       { roomId: state.id, args: { action, ...args, expectedRevision } },
       ['bulk', 'playEntry', 'skipTo', 'remove'].includes(action) ? { timeoutMs: 35000 } : {},
     );
-    await fetchData(true);
+    await fetchAfterCommand();
     return result;
   }
 
@@ -1642,19 +1683,19 @@ function mount(
       return;
     }
     try {
-      await request('room.queue.command', {
+      await sendCommand('room.queue.command', {
         roomId: resolved.state.id,
         args: { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
       });
     } catch (err) {
       if (err?.status === 409 || /queue changed/i.test(err?.message || '')) {
         await changed();
-        await fetchData(true);
+        await fetchAfterCommand();
       }
       throw err;
     }
     await changed();
-    await fetchData(true);
+    await fetchAfterCommand();
   }
 
   async function removeItem(entryId, target) {
@@ -1663,7 +1704,7 @@ function mount(
       void fetchData(true);
       return;
     }
-    await request('room.queue.command', {
+    await sendCommand('room.queue.command', {
       roomId: resolved.state.id,
       args: {
         action: 'remove',
@@ -1672,7 +1713,7 @@ function mount(
         ...(resolved.role ? { role: resolved.role } : {}),
       },
     });
-    await fetchData(true);
+    await fetchAfterCommand();
   }
 
   async function removeCurrent(target, entryId) {
@@ -1682,13 +1723,13 @@ function mount(
     // The server can then reject a concurrent transition instead of removing a history item.
     const expectedRevision = state.queueSummary.queueRevision;
     if (!Number.isInteger(expectedRevision)) throw new Error('Wait for the queue to refresh before removing.');
-    await request(
+    await sendCommand(
       'room.queue.command',
       { roomId: state.id, args: { action: 'remove', entryId, advance: false, expectedRevision } },
       { timeoutMs: 35000 },
     );
     await changed();
-    await fetchData(true);
+    await fetchAfterCommand();
   }
 
   async function clearQueue() {
@@ -1697,11 +1738,11 @@ function mount(
       void fetchData(true);
       return;
     }
-    await request('room.queue.command', {
+    await sendCommand('room.queue.command', {
       roomId: state.id,
       args: { action: 'clear', expectedRevision: lastFetchedRevision },
     });
-    await fetchData(true);
+    await fetchAfterCommand();
   }
 
   async function playEntry(entryId, skipPrevious = false, target) {
@@ -1710,7 +1751,7 @@ function mount(
       void fetchData(true);
       return;
     }
-    await request(
+    await sendCommand(
       'room.queue.command',
       {
         roomId: resolved.state.id,
@@ -1723,7 +1764,7 @@ function mount(
       },
       { timeoutMs: 35000 },
     );
-    await fetchData(true);
+    await fetchAfterCommand();
     await changed();
   }
 
@@ -1733,7 +1774,7 @@ function mount(
       void fetchData(true);
       return;
     }
-    await request(
+    await sendCommand(
       'room.history.command',
       {
         roomId: resolved.state.id,
@@ -1746,7 +1787,7 @@ function mount(
       },
       { timeoutMs: 35000 },
     );
-    await fetchData(true);
+    await fetchAfterCommand();
     await changed();
   }
 
@@ -1756,11 +1797,11 @@ function mount(
       void fetchData(true);
       return;
     }
-    await request('room.history.command', {
+    await sendCommand('room.history.command', {
       roomId: state.id,
       args: { action: 'clear', expectedRevision: lastFetchedRevision },
     });
-    await fetchData(true);
+    await fetchAfterCommand();
     await changed();
   }
 
@@ -1901,6 +1942,7 @@ function mount(
   }
 
   function render(queueSummary) {
+    laneCaughtUp();
     const state = getState();
     const panel = doc.getElementById('queue-panel');
     if (!panel) return;
