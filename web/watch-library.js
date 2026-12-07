@@ -1359,15 +1359,18 @@ function mount(
         more.dataset.tab = 'collections';
         more.onclick = () => void chooseLibrary(library, 'collections');
       }
-      if (library.source === 'uploads' && (openLibraryUpload || openUploadsDialog)) {
-        const upload = button(item, 'Upload to ' + card.title, 'upload', 'library-home-collections');
-        upload.append(node('span', null, 'Upload'));
+      if ((library.source === 'uploads' || library.source === 'link') && (openLibraryUpload || openUploadsDialog)) {
+        const isYtOnly = library.source === 'link';
+        const btnLabel = isYtOnly ? 'Add a YouTube link' : 'Add video or link';
+        const upload = button(item, btnLabel, isYtOnly ? 'youtube' : 'upload', 'library-home-collections');
+        upload.append(node('span', null, 'Add'));
         upload.dataset.homeUpload = library.serverId + '::' + library.id;
         upload.dataset.homeUploads = 'true';
+        if (isYtOnly || library.hasYouTube) upload.dataset.homeYoutube = 'true';
         upload.onclick = () => {
           const target = uploadTargets.get(upload.dataset.homeUpload);
-          if (target && openLibraryUpload) openLibraryUpload(target, upload);
-          else if (canUseUploadsSection()) openUploadsDialog?.(upload);
+          if (target && !target.managed && openLibraryUpload) openLibraryUpload(target, upload);
+          else if (canUseUploadsSection() || isYtOnly || library.hasYouTube) openUploadsDialog?.(upload);
         };
       }
     }
@@ -1634,7 +1637,16 @@ function mount(
         } else if (current.sort === 'year') {
           const dir = current.order === 'asc' ? 1 : -1;
           mergedItems.sort((a, b) => dir * ((Number(a.year) || 0) - (Number(b.year) || 0)));
-        } else if (current.sort !== 'random') {
+        } else if (current.sort === 'random') {
+          const seed = String(current.seed || '0');
+          const hash = key => {
+            let h = 2166136261;
+            const s = seed + ':' + key;
+            for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+            return h >>> 0;
+          };
+          mergedItems.sort((a, b) => hash((a.serverId || '') + ':' + a.id) - hash((b.serverId || '') + ':' + b.id));
+        } else {
           const dir = current.order === 'asc' ? 1 : -1;
           mergedItems.sort((a, b) => dir * ((Number(a.addedAt) || 0) - (Number(b.addedAt) || 0)));
         }
@@ -1733,7 +1745,7 @@ function mount(
     if (!library) return;
     current.section = library.id;
     current.library = library;
-    current.server = library.serverId;
+    current.server = full.serverId || library.serverId;
     renderTools();
   }
   let uploadTargets = new Map();
@@ -1749,7 +1761,9 @@ function mount(
     for (const button of landing.querySelectorAll('[data-home-upload]')) {
       const hasTarget = uploadTargets.has(button.dataset.homeUpload);
       const hasSectionUpload =
-        button.dataset.homeUploads === 'true' && canUseUploadsSection() && Boolean(openUploadsDialog);
+        button.dataset.homeUploads === 'true' &&
+        (canUseUploadsSection() || button.dataset.homeYoutube === 'true') &&
+        Boolean(openUploadsDialog);
       button.hidden = !hasTarget && !hasSectionUpload;
     }
   }
@@ -1849,7 +1863,13 @@ function mount(
       const full =
         item.id === 'demo'
           ? demoItem
-          : (await request('library.item', scoped({ item: item.id, type: item.type }), detailController.signal)).item;
+          : (
+              await request(
+                'library.item',
+                scoped({ item: item.id, type: item.type, ...(item.serverId ? { server: item.serverId } : {}) }),
+                detailController.signal,
+              )
+            ).item;
       if (version !== generation || screen !== current) return;
       current.detail = full;
       current.detailsLoaded = true;
@@ -1880,7 +1900,8 @@ function mount(
       detail: item,
       sort: 'default',
     };
-    if (!screen.section && (item.serverId || from.server)) screen.server = item.serverId || from.server;
+    if (item.serverId) screen.server = item.serverId;
+    else if (!screen.section && from.server) screen.server = from.server;
     if (outside) screen.outside = true;
     if (item.type === 'collection') screen.collection = item.id;
     else if (!playable(item)) screen.parent = item.id;

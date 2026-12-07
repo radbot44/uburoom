@@ -262,6 +262,7 @@ class SavedScope extends RoomUploadScope {
       ...(entry.displayDomain ? { displayDomain: entry.displayDomain } : {}),
       section: LIBRARY,
       uploadedAt: entry.uploadedAt,
+      ...(entry.uploadedAt ? { addedAt: Math.floor(entry.uploadedAt / 1000) } : {}),
       uploadedByName: entry.uploadedByName,
       mediaInfo: [entry.height && entry.height + 'p', entry.videoCodec, entry.audioCodec].filter(Boolean),
     };

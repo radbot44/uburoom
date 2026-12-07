@@ -127,6 +127,11 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
         icon: section ? sectionIcon(section) : undefined,
         responsive: false,
       });
+      if (section?.hasYouTube) {
+        const badge = uburoomIcons.icon(doc, 'youtube');
+        badge.classList.add('library-choice-badge');
+        choiceMore.append(badge);
+      }
       choiceMore.append(uburoomIcons.icon(doc, 'chevron'));
       choiceMore.setAttribute('aria-label', section ? 'Library: ' + section.title : 'More libraries');
       choiceMore.title = section ? 'Choose a library' : 'More libraries';

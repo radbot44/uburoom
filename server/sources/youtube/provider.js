@@ -262,12 +262,14 @@ class YouTubeMedia {
     const canUseUnknown = this.delivery === 'embed' || this.delivery === 'auto';
     const unknown = !(Number(video.duration) > 0) && !!video.durationUnknown && canUseUnknown;
     const duration = Number(video.duration) > 0 ? Number(video.duration) : unknown ? UNKNOWN_EMBED_DURATION : 0;
+    const tsMs = Number(video.lastUsedMs || video.mtimeMs || 0);
     return {
       id: video.id,
       type: 'movie',
       title: video.title || 'YouTube video',
       subtitle: video.channelTitle || 'YouTube',
       duration,
+      ...(tsMs > 0 ? { addedAt: Math.floor(tsMs / 1000) } : {}),
       ...(unknown ? { durationUnknown: true } : {}),
       ...(video.year ? { year: video.year } : {}),
       ...(video.summary || video.description ? { summary: (video.summary || video.description).slice(0, 500) } : {}),

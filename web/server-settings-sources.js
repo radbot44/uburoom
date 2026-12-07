@@ -190,6 +190,9 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       if (s.web_links?.enabled) caps.push('web links');
       return `${TYPE_LABEL.uploads} · ${caps.length ? caps.join(', ') : 'Saved videos only'}`;
     }
+    if (source.type === 'youtube') {
+      return `${TYPE_LABEL.youtube} · ${source.address}`;
+    }
     return TYPE_LABEL[source.type] + ' · ' + libraryCount(source);
   }
   function statusText(source) {
