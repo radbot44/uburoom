@@ -46,6 +46,11 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
       const b = button(choiceList, section.title, undefined, 'library-choice-item');
       b.setAttribute('role', 'menuitem');
       controls.content(b, { label: section.title, icon: sectionIcon(section) });
+      if (section.hasYouTube) {
+        const badge = uburoomIcons.icon(doc, 'youtube');
+        badge.classList.add('library-choice-badge');
+        b.append(badge);
+      }
       b.dataset.section = section.id;
       if (isCurrent(section)) b.setAttribute('aria-current', 'page');
       b.hidden = !!term && !section.title.toLowerCase().includes(term);
@@ -165,6 +170,11 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
     sections.forEach(section => {
       const b = button(choices, section.title, undefined, 'library-key library-choice');
       controls.content(b, { label: section.title, icon: sectionIcon(section), responsive: false });
+      if (section.hasYouTube) {
+        const badge = uburoomIcons.icon(doc, 'youtube');
+        badge.classList.add('library-choice-badge');
+        b.append(badge);
+      }
       b.dataset.section = section.id;
       b.dataset.library = libraryKey(section);
       if (isCurrent(section)) b.setAttribute('aria-current', 'page');

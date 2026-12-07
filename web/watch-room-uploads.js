@@ -139,12 +139,19 @@ function mount({
   fileInput.type = 'file';
   fileInput.accept = ACCEPT;
   fileInput.hidden = true;
+  node('p', dropzone, 'Drop a video file anywhere', 'hint room-upload-drop-hint');
   const chooseBtn = node('button', dropzone, undefined, 'primary room-upload-choose');
   chooseBtn.id = 'room-upload-choose';
   chooseBtn.type = 'button';
   chooseBtn.append(uburoomIcons.icon(doc, 'upload'));
   const chooseLabel = node('span', chooseBtn, 'Choose video file');
-  node('p', dropzone, 'Or drop a video file here', 'hint room-upload-drop-hint');
+
+  const screenDrop = node('div', dialog, undefined, 'room-upload-screen-drop');
+  screenDrop.hidden = true;
+  screenDrop.setAttribute('aria-hidden', 'true');
+  const screenDropCard = node('div', screenDrop, undefined, 'room-upload-screen-drop-card');
+  screenDropCard.append(uburoomIcons.icon(doc, 'upload'));
+  node('span', screenDropCard, 'Drop video file to upload');
 
   const activeBox = node('section', dialog, undefined, 'room-upload-active settings-panel');
   activeBox.id = 'room-upload-active';
@@ -264,6 +271,17 @@ function mount({
     return mode === 'library' || selectedDestination !== 'room';
   }
 
+  function isGenericUploadsName(name) {
+    return !name || name.trim().toLowerCase() === 'uploads';
+  }
+
+  function canAcceptFiles() {
+    if (mode === 'library') {
+      return Boolean(fixedTarget || intakeSnapshot?.files?.library);
+    }
+    return Boolean(canTempRoom || libraryTargets.length > 0);
+  }
+
   function setError(message) {
     errorEl.textContent = message || '';
     errorEl.hidden = !message;
@@ -277,9 +295,19 @@ function mount({
     }
     const webMode = isWebDraft();
     const webAvail = intakeSnapshot?.webLinks;
+    const filesAvail = canAcceptFiles();
+    const linksAvail = Boolean(
+      intakeSnapshot?.youtube?.configured || intakeSnapshot?.webLinks?.enabled || getState()?.canAddYouTube,
+    );
     if (mode === 'library') {
       destWrap.hidden = true;
-      titleEl.textContent = fixedTarget ? 'Upload to ' + fixedTarget.name : 'Upload to library';
+      if (!filesAvail) {
+        titleEl.textContent = 'Add a video link';
+      } else if (fixedTarget && !fixedTarget.managed && !isGenericUploadsName(fixedTarget.name)) {
+        titleEl.textContent = 'Upload to ' + fixedTarget.name;
+      } else {
+        titleEl.textContent = linksAvail ? 'Add video or link' : 'Upload a video';
+      }
       return;
     }
     const options = [];
@@ -320,19 +348,24 @@ function mount({
     destWrap.hidden = options.length <= 1;
 
     const target = currentTarget();
-    if (webMode && !options.length) {
+    if (!filesAvail) {
+      titleEl.textContent = 'Add a video link';
+    } else if (webMode && !options.length) {
       titleEl.textContent = 'Fetch a video link';
+    } else if (target && !target.managed && !isGenericUploadsName(target.name) && options.length === 1) {
+      titleEl.textContent = 'Upload to ' + target.name;
+    } else if (linksAvail) {
+      titleEl.textContent = 'Add video or link';
     } else if (!target) {
       titleEl.textContent = 'Add a file to this room';
-    } else if (options.length === 1) {
-      titleEl.textContent = 'Upload to ' + target.name;
     } else {
       titleEl.textContent = 'Upload a video';
     }
   }
 
   function renderLimits() {
-    if (isYouTubeDraft()) {
+    const filesAvail = canAcceptFiles();
+    if (isYouTubeDraft() || (!isWebDraft() && !filesAvail)) {
       limitsEl.hidden = true;
       quotaEl.textContent = '';
       return;
@@ -349,17 +382,16 @@ function mount({
       quotaEl.textContent = '';
       return;
     }
+    chooseLabel.textContent = 'Choose video file';
     const target = currentTarget();
     if (target) {
       const maxFile = formatBytes(target.maxFileBytes);
       const used = formatBytes(target.usedBytes);
       const maxFolder = formatBytes(target.maxFolderBytes);
       limitsEl.textContent = `Up to ${maxFile} · ${used} / ${maxFolder} used · Visible to everyone on this server`;
-      chooseLabel.textContent = 'Upload to ' + target.name;
       quotaEl.textContent = '';
       return;
     }
-    chooseLabel.textContent = 'Choose video file';
     const limits = snapshot.limits;
     if (!limits) {
       limitsEl.textContent = 'Only available in this room.';
@@ -453,19 +485,17 @@ function mount({
     const libMode = isLibraryMode();
     const ytDraft = !uploading && isYouTubeDraft();
     const webDraft = !uploading && isWebDraft();
+    const filesAvail = canAcceptFiles();
+    const ytConfigured = Boolean(intakeSnapshot?.youtube?.configured || getState()?.canAddYouTube);
+    const webEnabled = Boolean(intakeSnapshot?.webLinks?.enabled);
     renderDestinations();
     renderLimits();
-    urlSection.hidden =
-      uploading ||
-      (mode === 'library' &&
-        !fixedTarget?.managed &&
-        !intakeSnapshot?.youtube?.configured &&
-        !intakeSnapshot?.webLinks?.enabled);
+    urlSection.hidden = uploading || (mode === 'library' && !fixedTarget?.managed && !ytConfigured && !webEnabled);
     urlInput.disabled = uploading || actionBusy;
     urlClearBtn.hidden = !hasUrlDraft() || uploading || actionBusy;
     renderUrlPanel();
 
-    titleWrap.hidden = uploading || ytDraft || (!libMode && !webDraft);
+    titleWrap.hidden = uploading || ytDraft || (!webDraft && (!filesAvail || !libMode));
     titleInput.disabled = uploading || actionBusy;
     const caps = getState()?.capabilities;
     enqueueLabel.textContent = caps?.addQueue ? 'Add to queue' : 'Suggest when ready';
@@ -478,12 +508,13 @@ function mount({
       !openRoomId ||
       (webDraft
         ? !(caps?.addQueue && webAllowedForScope)
-        : !(caps?.addQueue || (caps?.suggestMedia && suggestMedia)) ||
+        : !filesAvail ||
+          !(caps?.addQueue || (caps?.suggestMedia && suggestMedia)) ||
           !(currentTarget()?.managed || (!libMode && getState()?.managedRoomUploads)));
     enqueue.disabled = enqueueWrap.hidden || actionBusy;
     renderIntentSummary();
     renderStaged();
-    dropzone.hidden = uploading || ytDraft || webDraft || Boolean(stagedFile);
+    dropzone.hidden = !filesAvail || uploading || ytDraft || webDraft || Boolean(stagedFile);
     activeBox.hidden = !uploading;
     renderJobs();
     filesSection.hidden = mode === 'library' || libMode || !canTempRoom || ytDraft;
@@ -840,7 +871,9 @@ function mount({
       }
       const item = resolved?.item || resolved;
       if (!item?.id) throw new Error('Could not resolve that YouTube link.');
-      if (actionType === 'queue') {
+      if (actionType === 'play' && playNow) {
+        await playNow(libraryQueuePayload(item), urlActions);
+      } else if (actionType === 'queue') {
         await addToQueue(libraryQueuePayload(item), urlActions);
       } else if (actionType === 'suggest' && suggestMedia) {
         await suggestMedia(item);
@@ -943,15 +976,23 @@ function mount({
       } else if (!res.youtube?.configured) {
         statusText = 'YouTube links play through the YouTube source, which is not configured on this server.';
       } else {
-        const label = res.parsed?.kind === 'playlist' ? 'YouTube playlist' : 'YouTube video';
+        const isPlaylist = res.parsed?.kind === 'playlist';
+        const label = isPlaylist ? 'YouTube playlist' : 'YouTube video';
         statusText = `${label} · Plays via ${res.youtube.name || 'YouTube'} without saving a file to Uploads.`;
+        if (openRoomId && !isPlaylist && getState()?.capabilities?.chooseMedia && playNow && resolveYouTubeUrl) {
+          actions.push({ id: 'yt-play', label: 'Play now', primary: true });
+        }
         if (openRoomId && res.canQueue && resolveYouTubeUrl) {
-          actions.push({ id: 'yt-queue', label: 'Add to queue via YouTube', primary: true });
+          actions.push({ id: 'yt-queue', label: 'Add to queue', primary: actions.length === 0 });
         } else if (openRoomId && res.canSuggest && suggestMedia && resolveYouTubeUrl) {
-          actions.push({ id: 'yt-suggest', label: 'Suggest via YouTube', primary: true });
+          actions.push({ id: 'yt-suggest', label: 'Suggest', primary: actions.length === 0 });
         }
         if (openYouTubeLink) {
-          actions.push({ id: 'yt-open', label: 'Open in YouTube', primary: actions.length === 0 });
+          actions.push({
+            id: 'yt-open',
+            label: isPlaylist ? 'Preview playlist' : 'Open in YouTube',
+            primary: actions.length === 0,
+          });
         }
       }
     } else if (res.kind === 'web') {
@@ -978,7 +1019,8 @@ function mount({
       btn.dataset.action = act.id;
       btn.disabled = Boolean(actionBusy || activeUpload);
       btn.addEventListener('click', () => {
-        if (act.id === 'yt-queue') void runYouTubeHandoff('queue');
+        if (act.id === 'yt-play') void runYouTubeHandoff('play');
+        else if (act.id === 'yt-queue') void runYouTubeHandoff('queue');
         else if (act.id === 'yt-suggest') void runYouTubeHandoff('suggest');
         else if (act.id === 'yt-open') void runYouTubeHandoff('open');
         else if (act.id === 'web-fetch') void startWebFetch();
@@ -1373,7 +1415,26 @@ function mount({
     renderList();
   });
 
+  let dragDepth = 0;
+  function clearDragState() {
+    dragDepth = 0;
+    delete dropzone.dataset.drag;
+    screenDrop.hidden = true;
+  }
+  function canHandleFileDrop(event) {
+    return (
+      dialog.open &&
+      canAcceptFiles() &&
+      !activeUpload &&
+      !actionBusy &&
+      !isYouTubeDraft() &&
+      !isWebDraft() &&
+      Boolean(event.dataTransfer?.types?.includes('Files'))
+    );
+  }
+
   dialog.addEventListener('close', () => {
+    clearDragState();
     clearJobPoll();
     if (urlClassifyTimer) {
       clearTimeout(urlClassifyTimer);
@@ -1395,16 +1456,31 @@ function mount({
     void cancelActiveUpload();
   });
 
-  dropzone.addEventListener('dragover', event => {
+  const win = doc.defaultView || window;
+  win.addEventListener('dragenter', event => {
+    if (!canHandleFileDrop(event)) return;
     event.preventDefault();
-    if (!activeUpload && !actionBusy) dropzone.dataset.drag = 'true';
+    dragDepth++;
+    dropzone.dataset.drag = 'true';
+    screenDrop.hidden = false;
   });
-  dropzone.addEventListener('dragleave', event => {
-    if (!dropzone.contains(event.relatedTarget)) delete dropzone.dataset.drag;
-  });
-  dropzone.addEventListener('drop', event => {
+  win.addEventListener('dragover', event => {
+    if (!canHandleFileDrop(event)) return;
     event.preventDefault();
-    delete dropzone.dataset.drag;
+    event.stopPropagation();
+    dropzone.dataset.drag = 'true';
+    screenDrop.hidden = false;
+  });
+  win.addEventListener('dragleave', event => {
+    if (!dialog.open || dragDepth <= 0) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) clearDragState();
+  });
+  win.addEventListener('drop', event => {
+    if (!canHandleFileDrop(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearDragState();
     const file = event.dataTransfer?.files?.[0];
     if (file) void uploadFile(file);
   });
@@ -1420,9 +1496,11 @@ function mount({
     }
   }
 
+  const hasRoomIntake = state => Boolean(state?.canUploadFiles || state?.canAddYouTube);
+
   async function open(trigger, preferredTarget, draft) {
     const state = getState?.();
-    if (!state?.durable || !state.id || (!state.canUploadFiles && !draft?.url && !draft?.file)) return;
+    if (!state?.durable || !state.id || (!hasRoomIntake(state) && !draft?.url && !draft?.file)) return;
     mode = 'room';
     fixedTarget = null;
     openRoomId = state.id;
@@ -1445,14 +1523,16 @@ function mount({
     setError('');
     renderList();
     uburoomDialogs.open(dialog, trigger);
-    (draft?.url ? urlInput : preferredTarget ? titleInput : closeBtn).focus({ preventScroll: true });
+    (draft?.url || !canAcceptFiles() ? urlInput : preferredTarget ? titleInput : closeBtn).focus({
+      preventScroll: true,
+    });
     await refreshRoomData(loadGeneration);
   }
 
   async function openLibrary(target, trigger, draft) {
     if (!target) {
       const state = getState?.();
-      if (state?.durable && state.id && state.canUploadFiles) return open(trigger, undefined, draft);
+      if (state?.durable && state.id && hasRoomIntake(state)) return open(trigger, undefined, draft);
       mode = 'library';
       openRoomId = null;
       fixedTarget = null;
@@ -1466,11 +1546,11 @@ function mount({
       setError('');
       renderList();
       uburoomDialogs.open(dialog, trigger);
-      (draft?.url ? urlInput : closeBtn).focus({ preventScroll: true });
+      (draft?.url || !canAcceptFiles() ? urlInput : closeBtn).focus({ preventScroll: true });
       await fetchIntake(ticket);
       return;
     }
-    if (target.managed && getState()?.durable && getState()?.canUploadFiles) return open(trigger, target, draft);
+    if (target.managed && getState()?.durable && hasRoomIntake(getState())) return open(trigger, target, draft);
     mode = 'library';
     openRoomId = null;
     fixedTarget = { ...target };
@@ -1494,7 +1574,7 @@ function mount({
 
   async function openWithDraft({ file, url, target, trigger } = {}) {
     const state = getState?.();
-    if (state?.durable && state.id && state.canUploadFiles) {
+    if (state?.durable && state.id && hasRoomIntake(state)) {
       return open(trigger, target, { file, url });
     }
     return openLibrary(target || libraryTargets[0] || fixedTarget || null, trigger, { file, url });
@@ -1502,7 +1582,7 @@ function mount({
 
   function syncRoomState(state) {
     if (!dialog.open || mode !== 'room') return;
-    if (!state?.durable || state.id !== openRoomId || !state.canUploadFiles) {
+    if (!state?.durable || state.id !== openRoomId || !hasRoomIntake(state)) {
       if (activeUpload?.kind === 'library') {
         mode = 'library';
         fixedTarget = activeUpload.target;

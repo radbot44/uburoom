@@ -5,7 +5,7 @@ import { mediaIdentity } from '../shared/room-protocol.mjs';
 import { libraryProgress, libraryProgressKey } from '../shared/library-progress.mjs';
 import { pictureLoader } from './watch-library-pictures.js';
 import { libraryChoices } from './watch-library-choices.js';
-import { homeCards, libraryKey, SYNC_CARD } from '../shared/library-cards.mjs';
+import { combineSections, homeCards, libraryKey, SYNC_CARD } from '../shared/library-cards.mjs';
 import { libraryScroll } from './watch-library-scroll.js';
 import { libraryDetails } from './watch-library-details.js';
 import { libraryShelves } from './watch-library-shelves.js';
@@ -176,25 +176,12 @@ function mount(
   overview.hidden = true;
   const linkBar = node('div', host, undefined, 'library-link-bar');
   linkBar.hidden = true;
-  const linkForm = node('form', linkBar, undefined, 'library-link-form');
-  const linkField = node('label', linkForm, undefined, 'library-link-field');
-  linkField.append(uburoomIcons.icon(doc, 'link'));
-  const linkInput = node('input', linkField);
-  linkInput.type = 'url';
-  linkInput.id = 'library-link-input';
-  linkInput.placeholder = 'Paste a YouTube video or playlist link…';
-  linkInput.setAttribute('aria-label', 'YouTube video or playlist link');
-  linkInput.autocomplete = 'off';
-  linkInput.maxLength = 500;
-  const linkSubmit = node('button', linkForm, undefined, 'primary library-link-submit');
-  linkSubmit.type = 'submit';
-  linkSubmit.id = 'library-link-submit';
-  linkSubmit.textContent = 'Load link';
-  const linkClear = button(linkForm, 'Clear link', 'close', 'quiet library-link-clear');
-  linkClear.hidden = true;
-  const linkStatus = node('p', linkBar, '', 'hint library-link-status');
+  const linkHead = node('div', linkBar, undefined, 'library-link-head');
+  const linkStatus = node('p', linkHead, '', 'hint library-link-status');
   linkStatus.setAttribute('role', 'status');
   linkStatus.setAttribute('aria-live', 'polite');
+  const linkClear = button(linkHead, 'Dismiss preview', 'close', 'quiet library-link-clear');
+  linkClear.hidden = true;
   const linkResults = node('div', linkBar, undefined, 'library-link-results');
   const results = node('div', host, undefined, 'library');
   results.id = 'library';
@@ -1119,7 +1106,7 @@ function mount(
           data => {
             if (room !== id || roomCatalog !== managed || !catalog) return;
             const before = JSON.stringify(sections);
-            sections = data.items || [];
+            sections = combineSections(data.items || []);
             if (before !== JSON.stringify(sections) && screen?.kind === 'home' && !screen.q) renderResults();
             else renderTools();
           },
@@ -1161,6 +1148,7 @@ function mount(
       collectionIndex = screen.kind === 'library' && screen.tab === 'collections';
     const section = screen.library;
     const isLinkSection = !details && !atHome && (section?.source === 'link' || screen.source === 'link');
+    const isCombinedUploads = !details && !atHome && Boolean(section?.source === 'uploads' && section?.hasYouTube);
     const uploadTarget =
       !details && !atHome && screen.kind === 'library' && screen.tab === 'library' && section
         ? uploadTargets.get((section.serverId || '') + '::' + section.id)
@@ -1171,21 +1159,58 @@ function mount(
       screen.kind === 'library' &&
       screen.tab === 'library' &&
       ((uploadTarget && openLibraryUpload) ||
-        (section?.source === 'uploads' && openUploadsDialog && canUseUploadsSection())),
+        (openUploadsDialog &&
+          ((section?.source === 'uploads' && (canUseUploadsSection() || section?.hasYouTube)) ||
+            section?.source === 'link'))),
     );
+    const sourceFilter = isCombinedUploads ? screen.sourceFilter || 'all' : 'all';
     const scopeSig = JSON.stringify([
       uploadTarget ? [uploadTarget.serverId, uploadTarget.libraryId, uploadTarget.name] : null,
       canShowUploadsBtn,
+      isLinkSection,
+      isCombinedUploads,
+      sourceFilter,
     ]);
     if (scopeActions.dataset.signature !== scopeSig) {
       scopeActions.dataset.signature = scopeSig;
       scopeActions.replaceChildren();
+      if (isCombinedUploads) {
+        const seg = node('div', scopeActions, undefined, 'watch-segmented library-source-filter');
+        seg.setAttribute('role', 'group');
+        seg.setAttribute('aria-label', 'Filter source');
+        for (const [val, label] of [
+          ['all', 'All'],
+          ['saved', 'Saved'],
+          ['youtube', 'YouTube'],
+        ]) {
+          const btn = node('button', seg, label, 'library-key group-button');
+          btn.type = 'button';
+          btn.setAttribute('aria-pressed', String(sourceFilter === val));
+          btn.onclick = () => {
+            if ((screen.sourceFilter || 'all') === val) return;
+            screen.sourceFilter = val;
+            void loadPage(false);
+          };
+        }
+        controls.segmented(seg);
+      }
       if (canShowUploadsBtn) {
-        const label = uploadTarget ? 'Upload to ' + uploadTarget.name : 'Add video or link';
-        const upBtn = button(scopeActions, label, 'upload', 'library-key watch-control watch-control-responsive');
+        const isNamedFolder = Boolean(uploadTarget && !uploadTarget.managed);
+        const label = isNamedFolder
+          ? 'Upload to ' + uploadTarget.name
+          : isLinkSection
+            ? 'Add a YouTube link'
+            : 'Add video or link';
+        const btnText = isNamedFolder ? 'Upload' : 'Add';
+        const upBtn = button(
+          scopeActions,
+          label,
+          isLinkSection ? 'youtube' : 'upload',
+          'library-key watch-control watch-control-responsive',
+        );
         upBtn.id = 'library-upload-open';
         upBtn.dataset.libraryUpload = 'true';
-        upBtn.append(node('span', null, 'Upload', 'watch-control-label'));
+        upBtn.append(node('span', null, btnText, 'watch-control-label'));
         upBtn.addEventListener('click', () => {
           if (uploadTarget && openLibraryUpload) openLibraryUpload(uploadTarget, upBtn);
           else openUploadsDialog?.(upBtn);
@@ -1200,7 +1225,8 @@ function mount(
     }
     row.hidden = details || (atHome && !showHomeBar && !homeSearching);
     toolControls.hidden = atHome && !homeSearching;
-    linkBar.hidden = !isLinkSection;
+    const hasLinkPreview = Boolean(linkResults.childElementCount || linkStatus.textContent);
+    linkBar.hidden = !hasLinkPreview || (!isLinkSection && !isCombinedUploads);
     sortWrap.hidden = isLinkSection;
     direction.hidden = isLinkSection;
     chips.hidden = details || atHome;
@@ -1409,10 +1435,12 @@ function mount(
                   : screen.q || screen.genre || screen.year
                     ? 'No matches. Try another search or clear the filters.'
                     : isLink
-                      ? 'Paste a YouTube video or playlist link above to preview or queue it.'
-                      : screen.tab === 'collections'
-                        ? 'No collections in this library.'
-                        : 'No titles here yet.',
+                      ? 'Use Add to paste a YouTube video or playlist link.'
+                      : currentSection?.source === 'uploads' && currentSection?.hasYouTube
+                        ? 'Use Add to upload a video or paste a YouTube or web link.'
+                        : screen.tab === 'collections'
+                          ? 'No collections in this library.'
+                          : 'No titles here yet.',
           'library-empty',
         );
       }
@@ -1551,7 +1579,47 @@ function mount(
           total: 1,
           nextOffset: null,
         };
-      else data = await request('library.browse', scoped(query), controller.signal);
+      else if (!append && current.library?.linkedYouTube && current.tab === 'library' && !current.parent) {
+        const sf = current.sourceFilter || 'all';
+        const ytLib = current.library.linkedYouTube;
+        const ytQuery = {
+          section: ytLib.id,
+          tab: 'library',
+          q: current.q,
+          sort: current.sort,
+          order: current.order,
+          offset: 0,
+          server: ytLib.serverId,
+          ...(room ? { room } : {}),
+        };
+        const [upData, ytData] = await Promise.all([
+          sf === 'youtube'
+            ? Promise.resolve({ items: [], total: 0 })
+            : request('library.browse', scoped(query), controller.signal),
+          sf === 'saved'
+            ? Promise.resolve({ items: [], total: 0 })
+            : request('library.browse', ytQuery, controller.signal).catch(() => ({ items: [], total: 0 })),
+        ]);
+        const mergedItems = [...(upData.items || []), ...(ytData.items || [])];
+        if (current.sort === 'title') {
+          const dir = current.order === 'desc' ? -1 : 1;
+          mergedItems.sort((a, b) => dir * String(a.title || '').localeCompare(String(b.title || '')));
+        } else if (current.sort === 'runtime') {
+          const dir = current.order === 'desc' ? -1 : 1;
+          mergedItems.sort((a, b) => dir * ((Number(a.duration) || 0) - (Number(b.duration) || 0)));
+        } else if (current.sort === 'year') {
+          const dir = current.order === 'asc' ? 1 : -1;
+          mergedItems.sort((a, b) => dir * ((Number(a.year) || 0) - (Number(b.year) || 0)));
+        } else if (current.sort !== 'random') {
+          const dir = current.order === 'asc' ? 1 : -1;
+          mergedItems.sort((a, b) => dir * ((Number(a.addedAt) || 0) - (Number(b.addedAt) || 0)));
+        }
+        data = {
+          ...upData,
+          items: mergedItems,
+          total: (upData.total ?? upData.items?.length ?? 0) + (ytData.total ?? ytData.items?.length ?? 0),
+        };
+      } else data = await request('library.browse', scoped(query), controller.signal);
       if (version !== requestVersion || catalogVersion !== generation || current !== screen) return;
       // Use the complete child result, rather than the listing's season count.
       // A Specials folder counts as another season and keeps normal browsing.
@@ -1627,7 +1695,9 @@ function mount(
   function findLibrary(sectionId, serverId) {
     if (!sectionId) return undefined;
     const key = libraryKey({ id: sectionId, serverId });
-    return sections.find(section => libraryKey(section) === key);
+    return sections.find(
+      section => libraryKey(section) === key || (section.linkedYouTube && libraryKey(section.linkedYouTube) === key),
+    );
   }
   // A page opened outside any library takes on its item's library, on the same server, as the current one.
   function adoptLibrary(current, full) {
@@ -1974,24 +2044,32 @@ function mount(
         scroll.restoreAnchor(anchor);
       }),
   );
-  async function resolveLink(rawUrl) {
+  function clearLinkPreview() {
+    linkController?.abort();
+    linkResolveVersion++;
+    linkStatus.textContent = '';
+    linkResults.replaceChildren();
+    linkClear.hidden = true;
+    linkBar.hidden = true;
+  }
+  async function resolveLink(rawUrl, targetServerId) {
     if (!catalog) return;
     const url = String(rawUrl || '').trim();
-    if (!url) {
-      linkStatus.textContent = 'Paste a YouTube video or playlist link first.';
-      linkInput.focus();
-      return;
-    }
+    if (!url) return;
     linkController?.abort();
     linkController = new AbortController();
     const resolveId = ++linkResolveVersion;
     const catalogVersion = generation;
-    linkSubmit.disabled = true;
+    linkBar.hidden = false;
     linkClear.hidden = false;
     linkStatus.textContent = 'Resolving YouTube link…';
     linkResults.replaceChildren();
     try {
-      const data = await request('library.resolve', scoped({ url }), linkController.signal);
+      const data = await request(
+        'library.resolve',
+        scoped({ url, ...(targetServerId ? { server: targetServerId } : {}) }),
+        linkController.signal,
+      );
       if (resolveId !== linkResolveVersion || catalogVersion !== generation) return;
       if (data.kind === 'playlist') {
         const plTitle = data.title || 'YouTube playlist';
@@ -2014,7 +2092,7 @@ function mount(
                   id: data.id,
                   type: 'playlist',
                   title: plTitle,
-                  serverId: data.items[0]?.serverId || section?.serverId || screen?.server,
+                  serverId: data.items[0]?.serverId || targetServerId || section?.serverId || screen?.server,
                 },
                 bulkBtn,
               );
@@ -2031,10 +2109,7 @@ function mount(
           const rowHint = node('div', linkResults, undefined, 'library-link-playlist-hint');
           const plBtn = button(rowHint, 'Load full playlist', 'queue', 'quiet');
           plBtn.append(node('span', null, 'This link includes a playlist — load playlist instead'));
-          plBtn.onclick = () => {
-            linkInput.value = data.playlist.url;
-            void resolveLink(data.playlist.url);
-          };
+          plBtn.onclick = () => void resolveLink(data.playlist.url, targetServerId);
         }
       } else {
         linkStatus.textContent = 'Could not resolve that YouTube link.';
@@ -2042,46 +2117,10 @@ function mount(
       setBusy(busy);
     } catch (err) {
       if (resolveId !== linkResolveVersion || catalogVersion !== generation || err.name === 'AbortError') return;
-      let isHttpUrl = false;
-      try {
-        const parsed = new URL(url);
-        isHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-      } catch {}
-      if (isHttpUrl && openUploadsWithDraft && uploadIntake?.webLinks?.canFetch) {
-        linkStatus.textContent = err.message || 'Not a YouTube video or playlist link.';
-        const rowHint = node('div', linkResults, undefined, 'library-link-playlist-hint');
-        const handoffBtn = button(rowHint, 'Add via Uploads', 'upload', 'quiet');
-        handoffBtn.id = 'library-link-handoff-uploads';
-        handoffBtn.append(node('span', null, 'Add via Uploads'));
-        handoffBtn.onclick = () => void openUploadsWithDraft({ url, trigger: handoffBtn });
-      } else {
-        linkStatus.textContent =
-          err.message ||
-          (isHttpUrl
-            ? 'YouTube accepts youtube.com or youtu.be video and playlist links.'
-            : 'Could not resolve YouTube link.');
-      }
-    } finally {
-      if (resolveId === linkResolveVersion) linkSubmit.disabled = false;
+      linkStatus.textContent = err.message || 'Could not resolve YouTube link.';
     }
   }
-  linkForm.addEventListener('submit', event => {
-    event.preventDefault();
-    void resolveLink(linkInput.value);
-  });
-  linkInput.addEventListener('input', () => {
-    linkClear.hidden = !linkInput.value.trim() && !linkResults.childElementCount && !linkStatus.textContent;
-  });
-  linkClear.addEventListener('click', () => {
-    linkController?.abort();
-    linkResolveVersion++;
-    linkInput.value = '';
-    linkStatus.textContent = '';
-    linkResults.replaceChildren();
-    linkClear.hidden = true;
-    linkSubmit.disabled = false;
-    linkInput.focus();
-  });
+  linkClear.addEventListener('click', clearLinkPreview);
   retry.onclick = () => errorAction?.();
   let initialData = initialLibrary;
   async function setCatalog(account, guestRoom) {
@@ -2131,12 +2170,7 @@ function mount(
     chips.replaceChildren();
     chips.hidden = true;
     row.hidden = true;
-    linkBar.hidden = true;
-    linkInput.value = '';
-    linkStatus.textContent = '';
-    linkResults.replaceChildren();
-    linkClear.hidden = true;
-    linkSubmit.disabled = false;
+    clearLinkPreview();
     results.hidden = true;
     scopeActions.dataset.signature = '';
     scopeActions.replaceChildren();
@@ -2170,7 +2204,7 @@ function mount(
     void refreshUploadTargets();
     if (!guestRoom && account === initialAccount && bootstrap) {
       const data = bootstrap;
-      sections = data.items || [];
+      sections = combineSections(data.items || []);
       testVideo = !!data.testVideo;
       resetStatus();
       renderResults();
@@ -2183,7 +2217,7 @@ function mount(
         if (version !== generation) return;
         const data = await request('library.browse', {}, catalogController.signal);
         if (version !== generation) return;
-        sections = data.items;
+        sections = combineSections(data.items);
         testVideo = !!data.testVideo;
         resetStatus();
         renderResults();
@@ -2229,14 +2263,13 @@ function mount(
     refreshDownloads,
     openItem,
     async openYouTubeLink(rawUrl) {
-      const ytSection = sections.find(section => section?.source === 'link');
+      const ytSection = sections.find(section => section?.source === 'link' || section?.linkedYouTube);
       if (!ytSection) return false;
       await chooseLibrary(ytSection, 'library');
       const cleaned = String(rawUrl || '').trim();
-      linkInput.value = cleaned;
-      linkClear.hidden = !cleaned;
-      if (cleaned) await resolveLink(cleaned);
-      else linkInput.focus();
+      const targetServerId = ytSection.linkedYouTube?.serverId || ytSection.serverId;
+      if (cleaned) await resolveLink(cleaned, targetServerId);
+      else openUploadsDialog?.();
       return true;
     },
     reveal: behavior => scroll.position(behavior),

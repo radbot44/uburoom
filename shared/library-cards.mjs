@@ -1,8 +1,8 @@
-/** A library's icon: a folder for local folders, a link for link sources. */
+/** A library's icon: a folder for local folders, YouTube for YouTube, upload for Uploads. */
 export function sectionIcon(section) {
   if (section.source === 'folder') return 'folder';
   if (section.source === 'uploads') return 'upload';
-  if (section.source === 'link') return 'link';
+  if (section.source === 'link') return 'youtube';
   return section.mediaType === 'show' ? 'tv' : 'film';
 }
 
@@ -15,6 +15,30 @@ const SERVER_MARKS = {
   youtube: { label: 'YouTube', logo: '/assets/youtube-icon.svg' },
 };
 /**
+ * Combines Uploads and YouTube (`source: 'link'`) into one unified library tab when both are enabled,
+ * preserving the slot of whichever appears first in `sources:` while keeping both backing sections accessible.
+ */
+export function combineSections(rawList) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const upIdx = list.findIndex(s => s?.source === 'uploads');
+  const ytIdx = list.findIndex(s => s?.source === 'link');
+  if (upIdx < 0 || ytIdx < 0) return list;
+  const merged = {
+    ...list[upIdx],
+    hasYouTube: true,
+    linkedYouTube: list[ytIdx],
+  };
+  const out = [];
+  const targetIdx = Math.min(upIdx, ytIdx);
+  for (let i = 0; i < list.length; i++) {
+    if (i === targetIdx) out.push(merged);
+    if (i === upIdx || i === ytIdx) continue;
+    out.push(list[i]);
+  }
+  return out;
+}
+
+/**
  * One card per library on Libraries home, described once for the server's first paint and the page's own
  * render: its icon, its name, the source it is on (its mark and name, or the folders source's name), and
  * whether it has a Collections page, which opens from a button on the card.
@@ -22,17 +46,17 @@ const SERVER_MARKS = {
  *   source?: {text: string, logo?: string, label?: string}}[]}
  */
 function homeCards(items = []) {
-  return items.map(section => {
+  return combineSections(items).map(section => {
     const mark = SERVER_MARKS[section.serverKind];
     const source =
       section.source === 'folder'
         ? { text: section.serverName || 'Local folders' }
-        : mark
-          ? { text: section.serverName || mark.label, logo: mark.logo, label: mark.label }
+        : section.source === 'uploads'
+          ? { text: section.hasYouTube ? 'Saved videos & YouTube' : 'Saved videos' }
           : section.source === 'link'
             ? { text: section.serverName || 'YouTube' }
-            : section.source === 'uploads'
-              ? { text: 'Saved videos' }
+            : mark
+              ? { text: section.serverName || mark.label, logo: mark.logo, label: mark.label }
               : undefined;
     return {
       id: section.id,

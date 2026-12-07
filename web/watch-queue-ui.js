@@ -764,7 +764,7 @@ function mount(
       );
     timeline.hidden = noEntries;
     autoplayLabel.hidden = !state;
-    const canUpload = Boolean(openRoomUploads && state?.durable && state?.canUploadFiles);
+    const canUpload = Boolean(openRoomUploads && state?.durable && (state?.canUploadFiles || state?.canAddYouTube));
     uploadOpen.hidden = emptyUpload.hidden = !canUpload;
     emptyScreen.hidden = !noEntries;
     host.classList.toggle('queue-is-empty', noEntries);
@@ -1961,7 +1961,10 @@ function mount(
   function canDropFile(event) {
     const state = getState?.();
     return Boolean(
-      openRoomUploadsDraft && state?.durable && state.canUploadFiles && event?.dataTransfer?.types?.includes('Files'),
+      openRoomUploadsDraft &&
+      state?.durable &&
+      (state.canUploadRoomFiles || state.canUploadLibraryFiles) &&
+      event?.dataTransfer?.types?.includes('Files'),
     );
   }
   host.addEventListener('dragover', event => {

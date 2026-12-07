@@ -19,9 +19,10 @@ const ADD_LABEL = {
   plex: 'Add Plex',
   jellyfin: 'Add Jellyfin',
   folders: 'Add a folder',
-  youtube: 'Add YouTube',
-  uploads: 'Add Uploads',
+  youtube: 'Enable YouTube',
+  uploads: 'Enable Uploads & web links',
 };
+const SINGLETON_TYPES = new Set(['youtube', 'uploads']);
 const POLL_MS = 2000,
   POLL_LIMIT = 150;
 const STEP_TIMEOUT = 25000;
@@ -176,6 +177,21 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       on = known.libraries.filter(library => library.offered).length;
     return `${on} of ${total} ${total === 1 ? 'library' : 'libraries'}`;
   }
+  function sourceSummary(source) {
+    if (source.type === 'folders') {
+      const hasUploads = Array.isArray(source.folders) && source.folders.some(f => f.upload?.enabled);
+      return `${TYPE_LABEL.folders} · ${source.address}${hasUploads ? ' · uploads on' : ''}`;
+    }
+    if (source.type === 'uploads') {
+      const s = source.settings || {};
+      const caps = [];
+      if (s.files?.enabled) caps.push('Files');
+      if (s.room?.enabled) caps.push('room uploads');
+      if (s.web_links?.enabled) caps.push('web links');
+      return `${TYPE_LABEL.uploads} · ${caps.length ? caps.join(', ') : 'Saved videos only'}`;
+    }
+    return TYPE_LABEL[source.type] + ' · ' + libraryCount(source);
+  }
   function statusText(source) {
     const known = details.get(source.id);
     if (!known) return '';
@@ -198,7 +214,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       node('strong', titleRow, sourceLabel(source), 'server-source-name');
       if (source.pending) node('span', titleRow, 'Pending', 'server-source-pending');
       const line = node('span', who, null, 'hint server-source-summary');
-      line.textContent = TYPE_LABEL[source.type] + ' · ' + libraryCount(source);
+      line.textContent = sourceSummary(source);
       const problem = node('span', who, statusText(source), 'server-source-problem');
       problem.hidden = !problem.textContent;
       const actions = node('div', row, null, 'server-account-actions');
@@ -247,15 +263,31 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         'Removed (until restart): ' + removed.map(source => source.name || source.id).join(', '),
         'hint server-sources-removed',
       );
-    const add = node('div', body, null, 'server-sources-add');
-    add.setAttribute('role', 'group');
-    add.setAttribute('aria-label', 'Add a media source');
-    for (const type of types) {
-      if (type === 'uploads' && sources.some(source => source.type === type)) continue;
-      const control = button(add, null, 'quiet server-source-type', () => startAdd(type));
-      control.id = 'server-source-add-' + type;
-      typeIcon(control, type);
-      node('span', control, ADD_LABEL[type]);
+    const repeatable = types.filter(type => !SINGLETON_TYPES.has(type));
+    const singletons = types.filter(type => SINGLETON_TYPES.has(type) && !sources.some(source => source.type === type));
+    if (repeatable.length) {
+      const add = node('div', body, null, 'server-sources-add');
+      add.setAttribute('role', 'group');
+      add.setAttribute('aria-label', 'Add a media library');
+      for (const type of repeatable) {
+        const control = button(add, null, 'quiet server-source-type', () => startAdd(type));
+        control.id = 'server-source-add-' + type;
+        typeIcon(control, type);
+        node('span', control, ADD_LABEL[type]);
+      }
+    }
+    if (singletons.length) {
+      const capWrap = node('div', body, null, 'server-sources-capabilities');
+      node('span', capWrap, 'Built-in features', 'hint');
+      const capAdd = node('div', capWrap, null, 'server-sources-add');
+      capAdd.setAttribute('role', 'group');
+      capAdd.setAttribute('aria-label', 'Enable built-in media features');
+      for (const type of singletons) {
+        const control = button(capAdd, null, 'quiet server-source-type', () => startAdd(type));
+        control.id = 'server-source-add-' + type;
+        typeIcon(control, type);
+        node('span', control, ADD_LABEL[type]);
+      }
     }
   }
   /** Reads every source's status and libraries, updating rows in place as answers arrive. */
@@ -276,8 +308,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           if (view.name === 'edit' && view.source.id === source.id) view.updateLibraries?.(result);
           const row = body.querySelector(`[data-source="${CSS.escape(source.id)}"]`);
           if (!row || view.name !== 'list') return;
-          row.querySelector('.server-source-summary').textContent =
-            TYPE_LABEL[source.type] + ' · ' + libraryCount(source);
+          row.querySelector('.server-source-summary').textContent = sourceSummary(source);
           const problem = row.querySelector('.server-source-problem');
           problem.textContent = statusText(source);
           problem.hidden = !problem.textContent;

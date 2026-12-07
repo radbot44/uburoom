@@ -64,9 +64,14 @@ const aliases = Object.freeze({
   'calendar-event': 'calendar-event',
   clock: 'clock',
   upload: 'upload',
+  youtube: 'brand-youtube',
 });
 const glyphs = Object.freeze({
   bookmark: [['path', { d: 'M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4' }]],
+  'brand-youtube': [
+    ['path', { d: 'M2 8a4 4 0 0 1 4 -4h12a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-12a4 4 0 0 1 -4 -4v-8z' }],
+    ['path', { d: 'M10 9l5 3l-5 3z' }],
+  ],
   check: [['path', { d: 'M5 12l5 5l10 -10' }]],
   copy: [
     [

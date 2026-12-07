@@ -514,6 +514,17 @@
     gap: var(--space-8);
     margin-top: var(--space-16);
   }
+  .server-sources-capabilities {
+    margin-top: var(--space-16);
+    padding-top: var(--space-12);
+    border-top: 1px solid var(--border);
+  }
+  .server-sources-capabilities > .hint {
+    display: block;
+  }
+  .server-sources-capabilities > .server-sources-add {
+    margin-top: var(--space-8);
+  }
   .server-source-actions {
     justify-content: flex-end;
   }

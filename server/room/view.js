@@ -548,11 +548,17 @@ module.exports = {
         const canFetchWebLinks = Boolean(
           !isGuest && uploadsProvider?.webIngest?.availability(actor, actorTier, room.roomId)?.canFetch,
         );
+        const hasYouTube = (this.providers?.list || []).some(provider => provider.kind === 'youtube');
+        const canAddYouTube = Boolean(
+          hasYouTube &&
+          (this.hub.authorize(actor, room, 'addQueue').ok || this.hub.authorize(actor, room, 'suggestMedia').ok),
+        );
         return {
           canUploadRoomFiles,
           managedRoomUploads: !!managed,
           canUploadLibraryFiles,
           canFetchWebLinks,
+          canAddYouTube,
           canUploadFiles: canUploadRoomFiles || canUploadLibraryFiles || canFetchWebLinks,
         };
       })(),

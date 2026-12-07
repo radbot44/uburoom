@@ -339,6 +339,12 @@
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
   }
+  .library-choice-badge {
+    width: 15px;
+    height: 15px;
+    opacity: 0.72;
+    flex: none;
+  }
   .library-panel .library-choice[aria-current='page'] {
     color: var(--accent-text);
   }
@@ -1178,6 +1184,12 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-10);
     background: var(--elevated);
+  }
+  .library-link-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
   }
   .library-link-form {
     display: flex;
