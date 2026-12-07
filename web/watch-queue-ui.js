@@ -1594,6 +1594,8 @@ function mount(
     );
   }
 
+  // A queue or history command is answered only after the server has pushed the room's new state
+  // to this tab, so a command needs no resync of its own; only a conflict (409) asks for one.
   async function add(item, trigger) {
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
@@ -1624,7 +1626,6 @@ function mount(
       { timeoutMs: 35000 },
     );
     await fetchAfterCommand();
-    await changed();
     return res;
   }
 
@@ -1694,7 +1695,6 @@ function mount(
       }
       throw err;
     }
-    await changed();
     await fetchAfterCommand();
   }
 
@@ -1728,7 +1728,6 @@ function mount(
       { roomId: state.id, args: { action: 'remove', entryId, advance: false, expectedRevision } },
       { timeoutMs: 35000 },
     );
-    await changed();
     await fetchAfterCommand();
   }
 
@@ -1765,7 +1764,6 @@ function mount(
       { timeoutMs: 35000 },
     );
     await fetchAfterCommand();
-    await changed();
   }
 
   async function replayHistory(entryId, resume, restore = false, target) {
@@ -1788,7 +1786,6 @@ function mount(
       { timeoutMs: 35000 },
     );
     await fetchAfterCommand();
-    await changed();
   }
 
   async function clearHistory() {
@@ -1802,7 +1799,6 @@ function mount(
       args: { action: 'clear', expectedRevision: lastFetchedRevision },
     });
     await fetchAfterCommand();
-    await changed();
   }
 
   // Suggestions go through the room's command engine like every other playback change.
