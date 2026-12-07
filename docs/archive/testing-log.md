@@ -314,3 +314,19 @@ A clean standard-user Windows 11 guest (build 26100.9457, interactive session) i
 ## 2026-12-03 — 0.9.0 Windows installer (B)
 
 The Windows 11 standard-user guest installed the downloaded `v0.9.0` setup executable in its interactive session and passed the installer smoke. Installer SHA-256 `5d9bd56b2a2c18e170162896afde4cba0b7dce5996b332eae5a2b626fcd5168e` matched the GitHub asset. The installed slot reported commit `5c61574ab536677883641b51927d25d9bfacc8b5`. The staged check was launched from the interactive desktop after the boot shim did not start it. [Release assets](https://github.com/radbot44/uburoom/releases/tag/v0.9.0)
+
+## 2026-12-06 — 0.11.0 release rehearsal
+
+The Windows hosted runner packaged `88efef96a91b1ac8101e36cd18ae3b951a37d346`. The portable bundle and update manifest reported that revision. The application source and packaged dependencies were inspected before distribution. The portable bundle passed fresh setup and decoded frames of the bundled clip in Chrome. [Tagged workflow](https://github.com/radbot44/uburoom/actions/runs/47709892628)
+
+| Asset | Verified SHA-256 |
+| --- | --- |
+| `uburoom-0.11.0-g88efef9-setup.exe` | `98ce338cf3c15695e1bc35f2039c3af7b9354580fbd441ca316e146ac8957bdc` |
+| `uburoom-0.11.0-g88efef9-win-x64.zip` | `dd04f545de9e5942c86a53563e6e0d60430da03a38abe96f06b0eaebf18ff309` |
+| `uburoom-gpl-source-0.11.0-g88efef9.zip` | `98d4ad4e63548f07d47434c8e8a3950e5e04767d8037e21b925910f3e9b0efe0` |
+| `compose.yml` | `33fbdb6ac241c590a9e56c9b6c49c93d5702a78f944dbcefc164d1c9a252fe2e` |
+| `uburoom-docker-source-0.11.0-linux-amd64.tar.gz` | `e191cffc27c0ab484d055a3e9b8793696e515b96821e7ea5562849fcdabeb0f2` |
+| `uburoom-update.js` | `65441d94170e34beadc697d59bd72b63fbe051d879ebeec1a4b0974b38908148` |
+| `uburoom-update.json` | `94568beba71dfa367c92123e515869d641e97eaabe0759e0ad0f15a20ea179ac` |
+
+In a clean standard-user Windows 11 VM (build 26100.9457, interactive session 1), `uburoom-0.11.0-g88efef9-setup.exe` passed clean installation (`exitCode=0`, slot `0.11.0-g88efef9`, commit `88efef96a91b1ac8101e36cd18ae3b951a37d346`), first-run setup, and bundled demo playback in Edge (`Edg/158.0.4370.45`, 20 → 26 decoded frames, 640×360). A separate clean-VM pass upgraded a populated `v0.9.0` (`5c61574ab536677883641b51927d25d9bfacc8b5`) install over the running tray to `v0.11.0`, verified automatic schema 20 → 21 and `rooms.recovery_seconds: 60` migration, live sign-in, and full state/original-key decryption preservation, then verified rollback to `v0.9.0` with the matched backup (schema 20, baseline YAML, live sign-in). Node was pinned to 1 vCPU (with Edge/FFmpeg on all vCPUs) to work around VirtualBox multi-vCPU libuv clock drift. [Published release](https://github.com/radbot44/uburoom/releases/tag/v0.11.0)

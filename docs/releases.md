@@ -97,13 +97,13 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      ```powershell
      # Release candidate:
      gh release edit vX.Y.Z --draft=false --prerelease --title "uburoom vX.Y.Z" --notes-file <notes-file>
-     # Final release, including v0.9.0:
-     gh release edit vX.Y.Z --draft=false --prerelease=false --title "uburoom vX.Y.Z" --notes-file <notes-file>
+     # Final release intended to become GitHub Latest:
+     gh release edit vX.Y.Z --draft=false --prerelease=false --latest --title "uburoom vX.Y.Z" --notes-file <notes-file>
      ```
    - Verify the public release and all download links. When Docker is included, verify the public pull and put the image digest, Compose file, and matching source record in the release. Record the final asset and image identities in [testing](testing.md).
 
 8. **Check the download page and any separately approved deployment.**
-   - Confirm the website resolves the installer, portable ZIP, and Docker Compose file for this release. Follow the website repository's validation and deployment instructions if its UI, `public/compose.yml` image tag, or release links need an update.
+   - Follow the live website's Windows installer, portable ZIP, Docker Compose and tagged source links in a fresh browser profile. Compare the packaged downloads with GitHub's published digests and check that the source archive and Compose image use the published tag. When updating the site's pinned fallbacks, verify that its Compose file matches the release asset. Follow the website repository's validation and deployment instructions.
    - Private server deployments (such as Vigrid) are independent of GitHub Releases and require explicit authorization. For a deployment, use its current updater, retain the matched state backup when required, and record the installed revision and health result.
 
 ### Recovering a Windows packaging failure

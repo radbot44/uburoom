@@ -18,7 +18,7 @@ Create a working directory for uburoom and save the image-based Compose file the
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.9.0
+    image: ghcr.io/radbot44/uburoom:0.11.0
     restart: unless-stopped
     stop_grace_period: 45s
     ports:
@@ -262,7 +262,7 @@ uburoom is only `expose`d, never published with `ports:`: published traffic can 
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.9.0
+    image: ghcr.io/radbot44/uburoom:0.11.0
     restart: unless-stopped
     stop_grace_period: 45s
     expose:
