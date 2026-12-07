@@ -1369,7 +1369,7 @@ function mount(
         if (isYtOnly || library.hasYouTube) upload.dataset.homeYoutube = 'true';
         upload.onclick = () => {
           const target = uploadTargets.get(upload.dataset.homeUpload);
-          if (target && !target.managed && openLibraryUpload) openLibraryUpload(target, upload);
+          if (target && openLibraryUpload) openLibraryUpload(target, upload);
           else if (canUseUploadsSection() || isYtOnly || library.hasYouTube) openUploadsDialog?.(upload);
         };
       }
@@ -1595,6 +1595,7 @@ function mount(
           q: current.q,
           sort: current.sort,
           order: current.order,
+          seed: current.seed,
           offset: ytOffset,
           server: ytLib.serverId,
           ...(room ? { room } : {}),

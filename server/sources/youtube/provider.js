@@ -346,7 +346,31 @@ class YouTubeMedia {
             (v.title && v.title.toLowerCase().includes(search)) ||
             (v.channelTitle && v.channelTitle.toLowerCase().includes(search)),
         )
-      : items;
+      : [...items];
+    const sort = query.sort || 'added';
+    const order = query.order === 'asc' ? 'asc' : 'desc';
+    if (sort === 'title') {
+      const dir = query.order === 'desc' ? -1 : 1;
+      filtered.sort((a, b) => dir * String(a.title || '').localeCompare(String(b.title || '')));
+    } else if (sort === 'runtime') {
+      const dir = query.order === 'desc' ? -1 : 1;
+      filtered.sort((a, b) => dir * ((Number(a.duration) || 0) - (Number(b.duration) || 0)));
+    } else if (sort === 'year') {
+      const dir = order === 'asc' ? 1 : -1;
+      filtered.sort((a, b) => dir * ((Number(a.year) || 0) - (Number(b.year) || 0)));
+    } else if (sort === 'random') {
+      const seed = String(query.seed || '0');
+      const hash = id => {
+        let h = 2166136261;
+        const s = seed + ':' + id;
+        for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+        return h >>> 0;
+      };
+      filtered.sort((a, b) => hash(a.id) - hash(b.id));
+    } else {
+      const dir = order === 'asc' ? 1 : -1;
+      filtered.sort((a, b) => dir * (Number(a.lastUsedMs || a.mtimeMs || 0) - Number(b.lastUsedMs || b.mtimeMs || 0)));
+    }
     const offset = Math.max(0, Number(query.offset) || 0);
     const slice = filtered.slice(offset, offset + PAGE).map(v => this.toCatalogItem(v));
     return {
