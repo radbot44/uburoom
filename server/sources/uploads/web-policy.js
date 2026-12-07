@@ -362,7 +362,11 @@ function parseWebUrlRule(rawRule) {
   /** @type {string | null} */
   let pathPattern = null;
   if (hasExplicitPath || queryPrefix) {
-    pathPattern = parsed.pathname.replace(/\*+/g, '*');
+    const normalizedPath = normalizePathnameForPolicy(parsed.pathname);
+    if (normalizedPath === null) {
+      return { ok: false, error: `Invalid percent-encoding in URL rule: "${raw}".` };
+    }
+    pathPattern = normalizedPath.replace(/\*+/g, '*');
   }
 
   return {
@@ -447,18 +451,66 @@ function pathMatchesRule(targetPath, pathPattern) {
 }
 
 /**
+ * Normalizes a URL pathname for policy matching: rejects malformed `%` escapes,
+ * decodes RFC 3986 unreserved percent-encoded ASCII bytes, and collapses consecutive `/`.
+ * Returns `null` if the pathname contains an invalid percent-escape.
+ * @param {string} rawPath
+ * @returns {string | null}
+ */
+function normalizePathnameForPolicy(rawPath) {
+  let out = '';
+  for (let i = 0; i < rawPath.length; i++) {
+    const ch = rawPath[i];
+    if (ch === '%') {
+      if (i + 2 >= rawPath.length) return null;
+      const hex = rawPath.slice(i + 1, i + 3);
+      if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
+      const code = parseInt(hex, 16);
+      const isUnreserved =
+        (code >= 0x41 && code <= 0x5a) || // A-Z
+        (code >= 0x61 && code <= 0x7a) || // a-z
+        (code >= 0x30 && code <= 0x39) || // 0-9
+        code === 0x2d || // -
+        code === 0x2e || // .
+        code === 0x5f || // _
+        code === 0x7e; // ~
+      out += isUnreserved ? String.fromCharCode(code) : '%' + hex.toUpperCase();
+      i += 2;
+    } else {
+      out += ch;
+    }
+  }
+  return out.replace(/\/+/g, '/');
+}
+
+/**
+ * @param {string} targetSearch
+ * @param {string} queryPrefix
+ */
+function queryMatchesRule(targetSearch, queryPrefix) {
+  if (queryPrefix.endsWith('*')) {
+    return matchLinearGlob(queryPrefix, targetSearch);
+  }
+  if (queryPrefix.endsWith('=') || queryPrefix.endsWith('&')) {
+    return targetSearch.startsWith(queryPrefix);
+  }
+  return targetSearch === queryPrefix || targetSearch.startsWith(queryPrefix + '&');
+}
+
+/**
  * Evaluates a single compiled rule against a parsed URL.
  * @param {URL} parsedUrl
  * @param {string} normalizedHost
+ * @param {string} normalizedPath
  * @param {CompiledWebUrlRule} rule
  */
-function matchesWebUrlRule(parsedUrl, normalizedHost, rule) {
+function matchesWebUrlRule(parsedUrl, normalizedHost, normalizedPath, rule) {
   if (rule.scheme && parsedUrl.protocol !== rule.scheme) return false;
   if (!hostMatchesRule(normalizedHost, rule)) return false;
-  if (rule.pathPattern !== null && !pathMatchesRule(parsedUrl.pathname, rule.pathPattern)) {
+  if (rule.pathPattern !== null && !pathMatchesRule(normalizedPath, rule.pathPattern)) {
     return false;
   }
-  if (rule.queryPrefix && !parsedUrl.search.startsWith(rule.queryPrefix)) {
+  if (rule.queryPrefix && !queryMatchesRule(parsedUrl.search, rule.queryPrefix)) {
     return false;
   }
   return true;
@@ -485,9 +537,19 @@ function checkWebUrlPolicy(rawUrl, { allowedUrls = [], blockedUrls = [] } = {}) 
     .replace(/^\[|\]$/g, '')
     .replace(/\.+$/, '')
     .toLowerCase();
+  const normalizedPath = normalizePathnameForPolicy(parsedUrl.pathname);
+  if (normalizedPath === null) {
+    return {
+      allowed: false,
+      code: blocked.length ? 'url_blocked' : 'url_not_allowed',
+      error: blocked.length
+        ? 'Links from this address are blocked on this server.'
+        : 'This server only allows web links from approved sites.',
+    };
+  }
 
   for (const rule of blocked) {
-    if (matchesWebUrlRule(parsedUrl, normalizedHost, rule)) {
+    if (matchesWebUrlRule(parsedUrl, normalizedHost, normalizedPath, rule)) {
       return {
         allowed: false,
         code: 'url_blocked',
@@ -497,7 +559,7 @@ function checkWebUrlPolicy(rawUrl, { allowedUrls = [], blockedUrls = [] } = {}) 
   }
 
   if (allowed.length) {
-    const matched = allowed.some(rule => matchesWebUrlRule(parsedUrl, normalizedHost, rule));
+    const matched = allowed.some(rule => matchesWebUrlRule(parsedUrl, normalizedHost, normalizedPath, rule));
     if (!matched) {
       return {
         allowed: false,
@@ -530,7 +592,9 @@ function isProxyTargetBlocked(target, compiledBlockedRules) {
       .replace(/^\[|\]$/g, '')
       .replace(/\.+$/, '')
       .toLowerCase();
-    return compiledBlockedRules.some(rule => matchesWebUrlRule(parsedUrl, normalizedHost, rule));
+    const normalizedPath = normalizePathnameForPolicy(parsedUrl.pathname);
+    if (normalizedPath === null) return true;
+    return compiledBlockedRules.some(rule => matchesWebUrlRule(parsedUrl, normalizedHost, normalizedPath, rule));
   }
   const normalizedHost = String(target.hostname || '')
     .trim()

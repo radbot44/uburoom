@@ -140,6 +140,66 @@ async function directoryByteSize(dir) {
   return total;
 }
 
+/**
+ * Builds the hardened single-pass `yt-dlp` CLI arguments for a web link fetch.
+ */
+function buildYtDlpArgs({ proxyUrl, maxItemBytes, maxDurationSeconds, metaFile, outTemplate, ffmpeg, url }) {
+  const proto = "[protocol~='^(?:https?|http_dash_segments|m3u8(?:_native)?)$']";
+  const formatArgs = ffmpeg
+    ? [
+        '--ffmpeg-location',
+        path.dirname(ffmpeg),
+        '--merge-output-format',
+        'mp4',
+        '--downloader-args',
+        'ffmpeg:-protocol_whitelist file,http,https,tcp,tls,crypto',
+        '--format',
+        `bv*${proto}[vcodec^=avc1]+ba${proto}[acodec^=mp4a]/b${proto}[ext=mp4]/bv*${proto}+ba${proto}/b${proto}`,
+      ]
+    : ['--format', `b${proto}[ext=mp4]/b${proto}`];
+  return [
+    '--no-config',
+    '--no-call-home',
+    '--no-update',
+    '--no-playlist',
+    '--no-cookies',
+    '--no-cookies-from-browser',
+    '--no-exec',
+    '--proxy',
+    proxyUrl,
+    '--downloader',
+    'native',
+    '--downloader',
+    'm3u8:native',
+    '--hls-prefer-native',
+    '--retries',
+    '2',
+    '--fragment-retries',
+    '2',
+    '--socket-timeout',
+    '15',
+    '--break-on-reject',
+    '--max-downloads',
+    '1',
+    '--max-filesize',
+    String(maxItemBytes),
+    '--match-filter',
+    `!is_live & live_status !=? is_upcoming & duration <=? ${maxDurationSeconds}`,
+    '--print-to-file',
+    'before_dl:%(.{id,title,extractor,extractor_key,duration,filesize,filesize_approx,is_live,live_status,_type})j',
+    metaFile,
+    '--write-subs',
+    '--sub-format',
+    'vtt',
+    '--newline',
+    ...formatArgs,
+    '-o',
+    outTemplate,
+    '--',
+    url,
+  ];
+}
+
 function createWebIngest({
   source,
   store,
@@ -412,59 +472,15 @@ function createWebIngest({
       };
 
       const outTemplate = path.join(job.stagingDir, `${job.id}.%(ext)s`);
-      const formatArgs = ffmpeg
-        ? [
-            '--ffmpeg-location',
-            path.dirname(ffmpeg),
-            '--merge-output-format',
-            'mp4',
-            '--downloader-args',
-            'ffmpeg:-protocol_whitelist file,http,https,tcp,tls,crypto',
-            '--format',
-            'bv*[protocol^=http][vcodec^=avc1]+ba[protocol^=http][acodec^=mp4a]/b[protocol^=http][ext=mp4]/bv*[protocol^=http]+ba[protocol^=http]/b[protocol^=http]',
-          ]
-        : ['--format', 'b[protocol^=http][ext=mp4]/b[protocol^=http]'];
-      const downloadArgs = [
-        '--no-config',
-        '--no-call-home',
-        '--no-update',
-        '--no-playlist',
-        '--no-cookies',
-        '--no-cookies-from-browser',
-        '--no-exec',
-        '--proxy',
-        proxy.proxyUrl,
-        '--downloader',
-        'native',
-        '--downloader',
-        'm3u8:native',
-        '--hls-prefer-native',
-        '--retries',
-        '2',
-        '--fragment-retries',
-        '2',
-        '--socket-timeout',
-        '15',
-        '--break-on-reject',
-        '--max-downloads',
-        '1',
-        '--max-filesize',
-        String(maxItemBytes),
-        '--match-filter',
-        `!is_live & live_status !=? is_upcoming & duration <=? ${maxDurationSeconds}`,
-        '--print-to-file',
-        'before_dl:%(.{id,title,extractor,extractor_key,duration,filesize,filesize_approx,is_live,live_status,_type})j',
+      const downloadArgs = buildYtDlpArgs({
+        proxyUrl: proxy.proxyUrl,
+        maxItemBytes,
+        maxDurationSeconds,
         metaFile,
-        '--write-subs',
-        '--sub-format',
-        'vtt',
-        '--newline',
-        ...formatArgs,
-        '-o',
         outTemplate,
-        '--',
-        job._runUrl,
-      ];
+        ffmpeg,
+        url: job._runUrl,
+      });
 
       const dl = await runTool(rt, yt.path, downloadArgs, {
         stagingDir: job.stagingDir,
@@ -487,14 +503,12 @@ function createWebIngest({
       tryLoadMeta();
 
       const stagedEntries = await fsp.readdir(job.stagingDir, { withFileTypes: true });
-      const mediaEntry = stagedEntries.find(
-        e =>
-          e.isFile() &&
-          !e.isSymbolicLink() &&
-          e.name.startsWith(job.id + '.') &&
-          Object.hasOwn(TYPES, path.extname(e.name).toLowerCase()),
-      );
-      if (dl.code !== 0 && !mediaEntry) {
+      const mediaEntry = stagedEntries.find(e => {
+        if (!e.isFile() || e.isSymbolicLink()) return false;
+        const entryExt = path.extname(e.name).toLowerCase();
+        return Object.hasOwn(TYPES, entryExt) && path.basename(e.name, path.extname(e.name)) === job.id;
+      });
+      if (dl.code !== 0 && dl.code !== 101) {
         const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
           maxDurationMinutes,
           meta: jobMeta,
@@ -892,6 +906,7 @@ function createWebIngest({
 
 module.exports = {
   createWebIngest,
+  buildYtDlpArgs,
   parseProgressLine,
   classifyFetchError,
   sanitizeJobTitle,

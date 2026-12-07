@@ -20,7 +20,8 @@ const {
   checkWebUrlPolicy,
   isProxyTargetBlocked,
 } = require('../server/sources/uploads/web-policy');
-const { createJobProxy } = require('../server/sources/uploads/web-containment');
+const { createJobProxy, runContainedProcess } = require('../server/sources/uploads/web-containment');
+const { buildYtDlpArgs } = require('../server/sources/uploads/web-ingest');
 const { fixture } = require('./helpers/account-app');
 
 const tls = { skip: !fs.existsSync(path.join(__dirname, '../certs/server-cert.pem')) };
@@ -785,5 +786,96 @@ test(
     assert.equal(logLines.join('\n').includes(secretToken), false, 'raw URL token must never be logged');
     const queueRows = fx.app.watch.roomState.queue.list(room.id);
     assert.equal(JSON.stringify(queueRows).includes(secretToken), false, 'raw URL token must never enter DB queue');
+  },
+);
+
+test(
+  'real yt-dlp fetches a local HLS-only (.m3u8) stream through createJobProxy using buildYtDlpArgs',
+  { skip: !findOnPath('yt-dlp') || !(findBundledTool('ffmpeg') || findOnPath('ffmpeg')) },
+  async t => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-hls-ytdlp-'));
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const hlsDir = path.join(tmpDir, 'hls');
+    const stagingDir = path.join(tmpDir, 'staging');
+    fs.mkdirSync(hlsDir, { recursive: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
+
+    const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+    const ytDlp = findOnPath('yt-dlp');
+    const mp4 = makeSyntheticMp4(tmpDir, 'hls-src.mp4', 2);
+    execFileSync(
+      ffmpeg,
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        mp4,
+        '-c',
+        'copy',
+        '-f',
+        'hls',
+        '-hls_time',
+        '1',
+        '-hls_list_size',
+        '0',
+        '-hls_segment_filename',
+        path.join(hlsDir, 'seg%d.ts'),
+        path.join(hlsDir, 'index.m3u8'),
+      ],
+      { windowsHide: true },
+    );
+
+    const server = http.createServer((req, res) => {
+      const name = path.basename(String(req.url || '/').split('?')[0]);
+      const full = path.join(hlsDir, name);
+      if (!fs.existsSync(full)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
+      });
+      fs.createReadStream(full).pipe(res);
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    t.after(() => server.close());
+    const hlsPort = server.address().port;
+
+    const proxy = await createJobProxy({
+      allowedPorts: new Set([hlsPort]),
+      allowPrivateInTest: true,
+    });
+    t.after(() => proxy.close());
+
+    const metaFile = path.join(stagingDir, 'hlsjob.meta.json');
+    const outTemplate = path.join(stagingDir, 'hlsjob.%(ext)s');
+    const args = buildYtDlpArgs({
+      proxyUrl: proxy.proxyUrl,
+      maxItemBytes: 16 * 1024 * 1024,
+      maxDurationSeconds: 60,
+      metaFile,
+      outTemplate,
+      ffmpeg,
+      url: `http://127.0.0.1:${hlsPort}/index.m3u8`,
+    });
+
+    const result = await runContainedProcess(ytDlp, args, {
+      stagingDir,
+      proxy,
+      timeoutMs: 30000,
+    });
+    // yt-dlp exits 0 or 101 (MaxDownloadsReached) once --max-downloads 1 completes.
+    assert.ok(
+      result.code === 0 || result.code === 101,
+      `yt-dlp failed (${result.code}): ${result.stderr}\n${result.stdout}`,
+    );
+    assert.ok(proxy.getRequests() >= 2, 'HLS playlist and segments must traverse createJobProxy');
+    assert.ok(fs.existsSync(metaFile), 'before_dl metadata file must be written');
+    const produced = fs.readdirSync(stagingDir).find(f => f.startsWith('hlsjob.') && !f.endsWith('.meta.json'));
+    assert.ok(produced, `expected fetched HLS video file in ${stagingDir}`);
+    assert.ok(fs.statSync(path.join(stagingDir, produced)).size > 0);
   },
 );

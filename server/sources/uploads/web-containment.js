@@ -7,6 +7,7 @@ const dns = require('node:dns');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { watchMemory } = require('../../media-tools');
+const { processMemory } = require('../../process-memory');
 const { isPublicAddress, isLocalOrReservedHostname } = require('./web-policy');
 
 const DEFAULT_ALLOWED_PORTS = new Set([80, 443]);
@@ -380,7 +381,15 @@ async function runContainedProcess(
     NO_PROXY: '',
     no_proxy: '',
     ...(process.platform === 'win32'
-      ? { SYSTEMROOT: process.env.SYSTEMROOT || 'C:\\Windows', WINDIR: process.env.WINDIR || 'C:\\Windows' }
+      ? {
+          SYSTEMROOT: process.env.SYSTEMROOT || 'C:\\Windows',
+          WINDIR: process.env.WINDIR || 'C:\\Windows',
+          SYSTEMDRIVE: process.env.SYSTEMDRIVE || 'C:',
+          PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+          USERPROFILE: stagingDir,
+          APPDATA: stagingDir,
+          LOCALAPPDATA: stagingDir,
+        }
       : {}),
   };
 
@@ -434,7 +443,7 @@ async function runContainedProcess(
     }, timeoutMs);
     timer.unref?.();
 
-    const memTimer = watchMemory(child, memoryLimit, undefined, 1000, () => settled || exited || !!failure, stop);
+    const memTimer = watchMemory(child, memoryLimit, processMemory, 1000, () => settled || exited || !!failure, stop);
 
     child.stdout?.on('data', chunk => {
       stdoutLen += chunk.length;
