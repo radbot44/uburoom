@@ -4,7 +4,7 @@
 const { UUID } = require('../../core');
 const RoomPolicy = require('../../room-policy');
 const { clientAddress } = require('../../client-address');
-const { classifyUploadUrl } = require('../../sources/uploads/web-policy');
+const { classifyUploadUrl, checkWebUrlPolicy } = require('../../sources/uploads/web-policy');
 
 function uploadIntakeRoutes({
   config,
@@ -156,6 +156,25 @@ function uploadIntakeRoutes({
           return true;
         }
         if (classified.kind === 'web') {
+          const managed = findManagedUploads();
+          const policy = checkWebUrlPolicy(classified.url, {
+            allowedUrls: managed?.sourceConfig?.webLinks?.allowedUrls,
+            blockedUrls: managed?.sourceConfig?.webLinks?.blockedUrls,
+          });
+          if (!policy.allowed) {
+            json(res, 200, {
+              kind: 'web',
+              valid: false,
+              displayDomain: classified.displayDomain,
+              code: policy.code,
+              error: policy.error,
+              canFetch: false,
+              canFetchRoom: false,
+              canFetchSaved: false,
+              unavailableReason: policy.error,
+            });
+            return true;
+          }
           json(res, 200, {
             kind: 'web',
             valid: true,

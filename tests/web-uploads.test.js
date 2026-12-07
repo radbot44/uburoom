@@ -12,7 +12,14 @@ const { randomUUID } = require('node:crypto');
 const { silentLogger } = require('../server/logger');
 const { validateSources } = require('../server/sources');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
-const { isPublicAddress, classifyUploadUrl } = require('../server/sources/uploads/web-policy');
+const {
+  isPublicAddress,
+  classifyUploadUrl,
+  validateWebUrlRules,
+  compileWebUrlRules,
+  checkWebUrlPolicy,
+  isProxyTargetBlocked,
+} = require('../server/sources/uploads/web-policy');
 const { createJobProxy } = require('../server/sources/uploads/web-containment');
 const { fixture } = require('./helpers/account-app');
 
@@ -123,6 +130,122 @@ test('classifyUploadUrl routes YouTube with no web fallthrough and rejects unsaf
   }
 });
 
+test('validateWebUrlRules and checkWebUrlPolicy enforce domains, wildcards, paths, schemes, and blocklist precedence', () => {
+  const validRules = validateWebUrlRules([
+    '  vimeo.com  ',
+    'vimeo.com',
+    '*.sub.example.com',
+    'archive.org/details',
+    'twitch.tv/*/clip/*',
+    'https://cdn.example.org/watch-party/?room=1',
+  ]);
+  assert.deepEqual(validRules, [
+    'vimeo.com',
+    '*.sub.example.com',
+    'archive.org/details',
+    'twitch.tv/*/clip/*',
+    'https://cdn.example.org/watch-party/?room=1',
+  ]);
+
+  for (const bad of [
+    [''],
+    ['example.com with spaces'],
+    ['user:pass@example.com'],
+    ['https://example.com:8443/video'],
+    ['ftp://example.com/video'],
+    ['localhost'],
+    ['127.0.0.1'],
+    ['192.168.1.10'],
+    ['*.1.1.1.1'],
+    ['foo.*.example.com'],
+    ['example.com/path#frag'],
+  ]) {
+    assert.throws(() => validateWebUrlRules(bad, 'test'), `${JSON.stringify(bad)} must be rejected`);
+  }
+  const tooMany = Array.from({ length: 257 }, (_, i) => `site${i}.example.com`);
+  assert.throws(() => validateWebUrlRules(tooMany, 'test'));
+
+  // Apex + subdomain matching without suffix spoofing
+  assert.equal(checkWebUrlPolicy('https://vimeo.com/12345', { allowedUrls: ['vimeo.com'] }).allowed, true);
+  assert.equal(checkWebUrlPolicy('https://www.vimeo.com/12345', { allowedUrls: ['vimeo.com'] }).allowed, true);
+  const spoof = checkWebUrlPolicy('https://evilvimeo.com/12345', { allowedUrls: ['vimeo.com'] });
+  assert.equal(spoof.allowed, false);
+  assert.equal(spoof.code, 'url_not_allowed');
+
+  // Subdomain-only rule (*.sub.example.com)
+  assert.equal(
+    checkWebUrlPolicy('https://a.sub.example.com/clip.mp4', { allowedUrls: ['*.sub.example.com'] }).allowed,
+    true,
+  );
+  assert.equal(
+    checkWebUrlPolicy('https://sub.example.com/clip.mp4', { allowedUrls: ['*.sub.example.com'] }).allowed,
+    false,
+  );
+
+  // Path-prefix segment boundaries
+  assert.equal(
+    checkWebUrlPolicy('https://archive.org/details/clip', { allowedUrls: ['archive.org/details'] }).allowed,
+    true,
+  );
+  assert.equal(
+    checkWebUrlPolicy('https://archive.org/details', { allowedUrls: ['archive.org/details'] }).allowed,
+    true,
+  );
+  assert.equal(
+    checkWebUrlPolicy('https://archive.org/details2/clip', { allowedUrls: ['archive.org/details'] }).allowed,
+    false,
+  );
+
+  // Linear wildcard path globs
+  assert.equal(
+    checkWebUrlPolicy('https://www.twitch.tv/streamer/clip/CoolClip123', {
+      allowedUrls: ['twitch.tv/*/clip/*'],
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    checkWebUrlPolicy('https://www.twitch.tv/streamer/videos/123', {
+      allowedUrls: ['twitch.tv/*/clip/*'],
+    }).allowed,
+    false,
+  );
+
+  // Scheme-pinned URL + query prefix
+  assert.equal(
+    checkWebUrlPolicy('https://cdn.example.org/watch-party/a.mp4?room=1&hd=1', {
+      allowedUrls: ['https://cdn.example.org/watch-party/?room=1'],
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    checkWebUrlPolicy('http://cdn.example.org/watch-party/a.mp4?room=1', {
+      allowedUrls: ['https://cdn.example.org/watch-party/?room=1'],
+    }).allowed,
+    false,
+  );
+  assert.equal(
+    checkWebUrlPolicy('https://cdn.example.org/watch-party/a.mp4?room=2', {
+      allowedUrls: ['https://cdn.example.org/watch-party/?room=1'],
+    }).allowed,
+    false,
+  );
+
+  // blocked_urls overrides allowed_urls
+  const blockedWins = checkWebUrlPolicy('https://archive.org/details/spam/video.mp4', {
+    allowedUrls: ['archive.org'],
+    blockedUrls: ['archive.org/details/spam'],
+  });
+  assert.equal(blockedWins.allowed, false);
+  assert.equal(blockedWins.code, 'url_blocked');
+  assert.equal(
+    checkWebUrlPolicy('https://archive.org/details/good/video.mp4', {
+      allowedUrls: ['archive.org'],
+      blockedUrls: ['archive.org/details/spam'],
+    }).allowed,
+    true,
+  );
+});
+
 test('createJobProxy enforces Basic auth, blocked ports, private IPs, DNS rebinding, and byte ceilings', async t => {
   const upstream = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'video/mp4' });
@@ -208,17 +331,92 @@ test('createJobProxy enforces Basic auth, blocked ports, private IPs, DNS rebind
     req.end();
   });
   assert.match(limitReason, /byte limit/i);
+
+  // Verify createJobProxy blocks 302 redirects and CONNECT tunnels to blocked_urls while allowing CDN fetches
+  const redirectUpstream = http.createServer((req, res) => {
+    if (req.url === '/redir-banned') {
+      res.writeHead(302, { Location: `http://banned.example.org:${upPort}/clip.mp4` });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'video/mp4' });
+    res.end(Buffer.from('ok-cdn'));
+  });
+  await new Promise(r => redirectUpstream.listen(0, '127.0.0.1', r));
+  t.after(() => redirectUpstream.close());
+  const redirPort = redirectUpstream.address().port;
+
+  const compiledBlocked = compileWebUrlRules(['banned.example.org']);
+  const policyProxy = await createJobProxy({
+    allowedPorts: new Set([upPort, redirPort, 443]),
+    allowPrivateInTest: true,
+    lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+    isBlockedTarget: target => isProxyTargetBlocked(target, compiledBlocked),
+  });
+  t.after(() => policyProxy.close());
+
+  const reqPolicyProxy = targetUrl =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: policyProxy.port,
+          method: 'GET',
+          path: targetUrl,
+          headers: {
+            'Proxy-Authorization': 'Basic ' + Buffer.from('uburoom:' + policyProxy.secret).toString('base64'),
+          },
+        },
+        res => {
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString() }));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+  // Allowed CDN domain passes
+  const cdnOk = await reqPolicyProxy(`http://cdn-assets.other.org:${redirPort}/seg.ts`);
+  assert.equal(cdnOk.status, 200);
+  assert.equal(cdnOk.body, 'ok-cdn');
+
+  // 302 redirect into blocked_urls domain is rejected with 403
+  const redirBlocked = await reqPolicyProxy(`http://approved.example.org:${redirPort}/redir-banned`);
+  assert.equal(redirBlocked.status, 403);
+  assert.equal(policyProxy.getBlockedReason(), 'Blocked by server URL policy');
+
+  // CONNECT tunnel to blocked_urls domain is rejected with 403
+  const connectStatus = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: policyProxy.port,
+      method: 'CONNECT',
+      path: 'sub.banned.example.org:443',
+      headers: {
+        'Proxy-Authorization': 'Basic ' + Buffer.from('uburoom:' + policyProxy.secret).toString('base64'),
+      },
+    });
+    req.on('connect', (res, socket) => {
+      socket.destroy();
+      resolve(res.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(connectStatus, 403);
 });
 
-test('web link intake fails closed with 503 when OS containment is unavailable', tls, async t => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-web-failclosed-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
-  const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
-  const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
-  const fx = await fixture(
-    t,
-    undefined,
-    {
+test(
+  'web link intake is available cross-platform without bwrap and enforces allowed_urls/blocked_urls',
+  tls,
+  async t => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-web-policy-'));
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+    const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
+    const fx = await fixture(t, undefined, {
       ffmpegPath: ffmpeg,
       ffprobePath: ffprobe,
       ytDlpPath: process.execPath,
@@ -230,41 +428,83 @@ test('web link intake fails closed with 503 when OS containment is unavailable',
             type: 'uploads',
             files: { allow: 'members' },
             library: { allow: 'members' },
-            web_links: { enabled: true, allow: 'members', max_item_mb: 128, max_duration_minutes: 10 },
+            web_links: {
+              enabled: true,
+              allow: 'members',
+              max_item_mb: 128,
+              max_duration_minutes: 10,
+              allowed_urls: ['vimeo.com', 'archive.org'],
+              blocked_urls: ['archive.org/details/spam'],
+            },
           },
         ],
         { base: tmpDir, platform: process.platform, dataDirectory: tmpDir },
       ),
-    },
-    {
-      webFetchRuntime: {
-        available: false,
-        mode: 'none',
-        reason: 'Containment unavailable in test host',
-      },
-    },
-  );
-  const host = fx.browser();
-  await host.discord('host');
-  const room = (await host.post('/api/watch/rooms', { name: 'Fail Closed Room' })).body;
+    });
+    const host = fx.browser();
+    await host.discord('host');
+    const room = (await host.post('/api/watch/rooms', { name: 'Policy Room' })).body;
 
-  const intake = await host.request('/api/watch/uploads/intake?roomId=' + encodeURIComponent(room.id));
-  assert.equal(intake.status, 200);
-  assert.equal(intake.body.webLinks.enabled, true);
-  assert.equal(intake.body.webLinks.available, false);
-  assert.equal(intake.body.webLinks.canFetch, false);
+    // Cross-platform availability without bwrap (no webFetchRuntime override needed)
+    const intake = await host.request('/api/watch/uploads/intake?roomId=' + encodeURIComponent(room.id));
+    assert.equal(intake.status, 200);
+    assert.equal(intake.body.webLinks.enabled, true);
+    assert.equal(intake.body.webLinks.available, true);
+    assert.equal(intake.body.webLinks.canFetch, true);
 
-  const start = await host.post('/api/watch/uploads/web/start', {
-    url: 'https://cdn.example.org/secret-path/clip.mp4',
-    scope: 'room',
-    roomId: room.id,
-  });
-  assert.equal(start.status, 503);
-  assert.equal(JSON.stringify(start.body).includes('secret-path'), false);
-});
+    // Classify approved domain -> valid & canFetch
+    const okClassify = await host.post('/api/watch/uploads/classify', {
+      url: 'https://www.vimeo.com/123456',
+      roomId: room.id,
+    });
+    assert.equal(okClassify.status, 200);
+    assert.equal(okClassify.body.kind, 'web');
+    assert.equal(okClassify.body.valid, true);
+    assert.equal(okClassify.body.canFetch, true);
+
+    // Classify non-whitelisted URL -> disabled with clear reason and zero raw URL leak
+    const notAllowedClassify = await host.post('/api/watch/uploads/classify', {
+      url: 'https://other.example.org/secret-path/clip.mp4?token=TOPSECRET',
+      roomId: room.id,
+    });
+    assert.equal(notAllowedClassify.status, 200);
+    assert.equal(notAllowedClassify.body.kind, 'web');
+    assert.equal(notAllowedClassify.body.valid, false);
+    assert.equal(notAllowedClassify.body.canFetch, false);
+    assert.equal(notAllowedClassify.body.code, 'url_not_allowed');
+    assert.equal(JSON.stringify(notAllowedClassify.body).includes('TOPSECRET'), false);
+
+    // Classify blacklisted path under allowed domain -> blocked wins
+    const blockedClassify = await host.post('/api/watch/uploads/classify', {
+      url: 'https://archive.org/details/spam/secret.mp4?token=TOPSECRET',
+      roomId: room.id,
+    });
+    assert.equal(blockedClassify.status, 200);
+    assert.equal(blockedClassify.body.valid, false);
+    assert.equal(blockedClassify.body.code, 'url_blocked');
+    assert.equal(JSON.stringify(blockedClassify.body).includes('TOPSECRET'), false);
+
+    // Start rejects blacklisted and non-whitelisted URLs with 403 and zero raw URL leak
+    const startBlocked = await host.post('/api/watch/uploads/web/start', {
+      url: 'https://archive.org/details/spam/secret.mp4?token=TOPSECRET',
+      scope: 'room',
+      roomId: room.id,
+    });
+    assert.equal(startBlocked.status, 403);
+    assert.equal(JSON.stringify(startBlocked.body).includes('TOPSECRET'), false);
+
+    const startNotAllowed = await host.post('/api/watch/uploads/web/start', {
+      url: 'https://other.example.org/secret-path/clip.mp4?token=TOPSECRET',
+      scope: 'room',
+      roomId: room.id,
+    });
+    assert.equal(startNotAllowed.status, 403);
+    assert.equal(JSON.stringify(startNotAllowed.body).includes('TOPSECRET'), false);
+  },
+);
 
 test(
-  'webIngest end-to-end via webFetchRuntime: VTT sidecar, queue lifecycle, zero URL leaks, cancel & room close',
+  'webIngest single-pass end-to-end: before_dl metadata, VTT sidecar, match-filter & ffprobe duration, zero URL leaks, cancel',
   tls,
   async t => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-web-ingest-'));
@@ -276,7 +516,8 @@ test(
     const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
     const logLines = [];
 
-    let mode = 'success'; // 'success' | 'hang' | 'auth-error' | 'reject-title'
+    let mode = 'success'; // 'success' | 'hang' | 'auth-error' | 'live-reject' | 'duration-reject' | 'unknown-duration'
+    let lastArgs = [];
     const appLogs = {
       ...silentLogger,
       child: tag => ({
@@ -313,27 +554,32 @@ test(
         logger: appLogs,
         webFetchRuntime: {
           available: true,
-          mode: 'test-runtime',
           allowPrivateInTest: false,
           lookup: async () => [{ address: '93.184.216.34', family: 4 }],
           ytDlpPath: process.execPath,
           runner: async (_binPath, args, { stagingDir, signal, onStdoutLine }) => {
+            lastArgs = args;
             const outIdx = args.indexOf('-o');
             const template = outIdx >= 0 ? args[outIdx + 1] : path.join(stagingDir, 'job.%(ext)s');
             const prefix = template.replace('.%(ext)s', '');
-            if (args.includes('--dump-single-json') || args.includes('-J')) {
-              if (mode === 'auth-error') {
-                return { code: 1, stdout: '', stderr: 'HTTP Error 401: Private video - sign in to watch' };
-              }
+            const printIdx = args.indexOf('--print-to-file');
+            const metaFile = printIdx >= 0 ? args[printIdx + 2] : '';
+
+            if (mode === 'auth-error') {
+              return { code: 1, stdout: '', stderr: 'HTTP Error 401: Private video - sign in to watch' };
+            }
+            if (mode === 'live-reject') {
               return {
-                code: 0,
-                stdout: JSON.stringify({
-                  id: 'vid1',
-                  title: 'Fetched Fixture Clip',
-                  duration: 2,
-                  filesize_approx: sampleBytes.length,
-                  is_live: false,
-                }),
+                code: 101,
+                stdout:
+                  '[download] vid_live does not pass filter (!is_live & live_status !=? is_upcoming), skipping ..',
+                stderr: '',
+              };
+            }
+            if (mode === 'duration-reject') {
+              return {
+                code: 101,
+                stdout: '[download] vid_long does not pass filter (duration <=? 600), skipping ..',
                 stderr: '',
               };
             }
@@ -351,9 +597,24 @@ test(
               });
               return { code: 1, stdout: '', stderr: 'Aborted' };
             }
-            onStdoutLine?.(`uburoom-progress|${Math.floor(sampleBytes.length / 2)}|${sampleBytes.length}`);
+            if (metaFile && mode === 'success') {
+              fs.writeFileSync(
+                metaFile,
+                JSON.stringify({
+                  id: 'vid1',
+                  title: 'Fetched Fixture Clip',
+                  extractor_key: 'Generic',
+                  duration: 2,
+                  filesize_approx: sampleBytes.length,
+                  is_live: false,
+                }) + '\n',
+              );
+            }
+            onStdoutLine?.('[download]  50.0% of 1.00MiB at 500.00KiB/s ETA 00:01');
             fs.writeFileSync(`${prefix}.mp4`, sampleBytes);
-            fs.writeFileSync(`${prefix}.en.vtt`, 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world\n');
+            if (mode === 'success') {
+              fs.writeFileSync(`${prefix}.en.vtt`, 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello world\n');
+            }
             return { code: 0, stdout: '', stderr: '' };
           },
         },
@@ -384,18 +645,30 @@ test(
     assert.equal(otherIntake.status, 200);
     assert.equal(otherIntake.body.jobs.length, 0);
 
-    // Wait for job completion
-    const deadline = Date.now() + 5000;
-    let readyJob;
-    while (Date.now() < deadline) {
-      const cur = await host.request('/api/watch/uploads/intake?roomId=' + encodeURIComponent(room.id));
-      readyJob = cur.body.jobs.find(j => j.jobId === jobId);
-      if (readyJob && (readyJob.status === 'ready' || readyJob.status === 'failed')) break;
-      await new Promise(r => setTimeout(r, 30));
-    }
-    assert.equal(readyJob?.status, 'ready', JSON.stringify(readyJob));
+    const waitForJob = async id => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const cur = await host.request('/api/watch/uploads/intake?roomId=' + encodeURIComponent(room.id));
+        const found = cur.body.jobs.find(j => j.jobId === id);
+        if (found && (found.status === 'ready' || found.status === 'failed')) return found;
+        await new Promise(r => setTimeout(r, 25));
+      }
+      return null;
+    };
 
-    // Verify room upload item has originType='web', displayDomain, WebVTT track, and NO raw URL anywhere
+    const readyJob = await waitForJob(jobId);
+    assert.equal(readyJob?.status, 'ready', JSON.stringify(readyJob));
+    assert.equal(readyJob?.title, 'Fetched Fixture Clip');
+
+    // Verify single-pass hardened yt-dlp CLI arguments
+    assert.ok(lastArgs.includes('--proxy'));
+    assert.ok(lastArgs.includes('--break-on-reject'));
+    assert.ok(lastArgs.includes('--match-filter'));
+    assert.ok(lastArgs.includes('--print-to-file'));
+    assert.ok(lastArgs.includes('m3u8:native'));
+    assert.equal(lastArgs.includes('--dump-single-json'), false);
+
+    // Verify room upload item has originType='web', displayDomain, extractor, WebVTT track, and NO raw URL anywhere
     const hostCookie = [...host.jar].map(([k, v]) => `${k}=${v}`).join('; ');
     const uploadsList = await new Promise((resolve, reject) => {
       const req = https.request(
@@ -430,7 +703,43 @@ test(
     assert.equal(locatedSub.type, 'text/vtt; charset=utf-8');
     assert.match(fs.readFileSync(locatedSub.file, 'utf8'), /^WEBVTT/);
 
-    // Auth error in preflight maps safely and never exposes raw URL or token
+    // --match-filter live rejection maps to live_unsupported
+    mode = 'live-reject';
+    const liveFail = await host.post('/api/watch/uploads/web/start', {
+      url: 'https://live.example.org/stream',
+      scope: 'room',
+      roomId: room.id,
+    });
+    assert.equal(liveFail.status, 202);
+    assert.equal((await waitForJob(liveFail.body.job.jobId))?.errorCode, 'live_unsupported');
+
+    // --match-filter duration rejection maps to duration_exceeded
+    mode = 'duration-reject';
+    const durFail = await host.post('/api/watch/uploads/web/start', {
+      url: 'https://long.example.org/movie.mp4',
+      scope: 'room',
+      roomId: room.id,
+    });
+    assert.equal(durFail.status, 202);
+    assert.equal((await waitForJob(durFail.body.job.jobId))?.errorCode, 'duration_exceeded');
+
+    // Direct .mp4 with unknown pre-download duration is caught by ffprobe when over limit
+    mode = 'unknown-duration';
+    const origMaxMin = uploadSrc.sourceConfig.webLinks.maxDurationMinutes;
+    uploadSrc.sourceConfig.webLinks.maxDurationMinutes = 0.01; // 0.6s < 2s synthetic mp4
+    try {
+      const probeDurFail = await host.post('/api/watch/uploads/web/start', {
+        url: 'https://direct.example.org/clip.mp4',
+        scope: 'room',
+        roomId: room.id,
+      });
+      assert.equal(probeDurFail.status, 202);
+      assert.equal((await waitForJob(probeDurFail.body.job.jobId))?.errorCode, 'duration_exceeded');
+    } finally {
+      uploadSrc.sourceConfig.webLinks.maxDurationMinutes = origMaxMin;
+    }
+
+    // Auth error maps safely and never exposes raw URL or token
     mode = 'auth-error';
     const authFail = await host.post('/api/watch/uploads/web/start', {
       url: `https://private.example.org/secret?token=${secretToken}`,
@@ -438,14 +747,7 @@ test(
       roomId: room.id,
     });
     assert.equal(authFail.status, 202);
-    let failedJob;
-    const fDead = Date.now() + 3000;
-    while (Date.now() < fDead) {
-      const cur = await host.request('/api/watch/uploads/intake?roomId=' + encodeURIComponent(room.id));
-      failedJob = cur.body.jobs.find(j => j.jobId === authFail.body.job.jobId);
-      if (failedJob?.status === 'failed') break;
-      await new Promise(r => setTimeout(r, 25));
-    }
+    const failedJob = await waitForJob(authFail.body.job.jobId);
     assert.equal(failedJob?.errorCode, 'auth_required');
     assert.equal(JSON.stringify(failedJob).includes(secretToken), false);
 

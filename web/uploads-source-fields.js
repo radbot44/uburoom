@@ -29,6 +29,18 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     control.value = value;
     return control;
   };
+  const textarea = (label, value, properties = {}) =>
+    Object.assign(node('textarea', field(label), '', inputClass), {
+      value: Array.isArray(value) ? value.join('\n') : String(value || ''),
+      rows: 3,
+      spellcheck: false,
+      ...properties,
+    });
+  const parseUrlList = raw =>
+    String(raw || '')
+      .split(/[\r\n,]+/)
+      .map(entry => entry.trim())
+      .filter(Boolean);
   const checkbox = (label, checked) => {
     const wrapper = node('label', host, '', 'form-checkbox');
     const control = Object.assign(node('input', wrapper), { type: 'checkbox', checked });
@@ -67,10 +79,7 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     ],
     settings.library?.delete_policy || 'uploader_or_admin',
   );
-  const webEnabled = checkbox(
-    'Allow public web video links (requires containment)',
-    settings.web_links?.enabled ?? false,
-  );
+  const webEnabled = checkbox('Allow public web video links', settings.web_links?.enabled ?? false);
   const webTier = select('Who can fetch web links', tiers, settings.web_links?.allow || 'trusted');
   const webSize = input('Max web item size (MiB)', 'number', settings.web_links?.max_item_mb ?? 1024, {
     min: '1',
@@ -81,6 +90,12 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     min: '1',
     max: '1440',
     required: true,
+  });
+  const webAllowedUrls = textarea('Allowed URLs or domains', settings.web_links?.allowed_urls, {
+    placeholder: 'Any public site when blank (e.g. vimeo.com, clips.twitch.tv)',
+  });
+  const webBlockedUrls = textarea('Blocked URLs or domains', settings.web_links?.blocked_urls, {
+    placeholder: 'None (e.g. tiktok.com, example.com/ads/)',
   });
   return () => ({
     directory: directory.value.trim(),
@@ -93,6 +108,8 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
       allow: webTier.value,
       max_item_mb: webSize.valueAsNumber,
       max_duration_minutes: webDuration.valueAsNumber,
+      allowed_urls: parseUrlList(webAllowedUrls.value),
+      blocked_urls: parseUrlList(webBlockedUrls.value),
     },
   });
 }

@@ -469,10 +469,24 @@ test('Uploads web_links settings validate quota, round-trip, and reorder sources
   });
   assert.equal(badQuota.status, 400);
 
-  // Valid configure + add persists web_links to config.yaml
+  // Reject invalid web_links URL policy rules
+  const badUrlRule = await f.step(flow, 'configure', {
+    max_total_gb: 5,
+    web_links: { enabled: true, allowed_urls: ['http://127.0.0.1/private'] },
+  });
+  assert.equal(badUrlRule.status, 400);
+
+  // Valid configure + add persists web_links (including allowed_urls and blocked_urls) to config.yaml
   const okStep = await f.step(flow, 'configure', {
     max_total_gb: 5,
-    web_links: { enabled: true, allow: 'admins', max_item_mb: 512, max_duration_minutes: 25 },
+    web_links: {
+      enabled: true,
+      allow: 'admins',
+      max_item_mb: 512,
+      max_duration_minutes: 25,
+      allowed_urls: ['vimeo.com', 'clips.twitch.tv'],
+      blocked_urls: ['example.com/ads/'],
+    },
   });
   assert.equal(okStep.status, 200);
   const added = await f.call('/api/operator/sources', { revision, action: 'add', flow, name: 'Uploads' });
@@ -483,6 +497,8 @@ test('Uploads web_links settings validate quota, round-trip, and reorder sources
     allow: 'admins',
     max_item_mb: 512,
     max_duration_minutes: 25,
+    allowed_urls: ['vimeo.com', 'clips.twitch.tv'],
+    blocked_urls: ['example.com/ads/'],
   });
 
   // Update toggles web_links off while preserving other settings
@@ -490,10 +506,20 @@ test('Uploads web_links settings validate quota, round-trip, and reorder sources
     revision: added.body.revision,
     action: 'update',
     id: 'uploads',
-    settings: { web_links: { enabled: false, allow: 'trusted', max_item_mb: 1024, max_duration_minutes: 60 } },
+    settings: {
+      web_links: {
+        enabled: false,
+        allow: 'trusted',
+        max_item_mb: 1024,
+        max_duration_minutes: 60,
+        allowed_urls: [],
+        blocked_urls: ['tiktok.com'],
+      },
+    },
   });
   assert.equal(updated.status, 200);
   assert.equal(f.read().sources.find(s => s.id === 'uploads').web_links.enabled, false);
+  assert.deepEqual(f.read().sources.find(s => s.id === 'uploads').web_links.blocked_urls, ['tiktok.com']);
 
   // Invalid reorder payloads (missing/duplicate/unknown ids) are refused; valid reorder swaps order.
   const nextRevision = updated.body.revision;

@@ -14,8 +14,8 @@ const {
   probeUploadedVideo,
   renameWithRetry,
 } = require('../../upload-session');
-const { classifyUploadUrl } = require('./web-policy');
-const { detectContainmentSupport, createJobProxy, runContainedProcess } = require('./web-containment');
+const { classifyUploadUrl, checkWebUrlPolicy, compileWebUrlRules, isProxyTargetBlocked } = require('./web-policy');
+const { createJobProxy, runContainedProcess } = require('./web-containment');
 
 const MAX_CONCURRENT = 2;
 const MAX_BACKLOG = 4;
@@ -25,7 +25,6 @@ const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const RECENT_TTL_MS = 30 * 60 * 1000;
 const MAX_RECENT = 50;
 const JOB_TIMEOUT_MS = 10 * 60 * 1000;
-const PREFLIGHT_TIMEOUT_MS = 30 * 1000;
 
 function sanitizeExtractor(raw) {
   const clean = String(raw || '')
@@ -62,14 +61,21 @@ function parseProgressLine(line) {
   return null;
 }
 
-function classifyFetchError(err, stderr, proxy) {
+function classifyFetchError(err, output, proxy, { maxDurationMinutes = 60, meta = null } = {}) {
   if (err?.name === 'AbortError' || err?.errorCode === 'cancelled') {
     return { errorCode: 'cancelled', errorMessage: 'Fetch cancelled.' };
   }
   if (err?.errorCode && err?.safeMessage) {
     return { errorCode: err.errorCode, errorMessage: err.safeMessage };
   }
-  if (proxy?.getBlockedReason?.() || err?.errorCode === 'network_blocked') {
+  const blockedReason = proxy?.getBlockedReason?.() || '';
+  if (blockedReason === 'Blocked by server URL policy' || err?.errorCode === 'url_blocked') {
+    return {
+      errorCode: 'url_blocked',
+      errorMessage: 'Links from this address are blocked on this server.',
+    };
+  }
+  if (blockedReason || err?.errorCode === 'network_blocked') {
     return {
       errorCode: 'network_blocked',
       errorMessage: 'Destination address is not allowed by server network policy.',
@@ -81,12 +87,28 @@ function classifyFetchError(err, stderr, proxy) {
   if (err?.errorCode === 'timeout') {
     return { errorCode: 'timeout', errorMessage: 'Timed out while fetching this link.' };
   }
-  const text = String(stderr || '');
+  if (meta?.is_live || meta?.live_status === 'is_live' || meta?.live_status === 'is_upcoming') {
+    return { errorCode: 'live_unsupported', errorMessage: 'Live streams and upcoming premieres are not supported.' };
+  }
+  const metaDuration = Number(meta?.duration || 0);
+  if (Number.isFinite(metaDuration) && metaDuration > maxDurationMinutes * 60) {
+    return {
+      errorCode: 'duration_exceeded',
+      errorMessage: `Video exceeds the ${maxDurationMinutes}-minute maximum duration.`,
+    };
+  }
+  const text = String(output || '');
+  if (/does not pass filter.*(?:!is_live|live_status)|live event|is live|premiere|will begin/i.test(text)) {
+    return { errorCode: 'live_unsupported', errorMessage: 'Live streams and upcoming premieres are not supported.' };
+  }
+  if (/does not pass filter.*duration/i.test(text)) {
+    return {
+      errorCode: 'duration_exceeded',
+      errorMessage: `Video exceeds the ${maxDurationMinutes}-minute maximum duration.`,
+    };
+  }
   if (/unsupported url|no suitable|unable to extract/i.test(text)) {
     return { errorCode: 'unsupported_url', errorMessage: 'No supported video was found at that link.' };
-  }
-  if (/live event|is live|premiere|will begin/i.test(text)) {
-    return { errorCode: 'live_unsupported', errorMessage: 'Live streams and upcoming premieres are not supported.' };
   }
   if (/sign in|login|private video|cookies|authentication|http error 40[13]/i.test(text)) {
     return { errorCode: 'auth_required', errorMessage: 'Only public, unauthenticated videos can be fetched.' };
@@ -140,11 +162,10 @@ function createWebIngest({
   let runningCount = 0;
   let closed = false;
 
-  const containmentInfo = () =>
+  const runtimeInfo = () =>
     webFetchRuntime
       ? {
           available: webFetchRuntime.available !== false,
-          mode: webFetchRuntime.mode || 'test-local',
           reason: webFetchRuntime.reason || '',
           ytDlpPath: webFetchRuntime.ytDlpPath || '',
           lookup: webFetchRuntime.lookup,
@@ -152,10 +173,18 @@ function createWebIngest({
           allowedPorts: webFetchRuntime.allowedPorts,
           runner: webFetchRuntime.runner,
         }
-      : detectContainmentSupport();
+      : {
+          available: true,
+          reason: '',
+          ytDlpPath: '',
+          lookup: undefined,
+          allowPrivateInTest: false,
+          allowedPorts: undefined,
+          runner: undefined,
+        };
 
   const resolveYtDlp = () => {
-    const rt = containmentInfo();
+    const rt = runtimeInfo();
     if (rt.ytDlpPath) return { ok: true, path: rt.ytDlpPath };
     if (ytdlpManager) return ytdlpManager.resolve();
     const onPath = findOnPath('yt-dlp') || '';
@@ -175,16 +204,16 @@ function createWebIngest({
   }
 
   function availability(actor, tier, roomId) {
-    const ct = containmentInfo();
+    const rt = runtimeInfo();
     const yt = resolveYtDlp();
     const enabled = Boolean(source.webLinks?.enabled);
     const hasProbe = Boolean(pipeline?.av1?.ffprobe);
-    const available = enabled && ct.available && yt.ok && hasProbe;
+    const available = enabled && rt.available && yt.ok && hasProbe;
     const canRoom = Boolean(roomId && canFetch(tier, 'room', actor));
     const canSaved = canFetch(tier, 'saved', actor);
     let unavailableReason = '';
     if (!enabled) unavailableReason = 'Web link fetching is disabled on this server.';
-    else if (!ct.available) unavailableReason = ct.reason || 'Web link containment is unavailable on this host.';
+    else if (!rt.available) unavailableReason = rt.reason || 'Web link fetching is unavailable on this host.';
     else if (!yt.ok) unavailableReason = 'yt-dlp is not installed on this server.';
     else if (!hasProbe) unavailableReason = 'FFprobe is required to verify fetched videos.';
     else if (!canRoom && !canSaved) unavailableReason = 'Your account is not permitted to fetch web links here.';
@@ -269,16 +298,20 @@ function createWebIngest({
   }
 
   async function executeJob(job) {
-    const ct = containmentInfo();
+    const rt = runtimeInfo();
     const yt = resolveYtDlp();
     const ffmpeg = resolveFfmpeg();
     const maxItemBytes = source.webLinks.maxItemBytes;
-    const maxDurationSeconds = source.webLinks.maxDurationMinutes * 60;
+    const maxDurationMinutes = source.webLinks.maxDurationMinutes;
+    const maxDurationSeconds = maxDurationMinutes * 60;
+    const compiledBlockedRules = compileWebUrlRules(source.webLinks?.blockedUrls);
     const releaseJobLease = ytdlpManager?.acquireJob?.();
     let proxy = null;
     let diskTimer = null;
     let movedMedia = '';
     const movedSubs = [];
+    let jobMeta = null;
+    let metaRead = false;
 
     const failJob = (errorCode, errorMessage) => {
       job.status = 'failed';
@@ -291,10 +324,10 @@ function createWebIngest({
 
     try {
       if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-      if (!ct.available) {
-        throw Object.assign(new Error(ct.reason || 'Containment unavailable'), {
-          errorCode: 'containment_unavailable',
-          safeMessage: ct.reason || 'Web link containment is unavailable on this host.',
+      if (!rt.available) {
+        throw Object.assign(new Error(rt.reason || 'Web link fetching unavailable'), {
+          errorCode: 'fetch_unavailable',
+          safeMessage: rt.reason || 'Web link fetching is unavailable on this host.',
         });
       }
       if (!yt.ok || !yt.path) {
@@ -306,9 +339,10 @@ function createWebIngest({
 
       proxy = await createJobProxy({
         maxBytes: Math.floor(maxItemBytes * 1.35) + 8 * 1024 * 1024,
-        lookup: ct.lookup,
-        allowPrivateInTest: ct.allowPrivateInTest,
-        allowedPorts: ct.allowedPorts,
+        lookup: rt.lookup,
+        allowPrivateInTest: rt.allowPrivateInTest,
+        allowedPorts: rt.allowedPorts,
+        isBlockedTarget: target => isProxyTargetBlocked(target, compiledBlockedRules),
         onLimitExceeded: () => {
           job.abortReason ||= {
             errorCode: 'file_too_large',
@@ -316,88 +350,23 @@ function createWebIngest({
           };
           job.controller.abort();
         },
-        onBlocked: () => {
-          job.abortReason ||= {
-            errorCode: 'network_blocked',
-            safeMessage: 'Destination address is not allowed by server network policy.',
-          };
+        onBlocked: reason => {
+          if (reason === 'Blocked by server URL policy') {
+            job.abortReason ||= {
+              errorCode: 'url_blocked',
+              safeMessage: 'Links from this address are blocked on this server.',
+            };
+          } else {
+            job.abortReason ||= {
+              errorCode: 'network_blocked',
+              safeMessage: 'Destination address is not allowed by server network policy.',
+            };
+          }
           job.controller.abort();
         },
       });
 
-      const baseArgs = [
-        '--no-config',
-        '--no-call-home',
-        '--no-update',
-        '--no-playlist',
-        '--no-cookies',
-        '--no-cookies-from-browser',
-        '--no-exec',
-      ];
-
-      // 1. Advisory metadata preflight
-      job.phase = 'Checking link…';
-      const preflight = await runTool(
-        ct,
-        yt.path,
-        [...baseArgs, '--dump-single-json', '--skip-download', '--', job._runUrl],
-        {
-          stagingDir: job.stagingDir,
-          mode: ct.mode,
-          proxy,
-          timeoutMs: PREFLIGHT_TIMEOUT_MS,
-          signal: job.controller.signal,
-        },
-      );
-      if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-      if (preflight.code !== 0) {
-        const mapped = classifyFetchError(job.abortReason || null, preflight.stderr, proxy);
-        throw Object.assign(new Error(mapped.errorMessage), {
-          errorCode: mapped.errorCode,
-          safeMessage: mapped.errorMessage,
-        });
-      }
-      let meta;
-      try {
-        meta = JSON.parse(preflight.stdout || '{}');
-      } catch {
-        throw Object.assign(new Error('Invalid metadata'), {
-          errorCode: 'unsupported_url',
-          safeMessage: 'Could not read video information from that link.',
-        });
-      }
-      if (meta?._type === 'playlist' || Array.isArray(meta?.entries)) {
-        throw Object.assign(new Error('Playlists are not supported'), {
-          errorCode: 'playlist_unsupported',
-          safeMessage: 'Playlists are not supported for web links. Paste a single video link instead.',
-        });
-      }
-      if (meta?.is_live || meta?.live_status === 'is_live' || meta?.live_status === 'is_upcoming') {
-        throw Object.assign(new Error('Live streams are not supported'), {
-          errorCode: 'live_unsupported',
-          safeMessage: 'Live streams and upcoming premieres are not supported.',
-        });
-      }
-      const approxDuration = Number(meta?.duration || 0);
-      if (Number.isFinite(approxDuration) && approxDuration > maxDurationSeconds) {
-        throw Object.assign(new Error('Duration limit exceeded'), {
-          errorCode: 'duration_exceeded',
-          safeMessage: `Video exceeds the ${source.webLinks.maxDurationMinutes}-minute maximum duration.`,
-        });
-      }
-      const approxSize = Number(meta?.filesize || meta?.filesize_approx || 0);
-      if (Number.isFinite(approxSize) && approxSize > maxItemBytes) {
-        throw Object.assign(new Error('File size limit exceeded'), {
-          errorCode: 'file_too_large',
-          safeMessage: 'Video exceeds the maximum web link file size.',
-        });
-      }
-      if (!job.customTitle && meta?.title) {
-        job.title = sanitizeJobTitle(meta.title, job.title);
-      }
-      job.extractor = sanitizeExtractor(meta?.extractor_key || meta?.extractor);
-
-      // 2. Contained download into per-job staging directory
+      // 1. Single-pass hardened yt-dlp download into per-job staging directory
       job.status = 'fetching';
       job.phase = 'Fetching…';
       void job.publishQueue?.('fetching', { progress: null })?.catch(() => {});
@@ -420,6 +389,28 @@ function createWebIngest({
       }, 500);
       diskTimer.unref?.();
 
+      const metaFile = path.join(job.stagingDir, `${job.id}.meta.json`);
+      const tryLoadMeta = () => {
+        if (metaRead) return jobMeta;
+        try {
+          const raw = fs.readFileSync(metaFile, 'utf8');
+          const firstLine = raw.split(/\r?\n/).find(l => l.trim().startsWith('{'));
+          if (!firstLine) return null;
+          const parsed = JSON.parse(firstLine);
+          metaRead = true;
+          jobMeta = parsed;
+          if (!job.customTitle && parsed?.title) {
+            job.title = sanitizeJobTitle(parsed.title, job.title);
+          }
+          if (parsed?.extractor_key || parsed?.extractor) {
+            job.extractor = sanitizeExtractor(parsed.extractor_key || parsed.extractor);
+          }
+          return parsed;
+        } catch {
+          return null;
+        }
+      };
+
       const outTemplate = path.join(job.stagingDir, `${job.id}.%(ext)s`);
       const formatArgs = ffmpeg
         ? [
@@ -427,14 +418,26 @@ function createWebIngest({
             path.dirname(ffmpeg),
             '--merge-output-format',
             'mp4',
+            '--downloader-args',
+            'ffmpeg:-protocol_whitelist file,http,https,tcp,tls,crypto',
             '--format',
-            'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]/bv*+ba/b',
+            'bv*[protocol^=http][vcodec^=avc1]+ba[protocol^=http][acodec^=mp4a]/b[protocol^=http][ext=mp4]/bv*[protocol^=http]+ba[protocol^=http]/b[protocol^=http]',
           ]
-        : ['--format', 'b[ext=mp4]/b'];
+        : ['--format', 'b[protocol^=http][ext=mp4]/b[protocol^=http]'];
       const downloadArgs = [
-        ...baseArgs,
+        '--no-config',
+        '--no-call-home',
+        '--no-update',
+        '--no-playlist',
+        '--no-cookies',
+        '--no-cookies-from-browser',
+        '--no-exec',
+        '--proxy',
+        proxy.proxyUrl,
         '--downloader',
         'native',
+        '--downloader',
+        'm3u8:native',
         '--hls-prefer-native',
         '--retries',
         '2',
@@ -442,10 +445,16 @@ function createWebIngest({
         '2',
         '--socket-timeout',
         '15',
+        '--break-on-reject',
         '--max-downloads',
         '1',
         '--max-filesize',
         String(maxItemBytes),
+        '--match-filter',
+        `!is_live & live_status !=? is_upcoming & duration <=? ${maxDurationSeconds}`,
+        '--print-to-file',
+        'before_dl:%(.{id,title,extractor,extractor_key,duration,filesize,filesize_approx,is_live,live_status,_type})j',
+        metaFile,
         '--write-subs',
         '--sub-format',
         'vtt',
@@ -457,15 +466,15 @@ function createWebIngest({
         job._runUrl,
       ];
 
-      const dl = await runTool(ct, yt.path, downloadArgs, {
+      const dl = await runTool(rt, yt.path, downloadArgs, {
         stagingDir: job.stagingDir,
-        mode: ct.mode,
         proxy,
         timeoutMs: JOB_TIMEOUT_MS,
         signal: job.controller.signal,
         onStdoutLine: line => {
           const parsed = parseProgressLine(line);
           if (!parsed || job.status !== 'fetching' || job.canceled) return;
+          if (!metaRead) tryLoadMeta();
           if (parsed.percent !== null) job.progress = parsed.percent;
           if (parsed.bytes !== null) job.bytesDownloaded = parsed.bytes;
           void job.publishQueue?.('fetching', { progress: job.progress })?.catch(() => {});
@@ -475,6 +484,7 @@ function createWebIngest({
       diskTimer = null;
 
       if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+      tryLoadMeta();
 
       const stagedEntries = await fsp.readdir(job.stagingDir, { withFileTypes: true });
       const mediaEntry = stagedEntries.find(
@@ -485,13 +495,26 @@ function createWebIngest({
           Object.hasOwn(TYPES, path.extname(e.name).toLowerCase()),
       );
       if (dl.code !== 0 && !mediaEntry) {
-        const mapped = classifyFetchError(job.abortReason || null, dl.stderr, proxy);
+        const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
+          maxDurationMinutes,
+          meta: jobMeta,
+        });
         throw Object.assign(new Error(mapped.errorMessage), {
           errorCode: mapped.errorCode,
           safeMessage: mapped.errorMessage,
         });
       }
       if (!mediaEntry) {
+        const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
+          maxDurationMinutes,
+          meta: jobMeta,
+        });
+        if (mapped.errorCode !== 'fetch_failed') {
+          throw Object.assign(new Error(mapped.errorMessage), {
+            errorCode: mapped.errorCode,
+            safeMessage: mapped.errorMessage,
+          });
+        }
         throw Object.assign(new Error('No supported video file produced'), {
           errorCode: 'unsupported_url',
           safeMessage: 'The fetched link did not produce a supported video file.',
@@ -686,7 +709,10 @@ function createWebIngest({
       for (const subPath of movedSubs) {
         await fsp.rm(subPath, { force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
       }
-      const mapped = classifyFetchError(job.abortReason || error, '', proxy);
+      const mapped = classifyFetchError(job.abortReason || error, '', proxy, {
+        maxDurationMinutes,
+        meta: jobMeta,
+      });
       failJob(mapped.errorCode, mapped.errorMessage);
       inProgress.delete(job.id);
       recordRecent(job);
@@ -704,8 +730,8 @@ function createWebIngest({
   async function startJob({ actor, tier, url, scope, roomId, title, verifyAuth }) {
     if (closed) throw failure('Server is shutting down.', 503);
     const chosenScope = scope === 'room' ? 'room' : 'saved';
-    const ct = containmentInfo();
-    if (!ct.available) throw failure(ct.reason || 'Web link fetching is unavailable on this host.', 503);
+    const rt = runtimeInfo();
+    if (!rt.available) throw failure(rt.reason || 'Web link fetching is unavailable on this host.', 503);
     if (!source.webLinks?.enabled) throw failure('Web link fetching is disabled on this server.', 404);
     if (!canFetch(tier, chosenScope, actor)) {
       throw failure('You do not have permission to fetch web links into this destination.', 403);
@@ -714,6 +740,13 @@ function createWebIngest({
     const classified = classifyUploadUrl(url);
     if (classified.kind !== 'web' || !classified.valid) {
       throw failure(classified.error || 'Paste a valid public video link.', 400);
+    }
+    const policy = checkWebUrlPolicy(classified.url, {
+      allowedUrls: source.webLinks.allowedUrls,
+      blockedUrls: source.webLinks.blockedUrls,
+    });
+    if (!policy.allowed) {
+      throw failure(policy.error, 403);
     }
     const yt = resolveYtDlp();
     if (!yt.ok || !yt.path) throw failure('yt-dlp is not available on this server.', 503);

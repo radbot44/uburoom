@@ -5,7 +5,7 @@
 # Put IDs, secrets, and Windows paths (C:\tools\ffmpeg.exe) in single quotes.
 # Relative paths are relative to this YAML file.
 
-# Config schema v2zm
+# Config schema v2zn
 
 ##################################
 # NEVER SHARE THE SECTION BELOW! #
@@ -33,7 +33,7 @@ sources: []
 #    files: {enabled: true, allow: trusted, max_file_mb: 4096} # Limit in MiB.
 #    room: {enabled: true, expire_hours: 24}
 #    library: {enabled: true, allow: trusted, delete_policy: uploader_or_admin}
-#    web_links: {enabled: false, allow: trusted, max_item_mb: 1024, max_duration_minutes: 60}
+#    web_links: {enabled: false, allow: trusted, max_item_mb: 1024, max_duration_minutes: 60, allowed_urls: [], blocked_urls: []}
 #  - id: 'living-room'
 #    type: 'plex'
 #    name: '' # Optional; blank uses the name the server reports.

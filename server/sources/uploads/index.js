@@ -6,7 +6,7 @@ const { constants } = require('node:fs');
 const { TIERS } = require('../../room-policy');
 const { findOnPath } = require('../../media-tools');
 const { LIBRARY, managedUploads } = require('./provider');
-const { detectContainmentSupport } = require('./web-containment');
+const { validateWebUrlRules } = require('./web-policy');
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -35,7 +35,7 @@ function validate(settings, { id, base, dataDirectory }) {
   const room = mapping(settings.room, ['enabled', 'expire_hours'], 'room');
   const webLinks = mapping(
     settings.web_links,
-    ['enabled', 'allow', 'max_item_mb', 'max_duration_minutes'],
+    ['enabled', 'allow', 'max_item_mb', 'max_duration_minutes', 'allowed_urls', 'blocked_urls'],
     'web_links',
   );
   const expireHours = room.expire_hours === undefined ? 24 : room.expire_hours;
@@ -60,6 +60,14 @@ function validate(settings, { id, base, dataDirectory }) {
     throw error('max_total_gb must cover the file limit and be at most 10000 GiB');
   if (webLinksEnabled && maxTotalGb * GIB < maxItemMb * MIB)
     throw error('max_total_gb must cover web_links.max_item_mb');
+  let allowedUrls;
+  let blockedUrls;
+  try {
+    allowedUrls = validateWebUrlRules(webLinks.allowed_urls, 'web_links.allowed_urls');
+    blockedUrls = validateWebUrlRules(webLinks.blocked_urls, 'web_links.blocked_urls');
+  } catch (err) {
+    throw error(err.message);
+  }
   return {
     directorySetting: configuredPath.trim(),
     directory: configuredPath.trim() ? path.resolve(base, configuredPath.trim()) : path.join(dataDirectory, 'uploads'),
@@ -85,6 +93,8 @@ function validate(settings, { id, base, dataDirectory }) {
       allow: choice(webLinks.allow, 'trusted', TIERS, 'web_links.allow'),
       maxItemBytes: maxItemMb * MIB,
       maxDurationMinutes,
+      allowedUrls,
+      blockedUrls,
     },
   };
 }
@@ -178,16 +188,6 @@ async function check(entry, { ffprobe, ytdlpManager, connectionOnly } = {}) {
         : ytInfo.error || 'yt-dlp is required when Uploads web_links is enabled',
       ...(!ytInfo.ok ? { remediation: 'Install managed yt-dlp in Server Settings or set tools.yt_dlp.' } : {}),
     });
-    const containment = detectContainmentSupport();
-    checks.push({
-      category: 'Sources',
-      name: 'Uploads web link containment',
-      status: containment.available ? 'pass' : 'fail',
-      message: containment.available ? 'Linux network and filesystem containment ready (bwrap)' : containment.reason,
-      ...(!containment.available
-        ? { remediation: 'Disable web_links on unsupported hosts, or run on Linux with bubblewrap (bwrap).' }
-        : {}),
-    });
   }
   return checks;
 }
@@ -231,6 +231,8 @@ const setup = {
         allow: entry.webLinks.allow,
         max_item_mb: entry.webLinks.maxItemBytes / MIB,
         max_duration_minutes: entry.webLinks.maxDurationMinutes,
+        allowed_urls: entry.webLinks.allowedUrls,
+        blocked_urls: entry.webLinks.blockedUrls,
       },
     },
   }),

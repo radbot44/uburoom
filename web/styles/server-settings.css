@@ -166,7 +166,7 @@
   .server-settings-field > span {
     font-weight: 500;
   }
-  .server-settings-dialog :is(input[type='number'], select) {
+  .server-settings-dialog :is(input[type='number'], select, textarea) {
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
@@ -177,6 +177,10 @@
     background: var(--elevated);
     color: var(--text);
     font: inherit;
+  }
+  .server-settings-dialog textarea {
+    min-height: 76px;
+    resize: vertical;
   }
   .server-settings-field:has(.button-group) {
     grid-column: 1/-1;

@@ -5,7 +5,10 @@ const net = require('node:net');
 const { parseYouTubeUrl } = require('../youtube/urls');
 
 const MAX_URL_LENGTH = 2048;
+const MAX_URL_RULES = 256;
+const MAX_RULE_LENGTH = 512;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const WHITESPACE = /\s/;
 const YOUTUBE_HOST = /(?:^|\.)(?:youtube(?:-nocookie)?\.com|youtu\.be)$/i;
 
 function ipv4ToInt(ip) {
@@ -208,9 +211,353 @@ function classifyUploadUrl(rawUrl) {
   };
 }
 
+/**
+ * Linear-time glob matcher supporting `*` (zero or more characters) with zero regex backtracking.
+ * @param {string} pattern
+ * @param {string} text
+ */
+function matchLinearGlob(pattern, text) {
+  let pi = 0;
+  let ti = 0;
+  let starPi = -1;
+  let starTi = 0;
+  while (ti < text.length) {
+    if (pi < pattern.length && pattern[pi] === '*') {
+      starPi = pi++;
+      starTi = ti;
+    } else if (pi < pattern.length && pattern[pi] === text[ti]) {
+      pi++;
+      ti++;
+    } else if (starPi >= 0) {
+      pi = starPi + 1;
+      ti = ++starTi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.length && pattern[pi] === '*') pi++;
+  return pi === pattern.length;
+}
+
+/**
+ * @typedef {{
+ *   raw: string,
+ *   scheme: 'http:' | 'https:' | null,
+ *   host: string,
+ *   subdomainsOnly: boolean,
+ *   pathPattern: string | null,
+ *   queryPrefix: string,
+ * }} CompiledWebUrlRule
+ */
+
+/**
+ * Parses and validates a single operator URL allow/block rule.
+ * Returns `{ ok: true, rule }` or `{ ok: false, error }`.
+ * @param {unknown} rawRule
+ * @returns {{ ok: boolean, rule?: CompiledWebUrlRule, error?: string }}
+ */
+function parseWebUrlRule(rawRule) {
+  if (typeof rawRule !== 'string') {
+    return { ok: false, error: 'URL rules must be strings.' };
+  }
+  const raw = rawRule.trim();
+  if (!raw || raw.length > MAX_RULE_LENGTH) {
+    return { ok: false, error: `Each URL rule must be 1 to ${MAX_RULE_LENGTH} characters.` };
+  }
+  if (CONTROL_CHARS.test(raw) || WHITESPACE.test(raw)) {
+    return { ok: false, error: 'URL rules cannot contain spaces or control characters.' };
+  }
+  if (raw.includes('#')) {
+    return { ok: false, error: 'URL rules cannot include # fragments.' };
+  }
+
+  /** @type {'http:' | 'https:' | null} */
+  let scheme = null;
+  let rest = raw;
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(raw);
+  if (schemeMatch) {
+    const lowered = schemeMatch[1].toLowerCase();
+    if (lowered !== 'http' && lowered !== 'https') {
+      return { ok: false, error: 'URL rules may only use http:// or https://.' };
+    }
+    scheme = lowered === 'https' ? 'https:' : 'http:';
+    rest = raw.slice(schemeMatch[0].length);
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:\/|\?|$))/.test(raw)) {
+    return { ok: false, error: 'URL rules may only use http:// or https://.' };
+  }
+
+  if (!rest || rest.startsWith('/') || rest.startsWith('?')) {
+    return { ok: false, error: 'URL rules must include a domain or host.' };
+  }
+
+  const slashIdx = rest.indexOf('/');
+  const queryIdx = rest.indexOf('?');
+  const authorityEnd =
+    slashIdx >= 0 && queryIdx >= 0
+      ? Math.min(slashIdx, queryIdx)
+      : slashIdx >= 0
+        ? slashIdx
+        : queryIdx >= 0
+          ? queryIdx
+          : rest.length;
+  let authority = rest.slice(0, authorityEnd);
+  const pathAndQuery = rest.slice(authorityEnd);
+
+  if (authority.includes('@')) {
+    return { ok: false, error: 'URL rules cannot include embedded usernames or passwords.' };
+  }
+
+  let subdomainsOnly = false;
+  if (authority.startsWith('*.')) {
+    subdomainsOnly = true;
+    authority = authority.slice(2);
+  }
+  if (!authority || authority.includes('*')) {
+    return { ok: false, error: 'Wildcards in hosts are only supported as a leading "*." subdomain prefix.' };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(`${scheme || 'https:'}//${authority}${pathAndQuery}`);
+  } catch {
+    return { ok: false, error: `Invalid URL rule: "${raw}".` };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'URL rules cannot include embedded usernames or passwords.' };
+  }
+  if (parsed.port) {
+    const validPort =
+      scheme === 'https:'
+        ? parsed.port === '443'
+        : scheme === 'http:'
+          ? parsed.port === '80'
+          : parsed.port === '80' || parsed.port === '443';
+    if (!validPort) {
+      return { ok: false, error: 'URL rules cannot specify custom network ports.' };
+    }
+  }
+
+  const host = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '')
+    .toLowerCase();
+  if (!host || host.includes('*')) {
+    return { ok: false, error: `Invalid host in URL rule: "${raw}".` };
+  }
+  const ipKind = net.isIP(host);
+  if (ipKind) {
+    if (subdomainsOnly) {
+      return { ok: false, error: 'Subdomain wildcards cannot be used with IP addresses.' };
+    }
+    if (!isPublicAddress(host)) {
+      return { ok: false, error: 'Local or private network addresses are not allowed in URL rules.' };
+    }
+  } else if (isLocalOrReservedHostname(host)) {
+    return { ok: false, error: 'Local or reserved hostnames are not allowed in URL rules.' };
+  }
+
+  const queryPrefix = parsed.search || '';
+  const hasExplicitPath = pathAndQuery.startsWith('/') && parsed.pathname !== '/';
+  /** @type {string | null} */
+  let pathPattern = null;
+  if (hasExplicitPath || queryPrefix) {
+    pathPattern = parsed.pathname.replace(/\*+/g, '*');
+  }
+
+  return {
+    ok: true,
+    rule: {
+      raw,
+      scheme,
+      host,
+      subdomainsOnly,
+      pathPattern,
+      queryPrefix,
+    },
+  };
+}
+
+/**
+ * Validates and deduplicates an operator URL rule list.
+ * @param {unknown} rawList
+ * @param {string} [label]
+ * @returns {string[]}
+ */
+function validateWebUrlRules(rawList, label = 'URL rules') {
+  if (rawList === undefined) return [];
+  if (!Array.isArray(rawList)) {
+    throw new Error(`${label} must be a list of URLs or domains`);
+  }
+  const seen = new Set();
+  /** @type {string[]} */
+  const out = [];
+  for (const item of rawList) {
+    const parsed = parseWebUrlRule(item);
+    if (!parsed.ok) throw new Error(`${label}: ${parsed.error}`);
+    if (seen.has(parsed.rule.raw)) continue;
+    seen.add(parsed.rule.raw);
+    out.push(parsed.rule.raw);
+    if (out.length > MAX_URL_RULES) {
+      throw new Error(`${label} may contain at most ${MAX_URL_RULES} entries`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Compiles a list of rule strings into structured rules (silently ignoring invalid entries if any).
+ * @param {readonly string[] | undefined} list
+ * @returns {CompiledWebUrlRule[]}
+ */
+function compileWebUrlRules(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  /** @type {CompiledWebUrlRule[]} */
+  const compiled = [];
+  for (const raw of list) {
+    const res = parseWebUrlRule(raw);
+    if (res.ok) compiled.push(res.rule);
+  }
+  return compiled;
+}
+
+/**
+ * @param {string} host
+ * @param {CompiledWebUrlRule} rule
+ */
+function hostMatchesRule(host, rule) {
+  if (rule.subdomainsOnly) {
+    return host.endsWith('.' + rule.host);
+  }
+  return host === rule.host || host.endsWith('.' + rule.host);
+}
+
+/**
+ * @param {string} targetPath
+ * @param {string} pathPattern
+ */
+function pathMatchesRule(targetPath, pathPattern) {
+  if (pathPattern.endsWith('*')) {
+    return matchLinearGlob(pathPattern, targetPath);
+  }
+  if (pathPattern.endsWith('/')) {
+    return matchLinearGlob(pathPattern, targetPath) || matchLinearGlob(pathPattern + '*', targetPath);
+  }
+  return matchLinearGlob(pathPattern, targetPath) || matchLinearGlob(pathPattern + '/*', targetPath);
+}
+
+/**
+ * Evaluates a single compiled rule against a parsed URL.
+ * @param {URL} parsedUrl
+ * @param {string} normalizedHost
+ * @param {CompiledWebUrlRule} rule
+ */
+function matchesWebUrlRule(parsedUrl, normalizedHost, rule) {
+  if (rule.scheme && parsedUrl.protocol !== rule.scheme) return false;
+  if (!hostMatchesRule(normalizedHost, rule)) return false;
+  if (rule.pathPattern !== null && !pathMatchesRule(parsedUrl.pathname, rule.pathPattern)) {
+    return false;
+  }
+  if (rule.queryPrefix && !parsedUrl.search.startsWith(rule.queryPrefix)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Evaluates operator `blocked_urls` (first) and `allowed_urls` (second) against a classified web URL.
+ * @param {string} rawUrl
+ * @param {{ allowedUrls?: readonly string[], blockedUrls?: readonly string[] }} [policy]
+ * @returns {{ allowed: boolean, code?: 'url_blocked' | 'url_not_allowed', error?: string }}
+ */
+function checkWebUrlPolicy(rawUrl, { allowedUrls = [], blockedUrls = [] } = {}) {
+  const blocked = compileWebUrlRules(blockedUrls);
+  const allowed = compileWebUrlRules(allowedUrls);
+  if (!blocked.length && !allowed.length) return { allowed: true };
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return { allowed: false, code: 'url_not_allowed', error: 'This server only allows web links from approved sites.' };
+  }
+  const normalizedHost = parsedUrl.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '')
+    .toLowerCase();
+
+  for (const rule of blocked) {
+    if (matchesWebUrlRule(parsedUrl, normalizedHost, rule)) {
+      return {
+        allowed: false,
+        code: 'url_blocked',
+        error: 'Links from this address are blocked on this server.',
+      };
+    }
+  }
+
+  if (allowed.length) {
+    const matched = allowed.some(rule => matchesWebUrlRule(parsedUrl, normalizedHost, rule));
+    if (!matched) {
+      return {
+        allowed: false,
+        code: 'url_not_allowed',
+        error: 'This server only allows web links from approved sites.',
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Proxy-level check against compiled `blocked_urls` rules.
+ * - For `CONNECT` tunnels (`url` omitted), checks host-only rules (`pathPattern === null && !queryPrefix`).
+ * - For plain HTTP requests and 3xx redirects (`url` provided), checks all rules against the full URL.
+ * @param {{ protocol?: string, hostname?: string, url?: string }} target
+ * @param {readonly CompiledWebUrlRule[]} compiledBlockedRules
+ */
+function isProxyTargetBlocked(target, compiledBlockedRules) {
+  if (!compiledBlockedRules?.length) return false;
+  if (target.url) {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(target.url);
+    } catch {
+      return false;
+    }
+    const normalizedHost = parsedUrl.hostname
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.+$/, '')
+      .toLowerCase();
+    return compiledBlockedRules.some(rule => matchesWebUrlRule(parsedUrl, normalizedHost, rule));
+  }
+  const normalizedHost = String(target.hostname || '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '')
+    .toLowerCase();
+  if (!normalizedHost) return false;
+  const protocol = target.protocol || '';
+  return compiledBlockedRules.some(
+    rule =>
+      rule.pathPattern === null &&
+      !rule.queryPrefix &&
+      (!rule.scheme || !protocol || rule.scheme === protocol) &&
+      hostMatchesRule(normalizedHost, rule),
+  );
+}
+
 module.exports = {
   MAX_URL_LENGTH,
+  MAX_URL_RULES,
+  MAX_RULE_LENGTH,
   isPublicAddress,
   isLocalOrReservedHostname,
   classifyUploadUrl,
+  parseWebUrlRule,
+  validateWebUrlRules,
+  compileWebUrlRules,
+  checkWebUrlPolicy,
+  isProxyTargetBlocked,
 };

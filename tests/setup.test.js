@@ -835,7 +835,7 @@ test('doctor checks yt-dlp and containment according to source requirements', as
     });
     assert.equal(ytEmbed.find(c => c.name === 'yt-dlp binary')?.status, 'pass');
 
-    // Uploads with web_links enabled checks yt-dlp and containment
+    // Uploads with web_links enabled checks yt-dlp and does not require Linux bwrap containment
     const webCfg = {
       dataDirectory: dir,
       ffmpegPath: ffmpeg,
@@ -848,12 +848,10 @@ test('doctor checks yt-dlp and containment according to source requirements', as
     };
     const webSrcChecks = await checkSources(webCfg);
     assert.equal(webSrcChecks.find(c => c.name.startsWith('Uploads web link yt-dlp'))?.status, 'fail');
-    const containCheck = webSrcChecks.find(c => c.name.startsWith('Uploads web link containment'));
-    assert.ok(containCheck);
-    assert.ok(
-      process.platform === 'linux'
-        ? containCheck.status === 'pass' || containCheck.status === 'warn'
-        : containCheck.status === 'fail',
+    assert.equal(
+      webSrcChecks.some(c => c.name.startsWith('Uploads web link containment')),
+      false,
+      'cross-platform web_links must not report Linux bwrap containment check',
     );
   } finally {
     YtDlpManager.prototype.resolve = origResolve;

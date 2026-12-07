@@ -1,58 +1,15 @@
 // @ts-check
 'use strict';
 
-const fs = require('node:fs');
-const fsp = fs.promises;
 const net = require('node:net');
 const http = require('node:http');
 const dns = require('node:dns');
-const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { watchMemory } = require('../../media-tools');
 const { isPublicAddress, isLocalOrReservedHostname } = require('./web-policy');
 
 const DEFAULT_ALLOWED_PORTS = new Set([80, 443]);
-let cachedContainment = null;
-
-function detectContainmentSupport({ platform = process.platform, forceRefresh = false } = {}) {
-  if (!forceRefresh && cachedContainment && cachedContainment.platform === platform) {
-    return cachedContainment.result;
-  }
-  let result;
-  if (platform !== 'linux') {
-    result = {
-      available: false,
-      mode: 'none',
-      reason: 'Server-side web link fetching requires Linux OS network/filesystem containment (bwrap).',
-    };
-  } else {
-    try {
-      const check = spawnSync(
-        'bwrap',
-        ['--unshare-net', '--unshare-pid', '--die-with-parent', '--ro-bind', '/', '/', 'true'],
-        { windowsHide: true, timeout: 4000, stdio: 'ignore' },
-      );
-      if (check.status === 0) {
-        result = { available: true, mode: 'bwrap-netns', reason: '' };
-      } else {
-        result = {
-          available: false,
-          mode: 'none',
-          reason: 'bubblewrap (bwrap) cannot create network namespaces on this host.',
-        };
-      }
-    } catch {
-      result = {
-        available: false,
-        mode: 'none',
-        reason: 'bubblewrap (bwrap) is not installed on this host.',
-      };
-    }
-  }
-  cachedContainment = { platform, result };
-  return result;
-}
 
 /**
  * Resolves a host with `{ all: true }` and picks the first address only if EVERY returned address
@@ -92,15 +49,16 @@ async function resolveValidatedHost(hostname, { lookup = dns.promises.lookup, al
 }
 
 /**
- * Ephemeral local validating HTTP/CONNECT proxy for one contained web-fetch job.
- * Enforces proxy secret, approved ports, public-only IP validation on every request/hop,
- * direct IP dialing (anti-DNS-rebinding), request count cap, and live byte ceiling.
+ * Ephemeral local validating HTTP/CONNECT proxy for one web-fetch job.
+ * Enforces proxy secret, operator URL blocklist, approved ports, public-only IP validation
+ * on every request/hop, direct IP dialing (anti-DNS-rebinding), request count cap, and live byte ceiling.
  * @param {{
  *   maxBytes?: number,
  *   maxRequests?: number,
  *   lookup?: typeof dns.promises.lookup,
  *   allowPrivateInTest?: boolean,
  *   allowedPorts?: Set<number>,
+ *   isBlockedTarget?: (target: { protocol: string, hostname: string, url?: string }) => boolean,
  *   onLimitExceeded?: (reason: string) => void,
  *   onBlocked?: (reason: string) => void,
  * }} [options]
@@ -111,6 +69,7 @@ async function createJobProxy({
   lookup = dns.promises.lookup,
   allowPrivateInTest = false,
   allowedPorts = DEFAULT_ALLOWED_PORTS,
+  isBlockedTarget = undefined,
   onLimitExceeded = undefined,
   onBlocked = undefined,
 } = {}) {
@@ -196,6 +155,13 @@ async function createJobProxy({
       res.end();
       return;
     }
+    if (isBlockedTarget?.({ protocol: parsed.protocol, hostname: parsed.hostname, url: parsed.toString() })) {
+      blockedReason = 'Blocked by server URL policy';
+      onBlocked?.(blockedReason);
+      res.writeHead(403);
+      res.end();
+      return;
+    }
     let target;
     try {
       target = await resolveValidatedHost(parsed.hostname, { lookup, allowPrivateInTest });
@@ -222,7 +188,7 @@ async function createJobProxy({
         headers: cleanHeaders,
       },
       upRes => {
-        // Also inspect 3xx Location headers to reject immediate private redirect targets early.
+        // Also inspect 3xx Location headers to reject private or policy-blocked redirect targets early.
         const loc = upRes.headers.location;
         if (loc && upRes.statusCode && upRes.statusCode >= 300 && upRes.statusCode < 400) {
           try {
@@ -230,6 +196,16 @@ async function createJobProxy({
             const nextPort = nextUrl.port ? Number(nextUrl.port) : nextUrl.protocol === 'https:' ? 443 : 80;
             if (!['http:', 'https:'].includes(nextUrl.protocol) || !allowedPorts.has(nextPort)) {
               blockedReason = 'Blocked redirect target';
+              onBlocked?.(blockedReason);
+              upstream.destroy();
+              res.writeHead(403);
+              res.end();
+              return;
+            }
+            if (
+              isBlockedTarget?.({ protocol: nextUrl.protocol, hostname: nextUrl.hostname, url: nextUrl.toString() })
+            ) {
+              blockedReason = 'Blocked by server URL policy';
               onBlocked?.(blockedReason);
               upstream.destroy();
               res.writeHead(403);
@@ -283,6 +259,14 @@ async function createJobProxy({
     const port = Number(rawTarget.slice(lastColon + 1));
     if (!Number.isInteger(port) || !allowedPorts.has(port)) {
       blockedReason = 'Blocked destination port';
+      onBlocked?.(blockedReason);
+      clientSocket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      clientSocket.destroy();
+      return;
+    }
+    const protocol = port === 80 ? 'http:' : 'https:';
+    if (isBlockedTarget?.({ protocol, hostname })) {
+      blockedReason = 'Blocked by server URL policy';
       onBlocked?.(blockedReason);
       clientSocket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       clientSocket.destroy();
@@ -361,15 +345,14 @@ function killProcessTree(child) {
 }
 
 /**
- * Executes a child process inside the configured containment boundary (Linux `bwrap-netns` with
- * a Unix-socket relay to the host-side validating proxy, or an explicit JS-only test runtime).
+ * Executes a child process with a scrubbed per-job staging environment and proxy isolation
+ * across Windows, macOS, Linux, and unprivileged containers.
  */
 async function runContainedProcess(
   binPath,
   args,
   {
     stagingDir,
-    mode = 'bwrap-netns',
     proxy,
     timeoutMs = 120000,
     memoryLimit = 1024 * 1024 * 1024,
@@ -383,17 +366,7 @@ async function runContainedProcess(
   if (signal?.aborted) {
     throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
   }
-  if (mode !== 'bwrap-netns' && mode !== 'test-local') {
-    throw Object.assign(new Error('Containment runtime is unavailable'), {
-      status: 503,
-      errorCode: 'containment_unavailable',
-    });
-  }
 
-  let relayServer = null;
-  let relaySockPath = '';
-  let spawnBin = binPath;
-  let spawnArgs = args;
   const cleanPath = process.env.PATH || (process.platform === 'win32' ? '' : '/usr/local/bin:/usr/bin:/bin');
   /** @type {Record<string, string>} */
   const childEnv = {
@@ -411,7 +384,7 @@ async function runContainedProcess(
       : {}),
   };
 
-  if (proxy && mode === 'test-local') {
+  if (proxy) {
     childEnv.HTTP_PROXY = proxy.proxyUrl;
     childEnv.HTTPS_PROXY = proxy.proxyUrl;
     childEnv.ALL_PROXY = proxy.proxyUrl;
@@ -420,209 +393,104 @@ async function runContainedProcess(
     childEnv.all_proxy = proxy.proxyUrl;
   }
 
-  if (mode === 'bwrap-netns') {
-    if (!proxy) {
-      throw Object.assign(new Error('Validating proxy is required for contained execution'), { status: 500 });
-    }
-    relaySockPath = path.join(stagingDir, '.proxy.sock');
-    relayServer = net.createServer(unixSocket => {
-      const upstream = net.connect(proxy.port, '127.0.0.1');
-      unixSocket.pipe(upstream);
-      upstream.pipe(unixSocket);
-      unixSocket.on('error', () => upstream.destroy());
-      upstream.on('error', () => unixSocket.destroy());
-    });
-    await new Promise((resolve, reject) => {
-      relayServer.once('error', reject);
-      relayServer.listen(relaySockPath, () => {
-        relayServer.off('error', reject);
-        resolve(undefined);
-      });
+  return await new Promise((resolve, reject) => {
+    const child = spawn(binPath, args, {
+      cwd: stagingDir,
+      env: childEnv,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
-    // Inside the unshared network namespace, run a minimal Node TCP-to-Unix relay so the
-    // contained tool connects via 127.0.0.1 inside the netns without any host network route.
-    const relayScript = `
-      const net = require('node:net');
-      const { spawn } = require('node:child_process');
-      const [sockPath, authSecret, bin, ...rest] = process.argv.slice(1);
-      const srv = net.createServer(client => {
-        const up = net.connect(sockPath);
-        client.pipe(up);
-        up.pipe(client);
-        client.on('error', () => up.destroy());
-        up.on('error', () => client.destroy());
-      });
-      srv.listen(0, '127.0.0.1', () => {
-        const port = srv.address().port;
-        const pUrl = 'http://uburoom:' + authSecret + '@127.0.0.1:' + port;
-        const child = spawn(bin, rest, {
-          stdio: 'inherit',
-          env: {
-            ...process.env,
-            HTTP_PROXY: pUrl,
-            HTTPS_PROXY: pUrl,
-            ALL_PROXY: pUrl,
-            http_proxy: pUrl,
-            https_proxy: pUrl,
-            all_proxy: pUrl,
-            NO_PROXY: '',
-            no_proxy: '',
-          },
-        });
-        const fwd = sig => { try { child.kill(sig); } catch {} };
-        process.on('SIGTERM', () => fwd('SIGTERM'));
-        process.on('SIGINT', () => fwd('SIGINT'));
-        child.on('close', code => {
-          srv.close();
-          process.exit(code ?? 1);
-        });
-      });
-    `;
+    const stdoutChunks = [];
+    let stdoutLen = 0;
+    let stdoutLineBuf = '';
+    const stderrChunks = [];
+    let stderrLen = 0;
+    let stderrLineBuf = '';
+    let settled = false;
+    let exited = false;
+    let failure = null;
 
-    const roBinds = [];
-    for (const sysDir of ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc/ssl', '/etc/ca-certificates']) {
-      if (fs.existsSync(sysDir)) roBinds.push('--ro-bind', sysDir, sysDir);
-    }
-    const extraDirs = new Set([path.dirname(binPath), path.dirname(process.execPath)]);
-    for (const dir of extraDirs) {
-      if (dir && !['/usr/bin', '/bin', '/usr/local/bin'].includes(dir) && fs.existsSync(dir)) {
-        roBinds.push('--ro-bind', dir, dir);
+    const finish = (err, result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(memTimer);
+      signal?.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(result);
+    };
+
+    const stop = err => {
+      failure ||= err;
+      killProcessTree(child);
+    };
+    const onAbort = () => stop(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      stop(Object.assign(new Error('Web fetch timed out'), { status: 504, errorCode: 'timeout' }));
+    }, timeoutMs);
+    timer.unref?.();
+
+    const memTimer = watchMemory(child, memoryLimit, undefined, 1000, () => settled || exited || !!failure, stop);
+
+    child.stdout?.on('data', chunk => {
+      stdoutLen += chunk.length;
+      if (stdoutLen > maxStdoutBytes) {
+        stop(Object.assign(new Error('Process output exceeded limit'), { status: 502 }));
+        return;
       }
-    }
+      stdoutChunks.push(chunk);
+      if (onStdoutLine) {
+        stdoutLineBuf += chunk.toString('utf8');
+        const lines = stdoutLineBuf.split(/\r?\n/);
+        stdoutLineBuf = lines.pop() || '';
+        for (const line of lines) onStdoutLine(line);
+      }
+    });
 
-    spawnBin = 'bwrap';
-    spawnArgs = [
-      '--unshare-net',
-      '--unshare-pid',
-      '--die-with-parent',
-      '--new-session',
-      '--proc',
-      '/proc',
-      '--dev',
-      '/dev',
-      '--tmpfs',
-      '/tmp',
-      ...roBinds,
-      '--bind',
-      stagingDir,
-      stagingDir,
-      '--chdir',
-      stagingDir,
-      process.execPath,
-      '-e',
-      relayScript,
-      relaySockPath,
-      proxy.secret,
-      binPath,
-      ...args,
-    ];
-  }
+    child.stderr?.on('data', chunk => {
+      if (stderrLen < maxStderrBytes) {
+        const room = maxStderrBytes - stderrLen;
+        const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+        stderrChunks.push(slice);
+        stderrLen += slice.length;
+      }
+      if (onStderrLine) {
+        stderrLineBuf += chunk.toString('utf8');
+        const lines = stderrLineBuf.split(/\r?\n/);
+        stderrLineBuf = lines.pop() || '';
+        for (const line of lines) onStderrLine(line);
+      }
+    });
 
-  try {
-    return await new Promise((resolve, reject) => {
-      const child = spawn(spawnBin, spawnArgs, {
-        cwd: stagingDir,
-        env: childEnv,
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-
-      const stdoutChunks = [];
-      let stdoutLen = 0;
-      let stdoutLineBuf = '';
-      const stderrChunks = [];
-      let stderrLen = 0;
-      let stderrLineBuf = '';
-      let settled = false;
-      let exited = false;
-      let failure = null;
-
-      const finish = (err, result) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        clearInterval(memTimer);
-        signal?.removeEventListener('abort', onAbort);
-        if (err) reject(err);
-        else resolve(result);
-      };
-
-      const stop = err => {
-        failure ||= err;
-        killProcessTree(child);
-      };
-      const onAbort = () => stop(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
-      signal?.addEventListener('abort', onAbort, { once: true });
-
-      const timer = setTimeout(() => {
-        stop(Object.assign(new Error('Web fetch timed out'), { status: 504, errorCode: 'timeout' }));
-      }, timeoutMs);
-      timer.unref?.();
-
-      const memTimer = watchMemory(child, memoryLimit, undefined, 1000, () => settled || exited || !!failure, stop);
-
-      child.stdout?.on('data', chunk => {
-        stdoutLen += chunk.length;
-        if (stdoutLen > maxStdoutBytes) {
-          stop(Object.assign(new Error('Process output exceeded limit'), { status: 502 }));
-          return;
-        }
-        stdoutChunks.push(chunk);
-        if (onStdoutLine) {
-          stdoutLineBuf += chunk.toString('utf8');
-          const lines = stdoutLineBuf.split(/\r?\n/);
-          stdoutLineBuf = lines.pop() || '';
-          for (const line of lines) onStdoutLine(line);
-        }
-      });
-
-      child.stderr?.on('data', chunk => {
-        if (stderrLen < maxStderrBytes) {
-          const room = maxStderrBytes - stderrLen;
-          const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
-          stderrChunks.push(slice);
-          stderrLen += slice.length;
-        }
-        if (onStderrLine) {
-          stderrLineBuf += chunk.toString('utf8');
-          const lines = stderrLineBuf.split(/\r?\n/);
-          stderrLineBuf = lines.pop() || '';
-          for (const line of lines) onStderrLine(line);
-        }
-      });
-
-      child.on('error', err => {
-        finish(Object.assign(new Error(`Could not start helper: ${err.message}`), { status: 500 }));
-      });
-      child.on('exit', () => {
-        exited = true;
-        clearInterval(memTimer);
-      });
-      child.on('close', code => {
-        if (onStdoutLine && stdoutLineBuf) onStdoutLine(stdoutLineBuf);
-        if (onStderrLine && stderrLineBuf) onStderrLine(stderrLineBuf);
-        if (failure) {
-          finish(failure);
-          return;
-        }
-        finish(null, {
-          code: code ?? 1,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        });
+    child.on('error', err => {
+      finish(Object.assign(new Error(`Could not start helper: ${err.message}`), { status: 500 }));
+    });
+    child.on('exit', () => {
+      exited = true;
+      clearInterval(memTimer);
+    });
+    child.on('close', code => {
+      if (onStdoutLine && stdoutLineBuf) onStdoutLine(stdoutLineBuf);
+      if (onStderrLine && stderrLineBuf) onStderrLine(stderrLineBuf);
+      if (failure) {
+        finish(failure);
+        return;
+      }
+      finish(null, {
+        code: code ?? 1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
       });
     });
-  } finally {
-    if (relayServer) await new Promise(resolve => relayServer.close(() => resolve(undefined)));
-    if (relaySockPath) await fsp.rm(relaySockPath, { force: true }).catch(() => {});
-  }
+  });
 }
 
 module.exports = {
   DEFAULT_ALLOWED_PORTS,
-  detectContainmentSupport,
   resolveValidatedHost,
   createJobProxy,
   runContainedProcess,
