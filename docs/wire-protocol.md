@@ -111,4 +111,4 @@ Errors without an `id` are about the connection or a room:
 
 ## Limits
 
-One message is at most 8 KiB from a client; a client may send 40 messages a second. The number of open connections is `server.max_connections` (default 256). A connection that sends nothing and answers no ping for ten seconds is closed.
+One message is at most 8 KiB from a client; a client may send 40 messages a second on average, in bursts of up to 80 (a page rejoining a room and its first actions arrive together); beyond that the connection closes with 4008. The number of open connections is `server.max_connections` (default 256). A connection that sends nothing and answers no ping for ten seconds is closed.

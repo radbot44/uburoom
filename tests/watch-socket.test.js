@@ -181,6 +181,23 @@ test(
   },
 );
 
+test('a socket tolerates a rejoin burst but not a sustained flood', () => {
+  const { messageAllowance, MESSAGES_PER_SECOND, MESSAGE_BURST } = require('../server/watch-socket');
+  const allowed = messageAllowance(0);
+  // A rejoining page and its first actions, all at once.
+  for (let i = 0; i < MESSAGE_BURST; i++) assert.equal(allowed(0), true);
+  assert.equal(allowed(0), false);
+  // The allowance refills at the average rate, and a steady client at that rate is never cut.
+  assert.equal(allowed(1000 / MESSAGES_PER_SECOND), true);
+  let at = 1000;
+  for (let i = 0; i < 400; i++, at += 1000 / MESSAGES_PER_SECOND) assert.equal(allowed(at), true);
+  // Twice the average rate exhausts the burst within a few seconds.
+  const flood = messageAllowance(0);
+  let cut = -1;
+  for (let i = 0; i < 1000 && cut < 0; i++) if (!flood((i * 1000) / (2 * MESSAGES_PER_SECOND))) cut = i;
+  assert.ok(cut > MESSAGE_BURST && cut < 3 * MESSAGE_BURST, `cut after ${cut}`);
+});
+
 test('native WebSocket pongs retain room presence without JavaScript clock messages', tls, async t => {
   // A one-second idle deadline, pinged every 100 ms, stands in for the production ten seconds.
   const f = await fixture(t, { socketTiming: { idleMs: 1000, livenessMs: 100 } }),

@@ -12,6 +12,28 @@ const {
   createSubscriptionBroker,
 } = require('../shared/sync');
 const { PROTOCOL_VERSION, RESYNC_MS, CALLS, clientMessageError, lanesAgree } = require('../shared/wire-protocol.mjs');
+
+/** A client may send this many messages a second on average... */
+const MESSAGES_PER_SECOND = 40;
+/** ...and this many at once: a page rejoining a room and its first actions arrive together. */
+const MESSAGE_BURST = 80;
+
+/**
+ * One connection's message allowance: a token bucket that refills at MESSAGES_PER_SECOND
+ * up to MESSAGE_BURST. Returns whether a message arriving at `now` is within it.
+ * @param {number} start
+ */
+function messageAllowance(start) {
+  let tokens = MESSAGE_BURST,
+    at = start;
+  return (/** @type {number} */ now) => {
+    tokens = Math.min(MESSAGE_BURST, tokens + (Math.max(0, now - at) * MESSAGES_PER_SECOND) / 1000);
+    at = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
 /** @typedef {import('ws').WebSocket & {watchKick?: (roomId: string) => void, watchRtts?: Array<{at:number,ms:number}>}} WatchSocket */
 /** @typedef {{roomId: string, viewerId: string, lifetime: AbortController, sentRoom: number, stamp: string | undefined, viewerVersion: number, sentSeq?: number, sentJournalId?: string, journalAudienceKey?: string, journalRefresh?: number, sentJournalRefresh?: number}} Subscription */
 
@@ -729,16 +751,11 @@ function watchSockets({
         );
       });
       const timer = setTimeout(() => ws.close(4003, 'Authentication required'), 5000);
-      let windowAt = watch.clock.now(),
-        count = 0;
+      const allowed = messageAllowance(watch.clock.now());
       ws.on('error', () => {});
       ws.on('message', raw => {
         void (async () => {
-          if (watch.clock.now() - windowAt > 1000) {
-            windowAt = watch.clock.now();
-            count = 0;
-          }
-          if (++count > 40) return ws.close(4008, 'Rate limit');
+          if (!allowed(watch.clock.now())) return ws.close(4008, 'Rate limit');
           const message = JSON.parse(raw.toString());
           if (!client.authenticated || message?.type === 'hello') return hello(client, message || {}, timer);
           const invalid = clientMessageError(message);
@@ -867,4 +884,4 @@ function watchSockets({
     },
   };
 }
-module.exports = { watchSockets };
+module.exports = { watchSockets, messageAllowance, MESSAGES_PER_SECOND, MESSAGE_BURST };
