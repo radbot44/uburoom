@@ -12,6 +12,8 @@ const { randomUUID } = require('node:crypto');
 const HOLD_MARGIN = 2;
 /** Seeks must land this far inside the playable part. */
 const SEEK_MARGIN = 2;
+/** While the room holds, its published horizon moves once this much more has arrived. */
+const HOLD_REPUBLISH_SECONDS = 3;
 const PROGRESS_REVIEW_MS = 1000;
 
 /**
@@ -27,14 +29,16 @@ module.exports = {
     /** @type {any} */
     const watch = { media, stops: [], timer: undefined, progressTimer: undefined, reviewedAt: 0 };
     room.ingestWatch = watch;
-    // The horizon anchor on the room's own clock; it changes only when published.
+    // The horizon anchor on the room's own clock; it changes only when published. While the
+    // room holds, the bytes arrive slower than playback, so clients project no growth at all.
     const anchor = () => {
       room.ingestAnchor = {
         at: this.clock.now(),
         playableSeconds: ingest.playableDuration(),
-        rate: ingest.snapshot().rate,
+        rate: room.ingestHold ? 0 : ingest.snapshot().rate,
       };
     };
+    watch.anchor = anchor;
     anchor();
     const step = publish =>
       void this.inRoom(
@@ -101,6 +105,11 @@ module.exports = {
     const running = !room.state.paused || room.initialGate;
     if (room.ingestHold) {
       if (ingest.canPlayFrom(position)) this.releaseIngestHold(room);
+      else if (horizon - (room.ingestAnchor?.playableSeconds ?? 0) >= HOLD_REPUBLISH_SECONDS) {
+        watch.anchor();
+        room.revision++;
+        this.changed(room);
+      }
       return;
     }
     if (!running || horizon >= duration) return;
@@ -124,11 +133,13 @@ module.exports = {
     room.readinessTimedOut = false;
     room.readinessStartAt = undefined;
     room.ingestHold = { since: now };
+    room.ingestWatch?.anchor?.();
     room.revision++;
     this.changed(room);
   },
   releaseIngestHold(room) {
     room.ingestHold = undefined;
+    room.ingestWatch?.anchor?.();
     if (!room.manualPaused) {
       // Start together, through the same gate a seek during playback uses.
       room.readinessVersion = randomUUID();

@@ -88,7 +88,7 @@ For people who may change the room's settings, the room state also carries `sync
 
 With shared buffering enabled, a current playback observation changing from `playing` to `buffering` can freeze the room immediately. Clients may send `stalled: false` on a buffering observation that describes stream preparation. The paused room signals `readiness.buffering: true` and a fresh `readinessVersion`; clients use the existing `ready` message at the frozen position.
 
-While the room's video is still arriving, the room state carries `ingest`: `{ at, playableSeconds, rate, holding }`. A client projects how much can play as `min(duration, playableSeconds + max(0, serverNow - at) / 1000 * rate)` and keeps seeks inside it. The server republishes `ingest` only when the real horizon drifts at least 3 s from that projection (at most every 5 s), when the room starts or stops holding at the frontier (`holding`), and when the file completes, after which `ingest` is absent.
+While the room's video is still arriving, the room state carries `ingest`: `{ at, playableSeconds, rate, holding }`. A client projects how much can play as `min(duration, playableSeconds + max(0, serverNow - at) / 1000 * rate)` and keeps seeks inside it. The server republishes `ingest` only when the real horizon drifts at least 3 s from that projection (at most every 5 s), when the room starts or stops holding at the frontier (`holding`), and when the file completes, after which `ingest` is absent. While `holding`, `rate` is 0, so clients never show more than has arrived, and the server republishes once 3 s more has arrived.
 
 Position is never pushed as time passes: a client derives it from the timeline (`startAt`, `pauseAt`, `state.position`, `serverNow`) and its clock exchanges.
 

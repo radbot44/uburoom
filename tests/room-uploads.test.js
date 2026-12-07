@@ -1670,8 +1670,18 @@ for (const ending of ['complete', 'cancel']) {
     assert.ok(room.ingestHold);
     assert.equal(room.state.paused, true);
     assert.equal(room.initialGate, false);
+    assert.equal(room.ingestAnchor.rate, 0, 'a held room projects no growth');
     assert.equal((await command('media.play')).type, 'ack');
     assert.ok(room.ingestHold, 'play waits for the upload instead of resuming at the frontier');
+    // While held, the published horizon still moves as more arrives, never ahead of it.
+    const heldAnchor = room.ingestAnchor;
+    await put(Math.min(media.length, sent + step));
+    await put(Math.min(media.length, sent + step));
+    await until(() => room.ingestAnchor !== heldAnchor, 'the held horizon never moved');
+    assert.ok(room.ingestHold);
+    assert.equal(room.ingestAnchor.rate, 0);
+    assert.ok(room.ingestAnchor.playableSeconds > heldAnchor.playableSeconds);
+    assert.ok(room.ingestAnchor.playableSeconds <= room.media.ingest.playableDuration());
 
     if (ending === 'complete') {
       while (sent < media.length) await put(Math.min(media.length, sent + step));
