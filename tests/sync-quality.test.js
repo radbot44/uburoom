@@ -207,6 +207,25 @@ test('viewers start at provisional 100% and the first valid interval begins refi
   );
 });
 
+test('settling a small start offset with speed correction does not flag an in-sync viewer', () => {
+  const tracker = quality.create(),
+    context = 'room:viewer:media:stream';
+  // Browsers close a 30-90 ms start offset at 1.01x for several seconds; the first score lands one second in.
+  for (let at = 0; at <= 1000; at += 1000)
+    tracker.sample({ at, errorMs: 60, playbackRate: 1.01, eligible: true, context, clockRevision: 1 });
+  const first = refresh(tracker, 1000);
+  assert.equal(first.confidence, 'confident');
+  assert.ok(first.score >= 0.9, 'one second of a gentle nudge is not out of sync: ' + first.score);
+  assert.equal(quality.healthIssue({ offsetMs: -60 }, { status: 'playing', ...first }), undefined);
+  for (let at = 2000; at <= 8000; at += 1000)
+    tracker.sample({ at, errorMs: 30, playbackRate: 1.01, eligible: true, context, clockRevision: 1 });
+  assert.notEqual(quality.level(refresh(tracker, 8000).score), 'poor', 'eight settling seconds stay out of "poor"');
+  assert.ok(
+    quality.calculate({ ...clean, rateAdjustedSeconds: 60, rateAdjustmentSeconds: 0.6 }) < 0.5,
+    'correcting speed for the whole minute is still poor',
+  );
+});
+
 test('sampling is capped near one observation per second and scores refresh every five seconds', () => {
   const tracker = quality.create(),
     context = 'room:viewer:media:stream';
