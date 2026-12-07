@@ -84,6 +84,7 @@ module.exports = {
     this.dropPreload(room, room.adoptable);
     this.roomState?.mystery?.clear?.(room);
     this.onRoomMediaDropped?.(room);
+    this.stopIngest(room);
     clearPlaybackEnd(room);
     RoomAuthority.clearHumanCheck(room);
     room.disconnectedViewers.clear();

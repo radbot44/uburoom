@@ -253,12 +253,13 @@ export function mount(host, deps) {
         (ending.state === 'offer'
           ? !!next.capabilities.addQueue && !!next.capabilities.playPause
           : !!next.capabilities.playPause || !!next.capabilities.chooseMedia);
-      playBtn.disabled = !canPlay || store.room.pending || !!ending.next?.uploadState;
+      const nextBlocked = !!ending.next?.uploadState && ending.next.uploadState !== 'arriving';
+      playBtn.disabled = !canPlay || store.room.pending || nextBlocked;
       const status = $('ending-status');
       if (status) {
         if (ending.waitingOnUpload) {
           status.textContent = 'Waiting for the next upload to be ready.';
-        } else if (ending.next?.uploadState) {
+        } else if (nextBlocked) {
           status.textContent = 'The next upload is still preparing.';
         } else if (!canPlay) {
           status.textContent =
@@ -273,7 +274,7 @@ export function mount(host, deps) {
       }
       const skipBtn = $('ending-skip');
       if (skipBtn) {
-        skipBtn.hidden = !(ending.next?.uploadState && ending.hasReadyNext && canPlay);
+        skipBtn.hidden = !(nextBlocked && ending.hasReadyNext && canPlay);
         skipBtn.disabled = store.room.pending;
       }
     }

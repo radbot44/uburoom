@@ -1028,6 +1028,11 @@ class AV1 {
             method: req.method,
             signal: abort.signal,
             streaming: true,
+            // A source still arriving holds reads open; that wait is not an encoder stall.
+            onWaitChange: waiting => {
+              entry.state.waiting = Math.max(0, (entry.state.waiting || 0) + (waiting ? 1 : -1));
+              entry.state.onWaitChange?.(entry.state.waiting > 0);
+            },
             headers: { Accept: '*/*', ...(req.headers.range ? { Range: req.headers.range } : {}) },
           });
           clearTimeout(timer);
@@ -1658,13 +1663,18 @@ class AV1 {
             };
             current.stalled = () => {
               clearTimeout(run.stallTimer);
-              if (run.gate.open)
+              if (run.gate.open && !(state?.waiting > 0))
                 run.stallTimer = setTimeout(
                   () => stop(new PlaybackError('WebM encoder timed out. Check the server GPU/FFmpeg support.')),
                   this.timing.stall,
                 );
             };
             current.stalled();
+            if (state)
+              state.onWaitChange = waiting => {
+                run.waitingForSource = waiting;
+                current.stalled();
+              };
             current.success = () => {
               if (outputs.some(({ group }) => level > (group.decodeLevel || 0)))
                 this.logger.warn(

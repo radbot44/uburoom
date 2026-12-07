@@ -76,10 +76,31 @@ function guardProxy(server, config) {
  * @param {{config: any, logger: any, tls: {cert: any, key: any}, json: Function,
  *   route: (ctx: import('./router').RouteContext) => Promise<boolean>}} services
  */
+/** Time a client has to send a whole request, unless its route lifts the deadline. */
+const BODY_DEADLINE_MS = 15000;
+
+/**
+ * Closes the connection if `req` is not fully received within `ms`: the slow-client guard
+ * Node's server.requestTimeout gives, per request. Returns a function that lifts it, for routes
+ * whose large bodies are bounded by an idle timeout instead (an upload chunk on a slow uplink).
+ * @param {import('node:http').IncomingMessage} req
+ */
+function bodyDeadline(req, ms = BODY_DEADLINE_MS) {
+  if (req.complete) return () => {};
+  const timer = setTimeout(() => {
+    if (!req.complete) req.socket?.destroy();
+  }, ms);
+  timer.unref?.();
+  const lift = () => clearTimeout(timer);
+  req.once('close', lift);
+  return lift;
+}
+
 function createHttpServer({ config, logger, tls, json, route: dispatch }) {
   let admit = (_req, _res, _json) => true;
   const handle = (req, res) => {
     if (!admit(req, res, json)) return;
+    /** @type {any} */ (req).liftBodyDeadline = bodyDeadline(req);
     const lifetime = new AbortController();
     req.once('aborted', () => lifetime.abort());
     // Completed responses also close; only a lost client cancels remaining work.
@@ -152,8 +173,9 @@ function createHttpServer({ config, logger, tls, json, route: dispatch }) {
       ? http.createServer(handle)
       : https.createServer({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2' }, handle);
   if (config.listen === 'http-proxy') admit = guardProxy(server, config);
-  server.requestTimeout = 15000;
+  // Each request's body deadline is its own (bodyDeadline); headers still have 10 s.
+  server.requestTimeout = 0;
   server.headersTimeout = 10000;
   return server;
 }
-module.exports = { createHttpServer };
+module.exports = { createHttpServer, bodyDeadline, BODY_DEADLINE_MS };

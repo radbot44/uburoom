@@ -301,7 +301,8 @@ function bufferedAhead(buffered, position) {
 function readinessBuffered(buffered, position, duration) {
   return timingApi().readinessBuffered(buffered, position, duration);
 }
-function timeline(buffered, duration, position, chapters) {
+/** The timeline background; `arrived` dims the part of a video whose bytes have not arrived yet. */
+function timeline(buffered, duration, position, chapters, arrived) {
   if (!(duration > 0) || !Number.isFinite(duration)) return 'var(--border)';
   const percent = value => Math.min(100, Math.max(0, (value * 100) / duration)).toFixed(3) + '%';
   const stops = ['var(--border) 0%'];
@@ -325,7 +326,11 @@ function timeline(buffered, duration, position, chapters) {
   const notchLayer = notchStops.length
     ? `linear-gradient(to right,transparent 0%,${notchStops.join(',')},transparent 100%),`
     : '';
-  return `${notchLayer}linear-gradient(to right,var(--primary) 0%,var(--primary) ${progress},transparent ${progress},transparent 100%),linear-gradient(to right,${stops.join(',')})`;
+  const arrivedLayer =
+    Number.isFinite(arrived) && arrived < duration
+      ? `linear-gradient(to right,transparent 0%,transparent ${percent(arrived)},color-mix(in srgb,var(--bg) 60%,transparent) ${percent(arrived)},color-mix(in srgb,var(--bg) 60%,transparent) 100%),`
+      : '';
+  return `${notchLayer}${arrivedLayer}linear-gradient(to right,var(--primary) 0%,var(--primary) ${progress},transparent ${progress},transparent 100%),linear-gradient(to right,${stops.join(',')})`;
 }
 // Whether HDR pictures go to this viewer as they are. The viewer's HDR choice decides:
 // 'hdr' always, 'sdr' never, and 'auto' (or none) whatever the screen reports.

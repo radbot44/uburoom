@@ -33,6 +33,7 @@ const parts = [
   require('./room/commands'),
   require('./room/queue-commands'),
   require('./room/queue-transitions'),
+  require('./room/ingest-hold'),
   require('./room/effects'),
   require('./room/extensions'),
 ];

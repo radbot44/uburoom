@@ -13,6 +13,7 @@ const Engine = require('../../shared/engine.mjs');
 const { mediaIdentity } = require('../../shared/room-protocol.mjs');
 const RoomPolicy = require('../room-policy');
 const { clearPlaybackEnd } = require('../playback-end');
+const { uploadBlocked } = require('../room-queue');
 
 function textField(value, max, label, required = false) {
   if (value === undefined || value === null || value === '') {
@@ -550,7 +551,7 @@ module.exports = {
             if (!activeRoom || room.media) return;
             const afterNext = this.nextCandidate(id);
             if (!priorCountdown) {
-              if (afterNext && !afterNext.uploadState && room.uploadWaitIntent === (room.playbackIntent || 0)) {
+              if (afterNext && !uploadBlocked(afterNext) && room.uploadWaitIntent === (room.playbackIntent || 0)) {
                 if (room.transition === transitionToken) room.transition = undefined;
                 return { restarting: this.startAutoplayCountdown(room) };
               }
@@ -603,20 +604,32 @@ module.exports = {
     const advance = await this.inRoom(
       room,
       () => {
-        if (
-          room.closed ||
-          ((state === 'uploading' || state === 'fetching') && room.transition) ||
-          !this.roomState.queue.updateUpload(
-            room.roomId,
-            entryId,
-            room.epoch === epoch ? state : 'interrupted',
-            details,
-          )
-        )
-          return false;
+        if (room.closed || ((state === 'uploading' || state === 'fetching') && room.transition)) return false;
+        const updated = this.roomState.queue.updateUpload(
+          room.roomId,
+          entryId,
+          room.epoch === epoch ? state : 'interrupted',
+          details,
+        );
+        if (!updated) return false;
+        // The video playing now was still arriving and will never be complete: unload it
+        // (new mediaVersion, every stream and grant ends) and say why.
+        const stopped =
+          updated.previous === 'current' && !!room.media && (state === 'failed' || state === 'interrupted');
+        if (stopped) {
+          this.cancelAutoplay(room);
+          clearPlaybackEnd(room);
+          this.unloadQueueMedia(room);
+          room.autoplayError = details?.message || 'The upload stopped before finishing.';
+        }
         const latest = this.roomState.store.get(room.roomId);
         this.roomState.apply(room, latest);
         const next = this.nextCandidate(room.roomId);
+        if (stopped) {
+          room.revision++;
+          this.changed(room);
+          return Boolean(latest.autoplay && next && !uploadBlocked(next));
+        }
         if (room.autoplayCountdown?.nextEntryId === next?.id && room.autoplayCountdown)
           room.autoplayCountdown.queueRevision = latest.queueRevision;
         room.revision++;
@@ -626,7 +639,7 @@ module.exports = {
           !room.media &&
           latest.autoplay &&
           next &&
-          !next.uploadState &&
+          !uploadBlocked(next) &&
           room.uploadWaitIntent === (room.playbackIntent || 0),
         );
       },

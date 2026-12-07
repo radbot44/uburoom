@@ -163,6 +163,8 @@ function roomUploadRoutes({
         if (!ctx) return true;
         if (!(await checkJobEpoch(res, ctx, roomId, uploadId))) return true;
         const offset = Number(url.searchParams.get('offset'));
+        // A chunk may take minutes on a slow uplink: it is bounded by idle time, not total time.
+        req.liftBodyDeadline?.();
         req.setTimeout?.(120000);
         res.setTimeout?.(120000);
         const result = await roomUploads.writeChunk(roomId, uploadId, ctx.auth.actor, offset, req);

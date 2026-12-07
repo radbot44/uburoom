@@ -161,6 +161,9 @@ function abortUploadPartial(inProgress, upload) {
   if (upload.abortPromise) return upload.abortPromise;
   upload.canceled = true;
   inProgress.delete(upload.id);
+  // Readers of an arriving file fail with the real cause rather than a short, clean end.
+  upload.growing?.fail(uploadFailure('The upload stopped before finishing.', 409));
+  upload.ingest?.close();
   upload.abortPromise = (async () => {
     if (upload.activeWrite) await upload.activeWrite.catch(() => {});
     const handle = upload.handle;
@@ -206,6 +209,7 @@ function writeUploadChunk({ inProgress, upload, offset, streamOrBuffer, chunkByt
       written = streamOrBuffer.length;
       upload.receivedBytes += written;
       upload.lastActivityAt = now();
+      upload.growing?.noteWrite(upload.receivedBytes);
     } else {
       const req = streamOrBuffer;
       const contentLength = Number(req.headers['content-length']);
@@ -229,6 +233,7 @@ function writeUploadChunk({ inProgress, upload, offset, streamOrBuffer, chunkByt
         }
         written += chunk.length;
         upload.lastActivityAt = now();
+        upload.growing?.noteWrite(upload.receivedBytes + written);
       }
       if (written === 0) throw uploadFailure('Empty upload chunk.', 400);
       upload.receivedBytes += written;

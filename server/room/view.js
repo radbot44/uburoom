@@ -23,6 +23,7 @@ const {
   snapshotReadiness,
 } = require('../../shared/sync');
 const { REJOIN, formatEntrySubtitle, sourceMediaKey } = require('./common');
+const { uploadBlocked } = require('../room-queue');
 
 // A number for each object, so a stamp can tell one stream record from its replacement.
 const references = new WeakMap();
@@ -356,6 +357,8 @@ module.exports = {
       durationUnknown: !!room.media?.durationUnknown,
       chapters: room.media?.chapters || [],
       markers: room.media?.markers || [],
+      // A video still arriving: clients project its playable horizon from this anchor.
+      ...(room.ingestAnchor ? { ingest: { ...room.ingestAnchor, holding: !!room.ingestHold } } : {}),
       observationEpoch: viewer.observationEpoch,
       format: viewer.media?.format,
       container: viewer.media?.container,
@@ -462,9 +465,9 @@ module.exports = {
                       source: 'offer',
                     }
                   : null,
-              waitingOnUpload: Boolean(room.uploadWaitIntent !== undefined && next?.uploadState),
+              waitingOnUpload: Boolean(room.uploadWaitIntent !== undefined && uploadBlocked(next)),
               hasReadyNext: Boolean(
-                next?.uploadState && this.roomState.queue.pending(room.roomId).some(entry => !entry.uploadState),
+                uploadBlocked(next) && this.roomState.queue.pending(room.roomId).some(entry => !uploadBlocked(entry)),
               ),
               countdown: room.autoplayCountdown
                 ? {

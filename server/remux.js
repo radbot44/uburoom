@@ -624,7 +624,9 @@ class Remux {
       COPYABLE.test(media?.videoCodec || '') &&
       media.sourceHdrKind !== 'dovi-p5' &&
       media.duration > 0 &&
-      !!media.sourceStart
+      !!media.sourceStart &&
+      // Finding segment boundaries reads the whole file, which has not all arrived yet.
+      !media.ingest?.live
     );
   }
   /**

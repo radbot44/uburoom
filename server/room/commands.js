@@ -190,6 +190,9 @@ module.exports = {
         return { status: 'applied', message: 'Current video finished.' };
       };
     }
+    // After the endpoint check, so finishing an arriving video still skips to the next.
+    const ingestReply = this.admitIngest(room, action, args, actor);
+    if (ingestReply) return ingestReply;
     if (action.startsWith('queue.')) return later(this.queueCommand(room.roomId, command, actor, ticket));
     if (action.startsWith('media.autoplay.')) {
       this.cancelAutoplay(room);
@@ -366,6 +369,8 @@ module.exports = {
     if (action.startsWith('room.')) room.epoch = randomUUID();
     room.revision++;
     room.lastActivity = now;
+    // A seek or play may move the room onto, or away from, the end of an arriving video.
+    if (room.ingestWatch) this.reviewIngest(room);
     // The review is the room's next event; the acknowledgement reads the room after it.
     this.review(room);
     return { status: 'applied' };

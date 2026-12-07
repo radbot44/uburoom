@@ -1143,10 +1143,14 @@ function mount(
               ? 'Fetching' + (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…')
               : item.uploadState === 'uploading'
                 ? 'Uploading' + (Number.isInteger(item.uploadProgress) ? ' · ' + item.uploadProgress + '%' : '…')
-                : formatTime(item.duration);
+                : item.uploadState === 'arriving'
+                  ? formatTime(item.duration) + ' · Still uploading'
+                  : formatTime(item.duration);
         if (refs.meta.textContent !== durText) refs.meta.textContent = durText;
-        setPageActionState(refs.playBtn, !canChoose || !!item.uploadState, rowStale);
-        setPageActionState(refs.skipBtn, !canChoose || !!item.uploadState, rowStale);
+        // An arriving upload plays while the rest of it comes in.
+        const blocked = !!item.uploadState && item.uploadState !== 'arriving';
+        setPageActionState(refs.playBtn, !canChoose || blocked, rowStale);
+        setPageActionState(refs.skipBtn, !canChoose || blocked, rowStale);
         if (refs.skipBtn.title !== skipLabel) {
           refs.skipBtn.title = skipLabel;
           refs.skipBtn.setAttribute('aria-label', skipLabel);

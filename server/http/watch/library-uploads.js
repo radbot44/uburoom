@@ -177,6 +177,8 @@ function libraryUploadRoutes({
           return true;
         }
         const offset = Number(url.searchParams.get('offset'));
+        // A chunk may take minutes on a slow uplink: it is bounded by idle time, not total time.
+        req.liftBodyDeadline?.();
         req.setTimeout?.(120000);
         res.setTimeout?.(120000);
         const result = await provider.uploads.writeChunk(uploadId, ctx.auth.actor, offset, req);

@@ -138,13 +138,20 @@ class RoomQueue {
             lastNow = n > lastNow ? n : lastNow + 1;
             return lastNow;
           };
+    // Upload bytes do not survive a restart, so no unfinished upload can play again: pending
+    // entries leave the queue, and a current or watched 'arriving' entry is marked interrupted
+    // (with its room's bookmark cleared) before rooms recover their saved state.
     const interrupted = this.db
       .prepare(
         `SELECT id,roomId FROM watch_queue_entries
-      WHERE state='pending' AND uploadState IN ('uploading','fetching','probing')`,
+      WHERE (state='pending' AND uploadState IN ('uploading','fetching','probing','arriving'))
+        OR (state<>'pending' AND uploadState='arriving')`,
       )
       .all();
-    for (const row of interrupted) this.updateUpload(row.roomId, row.id, 'interrupted');
+    for (const row of interrupted) {
+      const previous = this.updateUpload(row.roomId, row.id, 'interrupted');
+      if (previous && previous.previous === 'current') repositories(this.db).rooms.clearLiveState(row.roomId);
+    }
   }
 
   healthy() {
@@ -268,31 +275,52 @@ class RoomQueue {
     return repositories(this.db).queue.listPending(roomId).map(rowToEntry);
   }
 
+  /**
+   * Moves an upload's queue entry through its lifecycle. A pending entry is blocked while
+   * uploading, fetching or probing; 'arriving' makes it playable while its file still comes in,
+   * so it may also be current or already in history when the upload ends with 'ready' or a failure.
+   * @returns {false | {previous: string}} the entry's state before the change
+   */
   updateUpload(roomId, id, state, { progress = null, item = null } = {}) {
     const entry = this.getEntry(id);
-    if (entry?.roomId !== roomId || entry.state !== 'pending' || !entry.uploadState) return false;
+    if (entry?.roomId !== roomId || !entry.uploadState) return false;
+    const arriving = entry.uploadState === 'arriving';
+    if (entry.state !== 'pending' && !arriving) return false;
     if (state === entry.uploadState && progress === entry.uploadProgress) return false;
+    // Progress only applies while blocked; an arriving entry is already playable.
+    if (arriving && state !== 'ready' && state !== 'failed' && state !== 'interrupted') return false;
     const at = this.now();
+    const named = () => {
+      if (item?.id !== entry.mediaId || item.serverId !== entry.serverId) throw error('Upload identity changed', 409);
+      return {
+        title: typeof item.title === 'string' && item.title.trim() ? cleanText(item.title, 200, 'title') : entry.title,
+        duration: cleanNumber(item.duration, 0.001, 1e9, 'duration'),
+      };
+    };
     this.registry.transaction(() => {
-      if (state === 'failed' || state === 'interrupted') {
+      if ((state === 'failed' || state === 'interrupted') && entry.state === 'history') {
+        this.db
+          .prepare('UPDATE watch_queue_entries SET uploadState=?,uploadProgress=NULL,updatedAt=? WHERE id=?')
+          .run(state, at, id);
+      } else if (state === 'failed' || state === 'interrupted') {
         this.db
           .prepare(
             `UPDATE watch_queue_entries SET state='history',rank=NULL,outcome='interrupted',
           endedAt=?,updatedAt=?,uploadState=?,uploadProgress=NULL WHERE id=?`,
           )
           .run(at, at, state, id);
-        repositories(this.db).queue.closeRankGap(at, roomId, entry.rank);
+        if (entry.state === 'pending') repositories(this.db).queue.closeRankGap(at, roomId, entry.rank);
+        // The room's bookmark names the file that will never be complete.
+        else repositories(this.db).rooms.clearBookmark(roomId);
         this.pruneHistory(roomId);
-      } else if (state === 'ready') {
-        if (item?.id !== entry.mediaId || item.serverId !== entry.serverId) throw error('Upload identity changed', 409);
-        const title =
-          typeof item.title === 'string' && item.title.trim() ? cleanText(item.title, 200, 'title') : entry.title;
+      } else if (state === 'ready' || state === 'arriving') {
+        const { title, duration } = named();
         this.db
           .prepare(
-            `UPDATE watch_queue_entries SET title=?,duration=?,uploadState=NULL,uploadProgress=NULL,updatedAt=?
+            `UPDATE watch_queue_entries SET title=?,duration=?,uploadState=?,uploadProgress=NULL,updatedAt=?
           WHERE id=?`,
           )
-          .run(title, cleanNumber(item.duration, 0.001, 1e9, 'duration'), at, id);
+          .run(title, duration, state === 'ready' ? null : 'arriving', at, id);
       } else {
         this.db
           .prepare('UPDATE watch_queue_entries SET uploadState=?,uploadProgress=?,updatedAt=? WHERE id=?')
@@ -300,7 +328,7 @@ class RoomQueue {
       }
       this.bumpQueueRevision(roomId, at);
     });
-    return true;
+    return { previous: entry.state };
   }
 
   insertPending(roomId, items, startRank, at) {
@@ -1084,4 +1112,9 @@ class RoomQueue {
   }
 }
 
-module.exports = { RoomQueue, MAX_PENDING, MAX_HISTORY };
+/** Whether a queue entry's upload is not yet playable. */
+function uploadBlocked(entry) {
+  return ['uploading', 'fetching', 'probing'].includes(entry?.uploadState);
+}
+
+module.exports = { RoomQueue, MAX_PENDING, MAX_HISTORY, uploadBlocked };

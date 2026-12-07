@@ -1201,7 +1201,7 @@ test('pending managed queue: autoplay disable clears wait, reorder preserves, re
   assert.equal(fx.app.roomUploads.inProgress.has(s3.uploadId), false);
 });
 
-test('startup recovery marks uploading, fetching, and probing queue entries as interrupted', async t => {
+test('startup recovery marks uploading, fetching, probing and arriving queue entries as interrupted', async t => {
   const { Accounts, credentialVault } = require('../server/accounts');
   const { RoomStore } = require('../server/room-store');
   const { RoomQueue } = require('../server/room-queue');
@@ -1221,14 +1221,36 @@ test('startup recovery marks uploading, fetching, and probing queue entries as i
     ['00000000-0000-4000-8000-000000000002', 'fetching'],
     ['00000000-0000-4000-8000-000000000003', 'probing'],
     ['00000000-0000-4000-8000-000000000004', null],
+    ['00000000-0000-4000-8000-000000000005', 'arriving'],
   ].entries()) {
     insert.run(id, created.id, 'pending', idx, 'uploads', 'm-' + idx, 'movie', id, 10, 0, st, now, now);
   }
+  // The room was playing an upload that was still arriving: its bytes are gone after a restart.
+  insert.run(
+    '00000000-0000-4000-8000-000000000006',
+    created.id,
+    'current',
+    null,
+    'uploads',
+    'm-6',
+    'movie',
+    'Live',
+    10,
+    4,
+    'arriving',
+    now,
+    now,
+  );
+  registry.db
+    .prepare('UPDATE watch_rooms SET bookmark=?, liveState=? WHERE id=?')
+    .run(JSON.stringify({ mediaId: 'm-6', position: 4 }), JSON.stringify({ wasPlaying: true }), created.id);
   const q = new RoomQueue(registry, store);
   for (const id of [
     '00000000-0000-4000-8000-000000000001',
     '00000000-0000-4000-8000-000000000002',
     '00000000-0000-4000-8000-000000000003',
+    '00000000-0000-4000-8000-000000000005',
+    '00000000-0000-4000-8000-000000000006',
   ]) {
     const entry = q.getEntry(id);
     assert.equal(entry?.state, 'history');
@@ -1239,6 +1261,9 @@ test('startup recovery marks uploading, fetching, and probing queue entries as i
     q.pending(created.id).map(e => [e.id, e.uploadState]),
     [['00000000-0000-4000-8000-000000000004', undefined]],
   );
+  assert.equal(q.current(created.id), null);
+  const saved = registry.db.prepare('SELECT bookmark, liveState FROM watch_rooms WHERE id=?').get(created.id);
+  assert.deepEqual({ ...saved }, { bookmark: null, liveState: null });
 });
 
 async function createLibraryUploadFixture(t) {
@@ -1462,3 +1487,213 @@ test('managed saved uploads use the library routes, durable storage, playback an
   assert.equal(await scope.allows(id), false);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test('progressive ingest: moov index, growing reads and readiness over unarrived bytes', async t => {
+  const { GrowingFile } = require('../server/growing-file');
+  const { findMoov, parseMoovIndex } = require('../server/container-index');
+  const { IngestTracker } = require('../server/ingest');
+  const bytes = sampleMp4Bytes();
+  const index = parseMoovIndex(bytes);
+  assert.ok(Math.abs(index.duration - 2) < 0.1);
+  assert.ok(index.headerEnd > 0 && index.headerEnd < bytes.length);
+  assert.equal(index.secondsFor(index.headerEnd - 1), 0);
+  assert.equal(index.secondsFor(bytes.length), index.duration);
+  const mid = index.secondsFor(Math.floor(bytes.length / 2));
+  assert.ok(mid > 0 && mid < index.duration);
+  assert.ok(index.bytesFor(mid) > Math.floor(bytes.length / 2) - 1);
+  assert.ok('needBytes' in findMoov(bytes.subarray(0, 100)));
+  // A file whose media data comes first is not fast-start.
+  const ftypEnd = bytes.readUInt32BE(0);
+  const late = Buffer.concat([bytes.subarray(0, ftypEnd), Buffer.from([0, 0, 0, 8, 0x6d, 0x64, 0x61, 0x74])]);
+  assert.deepEqual(findMoov(late), { notFastStart: true });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-growing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const part = path.join(dir, 'x.part');
+  fs.writeFileSync(part, bytes.subarray(0, 1000));
+  const file = new GrowingFile({ path: part, size: bytes.length });
+  file.noteWrite(1000);
+  const waits = [];
+  const reader = file.stream({ start: 500, onWaitChange: waiting => waits.push(waiting) });
+  const reading = new Response(reader).arrayBuffer();
+  await new Promise(resolve => setImmediate(resolve));
+  const handle = await fs.promises.open(part, 'r+');
+  await handle.write(bytes, 1000, bytes.length - 1000, 1000);
+  await handle.close();
+  file.noteWrite(bytes.length);
+  await file.finalize(path.join(dir, 'x.mp4'), (from, to) => fs.promises.rename(from, to));
+  assert.deepEqual(Buffer.from(await reading), bytes.subarray(500));
+  assert.deepEqual(waits, [true, false]);
+  assert.equal(file.openReaders, 0);
+
+  // A failed transfer errors a waiting reader instead of ending it cleanly.
+  fs.writeFileSync(part, bytes.subarray(0, 10));
+  const broken = new GrowingFile({ path: part, size: bytes.length });
+  broken.noteWrite(10);
+  const pending = new Response(broken.stream()).arrayBuffer();
+  broken.fail(new Error('The upload stopped before finishing.'));
+  await assert.rejects(pending, /upload stopped/);
+
+  // Readiness counts only media time still to arrive, and reaches zero once all bytes are here.
+  let now = 0;
+  const growing = new GrowingFile({ path: part, size: bytes.length });
+  const tracker = new IngestTracker({ file: growing, index, now: () => now });
+  t.after(() => tracker.close());
+  assert.equal(tracker.canPlayFrom(0), false);
+  const step = Math.ceil(bytes.length / 40);
+  for (let at = step; at < bytes.length; at += step) {
+    now += 1000;
+    growing.noteWrite(at);
+  }
+  assert.ok(tracker.effectiveByteRate() > 0);
+  assert.ok(tracker.waitSeconds(0) > 0, 'two seconds of media at 1/40 of the file per second needs a head start');
+  growing.noteWrite(bytes.length);
+  assert.equal(tracker.waitSeconds(0), 0);
+  assert.equal(tracker.playableDuration(), index.duration);
+  assert.equal(tracker.canPlayFrom(0), true);
+});
+
+let cachedLongSample;
+function longSampleMp4Bytes() {
+  if (!cachedLongSample) {
+    const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-uploads-long-'));
+    const file = path.join(dir, 'long.mp4');
+    execFileSync(
+      ffmpeg,
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x90:rate=24:duration=24',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=48000:duration=24',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '32k',
+        '-movflags',
+        '+faststart',
+        file,
+      ],
+      { windowsHide: true },
+    );
+    cachedLongSample = fs.readFileSync(file);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return cachedLongSample;
+}
+
+for (const ending of ['complete', 'cancel']) {
+  test(`an upload plays while it arrives, holds the room at its frontier and ${ending}s in place`, async t => {
+    let clock = Date.now();
+    const fx = await createFixture(t, { managed: {}, uploadsNow: () => clock });
+    const host = await fx.login('host');
+    const ws = await fx.connectWs(host);
+    const roomId = (await ws.call('rooms.create', { args: { name: 'Arriving', visibility: 'public' } })).value.id;
+    const viewerId = randomUUID();
+    assert.equal((await ws.join(roomId, viewerId)).type, 'ack');
+    const room = fx.app.watch.rooms.get(roomId);
+    const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
+    const media = longSampleMp4Bytes();
+    const base = `/api/watch/rooms/${roomId}/uploads`;
+    const post = (suffix, data) =>
+      fx.httpRequest('POST', base + suffix, {
+        headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify(data),
+      });
+    const job = (
+      await post('/start', {
+        fileName: 'Arriving.mp4',
+        sizeBytes: media.length,
+        addToQueue: true,
+        requestId: randomUUID(),
+      })
+    ).json;
+    const queue = fx.app.watch.roomState.queue;
+    const step = Math.ceil(media.length / 12); // two media seconds per wall second
+    let sent = 0;
+    const put = async end => {
+      const res = await fx.httpRequest('PUT', `${base}/${job.uploadId}/chunk?offset=${sent}`, {
+        headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
+        body: media.subarray(sent, end),
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.json));
+      sent = end;
+      clock += 1000;
+    };
+    const until = async (check, what) => {
+      const deadline = Date.now() + 8000;
+      while (!check()) {
+        assert.ok(Date.now() < deadline, what);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    };
+    while (queue.getEntry(job.queueEntryId).uploadState !== 'arriving') {
+      assert.ok(sent < media.length - step, 'the upload never became playable before its end');
+      await put(Math.min(media.length, sent + step));
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    // Saved promotion, listings and Downloads still see only finished files.
+    assert.equal(fx.app.roomUploads.list(roomId).uploads.length, 0);
+
+    assert.equal((await command('media.play')).type, 'ack');
+    await until(() => room.media?.id === job.uploadId, 'the arriving upload did not load');
+    assert.equal(queue.current(roomId).uploadState, 'arriving');
+    assert.ok(room.media.ingest.live);
+    const horizon = room.media.ingest.playableDuration();
+    assert.ok(horizon > 2 && horizon < 24, `horizon ${horizon}`);
+    assert.equal(room.ingestAnchor.playableSeconds, room.media.ingest.playableDuration());
+    // Seeking past the arrived part is refused; finishing the video stays available.
+    const refused = await command('media.seek.absolute', { seconds: 23 });
+    assert.equal(refused.value?.status, 'unavailable', JSON.stringify(refused));
+    assert.match(refused.value.message, /still arriving; it can play up to/);
+    assert.equal((await command('media.seek.absolute', { seconds: 1 })).type, 'ack');
+
+    // Reaching the frontier holds the whole room, not one viewer.
+    await fx.app.watch.inRoom(room, () => {
+      room.position = horizon - 1;
+      fx.app.watch.reviewIngest(room);
+    });
+    assert.ok(room.ingestHold);
+    assert.equal(room.state.paused, true);
+    assert.equal(room.initialGate, false);
+    assert.equal((await command('media.play')).type, 'ack');
+    assert.ok(room.ingestHold, 'play waits for the upload instead of resuming at the frontier');
+
+    if (ending === 'complete') {
+      while (sent < media.length) await put(Math.min(media.length, sent + step));
+      await until(() => !room.ingestHold, 'the hold did not release once the rest arrived');
+      assert.equal(room.initialGate, true, 'release starts everyone together through the readiness gate');
+      const completed = await post('/' + job.uploadId + '/complete', {});
+      assert.equal(completed.status, 200, JSON.stringify(completed.json));
+      await until(() => room.ingestAnchor === undefined, 'the finished upload still reports a horizon');
+      assert.equal(queue.current(roomId).uploadState, undefined);
+      assert.equal(room.media.id, job.uploadId);
+      assert.equal(JSON.parse(room.media.sourceKey).length, 2);
+      assert.equal(fx.app.roomUploads.list(roomId).uploads.length, 1);
+    } else {
+      const version = room.mediaVersion;
+      const cancelled = await fx.httpRequest('DELETE', `${base}/${job.uploadId}`, { headers: fx.authHeaders(host) });
+      assert.ok(cancelled.status < 300, JSON.stringify(cancelled.json));
+      await until(() => room.media === undefined, 'the cancelled upload kept playing');
+      assert.notEqual(room.mediaVersion, version);
+      assert.match(room.autoplayError, /upload stopped/);
+      const ended = queue.getEntry(job.queueEntryId);
+      assert.equal(ended.state, 'history');
+      assert.equal(ended.uploadState, 'failed');
+    }
+  });
+}

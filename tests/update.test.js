@@ -13,6 +13,7 @@ const { createHash } = require('node:crypto');
 const { loadConfig } = require('../server/config');
 const { credentialVault } = require('../server/accounts');
 const { createApp } = require('../server/app');
+const { rebuildQueueEntries } = require('../server/storage');
 const { planUpdate, pendingUpdate, prepareUpdate, rollbackUpdate, updateBuild } = require('../server/update-state');
 const { findUpdate } = require('../server/update-release');
 
@@ -34,7 +35,16 @@ async function populated(t, port) {
   });
   const room = await app.watch.roomState.store.create(userId, { name: 'Saved room', visibility: 'private' });
   app.registry.credential('plex', 'fixture-source', { token: 'encrypted-fixture' });
-  app.registry.db.exec('DROP INDEX audit_at_id; PRAGMA user_version=20;');
+  // A queued entry must survive the schema 22 queue-table rebuild with its id and state.
+  app.registry.db
+    .prepare(
+      `INSERT INTO watch_queue_entries(id,roomId,state,rank,serverId,mediaId,type,title,duration,createdAt,updatedAt,uploadState)
+      VALUES ('queued-entry',?,'pending',0,'uploads:fixture','a1','movie','Queued',1,1,1,'uploading')`,
+    )
+    .run(room.id);
+  app.registry.db.exec('BEGIN');
+  rebuildQueueEntries(app.registry.db, ['uploading', 'fetching', 'probing', 'failed', 'interrupted']);
+  app.registry.db.exec('DROP INDEX audit_at_id; PRAGMA user_version=20; COMMIT;');
   await app.close();
   return { config, file, source, userId, room, key };
 }
@@ -49,6 +59,21 @@ function verifyState(fixture, version) {
     const credential = db.prepare('SELECT value FROM credentials').get();
     assert.equal(credentialVault(key).open(JSON.parse(credential.value)).token, 'encrypted-fixture');
     assert.deepEqual(fs.readFileSync(config.credentialKeyFile), key);
+    const queued = db.prepare("SELECT state,rank,uploadState FROM watch_queue_entries WHERE id='queued-entry'").get();
+    assert.deepEqual({ ...queued }, { state: 'pending', rank: 0, uploadState: 'uploading' });
+    assert.equal(
+      /'arriving'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='watch_queue_entries'").get().sql),
+      version >= 22,
+    );
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.equal(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM sqlite_master WHERE type='index' AND tbl_name='watch_queue_entries' AND name LIKE 'watch_queue_%'",
+        )
+        .get().n,
+      3,
+    );
   } finally {
     db.close();
   }
@@ -65,14 +90,14 @@ test('explicit update migrates populated schema 20 and activates only after list
   const targetPort = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const fixture = await populated(t, targetPort);
-  assert.equal(planUpdate(fixture.file).pending.length, 1);
+  assert.equal(planUpdate(fixture.file).pending.length, 2);
   assert.match(
     spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
     /needs an update/,
   );
   const backup = prepareUpdate(fixture.file, updateBuild());
   assert.ok(fs.existsSync(path.join(backup, 'accounts.sqlite')));
-  verifyState(fixture, 21);
+  verifyState(fixture, 22);
   const migrated = fs.readFileSync(fixture.file, 'utf8');
   assert.match(migrated, /# Keep this comment/);
   assert.match(migrated, /max_saved: 14 # Keep this choice/);

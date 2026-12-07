@@ -213,7 +213,7 @@ class SavedScope extends RoomUploadScope {
 
   roomEntry(id) {
     if (!this.roomFiles) return undefined;
-    const entry = this.store.readyEntry(this.contextRoomId, id, { allowInUseExpired: true });
+    const entry = this.store.playableEntry(this.contextRoomId, id, { allowInUseExpired: true });
     return entry?.roomId === this.contextRoomId ? entry : undefined;
   }
 

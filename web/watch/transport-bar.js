@@ -257,6 +257,19 @@ export function mount(host, deps) {
       })
       .catch(error => deps.fail(error.message));
   });
+  /** How far a video still arriving can play now, projected from the room's push-on-change anchor. */
+  function arrivedSeconds() {
+    const ingest = store.room.state?.ingest,
+      duration = store.room.state?.state?.duration;
+    if (!ingest || !(duration > 0)) return undefined;
+    const elapsed = Math.max(0, deps.time.serverNow() - ingest.at) / 1000;
+    return Math.min(duration, ingest.playableSeconds + elapsed * (ingest.rate || 0));
+  }
+  /** Seeks land inside the arrived part, as the server requires. */
+  function seekable(seconds) {
+    const arrived = arrivedSeconds();
+    return arrived === undefined ? seconds : Math.min(seconds, Math.max(0, arrived - 2));
+  }
   function updateTimelineTooltip(event) {
     const tooltip = $('timeline-tooltip');
     if (!tooltip || !store.room.state?.state?.duration) return;
@@ -265,7 +278,11 @@ export function mount(host, deps) {
     const hoverSec = fraction * store.room.state.state.duration;
     const chapters = store.room.state.chapters || [];
     const chapter = chapters.find(ch => hoverSec >= ch.startTime && hoverSec < ch.endTime);
-    tooltip.textContent = (chapter ? chapter.title + ' · ' : '') + clock(hoverSec);
+    const arrived = arrivedSeconds();
+    tooltip.textContent =
+      (chapter ? chapter.title + ' · ' : '') +
+      clock(hoverSec) +
+      (arrived !== undefined && hoverSec > arrived ? ' · Not here yet (' + clock(arrived) + ' arrived)' : '');
     tooltip.hidden = false;
     const row = $('timeline-row') || $('timeline').parentElement;
     const rowRect = row.getBoundingClientRect();
@@ -285,7 +302,7 @@ export function mount(host, deps) {
     $('time').textContent = clock($('timeline').value);
   });
   $('timeline').addEventListener('change', () => {
-    const seconds = Number($('timeline').value);
+    const seconds = seekable(Number($('timeline').value));
     store.player.seekDragging = false;
     if ($('timeline-tooltip')) $('timeline-tooltip').hidden = true;
     const token = (store.room.seekPendingToken = (store.room.seekPendingToken || 0) + 1);
@@ -442,8 +459,18 @@ export function mount(host, deps) {
     const buffered = deps.youtube?.isActive() ? deps.youtube.bufferedRanges() : deps.surface.buffered();
     timeline.style.setProperty(
       '--timeline-fill',
-      uburoomPlayback.timeline(buffered, duration, value, store.room.state?.chapters),
+      uburoomPlayback.timeline(buffered, duration, value, store.room.state?.chapters, arrivedSeconds()),
     );
+    // The whole room waits at the end of what has arrived.
+    const status = $('status'),
+      holding = store.room.state?.ingest?.holding
+        ? 'Waiting for more of the video to arrive · ' + clock(arrivedSeconds() || 0) + ' here so far'
+        : '';
+    if (status && (holding || status.dataset.ingest) && status.textContent !== holding) {
+      status.textContent = holding;
+      if (holding) status.dataset.ingest = '1';
+      else delete status.dataset.ingest;
+    }
     const chapters = store.room.state?.chapters || [];
     const currentChapter = chapters.find(ch => value >= ch.startTime && value < ch.endTime);
     if ($('chapters') && !$('chapters').disabled && $('chapters').value !== String(currentChapter?.startTime ?? '')) {

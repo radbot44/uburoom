@@ -11,6 +11,9 @@ const { classifyHdr } = require('./media-tools');
 const Tracks = require('./media-tracks');
 const { prepareStream } = require('./media-delivery');
 const { runOperation } = require('./operation');
+const { GrowingFile } = require('./growing-file');
+const { findMoov, parseMoovIndex } = require('./container-index');
+const { IngestTracker } = require('./ingest');
 const {
   CHUNK_BYTES,
   IDLE_PARTIAL_MS,
@@ -33,6 +36,9 @@ const DEFAULT_MAX_TOTAL_BYTES = 20480 * 1024 * 1024;
 const DEFAULT_EXPIRE_HOURS = 24;
 const SAFE_SUBTITLE_FILE = /^[a-f0-9]{24}\.[a-z0-9_-]{1,24}\.vtt$/;
 const SAFE_SUBTITLE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+// Files that may play while they are still arriving: fast-start MP4 only, read through its index.
+const ARRIVING_TYPES = new Set(['.mp4', '.m4v', '.mov']);
+const MAX_HEADER_BYTES = 64 * 1024 * 1024;
 
 function subtitleBytes(entry) {
   let total = 0;
@@ -119,11 +125,17 @@ class RoomUploadScope {
       summary: '',
     };
   }
+  /** A finished entry, or an upload still arriving that can already play. */
+  playable(id, options) {
+    const entry = this.configured && this.store.playableEntry(this.roomId, id, options);
+    if (!entry) throw failure(this.unavailable, 404);
+    return entry;
+  }
   async playableItem(id) {
-    return this.item(this.entry(id));
+    return this.item(this.playable(id));
   }
   async details(id) {
-    return this.item(this.entry(id, { allowInUseExpired: true }));
+    return this.item(this.playable(id, { allowInUseExpired: true }));
   }
   async availability(ids) {
     const result = new Map();
@@ -131,7 +143,7 @@ class RoomUploadScope {
     return result;
   }
   async allows(id) {
-    return this.configured && !!this.store.readyEntry(this.roomId, id, { allowInUseExpired: true });
+    return this.configured && !!this.store.playableEntry(this.roomId, id, { allowInUseExpired: true });
   }
   visible(id) {
     return this.allows(id);
@@ -162,8 +174,16 @@ class RoomUploadScope {
       };
     }
     if (parts[0] !== 'file' || parts.length !== 3 || parts[1] !== this.roomId) throw failure(this.unavailable, 404);
-    const entry = this.configured && this.store.readyEntry(this.roomId, parts[2], { allowInUseExpired: true });
+    const entry = this.configured && this.store.playableEntry(this.roomId, parts[2], { allowInUseExpired: true });
     if (!entry) throw failure(this.unavailable, 404);
+    if (entry.live)
+      return {
+        file: entry.live.growing.path,
+        growing: entry.live.growing,
+        type: TYPES[entry.ext] || 'application/octet-stream',
+        size: entry.sizeBytes,
+        entry,
+      };
     return {
       file: this.store.finalPath(entry),
       type: TYPES[entry.ext] || 'application/octet-stream',
@@ -171,21 +191,25 @@ class RoomUploadScope {
       entry,
     };
   }
+  /** The file on disk for local readers; none while it is still arriving, so they read through request(). */
   async filePath(media) {
-    return (await this.locate(media.sourceStart)).file;
+    const located = await this.locate(media.sourceStart);
+    return located.growing?.live ? undefined : located.file;
   }
   async request(resource, options = {}) {
-    const { file, type, size, entry } = await this.locate(resource);
-    let stat;
-    try {
-      stat = await fsp.lstat(file);
-    } catch {
-      throw failure(this.unavailable, 404);
+    const { file, type, size, entry, growing } = await this.locate(resource);
+    if (!growing?.live) {
+      let stat;
+      try {
+        stat = await fsp.lstat(file);
+      } catch {
+        throw failure(this.unavailable, 404);
+      }
+      if (!stat.isFile() || stat.size !== size) throw failure(this.unavailable, 404);
     }
-    if (!stat.isFile() || stat.size !== size) throw failure(this.unavailable, 404);
     if (
       (options.rejectRetired && entry.deleting) ||
-      this.store.readyEntry(this.roomId, entry.id, { allowInUseExpired: true }) !== entry
+      this.store.playableEntry(this.roomId, entry.id, { allowInUseExpired: true }) !== entry
     )
       throw failure(this.unavailable, 404);
     const range = Object.entries(options.headers || {}).find(([name]) => name.toLowerCase() === 'range')?.[1];
@@ -204,6 +228,12 @@ class RoomUploadScope {
     const headers = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
     if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
     if (options.method === 'HEAD' || !size) return new Response(null, { status: range ? 206 : 200, headers });
+    if (growing?.live)
+      // Headers now; the body waits for bytes still arriving and fails with the upload's own error.
+      return new Response(growing.stream({ start, end, signal: options.signal, onWaitChange: options.onWaitChange }), {
+        status: range ? 206 : 200,
+        headers,
+      });
     entry.openReaders = (entry.openReaders || 0) + 1;
     return new Response(
       fileStream(file, {
@@ -224,18 +254,22 @@ class RoomUploadScope {
     return prepareStream(this, id, quality, compatible, source, fallback, choices);
   }
   async source(id, _previous, choices = {}) {
-    const entry = this.configured && this.store.readyEntry(this.roomId, id, { allowInUseExpired: true });
+    const entry = this.configured && this.store.playableEntry(this.roomId, id, { allowInUseExpired: true });
     if (!entry || entry.deleting) throw new PlaybackError(this.unavailable);
-    const file = this.store.finalPath(entry);
-    let stat;
-    try {
-      stat = await fsp.lstat(file);
-    } catch {
-      throw new PlaybackError(this.unavailable);
+    let info;
+    if (entry.live) info = entry.live.info;
+    else {
+      const file = this.store.finalPath(entry);
+      let stat;
+      try {
+        stat = await fsp.lstat(file);
+      } catch {
+        throw new PlaybackError(this.unavailable);
+      }
+      if (!stat.isFile() || stat.size !== entry.sizeBytes) throw new PlaybackError(this.unavailable);
+      info = await this.store.probe(file);
     }
-    if (!stat.isFile() || stat.size !== entry.sizeBytes) throw new PlaybackError(this.unavailable);
-    const info = await this.store.probe(file);
-    if (this.store.readyEntry(this.roomId, id, { allowInUseExpired: true }) !== entry)
+    if (this.store.playableEntry(this.roomId, id, { allowInUseExpired: true }) !== entry)
       throw new PlaybackError(this.unavailable);
     const hdr = classifyHdr(info.video);
     const audio = info.streams.filter(stream => stream.codec_type === 'audio');
@@ -304,7 +338,7 @@ class RoomUploadScope {
       sourceBitrate: info.bitrate,
       sourceWidth: Number(info.video.width) || undefined,
       sourceHeight: Number(info.video.height) || undefined,
-      fileSize: Number(stat.size) || undefined,
+      fileSize: entry.sizeBytes,
       chapters: info.chapters,
       markers: [],
     };
@@ -314,7 +348,9 @@ class RoomUploadScope {
     });
     media.selection = Tracks.select(media.tracks, choices);
     media.sourceStart = `${ORIGIN}/file/${this.roomId}/${entry.id}`;
-    media.sourceKey = JSON.stringify([this.serverId, entry.id, stat.size, stat.mtimeMs]);
+    // An upload's id names immutable content, so the key holds across the file finishing arriving.
+    media.sourceKey = JSON.stringify([this.serverId, entry.id]);
+    if (entry.live?.ingest?.live) media.ingest = entry.live.ingest;
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };
@@ -538,6 +574,105 @@ class RoomUploads {
     return entry;
   }
 
+  /**
+   * readyEntry(), or an upload in `roomId` still arriving whose start can already play. Only
+   * playback lookups use this: listings, Saved promotion, deletion and Downloads stay on readyEntry().
+   * @param {string} roomId @param {string} id @param {{allowInUseExpired?: boolean, allowPlayingExpired?: boolean}} [options]
+   */
+  playableEntry(roomId, id, options) {
+    const ready = this.readyEntry(roomId, id, options);
+    if (ready || !this.enabled) return ready;
+    const upload = this.inProgress.get(id);
+    return upload?.roomId === roomId && upload.playable && !upload.canceled ? upload.liveEntry : undefined;
+  }
+
+  /**
+   * Whether this upload can start playing before its last byte: once the movie header of a
+   * fast-start MP4 has arrived, its index gives the bytes each moment needs and the readiness
+   * gate opens when the rest should keep arriving ahead of playback.
+   */
+  considerArrival(upload) {
+    const arrival = upload.arrival;
+    if (arrival?.running) return arrival.running;
+    const running = this.advanceArrival(upload);
+    if (upload.arrival) upload.arrival.running = running;
+    return running.finally(() => {
+      if (upload.arrival?.running === running) upload.arrival.running = undefined;
+    });
+  }
+
+  async advanceArrival(upload) {
+    const arrival = (upload.arrival ||= { state: ARRIVING_TYPES.has(upload.ext) ? 'header' : 'off', need: 256 * 1024 });
+    if (arrival.busy || arrival.state === 'off' || upload.canceled || upload.completing) return;
+    if (arrival.state === 'tracking') return this.checkArrival(upload);
+    const need = Math.min(arrival.need, upload.declaredSize);
+    if (upload.growing.contiguousBytes < need) return;
+    arrival.busy = true;
+    try {
+      if (arrival.state === 'header') {
+        const head = Buffer.alloc(need);
+        const handle = await fsp.open(upload.partFile, 'r');
+        try {
+          await handle.read(head, 0, need, 0);
+        } finally {
+          await handle.close();
+        }
+        const found = findMoov(head);
+        if (!found || 'notFastStart' in found) arrival.state = 'off';
+        else if ('needBytes' in found) {
+          arrival.need = found.needBytes;
+          if (arrival.need > MAX_HEADER_BYTES || arrival.need > upload.declaredSize) arrival.state = 'off';
+        } else {
+          arrival.index = parseMoovIndex(head);
+          arrival.state = 'probing';
+        }
+      }
+      if (arrival.state === 'probing' && !upload.canceled) {
+        upload.info = await this.probe(upload.partFile);
+        if (upload.canceled) return;
+        upload.ingest = new IngestTracker({ file: upload.growing, index: arrival.index, now: this.now });
+        arrival.state = 'tracking';
+        this.checkArrival(upload);
+      }
+    } catch (error) {
+      arrival.state = 'off';
+      this.logger?.info?.('Uploads', `Upload ${upload.id} will play once complete: ${error?.message || error}`);
+    } finally {
+      arrival.busy = false;
+    }
+  }
+
+  checkArrival(upload) {
+    if (upload.playable || upload.canceled || upload.completing || !upload.ingest) return;
+    // Bytes arrive in small pieces; the readiness check walks the index, so twice a second is enough.
+    const now = this.now();
+    if (now - (upload.arrivalCheckedAt ?? -Infinity) < 500) return;
+    upload.arrivalCheckedAt = now;
+    if (!upload.ingest.canPlayFrom(0)) return;
+    upload.playable = true;
+    upload.liveEntry = {
+      id: upload.id,
+      roomId: upload.roomId,
+      serverId: this.serverFor(upload.roomId),
+      mediaId: upload.id,
+      title: upload.title,
+      fileName: upload.fileName,
+      ext: upload.ext,
+      sizeBytes: upload.declaredSize,
+      duration: upload.info.duration,
+      uploadedAt: upload.createdAt,
+      expiresAt: Infinity,
+      uploadedBy: upload.userId,
+      uploadedByName: upload.userName,
+      live: upload,
+    };
+    this.logger?.info?.('Uploads', `Upload ${upload.id} can play while it arrives`);
+    const item = this.publicItem(upload.liveEntry);
+    void upload
+      .publishQueue?.('arriving', { item: { ...item, serverId: upload.queueServerId || item.serverId } })
+      ?.catch(() => {});
+  }
+
   providerForRoom(roomId) {
     let cached = this.providers.get(roomId);
     if (!cached) {
@@ -632,6 +767,9 @@ class RoomUploads {
     upload.activeWrite = opening.then(handle => {
       upload.handle = handle;
       upload.partFile = partFile;
+      upload.growing = new GrowingFile({ path: partFile, size: sizeBytes });
+      // Chunks can be many megabytes: follow the bytes as they land, not chunk by chunk.
+      upload.growing.subscribe(() => void this.considerArrival(upload).catch(() => {}));
     });
     try {
       await upload.activeWrite;
@@ -667,11 +805,12 @@ class RoomUploads {
       now: this.now,
       abort: item => this.abortPartial(item),
     }).then(result => {
-      void upload
-        .publishQueue?.('uploading', {
-          progress: Math.min(100, Math.floor((upload.receivedBytes / upload.declaredSize) * 100)),
-        })
-        ?.catch(() => {});
+      if (!upload.playable)
+        void upload
+          .publishQueue?.('uploading', {
+            progress: Math.min(100, Math.floor((upload.receivedBytes / upload.declaredSize) * 100)),
+          })
+          ?.catch(() => {});
       return result;
     });
   }
@@ -687,6 +826,8 @@ class RoomUploads {
     upload.completing = true;
 
     await upload.chain;
+    // An early probe of the staged file finishes before the file is verified and renamed.
+    await upload.arrival?.running?.catch(() => {});
     if (upload.canceled || this.inProgress.get(uploadId) !== upload) {
       throw failure('Upload was cancelled.', 409);
     }
@@ -730,7 +871,9 @@ class RoomUploads {
         uploadedByName: upload.userName,
       };
       const dest = this.finalPath(entry);
-      await renameWithRetry(upload.partFile, dest);
+      // Readers of the arriving file keep reading across the rename.
+      if (upload.growing) await upload.growing.finalize(dest, renameWithRetry);
+      else await renameWithRetry(upload.partFile, dest);
       movedDest = dest;
       const authorized = !verifyAuth || (await verifyAuth());
       if (upload.canceled || this.inProgress.get(uploadId) !== upload || this.closed) {

@@ -145,3 +145,24 @@ test(
     assert.equal((await get('127.0.0.1', port, '/api/watch/config', { 'X-Forwarded-Proto': 'https' })).status, 200);
   },
 );
+
+test('a request must arrive within its body deadline unless its route lifts it', async () => {
+  const { EventEmitter } = require('node:events');
+  const { bodyDeadline } = require('../server/http/server');
+  const request = () => {
+    const req = Object.assign(new EventEmitter(), { complete: false, destroyed: 0 });
+    req.socket = { destroy: () => req.destroyed++ };
+    return req;
+  };
+  const slow = request();
+  bodyDeadline(slow, 20);
+  const lifted = request();
+  bodyDeadline(lifted, 20)();
+  const arrived = request();
+  bodyDeadline(arrived, 20);
+  arrived.complete = true;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(slow.destroyed, 1, 'a slow body is cut off');
+  assert.equal(lifted.destroyed, 0, 'an upload chunk route keeps its slow connection');
+  assert.equal(arrived.destroyed, 0, 'a complete request is never cut off');
+});

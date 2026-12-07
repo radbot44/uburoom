@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 22;
 const AUDIT_INDEX_SQL = 'CREATE INDEX audit_at_id ON audit(at DESC,id DESC)';
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
@@ -192,6 +192,31 @@ const UPLOADS_ITEMS_SQL = `CREATE TABLE uploads_items(
       (scope='saved' AND roomId IS NULL AND expiresAt IS NULL))
   );
   CREATE INDEX uploads_items_expiry ON uploads_items(sourceId,roomId,expiresAt) WHERE scope='room';`;
+// Queue entries that are uploads: blocked while 'uploading', 'fetching' or 'probing'; playable while
+// 'arriving' (the file is still coming in); 'failed'/'interrupted' in history; NULL once complete.
+const UPLOAD_STATES = Object.freeze(['uploading', 'fetching', 'probing', 'arriving', 'failed', 'interrupted']);
+/** The watch_queue_entries table and its indexes, accepting `states` as upload states. */
+function queueEntriesSql(states = UPLOAD_STATES) {
+  return `CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL,revealedAt INTEGER,
+      uploadState TEXT CHECK(uploadState IN (${states.map(state => `'${state}'`).join(',')})),uploadProgress INTEGER CHECK(uploadProgress BETWEEN 0 AND 100));
+    CREATE INDEX watch_queue_room_state_rank ON watch_queue_entries(roomId, state, rank);
+    CREATE INDEX watch_queue_room_history ON watch_queue_entries(roomId, state, endedAt DESC);
+    CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';`;
+}
+/**
+ * Rebuilds watch_queue_entries in place with a new upload-state check (SQLite cannot alter a CHECK).
+ * Runs inside the caller's transaction; rows, ids and indexes are kept.
+ */
+function rebuildQueueEntries(db, states = UPLOAD_STATES) {
+  const columns = COLUMNS.watch_queue_entries.join(',');
+  db.exec(`ALTER TABLE watch_queue_entries RENAME TO watch_queue_entries_previous;
+    DROP INDEX watch_queue_room_state_rank;
+    DROP INDEX watch_queue_room_history;
+    DROP INDEX watch_queue_current;
+    ${queueEntriesSql(states)}
+    INSERT INTO watch_queue_entries(${columns}) SELECT ${columns} FROM watch_queue_entries_previous;
+    DROP TABLE watch_queue_entries_previous;`);
+}
 function initializeSchema(db, { checkOnly = false } = {}) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
@@ -235,11 +260,7 @@ function initializeSchema(db, { checkOnly = false } = {}) {
     CREATE INDEX watch_room_hosts_user ON watch_room_hosts(userId,roomId);
     CREATE TABLE watch_room_host_grants(roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,provider TEXT NOT NULL,subject TEXT NOT NULL,name TEXT NOT NULL,issuerId TEXT NOT NULL REFERENCES users(id),createdAt INTEGER NOT NULL,PRIMARY KEY(roomId,provider,subject));
     CREATE INDEX watch_room_host_grants_subject ON watch_room_host_grants(provider,subject,roomId);
-    CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL,revealedAt INTEGER,
-      uploadState TEXT CHECK(uploadState IN ('uploading','fetching','probing','failed','interrupted')),uploadProgress INTEGER CHECK(uploadProgress BETWEEN 0 AND 100));
-    CREATE INDEX watch_queue_room_state_rank ON watch_queue_entries(roomId, state, rank);
-    CREATE INDEX watch_queue_room_history ON watch_queue_entries(roomId, state, endedAt DESC);
-    CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';
+    ${queueEntriesSql()}
     ${INVITE_SQL}
     ${EVENTS_SQL}
     ${PUBLICATIONS_SQL}
@@ -308,6 +329,9 @@ module.exports = {
   loginStore,
   initializeSchema,
   SCHEMA_VERSION,
+  UPLOAD_STATES,
+  queueEntriesSql,
+  rebuildQueueEntries,
   AUDIT_INDEX_SQL,
   COLUMNS,
   INVITE_SQL,

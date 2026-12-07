@@ -14,6 +14,7 @@ const { isHost } = require('../core');
 const { PlaybackError } = require('../errors');
 const { observePlaybackEnd, clearPlaybackEnd } = require('../playback-end');
 const { expired, sourceMediaKey } = require('./common');
+const { uploadBlocked } = require('../room-queue');
 
 /**
  * Moving between videos: load, next and previous, the end of a video, autoplay and ending offers.
@@ -216,7 +217,7 @@ module.exports = {
     const latest = this.roomState.store.get(record.id);
     const next = this.nextCandidate(record.id);
     if (!next) return;
-    if (next.uploadState) {
+    if (uploadBlocked(next)) {
       room.uploadWaitIntent = intent;
       room.revision++;
       this.changed(room);
@@ -397,18 +398,24 @@ module.exports = {
       clearPlaybackEnd(room);
       this.unloadQueueMedia(room);
     } else if (prepared) {
-      const startPosition =
+      let startPosition =
         Number.isFinite(Number(args.position)) && Number(args.position) > 0
           ? Math.min(Number(args.position), prepared.duration)
           : 0;
+      // A video still arriving starts where its bytes already are.
+      const playable = prepared.ingest?.live ? Math.max(0, prepared.ingest.playableDuration() - 2) : Infinity;
+      if (startPosition > playable) startPosition = 0;
       // Drop the outgoing media before room.media names the new source.
       this.dropMedia(room);
       room.media = prepared;
       room.mediaVersion = randomUUID();
       room.readinessVersion = undefined;
       prepared.shareKey ||= [room.roomId, room.mediaVersion];
-      if (!this.providers.owner(prepared?.provider)?.direct?.enabled) this.mediaChecks.start(prepared);
+      // Whole-file checks wait for a file that is still arriving to be complete.
+      if (!this.providers.owner(prepared?.provider)?.direct?.enabled && !prepared.ingest?.live)
+        this.mediaChecks.start(prepared);
       room.position = record ? queue.current(id).position : startPosition;
+      if (room.position > playable) room.position = 0;
       room.changedAt = this.clock.now();
       if (room.recovery) this.roomState.finishRecovery(room);
       room.state.paused = true;
@@ -417,6 +424,7 @@ module.exports = {
       this.beginReadiness(room);
       room.initialViewers = new Set(room.viewers.keys());
       room.state.seekable = true;
+      this.watchIngest(room);
       void this.stopMedia(room, old);
       // Viewers adopt their preloaded streams on their next poll; leftovers are stopped.
       if (preload?.sourceAdopted && preload.source && prepared === preloaded) {
@@ -517,7 +525,7 @@ module.exports = {
         restore = action === 'queue.history.goBack',
         replay = action === 'queue.history.replay' || restore,
         playEntry = action === 'queue.playEntry';
-      const skipUpload = !countdown && !!next?.uploadState && (action === 'media.next' || advance);
+      const skipUpload = !countdown && uploadBlocked(next) && (action === 'media.next' || advance);
       if (replay) {
         target = queue.getEntry(args.entryId);
         if (!target || target.roomId !== id || target.state !== 'history')
@@ -528,7 +536,7 @@ module.exports = {
           throw Object.assign(new Error('Queue entry unavailable'), { status: 404 });
       } else if (action === 'media.next' || advance) {
         target = skipUpload
-          ? queue.pending(id).find(entry => !entry.uploadState)
+          ? queue.pending(id).find(entry => !uploadBlocked(entry))
           : record
             ? next
             : old?.nextId && { mediaId: old.nextId };
@@ -538,7 +546,7 @@ module.exports = {
           oldPosition < (record ? 5 : 3) &&
           (record ? queue.lastHistory(id) : old?.previousId && { mediaId: old.previousId });
       } else if (!removing) target = { mediaId: args.mediaId, serverId: args.serverId };
-      if (target?.uploadState) return { status: 'unavailable', message: 'This upload is not ready yet.' };
+      if (uploadBlocked(target)) return { status: 'unavailable', message: 'This upload is not ready yet.' };
       // Transfer only after admission/target checks, inside the cleanup scope.
       preload = countdown && room.preload?.countdown === countdown.id ? room.preload : undefined;
       if (preload) room.preload = undefined;
