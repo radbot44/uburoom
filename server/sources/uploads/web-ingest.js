@@ -107,11 +107,17 @@ function classifyFetchError(err, output, proxy, { maxDurationMinutes = 60, meta 
       errorMessage: `Video exceeds the ${maxDurationMinutes}-minute maximum duration.`,
     };
   }
+  if (/does not pass filter.*vcodec/i.test(text)) {
+    return { errorCode: 'unsupported_url', errorMessage: 'No playable video stream was found at that link.' };
+  }
   if (/unsupported url|no suitable|unable to extract/i.test(text)) {
     return { errorCode: 'unsupported_url', errorMessage: 'No supported video was found at that link.' };
   }
-  if (/sign in|login|private video|cookies|authentication|http error 40[13]/i.test(text)) {
+  if (/sign in|login|private video|cookies|authentication|http error 401/i.test(text)) {
     return { errorCode: 'auth_required', errorMessage: 'Only public, unauthenticated videos can be fetched.' };
+  }
+  if (/http error 403/i.test(text)) {
+    return { errorCode: 'access_denied', errorMessage: 'That site refused the server’s download request.' };
   }
   if (/file is larger than max-filesize|max-filesize/i.test(text)) {
     return { errorCode: 'file_too_large', errorMessage: 'Video exceeds the maximum web link file size.' };
@@ -159,7 +165,6 @@ function buildYtDlpArgs({ proxyUrl, maxItemBytes, maxDurationSeconds, metaFile, 
     : ['--format', `b${proto}[ext=mp4]/b${proto}`];
   return [
     '--no-config',
-    '--no-call-home',
     '--no-update',
     '--no-playlist',
     '--no-cookies',
@@ -184,7 +189,7 @@ function buildYtDlpArgs({ proxyUrl, maxItemBytes, maxDurationSeconds, metaFile, 
     '--max-filesize',
     String(maxItemBytes),
     '--match-filter',
-    `!is_live & live_status !=? is_upcoming & duration <=? ${maxDurationSeconds}`,
+    `!is_live & live_status !=? is_upcoming & vcodec !=? none & duration <=? ${maxDurationSeconds}`,
     '--print-to-file',
     'before_dl:%(.{id,title,extractor,extractor_key,duration,filesize,filesize_approx,is_live,live_status,_type})j',
     metaFile,
