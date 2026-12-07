@@ -150,7 +150,10 @@ function openDatabase(file, initializeSchema, authenticate = () => {}) {
     // Normal startup validates state. Upgrades are performed by the update runner.
     const version = db.prepare('PRAGMA user_version').get().user_version;
     if (version !== 0 && migrationPlan(version).length)
-      throw new Error('Account database needs an update; run the uburoom update procedure for this installation');
+      throw new Error(
+        'Account database needs an update. Stop uburoom and run the update for this installation: ' +
+          'node scripts/update-host.js migrate for code you updated yourself (see docs/upgrading.md)',
+      );
     initializeSchema(db);
     authenticate(db);
     // Lock contention fails quickly instead of stalling room ticks for seconds.

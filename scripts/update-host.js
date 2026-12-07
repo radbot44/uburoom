@@ -330,15 +330,71 @@ function gitRecover(root, finish = false) {
   fs.unlinkSync(receipt);
 }
 
+// The code already checked out here (a pull, a source download or a private deployment) migrates
+// state the way a release update does: back up, migrate, and let the new version's first start finish it.
+function inPlaceState() {
+  const stateFile = path.join(__dirname, 'update-state.js');
+  if (!fs.existsSync(stateFile)) throw new Error('Run migrate from the uburoom installation being updated');
+  return (action, config, ...args) =>
+    JSON.parse(run(process.execPath, [stateFile, action, '--config', config, ...args], { capture: true }));
+}
+
+function inPlaceConfig(file) {
+  return path.resolve(file || path.join(__dirname, '..', 'config.yaml'));
+}
+
+function migrateInPlace(file) {
+  const config = inPlaceConfig(file);
+  const state = inPlaceState();
+  if (fs.existsSync(path.join(__dirname, '..', '.git-uburoom-update.json')))
+    throw new Error('Recover the previous Git update first');
+  if (state('status', config).pending)
+    throw new Error('An update is already pending: start uburoom to finish it, or run migrate-recover');
+  const plan = state('plan', config);
+  if (!plan.databaseChanges && !plan.configChanges) {
+    process.stdout.write('Nothing to migrate: this installation is already up to date.\n');
+    return;
+  }
+  // Refuses while a running server holds the database lock.
+  const { backup } = state('prepare', config);
+  state('arm', config);
+  process.stdout.write(
+    `Migrated (database changes: ${plan.databaseChanges}, settings changed: ${plan.configChanges}). ` +
+      `A recovery copy is in ${backup}.\n` +
+      'Start uburoom as usual; its first start finishes the update. ' +
+      'If it cannot start, run: node scripts/update-host.js migrate-recover\n',
+  );
+}
+
+function recoverInPlace(file) {
+  const config = inPlaceConfig(file);
+  const state = inPlaceState();
+  if (!state('status', config).pending)
+    throw new Error('No unfinished update to recover: the new version already started and owns the database');
+  if (!state('rollback', config).restored) throw new Error('The update could not be rolled back');
+  process.stdout.write(
+    'Restored the database and settings from before the migration. ' +
+      'Return to the previous uburoom version before starting it.\n',
+  );
+}
+
 async function main() {
   const [kind, value, flag, file, ...extra] = process.argv.slice(2);
+  if (kind === 'migrate' || kind === 'migrate-recover') {
+    const options = process.argv.slice(3);
+    if (options.length && (options.length !== 2 || options[0] !== '--config'))
+      throw new Error(`Usage: node scripts/update-host.js ${kind} [--config <path>]`);
+    return kind === 'migrate' ? migrateInPlace(options[1]) : recoverInPlace(options[1]);
+  }
   if (extra.length || (flag && (!file || (flag !== '--config' && flag !== '--file'))))
     throw new Error('Unexpected update arguments');
   if (kind === 'git-recover' || kind === 'git-finish')
     return gitRecover(git(['rev-parse', '--show-toplevel']), kind === 'git-finish');
   if (kind === 'compose' && value === 'recover') return composeRecover(path.resolve(file || 'compose.yml'));
   if (!['git', 'compose'].includes(kind) || !/^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/.test(value || ''))
-    throw new Error('Usage: node update-host.js <git|compose> <version> [--config|--file <path>]');
+    throw new Error(
+      'Usage: node update-host.js <git|compose> <version> [--config|--file <path>], or migrate [--config <path>]',
+    );
   const commit = await releaseCommit(value);
   if (kind === 'git') gitUpdate(value, commit, file);
   else composeUpdate(value, commit, file);

@@ -81,6 +81,7 @@ function verifyState(fixture, version) {
 
 const entry = path.join(__dirname, '..', 'server', 'index.js');
 const stateCli = path.join(__dirname, '..', 'scripts', 'update-state.js');
+const hostCli = path.join(__dirname, '..', 'scripts', 'update-host.js');
 
 test('explicit update migrates populated schema 20 and activates only after listening', async t => {
   const port = 0;
@@ -93,7 +94,7 @@ test('explicit update migrates populated schema 20 and activates only after list
   assert.equal(planUpdate(fixture.file).pending.length, 2);
   assert.match(
     spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
-    /needs an update/,
+    /needs an update\..*update-host\.js migrate/,
   );
   const backup = prepareUpdate(fixture.file, updateBuild());
   assert.ok(fs.existsSync(path.join(backup, 'accounts.sqlite')));
@@ -135,6 +136,58 @@ test('explicit update migrates populated schema 20 and activates only after list
       await exited;
     }
   }
+});
+
+test('an installation updated in place migrates with one command, recovers, and finishes on its first start', async t => {
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const fixture = await populated(t, port);
+  const host = (...args) =>
+    spawnSync(process.execPath, [hostCli, ...args, '--config', fixture.file], { encoding: 'utf8', timeout: 60_000 });
+
+  const migrated = host('migrate');
+  assert.equal(migrated.status, 0, migrated.stderr);
+  assert.match(migrated.stdout, /database changes: 2/);
+  verifyState(fixture, 22);
+  assert.equal(pendingUpdate(fixture.file).record.armed, true);
+  assert.notEqual(host('migrate').status, 0, 'a second migration waits for the first to finish');
+
+  // Before the new version starts, the previous state comes back exactly.
+  const recovered = host('migrate-recover');
+  assert.equal(recovered.status, 0, recovered.stderr);
+  verifyState(fixture, 20);
+  assert.equal(pendingUpdate(fixture.file), null);
+
+  assert.equal(host('migrate').status, 0);
+  // An ordinary start of the updated code finishes the update.
+  const child = spawn(process.execPath, [entry, '--config', fixture.file], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  const exited = once(child, 'exit');
+  try {
+    const message = await Promise.race([
+      once(child, 'message').then(([value]) => value),
+      exited.then(() => assert.fail(stderr)),
+    ]);
+    assert.equal(message.type, 'uburoom:server-ready');
+    assert.equal(pendingUpdate(fixture.file), null);
+  } finally {
+    if (child.exitCode === null) {
+      child.send({ type: 'uburoom:shutdown' });
+      await exited;
+    }
+  }
+  verifyState(fixture, 22);
+  assert.notEqual(host('migrate-recover').status, 0, 'a started version owns the database');
+  const again = host('migrate');
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /Nothing to migrate/);
 });
 
 test('failed migration leaves live state untouched and an interrupted or failed launch can restore it', async t => {
