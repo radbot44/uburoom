@@ -27,6 +27,10 @@ Headed Chrome and Firefox decoded both a trailing-`moov` MP4 and a trailing-`Cue
 
 The application fixture then decoded YouTube HLS at about 11.3 s from click in Chrome and Firefox, including the simulated extraction. Both refused a 52-second seek while only 10 seconds were available. The late viewer decoded the same DASH generation after the merged MP4 was published. An interrupted audio download unloaded the room and displayed the transfer error in Chrome. Native yt-dlp wrote two selected formats from a loopback server byte-for-byte. The local FFmpeg and YouTube tests exercise separate picture and audio inputs, byte ranges, inactivity timeout, and generation cleanup. Live YouTube and Vigrid acceptance remain open (C/D).
 
+## Public video link discovery and transfer
+
+**A/B, December 7, Windows, `a0b8b26` plus Phase 4 changes.** `node --test tests/web-uploads.test.js` (13/13) passed the shared request-budget test, rejected live and over-duration jobs before transfer, parsed and validated VOD HLS playlists, played a direct indexed MP4 while downloading (verifying `'fetching' -> 'arriving' -> 'ready'`, seek refusal past the horizon, frontier room hold/resume, active ranged-reader survival across rename, and mid-play cancellation teardown with staging cleanup), played a progressive DASH `sidx` pair pinned across local FFmpeg merge until unload, and fetched and played a real `yt-dlp` local HLS stream through the job proxy with waiting segment delivery, local FFmpeg remux, and cleanup on stop. Live-site and Vigrid acceptance remain open (C/D).
+
 ## 0.9.0 release candidate
 
 On December 3, Windows local and GitHub Windows `npm run check` passed at `130c383`. The version check covers the actual package version including its RC suffix. The startup test uses a fixed clock for its scheduled resume assertion. The first concurrent browser run failed Firefox startup in queue controls and a media-controls assertion. The complete `npm run smoke -- --sequential` passed in Chrome and Firefox.

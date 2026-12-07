@@ -401,4 +401,66 @@ function parseSidx(head, size) {
   }
 }
 
-module.exports = { findMoov, parseMoovIndex, parseMkvCues, parseSidx };
+/**
+ * Parses a VOD HLS media playlist into segment durations and an IngestTracker-compatible index.
+ * Rejects live/sliding playlists, master playlists, encrypted streams, discontinuities, and fMP4/byterange playlists.
+ * @param {string} text
+ */
+function parseHlsMediaPlaylist(text) {
+  if (typeof text !== 'string' || !text.trimStart().startsWith('#EXTM3U')) return undefined;
+  const lines = text.split(/\r?\n/);
+  let endList = false;
+  let targetDuration = 0;
+  let pendingDuration = null;
+  const segments = [];
+  let startSec = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXT-X-STREAM-INF')) return undefined;
+    if (line.startsWith('#EXT-X-DISCONTINUITY') || line.startsWith('#EXT-X-MAP') || line.startsWith('#EXT-X-BYTERANGE'))
+      return undefined;
+    if (line.startsWith('#EXT-X-KEY:')) {
+      if (!/METHOD=NONE(?:,|$)/.test(line)) return undefined;
+      continue;
+    }
+    if (line.startsWith('#EXT-X-TARGETDURATION:')) {
+      const value = Number(line.slice('#EXT-X-TARGETDURATION:'.length));
+      if (Number.isFinite(value) && value > 0) targetDuration = value;
+      continue;
+    }
+    if (line === '#EXT-X-ENDLIST') {
+      endList = true;
+      continue;
+    }
+    if (line.startsWith('#EXTINF:')) {
+      const durText = line.slice('#EXTINF:'.length).split(',')[0].trim();
+      const dur = Number(durText);
+      if (!Number.isFinite(dur) || dur <= 0) return undefined;
+      pendingDuration = dur;
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    if (pendingDuration === null) return undefined;
+    const endSec = startSec + pendingDuration;
+    segments.push({ index: segments.length, durationSec: pendingDuration, startSec, endSec });
+    startSec = endSec;
+    pendingDuration = null;
+  }
+  if (!endList || !segments.length || !(startSec > 0)) return undefined;
+  const maxSeg = segments.reduce((peak, seg) => Math.max(peak, seg.durationSec), 0);
+  const effectiveTarget = Math.max(1, Math.ceil(targetDuration || maxSeg));
+  // Demand is cumulative completed media milliseconds so IngestTracker measures media-ms/s accurately
+  // even when segment durations vary.
+  const times = Float64Array.from(segments, seg => seg.startSec);
+  const demand = Float64Array.from(segments, seg => Math.max(1, Math.round(seg.endSec * 1000)));
+  const index = new MoovIndex(startSec, times, demand, 0);
+  return {
+    duration: startSec,
+    targetDuration: effectiveTarget,
+    segments,
+    index,
+  };
+}
+
+module.exports = { findMoov, parseMoovIndex, parseMkvCues, parseSidx, parseHlsMediaPlaylist };

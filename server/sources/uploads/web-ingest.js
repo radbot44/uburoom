@@ -7,6 +7,7 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const Policy = require('../../room-policy');
 const { findOnPath } = require('../../media-tools');
+const { PlaybackError } = require('../../errors');
 const { SAFE_SUBTITLE_FILE } = require('../../room-uploads');
 const {
   VIDEO_TYPES: TYPES,
@@ -16,6 +17,13 @@ const {
 } = require('../../upload-session');
 const { classifyUploadUrl, checkWebUrlPolicy, compileWebUrlRules, isProxyTargetBlocked } = require('./web-policy');
 const { createJobProxy, runContainedProcess } = require('./web-containment');
+const {
+  selectProgressiveMode,
+  createMp4Monitor,
+  createPinnedDashSession,
+  createPinnedHlsSession,
+  parseHlsMediaPlaylist,
+} = require('./web-progressive');
 
 const MAX_CONCURRENT = 2;
 const MAX_BACKLOG = 4;
@@ -25,6 +33,10 @@ const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 const RECENT_TTL_MS = 30 * 60 * 1000;
 const MAX_RECENT = 50;
 const JOB_TIMEOUT_MS = 10 * 60 * 1000;
+const PREFLIGHT_TIMEOUT_MS = 30 * 1000;
+const PREFLIGHT_REQUESTS = 40;
+const WEB_PROTOCOL = /^(?:https?|http_dash_segments|m3u8(?:_native)?)$/;
+const SEGMENTED_PROTOCOL = /^(?:http_dash_segments|m3u8(?:_native)?)$/;
 
 function sanitizeExtractor(raw) {
   const clean = String(raw || '')
@@ -87,7 +99,7 @@ function classifyFetchError(err, output, proxy, { maxDurationMinutes = 60, meta 
   if (err?.errorCode === 'timeout') {
     return { errorCode: 'timeout', errorMessage: 'Timed out while fetching this link.' };
   }
-  if (meta?.is_live || meta?.live_status === 'is_live' || meta?.live_status === 'is_upcoming') {
+  if (meta?.is_live || meta?.is_upcoming || meta?.live_status === 'is_live' || meta?.live_status === 'is_upcoming') {
     return { errorCode: 'live_unsupported', errorMessage: 'Live streams and upcoming premieres are not supported.' };
   }
   const metaDuration = Number(meta?.duration || 0);
@@ -146,23 +158,11 @@ async function directoryByteSize(dir) {
   return total;
 }
 
-/**
- * Builds the hardened single-pass `yt-dlp` CLI arguments for a web link fetch.
- */
-function buildYtDlpArgs({ proxyUrl, maxItemBytes, maxDurationSeconds, metaFile, outTemplate, ffmpeg, url }) {
-  const proto = "[protocol~='^(?:https?|http_dash_segments|m3u8(?:_native)?)$']";
-  const formatArgs = ffmpeg
-    ? [
-        '--ffmpeg-location',
-        path.dirname(ffmpeg),
-        '--merge-output-format',
-        'mp4',
-        '--downloader-args',
-        'ffmpeg:-protocol_whitelist file,http,https,tcp,tls,crypto',
-        '--format',
-        `bv*${proto}[vcodec^=avc1]+ba${proto}[acodec^=mp4a]/b${proto}[ext=mp4]/bv*${proto}+ba${proto}/b${proto}`,
-      ]
-    : ['--format', `b${proto}[ext=mp4]/b${proto}`];
+function webToolArgs({ proxyUrl, ffmpeg }) {
+  const proto = `[protocol~='${WEB_PROTOCOL.source}']`;
+  const format = ffmpeg
+    ? `bv*${proto}[vcodec^=avc1]+ba${proto}[acodec^=mp4a]/b${proto}[ext=mp4]/bv*${proto}+ba${proto}/b${proto}`
+    : `b${proto}[ext=mp4]/b${proto}`;
   return [
     '--no-config',
     '--no-update',
@@ -177,12 +177,39 @@ function buildYtDlpArgs({ proxyUrl, maxItemBytes, maxDurationSeconds, metaFile, 
     '--downloader',
     'm3u8:native',
     '--hls-prefer-native',
+    // If a manifest would make the native downloader delegate, FFmpeg has no network input.
+    '--downloader-args',
+    'ffmpeg_i:-protocol_whitelist pipe',
+    '--postprocessor-args',
+    'ffmpeg_i:-protocol_whitelist file,pipe',
     '--retries',
     '2',
     '--fragment-retries',
     '2',
     '--socket-timeout',
     '15',
+    ...(ffmpeg ? ['--ffmpeg-location', path.dirname(ffmpeg), '--merge-output-format', 'mp4'] : []),
+    '--format',
+    format,
+  ];
+}
+
+function buildYtDlpProbeArgs({ proxyUrl, ffmpeg, url }) {
+  return [...webToolArgs({ proxyUrl, ffmpeg }), '--dump-single-json', '--simulate', '--', url];
+}
+
+function buildYtDlpArgs({
+  proxyUrl,
+  maxItemBytes,
+  maxDurationSeconds,
+  outTemplate,
+  ffmpeg,
+  infoFile,
+  progressive = false,
+  progressiveHls = false,
+}) {
+  return [
+    ...webToolArgs({ proxyUrl, ffmpeg }),
     '--break-on-reject',
     '--max-downloads',
     '1',
@@ -190,19 +217,72 @@ function buildYtDlpArgs({ proxyUrl, maxItemBytes, maxDurationSeconds, metaFile, 
     String(maxItemBytes),
     '--match-filter',
     `!is_live & live_status !=? is_upcoming & vcodec !=? none & duration <=? ${maxDurationSeconds}`,
-    '--print-to-file',
-    'before_dl:%(.{id,title,extractor,extractor_key,duration,filesize,filesize_approx,is_live,live_status,_type})j',
-    metaFile,
+    ...(progressive || progressiveHls ? ['--fixup', 'never', '--no-part'] : []),
+    ...(progressiveHls ? ['--keep-fragments'] : []),
     '--write-subs',
     '--sub-format',
     'vtt',
     '--newline',
-    ...formatArgs,
     '-o',
     outTemplate,
-    '--',
-    url,
+    '--load-info-json',
+    infoFile,
   ];
+}
+
+function buildDashTrackArgs({ proxyUrl, formatId, maxBytes, outPath, infoFile, writeSubs = false }) {
+  return [
+    '--no-config',
+    '--no-update',
+    '--no-playlist',
+    '--no-cookies',
+    '--no-cookies-from-browser',
+    '--no-exec',
+    '--proxy',
+    proxyUrl,
+    '--downloader',
+    'native',
+    '--fixup',
+    'never',
+    '--no-part',
+    '--retries',
+    '2',
+    '--no-continue',
+    '--socket-timeout',
+    '15',
+    '--max-filesize',
+    String(maxBytes),
+    ...(writeSubs ? ['--write-subs', '--sub-format', 'vtt'] : []),
+    '--format',
+    formatId,
+    '--newline',
+    '-o',
+    outPath,
+    '--load-info-json',
+    infoFile,
+  ];
+}
+
+function selectedFormats(meta) {
+  if (!meta || meta.entries || (meta._type && meta._type !== 'video')) return;
+  const formats = meta.requested_formats || [meta];
+  if (
+    !Array.isArray(formats) ||
+    !formats.length ||
+    formats.length > 2 ||
+    !formats.some(format => format?.vcodec !== 'none')
+  )
+    return;
+  for (const format of formats) {
+    if (!format || !WEB_PROTOCOL.test(format.protocol || '')) return;
+    try {
+      const url = new URL(format.url);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+    } catch {
+      return;
+    }
+  }
+  return formats;
 }
 
 function createWebIngest({
@@ -221,6 +301,8 @@ function createWebIngest({
 }) {
   /** @type {Map<string, any>} */
   const inProgress = new Map();
+  /** @type {Map<string, any>} */
+  const pinnedSessions = new Map();
   /** @type {Map<string, any>} */
   const recent = new Map();
   const queue = [];
@@ -297,7 +379,30 @@ function createWebIngest({
   function reservedBytes() {
     let total = 0;
     for (const job of inProgress.values()) total += job.reservedBytes || 0;
+    for (const session of pinnedSessions.values()) {
+      if (!inProgress.has(session.jobId)) total += session.bytes || 0;
+    }
     return total;
+  }
+
+  function playableEntry(roomId, id) {
+    const job = inProgress.get(id);
+    if (!job || !job.playable || job.canceled || !job.liveEntry) return undefined;
+    const targetRoomId = job.scope === 'saved' ? libraryId : job.roomId;
+    return targetRoomId === roomId ? job.liveEntry : undefined;
+  }
+
+  function liveSession(roomId, id, sessionId) {
+    const session = pinnedSessions.get(sessionId);
+    if (!session || session.roomId !== roomId || session.jobId !== id) return undefined;
+    return session;
+  }
+
+  function collectPinnedSession(sessionId) {
+    const session = pinnedSessions.get(sessionId);
+    if (!session) return;
+    pinnedSessions.delete(sessionId);
+    void fsp.rm(session.dir, { recursive: true, force: true }).catch(() => {});
   }
 
   function activeCountForUser(userId) {
@@ -362,6 +467,19 @@ function createWebIngest({
     return runContainedProcess(binPath, args, opts);
   }
 
+  async function runLocalFfmpeg(ffmpeg, args, stagingDir, signal) {
+    const run = () =>
+      runContainedProcess(ffmpeg, args, {
+        stagingDir,
+        proxy: null,
+        timeoutMs: 180000,
+        signal,
+        onStdoutLine: undefined,
+        onStderrLine: undefined,
+      });
+    return pipeline?.processGate ? pipeline.processGate.run(signal, run, { priority: 'background' }) : run();
+  }
+
   async function executeJob(job) {
     const rt = runtimeInfo();
     const yt = resolveYtDlp();
@@ -371,12 +489,16 @@ function createWebIngest({
     const maxDurationSeconds = maxDurationMinutes * 60;
     const compiledBlockedRules = compileWebUrlRules(source.webLinks?.blockedUrls);
     const releaseJobLease = ytdlpManager?.acquireJob?.();
+    const targetRoomId = job.scope === 'saved' ? libraryId : job.roomId;
     let proxy = null;
     let diskTimer = null;
+    let pollTimer = null;
+    let mp4Monitor = null;
+    let pinnedSession = null;
     let movedMedia = '';
     const movedSubs = [];
     let jobMeta = null;
-    let metaRead = false;
+    let stagingCeiling = Math.floor(maxItemBytes * 1.25) + 8 * 1024 * 1024;
 
     const failJob = (errorCode, errorMessage) => {
       job.status = 'failed';
@@ -385,6 +507,65 @@ function createWebIngest({
       job.errorMessage = errorMessage;
       job.finishedAt = now();
       if (!job.abortReason) job.abortReason = { errorCode, safeMessage: errorMessage };
+    };
+
+    const promotePlayable = async ({ ext, sizeBytes, info, live }) => {
+      if (job.canceled || closed || job.playable) return;
+      const authorized = !job.verifyAuth || (await job.verifyAuth());
+      if (job.canceled || closed || !authorized) {
+        job.abortReason ||= {
+          errorCode: 'cancelled',
+          safeMessage: 'Upload access changed while preparing this link.',
+        };
+        job.controller.abort();
+        return;
+      }
+      job.playable = true;
+      job.status = 'arriving';
+      job.phase = 'Playing while downloading…';
+      job.progress = null;
+      job.liveEntry = {
+        id: job.id,
+        roomId: targetRoomId,
+        serverId,
+        mediaId: job.id,
+        title: job.title,
+        fileName: `${job.id}${ext}`,
+        ext,
+        sizeBytes,
+        duration: info.duration,
+        uploadedAt: job.createdAt,
+        expiresAt: Infinity,
+        uploadedBy: job.userId,
+        uploadedByName: job.userName,
+        originType: 'web',
+        extractor: job.extractor || 'web',
+        displayDomain: job.displayDomain,
+        live,
+      };
+      logger?.info?.('Uploads', `Web upload ${job.id} can play while it downloads`);
+      const item = store.publicItem(job.liveEntry);
+      void job
+        .publishQueue?.('arriving', { item: { ...item, serverId: job.queueServerId || serverId } })
+        ?.catch(() => {});
+    };
+
+    const publishReadyIn = readyIn => {
+      if (job.playable || job.status !== 'fetching' || job.canceled) return;
+      void job
+        .publishQueue?.('fetching', {
+          progress: job.progress,
+          readyIn: Number.isFinite(readyIn) ? Math.ceil(readyIn) : null,
+        })
+        ?.catch(() => {});
+    };
+
+    const abortDurationExceeded = () => {
+      job.abortReason ||= {
+        errorCode: 'duration_exceeded',
+        safeMessage: `Video exceeds the ${maxDurationMinutes}-minute maximum duration.`,
+      };
+      job.controller.abort();
     };
 
     try {
@@ -404,15 +585,16 @@ function createWebIngest({
 
       proxy = await createJobProxy({
         maxBytes: Math.floor(maxItemBytes * 1.35) + 8 * 1024 * 1024,
+        maxRequests: PREFLIGHT_REQUESTS,
         lookup: rt.lookup,
         allowPrivateInTest: rt.allowPrivateInTest,
         allowedPorts: rt.allowedPorts,
         isBlockedTarget: target => isProxyTargetBlocked(target, compiledBlockedRules),
-        onLimitExceeded: () => {
-          job.abortReason ||= {
-            errorCode: 'file_too_large',
-            safeMessage: 'Transfer exceeded the configured size limit.',
-          };
+        onLimitExceeded: reason => {
+          job.abortReason ||=
+            reason === 'Too many network requests'
+              ? { errorCode: 'quota_exceeded', safeMessage: 'This link needed too many network requests.' }
+              : { errorCode: 'file_too_large', safeMessage: 'Transfer exceeded the configured size limit.' };
           job.controller.abort();
         },
         onBlocked: reason => {
@@ -431,12 +613,10 @@ function createWebIngest({
         },
       });
 
-      // 1. Single-pass hardened yt-dlp download into per-job staging directory
       job.status = 'fetching';
       job.phase = 'Fetching…';
       void job.publishQueue?.('fetching', { progress: null })?.catch(() => {});
 
-      const stagingCeiling = Math.floor(maxItemBytes * 1.25) + 8 * 1024 * 1024;
       diskTimer = setInterval(async () => {
         if (job.canceled || closed) return;
         const staged = await directoryByteSize(job.stagingDir);
@@ -454,94 +634,482 @@ function createWebIngest({
       }, 500);
       diskTimer.unref?.();
 
-      const metaFile = path.join(job.stagingDir, `${job.id}.meta.json`);
-      const tryLoadMeta = () => {
-        if (metaRead) return jobMeta;
-        try {
-          const raw = fs.readFileSync(metaFile, 'utf8');
-          const firstLine = raw.split(/\r?\n/).find(l => l.trim().startsWith('{'));
-          if (!firstLine) return null;
-          const parsed = JSON.parse(firstLine);
-          metaRead = true;
-          jobMeta = parsed;
-          if (!job.customTitle && parsed?.title) {
-            job.title = sanitizeJobTitle(parsed.title, job.title);
-          }
-          if (parsed?.extractor_key || parsed?.extractor) {
-            job.extractor = sanitizeExtractor(parsed.extractor_key || parsed.extractor);
-          }
-          return parsed;
-        } catch {
-          return null;
-        }
-      };
-
-      const outTemplate = path.join(job.stagingDir, `${job.id}.%(ext)s`);
-      const downloadArgs = buildYtDlpArgs({
-        proxyUrl: proxy.proxyUrl,
-        maxItemBytes,
-        maxDurationSeconds,
-        metaFile,
-        outTemplate,
-        ffmpeg,
-        url: job._runUrl,
-      });
-
-      const dl = await runTool(rt, yt.path, downloadArgs, {
-        stagingDir: job.stagingDir,
-        proxy,
-        timeoutMs: JOB_TIMEOUT_MS,
-        signal: job.controller.signal,
-        onStdoutLine: line => {
-          const parsed = parseProgressLine(line);
-          if (!parsed || job.status !== 'fetching' || job.canceled) return;
-          if (!metaRead) tryLoadMeta();
-          if (parsed.percent !== null) job.progress = parsed.percent;
-          if (parsed.bytes !== null) job.bytesDownloaded = parsed.bytes;
-          void job.publishQueue?.('fetching', { progress: job.progress })?.catch(() => {});
-        },
-      });
-      clearInterval(diskTimer);
-      diskTimer = null;
-
-      if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
-      tryLoadMeta();
-
-      const stagedEntries = await fsp.readdir(job.stagingDir, { withFileTypes: true });
-      const mediaEntry = stagedEntries.find(e => {
-        if (!e.isFile() || e.isSymbolicLink()) return false;
-        const entryExt = path.extname(e.name).toLowerCase();
-        return Object.hasOwn(TYPES, entryExt) && path.basename(e.name, path.extname(e.name)) === job.id;
-      });
-      if (dl.code !== 0 && dl.code !== 101) {
-        const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
-          maxDurationMinutes,
-          meta: jobMeta,
-        });
+      const tool = { proxyUrl: proxy.proxyUrl, ffmpeg };
+      const context = { stagingDir: job.stagingDir, proxy, signal: job.controller.signal };
+      const probeArgs = buildYtDlpProbeArgs({ ...tool, url: job._runUrl });
+      const preflight = await runTool(rt, yt.path, probeArgs, { ...context, timeoutMs: PREFLIGHT_TIMEOUT_MS });
+      if (preflight.code !== 0) {
+        const mapped = classifyFetchError(
+          job.abortReason,
+          `${preflight.stderr || ''}\n${preflight.stdout || ''}`,
+          proxy,
+          { maxDurationMinutes },
+        );
         throw Object.assign(new Error(mapped.errorMessage), {
           errorCode: mapped.errorCode,
           safeMessage: mapped.errorMessage,
         });
       }
-      if (!mediaEntry) {
-        const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
-          maxDurationMinutes,
-          meta: jobMeta,
+      try {
+        jobMeta = JSON.parse(preflight.stdout);
+      } catch {}
+      const blocked = classifyFetchError(job.abortReason, '', proxy, { maxDurationMinutes, meta: jobMeta });
+      if (blocked.errorCode !== 'fetch_failed') {
+        throw Object.assign(new Error(blocked.errorMessage), {
+          errorCode: blocked.errorCode,
+          safeMessage: blocked.errorMessage,
         });
-        if (mapped.errorCode !== 'fetch_failed') {
+      }
+      const formats = selectedFormats(jobMeta);
+      if (!formats)
+        throw Object.assign(new Error('Unsupported media metadata'), {
+          errorCode: 'unsupported_url',
+          safeMessage: 'No supported video was found at that link.',
+        });
+      const declaredBytes = formats.reduce((sum, format) => sum + (Number(format.filesize) || 0), 0);
+      if (declaredBytes > maxItemBytes)
+        throw Object.assign(new Error('Declared media exceeds size limit'), {
+          errorCode: 'file_too_large',
+          safeMessage: 'Video exceeds the maximum web link file size.',
+        });
+      const authorizedToFetch = !job.verifyAuth || (await job.verifyAuth());
+      job.controller.signal.throwIfAborted();
+      if (closed || !authorizedToFetch)
+        throw Object.assign(new Error('Upload authorization changed'), {
+          errorCode: 'cancelled',
+          safeMessage: 'Upload access changed while checking this link.',
+        });
+      if (!job.customTitle && jobMeta.title) job.title = sanitizeJobTitle(jobMeta.title, job.title);
+      job.extractor = sanitizeExtractor(jobMeta.extractor_key || jobMeta.extractor);
+      const duration = Number(jobMeta.duration);
+      if (
+        Number.isFinite(duration) &&
+        duration > 0 &&
+        duration <= maxDurationSeconds &&
+        formats.some(format => SEGMENTED_PROTOCOL.test(format.protocol))
+      ) {
+        proxy.increaseRequestLimit(Math.min(4000, Math.ceil(duration / 2) + 250));
+      }
+      // Keep the exact selected formats and prevent yt-dlp from re-extracting the page on failure.
+      const infoFile = path.join(job.stagingDir, 'source.json');
+      const selected = { ...jobMeta };
+      if (jobMeta.requested_formats) selected.formats = formats;
+      else delete selected.formats;
+      delete selected.webpage_url;
+      await fsp.writeFile(infoFile, JSON.stringify(selected), { mode: 0o600 });
+
+      const outTemplate = path.join(job.stagingDir, `${job.id}.%(ext)s`);
+      let progressive = selectProgressiveMode(formats, { ffmpeg, maxItemBytes });
+      let hlsParsed = null;
+      if (progressive?.mode === 'hls') {
+        if (typeof rt.runner === 'function' && !rt.allowPrivateInTest) {
+          progressive = null;
+        } else {
+          try {
+            const playlistText = await proxy.fetchText(progressive.format.url, {
+              headers: progressive.format.http_headers,
+              signal: job.controller.signal,
+            });
+            hlsParsed = parseHlsMediaPlaylist(playlistText);
+            if (hlsParsed && hlsParsed.duration > maxDurationSeconds) {
+              throw Object.assign(new Error('Duration limit exceeded'), {
+                errorCode: 'duration_exceeded',
+                safeMessage: `Video exceeds the ${maxDurationMinutes}-minute maximum duration.`,
+              });
+            }
+            if (!hlsParsed) progressive = null;
+          } catch (err) {
+            if (err?.errorCode === 'duration_exceeded' || err?.name === 'AbortError' || job.canceled || closed)
+              throw err;
+            progressive = null;
+          }
+        }
+      }
+
+      let stagedMedia = '';
+      let ext = '';
+      let dl = { code: 0, stdout: '', stderr: '' };
+
+      if (progressive?.mode === 'dash') {
+        stagingCeiling = Math.floor(maxItemBytes * 2.25) + 16 * 1024 * 1024;
+        pinnedSession = createPinnedDashSession({
+          roomId: targetRoomId,
+          jobId: job.id,
+          dir: job.stagingDir,
+          formats: { video: progressive.video, audio: progressive.audio },
+          onCollect: collectPinnedSession,
+        });
+        pinnedSessions.set(pinnedSession.id, pinnedSession);
+        const gen = pinnedSession.generation;
+        const dashInfoFor = ingest => ({
+          duration: ingest.duration,
+          container: 'mp4',
+          bitrate: Math.round((gen.bytes * 8) / ingest.duration / 1000),
+          video: {
+            codec_name: 'h264',
+            width: progressive.video.width,
+            height: progressive.video.height,
+          },
+          streams: [
+            {
+              codec_type: 'audio',
+              codec_name: 'aac',
+              index: 0,
+              disposition: { default: 1 },
+            },
+          ],
+          chapters: [],
+          startTime: 0,
+        });
+        let polling = false;
+        const pollDash = async () => {
+          if (polling || job.canceled || closed) return;
+          polling = true;
+          try {
+            const bytes = await gen.measure();
+            job.bytesDownloaded = bytes;
+            if (!job.playable) {
+              job.progress = Math.min(99, Math.floor((bytes / gen.bytes) * 100));
+            }
+            const ingest = gen.prepare();
+            if (ingest) {
+              if (ingest.duration > maxDurationSeconds) {
+                abortDurationExceeded();
+                return;
+              }
+              if (!job.playable && ingest.canPlayFrom(0)) {
+                await promotePlayable({
+                  ext: '.mp4',
+                  sizeBytes: gen.bytes,
+                  info: dashInfoFor(ingest),
+                  live: { session: pinnedSession, info: dashInfoFor(ingest) },
+                });
+              } else if (!job.playable) {
+                const vReady = gen.tracks.video.tracker?.readySeconds(0) ?? Infinity;
+                const aReady = gen.tracks.audio.tracker?.readySeconds(0) ?? Infinity;
+                publishReadyIn(Math.max(vReady, aReady));
+              }
+            }
+          } catch (err) {
+            if (job.playable) {
+              job.abortReason ||= {
+                errorCode: 'fetch_failed',
+                safeMessage: err?.message || 'The download stopped before finishing.',
+              };
+              job.controller.abort();
+            }
+          } finally {
+            polling = false;
+          }
+        };
+        pollTimer = setInterval(() => void pollDash(), 200);
+        pollTimer.unref?.();
+
+        const trackStop = new AbortController();
+        const trackSignal = AbortSignal.any([job.controller.signal, trackStop.signal]);
+        const trackJobs = Object.entries(gen.tracks).map(async ([kind, track]) => {
+          const trackArgs = buildDashTrackArgs({
+            proxyUrl: proxy.proxyUrl,
+            formatId: progressive[kind].format_id,
+            maxBytes: track.file.size,
+            outPath: track.file.path,
+            infoFile,
+            writeSubs: kind === 'video',
+          });
+          const res = await runTool(rt, yt.path, trackArgs, {
+            ...context,
+            signal: trackSignal,
+            timeoutMs: JOB_TIMEOUT_MS,
+          });
+          const st = await fsp.lstat(track.file.path).catch(() => null);
+          if (res.code !== 0 || !st?.isFile() || st.size !== track.file.size) {
+            const mapped = classifyFetchError(
+              job.abortReason || null,
+              `${res.stderr || ''}\n${res.stdout || ''}`,
+              proxy,
+              { maxDurationMinutes, meta: jobMeta },
+            );
+            throw Object.assign(new Error(mapped.errorMessage), {
+              errorCode: mapped.errorCode,
+              safeMessage: mapped.errorMessage,
+            });
+          }
+        });
+        try {
+          await Promise.all(trackJobs);
+        } catch (err) {
+          trackStop.abort(err);
+          await Promise.allSettled(trackJobs);
+          throw err;
+        } finally {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+        await gen.measure();
+        gen.prepare();
+        await pinnedSession.finish();
+        const mergedPath = path.join(job.stagingDir, `${job.id}.mp4`);
+        const mergeRes = await runLocalFfmpeg(
+          ffmpeg,
+          [
+            '-v',
+            'error',
+            '-nostdin',
+            '-protocol_whitelist',
+            'file,pipe',
+            '-i',
+            gen.tracks.video.file.path,
+            '-i',
+            gen.tracks.audio.file.path,
+            '-map',
+            '0:v:0',
+            '-map',
+            '1:a:0',
+            '-c',
+            'copy',
+            '-movflags',
+            '+faststart',
+            mergedPath,
+          ],
+          job.stagingDir,
+          job.controller.signal,
+        );
+        if (mergeRes.code !== 0) {
+          throw Object.assign(new Error('Could not merge fetched streams'), {
+            errorCode: 'probe_failed',
+            safeMessage: 'Fetched streams could not be combined into a playable video.',
+          });
+        }
+        stagedMedia = mergedPath;
+        ext = '.mp4';
+      } else if (progressive?.mode === 'hls' && hlsParsed) {
+        stagingCeiling = Math.floor(maxItemBytes * 2.25) + 16 * 1024 * 1024;
+        const hlsExt = '.' + String(progressive.format.ext || 'mp4').toLowerCase();
+        const stem = `${job.id}${hlsExt}`;
+        pinnedSession = createPinnedHlsSession({
+          roomId: targetRoomId,
+          jobId: job.id,
+          dir: job.stagingDir,
+          stem,
+          parsed: hlsParsed,
+          now,
+          onCollect: collectPinnedSession,
+        });
+        pinnedSessions.set(pinnedSession.id, pinnedSession);
+        let hlsInfo = null;
+        let hlsProbing = false;
+        let polling = false;
+        const pollHls = async () => {
+          if (polling || job.canceled || closed) return;
+          polling = true;
+          try {
+            const count = await pinnedSession.measure(false);
+            if (count >= 1 && !hlsInfo && !hlsProbing) {
+              hlsProbing = true;
+              try {
+                const probed = await probeUploadedVideo(pipeline, pinnedSession.fragPath(0), {
+                  localVideoOnly: true,
+                  signal: job.controller.signal,
+                });
+                hlsInfo = { ...probed, duration: hlsParsed.duration };
+              } catch {
+                // Keep polling; final verification will validate the complete file.
+              } finally {
+                hlsProbing = false;
+              }
+            }
+            if (!job.playable && hlsInfo && pinnedSession.ingest.canPlayFrom(0)) {
+              await promotePlayable({
+                ext: '.mp4',
+                sizeBytes: Number(progressive.format.filesize_approx) || maxItemBytes,
+                info: hlsInfo,
+                live: { session: pinnedSession, info: hlsInfo },
+              });
+            } else if (!job.playable) {
+              publishReadyIn(pinnedSession.ingest.readySeconds(0));
+            }
+          } finally {
+            polling = false;
+          }
+        };
+        pollTimer = setInterval(() => void pollHls(), 200);
+        pollTimer.unref?.();
+
+        const downloadArgs = buildYtDlpArgs({
+          ...tool,
+          maxItemBytes,
+          maxDurationSeconds,
+          outTemplate,
+          infoFile,
+          progressiveHls: true,
+        });
+        try {
+          dl = await runTool(rt, yt.path, downloadArgs, {
+            ...context,
+            timeoutMs: JOB_TIMEOUT_MS,
+            onStdoutLine: line => {
+              pinnedSession.noteStdoutLine(line);
+              const parsed = parseProgressLine(line);
+              if (!parsed || job.status !== 'fetching' || job.canceled) return;
+              if (parsed.percent !== null) job.progress = parsed.percent;
+              if (parsed.bytes !== null) job.bytesDownloaded = parsed.bytes;
+              void job.publishQueue?.('fetching', { progress: job.progress })?.catch(() => {});
+            },
+          });
+        } finally {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+        if (dl.code !== 0 && dl.code !== 101) {
+          const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
+            maxDurationMinutes,
+            meta: jobMeta,
+          });
           throw Object.assign(new Error(mapped.errorMessage), {
             errorCode: mapped.errorCode,
             safeMessage: mapped.errorMessage,
           });
         }
-        throw Object.assign(new Error('No supported video file produced'), {
-          errorCode: 'unsupported_url',
-          safeMessage: 'The fetched link did not produce a supported video file.',
+        await pinnedSession.finish();
+        const rawPath = path.join(job.stagingDir, stem);
+        const remuxPath = path.join(job.stagingDir, `${job.id}-final.mp4`);
+        const hasAac = !hlsInfo || hlsInfo.streams.some(s => s.codec_type === 'audio' && s.codec_name === 'aac');
+        const remuxRes = await runLocalFfmpeg(
+          ffmpeg,
+          [
+            '-v',
+            'error',
+            '-nostdin',
+            '-protocol_whitelist',
+            'file,pipe',
+            '-i',
+            rawPath,
+            '-c',
+            'copy',
+            ...(hasAac ? ['-bsf:a', 'aac_adtstoasc'] : []),
+            '-movflags',
+            '+faststart',
+            remuxPath,
+          ],
+          job.stagingDir,
+          job.controller.signal,
+        );
+        if (remuxRes.code !== 0) {
+          throw Object.assign(new Error('Could not remux fetched HLS stream'), {
+            errorCode: 'probe_failed',
+            safeMessage: 'Fetched video stream could not be finalized.',
+          });
+        }
+        stagedMedia = remuxPath;
+        ext = '.mp4';
+      } else {
+        if (progressive?.mode === 'mp4') {
+          const mp4Path = path.join(job.stagingDir, `${job.id}${progressive.ext}`);
+          mp4Monitor = createMp4Monitor({
+            filePath: mp4Path,
+            ext: progressive.ext,
+            size: progressive.filesize,
+            pipeline,
+            maxDurationSeconds,
+            now,
+            logger,
+            jobId: job.id,
+            onPlayable: ({ growing, ingest, info, keyframes, ext: liveExt, sizeBytes }) =>
+              promotePlayable({
+                ext: liveExt,
+                sizeBytes,
+                info,
+                live: { growing, ingest, info, keyframes },
+              }),
+            onReadyIn: publishReadyIn,
+            onDurationExceeded: abortDurationExceeded,
+          });
+          pollTimer = setInterval(() => {
+            void mp4Monitor.poll().catch(err => {
+              job.abortReason ||= {
+                errorCode: err?.errorCode || 'fetch_failed',
+                safeMessage: err?.safeMessage || err?.message || 'The download stopped before finishing.',
+              };
+              job.controller.abort();
+            });
+          }, 200);
+          pollTimer.unref?.();
+        }
+        const downloadArgs = buildYtDlpArgs({
+          ...tool,
+          maxItemBytes,
+          maxDurationSeconds,
+          outTemplate,
+          infoFile,
+          progressive: progressive?.mode === 'mp4',
         });
+        try {
+          dl = await runTool(rt, yt.path, downloadArgs, {
+            ...context,
+            timeoutMs: JOB_TIMEOUT_MS,
+            onStdoutLine: line => {
+              if (mp4Monitor) void mp4Monitor.poll().catch(() => {});
+              const parsed = parseProgressLine(line);
+              if (!parsed || job.status !== 'fetching' || job.canceled) return;
+              if (parsed.percent !== null) job.progress = parsed.percent;
+              if (parsed.bytes !== null) job.bytesDownloaded = parsed.bytes;
+              void job.publishQueue?.('fetching', { progress: job.progress })?.catch(() => {});
+            },
+          });
+        } finally {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        if (mp4Monitor) {
+          await mp4Monitor.stopEarlyProbe();
+          if (!job.canceled && !closed) await mp4Monitor.poll();
+        }
+      }
+      clearInterval(diskTimer);
+      diskTimer = null;
+
+      if (job.canceled || closed) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' });
+      await fsp.unlink(infoFile).catch(() => {});
+
+      const stagedEntries = await fsp.readdir(job.stagingDir, { withFileTypes: true });
+      if (!stagedMedia) {
+        const mediaEntry = stagedEntries.find(e => {
+          if (!e.isFile() || e.isSymbolicLink()) return false;
+          const entryExt = path.extname(e.name).toLowerCase();
+          return Object.hasOwn(TYPES, entryExt) && path.basename(e.name, path.extname(e.name)) === job.id;
+        });
+        if (dl.code !== 0 && dl.code !== 101) {
+          const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
+            maxDurationMinutes,
+            meta: jobMeta,
+          });
+          throw Object.assign(new Error(mapped.errorMessage), {
+            errorCode: mapped.errorCode,
+            safeMessage: mapped.errorMessage,
+          });
+        }
+        if (!mediaEntry) {
+          const mapped = classifyFetchError(job.abortReason || null, `${dl.stderr || ''}\n${dl.stdout || ''}`, proxy, {
+            maxDurationMinutes,
+            meta: jobMeta,
+          });
+          if (mapped.errorCode !== 'fetch_failed') {
+            throw Object.assign(new Error(mapped.errorMessage), {
+              errorCode: mapped.errorCode,
+              safeMessage: mapped.errorMessage,
+            });
+          }
+          throw Object.assign(new Error('No supported video file produced'), {
+            errorCode: 'unsupported_url',
+            safeMessage: 'The fetched link did not produce a supported video file.',
+          });
+        }
+        ext = path.extname(mediaEntry.name).toLowerCase();
+        stagedMedia = path.join(job.stagingDir, mediaEntry.name);
       }
 
-      const ext = path.extname(mediaEntry.name).toLowerCase();
-      const stagedMedia = path.join(job.stagingDir, mediaEntry.name);
       const mediaStat = await fsp.lstat(stagedMedia);
       if (!mediaStat.isFile() || mediaStat.isSymbolicLink() || mediaStat.size <= 0) {
         throw Object.assign(new Error('Invalid output file'), {
@@ -555,16 +1123,24 @@ function createWebIngest({
           safeMessage: 'Video exceeds the maximum web link file size.',
         });
       }
+      if (mp4Monitor?.promoted && mediaStat.size !== mp4Monitor.growing.size) {
+        throw Object.assign(new Error('Downloaded file size diverged from declared size'), {
+          errorCode: 'fetch_failed',
+          safeMessage: 'The remote video changed size during download.',
+        });
+      }
 
       // 3. Probe media & validate WebVTT sidecars
-      job.status = 'probing';
-      job.phase = 'Checking video…';
-      job.progress = null;
-      await job.publishQueue?.('probing')?.catch(() => {});
+      if (!job.playable) {
+        job.status = 'probing';
+        job.phase = 'Checking video…';
+        job.progress = null;
+        await job.publishQueue?.('probing')?.catch(() => {});
+      }
 
       let info;
       try {
-        info = await probeUploadedVideo(pipeline, stagedMedia);
+        info = await probeUploadedVideo(pipeline, stagedMedia, { localVideoOnly: true, signal: job.controller.signal });
       } catch (probeErr) {
         throw Object.assign(new Error(probeErr?.message || 'Probe failed'), {
           errorCode: 'probe_failed',
@@ -643,7 +1219,8 @@ function createWebIngest({
       // 5. Commit files and database record
       await fsp.mkdir(directory, { recursive: true });
       const finalMedia = path.join(directory, job.id + ext);
-      await renameWithRetry(stagedMedia, finalMedia);
+      if (mp4Monitor?.promoted) await mp4Monitor.growing.finalize(finalMedia, renameWithRetry);
+      else await renameWithRetry(stagedMedia, finalMedia);
       movedMedia = finalMedia;
       const persistedSubs = [];
       for (const sub of validatedSubs) {
@@ -661,7 +1238,6 @@ function createWebIngest({
 
       const audio = info.streams.find(stream => stream.codec_type === 'audio');
       const timestamp = now();
-      const targetRoomId = job.scope === 'saved' ? libraryId : job.roomId;
       const entry = {
         id: job.id,
         roomId: targetRoomId,
@@ -704,6 +1280,7 @@ function createWebIngest({
       movedMedia = '';
       movedSubs.length = 0;
 
+      mp4Monitor?.close();
       inProgress.delete(job.id);
       job.status = 'ready';
       job.phase = 'Ready';
@@ -732,17 +1309,24 @@ function createWebIngest({
         maxDurationMinutes,
         meta: jobMeta,
       });
+      mp4Monitor?.fail(mapped.errorMessage);
+      pinnedSession?.fail(new PlaybackError(mapped.errorMessage));
       failJob(mapped.errorCode, mapped.errorMessage);
       inProgress.delete(job.id);
       recordRecent(job);
       logger?.warn?.('Uploads', `Web upload ${job.id} failed (${mapped.errorCode})`);
-      await job.publishQueue?.('failed')?.catch(() => {});
+      await job.publishQueue?.('failed', { message: mapped.errorMessage })?.catch(() => {});
     } finally {
+      if (pollTimer) clearInterval(pollTimer);
       if (diskTimer) clearInterval(diskTimer);
       if (proxy) await proxy.close().catch(() => {});
       releaseJobLease?.();
       job._runUrl = '';
-      await fsp.rm(job.stagingDir, { recursive: true, force: true }).catch(() => {});
+      if (pinnedSession) {
+        pinnedSession.markDone();
+      } else {
+        await fsp.rm(job.stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
     }
   }
 
@@ -841,7 +1425,7 @@ function createWebIngest({
         active.errorMessage = 'Fetch cancelled.';
         active.finishedAt = now();
         recordRecent(active);
-        await active.publishQueue?.('failed')?.catch(() => {});
+        await active.publishQueue?.('failed', { message: 'Fetch cancelled.' })?.catch(() => {});
         await fsp.rm(active.stagingDir, { recursive: true, force: true }).catch(() => {});
       }
       return { canceled: true, job: sanitizeJob(active) };
@@ -893,6 +1477,9 @@ function createWebIngest({
       job.canceled = true;
       job.controller.abort();
     }
+    for (const session of [...pinnedSessions.values()]) {
+      session.forceClose();
+    }
   }
 
   return {
@@ -901,6 +1488,8 @@ function createWebIngest({
     availability,
     reservedBytes,
     activeCountForUser,
+    playableEntry,
+    liveSession,
     startJob,
     cancelOrDismiss,
     onRoomClosed,
@@ -912,6 +1501,7 @@ function createWebIngest({
 module.exports = {
   createWebIngest,
   buildYtDlpArgs,
+  buildYtDlpProbeArgs,
   parseProgressLine,
   classifyFetchError,
   sanitizeJobTitle,

@@ -3,6 +3,8 @@
 
 const net = require('node:net');
 const http = require('node:http');
+const https = require('node:https');
+const tls = require('node:tls');
 const dns = require('node:dns');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
@@ -79,11 +81,13 @@ async function createJobProxy({
   const activeSockets = new Set();
   let totalBytes = 0;
   let requestCount = 0;
+  let requestLimit = maxRequests;
   let blockedReason = '';
   let limitReason = '';
   let closed = false;
 
   const trackSocket = socket => {
+    if (activeSockets.has(socket)) return;
     activeSockets.add(socket);
     socket.on('close', () => activeSockets.delete(socket));
   };
@@ -125,7 +129,7 @@ async function createJobProxy({
       res.end();
       return;
     }
-    if (++requestCount > maxRequests) {
+    if (++requestCount > requestLimit) {
       limitReason = 'Too many network requests';
       onLimitExceeded?.(limitReason);
       res.writeHead(429);
@@ -241,7 +245,7 @@ async function createJobProxy({
       clientSocket.destroy();
       return;
     }
-    if (++requestCount > maxRequests) {
+    if (++requestCount > requestLimit) {
       limitReason = 'Too many network requests';
       onLimitExceeded?.(limitReason);
       clientSocket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
@@ -312,12 +316,184 @@ async function createJobProxy({
   const port = typeof addr === 'object' && addr ? addr.port : 0;
   const proxyUrl = `http://uburoom:${secret}@127.0.0.1:${port}`;
 
+  /**
+   * Fetches a bounded UTF-8 text document strictly through this validating job proxy.
+   * Every hop (including redirects) is subject to the proxy's auth, request count, byte limit,
+   * port allowlist, URL blocklist, and public-IP resolution.
+   * @param {string} targetUrl
+   * @param {{ headers?: Record<string, string>, maxBytes?: number, signal?: AbortSignal, maxRedirects?: number, timeoutMs?: number }} [options]
+   */
+  async function fetchText(
+    targetUrl,
+    { headers = {}, maxBytes: bodyLimit = 2 * 1024 * 1024, signal, maxRedirects = 5, timeoutMs = 10_000 } = {},
+  ) {
+    let current = String(targetUrl || '');
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      signal?.throwIfAborted();
+      const parsed = new URL(current);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw Object.assign(new Error('Unsupported URL scheme'), { code: 'NETWORK_BLOCKED' });
+      }
+      const reqHeaders = {};
+      for (const [k, v] of Object.entries(headers || {})) {
+        const lower = k.toLowerCase();
+        if (
+          lower === 'host' ||
+          lower === 'proxy-authorization' ||
+          lower === 'proxy-connection' ||
+          lower === 'connection'
+        )
+          continue;
+        if (typeof v === 'string') reqHeaders[k] = v;
+      }
+      const res = await new Promise((resolve, reject) => {
+        let settled = false;
+        let req;
+        let tunnelSocket;
+        const timer =
+          timeoutMs > 0
+            ? setTimeout(() => {
+                req?.destroy();
+                tunnelSocket?.destroy();
+                done(Object.assign(new Error('Proxy fetch timed out'), { code: 'ETIMEDOUT' }));
+              }, timeoutMs)
+            : null;
+        timer?.unref?.();
+        const done = (err, value) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          if (err) reject(err);
+          else resolve(value);
+        };
+        const onAbort = () => {
+          req?.destroy();
+          tunnelSocket?.destroy();
+          done(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        const handleResponse = response => {
+          const status = response.statusCode || 0;
+          const location = response.headers.location;
+          if (status >= 300 && status < 400 && location) {
+            response.resume();
+            done(null, { redirect: new URL(location, parsed).toString() });
+            return;
+          }
+          if (status < 200 || status >= 300) {
+            response.resume();
+            done(new Error(`Upstream returned HTTP ${status}`));
+            return;
+          }
+          const chunks = [];
+          let total = 0;
+          response.on('data', chunk => {
+            total += chunk.length;
+            if (total > bodyLimit) {
+              response.destroy();
+              done(new Error('Document exceeded size limit'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          response.on('end', () => done(null, { text: Buffer.concat(chunks).toString('utf8') }));
+          response.on('error', err => done(err));
+        };
+
+        if (parsed.protocol === 'http:') {
+          req = http.request(
+            {
+              host: '127.0.0.1',
+              port,
+              agent: false,
+              method: 'GET',
+              path: parsed.toString(),
+              headers: {
+                ...reqHeaders,
+                Host: parsed.host,
+                'Proxy-Authorization': expectedAuth,
+                'Accept-Encoding': 'identity',
+              },
+            },
+            handleResponse,
+          );
+          req.on('error', err => done(err));
+          req.end();
+        } else {
+          const destPort = parsed.port ? Number(parsed.port) : 443;
+          const connectReq = http.request({
+            host: '127.0.0.1',
+            port,
+            agent: false,
+            method: 'CONNECT',
+            path: `${parsed.hostname}:${destPort}`,
+            headers: {
+              Host: `${parsed.hostname}:${destPort}`,
+              'Proxy-Authorization': expectedAuth,
+            },
+          });
+          req = connectReq;
+          connectReq.on('connect', (connectRes, socket) => {
+            tunnelSocket = socket;
+            if (connectRes.statusCode !== 200) {
+              socket.destroy();
+              done(new Error(`Proxy CONNECT failed (${connectRes.statusCode})`));
+              return;
+            }
+            const tlsSocket = tls.connect({
+              socket,
+              servername: net.isIP(parsed.hostname) ? undefined : parsed.hostname,
+            });
+            tunnelSocket = tlsSocket;
+            const innerReq = https.request(
+              {
+                hostname: parsed.hostname,
+                port: destPort,
+                path: parsed.pathname + parsed.search,
+                method: 'GET',
+                headers: {
+                  ...reqHeaders,
+                  Host: parsed.host,
+                  'Accept-Encoding': 'identity',
+                },
+                createConnection: () => tlsSocket,
+                agent: false,
+              },
+              handleResponse,
+            );
+            req = innerReq;
+            innerReq.on('error', err => done(err));
+            innerReq.end();
+          });
+          connectReq.on('error', err => done(err));
+          connectReq.end();
+        }
+      });
+      if (res.redirect) {
+        current = res.redirect;
+        continue;
+      }
+      return res.text;
+    }
+    throw new Error('Too many redirects');
+  }
+
   return {
     port,
     secret,
     proxyUrl,
+    fetchText,
     getBytes: () => totalBytes,
     getRequests: () => requestCount,
+    increaseRequestLimit(limit) {
+      if (!closed && !limitReason && Number.isSafeInteger(limit) && limit > requestLimit) requestLimit = limit;
+    },
     getBlockedReason: () => blockedReason,
     getLimitReason: () => limitReason,
     async close() {

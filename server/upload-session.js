@@ -92,7 +92,11 @@ function sanitizeDiskStem(raw, fallback = 'video') {
 }
 
 /** Verifies a staged file with FFprobe and returns stream, duration and chapter metadata. */
-async function probeUploadedVideo(pipeline, file, { early = false, signal = currentSignal() } = {}) {
+async function probeUploadedVideo(
+  pipeline,
+  file,
+  { early = false, localVideoOnly = false, signal = currentSignal() } = {},
+) {
   const av1 = pipeline?.av1;
   if (!av1?.ffprobe) {
     throw uploadFailure('FFprobe is required to verify uploaded videos; set tools.ffprobe or add it to PATH.', 503);
@@ -106,6 +110,14 @@ async function probeUploadedVideo(pipeline, file, { early = false, signal = curr
           [
             '-v',
             'error',
+            ...(localVideoOnly
+              ? [
+                  '-protocol_whitelist',
+                  'file',
+                  '-format_whitelist',
+                  'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf',
+                ]
+              : []),
             ...(early
               ? [
                   '-multiple_requests',

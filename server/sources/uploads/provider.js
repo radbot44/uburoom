@@ -244,7 +244,11 @@ class SavedScope extends RoomUploadScope {
 
   async locate(resource) {
     const parts = this.url(resource).pathname.split('/').slice(1);
-    if (this.roomFiles && (parts[0] === 'file' || parts[0] === 'sub') && parts[1] === this.contextRoomId) {
+    if (
+      this.roomFiles &&
+      (parts[0] === 'file' || parts[0] === 'sub' || parts[0] === 'live') &&
+      parts[1] === this.contextRoomId
+    ) {
       return this.roomFiles.locate(resource);
     }
     if (!this.libraryEnabled) throw failure(this.unavailable, 404);
@@ -421,6 +425,8 @@ function managedUploads(
     expiryFor: (roomId, now) => (roomId === LIBRARY ? Infinity : now + source.room.expireHours * 3600_000),
     serverFor: () => serverId,
     extraReservedBytes: () => webIngest?.reservedBytes() || 0,
+    extraPlayableEntry: (roomId, id, options) => webIngest?.playableEntry(roomId, id, options),
+    liveSession: (roomId, id, sessionId) => webIngest?.liveSession(roomId, id, sessionId),
   });
   webIngest = createWebIngest({
     source,

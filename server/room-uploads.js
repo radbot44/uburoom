@@ -188,6 +188,11 @@ class RoomUploadScope {
   }
   async locate(resource) {
     const parts = this.url(resource).pathname.split('/').slice(1);
+    if (parts[0] === 'live' && parts.length === 5 && parts[1] === this.roomId) {
+      const liveSession = this.configured && this.store.liveSession?.(this.roomId, parts[2], parts[3]);
+      if (!liveSession) throw failure(this.unavailable, 404);
+      return { liveSession, name: parts[4] };
+    }
     if (parts[0] === 'sub' && parts.length === 4 && parts[1] === this.roomId) {
       const entry = this.configured && this.store.readyEntry(this.roomId, parts[2], { allowInUseExpired: true });
       const sub = entry?.subtitles?.find(s => s?.id === parts[3]);
@@ -219,15 +224,18 @@ class RoomUploadScope {
   }
   /** The file on disk for local readers; none while it is still arriving, so they read through request(). */
   async filePath(media) {
+    if (media?.liveSession) return undefined;
     const located = await this.locate(media.sourceStart);
     if (located.growing) return located.growing.live ? undefined : located.growing.path;
     return located.file;
   }
   async request(resource, options = {}) {
-    const { file, type, size, entry, growing } = await this.locate(resource);
+    const located = await this.locate(resource);
+    if (located.liveSession) return located.liveSession.response(located.name, options);
+    const { file, type, size, entry, growing } = located;
     if (growing) {
       // The verified entry can replace the arriving one between locate() and this turn.
-      const current = this.store.playableEntry(this.roomId, entry.id, { allowInUseExpired: true });
+      const current = this.store.playableEntry(entry.roomId, entry.id, { allowInUseExpired: true });
       if (!current || (options.rejectRetired && current.deleting)) throw failure(this.unavailable, 404);
       return arrivingResponse(growing, type, options);
     }
@@ -240,7 +248,7 @@ class RoomUploadScope {
     if (!stat.isFile() || stat.size !== size) throw failure(this.unavailable, 404);
     if (
       (options.rejectRetired && entry.deleting) ||
-      this.store.playableEntry(this.roomId, entry.id, { allowInUseExpired: true }) !== entry
+      this.store.playableEntry(entry.roomId, entry.id, { allowInUseExpired: true }) !== entry
     )
       throw failure(this.unavailable, 404);
     return uploadResponse(size, type, options, (start, end) => {
@@ -355,7 +363,17 @@ class RoomUploadScope {
     media.sourceStart = `${ORIGIN}/file/${this.roomId}/${entry.id}`;
     // An upload's id names immutable content, so the key holds across the file finishing arriving.
     media.sourceKey = JSON.stringify([this.serverId, entry.id]);
-    if (entry.live?.ingest?.live) {
+    if (entry.live?.session) {
+      const session = entry.live.session;
+      const liveBase = `${ORIGIN}/live/${this.roomId}/${entry.id}/${session.id}/`;
+      if (session.videoName) media.sourceStart = liveBase + session.videoName;
+      if (session.audioName) media.audioSourceStart = liveBase + session.audioName;
+      if (session.manifestName) media.originalManifest = liveBase + session.manifestName;
+      media.sourceKey = JSON.stringify([this.serverId, entry.id, session.id]);
+      if (session.ingest) media.ingest = session.ingest;
+      session.acquireUser();
+      media.liveSession = session;
+    } else if (entry.live?.ingest?.live) {
       media.ingest = entry.live.ingest;
       media.keyframes = entry.live.keyframes;
     }
@@ -364,7 +382,16 @@ class RoomUploadScope {
     return { media, detail: {} };
   }
   stop(media) {
-    return runOperation(undefined, () => this.pipeline.release(media));
+    return runOperation(undefined, async () => {
+      try {
+        await this.pipeline.release(media);
+      } finally {
+        if (media?.liveSession && !media._liveSessionReleased) {
+          media._liveSessionReleased = true;
+          media.liveSession.releaseUser();
+        }
+      }
+    });
   }
 }
 
@@ -387,6 +414,8 @@ class RoomUploads {
    *   expiryFor?: (roomId: string, now: number) => number,
    *   serverFor?: (roomId: string) => string,
    *   extraReservedBytes?: () => number,
+   *   extraPlayableEntry?: (roomId: string, id: string, options?: any) => any,
+   *   liveSession?: (roomId: string, id: string, sessionId: string) => any,
    * }} options
    */
   constructor({
@@ -400,6 +429,8 @@ class RoomUploads {
     expiryFor,
     serverFor = roomUploadServer,
     extraReservedBytes,
+    extraPlayableEntry,
+    liveSession,
   }) {
     this.enabled = !!config.enabled;
     this.maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
@@ -418,6 +449,8 @@ class RoomUploads {
     this.expiryFor = expiryFor || ((_roomId, at) => at + this.expireMs);
     this.serverFor = serverFor;
     this.extraReservedBytes = extraReservedBytes;
+    this.extraPlayableEntry = extraPlayableEntry;
+    this.liveSession = liveSession;
     /** @type {Map<string, any>} Completed, verified entries keyed by id */
     this.entries = new Map();
     /** @type {Map<string, any>} Active partial uploads keyed by id */
@@ -591,7 +624,8 @@ class RoomUploads {
     const ready = this.readyEntry(roomId, id, options);
     if (ready || !this.enabled) return ready;
     const upload = this.inProgress.get(id);
-    return upload?.roomId === roomId && upload.playable && !upload.canceled ? upload.liveEntry : undefined;
+    if (upload?.roomId === roomId && upload.playable && !upload.canceled) return upload.liveEntry;
+    return this.extraPlayableEntry?.(roomId, id, options);
   }
 
   /**

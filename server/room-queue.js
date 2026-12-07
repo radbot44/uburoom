@@ -288,7 +288,8 @@ class RoomQueue {
   updateUpload(roomId, id, state, { progress = null, item = null, readyIn = null } = {}) {
     const entry = this.getEntry(id);
     if (entry?.roomId !== roomId || !entry.uploadState) return false;
-    if (state === 'uploading' && Number.isFinite(readyIn)) this.uploadReadyIn.set(id, readyIn);
+    if ((state === 'uploading' || state === 'fetching') && Number.isFinite(readyIn))
+      this.uploadReadyIn.set(id, readyIn);
     else this.uploadReadyIn.delete(id);
     const arriving = entry.uploadState === 'arriving';
     if (entry.state !== 'pending' && !arriving) return false;
@@ -1047,7 +1048,10 @@ class RoomQueue {
     const count = repositories(this.db).queue.countPending(roomId).count;
     const items = rows.map(rowToEntry);
     for (const item of items) {
-      const readyIn = item.uploadState === 'uploading' ? this.uploadReadyIn.get(item.id) : undefined;
+      const readyIn =
+        item.uploadState === 'uploading' || item.uploadState === 'fetching'
+          ? this.uploadReadyIn.get(item.id)
+          : undefined;
       if (readyIn !== undefined) item.uploadReadyIn = readyIn;
     }
     return { items, total: count, queueRevision: room.queueRevision };
