@@ -349,6 +349,50 @@ test('nobody can create rooms when creation is set to nobody, not even in Admin 
   assert.equal((await owner.post('/api/watch/rooms', {})).status, 201);
 });
 
+test('arriving lands in the default room unless people are watching elsewhere, and the server decides first', async t => {
+  const f = await fixture(t, { defaultRoom: true, roomCreators: 'members' });
+  const id = f.app.watch.roomState.defaultId,
+    browser = f.browser();
+  await browser.discord('guest');
+  const page = async route => {
+    const { body } = await browser.request(route);
+    return {
+      boot: JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(body)[1]),
+      lobbyHidden: /<div id="room-lobby"[^>]*\shidden/.test(body),
+    };
+  };
+  for (const route of ['/', '/room/no-such-room']) {
+    const { boot, lobbyHidden } = await page(route);
+    assert.equal(boot.targetRoom?.id, id, route + ' lands in the default room');
+    assert.equal(lobbyHidden, true, route + ' never paints the lobby');
+  }
+  // Someone watching in another room makes this a choice, even at an address that doesn't exist.
+  const other = f.browser();
+  await other.discord('host');
+  const created = (await other.post('/api/watch/rooms', {})).body.id;
+  assert.equal((await other.request('/api/watch/rooms/' + created + '?viewer=' + randomUUID())).status, 200);
+  const chooser = await page('/');
+  assert.equal(chooser.boot.targetRoom, undefined);
+  assert.equal(chooser.boot.lobby, true);
+  assert.equal(chooser.lobbyHidden, false, 'the chooser is painted');
+  assert.equal((await page('/room/room')).boot.targetRoom?.id, id, 'a link to the room still goes to it');
+
+  // A private room this person can't see isn't answered with the lobby or with another room.
+  const owner = f.app.registry.identity('discord', f.config.ownerId).userId;
+  const hidden = await f.app.watch.roomState.store.create(owner, { name: 'Hidden', visibility: 'private' });
+  const refused = await page('/room/' + hidden.slug);
+  assert.equal(refused.boot.targetRoom, undefined);
+  assert.equal(refused.boot.lobby, undefined);
+  assert.equal(refused.lobbyHidden, true);
+
+  const off = await fixture(t, { roomCreators: 'members' });
+  const lobbyFirst = off.browser();
+  await lobbyFirst.discord('guest');
+  const { body } = await lobbyFirst.request('/room/no-such-room');
+  assert.match(body, /"lobby":true/, 'with no default room, the lobby is the front door');
+  assert.doesNotMatch(body, /<div id="room-lobby"[^>]*\shidden/);
+});
+
 test('a single room opens straight in at every address and can never go private', async t => {
   const f = await fixture(t, { defaultRoom: true, roomCreators: 'nobody' });
   const browser = f.browser();

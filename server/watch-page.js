@@ -113,10 +113,16 @@ function watchPage(source, initial, scrollbarStyleNonce) {
     if (me.serverOperator === true) {
       page.set('id', 'server-settings-open', { hidden: false });
     }
-    if (me.durableRooms && !me.guestRoomId && !initial.config?.singleRoom) {
+    if (me.durableRooms && !me.guestRoomId && me.canCreateRooms !== false) {
       page.set('id', 'lobby-reopen', { hidden: false }).set('id', 'reopen', { hidden: false });
     }
-    if (initial.events?.status === 200 && initial.events.value?.canSchedule && !initial.config?.singleRoom) {
+    if (me.canCreateRooms === false) {
+      page
+        .set('id', 'lobby-create', { hidden: true })
+        .set('id', 'create', { hidden: true })
+        .set('id', 'room-chooser-new', { hidden: true });
+    }
+    if (initial.events?.status === 200 && initial.events.value?.canSchedule && !initial.events.value.singleRoom) {
       page.set('id', 'lobby-schedule', { hidden: false });
     }
     if (initial.library?.status === 200) {
@@ -177,7 +183,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
       if (lib.testVideo && me.adminMode) cards.push(homeCard(SYNC_CARD, 'data-action="play" data-play="demo"'));
       page.content('id', 'library-content', '<div class="library-landing">' + cards.join('') + '</div>');
     }
-    if (!initial.targetRoom && !initial.inviteCode && !me.guestRoomId && !initial.config?.singleRoom) {
+    if (initial.lobby) {
       const rows = initial.rooms.value.rooms
         .map(room => {
           const info =
@@ -217,7 +223,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
         .set('id', 'current-room', { hidden: false })
         .set('id', 'choose-room', { hidden: true })
         .set('id', 'create', { hidden: true })
-        .set('id', 'close-room', { hidden: !!initial.config?.singleRoom });
+        .set('id', 'close-room', { hidden: false });
       if (media?.title) {
         page
           .set('id', 'watch-body', { class: '' })

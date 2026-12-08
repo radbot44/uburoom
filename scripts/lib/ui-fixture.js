@@ -52,7 +52,7 @@ function fixtureLibrary() {
  * @param {{localLibrary?: boolean}} [options] `localLibrary` adds a local "Film" library (id `film`) holding one
  *   copy of the demo video, beside the fake Plex; it needs FFmpeg and FFprobe on PATH.
  */
-async function startFixtureServer({ localLibrary = false } = {}) {
+async function startFixtureServer({ localLibrary = false, settings = {} } = {}) {
   const fixture = accountFixture();
   const subjects = { host: '100000000000000001', guest: '100000000000000002', guest2: '100000000000000003' };
   const config = {
@@ -70,6 +70,7 @@ async function startFixtureServer({ localLibrary = false } = {}) {
     ]),
     roomAdministrators: { discord: [subjects.guest2], plex: [], discordRoles: [] },
     roomLimits: { maxQueue: 120 },
+    ...settings,
   };
   const { show, seasons, episodes, movies, collection } = fixtureLibrary();
   const plexFetch = async (input, options) => {

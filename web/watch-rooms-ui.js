@@ -1580,9 +1580,7 @@ function mount({
       const title = node('span', cell, label, 'permission-name');
       title.dataset.permissionTitle = key;
       if (!descriptions[key]) return;
-      const description =
-        key === 'roomSettings' && getMe()?.singleRoom ? 'Edit the room’s capacity.' : descriptions[key];
-      const caption = node('small', cell, description, 'permission-caption');
+      const caption = node('small', cell, descriptions[key], 'permission-caption');
       caption.id = 'permission-description-' + key;
       title.setAttribute('aria-describedby', caption.id);
     }
@@ -2255,7 +2253,7 @@ function mount({
     },
     savePlayback,
     render() {
-      const reopenable = getMe()?.durableRooms && !getMe()?.guestRoomId && !getMe()?.singleRoom;
+      const reopenable = getMe()?.durableRooms && !getMe()?.guestRoomId && getMe()?.canCreateRooms !== false;
       $('reopen').hidden = !!getState() || !reopenable;
       $('lobby-reopen').hidden = !reopenable;
       renderLivePeople();

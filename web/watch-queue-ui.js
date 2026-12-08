@@ -21,7 +21,7 @@ function mount(
     request,
     getState,
     getMe,
-    isSingleRoom,
+    canCreateRooms,
     fail,
     changed,
     execute,
@@ -771,7 +771,7 @@ function mount(
     uploadOpen.hidden = emptyUpload.hidden = !canUpload;
     emptyScreen.hidden = !noEntries;
     host.classList.toggle('queue-is-empty', noEntries);
-    const shared = isSingleRoom?.();
+    const shared = !canCreateRooms?.();
     emptyTitle.textContent = state
       ? 'The queue is empty'
       : shared

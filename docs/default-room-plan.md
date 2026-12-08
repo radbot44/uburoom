@@ -74,7 +74,7 @@ The config rewrite ships in the update runner's config migrations (`server/updat
 1. **Server model and settings.** The default room is created at startup and recorded once. Reading the room list only reads, and its leader resolves once and is remembered, so a media-source outage can't block entry. `rooms.default_room` and `rooms.creators` replace `rooms.single_room`, with their config and database migrations, because the model can't be built on the old setting.
 2. **Entry.** One explicit page state in both configurations (signed out, entering, in a room, out of a room). The server chooses the first screen. Per-button mode checks are removed rather than added to.
 3. **Leave, removal and failure.** One out-of-room state shared by all three.
-4. **Lifetime.** Removing the freeze from the default room.
+4. **Lifetime.** The last person leaving pauses the room and keeps its position. Empty rooms stopped hiding from people during their reconnect grace, for every room, when entry was built.
 5. **Settings and permissions.** The two settings in Server settings, the Everyone / Hosts choice and the room settings cleanup.
 6. **Upcoming and scheduling.**
 7. **Removing what's left of single room mode.** The server's and page's remaining `singleRoom` flags, which entry replaces.

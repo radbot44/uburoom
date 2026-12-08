@@ -43,6 +43,7 @@
  *   knownRooms: any[],
  *   lounge?: {roomId: string, eventKey?: string, view: any},
  *   outside?: {title: string, hint: string},
+ *   arrived?: boolean,
  *   roomNameDraft: string | undefined,
  *   roomVisibilityDraft: string | undefined,
  *   roomPresetDraft: string | undefined,

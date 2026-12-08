@@ -161,14 +161,13 @@ export function mount(host, deps) {
     $('room-bar').hidden = !store.identity.me && $('auth-overlay').hidden;
     // Waiting in a closed room's lounge is being in that room, not choosing one.
     const inRoom = Boolean(store.room.selected || store.identity.directRoomEntry || store.lobby.lounge);
-    const lobbyHidden = inRoom || !store.identity.me || !!store.identity.config?.singleRoom;
+    const lobbyHidden = inRoom || !store.identity.me || !!store.lobby.outside;
     const opening = $('room-lobby').hidden && !lobbyHidden;
     $('room-lobby').hidden = lobbyHidden;
     if (opening) {
       if (store.lobby.knownRooms) deps.renderRoomChoices?.(store.lobby.knownRooms, $('lobby-rooms'));
       // The Upcoming list refreshes whenever the lobby comes back into view.
-      if (store.connection.transport?.ready && store.identity.me?.durableRooms && !store.identity.config?.singleRoom)
-        void deps.lobbyEvents.refresh();
+      if (store.connection.transport?.ready && store.identity.me?.durableRooms) void deps.lobbyEvents.refresh();
     }
   }
   function updatePipVisibility() {

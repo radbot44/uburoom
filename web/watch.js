@@ -86,12 +86,6 @@ const activity = params.has('frame_id');
 deps.activity = activity;
 function syncRoomUrl(id, slug) {
   if (activity) return;
-  if (store.identity.config?.singleRoom) {
-    if (location.pathname !== '/' || location.search) {
-      history.replaceState(history.state, '', '/' + location.hash);
-    }
-    return;
-  }
   const currentSlug =
     slug ||
     (store.room.state?.id === id ? store.room.state?.slug : undefined) ||
@@ -110,13 +104,14 @@ deps.DISCONNECT_GRACE_MS = DISCONNECT_GRACE_MS;
 store.identity.pageBootstrap = JSON.parse($('watch-bootstrap')?.textContent || 'null');
 if (store.identity.pageBootstrap?.config) store.identity.config = store.identity.pageBootstrap.config;
 if (store.identity.pageBootstrap?.me?.status === 200) store.identity.me = store.identity.pageBootstrap.me.value;
+// Whether the page starts by entering a room. When the server painted the lobby, it already decided not to.
 store.identity.directRoomEntry = Boolean(
   (!activity &&
+    !store.identity.pageBootstrap?.lobby &&
     (store.identity.pageBootstrap?.targetRoom?.id ||
       /^\/room\/[a-z0-9-]+$/i.test(location.pathname) ||
       new URLSearchParams(location.search).has('room'))) ||
-  store.identity.pageBootstrap?.me?.value?.guestRoomId ||
-  store.identity.pageBootstrap?.config?.singleRoom,
+  store.identity.pageBootstrap?.me?.value?.guestRoomId,
 );
 
 store.player.theater = document.body.classList.contains('theater');
@@ -378,7 +373,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   request: (...args) => deps.call(...args),
   getState: () => store.room.state,
   getMe: () => store.identity.me,
-  isSingleRoom: () => !!store.identity.config?.singleRoom,
+  canCreateRooms: () => store.identity.me?.canCreateRooms !== false,
   fail,
   execute: (...args) => deps.execute(...args),
   getSettingsState: () => roomUI.playbackContext(),

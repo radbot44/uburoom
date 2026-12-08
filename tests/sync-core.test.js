@@ -383,7 +383,7 @@ test('the room core is a pure reducer: joins, presence lapses, freezing and the 
   assert.equal(room.initialGate, false);
   assert.ok(room.startAt >= now);
 
-  // Presence lapses on the one-second grid; an empty room freezes for its host's tab.
+  // Presence lapses on the one-second grid; an empty room freezes until someone comes back.
   now += Sync.PRESENCE_TIMEOUT_MS + 1;
   monoNow += Sync.PRESENCE_TIMEOUT_MS + 1;
   assert.equal(Sync.nextRoomDeadline(room, now, monoNow) <= now, true);
@@ -391,11 +391,7 @@ test('the room core is a pure reducer: joins, presence lapses, freezing and the 
   assert.equal(room.viewers.size, 0);
   assert.equal(room.frozen, true);
   assert.equal(room.state.paused, true);
-  const refused = apply({ type: 'join', actor: guest, viewerId: 'tab-guest' });
-  assert.equal(refused.error?.status, 403, 'only the host wakes a frozen room');
-  room.hostViewerId = 'tab-guest';
-  room.hostId = 'guest';
-  assert.equal(apply({ type: 'join', actor: guest, viewerId: 'tab-guest' }).value, 'tab-guest');
+  assert.equal(apply({ type: 'join', actor: guest, viewerId: 'tab-guest' }).value, 'tab-guest', 'anyone may wake it');
   assert.equal(room.frozen, false);
   const closed = apply({ type: 'leave', actor: guest, viewerId: 'tab-guest' });
   assert.ok(closed.effects.some(effect => effect.type === 'remove'));
@@ -453,7 +449,7 @@ test('the coordinator serializes each room, commits only after persistence and a
   timers.find(timer => timer.at === now).action();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(room.viewers.size, 0);
-  assert.equal(room.frozen, true, 'its host may still come back within the grace');
+  assert.equal(room.frozen, true, 'someone may still come back within the grace');
 });
 
 test('a pending room write holds queued events and publications without partially admitting a synchronous join', async t => {

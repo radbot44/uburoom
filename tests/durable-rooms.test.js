@@ -1641,8 +1641,8 @@ test('room and server capacity count accounts once and reserve disconnected peop
   const room = f.app.watch.rooms.get(id);
   for (const v of room.viewers.values()) v.at = Date.now() - 11000;
   f.app.watch.review(room);
-  // Every viewer has lapsed, so the room is frozen: only its returning host may wake it.
-  assert.equal((await guest.call('/api/watch/rooms/' + id + '?viewer=' + randomUUID())).status, 403);
+  // Every viewer has lapsed, so the room is frozen. Anyone admitted can wake it, but those who dropped keep their places.
+  assert.equal((await guest.call('/api/watch/rooms/' + id + '?viewer=' + randomUUID())).status, 429);
   assert.equal((await creator.call('/api/watch/rooms/' + id + '?viewer=' + a)).status, 200);
 });
 

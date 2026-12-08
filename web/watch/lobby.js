@@ -2,6 +2,7 @@ import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
+import { landingRoom } from '../../shared/landing.mjs';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -144,13 +145,12 @@ export function mount(host, deps) {
       applyRooms(rooms);
     } catch (error) {
       if (!store.room.state) $('lobby-error').textContent = error.message;
-      if (store.identity.config?.singleRoom && !store.room.selected) roomUnopened(error);
       throw error;
     }
   }
   /**
-   * A single-room server's page without its room: the person was removed, or it would not open. They stay
-   * here, free to browse, until they ask to go back in.
+   * The page without the default room: the person left or was removed, or it would not open. They stay here,
+   * free to browse, until they ask to go back in.
    */
   function roomOutside(title, hint, action) {
     store.lobby.outside = { title, hint };
@@ -165,13 +165,20 @@ export function mount(host, deps) {
     store.identity.viewerId = crypto.randomUUID();
     $('empty-rejoin').disabled = true;
     try {
-      await refreshRooms();
-    } catch {
-      // refreshRooms has put the person back outside with its reason.
+      await selectRoom(store.identity.me.defaultRoomId);
+    } catch (error) {
+      roomUnopened(error);
     } finally {
       $('empty-rejoin').disabled = false;
     }
   });
+  /** Takes someone who has just arrived to where the landing rule says, once per page load. */
+  async function arrive() {
+    if (store.lobby.arrived) return;
+    store.lobby.arrived = true;
+    const home = store.room.selected || store.lobby.lounge ? undefined : landingRoom(store.lobby.knownRooms);
+    if (home) await selectRoom(home.id).catch(roomUnopened);
+  }
   function applyRooms(rooms) {
     store.lobby.knownRooms = rooms;
     if (store.room.selected) deps.syncRoomUrl(store.room.selected);
@@ -194,34 +201,20 @@ export function mount(host, deps) {
     }
     if (!$('room-lobby').hidden) renderRoomChoices(rooms, $('lobby-rooms'));
     $('status').textContent =
-      !store.identity.config?.singleRoom && !store.room.selected && rooms.length
-        ? 'Choose an active room or create your own.'
-        : '';
+      !store.lobby.outside && !store.room.selected && rooms.length ? 'Choose an active room or create your own.' : '';
     $('create').textContent = 'New room';
     $('create').hidden = !!store.room.selected;
-    if (store.identity.config?.singleRoom) {
-      for (const id of ['create', 'lobby-create', 'lobby-reopen', 'room-chooser-new']) if ($(id)) $(id).hidden = true;
-      $('rooms').hidden = true;
-      if (
-        !store.room.selected &&
-        store.connection.transport?.ready &&
-        rooms[0] &&
-        !rooms[0].locked &&
-        !store.lobby.switchingRoom &&
-        !store.lobby.outside
-      )
-        void selectRoom(rooms[0].id).catch(roomUnopened);
-    }
-    if (!store.room.selected) {
+    // A page still entering a room keeps the screen the server painted.
+    if (!store.room.selected && !store.identity.directRoomEntry) {
       $('viewers').textContent = '';
       $('close-room').hidden = true;
       $('empty-browse').hidden = true;
       if ($('empty-share')) $('empty-share').hidden = true;
       $('details').textContent = '';
-      if (store.identity.config?.singleRoom) {
+      if (store.lobby.outside) {
         $('title').textContent = 'Room';
-        $('empty-title').textContent = store.lobby.outside?.title || 'Opening the room…';
-        $('empty-hint').textContent = store.lobby.outside?.hint || '';
+        $('empty-title').textContent = store.lobby.outside.title;
+        $('empty-hint').textContent = store.lobby.outside.hint;
       } else {
         $('title').textContent = 'Watch together';
         $('empty-title').textContent = 'Join or create a room';
@@ -234,7 +227,6 @@ export function mount(host, deps) {
     deps.placeRoomBar();
     renderBrowsing();
     deps.renderVisibility();
-    if (store.identity.config?.singleRoom) $('close-room').hidden = true;
   }
   function renderBrowsing() {
     const me = store.identity.me;
@@ -606,6 +598,8 @@ export function mount(host, deps) {
     try {
       await deps.roomLink.leave(id);
       store.room.selected = undefined;
+      if (store.identity.me?.defaultRoomId)
+        roomOutside('You left the room', 'You can come back when you’re ready.', 'Rejoin room');
       deps.unavailable('', 'leave');
       await refreshRooms();
     } catch (error) {
@@ -779,6 +773,7 @@ export function mount(host, deps) {
     renderRooms,
     roomOutside,
     roomUnopened,
+    arrive,
     selectRoom,
     showInviteCodeBox,
     browseMedia,

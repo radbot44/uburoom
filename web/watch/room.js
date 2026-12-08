@@ -39,12 +39,15 @@ export function mount(host, deps) {
     $('rooms').hidden = true;
     $('refresh').hidden = true;
     $('room-bar').hidden = !store.identity.me && $('auth-overlay').hidden;
-    $('choose-room').hidden = inRoom || !!store.identity.config?.singleRoom || !!store.identity.me?.guestRoomId;
-    $('create').hidden = inRoom || !!store.identity.config?.singleRoom || !!store.identity.me?.guestRoomId;
-    $('close-room').hidden = !inRoom || !!store.identity.config?.singleRoom;
+    $('choose-room').hidden =
+      inRoom ||
+      !!store.identity.me?.guestRoomId ||
+      (store.identity.me?.canCreateRooms === false && store.lobby.knownRooms.length < 2);
+    $('create').hidden = inRoom || store.identity.me?.canCreateRooms === false;
+    $('close-room').hidden = !inRoom;
     $('empty-rejoin').hidden = inRoom || !store.lobby.outside;
-    if (store.identity.config?.singleRoom || store.identity.me?.guestRoomId)
-      for (const id of ['lobby-create', 'lobby-reopen', 'room-chooser-new']) $(id).hidden = true;
+    for (const id of ['lobby-create', 'room-chooser-new']) $(id).hidden = store.identity.me?.canCreateRooms === false;
+    if (store.identity.me?.guestRoomId) $('lobby-reopen').hidden = true;
     if ($('options-title'))
       $('options-title').textContent = store.room.state
         ? store.room.state.roomName || 'Room'
@@ -1008,7 +1011,7 @@ export function mount(host, deps) {
     $('empty-hint').textContent = "...or he'll be watching you.";
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
     if ($('empty-share')) $('empty-share').hidden = !isIdle || !next.invite;
-    $('close-room').hidden = !!store.identity.config?.singleRoom;
+    $('close-room').hidden = false;
     $('timeline').max = next.durationUnknown ? 100 : next.state.duration || 60;
     $('duration').textContent = next.durationUnknown ? '--:--' : deps.clock(next.state.duration);
     const chaptersSelect = $('chapters');

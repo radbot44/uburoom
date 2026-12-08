@@ -906,7 +906,7 @@ function review(room, ctx) {
         freeze(room, ctx, lastPresence || now);
         ctx.emit('save');
       }
-      // An empty room takes no commands. Only its host's own tab may wake it, within the grace.
+      // An empty room takes no commands until someone comes back, within the grace.
       room.frozen = true;
       ctx.emit('hide');
       return { elected: false };
@@ -958,8 +958,6 @@ function join(room, event, ctx) {
   if (oldViewer && oldViewer.userId !== actor.userId) return ctx.fail('Viewer identity mismatch');
   const saved = !oldViewer && room.disconnectedViewers.get(viewerId);
   if (saved && saved.userId !== actor.userId) return ctx.fail('Viewer identity mismatch');
-  // A frozen room wakes only for its returning host (any of the host's tabs), within the grace.
-  if (room.frozen && actor.userId !== room.hostId) return ctx.fail('Room unavailable or private', 403);
   if (saved) room.disconnectedViewers.delete(viewerId);
   if (room.frozen) {
     room.frozen = false;

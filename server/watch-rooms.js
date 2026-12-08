@@ -381,7 +381,6 @@ class WatchRooms {
   async reopen(id, actor, current, { eventKey, eventVersion } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot reopen rooms', 403);
     if (this.isDefault(id)) return this.openDefaultRoom(actor, current);
-    if (Policy.soleRoom(this.watch.hub.config)) throw failure('Only the configured shared room is available', 403);
     await this.eligible(actor, current);
     await this.closing.get(id);
     await this.closedLocks.get(id);
@@ -465,7 +464,7 @@ class WatchRooms {
     return opened;
   }
   list(actor, page) {
-    if (Policy.soleRoom(this.watch.hub.config) || actor.guestRoomId) return { rooms: [], total: 0 };
+    if (actor.guestRoomId) return { rooms: [], total: 0 };
     const result = this.store.list(actor.userId, page);
     return {
       ...result,
@@ -580,8 +579,6 @@ class WatchRooms {
   async edit(id, actor, revision, change, current) {
     if (actor.guestRoomId) throw failure('Guests cannot edit room settings', 403);
     await this.eligible(actor, current);
-    if (Policy.soleRoom(this.watch.hub.config) && !this.isDefault(id))
-      throw failure('Only the configured shared room is available', 403);
     if (this.isDefault(id)) {
       if (change?.action === 'keepEmpty') throw failure('The default room is always kept', 403);
       if (change?.action === 'visibility') throw failure('The default room is always public', 403);
@@ -1057,8 +1054,7 @@ class WatchRooms {
     const work = await watch.inRoom(
       room,
       () => {
-        if (room.viewers.size || (room.frozen && actor.userId !== room.hostId))
-          throw failure('Room unavailable or private', 403);
+        if (room.viewers.size) throw failure('Room unavailable or private', 403);
         if (room.transition) throw failure('Wait for the current queue operation');
         room.transition = { kind: 'media' };
         return watch.startMediaWork(
@@ -1100,8 +1096,7 @@ class WatchRooms {
                     room.viewers.size ||
                     latest.revision !== record.revision ||
                     latest.checkpointRevision !== record.checkpointRevision ||
-                    latest.queueRevision !== record.queueRevision ||
-                    (room.frozen && actor.userId !== room.hostId)
+                    latest.queueRevision !== record.queueRevision
                   )
                     throw failure('The saved selection changed; reconnect again');
                   work.signal.throwIfAborted();

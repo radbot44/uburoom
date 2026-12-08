@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
-const { startFixtureServer, openPage, navigatePage, dom } = require('./lib/ui-fixture');
+const { startFixtureServer, openPage, navigatePage, dom, act } = require('./lib/ui-fixture');
 const { checkActivityHistory } = require('./lib/activity-history');
 
 const { shown, hidden, text, hasText, enabled, attr, isOpen, count } = dom;
@@ -1021,6 +1021,7 @@ async function main() {
       await app.close();
     }
     if (!playbackOnly && !activityOnly) await queueAcrossProviders(name);
+    if (!playbackOnly && !activityOnly) await defaultRoomEntry(name);
   }
 }
 
@@ -1307,6 +1308,73 @@ async function queueAcrossProviders(name) {
     if (browser && page) {
       fs.mkdirSync(EVIDENCE, { recursive: true });
       await browser.screenshot(page, path.resolve(EVIDENCE, 'room-ui-' + name + '-queue-failure.png')).catch(() => {});
+    }
+    throw error;
+  } finally {
+    await browser?.close();
+    await app.close();
+  }
+}
+
+/**
+ * A server with a default room: arriving goes straight in with no lobby, Leave and Rejoin work, a reload
+ * goes back in, and someone watching in another room turns arriving into a choice. The main run above
+ * covers a server with no default room.
+ */
+async function defaultRoomEntry(name) {
+  const { app, config, subjects } = await startFixtureServer({
+    settings: { defaultRoom: true, roomCreators: 'members' },
+  });
+  let browser, page;
+  try {
+    browser = await playbackBrowser(name);
+    page = await openPage(browser, config.publicUrl + '/?demo=guest');
+    const run = expression => browser.evaluate(page, expression);
+    const until = (expression, label, timeout) => browser.until(page, expression, label, timeout);
+    // The room's state has arrived once the viewer count shows; before that, Leave is only painted.
+    const inRoom =
+      'location.pathname==="/room/room" && ' +
+      shown('#close-room') +
+      ' && ' +
+      hidden('#room-lobby') +
+      ' && ' +
+      text('#viewers') +
+      '.includes("viewer")';
+    await until(inRoom, 'Arrival goes straight into the default room');
+    await run(pressId('close-room'));
+    await until(
+      shown('#empty-rejoin') +
+        ' && ' +
+        hidden('#room-lobby') +
+        ' && ' +
+        text('#empty-title') +
+        '==="You left the room"',
+      'Leaving offers Rejoin',
+    );
+    await run(pressId('empty-rejoin'));
+    await until(inRoom, 'Rejoin goes back in');
+    await navigatePage(browser, page, config.publicUrl + '/');
+    await until(inRoom, 'Reloading goes back in');
+
+    const id = app.watch.roomState.defaultId;
+    // Leave waits out a command still settling from the reload, so it can take more than one press.
+    await until(act.pressUntil('#close-room', shown('#empty-rejoin')), 'Left before someone starts another room');
+    const other = await openPage(browser, config.publicUrl + '/?demo=host');
+    await browser.until(other, 'location.pathname==="/room/room"', 'Second person arrives');
+    const userId = app.registry.identity('discord', subjects.host).userId;
+    const club = await app.watch.roomState.create({ userId, name: 'Host' }, { name: 'Club' }, async () => true);
+    await navigatePage(browser, other, config.publicUrl + '/room/club');
+    await waitFor(() => app.watch.rooms.get(club)?.viewers.size > 0, 'Watching in another room');
+    await navigatePage(browser, page, config.publicUrl + '/');
+    await until(shown('#room-lobby') + ' && location.pathname==="/"', 'Someone watching elsewhere means a choice');
+    assert.ok(app.watch.roomState.store.get(id), 'the default room is still there');
+    console.log(name + ': default room entry passed');
+  } catch (error) {
+    if (browser && page) {
+      fs.mkdirSync(EVIDENCE, { recursive: true });
+      await browser
+        .screenshot(page, path.resolve(EVIDENCE, 'room-ui-' + name + '-default-room-failure.png'))
+        .catch(() => {});
     }
     throw error;
   } finally {

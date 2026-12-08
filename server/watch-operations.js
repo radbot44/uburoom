@@ -206,8 +206,6 @@ function watchOperations({
       return refusal(error);
     }
   }
-  const foreignRoom = roomId => RoomPolicy.soleRoom(config) && !watch.roomState.isDefault(roomId);
-  const ONLY_SHARED = { error: 'Only the configured shared room is available' };
   /**
    * Work addressed to one live room by someone who may see it.
    * @param {Context} context
@@ -217,7 +215,6 @@ function watchOperations({
    */
   const inRoom = (context, roomId, work, { recover = false } = {}) =>
     asked(context, true, async (auth, current) => {
-      if (foreignRoom(roomId)) return result(403, ONLY_SHARED);
       if (recover && !watch.rooms.has(roomId)) await watch.roomState.enter(roomId, auth.actor, current);
       const room = watch.rooms.get(roomId);
       if (!(await watch.canView(room, auth.actor))) return result(403, { error: 'Room unavailable or private' });
@@ -604,7 +601,6 @@ function watchOperations({
       const auth = await authorized(context, true);
       if (!auth) return result(401, { error: 'Sign in with Discord' });
       context.signal?.throwIfAborted();
-      if (foreignRoom(roomId)) return result(403, ONLY_SHARED);
       const room = watch.rooms.get(roomId),
         viewer = room?.viewers.get(viewerId);
       if (!watch.canSee(room, auth.actor, viewer)) return result(403, { error: 'Room unavailable or private' });
@@ -740,7 +736,8 @@ function watchOperations({
     adminMode: hub.isAdmin(auth.actor),
     durableRooms: true,
     roomLimits: watch.roomState.limits,
-    singleRoom: RoomPolicy.soleRoom(config),
+    canCreateRooms: hub.canCreateRooms(auth.actor),
+    defaultRoomId: auth.actor.guestRoomId ? undefined : watch.roomState.defaultId,
     roomPermissionDefaults: RoomPolicy.policy(config.roomPermissions),
     csrf: auth.identity.csrf,
     account: registry.summary(auth.actor.userId),
@@ -1267,7 +1264,6 @@ function watchOperations({
     if (op === 'room.check' || op === 'room.delivery' || op === 'room.sync')
       return calls[op]({ context, roomId, args });
     return asked(context, !!spec.write, (auth, current) => {
-      if (spec.room && foreignRoom(roomId)) return result(403, ONLY_SHARED);
       return calls[op]({ context, auth, current, roomId, args });
     });
   }

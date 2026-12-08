@@ -363,10 +363,11 @@ export function mount(host, deps) {
       return;
     }
     const roomPathMatch = !deps.activity && /^\/room\/([a-z0-9-]+)$/i.exec(location.pathname);
-    const initialRoom =
-      store.identity.pageBootstrap?.targetRoom?.id ||
-      deps.params.get('room') ||
-      (roomPathMatch ? roomPathMatch[1] : undefined);
+    const initialRoom = store.identity.pageBootstrap?.lobby
+      ? undefined
+      : store.identity.pageBootstrap?.targetRoom?.id ||
+        deps.params.get('room') ||
+        (roomPathMatch ? roomPathMatch[1] : undefined);
     const returnTarget = !deps.activity ? safeReturn(deps.params.get('return')) : undefined;
     if (returnTarget) {
       const encoded = encodeURIComponent(returnTarget);
@@ -500,8 +501,7 @@ export function mount(host, deps) {
     let initialRooms =
       store.identity.pageBootstrap?.rooms?.status === 200 ? store.identity.pageBootstrap.rooms.value.rooms : undefined;
     let initialEvents = store.identity.pageBootstrap?.events?.status === 200;
-    store.identity.directRoomEntry =
-      (!deps.activity && !!initialRoom) || !!store.identity.me?.guestRoomId || !!store.identity.config.singleRoom;
+    store.identity.directRoomEntry = (!deps.activity && !!initialRoom) || !!store.identity.me?.guestRoomId;
     if (store.identity.directRoomEntry) void ensureHls().catch(() => {});
     if (initialRooms) {
       if (store.identity.directRoomEntry) {
@@ -557,20 +557,12 @@ export function mount(host, deps) {
             await deps.selectRoom(targetId);
           } catch (error) {
             finishDirectEntry();
-            if (store.identity.config?.singleRoom) return deps.roomUnopened(error);
+            if (targetId === store.identity.me?.defaultRoomId) return deps.roomUnopened(error);
             deps.syncRoomUrl(null);
             if (!(await deps.lounge.enter(targetRoom?.id || requestedRoom)) && initialRooms)
               deps.applyRooms(initialRooms);
           }
           return;
-        }
-        if (store.identity.config?.singleRoom && store.lobby.knownRooms[0] && !store.lobby.knownRooms[0].locked) {
-          try {
-            await deps.selectRoom(store.lobby.knownRooms[0].id);
-          } catch (error) {
-            finishDirectEntry();
-            deps.roomUnopened(error);
-          }
         }
       } finally {
         finishDirectEntry();
@@ -607,7 +599,9 @@ export function mount(host, deps) {
               initialRooms = undefined;
             } else await deps.refreshRooms();
             if (deps.activity && !store.identity.me?.guestRoomId) await resolveActivityEntry();
+            if (!store.identity.me?.guestRoomId) await deps.arrive();
           }
+          store.lobby.arrived = true;
           if (store.identity.me?.durableRooms) {
             if (initialEvents) initialEvents = false;
             else void deps.lobbyEvents.refresh();
@@ -679,7 +673,7 @@ export function mount(host, deps) {
             store.connection.transport?.close();
             store.identity.identityTimer?.();
           } else {
-            if (store.identity.config?.singleRoom)
+            if (store.identity.me?.defaultRoomId)
               deps.roomOutside('You were removed from the room', 'You can come back when you’re ready.', 'Rejoin room');
             deps.unavailable('', 'kicked');
           }
@@ -720,8 +714,7 @@ export function mount(host, deps) {
         } else if (message.type === 'error' && message.code === 'unavailable') deps.snapshotUnavailable(message);
       },
     });
-    $('create').hidden =
-      store.identity.directRoomEntry || !!store.identity.config?.singleRoom || !!store.identity.me?.guestRoomId;
+    $('create').hidden = store.identity.directRoomEntry || store.identity.me?.canCreateRooms === false;
     deps.renderBrowsing();
     deps.renderVisibility();
     deps.renderTransport();

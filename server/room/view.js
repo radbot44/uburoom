@@ -67,7 +67,6 @@ module.exports = {
    */
   canSee(room, actor, viewer) {
     if (!room || this.rooms.get(room.roomId) !== room) return false;
-    if (room.frozen && actor.userId !== room.hostId) return false;
     const retained =
       !canWatch(this.hub.access, actor.userId, actor) && !!(viewer?.access?.ok && viewer.access.media === room.media);
     if (!canWatch(this.hub.access, actor.userId, actor) && !retained) return false;
@@ -78,8 +77,6 @@ module.exports = {
   // membership refresh and personal provider access to the current item.
   async canView(room, actor) {
     if (!room || this.rooms.get(room.roomId) !== room) return false;
-    // A frozen room is its host's alone until it wakes or closes.
-    if (room.frozen && actor.userId !== room.hostId) return false;
     let retainedAdmission = false;
     const refreshAdmission = async () => {
       try {
@@ -113,7 +110,6 @@ module.exports = {
     return (
       this.rooms.get(room.roomId) === room &&
       room.media === media &&
-      (!room.frozen || actor.userId === room.hostId) &&
       this.hub.authorize(actor, room, retainedAdmission ? 'room.remain' : 'room.view').ok
     );
   },
@@ -216,6 +212,7 @@ module.exports = {
           maxMembers: Math.min(record.maxMembers || this.roomState.limits.maxMembers, this.roomState.limits.maxMembers),
         });
     }
+    for (const room of rooms) if (room.id === defaultId) room.isDefault = true;
     return rooms.sort((a, b) => Number(b.id === defaultId) - Number(a.id === defaultId));
   },
   /**
