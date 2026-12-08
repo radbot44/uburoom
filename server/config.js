@@ -480,6 +480,14 @@ function normalizeConfig(
     (a, b) => (b.height || Infinity) - (a.height || Infinity) || (b.bitrate || Infinity) - (a.bitrate || Infinity),
   );
   if (!config.transcoding.qualities.length) throw new Error('Offer Original or at least one transcoding quality');
+  // Every offered quality would be a conversion that may never run, so nothing could play.
+  if (
+    !config.transcoding.qualities.some(quality => quality.id === 'direct') &&
+    (config.transcoding.policy === 'disabled' || !outputs.length)
+  )
+    throw new Error(
+      'transcoding.allow_original: false needs conversion: allow it (transcoding.policy, transcoding.outputs) or offer Original',
+    );
   if (
     !config.accessPolicy.publicWeb &&
     (!config.accessPolicy.discord || !config.clientId || !config.clientSecret || !config.ownerId)

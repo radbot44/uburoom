@@ -93,6 +93,17 @@ rooms:
   assert.throws(() => configPath(['--config=a', '--config=b']), /once/);
 });
 
+test('a server without Original must be allowed to convert', () => {
+  for (const transcoding of [{ policy: 'disabled' }, { outputs: [] }]) {
+    const offered = { qualities: [[1080, 8]], ...transcoding };
+    assert.throws(
+      () => normalizeConfig({ transcoding: { ...offered, allow_original: false } }),
+      /allow_original: false needs conversion/,
+    );
+    assert.doesNotThrow(() => normalizeConfig({ transcoding: offered }), 'Original still plays what browsers can');
+  }
+});
+
 test('direct Plex delivery is per source: a secure origin and a dedicated non-owner token', () => {
   const plex = settings => normalizeConfig({ sources: [{ id: 'p', type: 'plex', ...settings }] }).sources[0];
   const direct = { url: 'http://plex.example', token: 'owner', direct_token: 'dedicated' };

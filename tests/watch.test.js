@@ -964,6 +964,102 @@ test('viewer quality ceilings include fitting Original and survive lower outputs
   assert.deepEqual(attempted, ['direct'], 'Original never falls back to another quality');
 });
 
+test('a server without Original always plays: unavailable preferences and low sources get the nearest offered quality', async t => {
+  const hub = new Hub({ ownerId: 'host' }, []);
+  hub.access = { isMember: () => true, refresh: async () => true };
+  const catalog = new Plex({ url: 'http://fixture.invalid', token: 'fixture' });
+  const offer = (...ids) => {
+    catalog.pipeline.qualityOptions = ids.map(id => require('../shared/room-protocol.mjs').qualityDefinition(id));
+  };
+  const attempted = [];
+  const plex = {
+    pipeline: catalog.pipeline,
+    stop: async () => {},
+    prepare: async (id, quality) => {
+      attempted.push(quality);
+      return { id, quality, kind: 'plex', duration: 60, format: 'file', resources: new Map() };
+    },
+  };
+  const live = liveWatch(hub, plex),
+    watch = live.watch;
+  t.after(() => watch.rooms.clear());
+  const actor = live.actor('host'),
+    room = await live.open(actor),
+    tab = randomUUID();
+  const source = (height, bitrate) => ({
+    id: '1',
+    kind: 'plex',
+    title: 'Fixture',
+    roomServerId: 'fixture',
+    duration: 60,
+    sourceHeight: height,
+    sourceWidth: (height * 16) / 9,
+    sourceBitrate: bitrate,
+    source: {
+      duration: 60000,
+      Media: [{ height, width: (height * 16) / 9, bitrate, Part: [{ key: '/library/parts/1/file.mp4' }] }],
+    },
+  });
+  watch.join(room, actor, tab, { preferences: { volume: 0, muted: true } });
+  const viewer = room.viewers.get(tab),
+    high = source(2160, 40000);
+
+  offer('1080p8');
+  const fresh = await watch.prepareQuality(room, viewer, plex, high, 'direct');
+  assert.equal(fresh.quality, '1080p8', 'the default preference plays the only offered quality');
+  assert.equal(fresh.qualityNotice, '', 'nobody chose Original here, so nothing is unavailable');
+  const lower = await watch.prepareQuality(room, viewer, plex, high, '720p2');
+  assert.equal(lower.quality, '1080p8', 'a saved preference below every offer plays the closest one');
+  assert.match(lower.qualityNotice, /requested quality is unavailable/);
+  for (const low of [source(1080, 5000), source(720, 9000)])
+    assert.equal((await watch.prepareQuality(room, viewer, plex, low, 'direct')).quality, '1080p8');
+
+  offer('1080p8', '720p4', '720p2');
+  assert.equal((await watch.prepareQuality(room, viewer, plex, high, 'direct')).quality, '1080p8');
+  plex.prepare = async (id, quality) => {
+    attempted.push(quality);
+    if (quality === '1080p8') throw Object.assign(new Error('Capacity'), { conversionCapacity: true });
+    return { id, quality, kind: 'plex', duration: 60, format: 'file', resources: new Map() };
+  };
+  attempted.length = 0;
+  assert.equal(
+    (await watch.prepareQuality(room, viewer, plex, high, 'direct')).quality,
+    '720p4',
+    'with no Original, the default preference may use a lower shared output when full',
+  );
+  assert.deepEqual(attempted, ['1080p8', '720p4']);
+
+  offer('direct', '1080p8');
+  attempted.length = 0;
+  plex.prepare = async (id, quality) => {
+    attempted.push(quality);
+    return { id, quality, kind: 'plex', duration: 60, format: 'file', resources: new Map() };
+  };
+  assert.equal((await watch.prepareQuality(room, viewer, plex, high, '720p2')).quality, '1080p8');
+  offer('direct');
+  const original = await watch.prepareQuality(room, viewer, plex, high, '720p2');
+  assert.equal(original.quality, 'direct', 'Original alone is what the server offers');
+  assert.match(original.qualityNotice, /requested quality is unavailable/);
+});
+
+test('conversion refused by policy suggests Original only where the server offers it', async () => {
+  const { ConversionPolicy } = require('../server/transcoding-policy');
+  const qualities = ids => ids.map(id => ({ id }));
+  const refusal = policy =>
+    policy.video('uburoom').then(
+      () => assert.fail('conversion should be refused'),
+      error => error.message,
+    );
+  assert.match(
+    await refusal(new ConversionPolicy({ policy: 'disabled', qualities: qualities(['direct', '1080p8']) })),
+    /Try Original quality/,
+  );
+  assert.doesNotMatch(
+    await refusal(new ConversionPolicy({ policy: 'disabled', qualities: qualities(['1080p8']) })),
+    /Original/,
+  );
+});
+
 test('slow personal quality preparation has a bounded completion budget and retains live authorization', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

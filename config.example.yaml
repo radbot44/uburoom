@@ -366,6 +366,8 @@ transcoding:
     bitrate: 2 # Mbps
 
   # Each pair is [maximum height, Mbps]. No upscaling. Original is separate,
-  # and the highest entry here caps converted Original (Maximum).
+  # and the highest entry here caps converted Original (Maximum). With
+  # allow_original off, every video plays through the nearest entry here, so
+  # conversion must be allowed (policy and outputs above).
   allow_original: true
   qualities: [[1080, 20], [1080, 12], [1080, 8], [720, 4], [720, 2]]

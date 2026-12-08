@@ -36,16 +36,25 @@ class MediaPipeline {
     this.activeRangeStreams = 0;
     this.lastRangeStreamAt = 0;
   }
-  /** The offered qualities a source can fill: none above its own bitrate or picture height. */
+  /**
+   * The offered qualities a source can fill: none above its own bitrate or picture height.
+   * Without Original, a source below every offer still plays, through the cheapest offer
+   * that keeps its picture; a conversion neither upscales nor outspends its source.
+   */
   qualities(media) {
     const source = media?.unavailable ? undefined : media,
       bitrate = source?.sourceBitrate,
       height = source?.sourceHeight && Math.max(source.sourceHeight, ((source.sourceWidth || 0) * 9) / 16);
-    return this.qualityOptions
+    const filling = this.qualityOptions
       .filter(q => !q.bitrate || ((!bitrate || q.bitrate <= bitrate) && (!height || q.height <= height)))
       .map(q =>
         q.id === 'direct' && bitrate > 0 ? { ...q, label: 'Original · ' + Math.round(bitrate / 1000) + ' Mbps' } : q,
       );
+    if (filling.length || !this.qualityOptions.length) return filling;
+    const shrinks = q => Number(q.height < height);
+    return [...this.qualityOptions]
+      .sort((a, b) => shrinks(a) - shrinks(b) || a.bitrate - b.bitrate || a.height - b.height)
+      .slice(0, 1);
   }
   /**
    * Release what the pipeline holds for a prepared media object: its subtitle work,

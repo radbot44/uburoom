@@ -215,7 +215,10 @@ class PlexSessions {
           const videoCopied = videoDecisions.length > 0 && videoDecisions.every(value => value === 'copy');
           if (copyOnly && (burn || !videoCopied)) {
             throw new PlaybackError(
-              'This media needs video transcoding, which Plex has disabled. Try Original playback or another compatible player.',
+              'This media needs video transcoding, which Plex has disabled. ' +
+                (this.plex.pipeline?.conversionPolicy?.offersOriginal === false
+                  ? 'Ask the server owner to allow it or offer Original.'
+                  : 'Try Original playback or another compatible player.'),
             );
           }
           // Original through Plex keeps the picture and converts only the sound. A full

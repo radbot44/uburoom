@@ -86,7 +86,9 @@ export function mount(host, deps) {
       store.player.playbackError =
         errorKind === 'conversion-memory-limit'
           ? reason
-          : reason + ' No remaining compatible conversion is available. Check the server codec/encoder settings.';
+          : !order.length
+            ? reason + " This server doesn't convert video, so this file can't play in this browser."
+            : reason + ' No remaining compatible conversion is available. Check the server codec/encoder settings.';
       store.player.playbackErrorKind = errorKind;
       $('acceleration-help').hidden = !deps.activity;
       $('enable-acceleration').hidden = !store.connection.sdk;

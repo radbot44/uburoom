@@ -21,6 +21,12 @@ Record date/revision, scope/environment, command/procedure, actual outcome and f
 
 Headed Chrome and Firefox decoded both a trailing-`moov` MP4 and a trailing-`Cues` MKV before their uploads finished on a throttled fixture at about 0.9× media bitrate. The fixture confirmed that the browser sent the tail first and the room kept the same video through completion. The initial MP4 browser run timed out waiting for guest playback. A sequential rerun with the guest tab activated passed. Production integration and hands-on acceptance remain open (C/D).
 
+## Servers without Original
+
+**A/B, December 7, Windows, uncommitted tree on `1808cd6`.** A server offering only 1080p at 8 Mbps with Original off. On `1808cd6` a new viewer's video failed in headless Chrome with "No available quality is at or below your preferred setting." With the fix, a 15 Mbps 1080p clip and a 1.5 Mbps 720p clip each played past 2 s as AV1 for a new viewer in Chrome and Firefox, with the quality menu disabled and no notice, and for a viewer with a saved 720p preference in Chrome, with the notice. One sampled chunk of the 1.5 Mbps clip came to 2.6 Mbps, within the 2 Mbps floor plus encoder buffer. Regression tests: `tests/watch.test.js`, `tests/av1.test.js`. `npm test`, `npm run typecheck`, ESLint and Prettier passed; `npm run smoke` was not run.
+
+The same server with conversion off is refused by `normalizeConfig`, the config editor and `npm run doctor`. In headless Chrome, a server that offers Original and does not convert plays an H.264 MP4 and reports an MPEG-2 MKV with "This server doesn't convert video, so this file can't play in this browser." The Server settings check before saving was not exercised in a browser.
+
 ## Seeking into an arriving upload
 
 **A/B, December 7, Windows, `03efa12` plus uncommitted changes.** `npm test` passed 811 tests with no failures. The new and changed tests in `tests/room-uploads.test.js` cover stretch start bytes from MP4 sync samples and Matroska cues, block-aligned stretches, per-stretch readiness, and the order bytes are asked for. They also check that trailing-index MP4, fast-start MP4 and MKV room uploads seek into a gap, hold there, ask the uploader for that part, release through the readiness gate, then fill the skipped part. `npm run typecheck` and `npm run lint` passed. `npm run smoke:uploads` passed in Chrome.

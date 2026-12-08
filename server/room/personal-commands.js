@@ -1,6 +1,7 @@
 // @ts-check
 'use strict';
 const { fromProvider } = require('../media-provider');
+const { candidates } = require('../quality-options');
 /** @typedef {import('../types').Room} Room */
 /** @typedef {import('../types').Viewer} Viewer */
 /** @typedef {import('../types').Actor} Actor */
@@ -60,7 +61,16 @@ module.exports = {
         viewer.gpuTonemap = Boolean(allowUbu && viewer.ubuplayer && args.gpuTonemap);
       }
       if (!args.compatible && !args.fallback && args.quality) {
-        viewer.preferredQuality = Engine.qualityId(args.quality);
+        // A new choice this video cannot honor is refused. A saved preference the client
+        // sends again still plays, as it does on joining: through what the server offers.
+        const wanted = Engine.qualityId(args.quality);
+        if (
+          hasActiveMedia &&
+          wanted !== viewer.preferredQuality &&
+          !candidates(this.providers.qualities(room.media), wanted, room.media).length
+        )
+          return { status: 'failed', message: 'That quality is not available for this video.' };
+        viewer.preferredQuality = wanted;
       }
       if (!hasActiveMedia) {
         if (!args.compatible && !args.fallback && args.quality) viewer.delivery = 'stream';

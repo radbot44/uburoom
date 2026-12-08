@@ -46,6 +46,8 @@ For the first portable upgrade, extract the new ZIP next to the old installation
 
 For the first Git upgrade from a release without `scripts/update-host.js`, run the target release's `uburoom-update.js` with the same arguments from that checkout. Source-build Docker installations can use the [Docker update instructions](docker.md#update-or-switch-an-existing-installation) and the target release's migration instructions.
 
+A configuration with `transcoding.allow_original: false` and conversion turned off (`transcoding.policy: disabled` or `transcoding.outputs: []`) is now refused, because nothing it offers could play. Offer Original or allow conversion before updating.
+
 Sign in, reopen a saved room, and play something before putting the server back into use. If first-run setup appears unexpectedly, stop and check the configuration path. Startup never migrates on its own: an outdated database stops it with the command to run (`node scripts/update-host.js migrate` for code you updated yourself). If startup reports an incompatible database, follow the target release’s migration instructions with the backup intact.
 
 ## Restore on another computer

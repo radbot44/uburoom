@@ -142,18 +142,18 @@ module.exports = {
     const authFn = opts.authorized;
     if (source.unavailable)
       source = await provider.prepare(source.id, 'direct', false, undefined, undefined, { sourceOnly: true });
-    const { candidates } = require('../quality-options');
+    const { candidates, playable } = require('../quality-options');
     const choices = this.providers.qualities(source);
     if (!choices.length)
       throw new PlaybackError(
         'No configured quality is available for this video. Ask the owner to offer a lower quality or Original.',
       );
-    const options = candidates(choices, requested, source),
-      quality = options[0]?.id;
-    if (!quality)
-      throw new PlaybackError(
-        'No available quality is at or below your preferred setting. Your preference has been kept.',
-      );
+    const options = playable(choices, requested, source),
+      quality = options[0].id,
+      wanted = Engine.qualityId(requested),
+      // The default preference on a server without Original: nobody asked for anything else.
+      unchosen = wanted === 'direct' && !choices.some(q => q.id === 'direct'),
+      aboveCeiling = !unchosen && !candidates(choices, requested, source).length;
     const allowUbu = this.ubuplayerEnabled();
     const canUbu = allowUbu && Boolean(viewer.ubuplayer);
     const prepare = (value, sharedOnly = false) =>
@@ -185,7 +185,7 @@ module.exports = {
       if (!media) throw error;
     }
     media.qualityNotice =
-      media.quality !== 'direct' && media.quality !== Engine.qualityId(requested)
+      !unchosen && media.quality !== wanted && (media.quality !== 'direct' || aboveCeiling)
         ? 'Your requested quality is unavailable. Playing ' +
           (choices.find(q => q.id === media.quality)?.label || media.quality) +
           '. You can try your preferred quality again later.'

@@ -166,6 +166,7 @@ test('YAML editor rejects forbidden/invalid edits and validates the entire file 
     { 'rooms.viewer_permissions': ['manageHosts'] },
     { 'directory.expose_discord_members': null },
     { 'transcoding.allow_original': false, 'transcoding.qualities': [] },
+    { 'transcoding.allow_original': false, 'transcoding.policy': 'disabled' },
   ]) {
     await assert.rejects(
       editor.save({ revision, changes }),

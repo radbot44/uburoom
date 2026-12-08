@@ -1701,6 +1701,14 @@ function mount({ request, trigger, getCsrf }) {
       error.textContent = 'Offer Original or at least one quality, without duplicate qualities.';
       return;
     }
+    if (
+      !draft['transcoding.allow_original'] &&
+      (draft['transcoding.policy'] === 'disabled' || (!draft['transcoding.provider'] && !draft['transcoding.uburoom']))
+    ) {
+      selectSection('transcoding');
+      error.textContent = 'Without Original, every video needs conversion. Allow conversion or offer Original.';
+      return;
+    }
     const id = generation,
       submitted = structuredClone(draft),
       patch = changes(),

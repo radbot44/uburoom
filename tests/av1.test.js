@@ -238,6 +238,28 @@ test('quality tiers respect source bitrate/resolution; AV1 clamps Original to th
     plex.pipeline.qualities({ sourceHeight: 720, sourceBitrate: 1500 }).map(q => q.id),
     ['direct'],
   );
+  const onlyAbove = ids => {
+    plex.pipeline.qualityOptions = ids.map(id => Engine.QUALITIES.find(q => q.id === id));
+  };
+  onlyAbove(['1080p8', '720p4']);
+  assert.deepEqual(
+    plex.pipeline.qualities({ sourceHeight: 720, sourceBitrate: 3000 }).map(q => q.id),
+    ['720p4'],
+    'a source below every offer plays through the cheapest that keeps its picture',
+  );
+  assert.deepEqual(
+    plex.pipeline.qualities({ sourceHeight: 1080, sourceBitrate: 3000 }).map(q => q.id),
+    ['1080p8'],
+    'not a smaller picture for the sake of a lower ceiling',
+  );
+  assert.equal(
+    outputSpec(
+      { streams: [{ codec_type: 'video', width: 1920, height: 1080 }], format: { bit_rate: '5000000' } },
+      '1080p8',
+    ).bitrate,
+    5000,
+    'a conversion spends no more than its source has',
+  );
   const info = {
     streams: [{ codec_type: 'video', width: 7680, height: 4320, color_transfer: 'smpte2084' }, { codec_type: 'audio' }],
     format: { bit_rate: '80000000' },

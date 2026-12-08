@@ -190,9 +190,14 @@ function outputSpec(info, quality, maxQuality = QUALITIES[1]) {
   const filters = ['setpts=PTS-STARTPTS', ...tonemap, `scale=${width}:${height}:out_color_matrix=bt709`, 'format=nv12'];
   const sourceBitrate = Number(info.format?.bit_rate) / 1000;
   const maxBitrate = ceiling.bitrate || 20000;
-  const bitrate =
-    q.bitrate ||
-    Math.min(maxBitrate, Math.max(2000, Number.isFinite(sourceBitrate) ? sourceBitrate : Math.min(12000, maxBitrate)));
+  // Below a fixed quality's own rate, a source sets the rate: bits it never had add nothing.
+  const fitted = Number.isFinite(sourceBitrate) ? Math.max(2000, sourceBitrate) : Infinity;
+  const bitrate = q.bitrate
+    ? Math.min(q.bitrate, fitted)
+    : Math.min(
+        maxBitrate,
+        Math.max(2000, Number.isFinite(sourceBitrate) ? sourceBitrate : Math.min(12000, maxBitrate)),
+      );
   // Carry the measured source rate through the encoder and WebM DefaultDuration.
   // Timestamp passthrough without packet durations creates MSE buffer holes on
   // some clients. This establishes CFR coverage; VFR timing needs separate tests.

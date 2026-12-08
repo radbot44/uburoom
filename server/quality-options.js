@@ -27,7 +27,19 @@ function candidates(choices, requested, source, { transcode = false } = {}) {
         Number(b.id === 'direct') - Number(a.id === 'direct'),
     );
 }
+// What plays for a preference, in order: whatever fits its ceiling. The default preference
+// is Original, so a server without Original plays its best instead, and a ceiling below
+// every offer plays the closest one. A preference never refuses what the server offers;
+// it is kept for when it can be met.
+function playable(choices, requested, source) {
+  const fitting = candidates(choices, requested, source);
+  if (fitting.length) return fitting;
+  const converted = choices.filter(q => q.id !== 'direct');
+  if (!converted.length) return choices.slice(0, 1);
+  if (qualityId(requested) === 'direct') return converted.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+  return converted.sort((a, b) => a.bitrate - b.bitrate || a.height - b.height).slice(0, 1);
+}
 function alternatives(choices, requested, source, options) {
   return candidates(choices, requested, source, options).filter(q => q.id !== qualityId(requested));
 }
-module.exports = { candidates, alternatives };
+module.exports = { candidates, playable, alternatives };

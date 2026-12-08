@@ -16,6 +16,10 @@ class ConversionPolicy {
   failure(message) {
     return Object.assign(new PlaybackError(message), { playbackPolicy: true });
   }
+  /** Whether Original is worth suggesting: tests and unconfigured servers offer it. */
+  get offersOriginal() {
+    return this.settings?.qualities?.some(quality => quality.id === 'direct') ?? true;
+  }
   /**
    * @param {string} producer
    * @param {string} [codec]
@@ -29,14 +33,20 @@ class ConversionPolicy {
       throw this.failure(
         'Playback needs ' +
           (producer === 'provider' ? "the media server's" : producer) +
-          ' conversion, which this server has disabled. Try Original quality or another supported player/track.',
+          ' conversion, which this server has disabled. ' +
+          (this.offersOriginal
+            ? 'Try Original quality or another supported player/track.'
+            : 'Ask the server owner to allow it.'),
       );
     if (producer === 'uburoom' && !policy.formats.includes(codec))
       throw this.failure(codec.toUpperCase() + ' conversion is not offered by this server.');
     if (policy.policy === 'follow_provider' && (await provider?.videoConversionDisabled?.()))
       throw Object.assign(
         this.failure(
-          'The media server disables video transcoding. uburoom honors this setting; try Original playback in a compatible player.',
+          'The media server disables video transcoding. uburoom honors this setting; ' +
+            (this.offersOriginal
+              ? 'try Original playback in a compatible player.'
+              : 'ask the server owner to allow it or offer Original.'),
         ),
         { videoDisabled: true },
       );
