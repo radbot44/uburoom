@@ -1460,6 +1460,29 @@ function checkEvents(config) {
   ];
 }
 
+/** With Original off, every video converts; a provider-only setup needs a source that has a transcoder. */
+function checkConversionRoute(config) {
+  const { anyTranscoder } = require('../server/sources');
+  const transcoding = config.transcoding;
+  if (
+    !config.sources?.length ||
+    !transcoding?.qualities ||
+    transcoding.qualities.some(quality => quality.id === 'direct') ||
+    transcoding.outputs.some(output => output !== 'provider') ||
+    anyTranscoder(config.sources)
+  )
+    return [];
+  return [
+    {
+      category: 'Sources',
+      name: 'Conversion route',
+      status: 'fail',
+      message: 'Original is off and transcoding.outputs names only provider, but no media source has a transcoder.',
+      remediation: 'Add av1, vp9 or vp8 to transcoding.outputs, or set transcoding.allow_original: true.',
+    },
+  ];
+}
+
 /** Every media source's own checks, through its type's module (server/sources/). */
 async function checkSources(config) {
   /** @type {DoctorCheck[]} */
@@ -1483,7 +1506,7 @@ async function checkSources(config) {
   const dataDirectory = config.dataDirectory || (config.accountFile ? path.dirname(config.accountFile) : undefined);
   const ytdlpManager = new YtDlpManager({ dataDirectory, overridePath: config.ytDlpPath });
   const tools = { ffmpeg, ffprobe, ytdlpManager };
-  checks.push(...(await check(sources, tools)));
+  checks.push(...checkConversionRoute(config), ...(await check(sources, tools)));
   return checks;
 }
 
@@ -1591,5 +1614,6 @@ module.exports = {
   checkMediaTools,
   checkProviderConnectivity,
   checkSources,
+  checkConversionRoute,
   checkAccess,
 };

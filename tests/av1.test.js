@@ -253,6 +253,27 @@ test('quality tiers respect source bitrate/resolution; AV1 clamps Original to th
     'not a smaller picture for the sake of a lower ceiling',
   );
   assert.equal(
+    plex.pipeline.qualities({ sourceHeight: 720, sourceBitrate: 3000 })[0].label,
+    '720p · 3 Mbps',
+    'the label says what a source below every offer plays at',
+  );
+  const { MediaPipeline } = require('../server/media-pipeline');
+  const offered = (settings, media) => {
+    const pipeline = Object.create(MediaPipeline.prototype);
+    pipeline.qualityOptions = ['direct', '1080p8'].map(id => Engine.QUALITIES.find(q => q.id === id));
+    pipeline.conversionPolicy = { settings };
+    return pipeline.qualities({ sourceHeight: 2160, sourceBitrate: 40000, ...media }).map(q => q.id);
+  };
+  const transcoder = { startTranscode() {} };
+  assert.deepEqual(offered({ policy: 'disabled', outputs: ['av1'] }), ['direct']);
+  assert.deepEqual(offered({ policy: 'override', outputs: [] }), ['direct']);
+  assert.deepEqual(offered({ policy: 'override', outputs: ['provider'] }, { provider: {} }), ['direct']);
+  assert.deepEqual(offered({ policy: 'override', outputs: ['provider'] }, { provider: transcoder }), [
+    'direct',
+    '1080p8',
+  ]);
+  assert.deepEqual(offered({ policy: 'override', outputs: ['av1'] }, { provider: {} }), ['direct', '1080p8']);
+  assert.equal(
     outputSpec(
       { streams: [{ codec_type: 'video', width: 1920, height: 1080 }], format: { bit_rate: '5000000' } },
       '1080p8',

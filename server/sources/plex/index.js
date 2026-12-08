@@ -232,5 +232,6 @@ module.exports = {
   setup: require('./setup'),
   signIn,
   ownerAccount: true,
+  transcodes: true,
   memberIdentity: 'plex',
 };

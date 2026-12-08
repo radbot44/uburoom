@@ -1010,7 +1010,7 @@ test('a server without Original always plays: unavailable preferences and low so
   assert.equal(fresh.qualityNotice, '', 'nobody chose Original here, so nothing is unavailable');
   const lower = await watch.prepareQuality(room, viewer, plex, high, '720p2');
   assert.equal(lower.quality, '1080p8', 'a saved preference below every offer plays the closest one');
-  assert.match(lower.qualityNotice, /requested quality is unavailable/);
+  assert.match(lower.qualityNotice, /not offered for this video\. Playing 1080p · 8 Mbps\.$/);
   for (const low of [source(1080, 5000), source(720, 9000)])
     assert.equal((await watch.prepareQuality(room, viewer, plex, low, 'direct')).quality, '1080p8');
 
@@ -1039,7 +1039,7 @@ test('a server without Original always plays: unavailable preferences and low so
   offer('direct');
   const original = await watch.prepareQuality(room, viewer, plex, high, '720p2');
   assert.equal(original.quality, 'direct', 'Original alone is what the server offers');
-  assert.match(original.qualityNotice, /requested quality is unavailable/);
+  assert.match(original.qualityNotice, /not offered for this video/);
 });
 
 test('conversion refused by policy suggests Original only where the server offers it', async () => {

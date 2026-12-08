@@ -184,10 +184,12 @@ module.exports = {
       }
       if (!media) throw error;
     }
-    media.qualityNotice =
-      !unchosen && media.quality !== wanted && (media.quality !== 'direct' || aboveCeiling)
+    const playing = choices.find(q => q.id === media.quality)?.label || media.quality;
+    media.qualityNotice = aboveCeiling
+      ? 'Your preferred quality is not offered for this video. Playing ' + playing + '.'
+      : !unchosen && media.quality !== wanted && media.quality !== 'direct'
         ? 'Your requested quality is unavailable. Playing ' +
-          (choices.find(q => q.id === media.quality)?.label || media.quality) +
+          playing +
           '. You can try your preferred quality again later.'
         : '';
     return media;

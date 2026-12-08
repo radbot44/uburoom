@@ -19,6 +19,7 @@
  *   (`'plex'`, `'jellyfin'`). A source named in `access.source_members` must have one.
  * - optionally `signIn(providers, services)`: what combines this type's sources for the people side
  *   (Plex today).
+ * - optionally `transcodes`: true when this type has a transcoder of its own (`provider` in `transcoding.outputs`).
  * - optionally `connect`: guided-setup services for the wizard and Server settings (Jellyfin today).
  * A provider's scope may also offer `download(id)` (server/media-provider.js `DownloadSource`): the original
  * file, its identity, size, version and how its bytes are read. Downloads (server/downloads/) use only that,
@@ -43,6 +44,11 @@ const TYPES = {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/** Whether any configured source has a transcoder of its own. */
+function anyTranscoder(sources) {
+  return sources.some(source => sourceType(source.type).transcodes === true);
+}
 
 /** The module for a source type. */
 function sourceType(type) {
@@ -175,6 +181,7 @@ module.exports = {
   checkSources,
   sourcePin,
   sourceType,
+  anyTranscoder,
   ownerAccountSources,
   memberIdentities,
   TYPES,

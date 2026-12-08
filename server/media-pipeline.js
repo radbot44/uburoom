@@ -39,22 +39,38 @@ class MediaPipeline {
   /**
    * The offered qualities a source can fill: none above its own bitrate or picture height.
    * Without Original, a source below every offer still plays, through the cheapest offer
-   * that keeps its picture; a conversion neither upscales nor outspends its source.
+   * that keeps its picture; a conversion neither upscales nor outspends its source, and the
+   * label says so. A server that offers Original and cannot convert this source offers only that.
    */
   qualities(media) {
     const source = media?.unavailable ? undefined : media,
       bitrate = source?.sourceBitrate,
       height = source?.sourceHeight && Math.max(source.sourceHeight, ((source.sourceWidth || 0) * 9) / 16);
+    const convertible = this.canConvert(media);
     const filling = this.qualityOptions
-      .filter(q => !q.bitrate || ((!bitrate || q.bitrate <= bitrate) && (!height || q.height <= height)))
+      .filter(q => !q.bitrate || (convertible && (!bitrate || q.bitrate <= bitrate) && (!height || q.height <= height)))
       .map(q =>
         q.id === 'direct' && bitrate > 0 ? { ...q, label: 'Original · ' + Math.round(bitrate / 1000) + ' Mbps' } : q,
       );
     if (filling.length || !this.qualityOptions.length) return filling;
     const shrinks = q => Number(q.height < height);
-    return [...this.qualityOptions]
-      .sort((a, b) => shrinks(a) - shrinks(b) || a.bitrate - b.bitrate || a.height - b.height)
-      .slice(0, 1);
+    const nearest = [...this.qualityOptions].sort(
+      (a, b) => shrinks(a) - shrinks(b) || a.bitrate - b.bitrate || a.height - b.height,
+    )[0];
+    const shownHeight = height ? Math.min(nearest.height, Math.floor(height / 2) * 2) : nearest.height,
+      shownKbps = bitrate ? Math.min(nearest.bitrate, Math.max(2000, bitrate)) : nearest.bitrate;
+    return [{ ...nearest, label: `${shownHeight}p · ${Math.round(shownKbps / 100) / 10} Mbps` }];
+  }
+  /** Whether anything may convert this source: this server, or a provider with a transcoder of its own. */
+  canConvert(media) {
+    const settings = this.conversionPolicy?.settings;
+    if (!settings) return true;
+    if (settings.policy === 'disabled') return false;
+    const outputs = settings.outputs || [];
+    return (
+      outputs.some(output => output !== 'provider') ||
+      (outputs.includes('provider') && (!media?.provider || typeof media.provider.startTranscode === 'function'))
+    );
   }
   /**
    * Release what the pipeline holds for a prepared media object: its subtitle work,

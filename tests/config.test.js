@@ -93,6 +93,18 @@ rooms:
   assert.throws(() => configPath(['--config=a', '--config=b']), /once/);
 });
 
+test('doctor reports a server without Original whose only route is a transcoder no source has', () => {
+  const { checkConversionRoute } = require('../scripts/doctor');
+  const config = (sources, outputs, allow_original = false) =>
+    normalizeConfig({ sources, transcoding: { outputs, allow_original, qualities: [[1080, 8]] } });
+  const youtube = [{ id: 'y', type: 'youtube' }],
+    plex = [{ id: 'p', type: 'plex', url: 'http://plex.invalid:32400', token: 'fixture' }];
+  assert.equal(checkConversionRoute(config(youtube, ['provider']))[0]?.status, 'fail');
+  assert.deepEqual(checkConversionRoute(config(plex, ['provider'])), []);
+  assert.deepEqual(checkConversionRoute(config(youtube, ['av1'])), []);
+  assert.deepEqual(checkConversionRoute(config(youtube, ['provider'], true)), []);
+});
+
 test('a server without Original must be allowed to convert', () => {
   for (const transcoding of [{ policy: 'disabled' }, { outputs: [] }]) {
     const offered = { qualities: [[1080, 8]], ...transcoding };
