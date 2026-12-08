@@ -8,6 +8,7 @@ const { MediaProviders } = require('./media-providers');
 const { createSources } = require('./sources');
 const { createRooms } = require('./watch');
 const { RoomUploads, roomUploadServer } = require('./room-uploads');
+const { LocalArt } = require('./local-art');
 const { watchHttp } = require('./watch-http');
 const { watchSockets } = require('./watch-socket');
 const { Accounts, credentialVault } = require('./accounts');
@@ -158,6 +159,9 @@ function createApp(config, options = {}) {
       }
       return false;
     };
+    // Deleting a file first lets every room go of it; the rooms are built after the sources.
+    const withdrawMedia = (identities, withdrawal) =>
+      watch ? watch.withdrawMedia(identities, withdrawal) : Promise.resolve(true);
     const ytdlp =
       options.ytdlpManager ||
       new YtDlpManager({
@@ -180,6 +184,7 @@ function createApp(config, options = {}) {
         plexTv: plexIdentity,
         isPlaying: isMediaPlaying,
         isQueued: isMediaQueued,
+        withdrawMedia,
         uploadsNow: options.uploadsNow,
       },
     });
@@ -265,6 +270,8 @@ function createApp(config, options = {}) {
       registry,
       plexAuth,
     }));
+    const dataDirectory = config.dataDirectory || (config.accountFile ? path.dirname(config.accountFile) : undefined);
+    const pictureDirectory = dataDirectory && path.join(dataDirectory, 'local-art');
     const roomUploads =
       providers.list.find(provider => provider.roomUploads)?.roomUploads ||
       new RoomUploads({
@@ -272,6 +279,8 @@ function createApp(config, options = {}) {
         pipeline,
         logger,
         now: options.uploadsNow,
+        withdraw: withdrawMedia,
+        art: pictureDirectory && new LocalArt({ directory: pictureDirectory, tools: () => pipeline.av1, logger }),
         isPlaying: entry => {
           const room = watch.rooms.get(entry.roomId);
           if (!room) return false;

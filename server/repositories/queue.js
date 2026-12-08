@@ -6,6 +6,9 @@ class QueueRepo {
     this.statements.deleteRoomProgressByRoomId = db.prepare('DELETE FROM watch_room_progress WHERE roomId=?');
     this.statements.deleteQueueEntriesByRoomId = db.prepare('DELETE FROM watch_queue_entries WHERE roomId=?');
     this.statements.findEntry = db.prepare('SELECT * FROM watch_queue_entries WHERE id = ?');
+    this.statements.findActiveByMedia = db.prepare(
+      "SELECT * FROM watch_queue_entries WHERE serverId = ? AND mediaId = ? AND state IN ('pending', 'current') ORDER BY roomId, rank DESC",
+    );
     this.statements.findCurrent = db.prepare(
       "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'current'",
     );
@@ -188,6 +191,9 @@ class QueueRepo {
   }
   listRoomProgressByRoomId(...values) {
     return this.statements.listRoomProgressByRoomId.all(...values);
+  }
+  findActiveByMedia(...values) {
+    return this.statements.findActiveByMedia.all(...values);
   }
   interruptCurrent(...values) {
     return this.statements.interruptCurrent.run(...values);

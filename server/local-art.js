@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { classifyHdr, cpuTonemap } = require('../../media-tools');
+const { classifyHdr, cpuTonemap } = require('./media-tools');
 
 /** Picture sizes (width, height), the same as Plex's, so local tiles look like the others. */
 const SIZES = { poster: [300, 450], landscape: [400, 225], backdrop: [1280, 720], logo: [720, 280] };
@@ -19,8 +19,8 @@ const MOMENTS = [0.05, 0.1, 0.15, 0.2];
 const unavailable = () => Object.assign(new Error('Artwork unavailable'), { status: 404 });
 
 /**
- * Pictures for local videos, made with FFmpeg and kept in a folder of the data directory,
- * never beside the media. A picture file beside the video (`poster.jpg`, `Film-fanart.jpg`)
+ * Pictures for videos uburoom reads from disk (folder libraries and uploads), made with
+ * FFmpeg and kept in a folder of the data directory, never beside the media. A picture file beside the video (`poster.jpg`, `Film-fanart.jpg`)
  * is used when there is one; otherwise a frame from early in the video: FFmpeg's thumbnail
  * filter picks one from half a second at each of 5%, 10%, 15% and 20% of the running time
  * (never later, so nothing is spoiled), and the brightest, most detailed of the four is
@@ -71,10 +71,7 @@ class LocalArt {
       source = { stat, info };
     }
     const png = kind === 'logo';
-    const key = createHash('sha256')
-      .update([VERSION, entry.token, kind, file || entry.path, source.stat.size, source.stat.mtimeMs].join('\n'))
-      .digest('hex')
-      .slice(0, 32);
+    const key = this.key(entry, kind, file || entry.path, source.stat);
     const cached = path.join(this.directory, key + (png ? '.png' : '.jpg'));
     const type = png ? 'image/png' : 'image/jpeg';
     const saved = await fs.readFile(cached).catch(() => undefined);
@@ -91,6 +88,28 @@ class LocalArt {
       making.finally(() => this.making.delete(key)).catch(() => {});
     }
     return { type, bytes: await making };
+  }
+  /**
+   * Where a picture of one version of a file is kept.
+   * @param {{token: string}} entry @param {string} kind @param {string} file @param {{size: number, mtimeMs: number}} stat
+   */
+  key(entry, kind, file, stat) {
+    return createHash('sha256')
+      .update([VERSION, entry.token, kind, file, stat.size, stat.mtimeMs].join('\n'))
+      .digest('hex')
+      .slice(0, 32);
+  }
+  /**
+   * Removes the pictures made from a video's own frames once the video is gone; pictures made
+   * from files beside a video are left to the size limit.
+   * @param {{token: string, path: string}} entry @param {{size: number, mtimeMs: number}} stat
+   */
+  async forget(entry, stat) {
+    await Promise.all(
+      ['frame', 'poster', 'landscape', 'backdrop'].map(kind =>
+        fs.rm(path.join(this.directory, this.key(entry, kind, entry.path, stat) + '.jpg'), { force: true }),
+      ),
+    ).catch(() => {});
   }
   /** Run `task` once fewer than AT_ONCE pictures are being made. */
   async turn(task) {
@@ -172,10 +191,7 @@ class LocalArt {
    * without reading the video again. @returns {Promise<string>} The frame's file.
    */
   async frame(entry, source, tools) {
-    const key = createHash('sha256')
-      .update([VERSION, entry.token, 'frame', entry.path, source.stat.size, source.stat.mtimeMs].join('\n'))
-      .digest('hex')
-      .slice(0, 32);
+    const key = this.key(entry, 'frame', entry.path, source.stat);
     const file = path.join(this.directory, key + '.jpg');
     if (
       await fs.stat(file).then(

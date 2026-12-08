@@ -4,10 +4,12 @@ const { UUID } = require('../../core');
 const RoomPolicy = require('../../room-policy');
 const { clientAddress } = require('../../client-address');
 const { roomUploadServer } = require('../../room-uploads');
+const { isUploadFingerprint } = require('../../../shared/upload-index.mjs');
 
 /**
  * HTTP endpoints for chunked room file uploads:
  *   GET    /api/watch/rooms/:roomId/uploads
+ *   POST   /api/watch/rooms/:roomId/uploads/check
  *   POST   /api/watch/rooms/:roomId/uploads/start
  *   PUT    /api/watch/rooms/:roomId/uploads/:uploadId/chunk?offset=<n>
  *   POST   /api/watch/rooms/:roomId/uploads/:uploadId/complete
@@ -88,7 +90,7 @@ function roomUploadRoutes({
 
   async function route(req, res, url) {
     const match =
-      /^\/api\/watch\/rooms\/([a-f0-9-]{36})\/uploads(?:\/(start)|\/([a-f0-9]{24})(?:\/(chunk|complete|promote|queue))?)?$/.exec(
+      /^\/api\/watch\/rooms\/([a-f0-9-]{36})\/uploads(?:\/(start|check)|\/([a-f0-9]{24})(?:\/(chunk|complete|promote|queue))?)?$/.exec(
         url.pathname,
       );
     if (!match) return false;
@@ -110,12 +112,28 @@ function roomUploadRoutes({
           const canSave =
             !actor.guestRoomId && !registry?.isGuest?.(actor.userId) && roomUploads.canPromote(hub.serverTier(actor));
           for (const item of listed.uploads) {
-            const own = roomUploads.entries.get(item.id)?.uploadedBy === actor.userId;
+            const owner = roomUploads.entries.get(item.id)?.uploadedBy ?? roomUploads.inProgress.get(item.id)?.userId;
+            const own = owner === actor.userId;
             item.canRemove = host || own;
-            item.canPromote = canSave && (host || own);
+            item.canPromote = item.state === 'ready' && canSave && (host || own);
           }
         }
         json(res, 200, listed);
+        return true;
+      }
+
+      // POST /api/watch/rooms/:roomId/uploads/check: whether a file is already here, before it is sent.
+      if (req.method === 'POST' && startToken === 'check') {
+        const ctx = await requireRoom(req, res, roomId, true, true);
+        if (!ctx) return true;
+        const data = await body(req);
+        if (!Number.isSafeInteger(data.sizeBytes) || !isUploadFingerprint(data.fingerprint)) {
+          json(res, 400, { error: 'The file could not be identified.' });
+          return true;
+        }
+        json(res, 200, {
+          duplicate: (await roomUploads.duplicateOf(roomId, data.sizeBytes, data.fingerprint)) || null,
+        });
         return true;
       }
 
@@ -133,6 +151,7 @@ function roomUploadRoutes({
             fileName: data.fileName,
             sizeBytes: data.sizeBytes,
             title: data.title,
+            fingerprint: data.fingerprint,
           });
           const job = roomUploads.managed && roomUploads.inProgress.get(started.uploadId);
           if (job) job.roomEpoch = ctx.epoch;
@@ -245,7 +264,7 @@ function roomUploadRoutes({
             return true;
           }
         }
-        const outcome = await roomUploads.cancelOrRemove(roomId, uploadId);
+        const outcome = await roomUploads.cancelOrRemove(roomId, uploadId, { actor: ctx.auth.actor });
         json(res, 200, outcome);
         return true;
       }
@@ -259,7 +278,10 @@ function roomUploadRoutes({
           : error instanceof SyntaxError
             ? 400
             : 500;
-      json(res, status, { error: (error?.status && error.message) || 'Upload request failed.' });
+      json(res, status, {
+        error: (error?.status && error.message) || 'Upload request failed.',
+        ...(error?.duplicate ? { duplicate: error.duplicate } : {}),
+      });
       return true;
     }
   }

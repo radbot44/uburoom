@@ -69,6 +69,8 @@ function validate(settings, { id, base, dataDirectory }) {
     throw error(err.message);
   }
   return {
+    // Pictures made from uploads live with the folder libraries' in the data folder.
+    artDirectory: path.join(dataDirectory, 'local-art'),
     directorySetting: configuredPath.trim(),
     directory: configuredPath.trim() ? path.resolve(base, configuredPath.trim()) : path.join(dataDirectory, 'uploads'),
     maxTotalBytes: Math.floor(maxTotalGb * GIB),

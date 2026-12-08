@@ -387,6 +387,81 @@ export function mount(host, deps) {
       },
     };
   }
+  /**
+   * When a video loads, this browser may already have it: the file this tab uploaded, or a
+   * download. Playing that copy spares the server streaming the video back here. The file
+   * this tab uploaded comes first: it is the original and needs no folder permission. "Use
+   * room stream" opts out for the video. A room already delivering locally to this browser
+   * without a file here (after a reload, say) goes back to the room stream.
+   */
+  async function attachLocalCopy(next) {
+    const version = next.mediaVersion;
+    const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
+    const wanted = () =>
+      store.room.state?.mediaVersion === version && store.stream.localState.optOutVersion !== version;
+    const ubuAllowed = deps.canUseUbuPlayer
+      ? deps.canUseUbuPlayer({ localFile: true })
+      : store.identity.config?.ubuplayer !== false;
+    const announce = title =>
+      deps.toasts.show('local-copy-active', {
+        title,
+        symbol: 'check',
+        duration: 5000,
+        action: {
+          label: 'Use room stream',
+          run: () => {
+            deps.toasts.dismiss('local-copy-active');
+            void deps.useRoomStream?.();
+          },
+        },
+      });
+    let attached = store.stream.localFile?.mediaVersion === version;
+    if (ubuAllowed && wanted() && !attached) {
+      const uploaded = deps.roomUploadsUI?.localFile?.(serverId, next.mediaId);
+      if (uploaded) {
+        attached = await deps.attachLocalCopy(uploaded, version, { origin: 'upload' });
+        if (attached && wanted()) announce('Playing the file you uploaded');
+      }
+      if (!attached && wanted() && typeof deps.downloads?.readyFor === 'function') {
+        await deps.downloads.init?.();
+        const rec = wanted() && deps.downloads.readyFor(serverId, next.mediaId);
+        const label =
+          rec && (rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original');
+        const opened = rec ? await deps.downloads.openFile(rec) : {};
+        if (opened.file && wanted()) {
+          attached = await deps.attachLocalCopy(opened.file, version, { origin: 'download', label });
+          if (attached && wanted()) announce('Playing from your download');
+        } else if (opened.needsPermission && wanted()) {
+          deps.toasts.show('local-download-permission', {
+            title: 'Allow folder access to play your download locally',
+            symbol: 'folder',
+            duration: 12000,
+            action: {
+              label: 'Allow',
+              run: async () => {
+                deps.toasts.dismiss('local-download-permission');
+                const permission = await deps.downloads.requestFolderPermission('read');
+                if (permission !== 'granted' || !wanted()) return;
+                const retry = await deps.downloads.openFile(rec);
+                if (retry.file && wanted())
+                  await deps.attachLocalCopy(retry.file, version, { origin: 'download', label });
+              },
+            },
+          });
+        }
+      }
+    }
+    if (
+      next.format === 'local' &&
+      !next.mediaUrl &&
+      store.room.state?.mediaVersion === version &&
+      store.stream.localFile?.mediaVersion !== version
+    )
+      void deps
+        .execute({ action: 'media.delivery.set', args: { mode: 'auto', mediaVersion: version } })
+        .catch(() => {});
+  }
+
   function applyState(next, local = false) {
     if (!local) {
       if (next.id !== store.room.selected) return;
@@ -505,134 +580,14 @@ export function mount(host, deps) {
     store.room.receivedAt = deps.time.mono();
     if (
       !local &&
-      next.format === 'local' &&
-      !next.mediaUrl &&
-      next.mediaVersion &&
-      store.stream.localState.autoResetVersion !== next.mediaVersion
-    ) {
-      store.stream.localState.autoResetVersion = next.mediaVersion;
-      const version = next.mediaVersion;
-      const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
-      const mediaId = next.mediaId || '';
-      const ubuAllowed = deps.canUseUbuPlayer
-        ? deps.canUseUbuPlayer({ localFile: true })
-        : store.identity.config?.ubuplayer !== false;
-      void (async () => {
-        if (
-          ubuAllowed &&
-          mediaId &&
-          store.stream.localState.optOutVersion !== version &&
-          typeof deps.downloads?.readyFor === 'function' &&
-          typeof deps.attachDownloadedFile === 'function'
-        ) {
-          store.stream.localState.autoCheckedVersion = version;
-          await deps.downloads.init?.();
-          if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
-          const rec = deps.downloads.readyFor(serverId, mediaId);
-          if (rec) {
-            const opened = await deps.downloads.openFile(rec);
-            if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
-            if (opened.file) {
-              const dlLabel =
-                rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
-              const attached = await deps.attachDownloadedFile(opened.file, version, dlLabel);
-              if (attached) return;
-            } else if (opened.needsPermission) {
-              deps.toasts.show('local-download-permission', {
-                title: 'Allow folder access to play your download locally',
-                symbol: 'folder',
-                duration: 12000,
-                action: {
-                  label: 'Allow',
-                  run: async () => {
-                    deps.toasts.dismiss('local-download-permission');
-                    const perm = await deps.downloads.requestFolderPermission('read');
-                    if (perm !== 'granted' || store.room.state?.mediaVersion !== version) return;
-                    const retry = await deps.downloads.openFile(rec);
-                    if (retry.file && store.room.state?.mediaVersion === version) {
-                      const dlLabel =
-                        rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
-                      await deps.attachDownloadedFile(retry.file, version, dlLabel);
-                    }
-                  },
-                },
-              });
-            }
-          }
-        }
-        if (store.room.state?.mediaVersion !== version || store.stream.localFile?.mediaVersion === version) return;
-        void deps
-          .execute({ action: 'media.delivery.set', args: { mode: 'auto', mediaVersion: version } })
-          .catch(() => {});
-      })();
-    }
-    if (
-      !local &&
       !next.offlineLocal &&
       next.mediaId &&
       next.mediaVersion &&
-      next.format !== 'local' &&
       next.format !== 'youtube-embed' &&
-      store.stream.localState.autoCheckedVersion !== next.mediaVersion &&
-      store.stream.localState.optOutVersion !== next.mediaVersion &&
-      typeof deps.downloads?.readyFor === 'function' &&
-      typeof deps.attachDownloadedFile === 'function'
+      store.stream.localState.autoCheckedVersion !== next.mediaVersion
     ) {
       store.stream.localState.autoCheckedVersion = next.mediaVersion;
-      const serverId = next.mediaServerId || next.queueSummary?.current?.serverId || '';
-      const mediaId = next.mediaId;
-      const ubuAllowed = deps.canUseUbuPlayer
-        ? deps.canUseUbuPlayer({ localFile: true })
-        : store.identity.config?.ubuplayer !== false;
-      if (ubuAllowed) {
-        const version = next.mediaVersion;
-        void (async () => {
-          await deps.downloads.init?.();
-          if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
-          const rec = deps.downloads.readyFor(serverId, mediaId);
-          if (!rec) return;
-          const opened = await deps.downloads.openFile(rec);
-          if (store.room.state?.mediaVersion !== version || store.stream.localState.optOutVersion === version) return;
-          if (opened.file) {
-            const dlLabel = rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
-            const attached = await deps.attachDownloadedFile(opened.file, version, dlLabel);
-            if (attached) {
-              deps.toasts.show('local-download-active', {
-                title: 'Playing from your download',
-                symbol: 'check',
-                duration: 5000,
-                action: {
-                  label: 'Use room stream',
-                  run: () => {
-                    deps.toasts.dismiss('local-download-active');
-                    void deps.useRoomStream?.();
-                  },
-                },
-              });
-            }
-          } else if (opened.needsPermission) {
-            deps.toasts.show('local-download-permission', {
-              title: 'Allow folder access to play your download locally',
-              symbol: 'folder',
-              duration: 12000,
-              action: {
-                label: 'Allow',
-                run: async () => {
-                  deps.toasts.dismiss('local-download-permission');
-                  const perm = await deps.downloads.requestFolderPermission('read');
-                  if (perm !== 'granted' || store.room.state?.mediaVersion !== version) return;
-                  const retry = await deps.downloads.openFile(rec);
-                  if (retry.file && store.room.state?.mediaVersion === version) {
-                    const dlLabel =
-                      rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original';
-                    await deps.attachDownloadedFile(retry.file, version, dlLabel);
-                  }
-                },
-              },
-            });
-          }
-        })();
-      }
+      void attachLocalCopy(next);
     }
     if (store.room.selected) deps.syncRoomUrl(store.room.selected, next.slug);
     unavailableToasts(next.unavailableMedia);

@@ -30,6 +30,17 @@ function textField(value, max, label, required = false) {
   return cleaned;
 }
 
+/** Whether loaded media is one of a video's identities (its source's, or a room upload's). */
+function isMedia(media, identities) {
+  return (
+    !!media &&
+    identities.some(
+      ({ serverId, mediaId }) =>
+        media.id === mediaId && (media.roomServerId === serverId || media.provider?.principal === serverId),
+    )
+  );
+}
+
 function validateSuggestionItem(item) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) {
     throw Object.assign(new Error('Invalid suggestion item'), { status: 400 });
@@ -557,12 +568,7 @@ module.exports = {
               }
               return;
             }
-            const afterKey = afterNext ? afterNext.id || afterNext.serverId + ':' + afterNext.mediaId : null;
-            if (!afterNext) this.cancelAutoplay(room);
-            else if (afterKey === priorCountdown.nextKey && room.autoplayCountdown === priorCountdown)
-              priorCountdown.queueRevision = latest.queueRevision;
-            else {
-              this.cancelAutoplay(room);
+            if (this.reconcileCountdown(room)) {
               if (room.transition === transitionToken) room.transition = undefined;
               return { restarting: this.startAutoplayCountdown(room) };
             }
@@ -601,7 +607,7 @@ module.exports = {
         this.roomState.queue.updateUpload(room.roomId, entryId, 'interrupted');
       return;
     }
-    const advance = await this.inRoom(
+    const outcome = await this.inRoom(
       room,
       () => {
         if (room.closed || ((state === 'uploading' || state === 'fetching') && room.transition)) return false;
@@ -612,39 +618,116 @@ module.exports = {
           details,
         );
         if (!updated) return false;
-        // The video playing now was still arriving and will never be complete: unload it
-        // (new mediaVersion, every stream and grant ends) and say why.
-        const stopped =
-          updated.previous === 'current' && !!room.media && (state === 'failed' || state === 'interrupted');
-        if (stopped) {
-          this.cancelAutoplay(room);
-          clearPlaybackEnd(room);
-          this.unloadQueueMedia(room);
-          room.autoplayError = details?.message || 'The upload stopped before finishing.';
-        }
-        const latest = this.roomState.store.get(room.roomId);
-        this.roomState.apply(room, latest);
-        const next = this.nextCandidate(room.roomId);
-        if (stopped) {
+        this.roomState.apply(room, this.roomState.store.get(room.roomId));
+        // The video playing now was still arriving and will never be complete: the room ends
+        // it the way any video that cannot continue ends (finishQueueMedia, below).
+        if (updated.previous === 'current' && !!room.media && (state === 'failed' || state === 'interrupted')) {
           room.revision++;
           this.changed(room);
-          return Boolean(latest.autoplay && next && !uploadBlocked(next));
+          return { interrupted: room.mediaVersion };
         }
-        if (room.autoplayCountdown?.nextEntryId === next?.id && room.autoplayCountdown)
-          room.autoplayCountdown.queueRevision = latest.queueRevision;
+        const restart = this.reconcileCountdown(room);
         room.revision++;
         this.changed(room);
-        return Boolean(
-          room.epoch === epoch &&
-          !room.media &&
-          latest.autoplay &&
-          next &&
-          !uploadBlocked(next) &&
-          room.uploadWaitIntent === (room.playbackIntent || 0),
-        );
+        const latest = this.roomState.store.get(room.roomId);
+        const next = this.nextCandidate(room.roomId);
+        return {
+          advance:
+            restart ||
+            Boolean(
+              room.epoch === epoch &&
+              !room.media &&
+              !room.autoplayCountdown &&
+              latest.autoplay &&
+              next &&
+              !uploadBlocked(next) &&
+              room.uploadWaitIntent === (room.playbackIntent || 0),
+            ),
+        };
       },
       false,
     );
-    if (advance) await this.startAutoplayCountdown(room);
+    if (outcome?.interrupted)
+      await this.finishQueueMedia(room, {
+        interruptedVersion: outcome.interrupted,
+        reason: details?.message || 'The upload stopped before finishing.',
+      });
+    else if (outcome?.advance) await this.startAutoplayCountdown(room);
+  },
+  /**
+   * A video that can no longer play anywhere (its file is being deleted) leaves every room.
+   * Upcoming entries go; a room playing it ends it as interrupted, with `reason` on the
+   * interstitial, and Auto-play counts down to the next video as after any ending; a room not
+   * playing it interrupts its current entry where it was. Server authority: the caller checked
+   * the right to delete the file, which outranks each room's playback permissions.
+   * @param {{serverId: string, mediaId: string}[]} identities
+   * @param {{reason: string, actor?: any, title?: string}} options
+   * @returns {Promise<boolean>} whether no room plays the video any more
+   */
+  async withdrawMedia(identities, { reason, actor, title }) {
+    const matches = media => isMedia(media, identities);
+    const inUse = room => matches(room.media) || matches(room.preload?.media);
+    const touched = new Set();
+    // A room changing videos as the file leaves is let finish, then looked at again.
+    for (let pass = 0; pass < 3; pass++) {
+      const loaded = [...this.rooms.values()].filter(room => matches(room.media));
+      const changed = await this.roomState.queue.withdrawMedia(identities, {
+        keepCurrent: new Set(loaded.map(room => room.roomId)),
+      });
+      await Promise.all(changed.map(roomId => this.adoptWithdrawal(roomId, touched, { actor, title })));
+      await Promise.all(
+        loaded.map(async room => {
+          await this.adoptWithdrawal(room.roomId, touched, { actor, title });
+          await this.finishQueueMedia(room, { interruptedVersion: room.mediaVersion, reason });
+        }),
+      );
+      if (![...this.rooms.values()].some(inUse)) return true;
+      await Promise.allSettled(
+        [...this.mediaWork].filter(work => work.kind === 'transition').map(work => work.promise),
+      );
+    }
+    return ![...this.rooms.values()].some(inUse);
+  },
+  /**
+   * Where a video is in use, for a deletion's confirmation: whether `roomId` plays or queues
+   * it, and how many other rooms do. A closed room's current entry counts as queued.
+   * @param {{serverId: string, mediaId: string}[]} identities @param {string} [roomId]
+   */
+  mediaUsage(identities, roomId) {
+    const playing = new Set(
+      [...this.rooms.values()].filter(room => isMedia(room.media, identities)).map(room => room.roomId),
+    );
+    const queued = new Set(this.roomState.queue.roomsWithMedia(identities).filter(id => !playing.has(id)));
+    const others = set => [...set].filter(id => id !== roomId).length;
+    return {
+      playingHere: playing.has(roomId),
+      queuedHere: queued.has(roomId),
+      playingElsewhere: others(playing),
+      queuedElsewhere: others(queued),
+    };
+  },
+  /** A live room adopts the queue a withdrawal wrote, once per room records who deleted the video. */
+  async adoptWithdrawal(roomId, touched, { actor, title }) {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    const restart = await this.inRoom(
+      room,
+      () => {
+        if (room.closed || this.rooms.get(roomId) !== room) return false;
+        this.roomState.apply(room, this.roomState.store.get(roomId));
+        if (!touched.has(roomId)) {
+          touched.add(roomId);
+          this.record(room, { kind: 'media.deleted', actor, data: { media: { title: title || 'Untitled' } } });
+        }
+        const again = this.reconcileCountdown(room);
+        room.revision++;
+        this.changed(room);
+        if (room.media) this.prepareStreams(room);
+        return again;
+      },
+      false,
+    );
+    void this.refreshEndingMeta(room);
+    if (restart) await this.startAutoplayCountdown(room);
   },
 };

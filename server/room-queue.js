@@ -560,6 +560,66 @@ class RoomQueue {
     return { removed: entryId, queueRevision: room.queueRevision + 1 };
   }
 
+  /** @param {{serverId: string, mediaId: string}[]} identities @returns {string[]} rooms where it is current or upcoming */
+  roomsWithMedia(identities) {
+    this.healthy();
+    const repo = repositories(this.db);
+    return [
+      ...new Set(
+        identities.flatMap(({ serverId, mediaId }) =>
+          repo.queue.findActiveByMedia(serverId, mediaId).map(row => row.roomId),
+        ),
+      ),
+    ];
+  }
+
+  /**
+   * A video that can no longer play anywhere (its file was deleted) leaves every queue in
+   * one transaction: upcoming entries go, and a current entry ends as interrupted where it
+   * was. Rooms named in `keepCurrent` have the video loaded and end it themselves, through
+   * the same interruption as a failed upload, so their current entry is left to them.
+   * Server authority: whoever caused it was authorized for the file, not for each room.
+   * @param {{serverId: string, mediaId: string}[]} identities
+   * @param {{keepCurrent?: Set<string>}} [options]
+   * @returns {Promise<string[]>} the rooms whose queue changed
+   */
+  async withdrawMedia(identities, { keepCurrent = new Set() } = {}) {
+    this.healthy();
+    const repo = repositories(this.db);
+    const entries = identities.flatMap(({ serverId, mediaId }) =>
+      repo.queue.findActiveByMedia(serverId, mediaId).map(rowToEntry),
+    );
+    const changed = new Set();
+    const at = this.now();
+    this.registry.transaction(() => {
+      // Highest rank first, so each closed gap leaves the lower ranks still correct.
+      for (const entry of entries.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))) {
+        if (entry.state === 'pending') {
+          repo.queue.deleteQueueEntriesById(entry.id);
+          repo.queue.closeRankGap(at, entry.roomId, entry.rank);
+        } else if (!keepCurrent.has(entry.roomId)) {
+          // A room that is not playing it kept its place in the bookmark.
+          const bookmark = this.room(entry.roomId)?.bookmark;
+          const position = bookmark?.mediaId === entry.mediaId ? bookmark.position : entry.position;
+          repo.queue.interruptCurrent(
+            Math.min(entry.duration || Infinity, Math.max(0, Number(position) || 0)),
+            at,
+            at,
+            entry.id,
+          );
+          repo.rooms.clearBookmark(entry.roomId);
+        } else continue;
+        changed.add(entry.roomId);
+      }
+      for (const roomId of changed) {
+        this.bumpQueueRevision(roomId, at);
+        this.pruneHistory(roomId);
+      }
+    });
+    if (changed.size) await this.store.commit();
+    return [...changed];
+  }
+
   async clear(roomId, userId, expectedRevision) {
     this.healthy();
     const room = this.room(roomId);

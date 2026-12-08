@@ -2,6 +2,7 @@
 // actions, summary, facts, media info and other editions. Pieces shared with library tiles (artwork, action
 // buttons, the metadata and extras lines) and navigation come from watch-library.js.
 import * as uburoomIcons from './icons.js';
+import { deleteUploadMessage } from './upload-client.js';
 
 /**
  * @param {{doc: Document, overview: HTMLElement, node: Function, button: Function, picture: Function, art: Function,
@@ -114,12 +115,8 @@ export function libraryDetails(ui) {
         deleteConfirm = node('div', copy, undefined, 'library-delete-confirm');
         deleteConfirm.id = 'library-delete-confirm';
         deleteConfirm.hidden = true;
-        node(
-          'p',
-          deleteConfirm,
-          `Permanently delete “${item.title}” from this library?`,
-          'library-delete-confirm-text',
-        );
+        // Deleting outranks room permissions: it says which rooms it will stop.
+        node('p', deleteConfirm, deleteUploadMessage(item.title, item.usage), 'library-delete-confirm-text');
         const delError = node('p', deleteConfirm, '', 'library-delete-error');
         delError.setAttribute('role', 'alert');
         delError.hidden = true;

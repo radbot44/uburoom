@@ -7,7 +7,7 @@ const os = require('node:os');
 const { findOnPath } = require('../server/media-tools');
 const { AV1 } = require('../server/av1');
 const { LocalMedia } = require('../server/sources/folders/provider');
-const { frameScore } = require('../server/sources/folders/art');
+const { frameScore } = require('../server/local-art');
 
 const ffmpeg = findOnPath('ffmpeg'),
   ffprobe = findOnPath('ffprobe');

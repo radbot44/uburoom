@@ -7,13 +7,15 @@
  *  2. Mid-upload Cancel after at least one full chunk lands -> .part deleted, quota freed.
  *  3. Uploader tab closed mid-upload after at least one full chunk lands (without Cancel) ->
  *     server background sweep removes .part and frees quota without restart, then next upload succeeds.
- *  4. Full upload -> ffprobe verification -> Play now -> 2-viewer synchronized decoding ->
+ *  4. Full upload -> ffprobe verification -> Play now -> 2-viewer synchronized decoding, the
+ *     uploader playing the file it sent through UbuPlayer while the other viewer streams it ->
  *     uploader tab closed (with explicit continueWithoutHost: true on the room; default host-leave
  *     behavior is unchanged) -> remaining viewer continues, seeks, and finishes cleanly.
  *  5. Cross-room isolation (Room B cannot list, delete, or queue Room A's upload) and room-close cleanup.
  */
 'use strict';
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -100,22 +102,43 @@ async function loginInPage(browser, page, persona) {
   await browser.until(page, 'Boolean(window.me && window.transport && window.transport.ready)', persona + ' ready');
 }
 
-async function selectFileInUploadDialog(browser, page, fileName, buffer) {
-  const b64 = buffer.toString('base64');
+// The same video with a different trailing free box: a different file to repeat detection.
+function variant(buffer) {
+  const box = Buffer.alloc(16);
+  box.writeUInt32BE(16, 0);
+  box.write('free', 4, 'ascii');
+  crypto.randomBytes(8).copy(box, 8);
+  return Buffer.concat([buffer, box]);
+}
+
+/** Chooses files in the upload dialog's picker, several at once when given several. */
+async function selectFilesInUploadDialog(browser, page, files) {
+  const encoded = files.map(([name, buffer]) => [name, buffer.toString('base64')]);
   await browser.evaluate(
     page,
     `(() => {
-      const bin = atob(${JSON.stringify(b64)});
-      const arr = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
       const dt = new DataTransfer();
-      dt.items.add(new File([arr], ${JSON.stringify(fileName)}, { type: 'video/mp4' }));
+      for (const [name, b64] of ${JSON.stringify(encoded)}) {
+        const bin = atob(b64);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        dt.items.add(new File([arr], name, { type: 'video/mp4' }));
+      }
       const input = document.getElementById('room-upload-input');
       input.files = dt.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     })()`,
   );
 }
+
+function selectFileInUploadDialog(browser, page, fileName, buffer) {
+  return selectFilesInUploadDialog(browser, page, [[fileName, buffer]]);
+}
+
+const ROW_FINDER = `(title => [...document.querySelectorAll('#room-upload-list .room-upload-item, #room-upload-saves-list .room-upload-item')]
+      .find(row => row.querySelector('.room-upload-item-title')?.textContent === title))`;
+/** An expression for an upload row in either list of the dialog, by title. */
+const uploadRow = title => `${ROW_FINDER}(${JSON.stringify(title)})`;
 
 async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   const page = await browser.page(baseUrl + '/');
@@ -130,8 +153,8 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
     `[...document.querySelectorAll('#library .library-title')].some(button =>
       button.textContent === ${JSON.stringify(title)})`;
   const hasResult = title =>
-    `!document.getElementById('room-upload-result').hidden &&
-      document.querySelector('#room-upload-result .room-upload-item-title')?.textContent === ${JSON.stringify(title)}`;
+    `Boolean(${uploadRow(title)}?.closest('#room-upload-saves-list') &&
+      /^Saved to /.test(${uploadRow(title)}.querySelector('.room-upload-item-meta')?.textContent || ''))`;
   const counts = () => run('({ targets: uploadTrace.targets, browse: uploadTrace.browse.slice() })');
   const reset = () => run('uploadTrace.targets = 0; uploadTrace.browse.length = 0; true');
   const destination = { server: 'uploads:uploads', section: 'saved' };
@@ -171,11 +194,10 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   assert.equal(await run('document.activeElement?.id'), 'room-upload-title-input');
   const quotaBefore = await run('document.getElementById("room-uploads-limits").textContent');
   await reset();
-  await selectFileInUploadDialog(browser, page, directTitle + '.mp4', bytes);
+  await selectFileInUploadDialog(browser, page, directTitle + '.mp4', variant(bytes));
   await until(hasResult(directTitle) + ' && ' + listed(directTitle), 'Direct upload visible');
   assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
   assert.notEqual(await run('document.getElementById("room-uploads-limits").textContent'), quotaBefore);
-  assert.ok(await run('document.getElementById("room-upload-result").contains(document.activeElement)'));
   await click('room-uploads-close');
   await until('document.activeElement?.id === "library-upload-open"', 'Direct dialog returns focus to its opener');
 
@@ -189,12 +211,14 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
     const select = document.getElementById('room-upload-dest-select');
     select.value = 'uploads:uploads::saved';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    document.getElementById('room-upload-enqueue').checked = true;
     uploadTrace.hold = true;
     delete uploadTrace.release;
   })()`);
   await reset();
-  await selectFileInUploadDialog(browser, page, queueTitle + '.mp4', bytes);
+  await selectFileInUploadDialog(browser, page, queueTitle + '.mp4', variant(bytes));
+  // Asked for while it waits: it is queued as soon as the server has it.
+  await until(`!!${uploadRow(queueTitle)}`, 'Queued upload row');
+  await run(`${uploadRow(queueTitle)}.querySelector('button[data-action="queue"]').click(); true`);
   await until(
     `typeof uploadTrace.release === 'function' && [...document.querySelectorAll('.queue-entry')]
       .some(row => row.textContent.includes(${JSON.stringify(queueTitle)}) && row.textContent.includes('Uploading'))`,
@@ -217,7 +241,7 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
 
   await click('library-upload-open');
   await run('uploadTrace.hold = true; delete uploadTrace.release; true');
-  await selectFileInUploadDialog(browser, page, navigationTitle + '.mp4', bytes);
+  await selectFileInUploadDialog(browser, page, navigationTitle + '.mp4', variant(bytes));
   await until('typeof uploadTrace.release === "function"', 'Upload waiting for verification');
   await click('library-home');
   await openLibrary('Second films');
@@ -252,7 +276,7 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   await click('library-upload-open');
   await reset();
   const filteredTitle = 'Filtered fixture ' + name;
-  await selectFileInUploadDialog(browser, page, filteredTitle + '.mp4', bytes);
+  await selectFileInUploadDialog(browser, page, filteredTitle + '.mp4', variant(bytes));
   await until(
     hasResult(filteredTitle) + ' && document.querySelector(".library-count").textContent === "1 item"',
     'Filtered listing stays current after upload',
@@ -285,7 +309,7 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   await run(homeUpload + '.focus(); ' + homeUpload + '.click(); true');
   await until('document.getElementById("room-uploads-dialog").open', 'Managed Uploads dialog open from the card');
   const managedTitle = 'Managed fixture ' + name;
-  await selectFileInUploadDialog(browser, page, managedTitle + '.mp4', bytes);
+  await selectFileInUploadDialog(browser, page, managedTitle + '.mp4', variant(bytes));
   await until(hasResult(managedTitle), 'Managed file saved');
   await click('room-uploads-close');
   await until('document.activeElement === ' + homeUpload, 'Focus returns to the card Upload button');
@@ -308,11 +332,11 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
     throw new Error(failure || error.message, { cause: error });
   }
   await run('document.querySelector(".library-overview .library-play-now").click(); true');
+  // This tab uploaded it, so it plays its own file through UbuPlayer: its frames keep coming.
   await until(
-    `Boolean(window.video && !window.video.paused && window.video.currentTime > 1 &&
-      !window.playbackError && (window.video.getVideoPlaybackQuality?.()?.totalVideoFrames > 0 ||
-      (typeof window.decodedFrames === 'function' && window.decodedFrames() > 0)))`,
-    'Saved upload decodes in the room',
+    `Boolean(window.state?.format === 'local' && !window.playbackError &&
+      decodedFrames() > (window.firstOwnFrames ??= decodedFrames()) + 24)`,
+    'Saved upload decodes in the room from its own file',
   );
 
   // Room-scoped managed upload, promotion with inline confirmation, URL draft/focus preservation across room updates,
@@ -326,7 +350,7 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
     select.value = 'room';
     select.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
-  await selectFileInUploadDialog(browser, page, roomOnlyTitle + '.mp4', bytes);
+  await selectFileInUploadDialog(browser, page, roomOnlyTitle + '.mp4', variant(bytes));
   await until(
     `[...document.querySelectorAll('#room-upload-list .room-upload-item-title')]
       .some(node => node.textContent === ${JSON.stringify(roomOnlyTitle)})`,
@@ -599,16 +623,17 @@ async function main() {
     await selectFileInUploadDialog(hostBrowser, hostPage, 'cancel-after-chunk.mp4', multiChunkBuf);
 
     const cancelPart = await waitForPartWithFullChunk(uploadDir, CHUNK_BYTES);
+    const cancelRow = uploadRow('cancel-after-chunk');
     await hostBrowser.until(
       hostPage,
-      `!document.getElementById('room-upload-active').hidden && Number(document.getElementById('room-upload-progress').value) > 0`,
+      `Number(${cancelRow}?.querySelector('progress')?.value) > 0`,
       'cancel progress visible',
     );
     assert.ok(cancelPart.size >= CHUNK_BYTES, 'at least one full chunk landed before cancel');
-    await hostBrowser.evaluate(hostPage, `document.getElementById('room-upload-cancel').click()`);
+    await hostBrowser.evaluate(hostPage, `${cancelRow}.querySelector('button[data-action="dismiss"]').click()`);
     await hostBrowser.until(
       hostPage,
-      `document.getElementById('room-upload-active').hidden && /cancelled/i.test(document.getElementById('room-upload-error').textContent || '')`,
+      `/cancelled/i.test(${cancelRow}?.querySelector('.room-upload-item-meta')?.textContent || '')`,
       'cancel UI state',
     );
     await pause(150);
@@ -666,9 +691,10 @@ async function main() {
       'upload dialog reopened',
     );
     await selectFileInUploadDialog(hostBrowser, hostPage, 'synthetic-feature.mp4', featureBuf);
+    const featureRow = uploadRow('synthetic-feature');
     await hostBrowser.until(
       hostPage,
-      `document.querySelectorAll('#room-upload-list .room-upload-item').length === 1`,
+      `document.querySelectorAll('#room-upload-list .room-upload-item').length === 1 && /Expires/.test(${featureRow}?.querySelector('.room-upload-item-meta')?.textContent || '')`,
       'verified file listed',
       30000,
     );
@@ -676,7 +702,7 @@ async function main() {
       await hostBrowser.evaluate(
         hostPage,
         `(() => {
-          const row = document.querySelector('#room-upload-list .room-upload-item');
+          const row = ${featureRow};
           return JSON.stringify({
             id: row.dataset.uploadId,
             title: row.querySelector('.room-upload-item-title')?.textContent,
@@ -689,10 +715,7 @@ async function main() {
     console.log('  Verified upload listed:', uploadedMeta);
 
     console.log('[8/10] Clicking Play now and verifying 2-viewer synchronized playback...');
-    await hostBrowser.evaluate(
-      hostPage,
-      `document.querySelector('#room-upload-list .room-upload-item button[data-action="play"]').click()`,
-    );
+    await hostBrowser.evaluate(hostPage, `${featureRow}.querySelector('button[data-action="play"]').click()`);
     await hostBrowser.until(hostPage, `!document.getElementById('room-uploads-dialog').open`, 'dialog closed');
 
     const playingExpr = `Boolean(
@@ -703,15 +726,17 @@ async function main() {
       !window.playbackError &&
       (typeof window.decodedFrames === 'function' ? window.decodedFrames() > 0 : true)
     )`;
+    // The uploader plays the file it sent through UbuPlayer, not the <video> element: its frames keep coming.
+    const playingOwnFileExpr = `Boolean(
+      window.state?.format === 'local' && !window.playbackError &&
+      decodedFrames() > (window.firstOwnFrames ??= decodedFrames()) + 24
+    )`;
     await Promise.all([
-      hostBrowser.until(hostPage, playingExpr, 'host decoding & playing', 25000),
+      hostBrowser.until(hostPage, playingOwnFileExpr, 'host plays its own file', 25000),
       viewerBrowser.until(viewerPage, playingExpr, 'viewer decoding & playing', 25000),
     ]);
-    const bothTimes = {
-      host: await hostBrowser.evaluate(hostPage, 'Number(window.video.currentTime.toFixed(2))'),
-      viewer: await viewerBrowser.evaluate(viewerPage, 'Number(window.video.currentTime.toFixed(2))'),
-    };
-    console.log('  Both viewers decoding & playing:', bothTimes);
+    assert.notEqual(await viewerBrowser.evaluate(viewerPage, 'window.state?.format'), 'local');
+    console.log('  Uploader plays its own file locally; the viewer streams from the room');
 
     // Close uploader tab completely -> remaining viewer continues (explicit continueWithoutHost: true), seeks, and finishes!
     console.log('[9/10] Closing uploader browser; verifying other viewer continues, seeks, and finishes...');

@@ -149,8 +149,8 @@ function validateAll(entries) {
   for (const entry of entries) delete entry.platform;
 }
 
-function create(entry, { pipeline, logger, registry, isPlaying, uploadsNow }) {
-  return localProvider({ source: entry, pipeline, logger, registry, isPlaying, now: uploadsNow });
+function create(entry, { pipeline, logger, registry, withdrawMedia, uploadsNow }) {
+  return localProvider({ source: entry, pipeline, logger, registry, withdrawMedia, now: uploadsNow });
 }
 
 /** Each folder is readable, FFprobe/FFmpeg are present, and pictures can be made. */

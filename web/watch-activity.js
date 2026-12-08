@@ -121,6 +121,8 @@ export function formatJournalEntry(entry) {
       return data.count ? `${actor} queued ${data.count} items` : `${actor} queued ${mediaTitle}`;
     case 'queue.playNow':
       return `${actor} played ${mediaTitle} now`;
+    case 'media.deleted':
+      return `${actor} deleted ${mediaTitle}`;
     case 'queue.remove':
       return data.cleared
         ? `${actor} cleared ${data.count || ''} queued items`.trim()

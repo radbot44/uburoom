@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { DatabaseSync } = require('node:sqlite');
@@ -16,6 +16,7 @@ const { validateSources } = require('../server/sources');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
 const { token } = require('../server/sources/folders/library-index');
 const { PROTOCOL_VERSION, serverMessageError } = require('../shared/wire-protocol.mjs');
+const { uploadFingerprint } = require('../shared/upload-index.mjs');
 const { hello } = require('./helpers/wire-paths');
 
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
@@ -67,9 +68,18 @@ test.after(() => {
   if (cachedSampleDir) fs.rmSync(cachedSampleDir, { recursive: true, force: true });
 });
 
+// The same video with a different trailing free box: another file to duplicate detection, same length.
+function uniqueSampleBytes() {
+  const box = Buffer.alloc(16);
+  box.writeUInt32BE(16, 0);
+  box.write('free', 4, 'ascii');
+  randomBytes(8).copy(box, 8);
+  return Buffer.concat([sampleMp4Bytes(), box]);
+}
+
 function writeSampleMp4(dir, name = 'sample.mp4') {
   const file = path.join(dir, name);
-  fs.writeFileSync(file, sampleMp4Bytes());
+  fs.writeFileSync(file, uniqueSampleBytes());
   return file;
 }
 
@@ -332,6 +342,8 @@ for (const outcome of ['ready', 'failed', 'skipped']) {
     assert.equal(played.type, 'ack', JSON.stringify(played));
     assert.equal(room.media?.id, clipA.id);
     const media = fs.readFileSync(mediaPath);
+    const mediaB = uniqueSampleBytes();
+    const mediaC = uniqueSampleBytes();
     const base = `/api/watch/rooms/${roomId}/uploads`;
     const post = (suffix, data) =>
       fx.httpRequest('POST', base + suffix, {
@@ -351,7 +363,7 @@ for (const outcome of ['ready', 'failed', 'skipped']) {
     assert.deepEqual((await start('Second clip.mp4', requestId)).json, b.json);
     const c = await start('Third clip.mp4', randomUUID());
     assert.equal(c.status, 201, JSON.stringify(c.json));
-    assert.equal((await put(c.json, media)).status, 200);
+    assert.equal((await put(c.json, mediaC)).status, 200);
     assert.equal((await post('/' + c.json.uploadId + '/complete', {})).status, 200);
     const queue = fx.app.watch.roomState.queue;
     assert.deepEqual(
@@ -368,7 +380,7 @@ for (const outcome of ['ready', 'failed', 'skipped']) {
     assert.equal(room.autoplayCountdown, undefined);
     assert.notEqual(room.uploadWaitIntent, undefined);
     if (outcome === 'skipped') assert.equal((await command('media.next')).type, 'ack');
-    assert.equal((await put(b.json, outcome === 'failed' ? Buffer.alloc(media.length) : media)).status, 200);
+    assert.equal((await put(b.json, outcome === 'failed' ? Buffer.alloc(media.length) : mediaB)).status, 200);
     const completedB = await post('/' + b.json.uploadId + '/complete', {});
     assert.equal(completedB.status, outcome === 'failed' ? 422 : 200, JSON.stringify(completedB.json));
     async function expectPlaying(id) {
@@ -600,12 +612,6 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
   });
   assert.equal(playRes.type, 'ack', `playNow failed: ${JSON.stringify(playRes)}`);
 
-  // Cannot delete while actively playing in Room A (409).
-  const delPlaying = await fx.httpRequest('DELETE', `/api/watch/rooms/${roomA}/uploads/${uploaded.id}`, {
-    headers: fx.authHeaders(host),
-  });
-  assert.equal(delPlaying.status, 409);
-
   // Viewer stream receives an authorized mediaUrl and streams valid MP4 bytes with HTTP Range support.
   await new Promise(resolve => setTimeout(resolve, 250));
   const viewerMediaState = hostWs.states.filter(m => m.type === 'viewer' && m.state?.mediaUrl).at(-1);
@@ -617,12 +623,135 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
   assert.equal(rangeRes.body.length, 1024);
   assert.equal(rangeRes.body.subarray(4, 8).toString('ascii'), 'ftyp', 'serves real MP4 bytes');
 
-  // Closing Room A deletes the uploaded file on disk immediately.
+  // Deleting the file while it plays ends it for the room as interrupted, says who deleted it
+  // on the interstitial and in the activity, and removes the file.
   const storedFile = path.join(fx.uploadDir, uploaded.id + '.mp4');
   assert.equal(fs.existsSync(storedFile), true);
-  await fx.app.watch.remove(roomA, false);
+  const delPlaying = await fx.httpRequest('DELETE', `/api/watch/rooms/${roomA}/uploads/${uploaded.id}`, {
+    headers: fx.authHeaders(host),
+  });
+  assert.equal(delPlaying.status, 200, JSON.stringify(delPlaying.json));
+  const liveA = fx.app.watch.rooms.get(roomA);
+  assert.equal(liveA.media, undefined, 'the room unloads the deleted video');
+  assert.ok(liveA.endedVersion, 'the room shows the interstitial');
+  assert.match(liveA.autoplayError, /deleted this video/);
+  const summary = fx.app.watch.roomState.queue.summary(roomA);
+  assert.equal(summary.current, null);
+  assert.equal(summary.lastHistory?.mediaId, uploaded.id);
+  assert.equal(summary.lastHistory?.outcome, 'interrupted');
+  assert.ok(
+    fx.app.watch
+      .journal(roomA)
+      .snapshot()
+      .entries.some(entry => entry.kind === 'media.deleted'),
+  );
+  assert.equal(fs.existsSync(storedFile), false, 'the deleted file is gone');
+
+  // Closing a room deletes its uploaded files on disk immediately.
+  const { complete: inB } = await fx.uploadWholeFile(roomB, viewer, mp4, 'Room B Clip.mp4', 16384);
+  assert.equal(inB.status, 200, `complete failed: ${JSON.stringify(inB.json)}`);
+  const roomBFile = path.join(fx.uploadDir, inB.json.item.id + '.mp4');
+  assert.equal(fs.existsSync(roomBFile), true);
+  await fx.app.watch.remove(roomB, false);
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(fs.existsSync(storedFile), false, 'closing room deletes its uploaded files');
+  assert.equal(fs.existsSync(roomBFile), false, 'closing room deletes its uploaded files');
+});
+
+test('a repeat upload is refused, and deleting one ends it in the room whatever the uploader may do there', async t => {
+  const fx = await createFixture(t, { managed: { files: { allow: 'members' }, library: { allow: 'trusted' } } });
+  const host = await fx.login('host');
+  const member = await fx.login('guest2');
+  const hostWs = await fx.connectWs(host);
+  const memberWs = await fx.connectWs(member);
+  // Viewers here cannot choose what plays or edit the queue.
+  const created = await hostWs.call('rooms.create', {
+    args: {
+      name: 'Deletion fixture',
+      visibility: 'public',
+      permissions: { viewer: { chooseMedia: false, editQueue: false } },
+    },
+  });
+  assert.equal(created.type, 'ack', JSON.stringify(created));
+  const roomId = created.value.id;
+  const hostViewer = randomUUID();
+  assert.equal((await hostWs.join(roomId, hostViewer)).type, 'ack');
+  assert.equal((await memberWs.join(roomId, randomUUID())).type, 'ack');
+  const room = fx.app.watch.rooms.get(roomId);
+  const firstFile = writeSampleMp4(fx.tmpDir, 'first.mp4');
+  const first = (await fx.uploadWholeFile(roomId, member, firstFile, 'First.mp4')).complete.json.item;
+  const second = (await fx.uploadWholeFile(roomId, member, writeSampleMp4(fx.tmpDir, 'second.mp4'), 'Second.mp4'))
+    .complete.json.item;
+
+  // The same file again: refused when asked, when started, and when sent without saying what it is.
+  const bytes = fs.readFileSync(firstFile);
+  const fingerprint = await uploadFingerprint(
+    bytes.length,
+    async (start, end) => bytes.subarray(start, end),
+    async part => createHash('sha256').update(part).digest('hex'),
+  );
+  const post = (action, body) =>
+    fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/${action}`, {
+      headers: fx.authHeaders(member, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    });
+  assert.equal((await post('check', { sizeBytes: bytes.length, fingerprint })).json.duplicate?.item?.id, first.id);
+  const again = await post('start', { fileName: 'again.mp4', sizeBytes: bytes.length, fingerprint });
+  assert.equal(again.status, 409);
+  assert.equal(again.json.duplicate.item.id, first.id);
+  const resent = await fx.uploadWholeFile(roomId, member, firstFile, 'Again.mp4');
+  assert.equal(resent.complete.status, 409);
+  assert.equal(resent.complete.json.duplicate.item.id, first.id);
+  assert.equal((await post('check', { sizeBytes: bytes.length + 1, fingerprint })).json.duplicate, null);
+
+  // The host plays the first with the second queued and Auto-play on.
+  const autoplay = await hostWs.command(
+    roomId,
+    'media.autoplay.set',
+    { enabled: true },
+    {
+      epoch: room.epoch,
+      viewerId: hostViewer,
+    },
+  );
+  assert.equal(autoplay.type, 'ack');
+  const queueCommand = async (action, item) =>
+    hostWs.call('room.queue.command', {
+      roomId,
+      args: {
+        action,
+        expectedRevision: fx.app.watch.roomState.queue.summary(roomId).queueRevision,
+        item: { id: item.id, mediaId: item.id, serverId: item.serverId, type: 'movie', title: item.title },
+      },
+    });
+  assert.equal((await queueCommand('playNow', first)).type, 'ack');
+  assert.equal((await queueCommand('add', second)).type, 'ack');
+  assert.equal(room.media?.id, first.id);
+
+  // Its uploader deletes it: the room ends it as interrupted and counts down to the next.
+  const remove = item =>
+    fx.httpRequest('DELETE', `/api/watch/rooms/${roomId}/uploads/${item.id}`, { headers: fx.authHeaders(member) });
+  const removedFirst = await remove(first);
+  assert.equal(removedFirst.status, 200, JSON.stringify(removedFirst.json));
+  assert.equal(room.media, undefined);
+  assert.ok(room.endedVersion, 'the room shows the interstitial');
+  const queue = fx.app.watch.roomState.queue;
+  assert.equal(queue.summary(roomId).lastHistory?.mediaId, first.id);
+  assert.equal(queue.summary(roomId).lastHistory?.outcome, 'interrupted');
+  assert.equal(room.autoplayCountdown?.nextEntryId, queue.pending(roomId)[0]?.id);
+
+  // Deleting the next one ends the countdown and leaves the queue empty.
+  assert.equal((await remove(second)).status, 200);
+  assert.equal(room.autoplayCountdown, undefined);
+  assert.deepEqual(queue.pending(roomId), []);
+  assert.equal(
+    fx.app.watch
+      .journal(roomId)
+      .snapshot()
+      .entries.filter(entry => entry.kind === 'media.deleted').length,
+    2,
+  );
+  const listed = await fx.httpRequest('GET', `/api/watch/rooms/${roomId}/uploads`, { headers: fx.authHeaders(host) });
+  assert.deepEqual(listed.json.uploads, []);
 });
 
 test('RoomUploads reserves room capacity before opening staging files', async t => {
@@ -662,7 +791,11 @@ test('RoomUploads keeps a verified file private if access changes before publica
   await assert.rejects(
     store.complete(roomId, uploadId, actor, {
       verifyAuth: async () => {
-        assert.deepEqual(store.list(roomId).uploads, []);
+        // Listed only as an upload still being checked, never as a finished file.
+        assert.deepEqual(
+          store.list(roomId).uploads.map(item => [item.id, item.state]),
+          [[uploadId, 'checking']],
+        );
         assert.equal(store.inProgress.has(uploadId), true);
         return false;
       },
@@ -840,12 +973,6 @@ test('queued and playing uploads survive expiry through autoplay and are reclaim
   await queueItem(clip2);
   const queuedEntry3 = await queueItem(clip3);
 
-  // Queued upload refuses manual deletion with 409.
-  const delQueued = await fx.httpRequest('DELETE', `/api/watch/rooms/${roomId}/uploads/${clip2.id}`, {
-    headers: fx.authHeaders(host),
-  });
-  assert.equal(delQueued.status, 409);
-
   // Advance clock past all three uploads' expiry and sweep -> playing and queued files survive!
   clockNow += 2 * 3600 * 1000;
   await fx.app.roomUploads.sweep(true);
@@ -967,7 +1094,6 @@ test('queued and playing uploads survive expiry through autoplay and are reclaim
 test('managed uploads refuse room guests even when files.allow is members and stamp canPromote on library.item', async t => {
   const { fixture: accFixture } = require('./helpers/account-app');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-managed-guest-'));
-  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const ffmpeg = findBundledTool('ffmpeg') || findOnPath('ffmpeg');
   const ffprobe = findBundledTool('ffprobe') || findOnPath('ffprobe') || findSiblingTool(ffmpeg, 'ffprobe');
   const f = await accFixture(t, undefined, {
@@ -983,6 +1109,8 @@ test('managed uploads refuse room guests even when files.allow is members and st
       },
     ),
   });
+  // After the app's own teardown, which stops pictures still being made from its files.
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
   const rawHttp = async (method, urlPath, browser, payload, contentType = 'application/json') => {
     const csrf = await browser.csrf();
     const cookie = [...browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -1728,8 +1856,12 @@ for (const [format, ending] of [
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(listed().uploadReadyIn, undefined);
-    // Saved promotion, listings and Downloads still see only finished files.
-    assert.equal(fx.app.roomUploads.list(roomId).uploads.length, 0);
+    // Saved promotion, listings and Downloads still see only finished files: the room's own
+    // upload list shows it as arriving.
+    assert.deepEqual(
+      fx.app.roomUploads.list(roomId).uploads.map(item => [item.id, item.state]),
+      [[job.uploadId, 'arriving']],
+    );
 
     assert.equal((await command('media.play')).type, 'ack');
     await until(() => room.media?.id === job.uploadId, 'the arriving upload did not load');

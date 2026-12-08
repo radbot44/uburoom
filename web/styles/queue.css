@@ -779,11 +779,47 @@
     border-radius: var(--radius-12);
     background: var(--elevated);
   }
+  .room-upload-item-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-12);
+    min-width: 0;
+  }
+  .room-upload-item-thumb {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 96px;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border-radius: var(--radius-8);
+    background: var(--card);
+    color: var(--muted);
+  }
+  .room-upload-item-thumb > svg {
+    width: var(--watch-icon-size);
+    height: var(--watch-icon-size);
+  }
+  .room-upload-item-thumb > img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
   .room-upload-item-info {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
     min-width: 0;
+    flex: 1 1 auto;
+  }
+  .room-upload-item-meta.error {
+    color: var(--error);
+  }
+  .room-upload-item > .room-upload-progress[hidden] {
+    display: none;
   }
   .room-upload-item-title-row {
     display: flex;

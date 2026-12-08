@@ -91,7 +91,6 @@
  *   localState: {
  *     autoCheckedVersion: number | undefined,
  *     optOutVersion: number | undefined,
- *     autoResetVersion: number | undefined,
  *   },
  *   ubuplayerFailed: any,
  *   localFallbackVersion: number | undefined,
@@ -267,7 +266,6 @@ export const store = {
     localState: {
       autoCheckedVersion: undefined,
       optOutVersion: undefined,
-      autoResetVersion: undefined,
     },
     ubuplayerFailed: undefined,
     localFallbackVersion: undefined,

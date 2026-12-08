@@ -579,11 +579,14 @@ function mount(
     try {
       if (!images.has(key)) {
         if (!imageRequests.has(key)) {
+          // Asked within the room, which is what lets its uploads answer.
+          const roomId = getState()?.id;
           const params = new URLSearchParams({
             item: img.dataset.item,
             kind: 'poster',
             type: img.dataset.type,
             ...(img.dataset.server ? { server: img.dataset.server } : {}),
+            ...(roomId ? { room: roomId } : {}),
           });
           imageRequests.set(
             key,
@@ -670,7 +673,6 @@ function mount(
     refs.box.classList.remove('queue-art-fill');
     refs.box.replaceChildren(uburoomIcons.icon(doc, item.type === 'episode' ? 'tv' : 'film'));
     if (
-      roomFile ||
       !artwork ||
       item.thumb === 'none' ||
       !/^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(item.mediaId || item.id || '')

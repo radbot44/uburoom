@@ -134,3 +134,45 @@ export async function uploadTailStart(file, signal) {
     return 0;
   }
 }
+
+/** Bytes read from each place a file's fingerprint samples. */
+const FINGERPRINT_SAMPLE = MIB;
+const FINGERPRINT = /^v1:[0-9]{1,16}:[a-f0-9]{64}$/;
+
+/** Whether `value` is a fingerprint uploadFingerprint() made. @param {unknown} value */
+export function isUploadFingerprint(value) {
+  return typeof value === 'string' && FINGERPRINT.test(value);
+}
+
+/**
+ * Says whether two files are the same video without reading them whole: the size and a
+ * SHA-256 of a megabyte at the start, the middle and the end, about 3 MB for any file. The
+ * browser computes it before uploading, so a repeat is refused before any byte is sent;
+ * the server computes it again from what it stored, and keeps its own.
+ * @param {number} size
+ * @param {(start: number, end: number) => Promise<Uint8Array>} read just the requested slice
+ * @param {(bytes: Uint8Array) => Promise<string>} sha256 the hex digest
+ */
+export async function uploadFingerprint(size, read, sha256) {
+  const ranges =
+    size <= 3 * FINGERPRINT_SAMPLE
+      ? [[0, size]]
+      : [
+          [0, FINGERPRINT_SAMPLE],
+          [Math.floor(size / 2 - FINGERPRINT_SAMPLE / 2), Math.floor(size / 2 + FINGERPRINT_SAMPLE / 2)],
+          [size - FINGERPRINT_SAMPLE, size],
+        ];
+  const parts = [];
+  for (const [start, end] of ranges) {
+    const bytes = await read(start, end);
+    if (bytes.length !== end - start) throw new Error('Could not read the file to compare it.');
+    parts.push(bytes);
+  }
+  const all = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  return 'v1:' + size + ':' + (await sha256(all));
+}

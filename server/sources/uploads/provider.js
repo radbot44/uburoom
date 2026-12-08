@@ -14,6 +14,7 @@ const {
 } = require('../../room-uploads');
 const { uploadFailure: failure } = require('../../upload-session');
 const { createWebIngest } = require('./web-ingest');
+const { LocalArt } = require('../../local-art');
 
 const LIBRARY = 'saved';
 const KIND = 'uploads';
@@ -109,6 +110,7 @@ function storageFor(db, sourceId, directory, logger, isPlaying) {
     subtitles,
     mediaFacts,
     errorCode,
+    fingerprint,
   }) {
     insert.run(
       sourceId,
@@ -136,6 +138,7 @@ function storageFor(db, sourceId, directory, logger, isPlaying) {
         ...(Array.isArray(subtitles) && subtitles.length ? { subtitles } : {}),
         ...(mediaFacts ? { mediaFacts } : {}),
         ...(errorCode ? { errorCode } : {}),
+        ...(fingerprint ? { fingerprint } : {}),
       }),
     );
   }
@@ -356,8 +359,10 @@ class SavedScope extends RoomUploadScope {
       .map(entry => this.item(entry));
   }
 
-  async artwork() {
-    throw failure('This upload has no artwork.', 404);
+  async artwork(id, kind) {
+    if (this.roomEntry(id)) return this.roomFiles.artwork(id, kind);
+    if (!this.libraryEnabled) throw failure(this.unavailable, 404);
+    return super.artwork(id, kind);
   }
 
   async download(id) {
@@ -390,6 +395,7 @@ function managedUploads(
     logger,
     isPlaying = () => false,
     isQueued = () => false,
+    withdrawMedia,
     uploadsNow,
     ytdlpManager,
     webFetchRuntime,
@@ -405,6 +411,11 @@ function managedUploads(
   };
   const matches = (check, entry) =>
     check(serverId, entry.id) || (roomIdentity(entry) && check(roomIdentity(entry), entry.id));
+  // A saved upload is queued under this source; one still in its room may be under the room's.
+  const identitiesFor = entry => [
+    { serverId, mediaId: entry.id },
+    ...(roomIdentity(entry) ? [{ serverId: roomIdentity(entry), mediaId: entry.id }] : []),
+  ];
   const playing = entry => matches(isPlaying, entry);
   const persistence = storageFor(registry.db, source.id, directory, logger, playing);
   let webIngest = null;
@@ -424,6 +435,12 @@ function managedUploads(
     isQueued: entry => matches(isQueued, entry),
     expiryFor: (roomId, now) => (roomId === LIBRARY ? Infinity : now + source.room.expireHours * 3600_000),
     serverFor: () => serverId,
+    identitiesFor,
+    withdraw: withdrawMedia,
+    sharedScope: LIBRARY,
+    art: source.artDirectory
+      ? new LocalArt({ directory: source.artDirectory, tools: () => pipeline.av1, logger })
+      : undefined,
     extraReservedBytes: () => webIngest?.reservedBytes() || 0,
     extraPlayableEntry: (roomId, id, options) => webIngest?.playableEntry(roomId, id, options),
     liveSession: (roomId, id, sessionId) => webIngest?.liveSession(roomId, id, sessionId),
@@ -496,6 +513,10 @@ function managedUploads(
     canUpload,
     canUploadAny: tier => canUpload(tier) && !!pipeline?.av1?.ffprobe,
     canDelete,
+    identities: id => {
+      const entry = store.readyEntry(LIBRARY, id);
+      return entry ? identitiesFor(entry) : [{ serverId, mediaId: id }];
+    },
     canPromote: canPromoteItem,
     async start(libraryId, actor, tier, options) {
       if (libraryId !== LIBRARY || !canUpload(tier))
@@ -515,6 +536,8 @@ function managedUploads(
       return result;
     },
     writeChunk: (id, actor, offset, stream) => store.writeChunk(LIBRARY, id, actor, offset, stream),
+    duplicateOf: (libraryId, sizeBytes, fingerprint) =>
+      libraryId === LIBRARY ? store.duplicateOf(LIBRARY, sizeBytes, fingerprint) : Promise.resolve(undefined),
     async complete(id, actor, options) {
       await store.complete(LIBRARY, id, actor, options);
       return { item: await root.details(id), limits: limits() };
@@ -528,8 +551,7 @@ function managedUploads(
     },
     async deleteItem(id, actor, tier) {
       if (!canDelete(id, actor, tier)) throw failure('You do not have permission to delete this upload.', 403);
-      const entry = store.readyEntry(LIBRARY, id);
-      const removed = await store.deleteEntry(entry, { force: true });
+      const removed = await store.remove(store.readyEntry(LIBRARY, id), { actor });
       return { removed: true, cleanupPending: !removed, limits: limits() };
     },
   };
@@ -560,6 +582,7 @@ function managedUploads(
     writeChunk: store.writeChunk.bind(store),
     complete: store.complete.bind(store),
     cancelOrRemove: store.cancelOrRemove.bind(store),
+    duplicateOf: store.duplicateOf.bind(store),
     onRoomClosed: roomId => {
       webIngest.onRoomClosed(roomId);
       return store.onRoomClosed(roomId);

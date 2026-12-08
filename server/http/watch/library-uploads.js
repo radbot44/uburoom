@@ -2,10 +2,12 @@
 'use strict';
 const Policy = require('../../room-policy');
 const { clientAddress } = require('../../client-address');
+const { isUploadFingerprint } = require('../../../shared/upload-index.mjs');
 
 /**
  * HTTP endpoints for persistent uploads into opt-in writable media libraries:
  *   GET    /api/watch/library/uploads/targets
+ *   POST   /api/watch/library/uploads/check
  *   POST   /api/watch/library/uploads/start
  *   PUT    /api/watch/library/uploads/:uploadId/chunk?offset=<n>
  *   POST   /api/watch/library/uploads/:uploadId/complete
@@ -70,7 +72,7 @@ function libraryUploadRoutes({
 
   async function route(req, res, url) {
     const uploadMatch =
-      /^\/api\/watch\/library\/uploads\/(?:(targets|start)|([a-f0-9]{24})(?:\/(chunk|complete|queue))?)$/.exec(
+      /^\/api\/watch\/library\/uploads\/(?:(targets|check|start)|([a-f0-9]{24})(?:\/(chunk|complete|queue))?)$/.exec(
         url.pathname,
       );
     const deleteItemMatch =
@@ -128,6 +130,32 @@ function libraryUploadRoutes({
         return true;
       }
 
+      // POST /api/watch/library/uploads/check: whether a file is already saved, before it is sent.
+      if (req.method === 'POST' && tokenAction === 'check') {
+        const ctx = await requireMember(req, res, true);
+        if (!ctx) return true;
+        const data = await body(req);
+        const provider = await findProviderByServerOrSource({
+          serverId: typeof data.serverId === 'string' ? data.serverId : undefined,
+          sourceId: typeof data.sourceId === 'string' ? data.sourceId : undefined,
+        });
+        if (!provider?.uploads?.canUpload?.(ctx.tier)) {
+          json(res, 404, { error: 'Uploads are not enabled for that library.' });
+          return true;
+        }
+        if (!Number.isSafeInteger(data.sizeBytes) || !isUploadFingerprint(data.fingerprint)) {
+          json(res, 400, { error: 'The file could not be identified.' });
+          return true;
+        }
+        const duplicate = await provider.uploads.duplicateOf?.(
+          String(data.libraryId || ''),
+          data.sizeBytes,
+          data.fingerprint,
+        );
+        json(res, 200, { duplicate: duplicate || null });
+        return true;
+      }
+
       // POST /api/watch/library/uploads/start
       if (req.method === 'POST' && tokenAction === 'start') {
         if (!throttle('library-upload-start:' + (clientAddress(req, config) || 'local'), 30)) {
@@ -150,6 +178,7 @@ function libraryUploadRoutes({
             fileName: data.fileName,
             sizeBytes: data.sizeBytes,
             title: data.title,
+            fingerprint: data.fingerprint,
           });
         const started =
           provider.uploads.managed && data.addToQueue === true
@@ -257,7 +286,10 @@ function libraryUploadRoutes({
         return true;
       }
       const exposed = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600;
-      json(res, exposed ? error.status : 500, { error: (exposed && error.message) || 'Upload request failed.' });
+      json(res, exposed ? error.status : 500, {
+        error: (exposed && error.message) || 'Upload request failed.',
+        ...(exposed && error.duplicate ? { duplicate: error.duplicate } : {}),
+      });
       return true;
     }
   }

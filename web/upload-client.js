@@ -19,6 +19,26 @@ export function formatDuration(seconds) {
   return m + ':' + String(s % 60).padStart(2, '0');
 }
 
+/**
+ * The confirmation for deleting an uploaded video, saying what it stops: deleting outranks
+ * room permissions, so a room playing it ends it and every queue lets it go.
+ * @param {string} title
+ * @param {{playingHere?: boolean, queuedHere?: boolean, playingElsewhere?: number, queuedElsewhere?: number}} [usage]
+ */
+export function deleteUploadMessage(title, usage = {}) {
+  const { playingHere, queuedHere, playingElsewhere = 0, queuedElsewhere = 0 } = usage;
+  const rooms = count => (count === 1 ? '1 other room' : count + ' other rooms');
+  const parts = ['Delete “' + title + '”?'];
+  if (playingHere && playingElsewhere)
+    parts.push('It’s playing here and in ' + rooms(playingElsewhere) + '. Playback will stop for everyone.');
+  else if (playingHere) parts.push('It’s playing now. Playback will stop for everyone in this room.');
+  else if (playingElsewhere) parts.push('It’s playing in ' + rooms(playingElsewhere) + '. Playback will stop there.');
+  if (queuedElsewhere) parts.push('It will be removed from every queue it’s in.');
+  else if (queuedHere) parts.push('It will be removed from the queue.');
+  parts.push('This can’t be undone.');
+  return parts.join(' ');
+}
+
 export function createUploadClient({ getToken, getCsrf }) {
   function authHeaders(write = false) {
     const headers = {};

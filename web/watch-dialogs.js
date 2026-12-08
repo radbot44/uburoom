@@ -104,7 +104,10 @@ function hold(dialog) {
     holds.set(dialog, holds.get(dialog) - 1);
   };
 }
-function confirmWithOption(message, { destructive = false, checkboxLabel = '', defaultChecked = false } = {}) {
+function confirmWithOption(
+  message,
+  { destructive = false, checkboxLabel = '', defaultChecked = false, confirmLabel = 'Continue' } = {},
+) {
   const dialog = document.getElementById('room-confirm-dialog');
   if (dialog.open) return Promise.resolve({ confirmed: false, checked: false });
   document.getElementById('room-confirm-message').textContent = message;
@@ -121,7 +124,9 @@ function confirmWithOption(message, { destructive = false, checkboxLabel = '', d
       optionRow.hidden = true;
     }
   }
-  document.getElementById('room-confirm-yes').className = destructive ? 'danger-button' : 'primary';
+  const yes = document.getElementById('room-confirm-yes');
+  yes.className = destructive ? 'danger-button' : 'primary';
+  yes.textContent = confirmLabel;
   dialog.dataset.destructive = String(destructive);
   const result = new Promise(resolve =>
     dialog.addEventListener(
@@ -138,8 +143,8 @@ function confirmWithOption(message, { destructive = false, checkboxLabel = '', d
   open(dialog);
   return result;
 }
-function confirm(message, { destructive = false } = {}) {
-  return confirmWithOption(message, { destructive }).then(result => result.confirmed);
+function confirm(message, { destructive = false, confirmLabel } = {}) {
+  return confirmWithOption(message, { destructive, confirmLabel }).then(result => result.confirmed);
 }
 export { register, open, close, hold, confirm, confirmWithOption };
 // Every dialog in the page is registered on load; Node imports this module without a document.

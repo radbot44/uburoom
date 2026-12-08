@@ -96,8 +96,8 @@ module.exports = {
       } else if (!watch.failing) {
         watch.failing = true;
         void this.finishQueueMedia(room, {
-          failedMediaVersion: room.mediaVersion,
-          ingestError: ingest.error.message,
+          interruptedVersion: room.mediaVersion,
+          reason: ingest.error.message,
         }).catch(() => {});
       }
       return;

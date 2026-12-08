@@ -269,7 +269,14 @@ module.exports = {
     }, this.autoplayDelayMs);
     room.autoplayTimer.unref?.();
   },
-  /** Ends the current video: reserved in the mailbox, written outside, unloaded back inside. */
+  /**
+   * Ends the current video: reserved in the mailbox, written outside, unloaded back inside.
+   * With `interruptedVersion` the video could not continue (its upload stopped, its file was
+   * deleted): it goes into history as interrupted where it was, and the interstitial says why
+   * (`reason`) until Auto-play counts down to the next video.
+   * @param {Room} room
+   * @param {{mediaVersion?: string, epoch?: number, interruptedVersion?: string, reason?: string}} data
+   */
   async finishQueueMedia(room, data) {
     if (this.shuttingDown || room.closed) return;
     const work = await this.inRoom(
@@ -281,10 +288,13 @@ module.exports = {
   },
   async finishQueueMediaOwned(room, data, work) {
     if (!room.media || room.autoplayCountdown || room.transition || room.endedVersion === room.mediaVersion) return;
-    const interrupted = !!data?.failedMediaVersion;
-    if (interrupted && data.failedMediaVersion !== room.mediaVersion) return;
+    const interrupted = !!data?.interruptedVersion;
+    if (interrupted && data.interruptedVersion !== room.mediaVersion) return;
     const interruptedAt = interrupted ? this.position(room) : undefined;
     const endedVersion = room.mediaVersion;
+    // The countdown that follows is for this ending of this room: an interruption names no
+    // epoch of its own, so it is the room's as the video ended.
+    const fence = { epoch: data?.epoch ?? room.epoch, mediaVersion: endedVersion };
     room.initialGate = false;
     room.bufferingViewerId = undefined;
     room.readinessTimedOut = false;
@@ -314,7 +324,7 @@ module.exports = {
             this.unloadQueueMedia(room);
             room.endedVersion = endedVersion;
             room.manualPaused = false;
-            if (interrupted) room.autoplayError = data.ingestError;
+            if (interrupted) room.autoplayError = data.reason;
             delete token.commit;
           },
           undefined,
@@ -342,10 +352,28 @@ module.exports = {
       if (room.transition === token) room.transition = undefined;
     }
     if (next && latestRecord?.autoplay) {
-      await this.startAutoplayCountdown(room, { intent: room.playbackIntent || 0, data });
+      await this.startAutoplayCountdown(room, { intent: room.playbackIntent || 0, data: fence });
     } else if (!interrupted && !next && current?.type === 'episode' && latestRecord) {
       await this.resolveEndingOffer(room, current);
     }
+  },
+  /**
+   * After a queue write, in the mailbox: a running countdown whose next video is still next
+   * keeps running, one with nothing left to play ends, and one whose next video changed ends
+   * and reports that a new countdown should start (outside the mailbox).
+   * @param {Room} room
+   * @returns {boolean} whether to start the countdown again
+   */
+  reconcileCountdown(room) {
+    const countdown = room.autoplayCountdown;
+    if (!countdown) return false;
+    const next = this.nextCandidate(room.roomId);
+    if (next && (next.id || next.serverId + ':' + next.mediaId) === countdown.nextKey) {
+      countdown.queueRevision = this.roomState.store.get(room.roomId).queueRevision;
+      return false;
+    }
+    this.cancelAutoplay(room);
+    return !!next;
   },
   unloadQueueMedia(room) {
     const old = room.media;

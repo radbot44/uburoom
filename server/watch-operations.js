@@ -873,6 +873,9 @@ function watchOperations({
       if (data.item) {
         if (provider.uploads?.canDelete) {
           data.item.canDelete = provider.uploads.canDelete(data.item.id, auth.actor, hub.serverTier(auth.actor));
+          // What deleting it would stop, for its confirmation.
+          if (data.item.canDelete)
+            data.item.usage = watch.mediaUsage(provider.uploads.identities(data.item.id), room?.roomId);
         }
         if (data.item.uploadScope === 'room' && room && provider.uploads?.canPromote) {
           const isHostActor =

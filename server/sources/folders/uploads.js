@@ -9,13 +9,13 @@ const { token } = require('./library-index');
 
 /** Attribution and deletion for files previously uploaded to a folder library. */
 class FolderUploads {
-  constructor({ sourceId, serverId, libraries, index, registry, isPlaying = (_server, _id) => false }) {
+  constructor({ sourceId, serverId, libraries, index, registry, withdrawMedia }) {
     this.sourceId = sourceId;
     this.serverId = serverId;
     this.libraries = libraries;
     this.index = index;
     this.registry = registry;
-    this.isPlaying = isPlaying;
+    this.withdrawMedia = withdrawMedia;
     this.repo = registry?.db ? repositories(registry.db).folderUploads : undefined;
     this.records = new Map(
       (this.repo?.listForSource(sourceId) || [])
@@ -48,6 +48,11 @@ class FolderUploads {
     );
   }
 
+  /** The identities rooms queue this upload under. @param {string} id */
+  identities(id) {
+    return [{ serverId: this.serverId, mediaId: id }];
+  }
+
   async deleteItem(id, actor, tier) {
     if (!this.canDelete(id, actor, tier)) throw failure('You do not have permission to delete this upload.', 403);
     const row = this.recordByToken(id);
@@ -63,11 +68,17 @@ class FolderUploads {
     }
     if (stat && (!stat.isFile() || stat.size !== row.sizeBytes))
       throw failure('The file no longer matches this upload.', 409);
-    if (this.isPlaying(this.serverId, id)) throw failure('Stop playing this file before deleting it.', 409);
-    await fs.rm(file, { force: true, maxRetries: 5, retryDelay: 50 });
-    this.repo.deleteByPath(this.sourceId, row.libraryId, row.relativePath);
+    // Stop offering it, let every room go of it (a room playing it ends it as interrupted),
+    // then delete it. The right to delete the file outranks each room's playback permissions.
     this.records.delete(id);
     this.index.removeEntry(id);
+    await this.withdrawMedia?.([{ serverId: this.serverId, mediaId: id }], {
+      reason: (actor?.name ? actor.name : 'Someone') + ' deleted this video.',
+      actor,
+      title: row.title,
+    });
+    await fs.rm(file, { force: true, maxRetries: 5, retryDelay: 50 });
+    this.repo.deleteByPath(this.sourceId, row.libraryId, row.relativePath);
     await this.registry?.flush?.();
     return { removed: true };
   }

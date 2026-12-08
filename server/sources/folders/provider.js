@@ -8,7 +8,7 @@ const { PlaybackError } = require('../../errors');
 const { classifyHdr } = require('../../media-tools');
 const Tracks = require('../../media-tracks');
 const { LocalIndex } = require('./library-index');
-const { LocalArt } = require('./art');
+const { LocalArt } = require('../../local-art');
 const { FolderUploads } = require('./uploads');
 const { prepareStream } = require('../../media-delivery');
 const { runOperation, currentSignal } = require('../../operation');
@@ -86,7 +86,7 @@ class LocalMedia {
    */
   constructor(
     libraries,
-    { pipeline, logger, artDirectory, serverId = folderServer('local'), sourceId, registry, isPlaying, now },
+    { pipeline, logger, artDirectory, serverId = folderServer('local'), sourceId, registry, withdrawMedia, now },
   ) {
     this.libraries = libraries;
     this.serverId = serverId;
@@ -101,7 +101,7 @@ class LocalMedia {
       libraries,
       index: this.index,
       registry,
-      isPlaying,
+      withdrawMedia,
     });
     /** Videos whose picture could not be made, not tried again until the server restarts. */
     this.unpictured = new Set();
@@ -754,10 +754,11 @@ class LocalMedia {
 /**
  * One folders source as a media provider.
  * @param {{source: {id: string, libraries: any[], artDirectory?: string}, pipeline: any, logger?: any,
- *   registry?: any, isPlaying?: (serverId: string, mediaId: string) => boolean, now?: () => number}} services
+ *   registry?: any, withdrawMedia?: (identities: {serverId: string, mediaId: string}[], options: {reason: string, actor?: any, title?: string}) => Promise<boolean>,
+ *   now?: () => number}} services
  * @returns {import('../../media-providers').MediaProvider}
  */
-function localProvider({ source, pipeline, logger, registry, isPlaying, now }) {
+function localProvider({ source, pipeline, logger, registry, withdrawMedia, now }) {
   const serverId = folderServer(source.id);
   const local = new LocalMedia(source.libraries, {
     pipeline,
@@ -766,7 +767,7 @@ function localProvider({ source, pipeline, logger, registry, isPlaying, now }) {
     serverId,
     sourceId: source.id,
     registry,
-    isPlaying,
+    withdrawMedia,
     now,
   });
   return {

@@ -330,11 +330,12 @@ export function mount(host, deps) {
     const mismatchBox = $('local-file-mismatch');
     if (chooseBtn) {
       chooseBtn.disabled = !canUseLocal || !ubuAllowed || localProbePending || store.room.pending;
-      chooseBtn.textContent = activeLocal?.fromDownload
-        ? 'Choose another file…'
-        : activeLocal
-          ? 'Change local file…'
-          : 'Choose local file…';
+      chooseBtn.textContent =
+        activeLocal?.origin === 'download'
+          ? 'Choose another file…'
+          : activeLocal
+            ? 'Change local file…'
+            : 'Choose local file…';
     }
     if (clearBtn) {
       clearBtn.hidden = !activeLocal;
@@ -369,9 +370,11 @@ export function mount(host, deps) {
         else if (!uburoomPlayback.supportsUbuPlayer({ localFile: true }))
           statusEl.textContent = 'Local file playback is unavailable in this browser.';
         else if (!ubuAllowed) statusEl.textContent = 'Turn on UbuPlayer to use a local file.';
-        else if (activeLocal?.fromDownload)
+        else if (activeLocal?.origin === 'download')
           statusEl.textContent =
-            'Playing from your download' + (activeLocal.downloadLabel ? ' · ' + activeLocal.downloadLabel : '') + '.';
+            'Playing from your download' + (activeLocal.label ? ' · ' + activeLocal.label : '') + '.';
+        else if (activeLocal?.origin === 'upload')
+          statusEl.textContent = 'Playing the file you uploaded: ' + activeLocal.name;
         else if (activeLocal) statusEl.textContent = 'Playing local file: ' + activeLocal.name;
         else statusEl.textContent = 'Streaming from room.';
         statusEl.classList.remove('error');
@@ -408,8 +411,9 @@ export function mount(host, deps) {
       key: 'local-file:' + crypto.randomUUID(),
       file: candidate.file,
       name: candidate.file.name,
-      fromDownload: Boolean(candidate.fromDownload),
-      downloadLabel: candidate.downloadLabel || '',
+      // 'picked' in Player settings, 'upload' (this tab sent it) or 'download'.
+      origin: candidate.origin || 'picked',
+      label: candidate.label || '',
       probed: candidate.probed,
       prepared: candidate.prepared || null,
       mediaVersion: state.mediaVersion,
@@ -417,7 +421,7 @@ export function mount(host, deps) {
       subtitleId: state.tracks?.subtitleId || null,
     };
     store.stream.localFile = entry;
-    if (entry.fromDownload) rememberLocalFile(undefined);
+    if (entry.origin === 'download') rememberLocalFile(undefined);
     renderLocalSourceControls();
     try {
       const res = await deps.execute({
@@ -432,7 +436,7 @@ export function mount(host, deps) {
           mediaVersion: state.mediaVersion,
         };
       } else if (
-        !entry.fromDownload &&
+        entry.origin !== 'download' &&
         res?.status === 'applied' &&
         scope &&
         localFileScope() === scope &&
@@ -542,7 +546,13 @@ export function mount(host, deps) {
       renderLocalSourceControls();
     }
   }
-  async function attachDownloadedFile(file, mediaVersion, downloadLabel = '') {
+  /**
+   * Plays a copy this browser already has of the room's video, found without asking: the
+   * file this tab uploaded, or a download. False when it cannot play here (no UbuPlayer, a
+   * codec it cannot decode, or the room moved on), and the room stream stays.
+   * @param {File} file @param {string} mediaVersion @param {{origin: 'upload'|'download', label?: string}} copy
+   */
+  async function attachLocalCopy(file, mediaVersion, { origin, label = '' }) {
     const state = store.room.state;
     const ubuAllowed = localPlayerAllowed();
     if (!file || !state?.mediaVersion || state.mediaVersion !== mediaVersion || !ubuAllowed) return false;
@@ -557,8 +567,9 @@ export function mount(host, deps) {
         prepared?.dispose?.();
         return false;
       }
-      await commitLocalFile({ file, probed, prepared, mediaVersion, fromDownload: true, downloadLabel });
-      return true;
+      await commitLocalFile({ file, probed, prepared, mediaVersion, origin, label });
+      // The server may still refuse local delivery for this video.
+      return store.stream.localFile?.mediaVersion === mediaVersion;
     } catch {
       return false;
     }
@@ -1136,7 +1147,7 @@ export function mount(host, deps) {
     setSubtitleLoading,
     leaveLocalPlayback,
     useRoomStream,
-    attachDownloadedFile,
+    attachLocalCopy,
     videoCheck,
   };
 }

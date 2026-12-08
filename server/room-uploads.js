@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
-const { randomBytes, randomUUID } = require('node:crypto');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { UUID } = require('./core');
 const { fileStream } = require('./file-stream');
 const { PlaybackError } = require('./errors');
@@ -13,7 +13,12 @@ const { prepareStream } = require('./media-delivery');
 const { runOperation } = require('./operation');
 const { GrowingFile } = require('./growing-file');
 const { parseMoovIndex, parseMkvCues } = require('./container-index');
-const { uploadContainer, uploadIndexLayout } = require('../shared/upload-index.mjs');
+const {
+  uploadContainer,
+  uploadIndexLayout,
+  uploadFingerprint,
+  isUploadFingerprint,
+} = require('../shared/upload-index.mjs');
 const { IngestTracker } = require('./ingest');
 const {
   CHUNK_BYTES,
@@ -64,6 +69,24 @@ function arrivingResponse(growing, type, options) {
   return uploadResponse(growing.size, type, options, (start, end) =>
     growing.stream({ start, end, signal: options.signal, onWaitChange: options.onWaitChange }),
   );
+}
+
+/** The fingerprint of a stored file (shared/upload-index.mjs). @param {string} file @param {number} size */
+async function fingerprintFile(file, size) {
+  const handle = await fsp.open(file, 'r');
+  try {
+    return await uploadFingerprint(
+      size,
+      async (start, end) => {
+        const buffer = Buffer.alloc(end - start);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+        return buffer.subarray(0, bytesRead);
+      },
+      async bytes => createHash('sha256').update(bytes).digest('hex'),
+    );
+  } finally {
+    await handle.close();
+  }
 }
 
 function subtitleBytes(entry) {
@@ -144,12 +167,16 @@ class RoomUploadScope {
       subtitle: this.subtitle,
       duration: entry.duration,
       available: true,
-      hasPoster: false,
-      hasLandscape: false,
-      hasBackdrop: false,
+      hasPoster: this.store.hasPictures(entry),
+      hasLandscape: this.store.hasPictures(entry),
+      hasBackdrop: this.store.hasPictures(entry),
       hasLogo: false,
       summary: '',
     };
+  }
+  /** A finished upload's picture, from a frame early in the video. @param {string} id @param {string} [kind] */
+  async artwork(id, kind = 'poster') {
+    return this.store.picture(this.entry(id, { allowInUseExpired: true }), kind);
   }
   /** A finished entry, or an upload still arriving that can already play. */
   playable(id, options) {
@@ -413,6 +440,10 @@ class RoomUploads {
    *   persistence?: {load: () => any[], publish: (entry: any) => void, retire: (entry: any) => Promise<boolean>, bytes: () => number},
    *   expiryFor?: (roomId: string, now: number) => number,
    *   serverFor?: (roomId: string) => string,
+   *   identitiesFor?: (entry: any) => {serverId: string, mediaId: string}[],
+   *   sharedScope?: string,
+   *   art?: InstanceType<typeof import('./local-art').LocalArt>,
+   *   withdraw?: (identities: {serverId: string, mediaId: string}[], options: {reason: string, actor?: any, title?: string}) => Promise<boolean>,
    *   extraReservedBytes?: () => number,
    *   extraPlayableEntry?: (roomId: string, id: string, options?: any) => any,
    *   liveSession?: (roomId: string, id: string, sessionId: string) => any,
@@ -428,6 +459,10 @@ class RoomUploads {
     persistence,
     expiryFor,
     serverFor = roomUploadServer,
+    identitiesFor,
+    withdraw,
+    sharedScope,
+    art,
     extraReservedBytes,
     extraPlayableEntry,
     liveSession,
@@ -448,6 +483,14 @@ class RoomUploads {
     this.persistence = persistence;
     this.expiryFor = expiryFor || ((_roomId, at) => at + this.expireMs);
     this.serverFor = serverFor;
+    this.identitiesFor = identitiesFor || (entry => [{ serverId: this.serverFor(entry.roomId), mediaId: entry.id }]);
+    this.withdraw = withdraw;
+    /** The scope every room also sees (a managed source's saved library), checked for repeats too. */
+    this.sharedScope = sharedScope;
+    /** Pictures of finished uploads, made from early frames (server/local-art.js). */
+    this.art = art;
+    /** Uploads whose picture could not be made, not tried again until the server restarts. */
+    this.unpictured = new Set();
     this.extraReservedBytes = extraReservedBytes;
     this.extraPlayableEntry = extraPlayableEntry;
     this.liveSession = liveSession;
@@ -568,6 +611,29 @@ class RoomUploads {
     return total;
   }
 
+  /** What the picture cache knows a finished upload as. */
+  pictureSubject(entry) {
+    return { token: entry.id, path: this.finalPath(entry), art: {}, title: entry.title };
+  }
+
+  /** An upload's file never changes, so its size and upload time name its version. */
+  pictureVersion(entry) {
+    return { size: entry.sizeBytes, mtimeMs: entry.uploadedAt };
+  }
+
+  hasPictures(entry) {
+    return Boolean(this.art?.available && !this.unpictured.has(entry.id));
+  }
+
+  /** @param {any} entry @param {string} kind */
+  picture(entry, kind) {
+    if (!this.hasPictures(entry)) throw failure('Artwork unavailable', 404);
+    return this.art.picture(this.pictureSubject(entry), kind, async () => ({
+      stat: this.pictureVersion(entry),
+      info: await this.probe(this.finalPath(entry)),
+    }));
+  }
+
   publicItem(entry) {
     return {
       id: entry.id,
@@ -587,6 +653,7 @@ class RoomUploads {
       uploadedAt: entry.uploadedAt,
       expiresAt: entry.expiresAt,
       uploadedByName: entry.uploadedByName || undefined,
+      hasPoster: this.hasPictures(entry),
       playing: !!this.isPlaying(entry),
       queued: !!this.isQueued(entry),
     };
@@ -765,25 +832,79 @@ class RoomUploads {
     return cached;
   }
 
+  /** A room's uploads, newest first: those still arriving (with how far) and the finished ones. */
   list(roomId) {
     void this.sweep(true);
     const now = this.now();
     const items = [];
+    for (const upload of this.inProgress.values()) {
+      if (upload.roomId !== roomId || upload.canceled) continue;
+      items.push({
+        id: upload.id,
+        roomId,
+        serverId: this.serverFor(roomId),
+        mediaId: upload.id,
+        title: upload.title,
+        fileName: upload.fileName,
+        state: upload.completing ? 'checking' : upload.playable ? 'arriving' : 'uploading',
+        sizeBytes: upload.declaredSize,
+        receivedBytes: upload.receivedBytes,
+        ...(upload.playable && upload.liveEntry ? { duration: upload.liveEntry.duration } : {}),
+        uploadedAt: upload.createdAt,
+        uploadedByName: upload.userName || undefined,
+        playing: !!(upload.liveEntry && this.isPlaying(upload.liveEntry)),
+      });
+    }
     for (const entry of this.entries.values()) {
       if (entry.roomId !== roomId) continue;
       if (entry.deleting || entry.expiresAt <= now || entry.expiredPendingDelete) continue;
-      items.push(this.publicItem(entry));
+      items.push({ ...this.publicItem(entry), state: 'ready' });
     }
     items.sort((a, b) => b.uploadedAt - a.uploadedAt);
     return { uploads: items, limits: this.limits() };
+  }
+
+  /**
+   * The upload a new file would repeat, if any: a finished one, or one still uploading, with
+   * the same fingerprint in the same room (or in the saved library every room sees).
+   * @param {string} roomId @param {number} sizeBytes @param {string} fingerprint
+   * @param {{finishedOnly?: boolean}} [options]
+   */
+  async duplicateOf(roomId, sizeBytes, fingerprint, { finishedOnly = false } = {}) {
+    const scopes = new Set([roomId, ...(this.sharedScope && roomId !== this.sharedScope ? [this.sharedScope] : [])]);
+    if (!finishedOnly) {
+      for (const upload of this.inProgress.values()) {
+        if (!scopes.has(upload.roomId) || upload.canceled || upload.fingerprint !== fingerprint) continue;
+        return {
+          state: 'uploading',
+          title: upload.title,
+          ...(upload.playable && upload.liveEntry ? { item: this.publicItem(upload.liveEntry) } : {}),
+        };
+      }
+    }
+    const now = this.now();
+    for (const entry of [...this.entries.values()]) {
+      if (
+        !scopes.has(entry.roomId) ||
+        entry.deleting ||
+        entry.sizeBytes !== sizeBytes ||
+        entry.expiresAt <= now ||
+        entry.expiredPendingDelete
+      )
+        continue;
+      // A file stored before fingerprints, or fetched from a link, is read once when it could match.
+      entry.fingerprint ||= await fingerprintFile(this.finalPath(entry), entry.sizeBytes).catch(() => undefined);
+      if (entry.fingerprint === fingerprint && !entry.deleting)
+        return { state: 'ready', scope: entry.roomId === roomId ? 'room' : 'saved', item: this.publicItem(entry) };
+    }
   }
 
   async probe(file) {
     return probeUploadedVideo(this.pipeline, file);
   }
 
-  /** @param {string} roomId @param {any} actor @param {{fileName?: string, sizeBytes?: number, title?: string}} [options] */
-  async start(roomId, actor, { fileName, sizeBytes, title } = {}) {
+  /** @param {string} roomId @param {any} actor @param {{fileName?: string, sizeBytes?: number, title?: string, fingerprint?: string}} [options] */
+  async start(roomId, actor, { fileName, sizeBytes, title, fingerprint } = {}) {
     if (!this.enabled) throw failure('Room file uploads are disabled on this server.', 404);
     if (this.closed) throw failure('Server is shutting down.', 503);
     if (!this.pipeline?.av1?.ffprobe)
@@ -798,6 +919,19 @@ class RoomUploads {
       const limitMiB = Math.round(this.maxFileBytes / (1024 * 1024));
       throw failure(`File exceeds the ${limitMiB} MB maximum upload size.`, 413);
     }
+    if (fingerprint !== undefined && !isUploadFingerprint(fingerprint))
+      throw failure('The file could not be identified.', 400);
+    const duplicate = fingerprint && (await this.duplicateOf(roomId, sizeBytes, fingerprint));
+    if (duplicate)
+      throw failure(
+        duplicate.state === 'uploading'
+          ? 'This video is already uploading.'
+          : duplicate.scope === 'saved'
+            ? 'This video is already saved in Uploads.'
+            : 'This video is already in this room.',
+        409,
+        { duplicate },
+      );
     let activeForRoom = 0;
     for (const active of this.inProgress.values()) {
       if (active.roomId === roomId) activeForRoom++;
@@ -828,6 +962,7 @@ class RoomUploads {
       ext: parsed.ext,
       title: cleanTitle,
       declaredSize: sizeBytes,
+      fingerprint,
       get receivedBytes() {
         return this.growing?.writtenBytes ?? 0;
       },
@@ -863,6 +998,9 @@ class RoomUploads {
     }
     return {
       uploadId: id,
+      // The identity rooms will queue and play it under, so the uploader can play its own copy.
+      serverId: this.serverFor(roomId),
+      mediaId: id,
       chunkBytes: this.chunkBytes,
       sizeBytes,
       title: cleanTitle,
@@ -936,6 +1074,11 @@ class RoomUploads {
       if (!stat.isFile() || stat.size !== upload.declaredSize || stat.size > this.maxFileBytes) {
         throw failure('Uploaded file size verification failed.', 400);
       }
+      // What was stored is the authority, not what the browser said it would send. The same
+      // file finished by someone else meanwhile wins.
+      const fingerprint = await fingerprintFile(upload.partFile, stat.size);
+      const duplicate = await this.duplicateOf(upload.roomId, stat.size, fingerprint, { finishedOnly: true });
+      if (duplicate) throw failure('This video was already added while it uploaded.', 409, { duplicate });
       await upload.publishQueue?.('probing');
       const info = await this.probe(upload.partFile);
       if (upload.canceled || this.inProgress.get(uploadId) !== upload || this.closed) {
@@ -961,6 +1104,7 @@ class RoomUploads {
         audioCodec: audio?.codec_name || undefined,
         uploadedBy: upload.userId,
         uploadedByName: upload.userName,
+        fingerprint,
       };
       const dest = this.finalPath(entry);
       // Readers of the arriving file keep reading across the rename.
@@ -982,6 +1126,11 @@ class RoomUploads {
         `Verified room upload ${entry.id} for room=${entry.roomId} (${entry.sizeBytes} bytes, ${entry.duration.toFixed(1)}s)`,
       );
       const item = this.publicItem(entry);
+      // Its picture is made now, in the background, so lists show it without waiting on FFmpeg.
+      if (this.hasPictures(entry))
+        void this.picture(entry, 'poster').catch(() => {
+          this.unpictured.add(entry.id);
+        });
       try {
         await upload.publishQueue?.('ready', { item: { ...item, serverId: upload.queueServerId || item.serverId } });
       } catch {
@@ -1014,6 +1163,8 @@ class RoomUploads {
       entry.expiredPendingDelete = true;
       return false;
     }
+    void this.art?.forget(this.pictureSubject(entry), this.pictureVersion(entry));
+    this.unpictured.delete(entry.id);
     if (this.persistence) {
       const retiring = this.persistence.retire(entry);
       entry.deleting = true;
@@ -1035,7 +1186,27 @@ class RoomUploads {
     return true;
   }
 
-  async cancelOrRemove(roomId, uploadId) {
+  /**
+   * Deletes a finished upload now, wherever it is queued or playing. It stops being offered,
+   * every room lets go of it (a room playing it ends it as interrupted and shows why), and then
+   * its file goes. The caller checked the right to delete it, which outranks room permissions.
+   * @param {any} entry @param {{actor?: any}} [options]
+   * @returns {Promise<boolean>} whether the file is gone now (otherwise the sweep finishes it)
+   */
+  async remove(entry, { actor } = {}) {
+    if (!entry || entry.deleting) return false;
+    // Only the rooms already playing it still read it (readyEntry) while they let go.
+    entry.deleting = true;
+    await this.withdraw?.(this.identitiesFor(entry), {
+      reason: (actor?.name ? actor.name : 'Someone') + ' deleted this video.',
+      actor,
+      title: entry.title,
+    });
+    return this.deleteEntry(entry, { force: true });
+  }
+
+  /** @param {string} roomId @param {string} uploadId @param {{actor?: any}} [options] */
+  async cancelOrRemove(roomId, uploadId, { actor } = {}) {
     const partial = this.inProgress.get(uploadId);
     if (partial) {
       if (partial.roomId !== roomId) throw failure('Upload not found in this room.', 404);
@@ -1043,10 +1214,8 @@ class RoomUploads {
       return { canceled: true, removed: false, limits: this.limits() };
     }
     const entry = this.entries.get(uploadId);
-    if (!entry || entry.roomId !== roomId) throw failure('Upload not found in this room.', 404);
-    if (this.isPlaying(entry)) throw failure('Stop playing this file before removing it.', 409);
-    if (this.isQueued(entry)) throw failure('Remove this file from the queue before deleting it.', 409);
-    await this.deleteEntry(entry);
+    if (!entry || entry.roomId !== roomId || entry.deleting) throw failure('Upload not found in this room.', 404);
+    await this.remove(entry, { actor });
     return { canceled: false, removed: true, limits: this.limits() };
   }
 
@@ -1083,7 +1252,10 @@ class RoomUploads {
 
   async close() {
     this.closed = true;
-    await Promise.allSettled([...this.inProgress.values()].map(upload => this.abortPartial(upload)));
+    await Promise.allSettled([
+      ...[...this.inProgress.values()].map(upload => this.abortPartial(upload)),
+      this.art?.close(),
+    ]);
   }
 }
 
