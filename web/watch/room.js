@@ -42,6 +42,7 @@ export function mount(host, deps) {
     $('choose-room').hidden = inRoom || !!store.identity.config?.singleRoom || !!store.identity.me?.guestRoomId;
     $('create').hidden = inRoom || !!store.identity.config?.singleRoom || !!store.identity.me?.guestRoomId;
     $('close-room').hidden = !inRoom || !!store.identity.config?.singleRoom;
+    $('empty-rejoin').hidden = inRoom || !store.lobby.outside;
     if (store.identity.config?.singleRoom || store.identity.me?.guestRoomId)
       for (const id of ['lobby-create', 'lobby-reopen', 'room-chooser-new']) $(id).hidden = true;
     if ($('options-title'))

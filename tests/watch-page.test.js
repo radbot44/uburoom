@@ -35,6 +35,17 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   assert.match(tag(html, '/watch.js', 'src'), / data-os-style-nonce="testNonce1234=="/);
   assert.ok(!html.includes('<style nonce="testNonce1234=="'), 'the nonce is not applied to arbitrary inline styles');
 
+  const single = watchPage(template, {
+    ...initial,
+    config: { singleRoom: true },
+    targetRoom: { id: 'room', slug: 'room', name: 'Room' },
+  });
+  assert.equal(attr(single, 'room-lobby', 'hidden'), true);
+  assert.equal(attr(single, 'current-room', 'hidden'), undefined);
+  assert.equal(attr(single, 'close-room', 'hidden'), true);
+  const singleWithoutRoom = watchPage(template, { ...initial, config: { singleRoom: true } });
+  assert.equal(attr(singleWithoutRoom, 'room-lobby', 'hidden'), true);
+
   const unauthHtml = watchPage(template, { config: {}, me: { status: 401, value: { error: 'Sign in' } } });
   assert.equal(attr(unauthHtml, 'room-lobby', 'hidden'), true);
   assert.ok(!unauthHtml.includes('/room/'));

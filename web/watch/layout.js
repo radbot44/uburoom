@@ -161,7 +161,7 @@ export function mount(host, deps) {
     $('room-bar').hidden = !store.identity.me && $('auth-overlay').hidden;
     // Waiting in a closed room's lounge is being in that room, not choosing one.
     const inRoom = Boolean(store.room.selected || store.identity.directRoomEntry || store.lobby.lounge);
-    const lobbyHidden = inRoom || !store.identity.me;
+    const lobbyHidden = inRoom || !store.identity.me || !!store.identity.config?.singleRoom;
     const opening = $('room-lobby').hidden && !lobbyHidden;
     $('room-lobby').hidden = lobbyHidden;
     if (opening) {

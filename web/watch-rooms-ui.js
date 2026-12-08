@@ -1580,7 +1580,9 @@ function mount({
       const title = node('span', cell, label, 'permission-name');
       title.dataset.permissionTitle = key;
       if (!descriptions[key]) return;
-      const caption = node('small', cell, descriptions[key], 'permission-caption');
+      const description =
+        key === 'roomSettings' && getMe()?.singleRoom ? 'Edit the room’s capacity.' : descriptions[key];
+      const caption = node('small', cell, description, 'permission-caption');
       caption.id = 'permission-description-' + key;
       title.setAttribute('aria-describedby', caption.id);
     }
@@ -1679,6 +1681,7 @@ function mount({
       : '';
     $('room-dates').hidden = !value.createdAt;
     $('room-capacity-details').textContent = 'Server maximum ' + $('room-member-limit').max;
+    $('room-visibility-row').hidden = !!value.singleRoom;
     const shownVisibility = visibilityDraft ?? value.visibility;
     $('room-visibility-details').textContent =
       shownVisibility === 'private'
@@ -2253,8 +2256,9 @@ function mount({
     },
     savePlayback,
     render() {
-      $('reopen').hidden = !!getState() || !getMe()?.durableRooms || !!getMe()?.guestRoomId;
-      $('lobby-reopen').hidden = !getMe()?.durableRooms || !!getMe()?.guestRoomId;
+      const reopenable = getMe()?.durableRooms && !getMe()?.guestRoomId && !getMe()?.singleRoom;
+      $('reopen').hidden = !!getState() || !reopenable;
+      $('lobby-reopen').hidden = !reopenable;
       renderLivePeople();
       $('room-create-details').hidden =
         $('room-create-policy').hidden =

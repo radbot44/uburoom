@@ -378,6 +378,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   request: (...args) => deps.call(...args),
   getState: () => store.room.state,
   getMe: () => store.identity.me,
+  isSingleRoom: () => !!store.identity.config?.singleRoom,
   fail,
   execute: (...args) => deps.execute(...args),
   getSettingsState: () => roomUI.playbackContext(),

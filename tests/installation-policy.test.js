@@ -282,6 +282,49 @@ test('single room fixes creator, assigns configured hosts and requires explicit 
   assert.equal((await browser.request('/api/watch/rooms')).body.rooms[0].id, id);
 });
 
+test('a single room opens straight in at every address and can never go private', async t => {
+  const f = await fixture(t, { singleRoom: true });
+  const browser = f.browser();
+  await browser.discord('guest');
+  const id = (await browser.request('/api/watch/rooms')).body.rooms[0].id,
+    root = '/api/watch/rooms/' + id,
+    store = f.app.watch.roomState.store;
+  const bootstrap = html =>
+    JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(html)[1]);
+  const lobbyHidden = html => /<div id="room-lobby"[^>]*\shidden/.test(html);
+  for (const route of ['/', '/room/room', '/room/some-other-room']) {
+    const page = await browser.request(route);
+    assert.equal(bootstrap(page.body).targetRoom?.id, id, route + ' targets the shared room');
+    assert.equal(lobbyHidden(page.body), true, route + ' never paints the lobby');
+  }
+  const invite = await browser.request('/join/ubumfa-ogdave');
+  assert.equal(bootstrap(invite.body).targetRoom, undefined, 'an invite keeps its own page');
+  assert.equal(lobbyHidden(invite.body), true);
+
+  const viewer = randomUUID(),
+    joined = (await browser.request(root + '?viewer=' + viewer)).body;
+  const owner = f.app.registry.identity('discord', f.config.ownerId).userId;
+  const change = { action: 'visibility', visibility: 'private' };
+  await browser.post('/api/watch/admin-mode', { enabled: true });
+  const details = (await browser.request(root + '/settings')).body;
+  assert.equal((await browser.post(root + '/settings', { revision: details.revision, change })).status, 403);
+  const command = await browser.post(root + '/command', {
+    viewerId: viewer,
+    epoch: joined.epoch,
+    expiresAt: Date.now() + 2900,
+    command: { action: 'room.visibility', args: { visibility: 'private' } },
+  });
+  assert.equal(command.body.status, 'forbidden');
+  assert.equal(store.get(id).visibility, 'public');
+
+  // A room made private before this rule becomes public again, live as well as saved.
+  await store.edit(id, owner, store.get(id).revision, change);
+  assert.equal(store.get(id).visibility, 'private');
+  assert.equal((await browser.request('/api/watch/rooms')).body.rooms[0].id, id);
+  assert.equal(store.get(id).visibility, 'public');
+  assert.equal(f.app.watch.rooms.get(id).visibility, 'public');
+});
+
 test('conversion policy follows Plex, fails closed when unknown and counts jobs rather than users', async () => {
   let disabled = '1',
     reads = 0;

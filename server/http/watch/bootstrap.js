@@ -110,7 +110,13 @@ function pageBootstrap({
         initial.admission = await admissionStatus(req, cachedRaw, cachedLogin);
       }
       const roomMatch = /^\/room\/([a-z0-9-]+)$/i.exec(reqUrl.pathname);
-      const requested = roomMatch ? roomMatch[1] : reqUrl.searchParams.get('room');
+      // A single-room server has one place to be, whatever the address says. An invite keeps its own page.
+      const shared = initial.rooms?.status === 200 ? initial.rooms.value?.rooms?.[0] : undefined;
+      const requested = config.singleRoom
+        ? !initial.inviteCode && shared?.slug
+        : roomMatch
+          ? roomMatch[1]
+          : reqUrl.searchParams.get('room');
       if (initial.me.status === 200 && requested) {
         const identity = await cachedLogin(req);
         const actor = identity && webActor(identity);

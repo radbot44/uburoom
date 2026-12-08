@@ -555,8 +555,9 @@ export function mount(host, deps) {
           }
           try {
             await deps.selectRoom(targetId);
-          } catch {
+          } catch (error) {
             finishDirectEntry();
+            if (store.identity.config?.singleRoom) return deps.roomUnopened(error);
             deps.syncRoomUrl(null);
             if (!(await deps.lounge.enter(targetRoom?.id || requestedRoom)) && initialRooms)
               deps.applyRooms(initialRooms);
@@ -568,8 +569,7 @@ export function mount(host, deps) {
             await deps.selectRoom(store.lobby.knownRooms[0].id);
           } catch (error) {
             finishDirectEntry();
-            deps.fail(error.message);
-            if (initialRooms) deps.applyRooms(initialRooms);
+            deps.roomUnopened(error);
           }
         }
       } finally {
@@ -664,15 +664,25 @@ export function mount(host, deps) {
           store.room.selected = store.connection.roomLanes = undefined;
           store.identity.viewerId = crypto.randomUUID();
           void presence.clear();
+          deps.toasts.show('room-removed', {
+            type: 'error',
+            title: 'You were removed from the room',
+            symbol: 'alert-triangle',
+            persistent: true,
+          });
           // A removed guest has nowhere else to go; their sign-in ends with the room.
           if (store.identity.me?.guestRoomId) {
-            deps.unavailable('You were removed from the room.', 'kicked');
+            deps.unavailable('', 'kicked');
             deps.guestRoomClosed();
             $('empty-title').textContent = 'You were removed from the room';
             $('empty-hint').textContent = '';
             store.connection.transport?.close();
             store.identity.identityTimer?.();
-          } else deps.unavailable('You were removed from the room. You may rejoin.', 'kicked');
+          } else {
+            if (store.identity.config?.singleRoom)
+              deps.roomOutside('You were removed from the room', 'You can come back when you’re ready.', 'Rejoin room');
+            deps.unavailable('', 'kicked');
+          }
         } else if (message.type === 'lobby') {
           store.identity.me = message.identity;
           deps.renderBrowsing();

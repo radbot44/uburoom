@@ -21,6 +21,7 @@ function mount(
     request,
     getState,
     getMe,
+    isSingleRoom,
     fail,
     changed,
     execute,
@@ -770,7 +771,15 @@ function mount(
     uploadOpen.hidden = emptyUpload.hidden = !canUpload;
     emptyScreen.hidden = !noEntries;
     host.classList.toggle('queue-is-empty', noEntries);
-    emptyTitle.textContent = state ? 'The queue is empty' : 'The queue lives in a room';
+    const shared = isSingleRoom?.();
+    emptyTitle.textContent = state
+      ? 'The queue is empty'
+      : shared
+        ? 'The queue lives in the room'
+        : 'The queue lives in a room';
+    emptyText.textContent =
+      (shared ? 'Join the room' : 'Join or create a room') +
+      ', then add movies and episodes here. They play in order for everyone.';
     emptyText.hidden = !!state;
     emptyBrowse.disabled = !getMe?.() || (!!state && !state.canBrowse);
   }

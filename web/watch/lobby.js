@@ -52,6 +52,8 @@ export function mount(host, deps) {
       store.room.selected = id;
       store.room.state = undefined;
       if (deps.journal?.roomId !== id) deps.journal?.clear?.();
+      store.lobby.outside = undefined;
+      deps.toasts.dismiss('room-removed');
       deps.applyState(next);
       deps.placeRoomBar();
       deps.fail(store.player.playbackError);
@@ -142,9 +144,34 @@ export function mount(host, deps) {
       applyRooms(rooms);
     } catch (error) {
       if (!store.room.state) $('lobby-error').textContent = error.message;
+      if (store.identity.config?.singleRoom && !store.room.selected) roomUnopened(error);
       throw error;
     }
   }
+  /**
+   * A single-room server's page without its room: the person was removed, or it would not open. They stay
+   * here, free to browse, until they ask to go back in.
+   */
+  function roomOutside(title, hint, action) {
+    store.lobby.outside = { title, hint };
+    uburoomControls.content($('empty-rejoin'), { icon: 'login', label: action });
+    applyRooms(store.lobby.knownRooms);
+  }
+  const roomUnopened = error => roomOutside('The room didn’t open', error.message, 'Try again');
+  $('empty-rejoin').addEventListener('click', async () => {
+    store.lobby.outside = undefined;
+    deps.toasts.dismiss('room-removed');
+    // A join that failed may have been refused for this viewer's own identity.
+    store.identity.viewerId = crypto.randomUUID();
+    $('empty-rejoin').disabled = true;
+    try {
+      await refreshRooms();
+    } catch {
+      // refreshRooms has put the person back outside with its reason.
+    } finally {
+      $('empty-rejoin').disabled = false;
+    }
+  });
   function applyRooms(rooms) {
     store.lobby.knownRooms = rooms;
     if (store.room.selected) deps.syncRoomUrl(store.room.selected);
@@ -180,21 +207,28 @@ export function mount(host, deps) {
         store.connection.transport?.ready &&
         rooms[0] &&
         !rooms[0].locked &&
-        !store.lobby.switchingRoom
+        !store.lobby.switchingRoom &&
+        !store.lobby.outside
       )
-        void selectRoom(rooms[0].id).catch(error => deps.fail(error.message));
+        void selectRoom(rooms[0].id).catch(roomUnopened);
     }
     if (!store.room.selected) {
       $('viewers').textContent = '';
       $('close-room').hidden = true;
       $('empty-browse').hidden = true;
       if ($('empty-share')) $('empty-share').hidden = true;
-      $('title').textContent = 'Watch together';
       $('details').textContent = '';
-      $('empty-title').textContent = 'Join or create a room';
-      $('empty-hint').textContent = rooms.length
-        ? 'Choose an active room or create your own.'
-        : 'No active rooms. Start one to watch together.';
+      if (store.identity.config?.singleRoom) {
+        $('title').textContent = 'Room';
+        $('empty-title').textContent = store.lobby.outside?.title || 'Opening the room…';
+        $('empty-hint').textContent = store.lobby.outside?.hint || '';
+      } else {
+        $('title').textContent = 'Watch together';
+        $('empty-title').textContent = 'Join or create a room';
+        $('empty-hint').textContent = rooms.length
+          ? 'Choose an active room or create your own.'
+          : 'No active rooms. Start one to watch together.';
+      }
       deps.lounge.render();
     }
     deps.placeRoomBar();
@@ -743,6 +777,8 @@ export function mount(host, deps) {
     renderLibrary,
     renderRoomChoices,
     renderRooms,
+    roomOutside,
+    roomUnopened,
     selectRoom,
     showInviteCodeBox,
     browseMedia,

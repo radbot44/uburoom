@@ -583,6 +583,7 @@ class WatchRooms {
       if (id !== this.registry.meta('singleRoomId')) throw failure('Only the configured shared room is available', 403);
       if (change?.action === 'rename') throw failure('The shared room is always named Room', 403);
       if (change?.action === 'keepEmpty') throw failure('The shared room is always kept', 403);
+      if (change?.action === 'visibility') throw failure('The shared room is always public', 403);
       if (change?.action === 'creator.transfer')
         throw failure('Single-room leadership is fixed by server configuration', 403);
       if (change?.action === 'delete') throw failure('Use Reset room in single-room mode', 403);
@@ -847,7 +848,7 @@ class WatchRooms {
             for (const host of removed) repositories(this.store.db).rooms.deleteRoomHostsByRoomIdUserId(id, host);
             this.registry.meta('singleRoomDefaultHosts', JSON.stringify(hosts));
           });
-        repositories(this.store.db).rooms.updateRoomsSetNameSlugKeepEmptyById(id);
+        repositories(this.store.db).rooms.updateRoomsSetNameSlugVisibilityKeepEmptyById(id);
         await this.registry.flush();
         record = this.store.get(id);
         if (this.recoveries.has(id) && !this.watch.rooms.has(id)) await this.recover(id, actor);

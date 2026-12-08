@@ -177,7 +177,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
       if (lib.testVideo && me.adminMode) cards.push(homeCard(SYNC_CARD, 'data-action="play" data-play="demo"'));
       page.content('id', 'library-content', '<div class="library-landing">' + cards.join('') + '</div>');
     }
-    if (!initial.targetRoom && !initial.inviteCode && !me.guestRoomId) {
+    if (!initial.targetRoom && !initial.inviteCode && !me.guestRoomId && !initial.config?.singleRoom) {
       const rows = initial.rooms.value.rooms
         .map(room => {
           const info =
@@ -217,7 +217,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
         .set('id', 'current-room', { hidden: false })
         .set('id', 'choose-room', { hidden: true })
         .set('id', 'create', { hidden: true })
-        .set('id', 'close-room', { hidden: false });
+        .set('id', 'close-room', { hidden: !!initial.config?.singleRoom });
       if (media?.title) {
         page
           .set('id', 'watch-body', { class: '' })
