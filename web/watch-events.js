@@ -411,14 +411,19 @@ function mount({ request }) {
     discordStatus.textContent = statusText;
     discordStatus.hidden = !statusText;
   }
+  let canCreateRooms = true,
+    defaultRoomId;
   function fillRooms(rooms, selected, selectedName) {
     // An event stays in its room; only a new one chooses.
-    const options = editing ? [] : [option(NEW_ROOM, 'New room')];
+    const options = editing || !canCreateRooms ? [] : [option(NEW_ROOM, 'New room')];
     for (const room of rooms) if (!editing || room.id === selected) options.push(option(room.id, room.name));
     if (selected && !options.some(item => item.value === selected))
       options.push(option(selected, selectedName || 'This room'));
     roomSelect.replaceChildren(...options);
-    roomSelect.value = selected || NEW_ROOM;
+    // A night goes where people already are, when this person can put it there.
+    roomSelect.value =
+      selected || (options.some(item => item.value === defaultRoomId) ? defaultRoomId : options[0]?.value || '');
+    return options.length;
   }
   function fillForm(event, suggested) {
     originalTimeOption?.remove();
@@ -680,9 +685,11 @@ function mount({ request }) {
         request('discord.targets').catch(() => null),
       ]);
       if (ticket !== generation || !dialog.open) return;
-      // Single-room mode always schedules into the shared room.
-      roomRow.hidden = !!lobby.singleRoom;
-      fillRooms(saved.rooms, selected, event?.roomName || roomName);
+      canCreateRooms = lobby.canCreateRooms !== false;
+      defaultRoomId = lobby.defaultRoomId;
+      const choices = fillRooms(saved.rooms, selected, event?.roomName || roomName);
+      roomRow.hidden = !canCreateRooms && choices === 1;
+      if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule events in it.';
       fillDiscord(targets, lobby, event);
       guestsRow.hidden = !lobby.draft?.canAllowGuests;
       allowGuests.checked = !!lobby.draft?.allowGuests;

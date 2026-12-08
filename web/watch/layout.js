@@ -164,6 +164,7 @@ export function mount(host, deps) {
     const lobbyHidden = inRoom || !store.identity.me || !!store.lobby.outside;
     const opening = $('room-lobby').hidden && !lobbyHidden;
     $('room-lobby').hidden = lobbyHidden;
+    deps.lobbyEvents?.place(store.room.selected);
     if (opening) {
       if (store.lobby.knownRooms) deps.renderRoomChoices?.(store.lobby.knownRooms, $('lobby-rooms'));
       // The Upcoming list refreshes whenever the lobby comes back into view.

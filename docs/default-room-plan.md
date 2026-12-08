@@ -1,6 +1,6 @@
 # Default room plan
 
-Approved direction, December 8, 2026. **Not built yet.** Until it ships, [self-hosting](self-hosting.md) and [rooms and queues](rooms-and-queues.md) describe what the server actually does.
+Approved December 8, 2026. Phases 1 to 7 are built on the `default-room` branch and not released; the naming cleanup in phase 8 is still to come.
 ## Why
 
 Rooms do two jobs: hosting several watch parties at once, which is rare, and keeping saved queues, such as one for a show. Neither should stand between someone and watching a video. Other watch-party products have no room concept, and people opening uburoom shouldn't have to learn one first.

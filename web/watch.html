@@ -478,11 +478,15 @@
                       </div>
                       <div id="activity-chooser-list" class="activity-chooser-list"></div>
                     </section>
-                    <section id="lobby-events" class="lobby-events" aria-labelledby="lobby-events-title" hidden>
-                      <h2 id="lobby-events-title">Upcoming</h2>
-                      <div id="lobby-event-list" class="lobby-event-list lobby-rooms"></div>
-                      <button id="lobby-events-more" class="lobby-events-more quiet" type="button" hidden>More</button>
-                    </section>
+                    <div id="lobby-event-home">
+                      <section id="lobby-events" class="lobby-events" aria-labelledby="lobby-events-title" hidden>
+                        <h2 id="lobby-events-title">Upcoming</h2>
+                        <div id="lobby-event-list" class="lobby-event-list lobby-rooms"></div>
+                        <button id="lobby-events-more" class="lobby-events-more quiet" type="button" hidden>
+                          More
+                        </button>
+                      </section>
+                    </div>
                     <div id="lobby-rooms" class="lobby-room-list lobby-rooms" aria-label="Active rooms"></div>
                   </div>
                 </div>
@@ -1697,6 +1701,7 @@
                   </div>
                 </section>
               </div>
+              <div id="room-upcoming"></div>
               <p id="room-save-error" class="room-save-error" role="alert"></p>
               <div
                 class="current-room-bar below-video room-bar watch-control-group"
@@ -2197,21 +2202,17 @@
             Listed in Active rooms for signed-in members.
           </p>
           <div id="room-create-policy">
-            <label for="room-create-preset">Permissions</label
+            <label for="room-create-preset">Who can control playback?</label
             ><select id="room-create-preset" hidden>
-              <option value="host-control">Host control</option>
-              <option value="play-pause">Play/Pause</option>
-              <option value="queue">Queue</option>
+              <option value="queue">Everyone</option>
+              <option value="host-control">Hosts</option>
             </select>
-            <div id="room-create-preset-group" class="button-group" role="group" aria-label="Permissions">
-              <button type="button" class="group-button" data-value="host-control" aria-pressed="true">
-                Host control</button
-              ><button type="button" class="group-button" data-value="play-pause" aria-pressed="false">
-                <span>Play/<wbr />Pause</span></button
-              ><button type="button" class="group-button" data-value="queue" aria-pressed="false">Queue</button>
+            <div id="room-create-preset-group" class="button-group" role="group" aria-label="Who can control playback?">
+              <button type="button" class="group-button" data-value="queue" aria-pressed="false">Everyone</button
+              ><button type="button" class="group-button" data-value="host-control" aria-pressed="true">Hosts</button>
             </div>
             <p id="room-create-preset-hint" class="hint room-create-hint">
-              Hosts control playback and the queue. Viewers can suggest media.
+              Only hosts control playback and the queue. Everyone else can watch.
             </p>
           </div>
         </section>

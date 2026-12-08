@@ -380,12 +380,14 @@ class WatchRooms {
   /** @param {string} id @param {any} actor @param {any} current @param {{eventKey?: string, eventVersion?: string}} [options] */
   async reopen(id, actor, current, { eventKey, eventVersion } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot reopen rooms', 403);
-    if (this.isDefault(id)) return this.openDefaultRoom(actor, current);
+    const isDefault = this.isDefault(id);
     await this.eligible(actor, current);
     await this.closing.get(id);
     await this.closedLocks.get(id);
-    if (this.recoveries.has(id)) await this.recover(id, actor, current);
-    this.store.restore(id, actor.userId);
+    if (!isDefault) {
+      if (this.recoveries.has(id)) await this.recover(id, actor, current);
+      this.store.restore(id, actor.userId);
+    } else if (eventKey) this.store.restore(id, actor.userId);
     if (eventKey) {
       const { version: eventVersionHash } = require('./room-events');
       const night = this.watch.events?.get(eventKey);
@@ -395,6 +397,12 @@ class WatchRooms {
         throw failure('The watch night changed; refresh before opening', 409);
       if (!this.watch.events.withinShowtimeWindow(night))
         throw failure('You can open a room for a watch night up to 60 minutes before its scheduled start', 409);
+    }
+    if (isDefault) {
+      await this.openDefaultRoom(actor, current);
+      if (eventKey)
+        await this.watch.events?.activateForShowtime?.(id, eventKey, { expectedVersion: eventVersion, actor });
+      return id;
     }
     const existing = this.watch.rooms.get(id);
     if (existing && !existing.frozen) {

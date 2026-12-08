@@ -10,9 +10,7 @@ On-demand playback must preload useful video while paused, retain a bounded rewi
 
 ## Watch rooms
 
-Authenticated eligible users create and join watch rooms in a web browser or Discord Activity. Multi-room is the default; `rooms.single_room` provides a dedicated single-room mode. Room creators act as room leaders; host permissions can be shared or inherited by remaining viewers when a host departs. Server administration requires explicit Admin mode; host privileges alone do not grant server administration.
-
-**Approved direction, not yet built** ([default room plan](docs/default-room-plan.md)): `rooms.single_room` is replaced by a default room that always exists and never closes, plus a setting for who can create rooms. People land straight in the default room unless another room is active. A server can turn the default room off to keep the lobby as its front door, and existing multi-room servers stay that way until their operator changes it. The default room is always public.
+Authenticated eligible users create and join watch rooms in a web browser or Discord Activity. A server keeps a default room that always exists and never closes, and `rooms.creators` says who can make more ([default room plan](docs/default-room-plan.md)). People land straight in the default room unless another room they can see is active. A server can turn the default room off to keep the lobby as its front door, and servers that upgrade from multi-room stay that way until their operator changes it. The default room is always public. Room creators act as room leaders; host permissions can be shared or inherited by remaining viewers when a host departs. Server administration requires explicit Admin mode; host privileges alone do not grant server administration.
 
 Rooms may be public or private. Each room maintains a distinct invite code (`/join/<code>`) for sharing via the device share sheet, clipboard, or Discord Activity. When enabled (`guests.enabled`), room invites can admit external guests without host or administrative rights, isolated to their room. Like anyone admitted, they can watch every library of every media source, without Plex reporting.
 

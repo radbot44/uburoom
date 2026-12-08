@@ -194,7 +194,7 @@ async function captureBrowser(name, out, only) {
     await until(host, isOpen('#room-dialog') + ' && ' + shown('#room-name'), 'New room dialog');
     await run(
       host,
-      choose('room-create-preset', 'play-pause') +
+      choose('room-create-preset', 'queue') +
         ';' +
         byId('room-name') +
         '.value=' +

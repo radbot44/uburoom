@@ -125,10 +125,6 @@ function serverTier(registry, config, userId, access) {
   return listed(identities, config.trustedMembers || NONE, access) ? 'trusted' : 'members';
 }
 
-/** The default room is the only room anyone can use, so entry skips choosing one. */
-function soleRoom(config) {
-  return !!config.defaultRoom && config.roomCreators === 'nobody';
-}
 function tierAtLeast(tier, minimum) {
   return TIERS.includes(minimum) && TIERS.indexOf(tier) >= TIERS.indexOf(minimum);
 }
@@ -151,6 +147,5 @@ module.exports = {
   administrator,
   serverTier,
   tierAtLeast,
-  soleRoom,
   TIERS,
 };

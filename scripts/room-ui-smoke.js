@@ -68,15 +68,17 @@ async function main() {
       );
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Create chooser');
-      await run(
-        choose('room-create-preset', 'play-pause') +
-          ';' +
-          byId('room-name') +
-          '.value="Friday room";' +
-          pressId('room-create'),
-      );
+      await run(byId('room-name') + '.value="Friday room";' + pressId('room-create'));
       await until(text('#options-title') + '==="Friday room" && !' + isOpen('#room-dialog'), 'Named room');
       const id = roomIdByName('Friday room');
+      // A mix that Everyone and Hosts don't offer directly, as a room can set under Advanced.
+      await app.watch.roomState.edit(
+        id,
+        { userId: app.registry.identity('discord', subjects.host).userId, name: 'Demo host' },
+        app.watch.roomState.store.get(id).revision,
+        { action: 'permissions.preset', preset: 'play-pause' },
+        async () => true,
+      );
       if (playbackOnly) {
         await checkPlaybackReconnect(app.watch, id, run, until);
         console.log(name + ': first decoded playback and same-tab reconnect passed');

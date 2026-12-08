@@ -536,9 +536,9 @@ export function mount(host, deps) {
     private: 'Hidden from Active rooms; joinable by invite link or host invite.',
   };
   const PRESET_HINTS = {
-    'host-control': 'Hosts control playback and the queue. Viewers can suggest media.',
-    'play-pause': 'Everyone can play or pause. Hosts control seeking and the queue.',
-    queue: 'Everyone can play, pause, and add to the queue.',
+    'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
+    queue:
+      'Everyone can play, pause, seek, choose videos and edit the queue. Removing people and changing settings stay with hosts.',
   };
   function syncCreateFormHints() {
     const visHint = $('room-create-visibility-hint');

@@ -1788,6 +1788,31 @@ test('missing queue media remains removable, blocks raw additions and restores w
   assert.deepEqual((await client.call(root + '?viewer=' + viewer)).body.unavailableMedia, []);
 });
 
+test('scheduling goes to the default room when nobody can create rooms, and opens the night there', tls, async t => {
+  const f = await fixture(t, false, { defaultRoom: true, roomCreators: 'nobody', events: { schedulers: 'members' } }),
+    host = await f.login('host'),
+    id = f.app.watch.roomState.defaultId;
+  const at = hours => new Date(Date.now() + hours * 3600000).toISOString().slice(0, 16);
+  const night = (room, start = 48) => ({
+    room,
+    requestId: randomUUID(),
+    title: 'Movie night',
+    description: '',
+    startLocal: at(start),
+    endLocal: at(start + 2),
+    timeZone: 'UTC',
+  });
+  const listed = (await host.call('/api/watch/events')).body;
+  assert.deepEqual([listed.canCreateRooms, listed.defaultRoomId], [false, id]);
+  assert.notEqual((await host.call('/api/watch/events', night('new'))).body.status, 'applied');
+  const before = f.app.watch.roomState.store.db.prepare('SELECT COUNT(*) AS n FROM watch_rooms').get().n;
+  const scheduled = await host.call('/api/watch/events', night(id));
+  assert.equal(scheduled.body.status, 'applied', JSON.stringify(scheduled.body));
+  assert.equal(f.app.watch.roomState.store.db.prepare('SELECT COUNT(*) AS n FROM watch_rooms').get().n, before);
+  const event = (await host.call('/api/watch/events')).body.events.find(entry => entry.roomId === id);
+  assert.ok(event, 'the night is listed against the default room');
+});
+
 for (const [sharedRoom, ending] of [
   [false, 'reconnect'],
   [true, 'restart'],

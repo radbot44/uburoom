@@ -21,7 +21,8 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
     expanded = false,
     generation = 0,
     busy = false,
-    timer;
+    timer,
+    room;
 
   if (!scheduleButton.querySelector('svg')) scheduleButton.prepend(icons.icon(document, 'calendar-event'));
   scheduleButton.addEventListener('click', () => void schedule({ onChange: refresh }));
@@ -82,8 +83,16 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
       if (button.isConnected) button.disabled = false;
     }
   }
+  /** In a room, the list moves to its panel and shows that room's nights; outside, every night. */
+  function place(roomId) {
+    if (roomId === room) return;
+    room = roomId;
+    const home = room ? $('room-upcoming') : $('lobby-event-home');
+    if (section.parentElement !== home) home.append(section);
+    render();
+  }
   function render() {
-    const events = value?.events || [];
+    const events = (value?.events || []).filter(event => !room || event.roomId === room);
     latestEvents.clear();
     for (const event of events) latestEvents.set(event.key, event);
     scheduleButton.hidden = !value?.canSchedule;
@@ -171,7 +180,7 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
         // A room made for the event shares its name; say it once.
         const details = [
           event.live ? 'Starting now' : when(event),
-          ...(event.roomName === event.title ? [] : [event.roomName]),
+          ...(room || event.roomName === event.title ? [] : [event.roomName]),
         ];
         if (event.discord?.conflict) details.push('Discord conflict');
         else if (event.discord?.failed) details.push('Discord refused');
@@ -189,7 +198,10 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
         if (refs.openBtn.className !== btnClass) refs.openBtn.className = btnClass;
 
         const wanted = [];
-        if (event.active) wanted.push(refs.joinBtn);
+        // Already here: a night only needs opening when its time has come.
+        if (room) {
+          if (event.canManage && !event.active && event.qualifiesShowtime) wanted.push(refs.openBtn);
+        } else if (event.active) wanted.push(refs.joinBtn);
         else {
           if (event.canManage) wanted.push(refs.openBtn);
           wanted.push(refs.lineupBtn);
@@ -258,7 +270,7 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
     changed?.();
     arm();
   }
-  return { refresh, hydrate, canSchedule: () => !!value?.canSchedule, events: () => value?.events || [] };
+  return { place, refresh, hydrate, canSchedule: () => !!value?.canSchedule, events: () => value?.events || [] };
 }
 // Shared wording for when an event starts, relative to the viewer's own day.
 function startsLabel(event) {

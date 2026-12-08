@@ -325,7 +325,8 @@ class RoomEvents {
     return {
       events,
       canSchedule: this.canSchedule(actor),
-      singleRoom: RoomPolicy.soleRoom(this.config),
+      canCreateRooms: this.hub.canCreateRooms(actor),
+      defaultRoomId: actor.guestRoomId ? undefined : this.watch.roomState.defaultId,
       draft: this.draftOptions(actor),
       discord: { configured: this.discord.configured(), available: this.discord.ready() },
       serverNow: now,
@@ -1349,11 +1350,7 @@ class RoomEvents {
       scope = { ...actor, watchCurrent: current };
     await roomState.eligible(actor, current);
     let roomId = input.room === 'new' ? undefined : input.room;
-    if (RoomPolicy.soleRoom(this.config)) {
-      const only = roomState.defaultId;
-      if (!only || (roomId && roomId !== only)) return refusal('Only the configured shared room is available.', 403);
-      roomId = only;
-    }
+    if (!roomId && !this.hub.canCreateRooms(actor)) return refusal('Room creation is limited on this server.', 403);
     const authorized = async () => {
       if (!(await current())) throw fail('Room access changed.', 403);
       if (this.stopped || this.watch.shuttingDown) throw fail('Event change timed out. Try again.', 409);

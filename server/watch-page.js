@@ -122,7 +122,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
         .set('id', 'create', { hidden: true })
         .set('id', 'room-chooser-new', { hidden: true });
     }
-    if (initial.events?.status === 200 && initial.events.value?.canSchedule && !initial.events.value.singleRoom) {
+    if (initial.events?.status === 200 && initial.events.value?.canSchedule) {
       page.set('id', 'lobby-schedule', { hidden: false });
     }
     if (initial.library?.status === 200) {
