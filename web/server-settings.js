@@ -1129,7 +1129,16 @@ function mount({ request, trigger, getCsrf }) {
       accessMeta ? { running: accessMeta.runningAccounts, saved: base?.['access.accounts'] } : {},
     );
     if (roomUploadsGrid) roomUploadsGrid.hidden = !draft?.['uploads.enabled'];
+    // No default room and nobody able to make one would leave no room at all.
+    defaultRoomBox.disabled = draft?.['rooms.creators'] === 'nobody';
+    roomCreators.querySelector('[value=nobody]').disabled = !draft?.['rooms.default_room'];
   }
+  const defaultRoomPanel = settingsPanel(panels.rooms, 'Default room');
+  const defaultRoomBox = checkbox(defaultRoomPanel, 'rooms.default_room', 'Keep a default room everyone lands in');
+  const roomCreators = field(defaultRoomPanel, 'rooms.creators', 'Who can create rooms', 'select', [
+    ...TIER_OPTIONS,
+    ['nobody', 'Nobody'],
+  ]);
   const capacity = node('div', settingsPanel(panels.rooms, 'Room limits'), null, 'server-settings-grid');
   for (const [name, label] of [
     ['max_saved', 'Saved rooms'],

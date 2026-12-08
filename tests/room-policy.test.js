@@ -117,7 +117,16 @@ test('the three presets grant exact participant controls and keep host deletion 
   const expected = {
     'host-control': [],
     'play-pause': ['playPause', 'suggestMedia'],
-    queue: ['playPause', 'seek', 'chooseMedia', 'addQueue', 'suggestMedia', 'editQueue', 'autoplay'],
+    queue: [
+      'playPause',
+      'seek',
+      'chooseMedia',
+      'addQueue',
+      'suggestMedia',
+      'editQueue',
+      'autoplay',
+      'continueWithoutHost',
+    ],
   };
   for (const [name, granted] of Object.entries(expected)) {
     const policy = Policy.preset(name);

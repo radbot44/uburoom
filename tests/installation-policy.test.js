@@ -265,7 +265,7 @@ test('single room fixes creator, assigns configured hosts and requires explicit 
   assert.equal(result.status, 200);
   assert.equal(result.body.creator.id, owner);
   assert.equal(result.body.id, id);
-  assert.equal(result.body.permissions.viewer.seek, false, 'reset restores server permission defaults');
+  assert.equal(result.body.permissions.viewer.seek, true, 'reset returns the room to Everyone');
   const resetRecord = roomState.store.get(id);
   assert.notEqual(resetRecord.inviteCode, inviteCode, 'reset rerolls the room invite code');
   assert.equal(resetRecord.allowGuests, false, 'reset turns guest access off');
@@ -306,12 +306,16 @@ test('the default room is ready before anyone arrives, and reading rooms only re
   const viewer = randomUUID();
   assert.equal((await browser.request('/api/watch/rooms/' + id + '?viewer=' + viewer)).status, 200);
   assert.equal(f.app.watch.rooms.has(id), true);
-  const live = f.app.watch.rooms.get(id);
-  assert.equal(live.hostId, store.get(id).creatorId, 'the leader stays its host, not whoever arrived first');
+  const live = f.app.watch.rooms.get(id),
+    leaderId = store.get(id).creatorId;
+  assert.notEqual(live.hostId, leaderId, 'whoever is present takes control while the leader is away');
+  assert.equal(live.waitingForHost, false);
 
   // It can be reset, not closed, deleted or handed over.
   const admin = f.browser();
   await admin.discord('host');
+  assert.equal((await admin.request('/api/watch/rooms/' + id + '?viewer=' + randomUUID())).status, 200);
+  assert.equal(live.hostId, leaderId, 'and the leader gets it back on return');
   await admin.post('/api/watch/admin-mode', { enabled: true });
   const details = (await admin.request('/api/watch/rooms/' + id + '/settings')).body;
   assert.equal(details.defaultRoom, true);

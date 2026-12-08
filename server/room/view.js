@@ -357,10 +357,15 @@ module.exports = {
         watchState: !!(viewer.plexWatchState && this.reporting?.watchStateAllowed(room.media)),
         watchStateAllowed: !!this.reporting?.watchStateAllowed(room.media),
       },
-      // Everyone in the room may share its invite.
-      invite: room.inviteCode
-        ? { code: room.inviteCode, url: this.hub.config.publicUrl + '/join/' + room.inviteCode }
-        : undefined,
+      // Everyone in the room may share its invite. In the default room an invite only matters for guests;
+      // otherwise the server's own address is the way in.
+      ...(this.roomState.isDefault(room.roomId) && !room.saved?.allowGuests
+        ? { serverLink: this.hub.config.publicUrl }
+        : {
+            invite: room.inviteCode
+              ? { code: room.inviteCode, url: this.hub.config.publicUrl + '/join/' + room.inviteCode }
+              : undefined,
+          }),
       startAt: timeline.startAt,
       pauseAt: timeline.pauseAt,
       title: room.media?.title || 'Choose something to watch…',

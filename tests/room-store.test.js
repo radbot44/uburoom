@@ -305,9 +305,9 @@ test('explicit room presets preserve defaults, reject unknown names and protect 
     assert.deepEqual(draft, room.permissions, 'the browser draft matches the saved preset');
     draft.allHosts = true;
     assert.equal(presetName(draft), name, 'All hosts is independent of the preset selection');
-    draft.viewer.continueWithoutHost = true;
+    draft.viewer.roomSettings = true;
     assert.equal(presetName(draft), 'custom');
-    assert.equal(presetPolicy(name).viewer.continueWithoutHost, false, 'draft edits do not change the preset');
+    assert.equal(presetPolicy(name).viewer.roomSettings, false, 'draft edits do not change the preset');
     assert.equal(room.permissions.viewer.playPause, name !== 'host-control');
     assert.equal(room.permissions.viewer.seek, name === 'queue');
     assert.equal(room.permissions.viewer.editQueue, name === 'queue');

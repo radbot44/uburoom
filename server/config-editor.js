@@ -23,6 +23,8 @@ const EDITABLE = new Set([
   'discord.excluded_guild_ids',
   'discord.guild_defaults',
   'directory.expose_discord_members',
+  'rooms.default_room',
+  'rooms.creators',
   'rooms.max_saved',
   'rooms.max_open',
   'rooms.max_members',
@@ -103,6 +105,8 @@ function editableSettings(config) {
     'discord.excluded_guild_ids': config.discordExcludedGuildIds,
     'discord.guild_defaults': structuredClone(config.discordGuildDefaults || {}),
     'directory.expose_discord_members': config.directory.discord,
+    'rooms.default_room': !!config.defaultRoom,
+    'rooms.creators': config.roomCreators || 'members',
     'rooms.host_permissions': Object.keys(config.roomPermissions.host).filter(key => config.roomPermissions.host[key]),
     'rooms.viewer_permissions': Object.keys(config.roomPermissions.viewer).filter(
       key => config.roomPermissions.viewer[key],
@@ -345,9 +349,14 @@ function proposed(original, requested, file) {
       rawValue = key === 'discord.guild_defaults' ? serializeGuildDefaults(value || {}) : value,
       node = doc.createNode(rawValue);
     if (
-      ['secrets.server_password', 'server.name', 'downloads.directory', 'guests.issuers', 'events.schedulers'].includes(
-        key,
-      ) &&
+      [
+        'secrets.server_password',
+        'server.name',
+        'downloads.directory',
+        'guests.issuers',
+        'events.schedulers',
+        'rooms.creators',
+      ].includes(key) &&
       YAML.isScalar(node)
     )
       node.type = 'QUOTE_SINGLE';

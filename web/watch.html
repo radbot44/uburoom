@@ -2780,50 +2780,43 @@
               </div>
             </section>
             <section data-room-section="permissions" hidden>
-              <label for="room-permission-preset">Preset</label
+              <label for="room-permission-preset">Who can control playback?</label
               ><select id="room-permission-preset" hidden>
-                <option value="host-control">Host control</option>
-                <option value="play-pause">Play/Pause</option>
-                <option value="queue">Queue</option>
-                <option value="custom">Custom</option>
+                <option value="queue">Everyone</option>
+                <option value="host-control">Hosts</option>
+                <option value="custom" hidden>Custom</option>
               </select>
               <div
                 id="room-permission-preset-group"
                 class="room-permission-preset-group button-group"
                 role="group"
-                aria-label="Preset"
+                aria-label="Who can control playback?"
               >
                 <button
-                  type="button"
-                  class="group-button"
-                  id="room-preset-host-control"
-                  data-value="host-control"
-                  aria-pressed="true"
-                >
-                  Host control</button
-                ><button
-                  type="button"
-                  class="group-button"
-                  id="room-preset-play-pause"
-                  data-value="play-pause"
-                  aria-pressed="false"
-                >
-                  <span>Play/<wbr />Pause</span></button
-                ><button
                   type="button"
                   class="group-button"
                   id="room-preset-queue"
                   data-value="queue"
                   aria-pressed="false"
                 >
-                  Queue</button
-                ><button type="button" class="group-button" data-value="custom" aria-pressed="false">Custom</button>
+                  Everyone</button
+                ><button
+                  type="button"
+                  class="group-button"
+                  id="room-preset-host-control"
+                  data-value="host-control"
+                  aria-pressed="true"
+                >
+                  Hosts
+                </button>
               </div>
-              <div id="room-permission-custom" class="room-permission-custom">
+              <p id="room-permission-hint" class="hint"></p>
+              <details id="room-permission-custom" class="room-permission-custom">
+                <summary>Advanced</summary>
                 <table class="room-permission-table" aria-label="Room permissions">
                   <tbody id="room-permissions"></tbody>
                 </table>
-              </div>
+              </details>
               <p id="room-host-inheritance" class="hint">Hosts also receive viewer permissions.</p>
             </section>
             <section data-room-section="playback" hidden>

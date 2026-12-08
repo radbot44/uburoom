@@ -34,7 +34,16 @@ export const CREATOR_ONLY = Object.freeze(['manageHosts', 'transferCreator', 'ma
 const VIEWER_PRESETS = {
   'host-control': [],
   'play-pause': ['playPause', 'suggestMedia'],
-  queue: ['playPause', 'seek', 'chooseMedia', 'addQueue', 'suggestMedia', 'editQueue', 'autoplay'],
+  queue: [
+    'playPause',
+    'seek',
+    'chooseMedia',
+    'addQueue',
+    'suggestMedia',
+    'editQueue',
+    'autoplay',
+    'continueWithoutHost',
+  ],
 };
 export const PRESET_NAMES = Object.freeze(Object.keys(VIEWER_PRESETS));
 

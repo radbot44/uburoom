@@ -496,18 +496,19 @@ class WatchRooms {
       ...(room?.viewers.values() || []),
       ...[...(room?.disconnectedViewers.values() || [])].filter(viewer => viewer.expires > now),
     ];
-    return [...new Set([record.creatorId, ...record.hosts, ...activeAndRecovering.map(viewer => viewer.userId)])].map(
-      userId => ({
-        id: userId,
-        name: this.registry.canonical(userId)?.name || 'Room member',
-        role: Policy.role(record, userId),
-        explicitHost: record.hosts.includes(userId),
-        present: [...(room?.viewers.values() || [])].some(viewer => viewer.userId === userId),
-        // guest: the name is not verified. passGuest: in this room through a pass, so never a host.
-        ...(this.registry.isGuest?.(userId) ? { guest: true } : {}),
-        ...(record.guests?.includes(userId) ? { passGuest: true } : {}),
-      }),
-    );
+    const here = new Set(activeAndRecovering.map(viewer => viewer.userId));
+    // Someone assigned in configuration isn't listed until they have actually signed in.
+    const known = userId => here.has(userId) || !!this.registry.canonical(userId)?.signedInAt;
+    return [...new Set([record.creatorId, ...record.hosts, ...here])].filter(known).map(userId => ({
+      id: userId,
+      name: this.registry.canonical(userId)?.name || 'Room member',
+      role: Policy.role(record, userId),
+      explicitHost: record.hosts.includes(userId),
+      present: [...(room?.viewers.values() || [])].some(viewer => viewer.userId === userId),
+      // guest: the name is not verified. passGuest: in this room through a pass, so never a host.
+      ...(this.registry.isGuest?.(userId) ? { guest: true } : {}),
+      ...(record.guests?.includes(userId) ? { passGuest: true } : {}),
+    }));
   }
   summary(id, actor) {
     const record = this.store.get(id),
@@ -806,6 +807,10 @@ class WatchRooms {
   isDefault(id) {
     return !!id && id === this.defaultId;
   }
+  /** The default room starts with everyone in control: server defaults for hosts, playback and queue for viewers. */
+  defaultRoomPermissions() {
+    return { ...Policy.policy(this.store.defaults), viewer: Policy.preset('queue').viewer };
+  }
   /** The accounts room administration assigns as the default room's hosts. */
   defaultRoomHosts(leaderId) {
     const { roomAdministrators: admins } = this.watch.hub.config;
@@ -854,6 +859,7 @@ class WatchRooms {
           visibility: 'public',
           keepEmpty: true,
           reserved: true,
+          permissions: this.defaultRoomPermissions(),
         });
         this.registry.meta('defaultRoomId', id);
       } else if (record.creatorId !== leaderId) rooms.updateRoomsSetCreatorIdById(leaderId, id);
@@ -923,7 +929,7 @@ class WatchRooms {
     this.watch.create(actor, record.visibility, record);
     const room = this.watch.rooms.get(id);
     room.hostId = record.creatorId;
-    room.hostName = leader?.name || 'Room leader';
+    room.hostName = leader?.signedInAt ? leader.name : 'Room leader';
     room.recovery = this.recoveries.get(id);
     if (record.bookmark) {
       const saved = record.bookmark;
@@ -997,7 +1003,7 @@ class WatchRooms {
         for (const host of hosts) repos.rooms.insertRoomHosts(id, host);
         this.registry.meta('defaultRoomHosts', JSON.stringify(hosts));
         repos.rooms.resetRoom(
-          JSON.stringify(this.store.defaults),
+          JSON.stringify(this.defaultRoomPermissions()),
           'Room',
           deduplicateSlug(this.store.db, 'room', id),
           newInviteCode(this.store.db),

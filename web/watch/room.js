@@ -56,10 +56,10 @@ export function mount(host, deps) {
         : store.identity.directRoomEntry && store.identity.pageBootstrap?.targetRoom?.name
           ? store.identity.pageBootstrap.targetRoom.name
           : 'Room';
-    $('room-share').hidden = !store.room.state?.invite;
+    const shareable = !!(store.room.state?.invite || store.room.state?.serverLink);
+    $('room-share').hidden = !shareable;
     if ($('empty-share'))
-      $('empty-share').hidden =
-        !inRoom || !document.body.classList.contains('idle-player') || !store.room.state?.invite;
+      $('empty-share').hidden = !inRoom || !document.body.classList.contains('idle-player') || !shareable;
     deps.renderScheduleButton();
     if (store.room.state) {
       if (!$('room-share').firstChild)
@@ -240,8 +240,18 @@ export function mount(host, deps) {
       }
     }
   }
-  $('room-share').addEventListener('click', () => void deps.roomShare.open(store.room.selected));
-  $('empty-share')?.addEventListener('click', () => void deps.roomShare.open(store.room.selected));
+  async function shareRoom(anchor) {
+    const link = store.room.state?.serverLink;
+    if (!link) return deps.roomShare.open(store.room.selected);
+    try {
+      await navigator.clipboard.writeText(link);
+      uburoomPopover.show(anchor, { text: 'Link copied', state: 'success' });
+    } catch {
+      uburoomPopover.show(anchor, { text: "Couldn't copy the link", state: 'error' });
+    }
+  }
+  $('room-share').addEventListener('click', () => void shareRoom($('room-share')));
+  $('empty-share')?.addEventListener('click', () => void shareRoom($('empty-share')));
   $('room-schedule').addEventListener('click', () => {
     void deps.roomEvents.open({
       roomId: store.room.selected,
@@ -1012,7 +1022,11 @@ export function mount(host, deps) {
     $('empty-title').textContent = 'Choose something to watch…';
     $('empty-hint').textContent = "...or he'll be watching you.";
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
-    if ($('empty-share')) $('empty-share').hidden = !isIdle || !next.invite;
+    if ($('empty-share')) {
+      $('empty-share').hidden = !isIdle || !(next.invite || next.serverLink);
+      const shareLabel = next.serverLink ? 'Copy link' : 'Invite';
+      if ($('empty-share').lastChild?.textContent !== shareLabel) $('empty-share').lastChild.textContent = shareLabel;
+    }
     $('close-room').hidden = false;
     $('close-room').disabled = false;
     $('timeline').max = next.durationUnknown ? 100 : next.state.duration || 60;

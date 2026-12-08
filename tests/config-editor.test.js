@@ -139,13 +139,27 @@ test('YAML editor preserves comments/private settings, protects backup/replaceme
   }
 });
 
+test('YAML editor saves the default room settings and refuses a server with no way to have a room', async t => {
+  const { editor, file } = await editingFixture(t);
+  let { revision, settings } = await editor.readEditable();
+  assert.equal(settings['rooms.default_room'], true);
+  assert.equal(settings['rooms.creators'], 'members');
+  ({ revision } = await editor.save({
+    revision,
+    changes: { 'rooms.creators': 'admins', 'rooms.default_room': false },
+  }));
+  assert.match(fs.readFileSync(file, 'utf8'), /creators: 'admins'/);
+  await assert.rejects(editor.save({ revision, changes: { 'rooms.creators': 'nobody' } }), {
+    code: 'CONFIG_INVALID',
+  });
+  assert.equal((await editor.readEditable()).settings['rooms.default_room'], false);
+});
+
 test('YAML editor rejects forbidden/invalid edits and validates the entire file without leaking private text', async t => {
   const { editor, file, source } = await editingFixture(t),
     { revision } = await editor.read();
   for (const key of [
     'server.public_web_app',
-    'rooms.default_room',
-    'rooms.creators',
     'rooms.min_retained',
     'rooms.inactive_days',
     'rooms.max_history',

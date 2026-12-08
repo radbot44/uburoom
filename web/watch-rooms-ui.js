@@ -1660,8 +1660,9 @@ function mount({
     $('room-role').textContent = getMe()?.adminMode ? 'Admin mode' : '';
     $('room-settings-name').textContent = value.name;
     $('room-settings-name').title = value.name;
-    $('room-keep-empty').checked = !!value.keepEmpty || !!value.defaultRoom;
-    $('room-keep-empty').disabled = busy || !!value.defaultRoom || !value.capabilities.roomSettings;
+    $('room-keep-empty').closest('.settings-row').hidden = !!value.defaultRoom;
+    $('room-keep-empty').checked = !!value.keepEmpty;
+    $('room-keep-empty').disabled = busy || !value.capabilities.roomSettings;
     // Only the people who curate the lineup can hide it; a draft room has no lineup yet.
     $('room-mystery-row').hidden = !!value.draft || !value.canMystery;
     $('room-mystery').checked = !!value.mystery;
@@ -1742,7 +1743,17 @@ function mount({
       button.hidden = false;
       button.disabled = busy || !value.capabilities.managePermissions;
     }
-    $('room-permission-preset').querySelector('[value=custom]').hidden = false;
+    const guests = !!value.invite?.guestsEnabled && !!value.invite?.allowGuests;
+    $('room-permission-hint').textContent = {
+      queue:
+        'Everyone can play, pause, seek, choose videos and edit the queue' +
+        (guests ? ', including guests' : '') +
+        ', and carry on when no host is here. Removing people and changing settings stay with hosts.',
+      'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
+      'play-pause': 'This room uses its own mix of permissions. See Advanced.',
+      custom: 'This room uses its own mix of permissions. See Advanced.',
+    }[preset];
+    if (preset === 'custom' || preset === 'play-pause') $('room-permission-custom').open = true;
     $('room-transfer-empty').hidden = !!value.defaultRoom || !!value.hosts.length;
     $('room-transfer').closest('.room-actions').hidden = !value.hosts.length;
     $('room-transfer-target').hidden = true;
