@@ -301,7 +301,10 @@ function bufferedAhead(buffered, position) {
 function readinessBuffered(buffered, position, duration) {
   return timingApi().readinessBuffered(buffered, position, duration);
 }
-/** The timeline background; `arrived` dims the part of a video whose bytes have not arrived yet. */
+/**
+ * The timeline background. `arrived`, the playable stretches of a video still arriving in
+ * order, dims every part between them whose bytes have not arrived yet.
+ */
 function timeline(buffered, duration, position, chapters, arrived) {
   if (!(duration > 0) || !Number.isFinite(duration)) return 'var(--border)';
   const percent = value => Math.min(100, Math.max(0, (value * 100) / duration)).toFixed(3) + '%';
@@ -326,10 +329,21 @@ function timeline(buffered, duration, position, chapters, arrived) {
   const notchLayer = notchStops.length
     ? `linear-gradient(to right,transparent 0%,${notchStops.join(',')},transparent 100%),`
     : '';
-  const arrivedLayer =
-    Number.isFinite(arrived) && arrived < duration
-      ? `linear-gradient(to right,transparent 0%,transparent ${percent(arrived)},color-mix(in srgb,var(--bg) 60%,transparent) ${percent(arrived)},color-mix(in srgb,var(--bg) 60%,transparent) 100%),`
-      : '';
+  const dim = 'color-mix(in srgb,var(--background) 60%,transparent)';
+  const gapStops = [];
+  if (Array.isArray(arrived)) {
+    let at = 0;
+    for (const [start, end] of [...arrived, [duration, duration]]) {
+      if (start > at)
+        gapStops.push(
+          `transparent ${percent(at)},${dim} ${percent(at)},${dim} ${percent(start)},transparent ${percent(start)}`,
+        );
+      at = Math.max(at, end);
+    }
+  }
+  const arrivedLayer = gapStops.length
+    ? `linear-gradient(to right,transparent 0%,${gapStops.join(',')},transparent 100%),`
+    : '';
   return `${notchLayer}${arrivedLayer}linear-gradient(to right,var(--primary) 0%,var(--primary) ${progress},transparent ${progress},transparent 100%),linear-gradient(to right,${stops.join(',')})`;
 }
 // Whether HDR pictures go to this viewer as they are. The viewer's HDR choice decides:

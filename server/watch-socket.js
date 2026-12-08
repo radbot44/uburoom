@@ -485,7 +485,9 @@ function watchSockets({
       now,
       mediaVersion: room.mediaVersion,
       streamVersion: viewer.streamVersion,
-      availableAhead: ingest ? Math.max(0, ingest.playableDuration() - watch.position(room, now)) : undefined,
+      availableAhead: ingest
+        ? Math.max(0, ingest.playableUntil(watch.position(room, now)) - watch.position(room, now))
+        : undefined,
     });
     viewer.syncQuality = next;
     client.lastSyncQualityAt = now;

@@ -758,7 +758,8 @@ class RoomUploads {
         await handle.close();
       }
       if (upload.canceled || upload.completing) return;
-      upload.ingest = new IngestTracker({ file: growing, index, now: this.now });
+      // The uploader's browser has the whole file and sends whatever the chunk replies ask for.
+      upload.ingest = new IngestTracker({ file: growing, index, now: this.now, steerable: true });
       arrival.state = 'probing';
       const av1 = this.pipeline.av1;
       const signal = AbortSignal.any([arrival.abort.signal, AbortSignal.timeout(30000)]);
@@ -1037,11 +1038,23 @@ class RoomUploads {
           ?.catch(() => {});
       return {
         ...result,
+        next: this.nextChunk(upload),
         playable: Boolean(upload.playable),
         readyIn: roundedReadyIn,
         ...(upload.playable && upload.liveEntry ? { item: this.publicItem(upload.liveEntry) } : {}),
       };
     });
+  }
+
+  /**
+   * The bytes the uploader sends next, at most one chunk: where a room plays or waits once the
+   * index is known, else on in order. Null once every byte is here.
+   * @returns {{start: number, end: number} | null}
+   */
+  nextChunk(upload) {
+    if (upload.canceled || !upload.growing) return null;
+    const span = upload.ingest?.live ? upload.ingest.nextSpan() : upload.growing.nextGap();
+    return span ? { start: span[0], end: Math.min(span[1], span[0] + this.chunkBytes) } : null;
   }
 
   /** @param {string} roomId @param {string} uploadId @param {any} actor @param {{verifyAuth?: () => Promise<boolean>}} [options] */

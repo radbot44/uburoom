@@ -408,8 +408,24 @@ function createPinnedHlsSession({ roomId, jobId, dir, stem, parsed, now = () => 
     get contiguousBytes() {
       return contiguousUnits;
     },
+    // Segments complete in order, so the units on hand are one stretch from the start.
+    get size() {
+      return parsed.index.demand[parsed.index.demand.length - 1];
+    },
+    get writeEnd() {
+      return contiguousUnits;
+    },
+    get ranges() {
+      return contiguousUnits ? [[0, contiguousUnits]] : [];
+    },
+    coveredEnd(offset) {
+      return offset < contiguousUnits ? contiguousUnits : offset;
+    },
     missingBytesBefore(target) {
       return Math.max(0, target - contiguousUnits);
+    },
+    missingBytesBetween(from, target) {
+      return Math.max(0, target - Math.max(from, contiguousUnits));
     },
     subscribe(fn) {
       listeners.add(fn);

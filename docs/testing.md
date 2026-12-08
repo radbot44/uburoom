@@ -21,6 +21,18 @@ Record date/revision, scope/environment, command/procedure, actual outcome and f
 
 Headed Chrome and Firefox decoded both a trailing-`moov` MP4 and a trailing-`Cues` MKV before their uploads finished on a throttled fixture at about 0.9× media bitrate. The fixture confirmed that the browser sent the tail first and the room kept the same video through completion. The initial MP4 browser run timed out waiting for guest playback. A sequential rerun with the guest tab activated passed. Production integration and hands-on acceptance remain open (C/D).
 
+## Seeking into an arriving upload
+
+**A/B, December 7, Windows, `03efa12` plus uncommitted changes.** `npm test` passed 811 tests with no failures. The new and changed tests in `tests/room-uploads.test.js` cover stretch start bytes from MP4 sync samples and Matroska cues, block-aligned stretches, per-stretch readiness, and the order bytes are asked for. They also check that trailing-index MP4, fast-start MP4 and MKV room uploads seek into a gap, hold there, ask the uploader for that part, release through the readiness gate, then fill the skipped part. `npm run typecheck` and `npm run lint` passed. `npm run smoke:uploads` passed in Chrome.
+
+A one-off script (not committed) seeked a two-viewer room to 0:30 of a 40 s fast-start MP4 arriving at about 1.7× its bitrate. It ran headless in Chrome and in Firefox. Results:
+- The uploader's browser was redirected within one to two chunks.
+- The hold released after 5.8–6.3 s.
+- The streaming viewer decoded from 0:30 7.7–8.1 s after the seek.
+- The upload then filled the skipped part and verified.
+
+Both browsers read the target from its 32 KiB block boundary. That is why stretches start on 64 KiB boundaries; before that, the read waited for the whole upload. The timeline's dimmed parts had never drawn, because the fill referenced an undefined `--bg`. Fixed and checked in both browsers. Real-network and human acceptance remain open (C/D).
+
 ## Upload line, repeats, deletion, local playback and pictures
 
 **A/B, December 7, Windows, uncommitted tree on `72623ac`.** Reviewed the browser upload line (`web/upload-transfers.js`), the shared fingerprint (`shared/upload-index.mjs`), the room withdrawal that deletion shares with a failed upload (`withdrawMedia`, `finishQueueMedia`), upload pictures (`server/local-art.js`) and the local-copy lookup in `web/watch/room.js`. `tests/room-uploads.test.js` covers refusing a repeat when checked, started and sent without a fingerprint; an uploader without playback permission deleting a playing upload, which ends as interrupted with the interstitial and an Auto-play countdown; and deleting the queued next video, which ends the countdown. That test found the countdown never started after any interruption: `finishQueueMedia` now fences it on the room's epoch and the ended version. `npm test`, `npm run format:check`, `npm run lint`, both `tsc` checks, `npm run smoke`, `npm run smoke:uploads` (the uploader plays the file it sent through UbuPlayer while the other viewer streams it) and `npm run smoke:uploads -- --library-only` in Chrome and Firefox passed. A one-off Chrome run, not kept, also showed two files chosen together uploading in turn, a repeat refused as already in the room, a row picture loading and deletion asking first. Owner acceptance (D) is open.

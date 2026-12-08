@@ -4,9 +4,11 @@
 
 const { randomUUID } = require('node:crypto');
 
-// A video still arriving is the same frontier for every viewer, so reaching it is the
-// room's condition, not one viewer's stall: the server holds the shared timeline just
-// before the bytes run out and starts everyone together once the rest should keep up.
+// A video still arriving has the same gaps for every viewer, so reaching one is the room's
+// condition, not one viewer's stall: the server holds the shared timeline just before the
+// bytes run out, or at a seek into a part not here yet, and starts everyone together once the
+// rest should keep up. When the sender can send any part (a room upload), the room says where
+// it plays or waits, and that part comes next.
 
 /** The room holds this many seconds before the last playable moment. */
 const HOLD_MARGIN = 2;
@@ -14,6 +16,8 @@ const HOLD_MARGIN = 2;
 const SEEK_MARGIN = 2;
 /** While the room holds, its published horizon moves once this much more has arrived. */
 const HOLD_REPUBLISH_SECONDS = 3;
+/** A held room's wait estimate is republished once it is off by this much (or a quarter). */
+const READY_REPUBLISH_SECONDS = 5;
 const PROGRESS_REVIEW_MS = 1000;
 
 /**
@@ -32,11 +36,16 @@ module.exports = {
     // The horizon anchor on the room's own clock; it changes only when published. While the
     // room holds, the bytes arrive slower than playback, so clients project no growth at all.
     const anchor = () => {
+      const position = this.position(room);
+      const ready = room.ingestHold ? ingest.readySeconds?.(position) : undefined;
       room.ingestAnchor = {
         at: this.clock.now(),
-        playableSeconds: ingest.playableDuration(),
+        ...ingest.horizon(),
         rate: room.ingestHold ? 0 : ingest.snapshot().rate,
+        steerable: !!ingest.steerable,
+        ...(Number.isFinite(ready) ? { readyIn: Math.ceil(ready) } : {}),
       };
+      watch.anchoredUntil = ingest.playableUntil(position);
     };
     watch.anchor = anchor;
     anchor();
@@ -75,6 +84,7 @@ module.exports = {
   stopIngest(room) {
     const watch = room.ingestWatch;
     if (!watch) return;
+    watch.media.ingest?.want?.(room.roomId);
     clearTimeout(watch.timer);
     clearTimeout(watch.progressTimer);
     for (const stop of watch.stops) stop();
@@ -113,12 +123,21 @@ module.exports = {
       return;
     }
     const position = this.position(room, now);
-    const horizon = ingest.playableDuration();
+    // Where the room plays or waits is the part a steerable sender sends next.
+    ingest.want?.(room.roomId, position);
+    const horizon = ingest.playableUntil(position);
     const duration = room.media.duration || ingest.duration;
     const running = !room.state.paused || room.initialGate;
     if (room.ingestHold) {
+      // A seek while held moves the wait (the room stays paused, so no gate starts).
+      const moved = room.ingestHold.position !== position;
+      room.ingestHold.position = position;
       if (ingest.canPlayFrom(position)) this.releaseIngestHold(room);
-      else if (horizon - (room.ingestAnchor?.playableSeconds ?? 0) >= HOLD_REPUBLISH_SECONDS) {
+      else if (
+        moved ||
+        horizon - (watch.anchoredUntil ?? 0) >= HOLD_REPUBLISH_SECONDS ||
+        readyMoved(room.ingestAnchor, ingest.readySeconds?.(position), now)
+      ) {
         watch.anchor();
         room.revision++;
         this.changed(room);
@@ -145,7 +164,7 @@ module.exports = {
     room.bufferingViewerId = undefined;
     room.readinessTimedOut = false;
     room.readinessStartAt = undefined;
-    room.ingestHold = { since: now };
+    room.ingestHold = { since: now, position: room.position };
     room.ingestWatch?.anchor?.();
     room.revision++;
     this.changed(room);
@@ -167,14 +186,17 @@ module.exports = {
     this.review(room);
   },
   /**
-   * Refuses a seek past the playable part of an arriving video, and resolves play and
-   * pause while the room holds for it. Runs in the mailbox during admission.
+   * Refuses a seek past the arrived part of a video whose sender cannot be sent there, and
+   * resolves play and pause while the room holds for it. A seek into a part a steerable
+   * sender has not sent yet is admitted: the review holds the room there and asks for it.
+   * Runs in the mailbox during admission.
    * @returns {any} a reply, or undefined to admit the command normally
    */
   admitIngest(room, action, args, actor) {
     const ingest = room.media?.ingest;
     if (!ingest?.live) return;
     if (action === 'media.seek.absolute' || action === 'media.seek.relative') {
+      if (ingest.steerable) return;
       const requested = action === 'media.seek.absolute' ? args.seconds : this.position(room) + args.seconds;
       const horizon = ingest.playableDuration();
       if (requested > Math.max(0, horizon - SEEK_MARGIN))
@@ -198,6 +220,15 @@ module.exports = {
     };
   },
 };
+
+/** Whether a held room's published wait estimate is now wrong enough to republish. */
+function readyMoved(anchor, ready, now) {
+  const known = Number.isFinite(ready);
+  if (known !== Number.isFinite(anchor?.readyIn)) return true;
+  if (!known) return false;
+  const projected = anchor.readyIn - (now - anchor.at) / 1000;
+  return Math.abs(projected - ready) >= Math.max(READY_REPUBLISH_SECONDS, ready / 4);
+}
 
 function clock(seconds) {
   const whole = Math.max(0, Math.floor(seconds)),

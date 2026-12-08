@@ -261,18 +261,47 @@ export function mount(host, deps) {
       })
       .catch(error => deps.fail(error.message));
   });
-  /** How far a video still arriving can play now, projected from the room's push-on-change anchor. */
-  function arrivedSeconds() {
+  /**
+   * The stretches of a video still arriving that can play now, projected from the room's
+   * push-on-change anchor: only the one being sent grows, and never into the next.
+   * @returns {[number, number][] | undefined}
+   */
+  function arrivedRanges() {
     const ingest = store.room.state?.ingest,
       duration = store.room.state?.state?.duration;
-    if (!ingest || !(duration > 0)) return undefined;
+    if (!ingest || !(duration > 0) || !Array.isArray(ingest.ranges)) return undefined;
     const elapsed = Math.max(0, deps.time.serverNow() - ingest.at) / 1000;
-    return Math.min(duration, ingest.playableSeconds + elapsed * (ingest.rate || 0));
+    return ingest.ranges.map(([start, end], i) => {
+      if (i !== ingest.growing) return [start, end];
+      const next = ingest.ranges[i + 1]?.[0] ?? duration;
+      return [start, Math.min(next, end + elapsed * (ingest.rate || 0))];
+    });
   }
-  /** Seeks land inside the arrived part, as the server requires. */
+  const arrivedAt = (seconds, ranges) => ranges.some(([start, end]) => seconds >= start && seconds < end);
+  /** How far a video still arriving plays from its start. */
+  const arrivedFromStart = ranges => (ranges[0]?.[0] === 0 ? ranges[0][1] : 0);
+  /**
+   * Seeks land inside the arrived part when the sender cannot be asked for another, as the
+   * server requires. A room upload's sender can: a seek anywhere waits there for it.
+   */
   function seekable(seconds) {
-    const arrived = arrivedSeconds();
-    return arrived === undefined ? seconds : Math.min(seconds, Math.max(0, arrived - 2));
+    const ranges = arrivedRanges();
+    if (!ranges || store.room.state.ingest.steerable) return seconds;
+    return Math.min(seconds, Math.max(0, arrivedFromStart(ranges) - 2));
+  }
+  /** The status line while the whole room waits for the video to arrive. */
+  function holdingStatus(position) {
+    const ingest = store.room.state?.ingest,
+      ranges = arrivedRanges();
+    if (!ingest?.holding || !ranges) return '';
+    const stretch = ranges.find(([start, end]) => position >= start - 0.5 && position <= end + 0.5);
+    if (stretch) return 'Waiting for more of the video to arrive · ' + clock(stretch[1]) + ' here so far';
+    if (!Number.isFinite(ingest.readyIn)) return 'Waiting for this part of the video to arrive';
+    const left = ingest.readyIn - Math.max(0, deps.time.serverNow() - ingest.at) / 1000;
+    return (
+      'Waiting for this part of the video to arrive · ' +
+      (left < 60 ? 'Ready in ~' + Math.max(1, Math.ceil(left)) + ' s' : 'Ready in ~' + Math.round(left / 60) + ' min')
+    );
   }
   function updateTimelineTooltip(event) {
     const tooltip = $('timeline-tooltip');
@@ -282,11 +311,16 @@ export function mount(host, deps) {
     const hoverSec = fraction * store.room.state.state.duration;
     const chapters = store.room.state.chapters || [];
     const chapter = chapters.find(ch => hoverSec >= ch.startTime && hoverSec < ch.endTime);
-    const arrived = arrivedSeconds();
+    const ranges = arrivedRanges();
+    const missing = ranges && !arrivedAt(hoverSec, ranges);
     tooltip.textContent =
       (chapter ? chapter.title + ' · ' : '') +
       clock(hoverSec) +
-      (arrived !== undefined && hoverSec > arrived ? ' · Not here yet (' + clock(arrived) + ' arrived)' : '');
+      (!missing
+        ? ''
+        : store.room.state.ingest.steerable
+          ? ' · Not here yet'
+          : ' · Not here yet (' + clock(arrivedFromStart(ranges)) + ' arrived)');
     tooltip.hidden = false;
     const row = $('timeline-row') || $('timeline').parentElement;
     const rowRect = row.getBoundingClientRect();
@@ -463,13 +497,11 @@ export function mount(host, deps) {
     const buffered = deps.youtube?.isActive() ? deps.youtube.bufferedRanges() : deps.surface.buffered();
     timeline.style.setProperty(
       '--timeline-fill',
-      uburoomPlayback.timeline(buffered, duration, value, store.room.state?.chapters, arrivedSeconds()),
+      uburoomPlayback.timeline(buffered, duration, value, store.room.state?.chapters, arrivedRanges()),
     );
-    // The whole room waits at the end of what has arrived.
+    // The whole room waits at the end of what has arrived, or in a part not here yet.
     const status = $('status'),
-      holding = store.room.state?.ingest?.holding
-        ? 'Waiting for more of the video to arrive · ' + clock(arrivedSeconds() || 0) + ' here so far'
-        : '';
+      holding = holdingStatus(value);
     if (status && (holding || status.dataset.ingest) && status.textContent !== holding) {
       status.textContent = holding;
       if (holding) status.dataset.ingest = '1';

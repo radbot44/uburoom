@@ -115,7 +115,8 @@ function trackSamples(buf, trak, sampleBudget) {
   const stscEntries = buf.readUInt32BE(stsc.body + 4);
   if (stsc.body + 8 + stscEntries * 12 > stsc.end) throw new Error('Invalid stsc');
 
-  const ends = new Float64Array(count);
+  const starts = new Float64Array(count),
+    ends = new Float64Array(count);
   sample = 0;
   for (let e = 0; e < stscEntries && sample < count; e++) {
     const at = stsc.body + 8 + e * 12;
@@ -127,13 +128,29 @@ function trackSamples(buf, trak, sampleBudget) {
     for (let c = firstChunk; c < lastChunk && sample < count; c++) {
       let offset = chunkOffset(c);
       for (let k = 0; k < perChunk && sample < count; k++, sample++) {
+        starts[sample] = offset;
         offset += sizeOf(sample);
         ends[sample] = offset;
       }
     }
   }
   if (sample < count) throw new Error('Sample table is incomplete');
-  return { times, ends, timescale, stbl };
+  return { times, starts, ends, timescale, stbl };
+}
+
+/** The decode times of a track's sync samples, or undefined when every sample is one. */
+function syncTimes(buf, { times, stbl }) {
+  const sync = child(buf, stbl.body, stbl.end, 'stss');
+  if (!sync) return;
+  const count = buf.readUInt32BE(sync.body + 4);
+  if (count > MAX_SAMPLES || sync.body + 8 + count * 4 > sync.end) throw new Error('Invalid stss');
+  const seeks = new Float64Array(count);
+  for (let n = 0; n < count; n++) {
+    const sample = buf.readUInt32BE(sync.body + 8 + n * 4) - 1;
+    if (sample < 0 || sample >= times.length || (n && times[sample] < seeks[n - 1])) throw new Error('Invalid stss');
+    seeks[n] = times[sample];
+  }
+  return seeks;
 }
 
 /** MP4 sync samples with presentation and decode times, including a simple rate-1 edit. */
@@ -200,9 +217,10 @@ function parseMoovIndex(head, movie) {
   const v1 = head.readUInt8(mvhd.body) === 1;
   const timescale = head.readUInt32BE(mvhd.body + (v1 ? 20 : 12));
   const duration = (v1 ? u64(head, mvhd.body + 24) : head.readUInt32BE(mvhd.body + 16)) / timescale;
-  /** @type {{times: Float64Array, ends: Float64Array}[]} */
+  /** @type {{times: Float64Array, starts: Float64Array, ends: Float64Array}[]} */
   const tracks = [];
   let keyframes,
+    seeks,
     total = 0;
   for (const box of boxes(head, start, end)) {
     if (box.type !== 'trak') continue;
@@ -212,17 +230,21 @@ function parseMoovIndex(head, movie) {
     total += samples.times.length;
     const mdia = child(head, box.body, box.end, 'mdia');
     const handler = child(head, mdia.body, mdia.end, 'hdlr');
-    if (!keyframes && handler && head.toString('latin1', handler.body + 8, handler.body + 12) === 'vide')
+    if (!keyframes && handler && head.toString('latin1', handler.body + 8, handler.body + 12) === 'vide') {
       keyframes = mp4Keyframes(head, box, samples, timescale);
+      seeks = syncTimes(head, samples);
+    }
   }
   if (!tracks.length || !(duration > 0)) throw new Error('No samples');
   const order = new Uint32Array(total);
   const times = new Float64Array(total),
+    starts = new Float64Array(total),
     ends = new Float64Array(total);
   let n = 0;
   for (const track of tracks)
     for (let i = 0; i < track.times.length; i++, n++) {
       times[n] = track.times[i];
+      starts[n] = track.starts[i];
       ends[n] = track.ends[i];
       order[n] = n;
     }
@@ -236,7 +258,11 @@ function parseMoovIndex(head, movie) {
     if (furthest > (movie?.size ?? Infinity)) throw new Error('Media sample lies outside the file');
     demand[i] = furthest;
   }
-  return new MoovIndex(duration, sortedTimes, demand, movie?.headerEnd ?? end, keyframes);
+  // Playing from a sample onward needs no byte before the nearest one any later sample starts at.
+  const from = new Float64Array(total);
+  let nearest = Infinity;
+  for (let i = total - 1; i >= 0; i--) from[i] = nearest = Math.min(nearest, starts[order[i]]);
+  return new MoovIndex(duration, sortedTimes, demand, movie?.headerEnd ?? end, keyframes, from, seeks);
 }
 
 /** Matroska cue timestamps and conservative byte demand through each cued cluster. */
@@ -300,19 +326,73 @@ function parseMkvCues(info, tracks, cues, { segment, firstCluster, index }) {
     demand.push(position);
   }
   if (!times.length) throw new Error('No Matroska video cues');
+  // Each cued cluster starts a stretch that ends where the next cued cluster begins.
+  const starts = Float64Array.from(demand);
   demand.shift();
   demand.push(mediaEnd);
-  return new MoovIndex(duration, Float64Array.from(times), Float64Array.from(demand), firstCluster, keyframes);
+  return new MoovIndex(duration, Float64Array.from(times), Float64Array.from(demand), firstCluster, keyframes, starts);
 }
 
+/** The first index whose value is at least `value`. @param {Float64Array} sorted @param {number} value */
+function lowerBound(sorted, value) {
+  let lo = 0,
+    hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** The first index whose value is past `value`. @param {Float64Array} sorted @param {number} value */
+function upperBound(sorted, value) {
+  let lo = 0,
+    hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] <= value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/**
+ * Steps in media time order: playing from step i needs bytes from `starts[i]` on (never
+ * decreasing), and playing through step i needs every byte before `demand[i]`. Playback can
+ * begin only at a seek point: every step when `seeks` is absent, else the times in `seeks`.
+ */
 class MoovIndex {
-  /** @param {number} duration @param {Float64Array} times @param {Float64Array} demand @param {number} headerEnd @param {{pts: number, dts?: number}[]} [keyframes] */
-  constructor(duration, times, demand, headerEnd, keyframes = []) {
+  /**
+   * @param {number} duration @param {Float64Array} times @param {Float64Array} demand @param {number} headerEnd
+   * @param {{pts: number, dts?: number}[]} [keyframes]
+   * @param {Float64Array} [starts] defaults to each step beginning where the one before it ends
+   * @param {Float64Array} [seeks] sorted step times playback can begin at
+   */
+  constructor(duration, times, demand, headerEnd, keyframes = [], starts, seeks) {
     this.duration = duration;
     this.times = times;
     this.demand = demand;
     this.headerEnd = headerEnd;
     this.keyframes = keyframes;
+    this.starts = starts || Float64Array.from(demand, (_, i) => (i ? demand[i - 1] : headerEnd));
+    this.seeks = seeks?.length ? seeks : undefined;
+  }
+  /** The first media byte a player needs to begin at media time t: its seek point's. */
+  startFor(t) {
+    let i;
+    if (this.seeks) i = lowerBound(this.times, this.seeks[Math.max(0, upperBound(this.seeks, t) - 1)]);
+    else i = Math.max(0, upperBound(this.times, t) - 1);
+    return i < this.starts.length ? Math.max(this.headerEnd, this.starts[i]) : this.demand[this.demand.length - 1];
+  }
+  /** The earliest seek point whose bytes all lie at or after `byte`, or undefined. */
+  timeFrom(byte) {
+    const i = lowerBound(this.starts, byte);
+    if (i >= this.starts.length) return;
+    if (!this.seeks) return this.times[i];
+    // Steps sharing a time can start earlier than the one found.
+    for (let k = lowerBound(this.seeks, this.times[i]); k < this.seeks.length; k++)
+      if (this.startFor(this.seeks[k]) >= byte) return this.seeks[k];
   }
   /** Bytes [0, B(t)) a player needs to decode through media time t. */
   bytesFor(t) {
@@ -328,7 +408,10 @@ class MoovIndex {
     }
     return found < 0 ? this.headerEnd : Math.max(this.headerEnd, this.demand[found]);
   }
-  /** The media time playable from bytes [0, bytes): the first sample still missing starts there. */
+  /**
+   * The media time playable through `bytes`: the first sample still missing starts there.
+   * From bytes [0, bytes), or from a seek point whose stretch [startFor(t), bytes) is on disk.
+   */
   secondsFor(bytes) {
     if (bytes < this.headerEnd) return 0;
     const first = this.firstMissing(bytes);

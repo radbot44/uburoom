@@ -1,6 +1,9 @@
 /* Shared browser chunked HTTP upload client for room uploads and writable folder libraries. */
 import { uploadTailStart } from '/shared/upload-index.mjs';
 
+const STEERED_FIRST_CHUNK = 1024 * 1024;
+const STEERED_MIN_CHUNK = 256 * 1024;
+
 export const ACCEPT = '.mp4,.m4v,.mov,.webm,.mkv,.ts,.m2ts,.avi,.mpg,.mpeg,.wmv,video/*';
 
 export function formatBytes(bytes) {
@@ -143,27 +146,33 @@ export function createUploadClient({ getToken, getCsrf }) {
     onStart?.(started);
     const chunkBytes = Math.max(65536, Number(started.chunkBytes) || 8 * 1024 * 1024);
 
-    const tail = started.sparse ? await uploadTailStart(file, signal) : 0;
-    const ranges = tail
-      ? [
-          [tail, file.size],
-          [0, tail],
-        ]
-      : [[0, file.size]];
+    // A sparse upload starts with a trailing index, then goes wherever each reply sends it: a
+    // room seeking into a part not sent yet gets that part next. Its chunks last about two
+    // seconds, so the next instruction is never far off.
+    const steered = !!started.sparse;
+    const tail = steered ? await uploadTailStart(file, signal) : 0;
+    let span = { start: tail, end: file.size };
+    let size = steered ? Math.min(chunkBytes, STEERED_FIRST_CHUNK) : chunkBytes;
     let sent = 0;
-    for (const [start, stop] of ranges) {
-      for (let offset = start; offset < stop;) {
-        const end = Math.min(offset + chunkBytes, stop);
-        const chunk = file.slice(offset, end);
-        const chunkResult = await sendChunk(chunkUrl(uploadId, offset), chunk, {
-          signal,
-          onProgress: loaded => onProgress?.(sent + loaded, file.size),
-        });
-        sent += chunk.size;
-        offset = end;
-        onProgress?.(sent, file.size);
-        onChunk?.(chunkResult);
+    while (span && span.start < span.end) {
+      const offset = span.start;
+      const end = Math.min(span.end, offset + size);
+      const chunk = file.slice(offset, end);
+      const began = performance.now();
+      const chunkResult = await sendChunk(chunkUrl(uploadId, offset), chunk, {
+        signal,
+        onProgress: loaded => onProgress?.(sent + loaded, file.size),
+      });
+      sent += chunk.size;
+      onProgress?.(sent, file.size);
+      onChunk?.(chunkResult);
+      if (steered) {
+        const perSecond = (chunk.size * 1000) / Math.max(1, performance.now() - began);
+        size = Math.min(chunkBytes, Math.max(STEERED_MIN_CHUNK, Math.floor((perSecond * 2) / 65536) * 65536));
       }
+      if (chunkResult && 'next' in chunkResult) span = chunkResult.next;
+      else if (end < span.end) span = { start: end, end: span.end };
+      else span = tail && offset >= tail ? { start: 0, end: tail } : null;
     }
 
     if (signal?.aborted) throw Object.assign(new Error('Upload cancelled.'), { name: 'AbortError' });

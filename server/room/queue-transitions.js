@@ -434,8 +434,12 @@ module.exports = {
         Number.isFinite(Number(args.position)) && Number(args.position) > 0
           ? Math.min(Number(args.position), prepared.duration)
           : 0;
-      // A video still arriving starts where its bytes already are.
-      const playable = prepared.ingest?.live ? Math.max(0, prepared.ingest.playableDuration() - 2) : Infinity;
+      // A video still arriving starts where its bytes already are, unless its sender can be
+      // asked for the part at the start position: then the room waits there for it.
+      const playable =
+        prepared.ingest?.live && !prepared.ingest.steerable
+          ? Math.max(0, prepared.ingest.playableDuration() - 2)
+          : Infinity;
       if (startPosition > playable) startPosition = 0;
       // Drop the outgoing media before room.media names the new source.
       this.dropMedia(room);

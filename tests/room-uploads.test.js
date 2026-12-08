@@ -1715,6 +1715,61 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   assert.equal(tracker.canPlayFrom(0), true);
 });
 
+test('progressive ingest: a stretch in the middle plays from its own seek point and the writer goes where a room waits', t => {
+  const { GrowingFile } = require('../server/growing-file');
+  const { parseMoovIndex } = require('../server/container-index');
+  const { IngestTracker } = require('../server/ingest');
+  const bytes = longSampleBytes('faststart');
+  const index = parseMoovIndex(bytes);
+  // Keyframes every two seconds: playing from 13 s begins at the one at 12 s.
+  assert.equal(index.startFor(13), index.startFor(12));
+  assert.ok(index.startFor(12) > index.startFor(10) && index.startFor(10) > index.headerEnd);
+  assert.ok(Math.abs(index.timeFrom(index.startFor(12)) - 12) < 0.2);
+  assert.ok(Math.abs(index.timeFrom(index.startFor(12) + 1) - 14) < 0.2);
+
+  let now = 0;
+  const file = new GrowingFile({ path: 'unread', size: bytes.length });
+  const tracker = new IngestTracker({ file, index, now: () => now, steerable: true });
+  t.after(() => tracker.close());
+  file.noteWrite(0, index.bytesFor(4));
+  const head = tracker.playableDuration();
+  assert.ok(head >= 3 && head < 6, `head ${head}`);
+  assert.equal(tracker.nextSpan()?.[0], file.coveredEnd(0), 'with no room waiting the writer goes on in order');
+
+  tracker.want('room', 15);
+  const from = tracker.stretchStart(15);
+  // Browsers read whole 32 KiB blocks: the stretch starts at the block boundary before the seek point.
+  assert.ok(from % 65536 === 0 && from <= index.startFor(15) && index.startFor(15) - from < 65536);
+  assert.equal(tracker.playableUntil(15), 15, 'nothing plays where nothing has arrived');
+  assert.deepEqual(tracker.nextSpan(), [from, bytes.length]);
+  assert.equal(tracker.readySeconds(15), Infinity, 'no estimate before a rate is known');
+
+  const until = index.bytesFor(20);
+  for (let n = 1; n <= 5; n++) {
+    now += 1000;
+    file.noteWrite(file.coveredEnd(from), Math.round(from + ((until - from) * n) / 5));
+  }
+  assert.ok(tracker.playableUntil(15) >= 19, `stretch to ${tracker.playableUntil(15)}`);
+  assert.equal(tracker.playableDuration(), head, 'the start is unchanged');
+  const { ranges, growing } = tracker.horizon();
+  assert.equal(ranges.length, 2, JSON.stringify(ranges));
+  assert.ok(Math.abs(ranges[1][0] - 14) < 0.2 && growing === 1, JSON.stringify(ranges));
+  assert.equal(tracker.canPlayFrom(15), false, 'eight seconds are not here yet');
+  assert.ok(Number.isFinite(tracker.readySeconds(15)), 'the writer is filling this stretch');
+  assert.equal(tracker.readySeconds(2), Infinity, 'nor the start, while the writer is elsewhere');
+  assert.equal(tracker.nextSpan()?.[0], file.coveredEnd(from), 'the stretch keeps growing');
+
+  // Once the waited-for stretch reaches the end, the earliest gap fills.
+  tracker.want('room');
+  now += 1000;
+  file.noteWrite(file.coveredEnd(from), bytes.length);
+  assert.deepEqual(tracker.nextSpan(), [file.coveredEnd(0), from]);
+  assert.equal(tracker.canPlayFrom(15), true);
+  file.noteWrite(file.coveredEnd(0), from);
+  assert.equal(tracker.nextSpan(), undefined);
+  assert.deepEqual(tracker.playableRanges(), [[0, index.duration]]);
+});
+
 test('sparse uploads reject overlap and cannot finalize a file with a gap', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-overlapping-upload-'));
   const store = new RoomUploads({ config: { enabled: true, directory }, pipeline: { av1: { ffprobe: 'unused' } } });
@@ -1752,11 +1807,11 @@ function longSampleBytes(format) {
         '-f',
         'lavfi',
         '-i',
-        'testsrc2=size=160x90:rate=24:duration=24',
+        'testsrc2=size=160x90:rate=24:duration=40',
         '-f',
         'lavfi',
         '-i',
-        'sine=frequency=440:sample_rate=48000:duration=24',
+        'sine=frequency=440:sample_rate=48000:duration=40',
         '-c:v',
         'libx264',
         '-preset',
@@ -1816,7 +1871,7 @@ for (const [format, ending] of [
     const listed = () => queue.list(roomId).items.find(entry => entry.id === job.queueEntryId);
     assert.ok(queue.updateUpload(roomId, job.queueEntryId, 'uploading', { progress: 1, readyIn: 90 }));
     assert.equal(listed().uploadReadyIn, 90);
-    const step = Math.ceil(media.length / 12); // two media seconds per wall second
+    const step = Math.ceil(media.length / 20); // two media seconds per wall second
     let sent = 0;
     const putRange = (start, end) =>
       fx.httpRequest('PUT', `${base}/${job.uploadId}/chunk?offset=${start}`, {
@@ -1837,10 +1892,20 @@ for (const [format, ending] of [
       assert.equal(tail.json.receivedBytes, media.length - stop);
       assert.equal((await putRange(stop - 1, stop + 1)).status, 409);
     }
+    let reply;
     const put = async end => {
       const res = await putRange(sent, end);
       assert.equal(res.status, 200, JSON.stringify(res.json));
+      reply = res.json;
       sent = end;
+      clock += 1000;
+    };
+    // Sends one step of what the last reply asked for, as the browser does.
+    const follow = async (size = step) => {
+      const { start, end } = reply.next;
+      const res = await putRange(start, Math.min(end, start + size));
+      assert.equal(res.status, 200, JSON.stringify(res.json));
+      reply = res.json;
       clock += 1000;
     };
     const until = async (check, what) => {
@@ -1868,12 +1933,9 @@ for (const [format, ending] of [
     assert.equal(queue.current(roomId).uploadState, 'arriving');
     assert.ok(room.media.ingest.live);
     const horizon = room.media.ingest.playableDuration();
-    assert.ok(horizon > 2 && horizon < 24, `horizon ${horizon}`);
-    assert.equal(room.ingestAnchor.playableSeconds, room.media.ingest.playableDuration());
-    // Seeking past the arrived part is refused; finishing the video stays available.
-    const refused = await command('media.seek.absolute', { seconds: 23 });
-    assert.equal(refused.value?.status, 'unavailable', JSON.stringify(refused));
-    assert.match(refused.value.message, /still arriving; it can play up to/);
+    assert.ok(horizon > 2 && horizon < 40, `horizon ${horizon}`);
+    assert.deepEqual(room.ingestAnchor.ranges[0], [0, horizon]);
+    assert.equal(room.ingestAnchor.steerable, true);
     assert.equal((await command('media.seek.absolute', { seconds: 1 })).type, 'ack');
 
     // Reaching the frontier holds the whole room, not one viewer.
@@ -1891,16 +1953,36 @@ for (const [format, ending] of [
     const heldAnchor = room.ingestAnchor;
     await put(Math.min(stop, sent + step));
     await put(Math.min(stop, sent + step));
-    await until(() => room.ingestAnchor.playableSeconds > heldAnchor.playableSeconds, 'the held horizon never moved');
+    await until(() => room.ingestAnchor.ranges[0][1] > heldAnchor.ranges[0][1], 'the held horizon never moved');
     assert.ok(room.ingestHold);
     assert.equal(room.ingestAnchor.rate, 0);
-    assert.ok(room.ingestAnchor.playableSeconds > heldAnchor.playableSeconds);
-    assert.ok(room.ingestAnchor.playableSeconds <= room.media.ingest.playableDuration());
+    assert.ok(room.ingestAnchor.ranges[0][1] <= room.media.ingest.playableDuration());
 
     if (ending === 'complete') {
-      while (sent < stop) await put(Math.min(stop, sent + step));
-      await until(() => !room.ingestHold, 'the hold did not release once the rest arrived');
+      // Seeking into a part not sent yet moves the wait there and asks the uploader for it.
+      const target = 30;
+      assert.equal(room.media.ingest.playableUntil(target), target, 'the target has not arrived');
+      assert.ok(
+        room.media.ingest.stretchStart(target) > room.media.ingest.file.coveredEnd(0) + 65536,
+        `the target lies past a gap (playable to ${room.media.ingest.playableDuration()})`,
+      );
+      assert.equal((await command('media.seek.absolute', { seconds: target })).type, 'ack');
+      assert.ok(room.ingestHold, 'the room waits at the target');
+      assert.ok(Math.abs(room.position - target) < 0.01);
+      // The reply to the chunk already on its way says where to go.
+      await follow(1);
+      // The in-order upload may already have reached a little past the target's seek point.
+      assert.ok(reply.next.start >= room.media.ingest.stretchStart(target));
+      assert.equal(reply.next.start, room.media.ingest.stretchEnd(target), 'the next chunk is where the room waits');
+      while (reply.next.start >= room.media.ingest.stretchStart(target)) await follow();
+      await until(() => !room.ingestHold, 'the hold did not release once the target arrived');
       assert.equal(room.initialGate, true, 'release starts everyone together through the readiness gate');
+      assert.ok(Math.abs(room.position - target) < 0.01, 'the room plays from where it waited');
+      assert.ok(sent < room.media.ingest.stretchStart(target), 'the part before the target is still missing');
+      assert.ok(room.ingestAnchor.ranges.length >= 2, JSON.stringify(room.ingestAnchor.ranges));
+      // With the target's stretch complete, the earliest gap fills in.
+      assert.equal(reply.next.start, room.media.ingest.file.coveredEnd(0));
+      while (reply.next) await follow();
       const completed = await post('/' + job.uploadId + '/complete', {});
       assert.equal(completed.status, 200, JSON.stringify(completed.json));
       await until(() => room.ingestAnchor === undefined, 'the finished upload still reports a horizon');

@@ -120,11 +120,16 @@ function pairedIngest(video, audio, duration) {
       return video.file.error || audio.file.error;
     },
     playableDuration: () => Math.min(duration, video.playableDuration(), audio.playableDuration()),
+    playableUntil: seconds => Math.min(duration, video.playableUntil(seconds), audio.playableUntil(seconds)),
     canPlayFrom: seconds => video.canPlayFrom(seconds) && audio.canPlayFrom(seconds),
+    // Both tracks download in order, so what can play is one stretch from the start.
+    horizon() {
+      const end = this.playableDuration();
+      return { ranges: end > 0 ? [[0, end]] : [], growing: end > 0 && end < duration && this.live ? 0 : -1 };
+    },
     snapshot() {
-      const playableSeconds = this.playableDuration();
       const rate = Math.min(...[video, audio].filter(track => track.live).map(track => track.snapshot().rate));
-      return { at: Date.now(), playableSeconds, rate: Number.isFinite(rate) ? rate : 0 };
+      return { at: Date.now(), ...this.horizon(), rate: Number.isFinite(rate) ? rate : 0 };
     },
     subscribe(listener) {
       const stops = [video.subscribe(listener), audio.subscribe(listener)];

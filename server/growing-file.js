@@ -3,6 +3,12 @@
 const fsp = require('node:fs/promises');
 
 const PIECE = 256 * 1024;
+/**
+ * Browsers fetch media in 32 KiB-aligned blocks (Chrome's multibuffer, Firefox's media cache),
+ * so a read for a byte waits for the whole block around it. Bytes sent for playback from
+ * some point start at a boundary of this size.
+ */
+const READ_BLOCK = 64 * 1024;
 
 /**
  * One file on disk that is still being written, read by any number of
@@ -23,6 +29,10 @@ class GrowingFile {
     /** @type {[number, number][]} Sorted, coalesced half-open ranges written to disk. */
     this.ranges = [];
     this.writtenBytes = 0;
+    /** Where the latest write ended: the writer continues from here unless sent elsewhere. */
+    this.writeEnd = 0;
+    /** Readers need whole blocks of this size. */
+    this.readBlock = READ_BLOCK;
     this.live = true;
     /** @type {Error | null} */
     this.error = null;
@@ -61,12 +71,36 @@ class GrowingFile {
   }
 
   missingBytesBefore(end) {
-    let missing = end;
-    for (const [start, stop] of this.ranges) {
+    return this.missingBytesBetween(0, end);
+  }
+
+  /** Bytes in [from, end) not on disk yet. */
+  missingBytesBetween(from, end) {
+    let missing = Math.max(0, end - from);
+    for (let i = this.firstRangeAfter(from); i < this.ranges.length; i++) {
+      const [start, stop] = this.ranges[i];
       if (start >= end) break;
-      missing -= Math.min(stop, end) - start;
+      missing -= Math.max(0, Math.min(stop, end) - Math.max(start, from));
     }
     return missing;
+  }
+
+  /**
+   * The first gap at or after `offset`, as a half-open byte range, or undefined when none is left.
+   * @param {number} offset @returns {[number, number] | undefined}
+   */
+  gapAt(offset) {
+    const start = this.coveredEnd(offset);
+    return start < this.size ? [start, this.nextWrittenByte(start)] : undefined;
+  }
+
+  /**
+   * Where a writer with no other instruction goes next: on from its last write, then back to
+   * the earliest gap. A file sent from its start, or from its tail then its start, stays in order.
+   * @returns {[number, number] | undefined}
+   */
+  nextGap() {
+    return this.gapAt(this.writeEnd) || this.gapAt(0);
   }
 
   /** Records a newly written range; the writer must exclude overlap. */
@@ -80,6 +114,7 @@ class GrowingFile {
       right ? this.ranges[index][1] : end,
     ]);
     this.writtenBytes += end - start;
+    this.writeEnd = end;
     this.wake();
   }
 
