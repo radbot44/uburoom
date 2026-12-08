@@ -76,11 +76,8 @@ function createHubPorts({
     },
     adminEligible: actor => RoomPolicy.administrator(registry, config, actor.userId, access.raw()),
     refreshAdmin: async actor => {
-      // Trusted roles decide who may turn on guests and who may schedule events.
-      const roles = [
-        ...(config.roomAdministrators?.discordRoles || []),
-        ...(config.trustedMembers?.discordRoles || []),
-      ];
+      // Admin roles also decide who may turn on guests and who may schedule events.
+      const roles = config.roomAdministrators?.discordRoles || [];
       const discordId = registry
         .identities(actor.userId)
         .find(identity => identity.provider === 'discord' && identity.verified)?.subject;
@@ -114,7 +111,7 @@ function createHubPorts({
       !registry.isGuest(actor.userId) &&
       RoomPolicy.tierAtLeast(
         RoomPolicy.serverTier(registry, config, actor.userId, access.raw()),
-        config.events?.schedulers || 'trusted',
+        config.events?.schedulers || 'admins',
       ),
     // Someone who entered with the server password counts as a member here; a room invite's guest doesn't.
     canCreateRooms: actor =>

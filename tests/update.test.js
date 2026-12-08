@@ -104,6 +104,27 @@ test('an update turns single room settings into the default room settings, once'
   assert.equal(planUpdate(fixture.file).updated, updated, 'a second run changes nothing');
 });
 
+test('an update removes the trusted tier, moves what named it to admins and says who lost it', async t => {
+  const fixture = await populated(t, 6771);
+  const yaml = fs.readFileSync(fixture.file, 'utf8');
+  fs.writeFileSync(
+    fixture.file,
+    yaml +
+      "  trusted_plex_ids: ['202']\n  trusted_discord_ids: []\nevents:\n  schedulers: 'trusted'\nguests:\n  issuers: trusted\n",
+  );
+  const { updated, notes } = planUpdate(fixture.file);
+  assert.doesNotMatch(updated.replace(/^#.*$/gm, ''), /trusted_(?!proxies)|: '?trusted/);
+  assert.match(updated, /schedulers: 'admins'/);
+  assert.match(updated, /issuers: admins/);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /trusted_plex_ids: 202/);
+  assert.match(updated, /# The update removed the trusted tier.*202/, 'the config keeps a record');
+  fs.writeFileSync(fixture.file, updated);
+  const again = planUpdate(fixture.file);
+  assert.equal(again.updated, updated, 'a second run changes nothing');
+  assert.deepEqual(again.notes, []);
+});
+
 test('explicit update migrates populated schema 20 and activates only after listening', async t => {
   const port = 0;
   // Load config using a valid port and then verify the real process using its readiness IPC.

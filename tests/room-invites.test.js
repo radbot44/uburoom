@@ -109,21 +109,20 @@ test('guests are always viewers, never hosts, and are excluded from host search 
   assert.equal(Policy.role(f.store.get(room.id), invitee), 'host');
 });
 
-test('server tiers rank operator, admins, trusted and members from verified identities only', t => {
+test('server tiers rank operator, admins and members from verified identities only', t => {
   const registry = new Accounts(undefined, credentialVault());
   t.after(() => registry.close());
   const config = {
     ownerId: '',
     serverOperator: { identities: [{ provider: 'plex', subject: '1' }] },
-    ...Policy.configuration({ admin_plex_ids: ['2'], trusted_plex_ids: ['3'] }),
+    ...Policy.configuration({ admin_plex_ids: ['2'] }),
   };
   const tier = subject => Policy.serverTier(registry, config, registry.resolve('plex', subject, 'P' + subject).id);
-  assert.deepEqual(['1', '2', '3', '4'].map(tier), ['operator', 'admins', 'trusted', 'members']);
+  assert.deepEqual(['1', '2', '3', '4'].map(tier), ['operator', 'admins', 'members', 'members']);
   const assigned = registry.resolve('plex', '5', 'Unverified', false).id;
-  config.trustedMembers.plex.push('5');
   assert.equal(Policy.serverTier(registry, config, assigned), 'members', 'an unverified assignment grants nothing');
-  assert.equal(Policy.tierAtLeast('trusted', 'trusted'), true);
-  assert.equal(Policy.tierAtLeast('members', 'trusted'), false);
+  assert.equal(Policy.tierAtLeast('admins', 'admins'), true);
+  assert.equal(Policy.tierAtLeast('members', 'admins'), false);
 });
 
 test('merged accounts transfer room invites/hosts/blocks and revokeInvite cleans pre-existing merged invite rows', async t => {

@@ -13,7 +13,7 @@ const FAILURE_WINDOW_MS = 15 * 60000,
   USERNAME_FAILURES = 5,
   ADDRESS_FAILURES = 20;
 const WRONG = 'Wrong username or password';
-const LINK_UNUSABLE = 'This link has expired or was already used. Ask the server operator for a new one.';
+const LINK_UNUSABLE = 'This link has expired or was already used. Ask the server owner for a new one.';
 const LIMITED = 'Too many sign-in attempts; try again later';
 
 /**

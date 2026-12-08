@@ -57,7 +57,7 @@ const refused = () => {
  *   guestsEnabled: () => boolean,
  *   canAllowGuests: (record: any, actor: Actor) => boolean,
  *   canScheduleEvents: (actor: Actor) => boolean,
- *   serverTier: (actor: Actor) => 'operator'|'admins'|'trusted'|'members',
+ *   serverTier: (actor: Actor) => 'operator'|'admins'|'members',
  *   endGuestSessions: (roomId: string, userIds?: string[]) => Promise<string[]>,
  *   mediaFor: (actor: Actor, serverId?: string) => Promise<any>,
  *   configuredRoomLeader: () => any,

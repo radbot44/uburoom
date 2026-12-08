@@ -22,6 +22,7 @@ try {
         schema: plan.version,
         databaseChanges: plan.pending.length,
         configChanges: plan.original !== plan.updated,
+        notes: plan.notes,
       };
       break;
     }

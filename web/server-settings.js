@@ -878,9 +878,8 @@ function mount({ request, trigger, getCsrf }) {
   );
   const guestsHint = node('p', invitePanel, 'Guests only see the room they were invited to.', 'hint');
   const TIER_OPTIONS = [
-    ['operator', 'Operator only'],
-    ['admins', 'Admins and operator'],
-    ['trusted', 'Trusted members and above'],
+    ['operator', 'Owner only'],
+    ['admins', 'Admins and owner'],
     ['members', 'Any admitted member'],
   ];
   const guestIssuersGrid = node('div', invitePanel, null, 'server-access-subgroup');
@@ -1076,7 +1075,7 @@ function mount({ request, trigger, getCsrf }) {
   const operatorLockoutWarning = node(
     'p',
     panels.access,
-    'Warning: none of the selected sign-in methods match your server operator account. After restart, you could lose access to Server settings unless another operator identity can sign in.',
+    'Warning: none of the selected sign-in methods match your server owner account. After restart, you could lose access to Server settings unless another operator identity can sign in.',
     'server-source-problem server-access-warning',
   );
   operatorLockoutWarning.id = 'server-access-lockout-warning';

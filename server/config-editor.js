@@ -101,7 +101,7 @@ function editableSettings(config) {
     'access.password': !!config.accessPolicy.password,
     'guests.enabled': !!config.guests.enabled,
     'guests.issuers': config.guests?.issuers || 'admins',
-    'events.schedulers': config.events?.schedulers || 'trusted',
+    'events.schedulers': config.events?.schedulers || 'admins',
     'discord.excluded_guild_ids': config.discordExcludedGuildIds,
     'discord.guild_defaults': structuredClone(config.discordGuildDefaults || {}),
     'directory.expose_discord_members': config.directory.discord,

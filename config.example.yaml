@@ -30,10 +30,10 @@ sources: []
 #    name: Uploads
 #    directory: '' # Blank uses <data_directory>/uploads. Reserve this path for one installation.
 #    max_total_gb: 20 # GiB across saved files and active uploads.
-#    files: {enabled: true, allow: trusted, max_file_mb: 4096} # Limit in MiB.
+#    files: {enabled: true, allow: admins, max_file_mb: 4096} # Limit in MiB.
 #    room: {enabled: true, expire_hours: 24}
-#    library: {enabled: true, allow: trusted, delete_policy: uploader_or_admin}
-#    web_links: {enabled: false, allow: trusted, max_item_mb: 1024, max_duration_minutes: 60, allowed_urls: [], blocked_urls: []}
+#    library: {enabled: true, allow: admins, delete_policy: uploader_or_admin}
+#    web_links: {enabled: false, allow: admins, max_item_mb: 1024, max_duration_minutes: 60, allowed_urls: [], blocked_urls: []}
 #  - id: 'living-room'
 #    type: 'plex'
 #    name: '' # Optional; blank uses the name the server reports.
@@ -111,7 +111,7 @@ sources: []
 #        parse_names: false
 #        upload:
 #          enabled: true
-#          allow: 'trusted' # operator | admins | trusted | members
+#          allow: 'admins' # operator | admins | members
 #          max_file_mb: 2048 # Maximum single file size in MiB (1-65536). Default 2 GiB.
 #          max_folder_gb: 50 # Folder storage ceiling in GiB (0.1-10000). Default 50 GiB.
 #          delete_policy: 'uploader_or_admin' # uploader_or_admin | admins_only
@@ -259,18 +259,10 @@ rooms:
   admin_plex_ids: []
   admin_discord_role_ids: []
 
-  # Trusted members sit between admins and everyone else. Same kind of exact identities/IDs.
-  # Trusted grants no Admin mode, room rights, entry or Plex access by itself;
-  # today it only matters for guests.issuers below.
-  trusted_identities: []
-  trusted_discord_ids: []
-  trusted_plex_ids: []
-  trusted_discord_role_ids: []
-
   # The default room always exists and never closes. People land in it unless someone
   # is watching in another room. Off means the lobby is the front door.
   default_room: true
-  # Who can make more rooms: members, trusted, admins, operator or nobody.
+  # Who can make more rooms: members, admins, operator or nobody.
   # Nobody means one shared room and one queue, and it also applies in Admin mode.
   # default_room: false with creators: nobody is refused, since there would be no room.
   creators: 'members'
@@ -288,7 +280,7 @@ guests:
   enabled: false # Allow rooms to turn on guests at all.
   default_allow: true # Newly created rooms allow guests by default when guests are enabled.
   # Lowest server tier that may turn on guests in a room they host:
-  # operator | admins | trusted | members. Higher tiers are included.
+  # operator | admins | members. Higher tiers are included.
   issuers: 'admins'
   # true: every guest must sign in with Discord or Plex (their name is verified).
   require_sign_in: false
@@ -298,10 +290,10 @@ guests:
 # Scheduled watch nights belong to a room and show in the lobby. Posting one to
 # Discord is optional and needs the bot's Create Events permission.
 events:
-  # Lowest server tier that may schedule: operator | admins | trusted | members.
+  # Lowest server tier that may schedule: operator | admins | members.
   # Higher tiers are included. Changing an existing room's events also needs
   # hosting that room.
-  schedulers: 'trusted'
+  schedulers: 'admins'
 
 # Host-only temporary room file uploads over HTTP (private to that room, auto-expire,
 # never added to the global library). Needs FFprobe to verify uploaded videos. Off by default.

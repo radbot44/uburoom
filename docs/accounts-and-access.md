@@ -171,9 +171,9 @@ Product reporting architecture in `server/sources/plex/reporting.js` decouples l
 
 Configuration options for invites and guests are in [self-hosting](self-hosting.md#room-invites-and-guests).
 
-### Server tiers and trusted members
+### Server tiers
 
-Server-wide standing is organized into four tiers: operator > admins > trusted > members (`RoomPolicy.serverTier`). Admins are configured via `rooms.admin_identities` (`'discord:<id>'`, `'plex:<id>'`, `'local:<subject>'`, `'jellyfin:<server id>:<user id>'`) as well as `rooms.admin_discord_ids`, `rooms.admin_plex_ids`, and `rooms.admin_discord_role_ids`. The trusted tier sits between admins and members, configured via `rooms.trusted_identities`, `rooms.trusted_discord_ids`, `rooms.trusted_plex_ids`, and `rooms.trusted_discord_role_ids`. Both match only verified identities and trusted grants no Admin mode, room rights or server admission; it counts toward the thresholds for allowing guests (`guests.issuers`) and scheduling watch nights (`events.schedulers`). The default room's leader is `rooms.default_room_leader`, otherwise `operator.identities`, the Discord owner or the first Plex source's token owner.
+Server-wide standing is organized into three tiers: operator > admins > members (`RoomPolicy.serverTier`). Admins are configured via `rooms.admin_identities` (`'discord:<id>'`, `'plex:<id>'`, `'local:<subject>'`, `'jellyfin:<server id>:<user id>'`) as well as `rooms.admin_discord_ids`, `rooms.admin_plex_ids`, and `rooms.admin_discord_role_ids`. Tiers set who may allow guests (`guests.issuers`), schedule watch nights (`events.schedulers`), create rooms (`rooms.creators`) and use uploads. The default room's leader is `rooms.default_room_leader`, otherwise `operator.identities`, the Discord owner or the first Plex source's token owner. People see the operator as the server's owner, and a room's creator as Host (creator); configuration keeps its names.
 
 ### Room invite architecture
 

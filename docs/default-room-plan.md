@@ -1,6 +1,6 @@
 # Default room plan
 
-Approved December 8, 2026. Phases 1 to 7 are built on the `default-room` branch and not released; the naming cleanup in phase 8 is still to come.
+Approved December 8, 2026. All phases are built on the `default-room` branch and not released.
 ## Why
 
 Rooms do two jobs: hosting several watch parties at once, which is rare, and keeping saved queues, such as one for a show. Neither should stand between someone and watching a video. Other watch-party products have no room concept, and people opening uburoom shouldn't have to learn one first.
@@ -20,7 +20,7 @@ Two settings describe every server, `rooms.default_room` and `rooms.creators`:
 | Off | Members | The lobby is the front door |
 | Off | Nobody | Refused at startup: no room, and no way to make one |
 
-Creation takes the same tier names as other server settings, `members`, `trusted`, `admins` and `operator`, plus `nobody`, which also applies in Admin mode.
+Creation takes the same tier names as other server settings, `members`, `admins` and `operator`, plus `nobody`, which also applies in Admin mode.
 
 New installations use On and Members. Both settings live in Server settings and apply after a restart.
 
@@ -50,7 +50,7 @@ It never freezes or hides. When the last person leaves, the video pauses and kee
 
 Room settings lead with one choice, **Who can control playback? Everyone / Hosts**, with the full permission table under Advanced. Everyone means playback and queue control, including for guests when guests are allowed, but not kicking or settings. The default room starts on Everyone. Present viewers take over live control while the room leader is away, and the leader gets it back on return.
 
-A later phase simplifies the named groups. Server tiers and room roles stay separate in the code, because who can get in, who runs a room and who runs the server are different questions. What changes is how many names people have to learn.
+Server tiers and room roles stay separate in the code, because who can get in, who runs a room and who runs the server are different questions. People meet fewer names: Owner, Admin and Member for the server, and Host (creator), Host and Viewer for a room. The trusted tier is gone.
 
 ## Other approved behavior
 

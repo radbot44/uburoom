@@ -107,7 +107,7 @@ export function mount(host, deps) {
         ? 'Some viewers need more time. Choose how to continue.'
         : 'Waiting for the host to choose how to continue.';
     if (store.room.state?.waitingForHost && store.room.state.mediaId)
-      readyStatus = 'Playback is paused until a room leader or host joins.';
+      readyStatus = 'Playback is paused until a host joins.';
     if ($('ready-status').textContent !== readyStatus) $('ready-status').textContent = readyStatus;
     $('room-recovery').hidden = !store.room.state?.recovery;
     const serverNow = deps.time.serverNow();

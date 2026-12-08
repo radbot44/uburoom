@@ -844,7 +844,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       node(
         'p',
         box,
-        'This may remove a server operator’s last sign-in after restart. Before removing it, sign in another way in a private window and confirm Server settings opens. If you lose access, restore the saved configuration backup on the host and restart.',
+        'This may remove a server owner’s last sign-in after restart. Before removing it, sign in another way in a private window and confirm Server settings opens. If you lose access, restore the saved configuration backup on the host and restart.',
       );
     node(
       'p',

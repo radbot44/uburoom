@@ -36,7 +36,6 @@ function configuration(rooms) {
       viewer: permissionList(rooms.viewer_permissions, DEFAULTS.viewer),
     }),
     roomAdministrators: members(rooms, 'admin'),
-    trustedMembers: members(rooms, 'trusted'),
   };
 }
 
@@ -99,7 +98,7 @@ function listed(identities, list, access) {
 }
 
 const NONE = Object.freeze({ discord: [], plex: [], discordRoles: [], identities: [] });
-const TIERS = Object.freeze(['members', 'trusted', 'admins', 'operator']);
+const TIERS = Object.freeze(['members', 'admins', 'operator']);
 
 // Provider identities and role membership must come from the server registry and
 // current guild access, never actor fields supplied in a command body.
@@ -112,17 +111,16 @@ function administrator(registry, config, userId, access) {
   return listed(identities, config.roomAdministrators || NONE, access);
 }
 
-// Server-wide standing: operator > admins > trusted > members. Admins include the
+// Server-wide standing: operator > admins > members. Admins include the
 // Discord owner. Unverified guests have no verified identities, so they are
 // members at most; callers decide whether guests may act at all.
-/** @param {InstanceType<typeof import('./accounts').Accounts>} registry @returns {'operator'|'admins'|'trusted'|'members'} */
+/** @param {InstanceType<typeof import('./accounts').Accounts>} registry @returns {'operator'|'admins'|'members'} */
 function serverTier(registry, config, userId, access) {
   const account = registry.canonical(userId);
   if (!account) return 'members';
   if (require('./operator-policy').isServerOperator(registry, config, account.id)) return 'operator';
   if (administrator(registry, config, account.id, access)) return 'admins';
-  const identities = registry.identities(account.id).filter(identity => identity.verified);
-  return listed(identities, config.trustedMembers || NONE, access) ? 'trusted' : 'members';
+  return 'members';
 }
 
 function tierAtLeast(tier, minimum) {

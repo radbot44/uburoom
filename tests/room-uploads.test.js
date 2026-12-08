@@ -276,7 +276,7 @@ async function createFixture(t, { uploads = {}, uploadsNow, managed } = {}) {
 }
 
 test('managed room uploads are tier-gated, room-scoped and promoted without changing media identity or quota', async t => {
-  const fx = await createFixture(t, { managed: { files: { allow: 'members' }, library: { allow: 'trusted' } } });
+  const fx = await createFixture(t, { managed: { files: { allow: 'members' }, library: { allow: 'admins' } } });
   const host = await fx.login('host');
   const member = await fx.login('guest2');
   const client = await fx.connectWs(host);
@@ -658,7 +658,7 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
 });
 
 test('a repeat upload is refused, and deleting one ends it in the room whatever the uploader may do there', async t => {
-  const fx = await createFixture(t, { managed: { files: { allow: 'members' }, library: { allow: 'trusted' } } });
+  const fx = await createFixture(t, { managed: { files: { allow: 'members' }, library: { allow: 'admins' } } });
   const host = await fx.login('host');
   const member = await fx.login('guest2');
   const hostWs = await fx.connectWs(host);
@@ -1101,7 +1101,7 @@ test('managed uploads refuse room guests even when files.allow is members and st
     ffprobePath: ffprobe,
     guests: { enabled: true, requireSignIn: false, maxPerRoom: 10, sessionHours: 1 },
     sources: validateSources(
-      [{ id: 'uploads', type: 'uploads', files: { allow: 'members' }, library: { allow: 'trusted' } }],
+      [{ id: 'uploads', type: 'uploads', files: { allow: 'members' }, library: { allow: 'admins' } }],
       {
         base: tmpDir,
         platform: process.platform,
@@ -1428,7 +1428,7 @@ async function createLibraryUploadFixture(t) {
               parse_names: true,
               upload: {
                 enabled: true,
-                allow: 'trusted',
+                allow: 'admins',
                 max_file_mb: 10,
                 max_folder_gb: 1,
                 delete_policy: 'admins_only',
@@ -1441,7 +1441,7 @@ async function createLibraryUploadFixture(t) {
           id: 'uploads',
           name: 'Saved videos',
           files: { allow: 'members', max_file_mb: 10 },
-          library: { allow: 'trusted' },
+          library: { allow: 'admins' },
         },
       ],
       { base: tmpDir, platform: process.platform, dataDirectory: path.join(tmpDir, 'data') },
@@ -1537,7 +1537,7 @@ test('folder uploads are retired while an attributed file keeps its original med
     assert.equal(details.id, id);
     assert.equal(details.title, 'Existing attribution');
     assert.equal(details.uploaded, true);
-    await assert.rejects(provider.root.uploads.deleteItem(id, { userId: viewer.userId }, 'trusted'), { status: 403 });
+    await assert.rejects(provider.root.uploads.deleteItem(id, { userId: viewer.userId }, 'members'), { status: 403 });
     await assert.rejects(
       provider.root.uploads.deleteItem(
         token('vault', path.basename(fx.manualFile)),

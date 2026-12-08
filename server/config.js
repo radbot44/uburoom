@@ -48,10 +48,6 @@ const KEYS = [
   'rooms.admin_discord_ids',
   'rooms.admin_plex_ids',
   'rooms.admin_discord_role_ids',
-  'rooms.trusted_identities',
-  'rooms.trusted_discord_ids',
-  'rooms.trusted_plex_ids',
-  'rooms.trusted_discord_role_ids',
   'rooms.default_room',
   'rooms.creators',
   'rooms.pause_on_buffering',
@@ -159,6 +155,8 @@ function normalizeConfig(
           throw new Error(
             name + ' was replaced by rooms.default_room and rooms.creators. Run the update, which rewrites it for you.',
           );
+        if (name.startsWith('rooms.trusted_'))
+          throw new Error(name + ' was removed with the trusted tier. Run the update, which rewrites it for you.');
         if (!KEYS.some(known => known.startsWith(name + '.')))
           throw new Error('Unknown setting in ' + section + '; check config.example.yaml');
         object(node[key], 'Configuration section');
@@ -362,9 +360,6 @@ function normalizeConfig(
   const adminIdentities = (list('rooms.admin_identities') || []).map(entry =>
     parseIdentity(entry, 'rooms.admin_identities'),
   );
-  const trustedIdentities = (list('rooms.trusted_identities') || []).map(entry =>
-    parseIdentity(entry, 'rooms.trusted_identities'),
-  );
   config.defaultRoom = boolean('rooms.default_room', true);
   // `nobody` is absolute, even in Admin mode.
   config.roomCreators = choice('rooms.creators', 'members', [...Policy.TIERS, 'nobody']);
@@ -549,7 +544,6 @@ function normalizeConfig(
   };
   Object.assign(config, Policy.configuration(value.rooms || {}));
   config.roomAdministrators = { ...config.roomAdministrators, identities: adminIdentities };
-  config.trustedMembers = { ...config.trustedMembers, identities: trustedIdentities };
   const whole = (key, fallback, min, max) => {
     const selected = value.guests?.[key] ?? fallback;
     if (!Number.isSafeInteger(selected) || selected < min || selected > max)
@@ -564,7 +558,7 @@ function normalizeConfig(
     maxPerRoom: whole('max_per_room', 10, 1, 50),
     sessionHours: whole('session_hours', 24, 1, 720),
   };
-  config.events = { schedulers: choice('events.schedulers', 'trusted', Policy.TIERS) };
+  config.events = { schedulers: choice('events.schedulers', 'admins', Policy.TIERS) };
   const uploadInt = (key, fallback, min, max) => {
     const selected = value.uploads?.[key] ?? fallback;
     if (!Number.isSafeInteger(selected) || selected < min || selected > max)

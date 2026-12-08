@@ -368,7 +368,7 @@ class RoomStore {
    */
   addHostWithin(room, userId) {
     const target = this.account(userId);
-    if (target === room.creatorId) throw error('The room leader is already a host');
+    if (target === room.creatorId) throw error('The room’s creator is already a host');
     if (room.guests.includes(target)) throw error('Guests cannot be hosts', 403);
     for (const ident of this.registry.identities(target))
       repositories(this.db).rooms.deleteRoomHostGrantsByRoomIdProviderSubject(room.id, ident.provider, ident.subject);
@@ -535,7 +535,7 @@ class RoomStore {
         case 'host.leave':
         case 'host.remove': {
           const target = change.action === 'host.leave' ? userId : this.account(change.userId);
-          if (target === room.creatorId) throw error('Transfer room leadership before removing the room leader');
+          if (target === room.creatorId) throw error('Transfer the room before removing its creator');
           clearPendingForUser(target);
           for (const entry of repositories(this.db).rooms.listHosts(id)) {
             if (this.account(entry.userId) === target)
@@ -546,7 +546,7 @@ class RoomStore {
         case 'creator.transfer': {
           const target = this.account(change.userId);
           if (target === room.creatorId || !room.hosts.includes(target))
-            throw error('Transfer room leadership to another assigned host');
+            throw error('Transfer the room to another assigned host');
           clearPendingForUser(target);
           repositories(this.db).rooms.insertRoomHosts(id, room.creatorId);
           for (const entry of repositories(this.db).rooms.listHosts(id)) {

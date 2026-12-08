@@ -1390,25 +1390,12 @@ function checkGuestPasses(config) {
   const checks = [];
   const guests = config.guests;
   if (!guests?.enabled) return checks;
-  const trusted = config.trustedMembers || { discord: [], plex: [], discordRoles: [], identities: [] };
-  const anyTrusted =
-    trusted.discord.length + trusted.plex.length + trusted.discordRoles.length + (trusted.identities?.length || 0) > 0;
   checks.push({
     category: 'Access',
     name: 'Guests',
     status: 'pass',
     message: `Guests allowed (${guests.defaultAllow !== false ? 'on' : 'off'} by default in new rooms); hosts at ${guests.issuers} tier and above can change them, up to ${guests.maxPerRoom} per room for ${guests.sessionHours} hours each`,
   });
-  if (guests.issuers === 'trusted' && !anyTrusted)
-    checks.push({
-      category: 'Access',
-      name: 'Guest issuers',
-      status: 'warn',
-      message:
-        'guests.issuers is trusted but no trusted members are listed, so only admins and the operator can turn on guests.',
-      remediation:
-        'Add rooms.trusted_identities, rooms.trusted_discord_ids, rooms.trusted_plex_ids or rooms.trusted_discord_role_ids.',
-    });
   return checks;
 }
 
@@ -1442,14 +1429,7 @@ function checkAccess(config) {
 }
 
 function checkEvents(config) {
-  const minimum = config.events?.schedulers || 'trusted';
-  const trusted = config.trustedMembers || { discord: [], plex: [], discordRoles: [], identities: [] };
-  const anyTrusted =
-    trusted.discord.length + trusted.plex.length + trusted.discordRoles.length + (trusted.identities?.length || 0) > 0;
-  const who =
-    minimum === 'trusted' && !anyTrusted
-      ? 'admins and the operator (no trusted members are listed)'
-      : `${minimum} tier and above`;
+  const who = (config.events?.schedulers || 'admins') + ' tier and above';
   return [
     {
       category: 'Access',

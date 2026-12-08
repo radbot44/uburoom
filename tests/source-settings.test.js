@@ -465,7 +465,7 @@ test('Uploads web_links settings validate quota, round-trip, and reorder sources
   // Reject web_links.max_item_mb larger than max_total_gb when enabled
   const badQuota = await f.step(flow, 'configure', {
     max_total_gb: 1,
-    web_links: { enabled: true, allow: 'trusted', max_item_mb: 2048, max_duration_minutes: 30 },
+    web_links: { enabled: true, allow: 'admins', max_item_mb: 2048, max_duration_minutes: 30 },
   });
   assert.equal(badQuota.status, 400);
 
@@ -509,7 +509,7 @@ test('Uploads web_links settings validate quota, round-trip, and reorder sources
     settings: {
       web_links: {
         enabled: false,
-        allow: 'trusted',
+        allow: 'admins',
         max_item_mb: 1024,
         max_duration_minutes: 60,
         allowed_urls: [],

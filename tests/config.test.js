@@ -26,7 +26,6 @@ test('example YAML is usable, private inputs are absent and defaults preserve ex
   assert.deepEqual(config.roomPermissions, Policy.policy());
   assert.equal(config.pauseOnBuffering, false);
   assert.deepEqual(config.roomAdministrators, { discord: [], plex: [], discordRoles: [], identities: [] });
-  assert.deepEqual(config.trustedMembers, { discord: [], plex: [], discordRoles: [], identities: [] });
   assert.deepEqual(config.serverOperator, { identities: [] });
   assert.deepEqual(
     [config.accessPolicy.discordServer, config.accessPolicy.sourceMembers, config.accessPolicy.password],
@@ -256,7 +255,6 @@ test('malformed YAML and unsupported structures never echo secret source text', 
       creators: 'nobody',
       default_room_leader: 'local:alice',
       admin_identities: ['local:alice', 'jellyfin:' + 'a'.repeat(32) + ':' + 'b'.repeat(32)],
-      trusted_identities: ['discord:100000000000000002'],
     },
   });
   assert.deepEqual(identityLeader.defaultRoomLeader, { provider: 'local', subject: 'alice' });
@@ -271,7 +269,6 @@ test('malformed YAML and unsupported structures never echo secret source text', 
     { provider: 'local', subject: 'alice' },
     { provider: 'jellyfin:' + 'a'.repeat(32), subject: 'b'.repeat(32) },
   ]);
-  assert.deepEqual(identityLeader.trustedMembers.identities, [{ provider: 'discord', subject: '100000000000000002' }]);
 });
 
 test('access: entry rules are checked, and each sign-in method is offered only for a rule that needs it', () => {

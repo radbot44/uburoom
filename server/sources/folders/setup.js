@@ -13,7 +13,7 @@ const MAX_FOLDERS = 500,
   MAX_LIBRARIES = 32,
   MAX_PATHS = 16;
 const DELETE_POLICIES = ['uploader_or_admin', 'admins_only'];
-const UPLOAD_DEFAULTS = { allow: 'trusted', maxFileMb: 2048, maxFolderGb: 50, deletePolicy: 'uploader_or_admin' };
+const UPLOAD_DEFAULTS = { allow: 'admins', maxFileMb: 2048, maxFolderGb: 50, deletePolicy: 'uploader_or_admin' };
 const VIDEO_EXTS = new Set(['.mkv', '.mp4', '.m4v', '.webm', '.mov', '.avi', '.ts', '.m2ts', '.mpg', '.mpeg', '.wmv']);
 const fail = (message, status = 400) => Object.assign(new Error(message), { status, expose: true });
 

@@ -76,13 +76,13 @@ function validate(settings, { id, base, dataDirectory }) {
     maxTotalBytes: Math.floor(maxTotalGb * GIB),
     files: {
       enabled: filesEnabled,
-      allow: choice(files.allow, 'trusted', TIERS, 'files.allow'),
+      allow: choice(files.allow, 'admins', TIERS, 'files.allow'),
       maxFileBytes: maxFileMb * MIB,
     },
     room: { enabled: choice(room.enabled, true, [true, false], 'room.enabled'), expireHours },
     library: {
       enabled: choice(library.enabled, true, [true, false], 'library.enabled'),
-      allow: choice(library.allow, 'trusted', TIERS, 'library.allow'),
+      allow: choice(library.allow, 'admins', TIERS, 'library.allow'),
       deletePolicy: choice(
         library.delete_policy,
         'uploader_or_admin',
@@ -92,7 +92,7 @@ function validate(settings, { id, base, dataDirectory }) {
     },
     webLinks: {
       enabled: webLinksEnabled,
-      allow: choice(webLinks.allow, 'trusted', TIERS, 'web_links.allow'),
+      allow: choice(webLinks.allow, 'admins', TIERS, 'web_links.allow'),
       maxItemBytes: maxItemMb * MIB,
       maxDurationMinutes,
       allowedUrls,

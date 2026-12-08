@@ -359,7 +359,8 @@ function migrateInPlace(file) {
   const { backup } = state('prepare', config);
   state('arm', config);
   process.stdout.write(
-    `Migrated (database changes: ${plan.databaseChanges}, settings changed: ${plan.configChanges}). ` +
+    (plan.notes || []).map(note => note + '\n').join('') +
+      `Migrated (database changes: ${plan.databaseChanges}, settings changed: ${plan.configChanges}). ` +
       `A recovery copy is in ${backup}.\n` +
       'Start uburoom as usual; its first start finishes the update. ' +
       'If it cannot start, run: node scripts/update-host.js migrate-recover\n',

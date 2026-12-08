@@ -13,7 +13,7 @@ const UPLOAD_KEYS = ['enabled', 'allow', 'max_file_mb', 'max_folder_gb', 'delete
 const DELETE_POLICIES = Object.freeze(['uploader_or_admin', 'admins_only']);
 const UPLOAD_DEFAULTS = Object.freeze({
   enabled: true,
-  allow: 'trusted',
+  allow: 'admins',
   maxFileMb: 2048,
   maxFolderGb: 50,
   deletePolicy: 'uploader_or_admin',

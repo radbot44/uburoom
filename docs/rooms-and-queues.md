@@ -25,14 +25,14 @@ Enable **Keep room when empty** if you want to keep returning to it. A scheduled
 
 The room creator chooses who hosts and which controls viewers can use. By default viewers can play or pause. Hosts also get ordinary playback and queue controls. Guests always have viewer permissions, even in a room with **All hosts** enabled.
 
-- **Add hosts** lets an assigned host appoint another host. It's off by default. The leader or an active administrator can remove a host, and an assigned host can step down. Stepping down can cost you access to a closed or private room.
-- **All hosts** lets admitted members in the room use host controls. Only the room leader can switch it on or off. Turning it off restores the individual assignments. Assign a host explicitly if they need to reopen the room later.
+- **Add hosts** lets an assigned host appoint another host. It's off by default. The room’s creator or an active administrator can remove a host, and an assigned host can step down. Stepping down can cost you access to a closed or private room.
+- **All hosts** lets admitted members in the room use host controls. Only the room’s creator can switch it on or off. Turning it off restores the individual assignments. Assign a host explicitly if they need to reopen the room later.
 - **Admin mode** lets a server administrator manage a room while the mode is active. The creator still owns the room. The creator can transfer ownership to an assigned host, except on a single-room server.
 - **Continue without host** lets playback continue after the last host leaves. Viewers keep their existing controls.
 
 ### Removing viewers
 
-A host with permission to remove viewers can disconnect someone from the room across all their tabs. Only the leader or an active administrator can remove another host. Nobody can remove the leader or use this control on themselves.
+A host with permission to remove viewers can disconnect someone from the room across all their tabs. Only the room’s creator or an active administrator can remove another host. Nobody can remove the leader or use this control on themselves.
 
 | Person removed | What happens next |
 | --- | --- |

@@ -204,13 +204,13 @@ test(
   async t => {
     const f = await fixture(t, true, {
       shareChannelId: '100000000000000050',
-      events: { schedulers: 'trusted' },
-      trustedMembers: { discord: ['100000000000000002'], plex: [], discordRoles: [] },
+      events: { schedulers: 'admins' },
+      roomAdministrators: { discord: ['100000000000000002'], plex: [], discordRoles: [] },
     });
     const remote = require('./helpers/discord-channel').discordChannel(f.config);
     remote.attach(f.app.hub);
     f.roleUsers.delete(f.subjects.guest2);
-    const trusted = await f.login('guest'),
+    const scheduler = await f.login('guest'),
       member = await f.login('guest2');
     const at = hours => new Date(Date.now() + hours * 3600000).toISOString().slice(0, 16);
     const night = (extra = {}) => ({
@@ -232,7 +232,7 @@ test(
       before = rooms();
     assert.equal(
       (
-        await trusted.call('/api/watch/events', {
+        await scheduler.call('/api/watch/events', {
           room: 'new',
           requestId: randomUUID(),
           ...night({ startLocal: at(-1) }),
@@ -242,7 +242,7 @@ test(
     );
     assert.equal(rooms(), before, 'a rejected form leaves no room behind');
     const created = (
-      await trusted.call('/api/watch/events', { room: 'new', requestId: randomUUID(), discord: false, ...night() })
+      await scheduler.call('/api/watch/events', { room: 'new', requestId: randomUUID(), discord: false, ...night() })
     ).body;
     assert.equal(created.status, 'applied');
     assert.equal(remote.events.size, 0, 'posting to Discord is optional');
@@ -256,7 +256,7 @@ test(
     assert.equal(listed.length, 1);
     assert.equal(listed[0].canManage, false);
     assert.equal(listed[0].invite, undefined);
-    await trusted.call('/api/watch/rooms/' + created.roomId + '/settings', {
+    await scheduler.call('/api/watch/rooms/' + created.roomId + '/settings', {
       revision: record.revision,
       change: { action: 'visibility', visibility: 'private' },
     });
@@ -265,12 +265,12 @@ test(
       0,
       'private room events are hidden from people outside the room',
     );
-    const mine = (await trusted.call('/api/watch/events')).body.events[0];
+    const mine = (await scheduler.call('/api/watch/events')).body.events[0];
     assert.equal(mine.canEdit, true);
     assert.ok(mine.invite.endsWith(record.inviteCode));
     assert.equal(
       (
-        await trusted.call('/api/watch/rooms/' + created.roomId + '/events', {
+        await scheduler.call('/api/watch/rooms/' + created.roomId + '/events', {
           action: 'room.event.edit',
           ...night({ title: 'Double feature', discord: true }),
           eventKey: mine.key,

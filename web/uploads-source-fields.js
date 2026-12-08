@@ -2,9 +2,8 @@
 
 const tiers = [
   ['members', 'Members'],
-  ['trusted', 'Trusted'],
   ['admins', 'Admins'],
-  ['operator', 'Operator'],
+  ['operator', 'Owner'],
 ];
 
 export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'server-settings-field', inputClass = '') {
@@ -57,7 +56,7 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     required: true,
   });
   const files = checkbox('Allow file uploads', settings.files?.enabled ?? true);
-  const fileTier = select('Who can upload files', tiers, settings.files?.allow || 'trusted');
+  const fileTier = select('Who can upload files', tiers, settings.files?.allow || 'admins');
   const size = input('Max file size (MiB)', 'number', settings.files?.max_file_mb ?? 4096, {
     min: '1',
     max: '65536',
@@ -70,7 +69,7 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     max: '720',
     required: true,
   });
-  const saveTier = select('Who can save videos', tiers, settings.library?.allow || 'trusted');
+  const saveTier = select('Who can save videos', tiers, settings.library?.allow || 'admins');
   const deletion = select(
     'Who can delete saved videos',
     [
@@ -80,7 +79,7 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     settings.library?.delete_policy || 'uploader_or_admin',
   );
   const webEnabled = checkbox('Allow public web video links', settings.web_links?.enabled ?? false);
-  const webTier = select('Who can fetch web links', tiers, settings.web_links?.allow || 'trusted');
+  const webTier = select('Who can fetch web links', tiers, settings.web_links?.allow || 'admins');
   const webSize = input('Max web item size (MiB)', 'number', settings.web_links?.max_item_mb ?? 1024, {
     min: '1',
     max: '65536',

@@ -135,7 +135,7 @@ class WatchRooms {
           room.recovery = recovery;
           if (recovery.night) room.night = recovery.night;
           room.hostId = record.creatorId;
-          room.hostName = this.registry.canonical(record.creatorId)?.name || 'Room leader';
+          room.hostName = this.registry.canonical(record.creatorId)?.name || 'Host';
           room.initialGate = !!room.media;
           if (room.media) this.watch.beginReadiness(room);
         } finally {
@@ -592,7 +592,7 @@ class WatchRooms {
       if (change?.action === 'keepEmpty') throw failure('The default room is always kept', 403);
       if (change?.action === 'visibility') throw failure('The default room is always public', 403);
       if (change?.action === 'creator.transfer')
-        throw failure('The default room’s leader is set in server configuration', 403);
+        throw failure('The default room’s creator is set in server configuration', 403);
       if (change?.action === 'delete') throw failure('The default room can be reset but not deleted', 403);
       if (change?.action === 'reset') return this.resetDefaultRoom(id, actor, revision, current);
     }
@@ -937,7 +937,7 @@ class WatchRooms {
     this.watch.create(actor, record.visibility, record);
     const room = this.watch.rooms.get(id);
     room.hostId = record.creatorId;
-    room.hostName = leader?.signedInAt ? leader.name : 'Room leader';
+    room.hostName = leader?.signedInAt ? leader.name : 'Host';
     room.recovery = this.recoveries.get(id);
     if (record.bookmark) {
       const saved = record.bookmark;

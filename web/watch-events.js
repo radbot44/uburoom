@@ -497,7 +497,7 @@ function mount({ request }) {
         name.textContent = person.name;
         const caption = document.createElement('small');
         caption.className = 'hint';
-        caption.textContent = person.caption + (chosen ? ' · Added' : person.assigned ? ' · Already the leader' : '');
+        caption.textContent = person.caption + (chosen ? ' · Added' : person.assigned ? ' · Already a host' : '');
         button.append(name, caption);
         button.addEventListener('click', () => {
           if (draftHosts.length >= MAX_DRAFT_HOSTS) {

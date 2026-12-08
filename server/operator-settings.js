@@ -36,7 +36,7 @@ function runningSettings(config, { canRestart = Boolean(process.send) } = {}) {
         guildDefaults: structuredClone(config.discordGuildDefaults || {}),
       },
       events: {
-        schedulers: config.events?.schedulers || 'trusted',
+        schedulers: config.events?.schedulers || 'admins',
       },
       guests: {
         issuers: config.guests?.issuers || 'admins',

@@ -741,7 +741,7 @@ async function main() {
         );
         assert.equal(
           await run(text('#room-visibility-details')),
-          'The leader, assigned hosts, and invited viewers can join.',
+          'Hosts and invited viewers can join.',
           label + ': private helper text',
         );
       };

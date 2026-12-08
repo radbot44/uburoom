@@ -35,7 +35,7 @@ const descriptions = {
   announce: 'Show a stage banner announcement to everyone in the room.',
   runPolls: 'Start and close room polls for viewers to vote on.',
   allHosts:
-    'Everyone admitted uses host permissions, except guests. Only the leader can change this; explicit host assignments are kept.',
+    'Everyone admitted uses host permissions, except guests. Only the room’s creator can change this; explicit host assignments are kept.',
 };
 function presetPolicy(name) {
   return preset(PRESET_NAMES.includes(name) ? name : 'host-control');
@@ -274,7 +274,7 @@ function mount({
     let header = card.querySelector('.telemetry-card-header');
     let closeBtn = header?.querySelector('.telemetry-card-close');
     const roleGlyph = person.role === 'creator' ? 'creator' : person.role === 'host' ? 'host' : 'user';
-    const roleLabel = person.role === 'creator' ? 'Leader' : person.role === 'host' ? 'Host' : 'Viewer';
+    const roleLabel = person.role === 'creator' ? 'Host (creator)' : person.role === 'host' ? 'Host' : 'Viewer';
     if (!header || header.dataset.roleGlyph !== roleGlyph) {
       card.replaceChildren();
       header = node('div', card, undefined, 'telemetry-card-header');
@@ -652,7 +652,7 @@ function mount({
       (await confirm(
         'Make ' +
           name +
-          ' a host? You cannot remove their host role afterward. Only the room leader or an administrator can remove it.',
+          ' a host? You cannot remove their host role afterward. Only the room’s creator or an administrator can remove it.',
       ))
     );
   }
@@ -902,7 +902,7 @@ function mount({
 
         const roleName =
           person.role === 'creator'
-            ? 'Room Leader'
+            ? 'Host (creator)'
             : person.role === 'host'
               ? 'Host'
               : person.guest
@@ -970,7 +970,7 @@ function mount({
 
         if (refs.username.textContent !== person.name) refs.username.textContent = person.name;
         if (refs.roleSmall) {
-          const smallText = person.role === 'creator' ? 'Room leader' : roleName;
+          const smallText = person.role === 'creator' ? 'Host (creator)' : roleName;
           if (refs.roleSmall.textContent !== smallText) refs.roleSmall.textContent = smallText;
         }
         const wantedCheck = answer === 'ready' || answer === 'hold' ? answer : null;
@@ -1683,7 +1683,7 @@ function mount({
     const shownVisibility = visibilityDraft ?? value.visibility;
     $('room-visibility-details').textContent =
       shownVisibility === 'private'
-        ? 'The leader, assigned hosts, and invited viewers can join.'
+        ? 'Hosts and invited viewers can join.'
         : 'Eligible viewers can find and join this room.';
     updateFieldActions();
     if ($('room-rename').value !== renameDraft) $('room-rename').value = renameDraft;
@@ -1713,7 +1713,7 @@ function mount({
           const btn = node('button', transferGroup, person.name, 'group-button');
           btn.type = 'button';
           btn.dataset.value = person.id;
-          btn.title = 'Transfer room leadership to ' + person.name;
+          btn.title = 'Transfer this room to ' + person.name;
           btn.addEventListener('click', () => {
             $('room-transfer-target').value = person.id;
             for (const b of transferGroup.querySelectorAll('button'))
@@ -1777,7 +1777,7 @@ function mount({
     permissionControls.get('allHosts')?.update({
       checked: !!value.permissions.allHosts,
       disabled: busy || !value.canSetAllHosts,
-      reason: busy ? 'Saving…' : !value.canSetAllHosts ? 'Only the room leader can change this' : '',
+      reason: busy ? 'Saving…' : !value.canSetAllHosts ? 'Only the room’s creator can change this' : '',
     });
     for (const key of Object.keys(labels)) {
       for (const role of ['host', 'viewer']) {
@@ -1790,16 +1790,16 @@ function mount({
           reason: busy
             ? 'Saving…'
             : restricted
-              ? 'Room management is restricted to the leader and authorized hosts'
+              ? 'Room management is restricted to authorized hosts'
               : !value.capabilities.managePermissions
-                ? 'Only the room leader or an active administrator can edit permissions'
+                ? 'Only the room’s creator or an active administrator can edit permissions'
                 : '',
         });
       }
     }
     $('room-close-row').hidden = !value.hasLiveRoom || !!value.defaultRoom;
     $('room-delete-description').textContent = value.defaultRoom
-      ? 'Clears playback, queue, and history and restores room defaults. The room and fixed leader remain.'
+      ? 'Clears playback, queue, and history and restores room defaults. The room and its creator remain.'
       : 'Permanently deletes this room and its saved history.';
     $('room-settings-close-live').disabled = busy || !value.capabilities.closeRoom;
     $('room-settings-delete').disabled = busy || !value.capabilities.deleteRoom;
@@ -2150,7 +2150,7 @@ function mount({
 
   $('room-transfer').addEventListener('click', async () => {
     const userId = $('room-transfer-target').value;
-    if (await confirm('Transfer room leadership to this host? You will remain a host.'))
+    if (await confirm('Transfer this room to this host? You will remain a host.'))
       await edit({ action: 'creator.transfer', userId });
   });
   $('room-permission-preset').addEventListener('change', () => {
@@ -2189,7 +2189,7 @@ function mount({
     if (
       await confirm(
         single
-          ? 'Reset this room? Playback, queue and room history will be cleared and permissions reset to server defaults. Accounts and fixed leadership are preserved.'
+          ? 'Reset this room? Playback, queue and room history will be cleared and permissions reset to server defaults. Accounts and its creator are preserved.'
           : 'Permanently delete this room? This cannot be undone.',
         { destructive: true },
       )

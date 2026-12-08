@@ -38,6 +38,42 @@ const configMigrations = [
     doc.deleteIn(['rooms', 'single_room_leader_plex_id']);
     return true;
   },
+  // The trusted tier is gone. Settings that named it move up to admins, which is what they meant for anyone
+  // not listed as trusted. People who were listed lose that standing, so the update says who they were.
+  (doc, notes) => {
+    let changed = false;
+    const raise = path => {
+      const node = doc.getIn(path, true);
+      if (node?.value !== 'trusted') return;
+      node.value = 'admins';
+      changed = true;
+    };
+    for (const path of [
+      ['guests', 'issuers'],
+      ['events', 'schedulers'],
+      ['rooms', 'creators'],
+    ])
+      raise(path);
+    const sources = doc.get('sources');
+    for (let index = 0; index < (sources?.items?.length || 0); index++)
+      for (const area of ['files', 'library', 'web_links', 'upload']) raise(['sources', index, area, 'allow']);
+    const listed = [];
+    for (const key of ['trusted_identities', 'trusted_discord_ids', 'trusted_plex_ids', 'trusted_discord_role_ids']) {
+      const value = doc.getIn(['rooms', key]);
+      if (value === undefined) continue;
+      const entries = YAML.isCollection(value) ? value.toJSON() : [value];
+      if (entries.length) listed.push(key + ': ' + entries.join(', '));
+      doc.deleteIn(['rooms', key]);
+      changed = true;
+    }
+    if (listed.length) {
+      const note =
+        'The update removed the trusted tier. These people no longer have that standing: ' + listed.join('; ');
+      notes.push(note + '. Add any who should keep it to the matching rooms.admin_ setting.');
+      doc.commentBefore = [doc.commentBefore, ' ' + note].filter(Boolean).join('\n');
+    }
+    return changed;
+  },
 ];
 
 function syncDirectory(directory) {
@@ -108,7 +144,8 @@ function planUpdate(configFile) {
   const original = fs.readFileSync(configFile, 'utf8');
   // Only the migrated file is checked: this version doesn't know the settings it replaces.
   const doc = YAML.parseDocument(original);
-  const changed = configMigrations.map(migrate => migrate(doc)).includes(true);
+  const notes = [];
+  const changed = configMigrations.map(migrate => migrate(doc, notes)).includes(true);
   const updated = changed ? String(doc).replaceAll('\n', original.includes('\r\n') ? '\r\n' : '\n') : original;
   const storage = source => JSON.stringify(parseConfig(source).storage ?? null);
   if (storage(updated) !== storage(original))
@@ -119,7 +156,7 @@ function planUpdate(configFile) {
   const key = fs.readFileSync(config.credentialKeyFile);
   const vault = credentialVault(key);
   inspect(config.accountFile, db => authenticateDatabaseEnvelopes(db, vault));
-  return { config, original, updated, key, pending, version };
+  return { config, original, updated, key, pending, version, notes };
 }
 
 function pendingUpdate(configFile) {
