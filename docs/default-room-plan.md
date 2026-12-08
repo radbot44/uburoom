@@ -38,7 +38,7 @@ An active room is one with viewers that the person is allowed to see.
 
 - **Leave** is always available. It takes you out of the room without closing it, and you can keep browsing Media.
 - **Being removed** works the same way, plus a notification that stays until dismissed. Removed people can come back.
-- **Out of a room** shows Rejoin when there is a default room to return to, otherwise the lobby.
+- **Out of the default room** shows Rejoin. **Out of any other room** shows the lobby, which lists the default room.
 - **Arriving or reloading** always puts you back in by the landing rule. Having left isn't remembered across reloads, because remembering it would bring back a flash of the wrong screen.
 - **A room that won't open** says so on the stage and offers Try again.
 

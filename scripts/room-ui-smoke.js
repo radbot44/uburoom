@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
-const { startFixtureServer, openPage, navigatePage, dom, act } = require('./lib/ui-fixture');
+const { startFixtureServer, openPage, navigatePage, dom } = require('./lib/ui-fixture');
 const { checkActivityHistory } = require('./lib/activity-history');
 
 const { shown, hidden, text, hasText, enabled, attr, isOpen, count } = dom;
@@ -1355,12 +1355,28 @@ async function defaultRoomEntry(name) {
     await until(inRoom, 'Rejoin goes back in');
     await navigatePage(browser, page, config.publicUrl + '/');
     await until(inRoom, 'Reloading goes back in');
+    // Someone else signing in to this tab within a minute doesn't inherit its place in the room.
+    await navigatePage(browser, page, config.publicUrl + '/?demo=guest2');
+    await until(inRoom + ' && ' + hasText('#identity', 'guest2'), 'Switching accounts in one tab goes back in');
+
+    // Being removed is the same screen as leaving, with a notification that stays.
+    const other = await openPage(browser, config.publicUrl + '/?demo=host');
+    await browser.until(other, text('#viewers') + '.includes("2 viewers")', 'Host joins the default room');
+    const removed = app.registry.identity('discord', subjects.guest2).userId;
+    await browser.evaluate(other, 'execute({action:"room.kick",args:{userId:' + JSON.stringify(removed) + '}});true');
+    // A background tab holds a dismissed notification until it is in front.
+    await browser.activate(page);
+    await until(
+      shown('#empty-rejoin') + ' && ' + text('#empty-title') + '==="You were removed from the room"',
+      'Removal offers Rejoin',
+    );
+    await until('!!document.querySelector("[data-toast=room-removed]")', 'Removal notification');
+    await run(pressId('empty-rejoin'));
+    await until(inRoom + ' && !document.querySelector("[data-toast=room-removed]")', 'Rejoin after removal');
 
     const id = app.watch.roomState.defaultId;
-    // Leave waits out a command still settling from the reload, so it can take more than one press.
-    await until(act.pressUntil('#close-room', shown('#empty-rejoin')), 'Left before someone starts another room');
-    const other = await openPage(browser, config.publicUrl + '/?demo=host');
-    await browser.until(other, 'location.pathname==="/room/room"', 'Second person arrives');
+    await run(pressId('close-room'));
+    await until(shown('#empty-rejoin'), 'Left before someone starts another room');
     const userId = app.registry.identity('discord', subjects.host).userId;
     const club = await app.watch.roomState.create({ userId, name: 'Host' }, { name: 'Club' }, async () => true);
     await navigatePage(browser, other, config.publicUrl + '/room/club');

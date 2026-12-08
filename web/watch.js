@@ -74,6 +74,7 @@ store.identity.viewerId = (() => {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.id === 'string' && time.wall() - parsed.at < 60000) {
+        store.identity.viewerAccount = parsed.account;
         return parsed.id;
       }
     }

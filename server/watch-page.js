@@ -223,7 +223,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
         .set('id', 'current-room', { hidden: false })
         .set('id', 'choose-room', { hidden: true })
         .set('id', 'create', { hidden: true })
-        .set('id', 'close-room', { hidden: false });
+        .set('id', 'close-room', { hidden: false, disabled: true });
       if (media?.title) {
         page
           .set('id', 'watch-body', { class: '' })

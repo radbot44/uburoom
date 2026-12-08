@@ -19,12 +19,11 @@ export function mount(host, deps) {
       connectionId: store.connection.transport?.connectionId,
       visibility: document.visibilityState,
     });
+    const left = store.room.selected;
     store.room.selected = store.connection.roomLanes = undefined;
     void deps.clearRichPresence();
-    deps.unavailable(
-      rejoin ? message || 'Join the room again to continue.' : message || 'Room unavailable',
-      'room-poll',
-    );
+    const reason = message || (rejoin ? 'Join the room again to continue.' : 'Room unavailable');
+    deps.unavailable(deps.roomOutside('lost', left, { message: reason }) ? '' : reason, 'room-poll');
     if (store.player.immersive) deps.toggleDrawer(false);
   }
   function snapshotUnavailable(message) {

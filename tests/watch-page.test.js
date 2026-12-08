@@ -44,6 +44,7 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   assert.equal(attr(single, 'room-lobby', 'hidden'), true);
   assert.equal(attr(single, 'current-room', 'hidden'), undefined);
   assert.equal(attr(single, 'close-room', 'hidden'), undefined);
+  assert.equal(attr(single, 'close-room', 'disabled'), true, 'Leave works once the page has entered the room');
   const undecided = watchPage(template, { ...initial, lobby: undefined });
   assert.equal(attr(undecided, 'room-lobby', 'hidden'), true, 'only the server’s decision paints the lobby');
 

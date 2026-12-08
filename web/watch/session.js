@@ -275,7 +275,11 @@ export function mount(host, deps) {
       try {
         sessionStorage.setItem(
           'uburoom.reconnectViewer',
-          JSON.stringify({ id: store.identity.viewerId, at: deps.time.wall() }),
+          JSON.stringify({
+            id: store.identity.viewerId,
+            account: store.identity.me?.account?.id,
+            at: deps.time.wall(),
+          }),
         );
       } catch {}
     }
@@ -494,6 +498,10 @@ export function mount(host, deps) {
       location.replace(returnTarget);
       return;
     }
+    // A viewer belongs to one account: someone else signing in to this tab can't pick up its place.
+    if (store.identity.viewerAccount && store.identity.viewerAccount !== store.identity.me?.account?.id)
+      store.identity.viewerId = crypto.randomUUID();
+    store.identity.viewerAccount = undefined;
     renderAccount();
     $('welcome').hidden = true;
     if (store.identity.pageBootstrap?.events?.status === 200)
@@ -557,7 +565,7 @@ export function mount(host, deps) {
             await deps.selectRoom(targetId);
           } catch (error) {
             finishDirectEntry();
-            if (targetId === store.identity.me?.defaultRoomId) return deps.roomUnopened(error);
+            if (deps.roomOutside('unopened', targetId, error)) return;
             deps.syncRoomUrl(null);
             if (!(await deps.lounge.enter(targetRoom?.id || requestedRoom)) && initialRooms)
               deps.applyRooms(initialRooms);
@@ -673,8 +681,7 @@ export function mount(host, deps) {
             store.connection.transport?.close();
             store.identity.identityTimer?.();
           } else {
-            if (store.identity.me?.defaultRoomId)
-              deps.roomOutside('You were removed from the room', 'You can come back when you’re ready.', 'Rejoin room');
+            deps.roomOutside('removed', message.roomId);
             deps.unavailable('', 'kicked');
           }
         } else if (message.type === 'lobby') {

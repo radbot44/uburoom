@@ -19,6 +19,7 @@
 /**
  * @typedef {{
  *   viewerId: string | undefined,
+ *   viewerAccount?: string,
  *   token: string | undefined,
  *   me: any,
  *   config: any,

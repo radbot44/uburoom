@@ -45,6 +45,8 @@ export function mount(host, deps) {
       (store.identity.me?.canCreateRooms === false && store.lobby.knownRooms.length < 2);
     $('create').hidden = inRoom || store.identity.me?.canCreateRooms === false;
     $('close-room').hidden = !inRoom;
+    // Painted while the page enters a room, and usable once it has.
+    $('close-room').disabled = !store.room.selected;
     $('empty-rejoin').hidden = inRoom || !store.lobby.outside;
     for (const id of ['lobby-create', 'room-chooser-new']) $(id).hidden = store.identity.me?.canCreateRooms === false;
     if (store.identity.me?.guestRoomId) $('lobby-reopen').hidden = true;
@@ -1012,6 +1014,7 @@ export function mount(host, deps) {
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
     if ($('empty-share')) $('empty-share').hidden = !isIdle || !next.invite;
     $('close-room').hidden = false;
+    $('close-room').disabled = false;
     $('timeline').max = next.durationUnknown ? 100 : next.state.duration || 60;
     $('duration').textContent = next.durationUnknown ? '--:--' : deps.clock(next.state.duration);
     const chaptersSelect = $('chapters');

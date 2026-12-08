@@ -148,16 +148,32 @@ export function mount(host, deps) {
       throw error;
     }
   }
+  const COME_BACK = 'You can come back when you’re ready.';
+  const OUTSIDE = {
+    left: () => ({ title: 'You left the room', hint: COME_BACK, action: 'Rejoin room' }),
+    removed: () => ({ title: 'You were removed from the room', hint: COME_BACK, action: 'Rejoin room' }),
+    lost: error => ({ title: 'You’re no longer in the room', hint: error.message, action: 'Rejoin room' }),
+    unopened: error => ({
+      title: error.status === 429 ? 'The room is full' : 'The room didn’t open',
+      hint: error.message,
+      action: 'Try again',
+    }),
+  };
   /**
-   * The page without the default room: the person left or was removed, or it would not open. They stay here,
-   * free to browse, until they ask to go back in.
+   * Someone is out of the room they were in, for any reason. Out of the default room, they stay on its stage,
+   * free to browse, until they ask to go back in. Out of any other room, the lobby is where they choose next.
+   * @param {keyof typeof OUTSIDE} reason @param {string} [roomId] @param {any} [error]
+   * @returns {boolean} whether the stage now says why, so nothing else needs to
    */
-  function roomOutside(title, hint, action) {
-    store.lobby.outside = { title, hint };
-    uburoomControls.content($('empty-rejoin'), { icon: 'login', label: action });
+  function roomOutside(reason, roomId, error) {
+    store.lobby.outside = undefined;
+    if (roomId && roomId === store.identity.me?.defaultRoomId) {
+      store.lobby.outside = OUTSIDE[reason](error);
+      uburoomControls.content($('empty-rejoin'), { icon: 'login', label: store.lobby.outside.action });
+    }
     applyRooms(store.lobby.knownRooms);
+    return !!store.lobby.outside;
   }
-  const roomUnopened = error => roomOutside('The room didn’t open', error.message, 'Try again');
   $('empty-rejoin').addEventListener('click', async () => {
     store.lobby.outside = undefined;
     deps.toasts.dismiss('room-removed');
@@ -167,7 +183,7 @@ export function mount(host, deps) {
     try {
       await selectRoom(store.identity.me.defaultRoomId);
     } catch (error) {
-      roomUnopened(error);
+      roomOutside('unopened', store.identity.me.defaultRoomId, error);
     } finally {
       $('empty-rejoin').disabled = false;
     }
@@ -177,7 +193,7 @@ export function mount(host, deps) {
     if (store.lobby.arrived) return;
     store.lobby.arrived = true;
     const home = store.room.selected || store.lobby.lounge ? undefined : landingRoom(store.lobby.knownRooms);
-    if (home) await selectRoom(home.id).catch(roomUnopened);
+    if (home) await selectRoom(home.id).catch(error => roomOutside('unopened', home.id, error));
   }
   function applyRooms(rooms) {
     store.lobby.knownRooms = rooms;
@@ -212,7 +228,7 @@ export function mount(host, deps) {
       if ($('empty-share')) $('empty-share').hidden = true;
       $('details').textContent = '';
       if (store.lobby.outside) {
-        $('title').textContent = 'Room';
+        $('title').textContent = rooms.find(room => room.isDefault)?.name || 'Room';
         $('empty-title').textContent = store.lobby.outside.title;
         $('empty-hint').textContent = store.lobby.outside.hint;
       } else {
@@ -592,20 +608,19 @@ export function mount(host, deps) {
   if (!$('empty-browse').querySelector('svg')) $('empty-browse').prepend(uburoomIcons.icon(document, 'media'));
   $('empty-browse').addEventListener('click', browseMedia);
   $('close-room').addEventListener('click', async () => {
-    if (!store.room.selected || store.room.pending) return;
     const id = store.room.selected;
-    store.room.pending = true;
+    if (!id || $('close-room').disabled) return;
+    $('close-room').disabled = true;
     try {
       await deps.roomLink.leave(id);
       store.room.selected = undefined;
-      if (store.identity.me?.defaultRoomId)
-        roomOutside('You left the room', 'You can come back when you’re ready.', 'Rejoin room');
+      roomOutside('left', id);
       deps.unavailable('', 'leave');
       await refreshRooms();
     } catch (error) {
       deps.fail(error.message);
     } finally {
-      store.room.pending = false;
+      $('close-room').disabled = !store.room.selected;
       renderLibrary();
     }
   });
@@ -772,7 +787,6 @@ export function mount(host, deps) {
     renderRoomChoices,
     renderRooms,
     roomOutside,
-    roomUnopened,
     arrive,
     selectRoom,
     showInviteCodeBox,
