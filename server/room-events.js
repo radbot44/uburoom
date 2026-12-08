@@ -325,7 +325,7 @@ class RoomEvents {
     return {
       events,
       canSchedule: this.canSchedule(actor),
-      singleRoom: !!this.config.singleRoom,
+      singleRoom: RoomPolicy.soleRoom(this.config),
       draft: this.draftOptions(actor),
       discord: { configured: this.discord.configured(), available: this.discord.ready() },
       serverNow: now,
@@ -1349,10 +1349,10 @@ class RoomEvents {
       scope = { ...actor, watchCurrent: current };
     await roomState.eligible(actor, current);
     let roomId = input.room === 'new' ? undefined : input.room;
-    if (this.config.singleRoom) {
-      const single = await roomState.ensureSingle(actor, current);
-      if (roomId && roomId !== single) return refusal('Only the configured shared room is available.', 403);
-      roomId = single;
+    if (RoomPolicy.soleRoom(this.config)) {
+      const only = roomState.defaultId;
+      if (!only || (roomId && roomId !== only)) return refusal('Only the configured shared room is available.', 403);
+      roomId = only;
     }
     const authorized = async () => {
       if (!(await current())) throw fail('Room access changed.', 403);

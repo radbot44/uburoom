@@ -11,7 +11,7 @@ Rooms do two jobs: hosting several watch parties at once, which is rare, and kee
 
 A server can have a **default room**. It is an ordinary room with three differences: it always exists, it never closes, and it can be reset but not deleted. Everything else, including its queue, settings and invite, works like any other room.
 
-Two settings describe every server:
+Two settings describe every server, `rooms.default_room` and `rooms.creators`:
 
 | Default room | Who can create rooms | Result |
 | --- | --- | --- |
@@ -20,13 +20,15 @@ Two settings describe every server:
 | Off | Members | The lobby is the front door |
 | Off | Nobody | Refused at startup: no room, and no way to make one |
 
+Creation takes the same tier names as other server settings, `members`, `trusted`, `admins` and `operator`, plus `nobody`, which also applies in Admin mode.
+
 New installations use On and Members. Both settings live in Server settings and apply after a restart.
 
 Turning the default room off makes it an ordinary saved room with its queue and history. Turning it on again takes back the same room.
 
 ## Landing
 
-- **Default room on:** with no other active room, you go straight into the default room. Otherwise you get the room chooser.
+- **Default room on:** with no other active room, you go straight into the default room. Otherwise you get the room chooser. `/` is where you land, and the address bar then shows `/room/<slug>` like any room.
 - **Default room off:** you get the lobby, unless you followed a direct link.
 - The server decides before it sends the page, so the page never shows one screen and then swaps to another.
 
@@ -46,7 +48,7 @@ It never freezes or hides. When the last person leaves, the video pauses and kee
 
 ## Permissions people see
 
-Room settings lead with one choice, **Who can control playback? Everyone / Hosts**, with the full permission table under Advanced. The default room starts on Everyone. Present viewers take over live control while the room leader is away, and the leader gets it back on return.
+Room settings lead with one choice, **Who can control playback? Everyone / Hosts**, with the full permission table under Advanced. Everyone means playback and queue control, including for guests when guests are allowed, but not kicking or settings. The default room starts on Everyone. Present viewers take over live control while the room leader is away, and the leader gets it back on return.
 
 A later phase simplifies the named groups. Server tiers and room roles stay separate in the code, because who can get in, who runs a room and who runs the server are different questions. What changes is how many names people have to learn.
 
@@ -69,13 +71,13 @@ The config rewrite ships in the update runner's config migrations (`server/updat
 
 ## How it gets built
 
-1. **Server model.** The default room is created at startup and recorded once. Reading the room list only reads, and its leader resolves once and is remembered, so a media-source outage can't block entry.
+1. **Server model and settings.** The default room is created at startup and recorded once. Reading the room list only reads, and its leader resolves once and is remembered, so a media-source outage can't block entry. `rooms.default_room` and `rooms.creators` replace `rooms.single_room`, with their config and database migrations, because the model can't be built on the old setting.
 2. **Entry.** One explicit page state in both configurations (signed out, entering, in a room, out of a room). The server chooses the first screen. Per-button mode checks are removed rather than added to.
 3. **Leave, removal and failure.** One out-of-room state shared by all three.
 4. **Lifetime.** Removing the freeze from the default room.
-5. **Settings and permissions.** The two server settings, the Everyone / Hosts choice and the room settings cleanup.
+5. **Settings and permissions.** The two settings in Server settings, the Everyone / Hosts choice and the room settings cleanup.
 6. **Upcoming and scheduling.**
-7. **Migration and removal of `rooms.single_room`.**
+7. **Removing what's left of single room mode.** The server's and page's remaining `singleRoom` flags, which entry replaces.
 8. **Naming cleanup.** Simplifying the permission groups, as its own change with its own config migration.
 
 Browser smoke coverage runs with the default room on and off, so neither path can drift unnoticed. Discord Activity entry is checked early, because it starts the page differently from a browser.

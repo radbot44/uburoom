@@ -124,7 +124,8 @@ class Watch extends WatchParts {
       throw new Error('Only authenticated eligible users can create a viewing room');
     if (
       this.rooms.size >= require('./room-limits').limits(this.hub.config).maxOpen &&
-      !this.roomState.recoveries.has(saved.id)
+      !this.roomState.recoveries.has(saved.id) &&
+      !this.roomState.isDefault(saved.id)
     )
       throw new Error('Close an existing viewing room first');
     const id = saved.id;

@@ -144,7 +144,8 @@ test('YAML editor rejects forbidden/invalid edits and validates the entire file 
     { revision } = await editor.read();
   for (const key of [
     'server.public_web_app',
-    'rooms.single_room',
+    'rooms.default_room',
+    'rooms.creators',
     'rooms.min_retained',
     'rooms.inactive_days',
     'rooms.max_history',

@@ -26,7 +26,6 @@ function createHubPorts({
   rooms,
 }) {
   const { logins, discordIdentity } = sessions;
-  let singleLeader;
   /** Shows the installation owner's Discord name on their room. */
   const setOwnerName = name => {
     const owner = registry.identity('discord', config.ownerId);
@@ -47,42 +46,33 @@ function createHubPorts({
     access,
     directory,
     discord,
-    singleRoomLeader: async () => {
-      if (!singleLeader) {
-        singleLeader = (async () => {
-          if (config.singleRoomLeader)
-            return registry.resolve(
-              config.singleRoomLeader.provider,
-              config.singleRoomLeader.subject,
-              'Assigned account',
-              false,
-            );
-          if (config.singleRoomLeaderPlexId)
-            return registry.resolve('plex', config.singleRoomLeaderPlexId, 'Assigned account', false);
-          const operators = config.serverOperator?.identities || [];
-          const verifiedOp = operators.find(op => registry.identity(op.provider, op.subject)?.verified);
-          if (verifiedOp) return registry.resolve(verifiedOp.provider, verifiedOp.subject, 'Assigned account', false);
-          if (operators.length && !config.ownerId)
-            return registry.resolve(operators[0].provider, operators[0].subject, 'Assigned account', false);
-          if (config.accessPolicy?.discord !== false || !config.accessPolicy?.plex)
-            return registry.resolve('discord', config.ownerId, 'Assigned account', false);
-          let profile;
-          try {
-            profile = await plexAuth.ownerProfile();
-          } catch {
-            throw new Error(
-              "Cannot identify the single-room leader from the first Plex source's token; check it or set rooms.single_room_leader",
-            );
-          }
-          if (!/^\d{1,20}$/.test(String(profile?.id || '')))
-            throw new Error('Plex did not identify the token account; set rooms.single_room_leader');
-          return registry.resolve('plex', String(profile.id), 'Assigned account', false);
-        })();
-        singleLeader.catch(() => {
-          singleLeader = undefined;
-        });
+    // The default room's leader as configuration names them. Undefined means the Plex token's
+    // owner leads, which only a media source can answer.
+    configuredRoomLeader: () => {
+      const assigned = (provider, subject) =>
+        registry.canonical(registry.resolve(provider, subject, 'Assigned account', false).id);
+      if (config.defaultRoomLeader)
+        return assigned(config.defaultRoomLeader.provider, config.defaultRoomLeader.subject);
+      const operators = config.serverOperator?.identities || [];
+      const verifiedOp = operators.find(op => registry.identity(op.provider, op.subject)?.verified);
+      if (verifiedOp) return assigned(verifiedOp.provider, verifiedOp.subject);
+      if (operators.length && !config.ownerId) return assigned(operators[0].provider, operators[0].subject);
+      if (config.ownerId && (config.accessPolicy?.discord !== false || !config.accessPolicy?.plex))
+        return assigned('discord', config.ownerId);
+      return undefined;
+    },
+    tokenOwnerRoomLeader: async () => {
+      let profile;
+      try {
+        profile = await plexAuth.ownerProfile();
+      } catch {
+        throw new Error(
+          "Cannot identify the default room's leader from the first Plex source's token; check it or set rooms.default_room_leader",
+        );
       }
-      return singleLeader.then(account => registry.canonical(account.id));
+      if (!/^\d{1,20}$/.test(String(profile?.id || '')))
+        throw new Error('Plex did not identify the token account; set rooms.default_room_leader');
+      return registry.canonical(registry.resolve('plex', String(profile.id), 'Assigned account', false).id);
     },
     adminEligible: actor => RoomPolicy.administrator(registry, config, actor.userId, access.raw()),
     refreshAdmin: async actor => {
@@ -125,6 +115,13 @@ function createHubPorts({
       RoomPolicy.tierAtLeast(
         RoomPolicy.serverTier(registry, config, actor.userId, access.raw()),
         config.events?.schedulers || 'trusted',
+      ),
+    // Someone who entered with the server password counts as a member here; a room invite's guest doesn't.
+    canCreateRooms: actor =>
+      !actor.guestRoomId &&
+      RoomPolicy.tierAtLeast(
+        RoomPolicy.serverTier(registry, config, actor.userId, access.raw()),
+        config.roomCreators || 'members',
       ),
     serverTier: actor =>
       !actor?.userId || actor.guestRoomId || registry.isGuest(actor.userId)

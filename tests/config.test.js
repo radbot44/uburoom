@@ -239,7 +239,7 @@ test('malformed YAML and unsupported structures never echo secret source text', 
     { server: { public_url: 'https://private:token@example.com' } },
     { server: { public_url: 'https://example.com/path' } },
     { storage: { credential_key_file: path.join(ROOT, 'key') } },
-    { rooms: { single_room_leader: 'invalid' } },
+    { rooms: { default_room_leader: 'invalid' } },
   ]) {
     assert.throws(() => normalizeConfig(value));
   }
@@ -253,13 +253,20 @@ test('malformed YAML and unsupported structures never echo secret source text', 
   );
   const identityLeader = normalizeConfig({
     rooms: {
-      single_room: true,
-      single_room_leader: 'local:alice',
+      creators: 'nobody',
+      default_room_leader: 'local:alice',
       admin_identities: ['local:alice', 'jellyfin:' + 'a'.repeat(32) + ':' + 'b'.repeat(32)],
       trusted_identities: ['discord:100000000000000002'],
     },
   });
-  assert.deepEqual(identityLeader.singleRoomLeader, { provider: 'local', subject: 'alice' });
+  assert.deepEqual(identityLeader.defaultRoomLeader, { provider: 'local', subject: 'alice' });
+  assert.equal(identityLeader.defaultRoom, true);
+  assert.equal(identityLeader.roomCreators, 'nobody');
+  assert.throws(
+    () => normalizeConfig({ rooms: { default_room: false, creators: 'nobody' } }),
+    /no room to watch in/,
+    'a server with no default room and no way to make a room is refused',
+  );
   assert.deepEqual(identityLeader.roomAdministrators.identities, [
     { provider: 'local', subject: 'alice' },
     { provider: 'jellyfin:' + 'a'.repeat(32), subject: 'b'.repeat(32) },

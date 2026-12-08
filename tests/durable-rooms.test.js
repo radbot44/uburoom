@@ -1788,17 +1788,17 @@ test('missing queue media remains removable, blocks raw additions and restores w
   assert.deepEqual((await client.call(root + '?viewer=' + viewer)).body.unavailableMedia, []);
 });
 
-for (const [singleRoom, ending] of [
+for (const [sharedRoom, ending] of [
   [false, 'reconnect'],
   [true, 'restart'],
 ]) {
   test(
-    `frozen ${singleRoom ? 'single' : 'standard'} rooms keep queue fences and reconnect grace through ${ending}`,
+    `frozen ${sharedRoom ? 'single' : 'standard'} rooms keep queue fences and reconnect grace through ${ending}`,
     tls,
     async t => {
-      const f = await fixture(t, ending === 'restart', { singleRoom }),
+      const f = await fixture(t, ending === 'restart', sharedRoom ? { defaultRoom: true, roomCreators: 'nobody' } : {}),
         creator = await f.login('host');
-      const id = singleRoom
+      const id = sharedRoom
         ? (await creator.call('/api/watch/rooms')).body.rooms[0].id
         : (await creator.call('/api/watch/rooms', { keepEmpty: true })).body.id;
       const viewerId = randomUUID();
@@ -1876,7 +1876,7 @@ for (const [singleRoom, ending] of [
         await f.restart();
         const returning = await f.login('host');
         assert.equal(f.app.watch.roomState.store.get(id).bookmark.position, 0);
-        if (!singleRoom) {
+        if (!sharedRoom) {
           const reopened = await returning.call('/api/watch/rooms/' + id + '/reopen', {});
           assert.equal(reopened.status, 200, JSON.stringify(reopened.body));
         }

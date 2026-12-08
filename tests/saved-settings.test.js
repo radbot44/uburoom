@@ -102,7 +102,8 @@ test('saved operator settings HTTP uses the startup path, preserves the allowlis
   assert.deepEqual(initial.settings['transcoding.formats'], ['av1']);
   for (const key of [
     'access.discord',
-    'rooms.single_room',
+    'rooms.default_room',
+    'rooms.creators',
     'rooms.inactive_days',
     'rooms.min_retained',
     'rooms.max_history',

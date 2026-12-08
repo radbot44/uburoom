@@ -184,8 +184,8 @@ test('Activity can approve browser Plex linking without enabling browser playbac
 
 test('single room fixes creator, assigns configured hosts and requires explicit Admin mode for management/reset', async t => {
   const f = await fixture(t, {
-    singleRoom: true,
-    singleRoomName: 'Shared room',
+    defaultRoom: true,
+    roomCreators: 'nobody',
     roomAdministrators: { discord: ['100000000000000002'], plex: [], discordRoles: [] },
   });
   const browser = f.browser();
@@ -197,15 +197,6 @@ test('single room fixes creator, assigns configured hosts and requires explicit 
     owner = f.app.registry.identity('discord', f.config.ownerId).userId;
   let details = (await browser.request('/api/watch/rooms/' + id + '/settings')).body;
   assert.equal(details.name, 'Room');
-  assert.equal(
-    (
-      await browser.post('/api/watch/rooms/' + id + '/settings', {
-        revision: details.revision,
-        change: { action: 'rename', name: 'Different' },
-      })
-    ).status,
-    403,
-  );
   assert.equal(details.creator.id, owner);
   assert.equal(details.role, 'host');
   assert.equal(details.capabilities.managePermissions, false);
@@ -282,8 +273,84 @@ test('single room fixes creator, assigns configured hosts and requires explicit 
   assert.equal((await browser.request('/api/watch/rooms')).body.rooms[0].id, id);
 });
 
+test('the default room is ready before anyone arrives, and reading rooms only reads', async t => {
+  const f = await fixture(t, { defaultRoom: true, roomCreators: 'members' });
+  const roomState = f.app.watch.roomState,
+    id = roomState.defaultId,
+    browser = f.browser();
+  assert.ok(id, 'it exists from startup');
+  await browser.discord('guest');
+  let writes = 0;
+  const { store } = roomState,
+    revision = store.get(id).revision,
+    announce = f.app.watch.announce;
+  f.app.watch.announce = function (...args) {
+    writes++;
+    return announce.apply(this, args);
+  };
+  const listed = (await browser.request('/api/watch/rooms')).body.rooms;
+  assert.equal(listed[0].id, id, 'it is listed, first, without being open');
+  assert.equal(f.app.watch.rooms.has(id), false);
+  assert.equal(writes, 0, 'a read publishes nothing');
+  assert.equal(store.get(id).revision, revision);
+  f.app.watch.announce = announce;
+
+  // Creating rooms works alongside it, and the new room doesn't displace it.
+  const made = await browser.post('/api/watch/rooms', {});
+  assert.equal(made.status, 201);
+  const rooms = (await browser.request('/api/watch/rooms')).body.rooms;
+  assert.deepEqual([rooms[0].id, rooms.length], [id, 2]);
+  assert.equal(f.app.watch.rooms.has(made.body.id), true, 'and the other room stays open');
+
+  // Anyone admitted can open it: no assigned host is needed.
+  const viewer = randomUUID();
+  assert.equal((await browser.request('/api/watch/rooms/' + id + '?viewer=' + viewer)).status, 200);
+  assert.equal(f.app.watch.rooms.has(id), true);
+  const live = f.app.watch.rooms.get(id);
+  assert.equal(live.hostId, store.get(id).creatorId, 'the leader stays its host, not whoever arrived first');
+
+  // It can be reset, not closed, deleted or handed over.
+  const admin = f.browser();
+  await admin.discord('host');
+  await admin.post('/api/watch/admin-mode', { enabled: true });
+  const details = (await admin.request('/api/watch/rooms/' + id + '/settings')).body;
+  assert.equal(details.defaultRoom, true);
+  for (const action of ['delete', 'keepEmpty', 'creator.transfer'])
+    assert.equal(
+      (await admin.post('/api/watch/rooms/' + id + '/settings', { revision: details.revision, change: { action } }))
+        .status,
+      403,
+      action,
+    );
+  await assert.rejects(
+    roomState.closeRoom(id, { userId: details.creator.id }, live.epoch, async () => true),
+    /stays open/,
+  );
+  const renamed = await admin.post('/api/watch/rooms/' + id + '/settings', {
+    revision: details.revision,
+    change: { action: 'rename', name: 'Club' },
+  });
+  assert.equal(renamed.status, 200, 'it can be renamed like any room');
+  assert.equal(store.get(id).name, 'Club');
+});
+
+test('nobody can create rooms when creation is set to nobody, not even in Admin mode', async t => {
+  const f = await fixture(t, { defaultRoom: true, roomCreators: 'nobody' });
+  const admin = f.browser();
+  await admin.discord('host');
+  await admin.post('/api/watch/admin-mode', { enabled: true });
+  assert.equal((await admin.post('/api/watch/rooms', {})).status, 403);
+  const limited = await fixture(t, { roomCreators: 'admins' });
+  const member = limited.browser();
+  await member.discord('guest');
+  assert.equal((await member.post('/api/watch/rooms', {})).status, 403);
+  const owner = limited.browser();
+  await owner.discord('host');
+  assert.equal((await owner.post('/api/watch/rooms', {})).status, 201);
+});
+
 test('a single room opens straight in at every address and can never go private', async t => {
-  const f = await fixture(t, { singleRoom: true });
+  const f = await fixture(t, { defaultRoom: true, roomCreators: 'nobody' });
   const browser = f.browser();
   await browser.discord('guest');
   const id = (await browser.request('/api/watch/rooms')).body.rooms[0].id,
@@ -317,12 +384,12 @@ test('a single room opens straight in at every address and can never go private'
   assert.equal(command.body.status, 'forbidden');
   assert.equal(store.get(id).visibility, 'public');
 
-  // A room made private before this rule becomes public again, live as well as saved.
+  // A room made private before this rule becomes public again when the server starts.
   await store.edit(id, owner, store.get(id).revision, change);
   assert.equal(store.get(id).visibility, 'private');
-  assert.equal((await browser.request('/api/watch/rooms')).body.rooms[0].id, id);
+  f.app.watch.roomState.defaultId = undefined;
+  f.app.watch.roomState.settleDefaultRoom();
   assert.equal(store.get(id).visibility, 'public');
-  assert.equal(f.app.watch.rooms.get(id).visibility, 'public');
 });
 
 test('conversion policy follows Plex, fails closed when unknown and counts jobs rather than users', async () => {
@@ -680,7 +747,11 @@ test('explicit software AV1 uses/probes only software and identical viewers cons
 });
 
 test('Plex-only single room derives its fixed leader from token or explicit ID, and preserves creator rights', async t => {
-  const explicit = await fixture(t, { singleRoom: true, singleRoomLeaderPlexId: '102' }),
+  const explicit = await fixture(t, {
+      defaultRoom: true,
+      roomCreators: 'nobody',
+      defaultRoomLeader: { provider: 'plex', subject: '102' },
+    }),
     viewer = explicit.browser();
   await viewer.discord('guest');
   const explicitRooms = await viewer.request('/api/watch/rooms');
@@ -689,7 +760,8 @@ test('Plex-only single room derives its fixed leader from token or explicit ID, 
   assert.equal(record.creatorId, explicit.app.registry.identity('plex', '102').userId);
 
   const f = await fixture(t, {
-    singleRoom: true,
+    defaultRoom: true,
+    roomCreators: 'nobody',
     accessPolicy: accessPolicy({ discordServer: false, sourceMembers: ['plex'] }),
     ownerId: '',
     roomAdministrators: { discord: [], plex: ['102'], discordRoles: [] },
@@ -707,9 +779,12 @@ test('Plex-only single room derives its fixed leader from token or explicit ID, 
   };
   const leader = f.browser();
   await leader.plex('alice');
-  assert.notEqual((await leader.request('/api/watch/rooms')).status, 200, 'failed discovery never assigns visitor');
-  assert.equal(f.app.registry.meta('singleRoomId'), undefined);
+  const roomState = f.app.watch.roomState;
+  await assert.rejects(roomState.prepareDefaultRoom(), /Cannot identify/, 'failed discovery never assigns a visitor');
+  assert.deepEqual((await leader.request('/api/watch/rooms')).body.rooms, [], 'and entry waits without an error');
+  assert.equal(f.app.registry.meta('defaultRoomId'), undefined);
   fail = false;
+  await roomState.prepareDefaultRoom();
   const rooms = await leader.request('/api/watch/rooms');
   assert.equal(rooms.status, 200);
   const id = rooms.body.rooms[0].id,
@@ -721,7 +796,13 @@ test('Plex-only single room derives its fixed leader from token or explicit ID, 
   const admin = f.browser();
   await admin.plex('bob');
   await admin.request('/api/watch/rooms');
-  assert.equal(lookups, 1, 'discovery is shared and cached until restart');
+  assert.equal(lookups, 1, 'the record remembers the leader, so entry never asks the source');
+  fail = true;
+  assert.equal((await admin.request('/api/watch/rooms')).status, 200, 'a source outage cannot block entry');
+  roomState.defaultId = undefined;
+  assert.equal(roomState.settleDefaultRoom(), true, 'and a restart reuses the remembered leader');
+  assert.equal(lookups, 1);
+  fail = false;
   details = (await admin.request('/api/watch/rooms/' + id + '/settings')).body;
   assert.equal(details.role, 'host');
   assert.equal(details.capabilities.managePermissions, false);
@@ -962,10 +1043,11 @@ test('SSR and canonical redirects reveal private room metadata only to authorize
   }
 });
 
-test('single-room leadership resolves single_room_leader and serverOperator.identities and seeds admin_identities', async t => {
+test('default room leadership resolves default_room_leader and serverOperator.identities and seeds admin_identities', async t => {
   const Policy = require('../server/room-policy');
   const f = await fixture(t, {
-    singleRoom: true,
+    defaultRoom: true,
+    roomCreators: 'nobody',
     ownerId: '',
     accessPolicy: { ...accessPolicy({ accounts: true }), plex: true },
     serverOperator: { identities: [{ provider: 'local', subject: 'op-sub' }] },
@@ -974,34 +1056,30 @@ test('single-room leadership resolves single_room_leader and serverOperator.iden
   const op = f.app.registry.resolve('local', 'op-sub', 'Operator');
   const adminUser = f.app.registry.resolve('local', 'admin-sub', 'AdminUser');
   const plexAdmin = f.app.registry.resolve('plex', '102', 'PlexAdmin');
-  const caller = f.app.registry.resolve('discord', f.provider.subjects.guest, 'Caller');
-  const roomId = await f.app.watch.roomState.ensureSingle({ userId: caller.id });
-  const ensured = f.app.watch.roomState.store.get(roomId);
-  assert.equal(ensured.creatorId, op.id, 'serverOperator.identities[0] leads when singleRoomLeader and ownerId unset');
+  const ensured = f.app.watch.roomState.store.get(f.app.watch.roomState.defaultId);
+  assert.equal(ensured.creatorId, op.id, 'serverOperator.identities[0] leads when defaultRoomLeader and ownerId unset');
   assert.ok(ensured.hosts.includes(adminUser.id));
   assert.ok(ensured.hosts.includes(plexAdmin.id));
 
   const f2 = await fixture(t, {
-    singleRoom: true,
-    singleRoomLeader: { provider: 'local', subject: 'explicit-leader' },
+    defaultRoom: true,
+    roomCreators: 'nobody',
+    defaultRoomLeader: { provider: 'local', subject: 'explicit-leader' },
     serverOperator: { identities: [{ provider: 'local', subject: 'op-sub' }] },
   });
   const explicit = f2.app.registry.resolve('local', 'explicit-leader', 'Explicit Leader');
-  const caller2 = f2.app.registry.resolve('discord', f2.provider.subjects.guest, 'Caller');
-  const roomId2 = await f2.app.watch.roomState.ensureSingle({ userId: caller2.id });
-  const ensured2 = f2.app.watch.roomState.store.get(roomId2);
+  const ensured2 = f2.app.watch.roomState.store.get(f2.app.watch.roomState.defaultId);
   assert.equal(
     ensured2.creatorId,
     explicit.id,
-    'explicit rooms.single_room_leader outranks serverOperator and ownerId',
+    'explicit rooms.default_room_leader outranks serverOperator and ownerId',
   );
 });
 
-test('explicit legacy Plex single-room leader is not replaced by a verified operator on upgrade', async t => {
+test('explicit Plex default room leader is not replaced by a verified operator on upgrade', async t => {
   const f = await fixture(t, {
-    singleRoom: true,
     ownerId: '',
-    singleRoomLeaderPlexId: '102',
+    defaultRoomLeader: { provider: 'plex', subject: '102' },
     serverOperator: { identities: [{ provider: 'local', subject: 'verified-op' }] },
     accessPolicy: { ...accessPolicy({ accounts: true }), plex: true },
   });
@@ -1010,18 +1088,19 @@ test('explicit legacy Plex single-room leader is not replaced by a verified oper
   assert.notEqual(legacyLeader.id, verifiedOp.id, 'legacy Plex leader and verified operator are distinct identities');
   assert.ok(f.app.registry.identity('local', 'verified-op')?.verified);
 
-  // Persist an existing single room owned by the legacy Plex leader before upgrade/ensureSingle.
+  // An existing room owned by the Plex leader, recorded by the time the server starts.
   const persisted = await f.app.watch.roomState.store.create(legacyLeader.id, { name: 'Room', visibility: 'public' });
-  f.app.registry.meta('singleRoomId', persisted.id);
+  f.app.registry.meta('defaultRoomId', persisted.id);
   await f.app.registry.flush();
 
-  const caller = f.app.registry.resolve('discord', f.provider.subjects.guest, 'Caller');
-  const roomId = await f.app.watch.roomState.ensureSingle({ userId: caller.id });
-  assert.equal(roomId, persisted.id, 'reuses persisted single room');
-  const ensured = f.app.watch.roomState.store.get(roomId);
+  f.config.defaultRoom = true;
+  f.config.roomCreators = 'nobody';
+  f.app.watch.roomState.settleDefaultRoom();
+  assert.equal(f.app.watch.roomState.defaultId, persisted.id, 'reuses the recorded room');
+  const ensured = f.app.watch.roomState.store.get(persisted.id);
   assert.equal(
     ensured.creatorId,
     legacyLeader.id,
-    'explicit rooms.single_room_leader_plex_id must not be replaced by a verified operator',
+    'an explicit Plex rooms.default_room_leader must not be replaced by a verified operator',
   );
 });

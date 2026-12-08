@@ -107,11 +107,11 @@ class RoomsRepo {
       'SELECT id FROM watch_rooms WHERE lastAccessedAt<=? ORDER BY lastAccessedAt,id',
     );
     this.statements.updateRoomsSetCreatorIdById = db.prepare('UPDATE watch_rooms SET creatorId=? WHERE id=?');
-    this.statements.updateRoomsSetNameSlugVisibilityKeepEmptyById = db.prepare(
-      "UPDATE watch_rooms SET name='Room',slug='room',visibility='public',keepEmpty=1 WHERE id=?",
+    this.statements.updateRoomsApplyDefaultRoomRules = db.prepare(
+      "UPDATE watch_rooms SET visibility='public',keepEmpty=1 WHERE id=? AND (visibility<>'public' OR keepEmpty<>1)",
     );
     this.statements.resetRoom = db.prepare(
-      "UPDATE watch_rooms SET bookmark=NULL,checkpointRevision=checkpointRevision+1,queueRevision=queueRevision+1,revision=revision+1,autoplay=1,liveState=NULL,maxMembers=NULL,pauseOnBuffering=NULL,mystery=0,permissions=?,name=?,visibility='public',inviteCode=?,allowGuests=0 WHERE id=?",
+      "UPDATE watch_rooms SET bookmark=NULL,checkpointRevision=checkpointRevision+1,queueRevision=queueRevision+1,revision=revision+1,autoplay=1,liveState=NULL,maxMembers=NULL,pauseOnBuffering=NULL,mystery=0,permissions=?,name=?,slug=?,visibility='public',inviteCode=?,allowGuests=0 WHERE id=?",
     );
     this.statements.saveLiveState = db.prepare('UPDATE watch_rooms SET liveState=? WHERE id=?');
     this.statements.findRoomEventsById = db.prepare('SELECT * FROM watch_room_events WHERE id=?');
@@ -354,8 +354,8 @@ class RoomsRepo {
   updateRoomsSetCreatorIdById(...values) {
     return this.statements.updateRoomsSetCreatorIdById.run(...values);
   }
-  updateRoomsSetNameSlugVisibilityKeepEmptyById(...values) {
-    return this.statements.updateRoomsSetNameSlugVisibilityKeepEmptyById.run(...values);
+  updateRoomsApplyDefaultRoomRules(...values) {
+    return this.statements.updateRoomsApplyDefaultRoomRules.run(...values);
   }
   resetRoom(...values) {
     return this.statements.resetRoom.run(...values);

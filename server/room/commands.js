@@ -251,8 +251,8 @@ module.exports = {
       return { status: 'unavailable', message: 'No viewer is connected.' };
     if (action.startsWith('media.') && action !== 'media.load' && !room.media)
       return { status: 'unavailable', message: 'Choose a video first.' };
-    if (action === 'room.visibility' && this.hub.config.singleRoom)
-      return { status: 'forbidden', message: 'The shared room is always public.' };
+    if (action === 'room.visibility' && this.roomState.isDefault(room.roomId))
+      return { status: 'forbidden', message: 'The default room is always public.' };
     if (action === 'room.visibility')
       // The durable edit runs outside; its result is applied back inside.
       return async () => {

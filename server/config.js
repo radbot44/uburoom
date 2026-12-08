@@ -52,10 +52,10 @@ const KEYS = [
   'rooms.trusted_discord_ids',
   'rooms.trusted_plex_ids',
   'rooms.trusted_discord_role_ids',
-  'rooms.single_room',
+  'rooms.default_room',
+  'rooms.creators',
   'rooms.pause_on_buffering',
-  'rooms.single_room_leader',
-  'rooms.single_room_leader_plex_id',
+  'rooms.default_room_leader',
   'guests.enabled',
   'guests.default_allow',
   'guests.issuers',
@@ -154,6 +154,10 @@ function normalizeConfig(
         if (name === 'discord.guild_id')
           throw new Error(
             'Remove discord.guild_id. Use discord.excluded_guild_ids for Discord servers that should not grant entry.',
+          );
+        if (name.startsWith('rooms.single_room'))
+          throw new Error(
+            name + ' was replaced by rooms.default_room and rooms.creators. Run the update, which rewrites it for you.',
           );
         if (!KEYS.some(known => known.startsWith(name + '.')))
           throw new Error('Unknown setting in ' + section + '; check config.example.yaml');
@@ -361,17 +365,22 @@ function normalizeConfig(
   const trustedIdentities = (list('rooms.trusted_identities') || []).map(entry =>
     parseIdentity(entry, 'rooms.trusted_identities'),
   );
-  config.singleRoom = boolean('rooms.single_room', false);
+  config.defaultRoom = boolean('rooms.default_room', true);
+  // `nobody` is absolute, even in Admin mode.
+  config.roomCreators = choice('rooms.creators', 'members', [...Policy.TIERS, 'nobody']);
+  if (!config.defaultRoom && config.roomCreators === 'nobody')
+    throw new Error(
+      'rooms.default_room cannot be off while rooms.creators is nobody: there would be no room to watch in',
+    );
   config.pauseOnBuffering = boolean('rooms.pause_on_buffering', false);
   config.directory = {
     discord: boolean('directory.expose_discord_members', true),
   };
   config.roomLimits = require('./room-limits').configuration(value.rooms);
-  const singleRoomLeader = get('rooms.single_room_leader');
-  config.singleRoomLeader = singleRoomLeader ? parseIdentity(singleRoomLeader, 'rooms.single_room_leader') : undefined;
-  config.singleRoomLeaderPlexId = get('rooms.single_room_leader_plex_id');
-  if (config.singleRoomLeaderPlexId && !/^\d{1,20}$/.test(config.singleRoomLeaderPlexId))
-    throw new Error('rooms.single_room_leader_plex_id must be a quoted Plex account ID');
+  const defaultRoomLeader = get('rooms.default_room_leader');
+  config.defaultRoomLeader = defaultRoomLeader
+    ? parseIdentity(defaultRoomLeader, 'rooms.default_room_leader')
+    : undefined;
   // Names the installed web app; blank uses public_url's host (server/http/app-shell.js).
   config.serverName = get('server.name', '').trim();
   if (config.serverName.length > 60 || /[\u0000-\u001f\u007f]/.test(config.serverName))
@@ -495,20 +504,14 @@ function normalizeConfig(
     throw new Error('Activity-only access requires Discord authorization and configured client credentials/owner');
   if (!config.accessPolicy.publicWeb && !config.botToken)
     throw new Error('Activity-only access requires a Discord bot for verified membership');
-  if (
-    config.singleRoom &&
-    !config.singleRoomLeader &&
-    !config.singleRoomLeaderPlexId &&
-    !config.serverOperator.identities.length
-  ) {
+  // Without a leader there's no default room yet. That leaves a lobby, unless nobody can create rooms.
+  if (config.roomCreators === 'nobody' && !config.defaultRoomLeader && !config.serverOperator.identities.length) {
     if (!config.accessPolicy.discord && config.accessPolicy.plex) {
       if (!ownerAccountSources(config.sources).length)
-        throw new Error(
-          'Single-room mode requires a Plex source, rooms.single_room_leader or rooms.single_room_leader_plex_id',
-        );
+        throw new Error('rooms.creators: nobody requires a Plex source or rooms.default_room_leader');
     } else if (!config.ownerId)
       throw new Error(
-        'Single-room mode requires discord.owner_id, operator.identities, rooms.single_room_leader or rooms.single_room_leader_plex_id for fixed room leadership',
+        'rooms.creators: nobody requires discord.owner_id, operator.identities or rooms.default_room_leader for the default room to have a leader',
       );
   }
   if (!config.host.trim()) throw new Error('server.host must not be empty');

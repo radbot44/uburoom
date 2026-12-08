@@ -12,6 +12,14 @@ const MIGRATIONS = Object.freeze([
   { version: 21, up: db => db.exec(AUDIT_INDEX_SQL) },
   // Queue entries may be 'arriving': playable while the uploaded file is still coming in.
   { version: 22, up: db => rebuildQueueEntries(db) },
+  // The single room becomes the default room, keeping its queue, history and invite.
+  {
+    version: 23,
+    up: db => {
+      db.exec("UPDATE meta SET key='defaultRoomId' WHERE key='singleRoomId'");
+      db.exec("UPDATE meta SET key='defaultRoomHosts' WHERE key='singleRoomDefaultHosts'");
+    },
+  },
 ]);
 
 // Publish complete ownership records atomically. Holding the descriptor also

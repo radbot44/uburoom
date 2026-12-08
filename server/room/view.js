@@ -198,7 +198,25 @@ module.exports = {
           maxMembers: Math.min(record.maxMembers || this.roomState.limits.maxMembers, this.roomState.limits.maxMembers),
         });
       }
-    return rooms;
+    // The default room is always there to enter, open or not, and it comes first.
+    const defaultId = this.roomState?.defaultId;
+    if (defaultId && !this.rooms.has(defaultId) && !rooms.some(room => room.id === defaultId)) {
+      const record = this.roomState.store.get(defaultId);
+      if (this.hub.authorize(actor, record, 'room.view').ok)
+        rooms.push({
+          id: defaultId,
+          name: record.name,
+          slug: record.slug,
+          visibility: record.visibility,
+          hostName: this.roomState.registry.canonical(record.creatorId)?.name,
+          title: record.bookmark?.title || '',
+          viewers: 0,
+          members: [],
+          canManage: this.hub.authorize(actor, record, 'roomSettings').ok,
+          maxMembers: Math.min(record.maxMembers || this.roomState.limits.maxMembers, this.roomState.limits.maxMembers),
+        });
+    }
+    return rooms.sort((a, b) => Number(b.id === defaultId) - Number(a.id === defaultId));
   },
   /**
    * The version of a room's shared lane: it rises with every change the room's

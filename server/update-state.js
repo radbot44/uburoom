@@ -23,6 +23,21 @@ const configMigrations = [
     doc.setIn(['rooms', 'recovery_seconds'], 60);
     return true;
   },
+  // A default room and a creation setting replace rooms.single_room. An existing server keeps
+  // what it does today: a single room stays one shared room, and any other stays lobby-first.
+  doc => {
+    if (doc.hasIn(['rooms', 'default_room'])) return false;
+    const single = doc.getIn(['rooms', 'single_room']) === true,
+      leader = doc.getIn(['rooms', 'single_room_leader']),
+      plexLeader = doc.getIn(['rooms', 'single_room_leader_plex_id']);
+    doc.setIn(['rooms', 'default_room'], single);
+    if (single) doc.setIn(['rooms', 'creators'], 'nobody');
+    if (leader || plexLeader) doc.setIn(['rooms', 'default_room_leader'], leader || 'plex:' + plexLeader);
+    doc.deleteIn(['rooms', 'single_room']);
+    doc.deleteIn(['rooms', 'single_room_leader']);
+    doc.deleteIn(['rooms', 'single_room_leader_plex_id']);
+    return true;
+  },
 ];
 
 function syncDirectory(directory) {
@@ -91,19 +106,19 @@ function integrity(db) {
 function planUpdate(configFile) {
   if (!fs.lstatSync(configFile).isFile()) throw new Error('The update requires a regular config file');
   const original = fs.readFileSync(configFile, 'utf8');
-  const parse = source => normalizeConfig(parseConfig(source), { base: path.dirname(configFile) });
-  const config = parse(original);
+  // Only the migrated file is checked: this version doesn't know the settings it replaces.
+  const doc = YAML.parseDocument(original);
+  const changed = configMigrations.map(migrate => migrate(doc)).includes(true);
+  const updated = changed ? String(doc).replaceAll('\n', original.includes('\r\n') ? '\r\n' : '\n') : original;
+  const storage = source => JSON.stringify(parseConfig(source).storage ?? null);
+  if (storage(updated) !== storage(original))
+    throw new Error('Update migrations cannot move account or credential storage');
+  const config = normalizeConfig(parseConfig(updated), { base: path.dirname(configFile) });
   const version = inspect(config.accountFile, db => db.prepare('PRAGMA user_version').get().user_version);
   const pending = migrationPlan(version);
   const key = fs.readFileSync(config.credentialKeyFile);
   const vault = credentialVault(key);
   inspect(config.accountFile, db => authenticateDatabaseEnvelopes(db, vault));
-  const doc = YAML.parseDocument(original);
-  const changed = configMigrations.map(migrate => migrate(doc)).includes(true);
-  const updated = changed ? String(doc).replaceAll('\n', original.includes('\r\n') ? '\r\n' : '\n') : original;
-  const target = parse(updated);
-  if (target.accountFile !== config.accountFile || target.credentialKeyFile !== config.credentialKeyFile)
-    throw new Error('Update migrations cannot move account or credential storage');
   return { config, original, updated, key, pending, version };
 }
 

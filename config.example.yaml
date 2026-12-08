@@ -267,15 +267,17 @@ rooms:
   trusted_plex_ids: []
   trusted_discord_role_ids: []
 
-  # Enable single room to remove the ability to create and join rooms.
-  # This means your uburoom will only have one shared queue.
-  single_room: false # No create/delete/transfer.
+  # The default room always exists and never closes. People land in it unless someone
+  # is watching in another room. Off means the lobby is the front door.
+  default_room: true
+  # Who can make more rooms: members, trusted, admins, operator or nobody.
+  # Nobody means one shared room and one queue, and it also applies in Admin mode.
+  # default_room: false with creators: nobody is refused, since there would be no room.
+  creators: 'members'
   pause_on_buffering: false # Default for rooms that have no override. Pause everyone when an active viewer buffers.
-  # Optional verified identity for the fixed room leader (same format as operator.identities),
-  # or blank to use operator.identities[0] / discord.owner_id / Plex token owner.
-  single_room_leader: ''
-  # Optional Plex account ID for the fixed room leader (legacy alternative to single_room_leader).
-  single_room_leader_plex_id: ''
+  # Optional verified identity for the default room's leader (same format as operator.identities),
+  # or blank to use operator.identities[0] / discord.owner_id / the Plex token's owner.
+  default_room_leader: ''
 
 # Every room has an invite link and code (like ubumfa-ogdave) that anyone in it can
 # share. People who can already get in use it to reach the room, including private

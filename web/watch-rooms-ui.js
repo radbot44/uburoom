@@ -1662,9 +1662,8 @@ function mount({
     $('room-role').textContent = getMe()?.adminMode ? 'Admin mode' : '';
     $('room-settings-name').textContent = value.name;
     $('room-settings-name').title = value.name;
-    $('room-name-fields').hidden = !!value.singleRoom;
-    $('room-keep-empty').checked = !!value.keepEmpty || !!value.singleRoom;
-    $('room-keep-empty').disabled = busy || !!value.singleRoom || !value.capabilities.roomSettings;
+    $('room-keep-empty').checked = !!value.keepEmpty || !!value.defaultRoom;
+    $('room-keep-empty').disabled = busy || !!value.defaultRoom || !value.capabilities.roomSettings;
     // Only the people who curate the lineup can hide it; a draft room has no lineup yet.
     $('room-mystery-row').hidden = !!value.draft || !value.canMystery;
     $('room-mystery').checked = !!value.mystery;
@@ -1681,7 +1680,7 @@ function mount({
       : '';
     $('room-dates').hidden = !value.createdAt;
     $('room-capacity-details').textContent = 'Server maximum ' + $('room-member-limit').max;
-    $('room-visibility-row').hidden = !!value.singleRoom;
+    $('room-visibility-row').hidden = !!value.defaultRoom;
     const shownVisibility = visibilityDraft ?? value.visibility;
     $('room-visibility-details').textContent =
       shownVisibility === 'private'
@@ -1735,7 +1734,7 @@ function mount({
       control.disabled = $('room-transfer-target').disabled;
     if (transferGroup) controls.segmented(transferGroup);
     $('room-transfer').disabled = busy || !value.capabilities.transferCreator || !value.hosts.length;
-    $('room-transfer-row').hidden = !!value.singleRoom;
+    $('room-transfer-row').hidden = !!value.defaultRoom;
     $('room-transfer-add-host').hidden = !!value.hosts.length || $('room-host-disclosure').hidden;
     $('room-transfer-add-host').disabled = busy;
     $('room-permission-preset').disabled = busy || !value.capabilities.managePermissions;
@@ -1746,7 +1745,7 @@ function mount({
       button.disabled = busy || !value.capabilities.managePermissions;
     }
     $('room-permission-preset').querySelector('[value=custom]').hidden = false;
-    $('room-transfer-empty').hidden = !!value.singleRoom || !!value.hosts.length;
+    $('room-transfer-empty').hidden = !!value.defaultRoom || !!value.hosts.length;
     $('room-transfer').closest('.room-actions').hidden = !value.hosts.length;
     $('room-transfer-target').hidden = true;
     if (transferGroup) transferGroup.hidden = $('room-transfer').hidden = !value.hosts.length;
@@ -1789,13 +1788,13 @@ function mount({
         });
       }
     }
-    $('room-close-row').hidden = !value.hasLiveRoom || !!value.singleRoom;
-    $('room-delete-description').textContent = value.singleRoom
+    $('room-close-row').hidden = !value.hasLiveRoom || !!value.defaultRoom;
+    $('room-delete-description').textContent = value.defaultRoom
       ? 'Clears playback, queue, and history and restores room defaults. The room and fixed leader remain.'
       : 'Permanently deletes this room and its saved history.';
     $('room-settings-close-live').disabled = busy || !value.capabilities.closeRoom;
     $('room-settings-delete').disabled = busy || !value.capabilities.deleteRoom;
-    $('room-settings-delete').textContent = value.singleRoom ? 'Reset room' : 'Delete room';
+    $('room-settings-delete').textContent = value.defaultRoom ? 'Reset room' : 'Delete room';
     $('room-clear-video').hidden = value.hasLiveRoom || !value.hasBookmark;
     $('room-clear-video').disabled = busy || !value.capabilities.chooseMedia;
   }
@@ -2177,7 +2176,7 @@ function mount({
     }
   });
   $('room-settings-delete').addEventListener('click', async () => {
-    const single = !!details?.singleRoom;
+    const single = !!details?.defaultRoom;
     if (
       await confirm(
         single

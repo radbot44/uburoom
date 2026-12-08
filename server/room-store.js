@@ -204,7 +204,7 @@ class RoomStore {
   }
   /**
    * @param {string} userId
-   * @param {{name?:string,isCustom?:boolean,visibility?:string,fullPermissions?:boolean,permissionPreset?:string,
+   * @param {{name?:string,isCustom?:boolean,visibility?:string,fullPermissions?:boolean,permissionPreset?:string,reserved?:boolean,
    *   permissions?:{host?:Record<string,boolean>,viewer?:Record<string,boolean>,allHosts?:boolean},autoplay?:boolean,
    *   keepEmpty?:boolean,maxMembers?:number|null,allowGuests?:boolean}} [options]
    */
@@ -231,10 +231,11 @@ class RoomStore {
       keepEmpty = false,
       maxMembers = null,
       allowGuests,
+      reserved = false,
     } = {},
   ) {
     this.healthy();
-    if (/** @type {{n:number}} */ (repositories(this.db).rooms.count()).n >= this.limits.maxSaved)
+    if (!reserved && /** @type {{n:number}} */ (repositories(this.db).rooms.count()).n >= this.limits.maxSaved)
       throw error('Saved room limit reached', 429);
     if (typeof keepEmpty !== 'boolean') throw error('Choose whether to keep the room when empty');
     this.validateMembers(maxMembers);
@@ -656,4 +657,4 @@ class RoomStore {
   }
 }
 
-module.exports = { inviteCode, newInviteCode, RoomStore };
+module.exports = { deduplicateSlug, inviteCode, newInviteCode, RoomStore };

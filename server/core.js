@@ -60,7 +60,9 @@ const refused = () => {
  *   serverTier: (actor: Actor) => 'operator'|'admins'|'trusted'|'members',
  *   endGuestSessions: (roomId: string, userIds?: string[]) => Promise<string[]>,
  *   mediaFor: (actor: Actor, serverId?: string) => Promise<any>,
- *   singleRoomLeader: () => Promise<any>,
+ *   configuredRoomLeader: () => any,
+ *   tokenOwnerRoomLeader: () => Promise<any>,
+ *   canCreateRooms: (actor: any) => boolean,
  *   renameAccount: (id: string, name: string) => Promise<any>,
  *   onCommand: (roomId: string | undefined) => (action: string | undefined) => void,
  *   publicationExecute: (roomId: string, actor: Actor, ticket: Ticket, args?: any) => Promise<any>,
@@ -88,9 +90,11 @@ const standalonePorts = () => ({
   serverTier: () => 'members',
   endGuestSessions: async () => [],
   mediaFor: unconfiguredMedia,
-  singleRoomLeader: async () => {
-    throw new Error('No single-room leader is configured');
+  configuredRoomLeader: () => undefined,
+  tokenOwnerRoomLeader: async () => {
+    throw new Error('No default room leader is configured');
   },
+  canCreateRooms: () => true,
   renameAccount: async () => {
     throw new Error('Accounts cannot be renamed here');
   },
@@ -132,7 +136,9 @@ class Hub {
     this.serverTier = all.serverTier;
     this.endGuestSessions = all.endGuestSessions;
     this.mediaFor = all.mediaFor;
-    this.singleRoomLeader = all.singleRoomLeader;
+    this.configuredRoomLeader = all.configuredRoomLeader;
+    this.tokenOwnerRoomLeader = all.tokenOwnerRoomLeader;
+    this.canCreateRooms = all.canCreateRooms;
     this.renameAccount = all.renameAccount;
     this.onCommand = all.onCommand;
     this.publicationExecute = all.publicationExecute;
@@ -296,8 +302,6 @@ class Hub {
       }
     }
     if (!UUID.test(input.roomId || '')) return { status: 'forbidden', message: 'No controllable room.' };
-    if (this.config.singleRoom && !this.rooms.has(input.roomId))
-      return { status: 'forbidden', message: 'Only the configured shared room is available.' };
     let command;
     try {
       command = Engine.validate(input);

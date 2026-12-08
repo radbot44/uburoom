@@ -140,8 +140,14 @@ function createLocalAccounts({ registry, now = Date.now }) {
   function insert(username, name, password, link, subject = randomUUID()) {
     registry.transaction(() => {
       if (repo().byUsername(username)) throw invalid('That username is taken', 'ACCOUNT_TAKEN');
-      const userId = registry.create(name);
-      repositories(registry.db).accounts.insertIdentities(PROVIDER, subject, userId, name, password ? 1 : 0);
+      // Configuration can name an account before it exists, such as the operator leading the
+      // default room at first start. Creating it claims that placeholder and what it holds.
+      const accounts = repositories(registry.db).accounts,
+        placeholder = registry.identity(PROVIDER, subject);
+      if (placeholder) {
+        accounts.updateIdentitiesSetVerifiedNameByProviderSubject(name, PROVIDER, subject);
+        accounts.updateUsersSetNameByIdSignedInAt(name, placeholder.userId);
+      } else accounts.insertIdentities(PROVIDER, subject, registry.create(name), name, password ? 1 : 0);
       repo().insert(subject, username, password, link, now());
     });
     return subject;

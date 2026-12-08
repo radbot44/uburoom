@@ -1,7 +1,7 @@
 // @ts-check
 'use strict';
 const { repositories } = require('./repositories');
-const { RoomStore, newInviteCode } = require('./room-store');
+const { RoomStore, deduplicateSlug, newInviteCode } = require('./room-store');
 const { RoomQueue } = require('./room-queue');
 const { RoomSuggestions } = require('./room-suggestions');
 const { RoomMystery } = require('./room-mystery');
@@ -9,6 +9,7 @@ const Policy = require('./room-policy');
 const { canWatch } = require('./core');
 const { aggregateParticipantSyncQuality: syncQualityParticipants, applyTimelineCommand } = require('../shared/sync');
 const failure = (message, status = 409) => Object.assign(new Error(message), { status });
+const DEFAULT_ROOM_RETRY_MS = 30000;
 
 // Durable lifecycle decisions. Watch retains the player, viewers and live clock.
 class WatchRooms {
@@ -48,6 +49,7 @@ class WatchRooms {
       const record = this.store.get(id);
       this.recoveries.set(id, { ...record.liveState, until: Infinity });
     }
+    this.settleDefaultRoom();
     // Storage maintenance; each room's own checkpoint is an effect of its room timer.
     this.timer = setInterval(() => {
       void this.track(this.maintain()).catch(() => {});
@@ -64,13 +66,14 @@ class WatchRooms {
   }
   startRecovery(now = this.watch.clock.now()) {
     this.readyAt = now;
+    void this.track(this.prepareDefaultRoom().catch(() => {}));
     for (const recovery of this.recoveries.values()) {
       recovery.until = now + this.limits.recoverySeconds * 1000;
       for (const id of recovery.viewers) this.people.reserve(this.store.account(id), recovery.until);
     }
   }
   reason(record) {
-    if (this.watch.hub.config.singleRoom || record.keepEmpty) return 'Kept when empty';
+    if (this.isDefault(record.id) || record.keepEmpty) return 'Kept when empty';
     if (this.watch.events.upcoming(record.id)) return 'Event scheduled';
     if (record.bookmark && record.bookmark.position < record.bookmark.duration * 0.9) return 'Video in progress';
     // A staged lineup counts even when its only entry is a first video waiting at the start.
@@ -181,6 +184,7 @@ class WatchRooms {
   }
   async maintain(now = this.watch.clock.now()) {
     if (this.stopped || !this.readyAt) return;
+    if (!this.defaultId && now >= (this.defaultRoomRetryAt || 0)) void this.prepareDefaultRoom().catch(() => {});
     this.maintainAt = now;
     if (this.maintaining) {
       this.maintainDirty = true;
@@ -224,7 +228,7 @@ class WatchRooms {
             this.closing.has(id) ||
             this.recoveries.has(id) ||
             this.watch.events.upcoming(id) ||
-            (this.watch.hub.config.singleRoom && id === this.registry.meta('singleRoomId'))
+            this.isDefault(id)
           )
             continue;
           await this.watch.events?.cancelForRoom?.(id);
@@ -330,9 +334,9 @@ class WatchRooms {
       throw failure('Open room limit reached; close an active room first', 429);
   }
   async create(actor, options, current) {
-    if (this.watch.hub.config.singleRoom) throw failure('Room creation is disabled in single-room mode', 403);
     if (actor.guestRoomId) throw failure('Guests cannot create rooms', 403);
     await this.eligible(actor, current);
+    if (!this.watch.hub.canCreateRooms(actor)) throw failure('Room creation is limited on this server', 403);
     this.reserve();
     this.creating++;
     try {
@@ -345,9 +349,9 @@ class WatchRooms {
   }
   // A saved room that stays closed, such as one made for a scheduled watch night.
   async createClosed(actor, options, current) {
-    if (this.watch.hub.config.singleRoom) throw failure('Room creation is disabled in single-room mode', 403);
     if (actor.guestRoomId) throw failure('Guests cannot create rooms', 403);
     await this.eligible(actor, current);
+    if (!this.watch.hub.canCreateRooms(actor)) throw failure('Room creation is limited on this server', 403);
     const record = await this.store.create(actor.userId, options);
     await this.eligible(actor, current);
     return record.id;
@@ -376,11 +380,8 @@ class WatchRooms {
   /** @param {string} id @param {any} actor @param {any} current @param {{eventKey?: string, eventVersion?: string}} [options] */
   async reopen(id, actor, current, { eventKey, eventVersion } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot reopen rooms', 403);
-    if (this.watch.hub.config.singleRoom) {
-      const selected = await this.ensureSingle(actor, current);
-      if (id !== selected) throw failure('Only the configured shared room is available', 403);
-      return selected;
-    }
+    if (this.isDefault(id)) return this.openDefaultRoom(actor, current);
+    if (Policy.soleRoom(this.watch.hub.config)) throw failure('Only the configured shared room is available', 403);
     await this.eligible(actor, current);
     await this.closing.get(id);
     await this.closedLocks.get(id);
@@ -464,7 +465,7 @@ class WatchRooms {
     return opened;
   }
   list(actor, page) {
-    if (this.watch.hub.config.singleRoom || actor.guestRoomId) return { rooms: [], total: 0 };
+    if (Policy.soleRoom(this.watch.hub.config) || actor.guestRoomId) return { rooms: [], total: 0 };
     const result = this.store.list(actor.userId, page);
     return {
       ...result,
@@ -541,7 +542,7 @@ class WatchRooms {
       canMystery: !actor.guestRoomId && (this.watch.hub.isAdmin(actor) || Policy.assigned(record, actor.userId)),
       serverMaxMembers: this.limits.maxMembers,
       retentionReason: this.reason(record),
-      singleRoom: !!this.watch.hub.config.singleRoom,
+      defaultRoom: this.isDefault(id),
       name: record.name,
       slug: record.slug,
       visibility: record.visibility,
@@ -567,9 +568,9 @@ class WatchRooms {
       capabilities: Object.fromEntries(
         [...Policy.CAPABILITIES, ...Policy.CREATOR_ONLY].map(key => [
           key,
-          this.watch.hub.config.singleRoom && key === 'transferCreator'
+          this.isDefault(id) && key === 'transferCreator'
             ? false
-            : this.watch.hub.config.singleRoom && key === 'deleteRoom'
+            : this.isDefault(id) && key === 'deleteRoom'
               ? this.watch.hub.isAdmin(actor) || record.creatorId === actor.userId
               : this.watch.hub.isAdmin(actor) || Policy.allowed(record, actor.userId, key),
         ]),
@@ -579,15 +580,15 @@ class WatchRooms {
   async edit(id, actor, revision, change, current) {
     if (actor.guestRoomId) throw failure('Guests cannot edit room settings', 403);
     await this.eligible(actor, current);
-    if (this.watch.hub.config.singleRoom) {
-      if (id !== this.registry.meta('singleRoomId')) throw failure('Only the configured shared room is available', 403);
-      if (change?.action === 'rename') throw failure('The shared room is always named Room', 403);
-      if (change?.action === 'keepEmpty') throw failure('The shared room is always kept', 403);
-      if (change?.action === 'visibility') throw failure('The shared room is always public', 403);
+    if (Policy.soleRoom(this.watch.hub.config) && !this.isDefault(id))
+      throw failure('Only the configured shared room is available', 403);
+    if (this.isDefault(id)) {
+      if (change?.action === 'keepEmpty') throw failure('The default room is always kept', 403);
+      if (change?.action === 'visibility') throw failure('The default room is always public', 403);
       if (change?.action === 'creator.transfer')
-        throw failure('Single-room leadership is fixed by server configuration', 403);
-      if (change?.action === 'delete') throw failure('Use Reset room in single-room mode', 403);
-      if (change?.action === 'reset') return this.resetSingle(id, actor, revision, current);
+        throw failure('The default room’s leader is set in server configuration', 403);
+      if (change?.action === 'delete') throw failure('The default room can be reset but not deleted', 403);
+      if (change?.action === 'reset') return this.resetDefaultRoom(id, actor, revision, current);
     }
     const room = this.watch.rooms.get(id);
     if (change?.action === 'bookmark.clear' && room) throw failure('Close the room before clearing its saved video');
@@ -778,7 +779,7 @@ class WatchRooms {
    */
   async closeRoom(id, actor, epoch, current, { completeEvent = false, eventKey, eventVersion } = {}) {
     if (actor.guestRoomId) throw failure('Guests cannot close rooms', 403);
-    if (this.watch.hub.config.singleRoom) throw failure('Use Reset room in single-room mode', 403);
+    if (this.isDefault(id)) throw failure('The default room stays open; use Reset room', 403);
     await this.eligible(actor, current);
     await this.metadata(id, actor);
     const room = this.watch.rooms.get(id);
@@ -805,121 +806,164 @@ class WatchRooms {
     room.revision++;
     this.watch.changed(room);
   }
-  async ensureSingle(actor, current = async () => true) {
-    if (!this.singleOpening) {
-      this.singleOpening = (async () => {
-        const config = this.watch.hub.config;
-        const owner = await this.watch.hub.singleRoomLeader();
-        await this.eligible(actor);
-        let id = this.registry.meta('singleRoomId');
-        let record;
-        if (id) {
-          try {
-            record = this.store.get(id);
-          } catch (error) {
-            if (error.status !== 404) throw error;
-          }
-        }
-        if (!record) {
-          record = await this.store.create(owner.id, { name: 'Room', visibility: 'public' });
-          id = record.id;
-          this.registry.meta('singleRoomId', id);
-        }
-        const hosts = [
-          ...new Set([
-            ...(config.roomAdministrators?.discord || []).map(
-              subject => this.registry.resolve('discord', subject, 'Assigned account', false).id,
-            ),
-            ...(config.roomAdministrators?.plex || []).map(
-              subject => this.registry.resolve('plex', subject, 'Assigned account', false).id,
-            ),
-            ...(config.roomAdministrators?.identities || []).map(
-              entry => this.registry.resolve(entry.provider, entry.subject, 'Assigned account', false).id,
-            ),
-          ]),
-        ].filter(id => id !== owner.id);
-        const previousHosts = JSON.parse(this.registry.meta('singleRoomDefaultHosts') || '[]');
-        const added = hosts.filter(host => !previousHosts.includes(host)),
-          removed = previousHosts.filter(host => !hosts.includes(host));
-        if (record.creatorId !== owner.id || added.length || removed.length)
-          this.registry.transaction(() => {
-            repositories(this.store.db).rooms.updateRoomsSetCreatorIdById(owner.id, id);
-            for (const host of added) repositories(this.store.db).rooms.insertRoomHosts(id, host);
-            for (const host of removed) repositories(this.store.db).rooms.deleteRoomHostsByRoomIdUserId(id, host);
-            this.registry.meta('singleRoomDefaultHosts', JSON.stringify(hosts));
-          });
-        repositories(this.store.db).rooms.updateRoomsSetNameSlugVisibilityKeepEmptyById(id);
-        await this.registry.flush();
+  isDefault(id) {
+    return !!id && id === this.defaultId;
+  }
+  /** The accounts room administration assigns as the default room's hosts. */
+  defaultRoomHosts(leaderId) {
+    const { roomAdministrators: admins } = this.watch.hub.config;
+    return [
+      ...new Set([
+        ...(admins?.discord || []).map(
+          subject => this.registry.resolve('discord', subject, 'Assigned account', false).id,
+        ),
+        ...(admins?.plex || []).map(subject => this.registry.resolve('plex', subject, 'Assigned account', false).id),
+        ...(admins?.identities || []).map(
+          entry => this.registry.resolve(entry.provider, entry.subject, 'Assigned account', false).id,
+        ),
+      ]),
+    ].filter(id => id !== leaderId);
+  }
+  /**
+   * Creates or updates the default room's record from configuration, once. Runs at startup and never
+   * from reading rooms. A leader who needs a media source to identify is asked for only until the
+   * room exists; after that the record remembers them, so an outage can't block entry.
+   * @param {any} [lookedUp] the token owner, when `prepareDefaultRoom` had to ask
+   * @returns {boolean} whether the room is settled
+   */
+  settleDefaultRoom(lookedUp) {
+    const hub = this.watch.hub;
+    if (!hub.config.defaultRoom || this.defaultId) return true;
+    let id = this.registry.meta('defaultRoomId');
+    let record;
+    if (id) {
+      try {
         record = this.store.get(id);
-        if (this.recoveries.has(id) && !this.watch.rooms.has(id)) await this.recover(id, actor);
-        for (const other of [...this.watch.rooms.keys()]) if (other !== id) await this.watch.remove(other);
-        if (!this.watch.rooms.has(id)) {
-          this.watch.create(actor, record.visibility, record);
-          const room = this.watch.rooms.get(id);
-          room.hostId = owner.id;
-          room.hostName = owner.name;
-          room.recovery = this.recoveries.get(id);
-          if (record.bookmark) {
-            const saved = record.bookmark;
-            let media,
-              adopted = false;
-            try {
-              if (await this.watch.providers.recorded(saved, { roomId: id })) {
-                const provider = await this.watch.hub.mediaFor(actor, saved.serverId, { roomId: id });
-                media =
-                  saved.mediaId === 'demo'
-                    ? this.watch.demoMedia && { ...this.watch.demoMedia, id: 'demo', resources: new Map() }
-                    : await this.savedSource(provider, saved);
-                if (
-                  !media ||
-                  Math.abs(media.duration - saved.duration) > 0.5 ||
-                  (media.type && media.type !== saved.type)
-                ) {
-                  room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
-                } else {
-                  room.media = media;
-                  room.position = Math.min(saved.position, media.duration);
-                  media.roomServerId = saved.serverId;
-                  room.state.seekable = true;
-                  room.state.paused = true;
-                  room.manualPaused = true;
-                  room.initialGate = true;
-                  this.watch.beginReadiness(room);
-                  adopted = true;
-                }
-              } else {
-                room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
-              }
-            } catch {
-              room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
-            } finally {
-              if (media && !adopted) await this.watch.providers.stop(media);
-            }
+      } catch (error) {
+        if (error.status !== 404) throw error;
+      }
+    }
+    const leader = hub.configuredRoomLeader() || lookedUp;
+    if (!record && !leader) return false;
+    const leaderId = leader?.id || record.creatorId,
+      hosts = this.defaultRoomHosts(leaderId),
+      previous = JSON.parse(this.registry.meta('defaultRoomHosts') || '[]');
+    this.registry.transaction(() => {
+      const rooms = repositories(this.store.db).rooms;
+      if (!record) {
+        id = this.store.insert(leaderId, {
+          name: 'Room',
+          isCustom: true,
+          visibility: 'public',
+          keepEmpty: true,
+          reserved: true,
+        });
+        this.registry.meta('defaultRoomId', id);
+      } else if (record.creatorId !== leaderId) rooms.updateRoomsSetCreatorIdById(leaderId, id);
+      for (const host of hosts) if (!previous.includes(host)) rooms.insertRoomHosts(id, host);
+      for (const host of previous) if (!hosts.includes(host)) rooms.deleteRoomHostsByRoomIdUserId(id, host);
+      rooms.updateRoomsApplyDefaultRoomRules(id);
+      this.registry.meta('defaultRoomHosts', JSON.stringify(hosts));
+    });
+    this.defaultId = id;
+    void this.track(this.registry.flush());
+    return true;
+  }
+  /** Settles the default room when that takes asking a media source, as a first start on Plex can. */
+  async prepareDefaultRoom() {
+    if (this.settleDefaultRoom() || this.stopped) return;
+    this.defaultRoomRetryAt = this.watch.clock.now() + DEFAULT_ROOM_RETRY_MS;
+    try {
+      this.settleDefaultRoom(await this.watch.hub.tokenOwnerRoomLeader());
+    } catch (error) {
+      if (!this.defaultRoomFailed)
+        this.watch.hub.logger.warn('Room', 'The default room is waiting for its leader: ' + error.message);
+      this.defaultRoomFailed = true;
+      throw error;
+    }
+    await this.registry.flush();
+    if (this.defaultId) this.watch.changed(undefined, { lobby: true });
+  }
+  /** Reaches the room someone is joining, opening it when it needs that. */
+  enter(id, actor, current) {
+    return this.isDefault(id) ? this.openDefaultRoom(actor, current) : this.recover(id, actor, current);
+  }
+  /**
+   * Opens the default room's live state for whoever arrives first. Anyone admitted may: it needs no
+   * assigned host, and a saved video that can't be reached leaves a note in the room instead of
+   * keeping people out of it.
+   */
+  async openDefaultRoom(actor, current = async () => true) {
+    const id = this.defaultId;
+    if (!id) throw failure('The room isn’t ready yet; try again shortly', 503);
+    await this.eligible(actor, current);
+    await this.closing.get(id);
+    await this.closedLocks.get(id);
+    if (this.recoveries.has(id) && !this.watch.rooms.has(id)) {
+      try {
+        await this.recover(id, actor, current);
+      } catch (error) {
+        if (error.status === 403) throw error;
+      }
+    }
+    if (!this.watch.rooms.has(id)) {
+      if (!this.opening.has(id)) {
+        const opening = this.adoptDefaultRoom(id, actor);
+        this.opening.set(id, opening);
+        opening.then(
+          () => this.opening.delete(id),
+          () => this.opening.delete(id),
+        );
+      }
+      await this.opening.get(id);
+    }
+    await this.eligible(actor, current);
+    return id;
+  }
+  async adoptDefaultRoom(id, actor) {
+    const record = this.store.get(id),
+      leader = this.registry.canonical(record.creatorId);
+    this.watch.create(actor, record.visibility, record);
+    const room = this.watch.rooms.get(id);
+    room.hostId = record.creatorId;
+    room.hostName = leader?.name || 'Room leader';
+    room.recovery = this.recoveries.get(id);
+    if (record.bookmark) {
+      const saved = record.bookmark;
+      let media,
+        adopted = false;
+      try {
+        if (await this.watch.providers.recorded(saved, { roomId: id })) {
+          const provider = await this.watch.hub.mediaFor(actor, saved.serverId, { roomId: id });
+          media =
+            saved.mediaId === 'demo'
+              ? this.watch.demoMedia && { ...this.watch.demoMedia, id: 'demo', resources: new Map() }
+              : await this.savedSource(provider, saved);
+          if (!media || Math.abs(media.duration - saved.duration) > 0.5 || (media.type && media.type !== saved.type)) {
+            room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
+          } else {
+            room.media = media;
+            room.position = Math.min(saved.position, media.duration);
+            media.roomServerId = saved.serverId;
+            room.state.seekable = true;
+            room.state.paused = true;
+            room.manualPaused = true;
+            room.initialGate = true;
+            this.watch.beginReadiness(room);
+            adopted = true;
           }
         } else {
-          const existing = this.watch.rooms.get(id);
-          await this.watch.inRoom(
-            existing,
-            () => {
-              this.apply(existing, record);
-              existing.revision++;
-            },
-            undefined,
-          );
+          room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
         }
-        return id;
-      })();
-      this.singleOpening
-        .finally(() => {
-          this.singleOpening = undefined;
-        })
-        .catch(() => {});
+      } catch {
+        room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
+      } finally {
+        if (media && !adopted) await this.watch.providers.stop(media);
+      }
     }
-    const opened = await this.singleOpening;
-    await this.eligible(actor, current);
-    return opened;
+    return id;
   }
-  async resetSingle(id, actor, revision, current) {
+  async resetDefaultRoom(id, actor, revision, current) {
     const record = this.store.get(id),
       room = this.watch.rooms.get(id);
     if (!this.watch.hub.isAdmin(actor) && record.creatorId !== actor.userId)
@@ -941,19 +985,7 @@ class WatchRooms {
       await this.watch.publications?.removeForDeletedRoom?.(id);
       this.watch.onRoomClosed?.(id);
       if (room) await room.saving?.catch(() => {});
-      const hosts = [
-        ...new Set([
-          ...(this.watch.hub.config.roomAdministrators?.discord || []).map(
-            subject => this.registry.resolve('discord', subject, 'Assigned account', false).id,
-          ),
-          ...(this.watch.hub.config.roomAdministrators?.plex || []).map(
-            subject => this.registry.resolve('plex', subject, 'Assigned account', false).id,
-          ),
-          ...(this.watch.hub.config.roomAdministrators?.identities || []).map(
-            entry => this.registry.resolve(entry.provider, entry.subject, 'Assigned account', false).id,
-          ),
-        ]),
-      ].filter(h => h !== record.creatorId);
+      const hosts = this.defaultRoomHosts(record.creatorId);
       this.registry.transaction(() => {
         const repos = repositories(this.store.db);
         repos.rooms.deleteRoomEventsByRoomId(id);
@@ -966,8 +998,14 @@ class WatchRooms {
         repos.rooms.deleteRoomHostGrantsByRoomId(id);
         repos.rooms.deleteRoomJournalByRoomId(id);
         for (const host of hosts) repos.rooms.insertRoomHosts(id, host);
-        this.registry.meta('singleRoomDefaultHosts', JSON.stringify(hosts));
-        repos.rooms.resetRoom(JSON.stringify(this.store.defaults), 'Room', newInviteCode(this.store.db), id);
+        this.registry.meta('defaultRoomHosts', JSON.stringify(hosts));
+        repos.rooms.resetRoom(
+          JSON.stringify(this.store.defaults),
+          'Room',
+          deduplicateSlug(this.store.db, 'room', id),
+          newInviteCode(this.store.db),
+          id,
+        );
       });
       await this.registry.flush();
       this.recoveries.delete(id);

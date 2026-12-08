@@ -206,7 +206,7 @@ function watchOperations({
       return refusal(error);
     }
   }
-  const foreignRoom = roomId => config.singleRoom && roomId !== registry.meta('singleRoomId');
+  const foreignRoom = roomId => RoomPolicy.soleRoom(config) && !watch.roomState.isDefault(roomId);
   const ONLY_SHARED = { error: 'Only the configured shared room is available' };
   /**
    * Work addressed to one live room by someone who may see it.
@@ -218,7 +218,7 @@ function watchOperations({
   const inRoom = (context, roomId, work, { recover = false } = {}) =>
     asked(context, true, async (auth, current) => {
       if (foreignRoom(roomId)) return result(403, ONLY_SHARED);
-      if (recover && !watch.rooms.has(roomId)) await watch.roomState.recover(roomId, auth.actor, current);
+      if (recover && !watch.rooms.has(roomId)) await watch.roomState.enter(roomId, auth.actor, current);
       const room = watch.rooms.get(roomId);
       if (!(await watch.canView(room, auth.actor))) return result(403, { error: 'Room unavailable or private' });
       if (context.controlSocket && context.controlSocket.readyState !== 1)
@@ -740,17 +740,14 @@ function watchOperations({
     adminMode: hub.isAdmin(auth.actor),
     durableRooms: true,
     roomLimits: watch.roomState.limits,
-    singleRoom: !!config.singleRoom,
+    singleRoom: RoomPolicy.soleRoom(config),
     roomPermissionDefaults: RoomPolicy.policy(config.roomPermissions),
     csrf: auth.identity.csrf,
     account: registry.summary(auth.actor.userId),
     guest: registry.isGuest(auth.actor.userId),
     guestRoomId: auth.actor.guestRoomId,
   });
-  const listRooms = async (auth, current) => {
-    if (config.singleRoom) await watch.roomState.ensureSingle(auth.actor, current);
-    return watch.list(auth.actor, auth.identity.activity === true);
-  };
+  const listRooms = auth => watch.list(auth.actor, auth.identity.activity === true);
   /**
    * The server's own publication of the lobby lane: who the asker is and the rooms they
    * may see. Like `lanes`, it only reads.
@@ -761,8 +758,7 @@ function watchOperations({
       context.signal?.throwIfAborted();
       const auth = await authorized(context, true);
       if (!auth) return result(401, { error: 'Sign in with Discord' });
-      const current = async () => !context.signal?.aborted && (await login(context))?.userId === auth.actor.userId;
-      const rooms = await listRooms(auth, current);
+      const rooms = await listRooms(auth);
       // Upcoming nights ride along, filtered for this person; reading them asks no provider.
       const events = watch.events?.projection(auth.actor);
       return result(200, { identity: identity(auth), rooms, ...(events ? { events } : {}) });
@@ -1011,13 +1007,12 @@ function watchOperations({
       if (!(await current())) return result(403, { error: 'Playback history access expired' });
       return result(200, history);
     },
-    'rooms.list': async ({ auth, current }) => result(200, { rooms: await listRooms(auth, current) }),
+    'rooms.list': async ({ auth }) => result(200, { rooms: await listRooms(auth) }),
     async 'rooms.saved'({ auth, current, args }) {
       await watch.roomState.eligible(auth.actor, current);
       return result(200, watch.roomState.list(auth.actor, { offset: Number(args.offset || 0) }));
     },
     async 'rooms.create'({ auth, current, args }) {
-      if (config.singleRoom) return result(403, { error: 'Room creation is disabled in single-room mode' });
       return result(201, { id: await watch.roomState.create(auth.actor, args, current) });
     },
     async 'events.list'({ auth, current }) {

@@ -44,6 +44,10 @@ async function populated(t, port) {
     .run(room.id);
   app.registry.db.exec('BEGIN');
   rebuildQueueEntries(app.registry.db, ['uploading', 'fetching', 'probing', 'failed', 'interrupted']);
+  // Recorded under the names schema 23 retires, the way a single-room server has it.
+  app.registry.db.exec(
+    "UPDATE meta SET key='singleRoomId' WHERE key='defaultRoomId'; UPDATE meta SET key='singleRoomDefaultHosts' WHERE key='defaultRoomHosts';",
+  );
   app.registry.db.exec('DROP INDEX audit_at_id; PRAGMA user_version=20; COMMIT;');
   await app.close();
   return { config, file, source, userId, room, key };
@@ -65,6 +69,10 @@ function verifyState(fixture, version) {
       /'arriving'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='watch_queue_entries'").get().sql),
       version >= 22,
     );
+    assert.equal(
+      db.prepare('SELECT count(*) AS n FROM meta WHERE key=?').get(version >= 23 ? 'defaultRoomId' : 'singleRoomId').n,
+      1,
+    );
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.equal(
       db
@@ -83,6 +91,19 @@ const entry = path.join(__dirname, '..', 'server', 'index.js');
 const stateCli = path.join(__dirname, '..', 'scripts', 'update-state.js');
 const hostCli = path.join(__dirname, '..', 'scripts', 'update-host.js');
 
+test('an update turns single room settings into the default room settings, once', async t => {
+  const fixture = await populated(t, 6771);
+  fs.appendFileSync(fixture.file, "  single_room: true\n  single_room_leader_plex_id: '102'\n");
+  const { updated } = planUpdate(fixture.file);
+  assert.match(updated, /default_room: true/);
+  assert.match(updated, /creators: nobody/);
+  assert.match(updated, /default_room_leader: plex:102/);
+  assert.doesNotMatch(updated, /single_room/);
+  assert.match(updated, /max_saved: 14 # Keep this choice/);
+  fs.writeFileSync(fixture.file, updated);
+  assert.equal(planUpdate(fixture.file).updated, updated, 'a second run changes nothing');
+});
+
 test('explicit update migrates populated schema 20 and activates only after listening', async t => {
   const port = 0;
   // Load config using a valid port and then verify the real process using its readiness IPC.
@@ -91,18 +112,19 @@ test('explicit update migrates populated schema 20 and activates only after list
   const targetPort = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const fixture = await populated(t, targetPort);
-  assert.equal(planUpdate(fixture.file).pending.length, 2);
+  assert.equal(planUpdate(fixture.file).pending.length, 3);
   assert.match(
     spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
     /needs an update\..*update-host\.js migrate/,
   );
   const backup = prepareUpdate(fixture.file, updateBuild());
   assert.ok(fs.existsSync(path.join(backup, 'accounts.sqlite')));
-  verifyState(fixture, 22);
+  verifyState(fixture, 23);
   const migrated = fs.readFileSync(fixture.file, 'utf8');
   assert.match(migrated, /# Keep this comment/);
   assert.match(migrated, /max_saved: 14 # Keep this choice/);
   assert.match(migrated, /recovery_seconds: 60/);
+  assert.match(migrated, /default_room: false/, 'an existing multi-room server stays lobby-first');
   const child = spawn(process.execPath, [entry, '--config', fixture.file, '--activate-update'], {
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
@@ -149,8 +171,8 @@ test('an installation updated in place migrates with one command, recovers, and 
 
   const migrated = host('migrate');
   assert.equal(migrated.status, 0, migrated.stderr);
-  assert.match(migrated.stdout, /database changes: 2/);
-  verifyState(fixture, 22);
+  assert.match(migrated.stdout, /database changes: 3/);
+  verifyState(fixture, 23);
   assert.equal(pendingUpdate(fixture.file).record.armed, true);
   assert.notEqual(host('migrate').status, 0, 'a second migration waits for the first to finish');
 
@@ -183,7 +205,7 @@ test('an installation updated in place migrates with one command, recovers, and 
       await exited;
     }
   }
-  verifyState(fixture, 22);
+  verifyState(fixture, 23);
   assert.notEqual(host('migrate-recover').status, 0, 'a started version owns the database');
   const again = host('migrate');
   assert.equal(again.status, 0, again.stderr);

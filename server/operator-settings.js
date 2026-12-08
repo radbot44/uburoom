@@ -14,7 +14,8 @@ function runningSettings(config, { canRestart = Boolean(process.send) } = {}) {
     settings: {
       access: select(config.accessPolicy, ['discordServer', 'sourceMembers', 'password', 'accounts', 'publicWeb']),
       rooms: {
-        singleRoom: !!config.singleRoom,
+        defaultRoom: !!config.defaultRoom,
+        creators: config.roomCreators,
         limits: select(config.roomLimits, [
           'maxSaved',
           'maxOpen',

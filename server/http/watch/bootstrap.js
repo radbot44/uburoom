@@ -1,5 +1,6 @@
 'use strict';
 const { clientAddress } = require('../../client-address');
+const Policy = require('../../room-policy');
 
 /** What the watch page is given before it opens a connection: public configuration and its first reads. */
 function pageBootstrap({
@@ -32,7 +33,7 @@ function pageBootstrap({
     testVideo: !!watch.demoMedia,
     access: entryPolicy?.public(),
     guests: !!hub.guestsEnabled(),
-    singleRoom: !!config.singleRoom,
+    singleRoom: Policy.soleRoom(config),
     ubuplayer: config.ubuplayer !== false && config.transcoding?.ubuplayer !== false,
     localFormats:
       config.transcoding && (!config.transcoding.uburoom || config.transcoding.policy === 'disabled')
@@ -110,10 +111,11 @@ function pageBootstrap({
         initial.admission = await admissionStatus(req, cachedRaw, cachedLogin);
       }
       const roomMatch = /^\/room\/([a-z0-9-]+)$/i.exec(reqUrl.pathname);
-      // A single-room server has one place to be, whatever the address says. An invite keeps its own page.
-      const shared = initial.rooms?.status === 200 ? initial.rooms.value?.rooms?.[0] : undefined;
-      const requested = config.singleRoom
-        ? !initial.inviteCode && shared?.slug
+      // A server with only the default room has one place to be, whatever the address says. An invite
+      // keeps its own page.
+      const only = Policy.soleRoom(config) ? watch.roomState.defaultId : undefined;
+      const requested = Policy.soleRoom(config)
+        ? !initial.inviteCode && only && watch.roomState.store.get(only).slug
         : roomMatch
           ? roomMatch[1]
           : reqUrl.searchParams.get('room');
