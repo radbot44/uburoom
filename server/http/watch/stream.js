@@ -230,8 +230,13 @@ function mediaStream({ config, watch, json, grants, validCaptionGrant, validGran
         if (!res.headersSent && !res.destroyed) {
           if (grant.abort?.signal.aborted && !scope.clientClosed())
             json(res, 403, { error: 'Viewing access expired or was revoked' });
-          else
-            json(res, 503, { error: error instanceof PlaybackError ? error.message : 'Local video conversion failed' });
+          else {
+            const known = error instanceof PlaybackError;
+            json(res, 503, {
+              error: known ? error.message : 'Local video conversion failed',
+              ...(known && error.code === 'conversion-memory-limit' ? { code: error.code } : {}),
+            });
+          }
         } else if (!res.destroyed) res.destroy();
       } finally {
         scope.cleanup();

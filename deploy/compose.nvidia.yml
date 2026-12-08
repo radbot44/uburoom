@@ -1,0 +1,11 @@
+services:
+  uburoom:
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility,graphics
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

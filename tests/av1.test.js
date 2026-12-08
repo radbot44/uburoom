@@ -732,6 +732,17 @@ test('a fresh AV1 request joins the run after an earlier request for that chunk 
   }
 });
 
+test('the WebM memory watchdog identifies its own limit failure', async () => {
+  await assert.rejects(
+    run(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], undefined, 5000, 1024, undefined, {
+      memoryLimit: 1024,
+      memoryInterval: 10,
+      memory: async () => 1025,
+    }),
+    { code: 'conversion-memory-limit', exitFailure: true },
+  );
+});
+
 test('run does not fail or kill on process exit race during memoryCheck', async () => {
   const res = await run(
     process.execPath,

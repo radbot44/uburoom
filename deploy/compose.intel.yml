@@ -1,0 +1,6 @@
+services:
+  uburoom:
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "UBUROOM_RENDER_GID"

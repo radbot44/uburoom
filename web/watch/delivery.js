@@ -6,7 +6,7 @@ import { store } from './store.js';
 
 /* Delivery and fallback: the compatible-stream fallback, direct files and their proxy, and holding the current stream while a quality change prepares the next one. */
 export function mount(host, deps) {
-  async function compatibleFallback(reason, preferHLS = false) {
+  async function compatibleFallback(reason, preferHLS = false, errorKind = undefined) {
     if (fallbackPlayback.active && fallbackPlayback.failed()) return;
     if (
       !store.room.state?.mediaUrl ||
@@ -84,7 +84,10 @@ export function mount(host, deps) {
       store.stream.ubuplayer = undefined;
       deps.video.pause();
       store.player.playbackError =
-        reason + ' No remaining compatible conversion is available. Check the server codec/encoder settings.';
+        errorKind === 'conversion-memory-limit'
+          ? reason
+          : reason + ' No remaining compatible conversion is available. Check the server codec/encoder settings.';
+      store.player.playbackErrorKind = errorKind;
       $('acceleration-help').hidden = !deps.activity;
       $('enable-acceleration').hidden = !store.connection.sdk;
       deps.fail(store.player.playbackError);
@@ -119,12 +122,14 @@ export function mount(host, deps) {
           });
           return;
         } catch (error) {
+          if (store.room.selected !== id || store.room.state?.mediaVersion !== version) return;
           store.player.playbackError =
             reason +
             ' ' +
             (['provider', 'audio'].includes(codec) ? 'Media server' : codec.toUpperCase()) +
             ' fallback failed: ' +
             error.message;
+          store.player.playbackErrorKind = errorKind;
         }
       }
       deps.fail(store.player.playbackError);

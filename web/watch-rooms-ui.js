@@ -143,7 +143,13 @@ function mount({
     other: 'Another browser',
   };
   const DEVICE_LABELS = { desktop: 'desktop', phone: 'phone', tablet: 'tablet', tv: 'TV' };
-  const ERROR_LABELS = { network: 'network', decode: 'decoding', media: 'unsupported media', other: 'unknown cause' };
+  const ERROR_LABELS = {
+    network: 'network',
+    decode: 'decoding',
+    media: 'unsupported media',
+    other: 'unknown cause',
+    'conversion-memory-limit': 'server conversion memory limit',
+  };
   const seconds = value => Math.round(value * 10) / 10 + ' s';
   function offsetText(ms) {
     const size = Math.abs(Math.round(ms));

@@ -425,6 +425,7 @@ export function mount(host, deps) {
         undefined;
     store.stream.readyQueued = false;
     store.player.playbackError = '';
+    store.player.playbackErrorKind = undefined;
     store.player.autoplayBlocked = false;
     $('join-playback').hidden = true;
     $('ready-status').textContent = '';

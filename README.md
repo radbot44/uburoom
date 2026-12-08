@@ -28,7 +28,7 @@ Before switching computers, choose **Server settings → System & backup → Bac
 
 ### Docker or source
 
-- **Docker Compose** — Download `compose.yml` from [uburoom.com](https://uburoom.com/#install) or the [latest release](https://github.com/radbot44/uburoom/releases/latest), run `docker compose up -d`, and open the setup link printed by `docker compose logs uburoom`. See the [Docker guide](docs/docker.md).
+- **Docker Compose** — Download `compose.yml` from [uburoom.com](https://uburoom.com/#install) or the [latest release](https://github.com/radbot44/uburoom/releases/latest), run `docker compose up -d`, and open the setup link printed by `docker compose logs uburoom`. For Linux GPU support or help with first playback, see the [Docker guide](docs/docker.md).
 - **From source** — Install Node.js 22.13.0 or later and FFmpeg, then download the source ZIP from the [latest release](https://github.com/radbot44/uburoom/releases/latest). Extract it, run `npm ci` followed by `npm start`, and open the setup link it prints. On Windows you can use `install-uburoom.bat` and `run-uburoom.bat` for those two steps.
 
 ## First-time setup

@@ -111,6 +111,7 @@
  * @typedef {{
  *   seekDragging: boolean,
  *   playbackError: string,
+ *   playbackErrorKind?: string,
  *   autoplayBlocked: boolean,
  *   volumeWanted: number | undefined,
  *   volumeDraft: number | undefined,
@@ -339,7 +340,7 @@ export const store = {
    * @type {PreferencesSlice}
    */
   preferences: {
-    preferredQuality: '720p4',
+    preferredQuality: 'direct',
     playerPreferences: undefined,
     syncCorrectionMode: 'speed',
     syncPreferenceKey: undefined,

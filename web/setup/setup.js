@@ -1914,12 +1914,18 @@ async function runChecks() {
   $('check-list').hidden = true;
   $('check-finish').disabled = true;
   $('check-again').hidden = true;
+  $('check-conversion').hidden = true;
   $('check-discord').hidden = true;
   $('check-proxy-note').hidden = true;
   await run('check', $('check-again'), async () => {
     try {
-      const [{ checks, discordRedirect, httpProxy }] = await Promise.all([api('/setup/api/check', {}), loadSharing()]);
+      const [{ checks, conversion, discordRedirect, httpProxy }] = await Promise.all([
+        api('/setup/api/check', {}),
+        loadSharing(),
+      ]);
       renderChecks(checks);
+      $('check-conversion').textContent = conversion || '';
+      $('check-conversion').hidden = !conversion;
       if (discordRedirect) {
         $('check-discord').querySelector('strong').textContent = discordRedirect;
         $('check-discord').hidden = false;

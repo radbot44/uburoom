@@ -1,6 +1,6 @@
 FROM node:22-trixie-slim
 
-ARG GPU_DRIVERS=none
+ARG GPU_DRIVERS=all
 
 # Install ffmpeg, ca-certificates, and optional GPU drivers (none | vulkan | all)
 RUN set -eu; \

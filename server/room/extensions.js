@@ -103,7 +103,7 @@ module.exports = {
         delivery: viewer.delivery,
       }),
       /** @type {(saved: any, event: {quality?: string | null, preferences?: any}) => any} */
-      admit: (saved, { quality = '720p', preferences = {} }) => {
+      admit: (saved, { quality = 'direct', preferences = {} }) => {
         const allowUbu = this.ubuplayerEnabled();
         const wantUbu =
           allowUbu && Boolean(saved?.ubuplayer ?? preferences.ubuplayer ?? preferences.clientRemux ?? false);
@@ -111,9 +111,9 @@ module.exports = {
         const savedDelivery =
           saved?.delivery?.mode === 'local' && (allowUbu || saved.delivery.native) ? { ...saved.delivery } : 'stream';
         return {
-          quality: saved?.quality || (Engine.validQuality(quality) ? quality : '720p4'),
+          quality: saved?.quality || (Engine.validQuality(quality) ? quality : 'direct'),
           preferredQuality:
-            saved?.preferredQuality || (Engine.validQuality(quality) ? Engine.qualityId(quality) : '720p4'),
+            saved?.preferredQuality || (Engine.validQuality(quality) ? Engine.qualityId(quality) : 'direct'),
           volume: saved?.volume ?? preferences.volume ?? 30,
           muted: saved?.muted ?? preferences.muted ?? false,
           plexReporting: saved?.plexReporting ?? preferences.plexReporting ?? true,

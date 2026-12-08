@@ -9,6 +9,7 @@ const { inspect } = require('node:util');
 const { createApp } = require('../server/app');
 const { Hub } = require('../server/core');
 const { Admission } = require('../server/admission');
+const { PlaybackError } = require('../server/errors');
 const { liveWatch } = require('./helpers/live-room');
 const { Plex } = require('../server/sources/plex/plex');
 
@@ -747,6 +748,14 @@ test(
     // An active AV1 chunk request whose grant is revoked mid-encode returns 403 immediately instead of hanging.
     let releaseChunk;
     const origChunk = app.watch.pipeline.av1.chunk;
+    app.watch.pipeline.av1.chunk = async () => {
+      throw Object.assign(new PlaybackError('WebM process exceeded the server memory limit.'), {
+        code: 'conversion-memory-limit',
+      });
+    };
+    const memoryResponse = await request(renewed.mediaUrl.replace(/\/start$/, '/chunk-video-20'));
+    assert.equal(memoryResponse.status, 503);
+    assert.equal(memoryResponse.body.code, 'conversion-memory-limit');
     let chunkStarted;
     const chunkEntered = new Promise(resolve => {
       chunkStarted = resolve;

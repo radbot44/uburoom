@@ -82,7 +82,7 @@ export function mount(host, deps) {
   store.preferences.playerPreferences = {
     volume: 30,
     muted: false,
-    quality: '720p4',
+    quality: 'direct',
     useUbuPlayer: true,
     subtitleColor: '#ffffff',
     subtitleBg: 'shadow',

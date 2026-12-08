@@ -865,7 +865,7 @@ export function mount(host, deps) {
                       deps.recoverGrant(decoder, 'av1');
                       return;
                     }
-                    void deps.compatibleFallback(message);
+                    void deps.compatibleFallback(message, false, error?.kind);
                   },
                   alternatives.length ? 3 : 8,
                   {

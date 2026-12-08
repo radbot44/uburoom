@@ -69,7 +69,7 @@ export function createQualityApi() {
   const HEALTH_FORMATS = Object.freeze(['hls', 'file', 'av1', 'vp9', 'vp8', 'youtube-embed']);
   const HEALTH_BROWSERS = Object.freeze(['chrome', 'edge', 'firefox', 'safari', 'other']);
   const HEALTH_DEVICES = Object.freeze(['desktop', 'phone', 'tablet', 'tv', 'activity']);
-  const HEALTH_ERRORS = Object.freeze(['network', 'media', 'decode', 'other']);
+  const HEALTH_ERRORS = Object.freeze(['network', 'media', 'decode', 'other', 'conversion-memory-limit']);
   const HEALTH_ISSUES = Object.freeze(['error', 'stalling', 'low-buffer', 'dropping-frames', 'out-of-sync']);
   const HEALTH_LIMITS = Object.freeze({
     stalls: 2,

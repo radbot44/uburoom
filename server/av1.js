@@ -1538,7 +1538,9 @@ class AV1 {
         }
         this.failChunk(
           run,
-          spec?.doviP5 && !run.software ? new PlaybackError('Dolby Vision Profile 5 tone-mapping failed.') : error,
+          spec?.doviP5 && !run.software && error.code !== 'conversion-memory-limit'
+            ? new PlaybackError('Dolby Vision Profile 5 tone-mapping failed.')
+            : error,
         );
       }
     } finally {

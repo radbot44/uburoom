@@ -1,6 +1,6 @@
 # Running uburoom in Docker
 
-On Linux amd64, use the versioned Docker image from GitHub Container Registry. Download the ready-to-use [Compose file](https://github.com/radbot44/uburoom/releases/latest/download/compose.yml) (also available on [uburoom.com](https://uburoom.com/#install)); each release also provides its [matching source record](https://github.com/radbot44/uburoom/releases/latest). For custom builds, use the [source build](#build-from-source).
+On Linux amd64, start with the versioned Docker image from GitHub Container Registry. Download the ready-to-use [Compose file](https://github.com/radbot44/uburoom/releases/latest/download/compose.yml) (also available on [uburoom.com](https://uburoom.com/#install)). Version 0.12.0 includes Intel and Mesa drivers. The standard Compose file works on CPU-only hosts. To enable hardware conversion, [give the same container access to your GPU](#enable-gpu-support-on-an-existing-installation).
 
 ---
 
@@ -18,7 +18,7 @@ Create a working directory for uburoom and save the image-based Compose file the
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.11.0
+    image: ghcr.io/radbot44/uburoom:0.12.0
     restart: unless-stopped
     stop_grace_period: 45s
     ports:
@@ -57,7 +57,7 @@ docker compose up -d
 docker compose logs uburoom
 ```
 
-Open the setup link printed in the container logs. In builds that print only the setup code, open `https://<Docker host address>:<published port>/setup` and enter it. The link defaults to localhost and the listener port. If the mapping is `6756:5756`, pass `--setup-origin https://localhost:6756` to the server to print a link for that port, or open `https://localhost:6756/setup` and enter the separate code. Use the host's LAN IP to choose **My home network**. Setup is served over HTTPS with a self-signed certificate, so the browser shows a certificate warning. The wizard keeps the container listening on port `5756` and uses the browser-facing address and published port for `server.public_url`, the sign-in handoff and Discord's callback. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `/config/config.yaml` and the running server's certificate in `/config/data/certs/`. See [first-run setup](self-hosting.md#first-run-setup).
+Open the setup link printed in the container logs. In builds that print only the setup code, open `https://<Docker host address>:<published port>/setup` and enter it. For **My home network**, open setup on the Docker host's LAN IP and published port before choosing that option. For example, with `6756:5756` and a host at `192.168.1.20`, open `https://192.168.1.20:6756/setup`. The wizard uses that browser-facing address for the room's links and leaves the container listening on port `5756`. Setup uses a self-signed HTTPS certificate, so the browser shows a certificate warning. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `/config/config.yaml` and the running server's certificate in `/config/data/certs/`. See [first-run setup](self-hosting.md#first-run-setup) and [remote access](remote-access.md).
 
 ### Host folder mounts (optional)
 
@@ -84,7 +84,7 @@ docker compose up -d --pull always --no-build
 docker compose ps
 ```
 
-For a host switching from a source build, stop the old Compose project from its original directory first. Use the new Compose file in that same directory, with the same service name and existing host mount paths (`./config:/config` and `./secrets:/var/lib/uburoom`). Carry over any additional media mounts or host mappings before starting. When both Compose filenames are present, use `docker compose -f compose.yml` explicitly. Check that you can sign in and reopen a saved room. For rollback and backups tied to a database version, follow the [upgrade guide](upgrading.md).
+For a same-version switch from a source build to the published image, edit the existing service in its original Compose project. Replace `build:` with the matching published `image:`, remove any local-only `pull_policy:`, and run the command above. Keep your project name, service name, ports, mounts and host mappings. If you use a custom project name or Compose file, keep passing the same `-p` or `-f` options. Check that you can sign in and reopen a saved room. For rollback and backups tied to a database version, follow the [upgrade guide](upgrading.md).
 
 ## Configuration by hand (`config.yaml`)
 
@@ -226,30 +226,54 @@ docker compose down
 
 ## Hardware Transcoding (Optional)
 
-uburoom includes built-in video conversion and subtitle extraction using FFmpeg. By default (`GPU_DRIVERS=none`), the container image omits optional GPU user-space drivers to stay minimal (~789 MB). You can opt in to drivers at build time with `--build-arg GPU_DRIVERS=<mode>`:
+uburoom converts video with its own FFmpeg. Jellyfin supplies the original file, so Jellyfin's hardware settings apply only to Jellyfin. For uburoom, the image needs the drivers, the container needs access to the device, and FFmpeg needs a working path for the selected codec. An Intel GPU that decodes HEVC or encodes H.264 may still lack AV1 encoding. On Linux, uburoom's Intel AV1 encoding path uses Quick Sync (QSV). AMD's VAAPI drivers can assist with decoding while uburoom encodes on the CPU.
+
+For custom builds, choose the driver set with `--build-arg GPU_DRIVERS=<mode>`. The published 0.12.0 image uses `all`. The published 0.11.0 image used `none`; use the managed update to get the drivers while retaining your existing Compose project and data.
 
 | `GPU_DRIVERS` | Added image size | Included drivers | When to choose |
 | --- | --- | --- | --- |
-| `none` (default) | `0 MB` | CPU / software FFmpeg only | Smallest image; no GPU device passthrough needed |
+| `none` | `0 MB` | No optional GPU drivers | Original playback and CPU conversion |
 | `vulkan` | `+~61 MB` | `mesa-vulkan-drivers` | Vulkan `libplacebo` tonemapping / Dolby Vision Profile 5 filter paths |
-| `all` | `+~89 MB` | `mesa-vulkan-drivers`, `mesa-va-drivers`, plus `intel-media-va-driver` on `amd64` | Intel Quick Sync / VAAPI or AMD GPU hardware conversion via `/dev/dri` alongside Vulkan filters |
+| `all` (default) | `+~89 MB` | `mesa-vulkan-drivers`, `mesa-va-drivers`, plus `intel-media-va-driver` on `amd64` | Intel Quick Sync / VAAPI or AMD GPU decoding via `/dev/dri` alongside Vulkan filters |
 
-If your host has an Intel processor with Quick Sync Video (QSV) or an AMD GPU on Linux:
+### Enable GPU support on an existing installation
 
-1. Rebuild with the desired driver set (or configure `build.args.GPU_DRIVERS` in `docker-compose.yml`):
-   ```sh
-   docker compose build --build-arg GPU_DRIVERS=all
-   ```
-2. In `docker-compose.yml`, uncomment the `devices` block:
-   ```yaml
-   devices:
-     - /dev/dri:/dev/dri
-   ```
-3. Verify access permissions on the host:
-   ```sh
-   ls -la /dev/dri
-   ```
-   Ensure the user or container has permission to access `/dev/dri/renderD128`.
+Keep the existing project directory, service, ports, and mounts. Download a backup ZIP from **Server settings → System & backup** before changing an existing installation. Add the settings for your GPU to the existing service or merge them into a single `compose.override.yml` alongside `compose.yml`. Keep any settings already in your override. Run all Compose commands with your usual project and file options.
+
+**Intel on Linux.** Start with [`compose.intel.yml`](../deploy/compose.intel.yml). Replace `UBUROOM_RENDER_GID` with the output of `stat -c '%g' /dev/dri/renderD128` on the host. If your host uses another render node, use that path on the left side of the device mapping and get the group of that same device. Use `qsv` in the command below.
+
+**NVIDIA on Linux.** Install and configure the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on the Docker host. Use [`compose.nvidia.yml`](../deploy/compose.nvidia.yml) and `nvenc` in the command below. The card must support **AV1 encoding** for this path.
+
+Run the encode check before starting or recreating the uburoom service. Substitute `nvenc` for NVIDIA. This creates a temporary container and leaves the running server alone.
+
+```sh
+docker compose run --rm --no-deps uburoom node server/encoder-check.js qsv
+```
+
+When the check passes, run `docker compose up -d --no-deps --no-build --wait uburoom`. Play the title that failed at a limited quality and check **Encoder** and **Using CPU fallback** in the player's media information when available. A short AV1 encode checks the encoder. HEVC decoding, HDR tone mapping, and playback of your title are checked by playing it.
+
+To use CPU conversion again, remove the GPU settings and recreate uburoom with the same command. If you saved only GPU settings in a new override during a fresh install, you can also start the standard configuration with `docker compose -f compose.yml up -d`.
+
+## Troubleshoot first playback
+
+### Check which image is running
+
+From your existing Compose project directory, inspect the running container and the image it was created from. The image reference is the configured name or tag. The image ID, revision label and any repository digests identify the build more precisely.
+
+```sh
+container_id=$(docker compose ps -q uburoom)
+docker inspect --format 'image={{.Config.Image}} id={{.Image}} oom={{.State.OOMKilled}}' "$container_id"
+image_id=$(docker inspect --format '{{.Image}}' "$container_id")
+docker image inspect --format 'digests={{json .RepoDigests}} revision={{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_id"
+```
+
+If the service has stopped, use `docker compose ps -a -q uburoom` in the first line. Local builds can have no repository digest.
+
+### Video conversion fails before playback
+
+1. Retry the failing title at **Original** quality with subtitles off. A lower quality can require conversion even if the browser can play the original. If the title still fails, try an 8-bit SDR H.264/AAC MP4 at **Original**, ideally a compatible copy of the same title.
+2. Right after the failure, run `docker compose logs --since 10m uburoom`. Keep the conversion lines around the failure and copy the player's **Technical details** diagnostic report. Remove private addresses, tokens and setup codes before sharing logs. The quality line (for example, 720p AV1) describes the selected output. The source codec, encoder and failure reason need their own evidence.
+3. If the server reports `WebM process exceeded the server memory limit`, uburoom stopped an FFmpeg process at its own per-process limit (2 GiB for a single ordinary video output in v0.11.0). Increasing Docker's RAM allowance leaves that limit in place. Try a lower output quality if available. For titles that still fail and a Linux host with suitable graphics, [enable GPU support](#enable-gpu-support-on-an-existing-installation) and verify the actual playback path.
 
 ---
 
@@ -262,7 +286,7 @@ uburoom is only `expose`d, never published with `ports:`: published traffic can 
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.11.0
+    image: ghcr.io/radbot44/uburoom:0.12.0
     restart: unless-stopped
     stop_grace_period: 45s
     expose:

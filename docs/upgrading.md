@@ -8,6 +8,8 @@ For the **0.10.0 update test**, install over 0.9.0 with your normal installation
 
 For **0.11.0**, use the managed update or run the new Windows installer over the existing installation. The update migrates SQLite schema 20 to 21. To return to 0.9.0 or 0.10.0, restore the matched pre-update backup with that version. Keep the original credential key with the backup.
 
+For **0.12.0**, use the managed update or the Windows installer. The update migrates SQLite to schema 22 and preserves saved rooms and queued items. To return to an earlier release after starting 0.12.0, restore that release's matched pre-update backup, including the original credential key. On Docker, GPU access is optional and can be added to the same Compose project. [Docker hardware setup](docker.md#hardware-transcoding-optional)
+
 ## Retaining state
 
 As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. On v0.8.0 the first button is labeled **Download backup**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.

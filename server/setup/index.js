@@ -26,6 +26,7 @@ const { createSetupGuard } = require('./code');
 const { createWizard, homeAddress, DEFAULT_PORT } = require('./wizard');
 const { configText, load } = require('./config-file');
 const { runChecks } = require('./checks');
+const { checkConversion } = require('../encoder-check');
 const { inspectAndRestoreBackup, MAX_ARCHIVE_BYTES } = require('../backup');
 
 const TICKET_MS = 2 * 60000;
@@ -400,6 +401,7 @@ async function startSetup({
       const { checks, config, answers } = await check();
       return {
         checks,
+        conversion: await checkConversion(config),
         discordRedirect: answers.rules.discord ? config.publicUrl + '/auth/callback' : undefined,
         httpProxy:
           config.listen === 'http-proxy'

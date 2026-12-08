@@ -77,7 +77,12 @@ function watchMemory(child, limit, memory, interval, finished, stop) {
     try {
       const rss = await memory(child.pid);
       if (!finished() && rss > limit)
-        stop(Object.assign(new PlaybackError('WebM process exceeded the server memory limit.'), { exitFailure: true }));
+        stop(
+          Object.assign(new PlaybackError('WebM process exceeded the server memory limit.'), {
+            code: 'conversion-memory-limit',
+            exitFailure: true,
+          }),
+        );
     } catch {
       let alive = false;
       try {

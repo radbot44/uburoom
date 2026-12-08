@@ -86,7 +86,10 @@ class uburoomAV1 {
       const error = new Error(value.error || 'Converted stream could not load.');
       error.status = response.status;
       if ([401, 403].includes(response.status)) error.kind = 'grant-expired';
-      error.retryable = response.status >= 500 || [408, 429].includes(response.status);
+      else if (response.status === 503 && value.code === 'conversion-memory-limit') error.kind = value.code;
+      // The server already tried its conversion routes before reporting this limit.
+      error.retryable =
+        error.kind !== 'conversion-memory-limit' && (response.status >= 500 || [408, 429].includes(response.status));
       throw error;
     }
     if (this.options?.cache?.recording) {
@@ -411,7 +414,12 @@ class uburoomAV1 {
   fail(error) {
     if (this.abort.signal.aborted) return;
     this.destroy();
-    this.failed('Converted playback failed: ' + error.message, error);
+    this.failed(
+      error.kind === 'conversion-memory-limit'
+        ? 'The server stopped video conversion because it exceeded its memory limit. Try a lower quality or a compatible copy of the video.'
+        : 'Converted playback failed: ' + error.message,
+      error,
+    );
   }
   destroy() {
     clearTimeout(this.timer);

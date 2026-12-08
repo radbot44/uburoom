@@ -5,6 +5,16 @@ const policy = require('../web/playback-policy');
 const { uburoomAV1 } = require('../web/watch-av1.js');
 // The player's own pump timers never run here; each test drives pump() itself.
 test.mock.timers.enable({ apis: ['setTimeout'] });
+
+test('the WebM player distinguishes a server conversion memory limit from a generic 503', async t => {
+  const player = Object.create(uburoomAV1.prototype);
+  player.abort = new AbortController();
+  let body = { code: 'conversion-memory-limit', error: 'WebM process exceeded the server memory limit.' };
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body, { status: 503 }));
+  await assert.rejects(player.fetch('/fixture/chunk-video-0'), { kind: 'conversion-memory-limit', retryable: false });
+  body = { error: 'Service unavailable' };
+  await assert.rejects(player.fetch('/fixture/chunk-video-0'), error => error.kind === undefined && error.retryable);
+});
 function playerAt(duration = 180) {
   const player = Object.create(uburoomAV1.prototype);
   Object.assign(player, {

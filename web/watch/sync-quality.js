@@ -11,15 +11,17 @@ export function mount(host, deps) {
       errorCode = ytError || deps.surface.errorCode(),
       round = value => Math.round(value * 10) / 10;
     const error =
-      store.stream.hlsNetworkFailure || errorCode === 2
-        ? 'network'
-        : errorCode === 3
-          ? 'decode'
-          : errorCode === 4 || ytError
-            ? 'media'
-            : store.player.playbackError
-              ? 'other'
-              : undefined;
+      store.player.playbackError && store.player.playbackErrorKind === 'conversion-memory-limit'
+        ? 'conversion-memory-limit'
+        : store.stream.hlsNetworkFailure || errorCode === 2
+          ? 'network'
+          : errorCode === 3
+            ? 'decode'
+            : errorCode === 4 || ytError
+              ? 'media'
+              : store.player.playbackError
+                ? 'other'
+                : undefined;
     return {
       ...(store.player.playbackHealth || {}),
       ...deps.viewerClient,
