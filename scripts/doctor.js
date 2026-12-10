@@ -1340,6 +1340,8 @@ async function checkProviderConnectivity(config, options = {}) {
               ['View Channel', PermissionFlagsBits.ViewChannel],
               ['Connect', PermissionFlagsBits.Connect],
               ['Create Events', PermissionFlagsBits.CreateEvents],
+              // Without it, events in the channel carry only the browser link.
+              ['Create Invite', PermissionFlagsBits.CreateInstantInvite],
             ]);
             if (missing.length) problems.push(`Voice channel ${ch.name || cid} lacks ${missing.join(', ')}`);
           }

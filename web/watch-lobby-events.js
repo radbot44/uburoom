@@ -3,11 +3,12 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { lobbyArt } from './watch/lobby-art.js';
 
 const SHOWN = 3;
 // setTimeout's longest wait; a later boundary is checked again when this one fires.
 const LONGEST_WAIT = 2 ** 31 - 1;
-function mount({ request, schedule, join, reopen, wait, changed }) {
+function mount({ request, schedule, join, reopen, wait, changed, artwork, roomInfo }) {
   const $ = id => document.getElementById(id),
     icons = uburoomIcons,
     dialogs = uburoomDialogs;
@@ -92,7 +93,11 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
     render();
   }
   function render() {
-    const events = (value?.events || []).filter(event => !room || event.roomId === room);
+    // A night whose room is open is that room's one row in the lobby (web/watch/lobby.js),
+    // so it always shows, ahead of nights still to come.
+    const events = (value?.events || [])
+      .filter(event => !room || event.roomId === room)
+      .sort((a, b) => Number(b.active) - Number(a.active));
     latestEvents.clear();
     for (const event of events) latestEvents.set(event.key, event);
     scheduleButton.hidden = !value?.canSchedule;
@@ -111,6 +116,10 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
         name.append(iconEl);
         info.className = 'hint';
         copy.append(name, info);
+        const art = lobbyArt(document, { fetchArtwork: artwork, icon: 'calendar-event' });
+        const main = document.createElement('div');
+        main.className = 'lobby-row-main';
+        main.append(art.element, copy);
         const actions = document.createElement('div');
         actions.className = 'room-actions';
 
@@ -163,10 +172,23 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
           }),
         );
 
-        row.append(copy, actions);
+        row.append(main, actions);
         return {
           el: row,
-          refs: { name, iconEl, title: null, info, actions, joinBtn, openBtn, lineupBtn, editBtn, copyBtn, cancelBtn },
+          refs: {
+            name,
+            iconEl,
+            title: null,
+            info,
+            actions,
+            art,
+            joinBtn,
+            openBtn,
+            lineupBtn,
+            editBtn,
+            copyBtn,
+            cancelBtn,
+          },
         };
       },
       patch(entry) {
@@ -177,11 +199,16 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
           refs.name.textContent = event.title;
           refs.name.prepend(refs.iconEl);
         }
+        // An open room's night carries the room's own line: what plays and who is there.
+        const live = event.active && !room ? roomInfo?.(event.roomId) : undefined;
         // A room made for the event shares its name; say it once.
         const details = [
           event.live ? 'Starting now' : when(event),
           ...(room || event.roomName === event.title ? [] : [event.roomName]),
+          ...(live?.title ? [live.title] : []),
+          ...(live ? [live.viewers + ' / ' + (live.maxMembers || 20) + ' people'] : []),
         ];
+        refs.art.update({ art: live?.art || event.art, coverUrl: event.coverUrl });
         if (event.discord?.conflict) details.push('Discord conflict');
         else if (event.discord?.failed) details.push('Discord refused');
         else if (event.discord?.ended) details.push('Discord event ended');
@@ -270,7 +297,14 @@ function mount({ request, schedule, join, reopen, wait, changed }) {
     changed?.();
     arm();
   }
-  return { place, refresh, hydrate, canSchedule: () => !!value?.canSchedule, events: () => value?.events || [] };
+  return {
+    place,
+    refresh,
+    hydrate,
+    render: () => value && render(),
+    canSchedule: () => !!value?.canSchedule,
+    events: () => value?.events || [],
+  };
 }
 // Shared wording for when an event starts, relative to the viewer's own day.
 function startsLabel(event) {

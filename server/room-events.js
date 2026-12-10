@@ -7,6 +7,8 @@ const { mediaIdentity } = require('../shared/room-protocol.mjs');
 const { eventDetails } = require('./event-time');
 const { retryDelay } = require('./discord-request');
 const { DiscordEventSync } = require('./discord-events');
+const { EventCovers } = require('./event-covers');
+const path = require('node:path');
 const { Events, GuildScheduledEventStatus } = require('discord.js');
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -65,6 +67,9 @@ class RoomEvents {
     this.guildRefreshTimers = new Map();
     this.attachedClients = new WeakSet();
     this.discord = new DiscordEventSync(this);
+    this.covers = new EventCovers(
+      this.config.dataDirectory || (this.config.accountFile ? path.dirname(this.config.accountFile) : undefined),
+    );
     this.timer = setInterval(() => {
       void this.reconcile();
     }, 30000);
@@ -173,6 +178,7 @@ class RoomEvents {
     this.cancelTimers.delete(key);
     repositories(this.db).rooms.deleteRoomEventsById(key);
     await this.registry.flush();
+    this.covers.remove(key);
   }
   touched(roomId) {
     const live = roomId && this.watch.rooms.get(roomId);
@@ -299,10 +305,33 @@ class RoomEvents {
       canManage: manage,
       canEdit: manage && this.canSchedule(actor),
       eventVersion: version(event),
+      ...this.coverView(event),
+      ...this.artView(event, record, actor),
       invite: manage ? this.config.publicUrl + '/join/' + record.inviteCode : undefined,
       discord: this.publication(event.discord, pub),
       ...(manage && event.cardTarget ? { cardTarget: event.cardTarget } : {}),
     };
+  }
+  // A night with its own cover names it; otherwise the cover follows the lineup.
+  coverView(event) {
+    const cover = this.covers.get(event.id);
+    return cover
+      ? { cover: 'custom', coverUrl: '/api/watch/events/' + event.id + '/cover?v=' + cover.key.slice(7) }
+      : { cover: 'lineup' };
+  }
+  // The lobby card's poster: the night's own cover, the uburoom mark while its lineup is a
+  // Mystery to this person, or the lineup's first title.
+  artView(event, record, actor) {
+    if (this.covers.get(event.id)) return {};
+    if (this.watch.roomState.mystery.hides(record, actor, event)) return { art: 'mystery' };
+    const first = this.queue.current(record.id) || this.queue.list(record.id, { limit: 1 }).items[0];
+    if (
+      !first?.mediaId ||
+      first.mediaId === 'demo' ||
+      !/^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(first.mediaId)
+    )
+      return {};
+    return { art: { item: first.mediaId, type: first.type || 'movie', server: first.serverId } };
   }
   selected(roomId, eventKey, now = Date.now()) {
     const nights = this.forRoom(roomId, now).filter(event => ['scheduled', 'active'].includes(event.state));
@@ -506,6 +535,30 @@ class RoomEvents {
     }
     throw fail('Choose a Discord event destination.', 400);
   }
+  // One night per voice channel at a time: the channel's Activity invite cannot say which
+  // room it means, so uburoom picks the room from the channel (resolveActivity).
+  channelClash(target, { start, end, timeZone }, exceptId, actor) {
+    if (target?.kind !== 'voice') return;
+    const from = Date.parse(start),
+      to = Date.parse(end);
+    for (const row of repositories(this.db).rooms.listRoomEventsByEndState(iso(Date.now()))) {
+      if (row.id === exceptId) continue;
+      const other = this.decode(row);
+      if (other.discord?.guildId !== target.guildId || other.discord?.channelId !== target.channelId) continue;
+      if (other.discord.failed || !(Date.parse(other.start) < to && from < Date.parse(other.end))) continue;
+      const record = this.room(other.roomId);
+      if (!record || !this.visible(record, actor))
+        throw fail('Another watch night already uses that voice channel then. Pick another channel or time.', 409);
+      const zone = { timeZone: timeZone || other.timeZone };
+      const day = new Intl.DateTimeFormat('en-US', { ...zone, weekday: 'short', month: 'short', day: 'numeric' });
+      const clock = new Intl.DateTimeFormat('en-US', { ...zone, hour: 'numeric', minute: '2-digit' });
+      throw fail(
+        `“${other.title}” already uses that voice channel on ${day.format(new Date(other.start))}, ` +
+          `${clock.format(new Date(other.start))}–${clock.format(new Date(other.end))}. Pick another channel or time.`,
+        409,
+      );
+    }
+  }
   async resolveCardTarget(actor, rawCard) {
     if (!rawCard) return null;
     await this.discord.authorizeDestination(actor, {
@@ -540,7 +593,6 @@ class RoomEvents {
     };
     const pubId = 'event:' + event.id;
     const actorId = actor ? this.store.account(actor.userId) : this.getPub(event.id)?.actorId || event.creatorId;
-    const mysteryActive = this.watch.roomState.mystery.active(record, event);
     const cover = await this.discord.fetchCover(record, event, actor);
     try {
       await this.discord.authorizeDestination(actor, target);
@@ -588,6 +640,7 @@ class RoomEvents {
       return 'pending';
     }
     const guild = await this.discord.fetchGuild(target.guildId);
+    if (target.kind === 'voice') await this.discord.ensureActivityInvite(guild, target.channelId, current);
     const inviteUrl = target.kind === 'external' ? this.discord.invite(record) : this.discord.location(record);
     const prepared = { ...event, discord: { ...target, invite: inviteUrl } };
     const description = this.discord.composeDescription(record, prepared, { kind: target.kind, inviteUrl });
@@ -634,7 +687,7 @@ class RoomEvents {
         },
         previous: latestPub?.previous || null,
         lastVersion: version(merged),
-        coverKey: mysteryActive ? null : cover.coverKey || null,
+        coverKey: cover.coverKey || null,
         pendingOp: hasPrev ? 'cleanup_previous' : null,
         attempts: 0,
         nextRetryAt: 0,
@@ -848,7 +901,12 @@ class RoomEvents {
         if (version(event) !== args.eventVersion) throw fail('The event changed. Refresh before editing it.', 409);
       }
       const planned = eventDetails(args, event);
+      this.channelClash(requestedTarget, planned, event.id, actor);
+      const nextCover =
+        args.cover && args.cover !== 'lineup' ? this.covers.take(this.store.account(actor.userId), args.cover) : null;
       record = await current();
+      if (nextCover) this.covers.save(event.id, nextCover);
+      else if (args.cover === 'lineup') this.covers.remove(event.id);
       const actorId = this.store.account(actor.userId);
       let next = {
         ...event,
@@ -880,6 +938,7 @@ class RoomEvents {
         await this.deletePub('event:' + event.id);
       } else if (event.discord?.eventId && (sameGuildSameKind || sameGuildVoiceSwitch)) {
         const guild = await this.discord.fetchGuild(requestedTarget.guildId);
+        if (newKind === 'voice') await this.discord.ensureActivityInvite(guild, requestedTarget.channelId, current);
         const inviteUrl = newKind === 'external' ? this.discord.invite(record) : this.discord.location(record);
         const cover = await this.discord.fetchCover(record, next, actor, { previousCoverKey: pub?.coverKey });
         record = await current();
@@ -915,7 +974,7 @@ class RoomEvents {
           },
           previous: pub?.previous || null,
           lastVersion: version(next),
-          coverKey: this.watch.roomState.mystery.active(record, next) ? null : cover.coverKey || null,
+          coverKey: cover.coverKey || null,
           pendingOp: pub?.previous ? 'cleanup_previous' : null,
           attempts: 0,
           nextRetryAt: 0,
@@ -1351,6 +1410,8 @@ class RoomEvents {
     await roomState.eligible(actor, current);
     let roomId = input.room === 'new' ? undefined : input.room;
     if (!roomId && !this.hub.canCreateRooms(actor)) return refusal('Room creation is limited on this server.', 403);
+    const cover =
+      input.event.cover && input.event.cover !== 'lineup' ? this.covers.take(actorId, input.event.cover) : null;
     const authorized = async () => {
       if (!(await current())) throw fail('Room access changed.', 403);
       if (this.stopped || this.watch.shuttingDown) throw fail('Event change timed out. Try again.', 409);
@@ -1393,6 +1454,7 @@ class RoomEvents {
       if (record && this.watch.rooms.get(record.id)?.transition)
         throw fail('Wait for the current queue operation.', 409);
       const planned = eventDetails(input.event);
+      this.channelClash(discordTarget, planned, null, actor);
       if (record) this.queue.planAppend(record.id, items);
       const at = Date.now();
       let committed;
@@ -1451,6 +1513,7 @@ class RoomEvents {
         committed = { record: saved, event, appended };
       });
       await this.registry.flush();
+      if (cover && committed.event) this.covers.save(committed.event.id, cover);
       return committed;
     };
     let committed;
@@ -1651,14 +1714,23 @@ class RoomEvents {
         continue;
       }
       const kind = event.discord.kind || (remote.channelId ? 'voice' : 'external');
-      const desiredDesc = this.discord.composeDescription(record, event, { kind, inviteUrl: invite });
+      if (kind === 'voice') await this.discord.ensureActivityInvite(guild, event.discord.channelId);
+      // Text edited in Discord wins; uburoom's own lines (links, lineup) follow the room.
+      const merged = this.discord.merge(event, remote);
+      const desiredDesc = this.discord.composeDescription(record, merged, { kind, inviteUrl: invite });
+      // The cover follows the lineup's first title.
+      const cover = this.discord.scheduled(remote)
+        ? await this.discord.fetchCover(record, merged, null, { previousCoverKey: pub?.coverKey })
+        : { image: undefined, coverKey: pub?.coverKey };
       const needsInviteRelocate =
         (kind === 'external' && remote.entityMetadata?.location !== invite && invite.length <= 100) ||
-        (kind === 'voice' && (remote.description || '') !== desiredDesc);
+        (remote.description || '') !== desiredDesc ||
+        cover.image !== undefined;
       if (needsInviteRelocate) {
-        remote = Object.assign(await this.discord.relocate(guild, { ...event.discord, kind }, invite, desiredDesc), {
-          userCount: remote.userCount,
-        });
+        remote = Object.assign(
+          await this.discord.relocate(guild, { ...event.discord, kind }, invite, desiredDesc, cover.image),
+          { userCount: remote.userCount },
+        );
       }
       const next = this.discord.merge(event, remote);
       if (JSON.stringify(next) !== JSON.stringify(event)) {
@@ -1667,9 +1739,15 @@ class RoomEvents {
       }
       if (pub) {
         const nextInterested = remote.userCount ?? pub.confirmed?.interested ?? null;
-        if (pub.confirmed?.status !== remote.status || pub.confirmed?.interested !== nextInterested) {
+        const coverKey = cover.coverKey ?? null;
+        if (
+          pub.confirmed?.status !== remote.status ||
+          pub.confirmed?.interested !== nextInterested ||
+          (pub.coverKey ?? null) !== coverKey
+        ) {
           await this.savePub({
             ...pub,
+            coverKey,
             confirmed: { ...pub.confirmed, status: remote.status, interested: nextInterested },
             updatedAt: Date.now(),
           });
@@ -1747,6 +1825,8 @@ class RoomEvents {
     };
     client.on(Events.ClientReady, reconcileAll);
     client.on(Events.ShardResume, reconcileAll);
+    // The bot usually logs in before this is attached, so its Ready has already passed.
+    if (typeof client.isReady === 'function' && client.isReady()) queueMicrotask(reconcileAll);
     client.on(Events.GuildScheduledEventUpdate, (_oldEvent, newEvent) => {
       if (this.stopped || !newEvent?.id) return;
       void this.onGatewayEventUpdate(newEvent);
@@ -2021,6 +2101,7 @@ class RoomEvents {
     const now = Date.now(),
       at = iso(now);
     repositories(this.db).rooms.pruneReceipts(now);
+    this.covers.sweep(id => !!repositories(this.db).rooms.findRoomEventsById(id));
     const ended = repositories(this.db).rooms.listRoomEventsByEnd(at);
     for (const row of ended) {
       await this.lane(row.roomId, async () => {
@@ -2049,6 +2130,7 @@ class RoomEvents {
         .rooms.listRoomEventsByDiscordEnd(at)
         .map(row => row.roomId),
     );
+    if (full) await this.discord.checkActivityInvites().catch(() => {});
     const pendingPubs = this.discord.ready()
       ? repositories(this.db).rooms.listPendingPublications(full ? now + MAX_BACKOFF_MS * 10 : now)
       : [];

@@ -8,9 +8,10 @@
 const API = 'https://discord.com/api/v10';
 const SNOWFLAKE = /^\d{17,20}$/;
 // The bot scope with the permissions uburoom's optional Discord features use: publishing a room
-// (View Channel, Send Messages, Embed Links, Read Message History) and posting watch nights (Create
-// Events). None is needed to let members in; the owner can untick them when adding the bot.
-const BOT_PERMISSIONS = String(1024 + 2048 + 16384 + 65536 + 2 ** 44);
+// (View Channel, Send Messages, Embed Links, Read Message History), posting watch nights (Create
+// Events), and Voice watch nights (Connect, and Create Invite for the link that opens uburoom in
+// the channel). None is needed to let members in; the owner can untick them when adding the bot.
+const BOT_PERMISSIONS = String(1 + 1024 + 2048 + 16384 + 65536 + 1048576 + 2 ** 44);
 const MAX_SERVERS = 200;
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status, expose: true });

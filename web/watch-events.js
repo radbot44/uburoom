@@ -1,4 +1,5 @@
 /* Watch-night scheduler shared by every entry point; no playback ownership. */
+import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomPopover from './watch-popover.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
@@ -10,7 +11,31 @@ const MYSTERY_TITLE = 'Mystery night';
 const MAX_DRAFT_HOSTS = 10;
 // How much of a room's current lineup the preview lists before summarizing the rest.
 const LINEUP_SHOWN = 6;
-function mount({ request }) {
+// Discord shows event covers at 2.5:1; uploads are cropped to that here, at a size it keeps sharp.
+const COVER_WIDTH = 1600,
+  COVER_HEIGHT = 640,
+  COVER_MAX_BYTES = 1024 * 1024;
+async function coverBlob(file) {
+  const bitmap = await createImageBitmap(file).catch(() => {
+    throw new Error('Choose a JPEG, PNG or WebP image.');
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = COVER_WIDTH;
+  canvas.height = COVER_HEIGHT;
+  const scale = Math.max(COVER_WIDTH / bitmap.width, COVER_HEIGHT / bitmap.height);
+  const width = bitmap.width * scale,
+    height = bitmap.height * scale;
+  const context = canvas.getContext('2d');
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, (COVER_WIDTH - width) / 2, (COVER_HEIGHT - height) / 2, width, height);
+  bitmap.close();
+  for (const quality of [0.88, 0.75, 0.6]) {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (blob && blob.size <= COVER_MAX_BYTES) return blob;
+  }
+  throw new Error('That image is too detailed to use as a cover.');
+}
+function mount({ request, uploadCover, coverImage }) {
   const $ = id => document.getElementById(id),
     dialog = $('event-dialog'),
     dialogs = uburoomDialogs;
@@ -29,10 +54,10 @@ function mount({ request }) {
     zoneDisplay = $('event-zone-display'),
     zoneWrapper = $('event-zone-wrapper'),
     zone = $('event-zone');
-  const chips = [...dialog.querySelectorAll('.event-chip')],
+  const chips = [...$('event-start-group').querySelectorAll('button')],
     date = $('event-date'),
     time = $('event-time');
-  const pills = [...dialog.querySelectorAll('.event-duration-pill')],
+  const pills = [...$('event-duration-group').querySelectorAll('button')],
     runtimePill = $('event-duration-runtime'),
     endBadge = $('event-end-badge');
   const customRow = $('event-custom-duration-row'),
@@ -54,6 +79,14 @@ function mount({ request }) {
     allowGuests = $('event-allow-guests');
   const mystery = $('event-mystery'),
     mysteryWarning = $('event-mystery-warning');
+  const coverRow = $('event-cover-row'),
+    coverNote = $('event-cover-note'),
+    coverLineup = $('event-cover-lineup'),
+    coverOwn = $('event-cover-own'),
+    coverOwnRow = $('event-cover-own-row'),
+    coverUpload = $('event-cover-upload'),
+    coverFile = $('event-cover-file'),
+    coverPreview = $('event-cover-preview');
   const discard = $('event-discard'),
     save = $('event-save');
   const fields = [
@@ -99,6 +132,9 @@ function mount({ request }) {
     // The request ID of the last submission, kept while its payload is unchanged so a retry
     // after a timeout or reconnect returns the night it already made.
     submission;
+  // The night's cover: its lineup's art, or an image uploaded here. An upload is sent as
+  // soon as it is chosen; Schedule or Save names it by the token the server returns.
+  const cover = { choice: 'lineup', original: 'lineup', token: undefined, uploading: false, url: undefined };
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
   let duration = 60,
     customMinutes = 90;
@@ -309,8 +345,80 @@ function mount({ request }) {
       .find(part => part.type === 'timeZoneName')?.value;
     endBadge.textContent = 'Ends ' + when + ' at ' + clock(hours, minutes) + (short ? ' ' + short : '');
   }
+  function showCover(blob) {
+    if (cover.url) URL.revokeObjectURL(cover.url);
+    cover.url = blob ? URL.createObjectURL(blob) : undefined;
+    if (cover.url) coverPreview.src = cover.url;
+    else coverPreview.removeAttribute('src');
+  }
+  // The night has an image of its own: one uploaded now, or the one it was saved with.
+  const hasOwnCover = () => !!cover.token || (!!editing && cover.original === 'custom');
+  // Covers show on the Discord event, so the row appears only when the night posts there.
+  // Own image shows its preview and the Upload button; choosing a segment never opens the picker.
+  function renderCover() {
+    const posting = useStructuredDiscord
+      ? !discordSection.hidden && !!discordDest.value
+      : !discordRow.hidden && discord.checked;
+    coverRow.hidden = !posting;
+    coverLineup.setAttribute('aria-pressed', String(cover.choice === 'lineup'));
+    coverOwn.setAttribute('aria-pressed', String(cover.choice === 'custom'));
+    coverOwnRow.hidden = cover.choice !== 'custom';
+    coverPreview.hidden = !cover.url;
+    coverUpload.textContent = hasOwnCover() ? 'Change image' : 'Upload image';
+    if (!cover.uploading)
+      coverNote.textContent =
+        cover.choice === 'lineup'
+          ? 'The first title’s artwork, or the uburoom cover'
+          : hasOwnCover()
+            ? ''
+            : 'JPEG, PNG or WebP, cropped to fit';
+  }
+  for (const [control, choice] of [
+    [coverLineup, 'lineup'],
+    [coverOwn, 'custom'],
+  ])
+    control.addEventListener('click', () => {
+      if (cover.choice === choice || cover.uploading) return;
+      cover.choice = choice;
+      dirty = true;
+      renderCover();
+    });
+  for (const group of ['event-start-group', 'event-duration-group', 'event-cover-group'])
+    uburoomControls.segmented($(group));
+  coverUpload.addEventListener('click', () => {
+    if (!cover.uploading) coverFile.click();
+  });
+  coverFile.addEventListener('change', async () => {
+    const file = coverFile.files?.[0];
+    coverFile.value = '';
+    if (!file) return;
+    const ticket = generation;
+    cover.uploading = true;
+    coverNote.textContent = 'Uploading…';
+    render();
+    try {
+      const blob = await coverBlob(file);
+      const token = await uploadCover(blob);
+      if (ticket !== generation) return;
+      cover.token = token;
+      showCover(blob);
+      dirty = true;
+      coverNote.textContent = '';
+    } catch (error) {
+      if (ticket === generation) coverNote.textContent = error.message;
+    } finally {
+      if (ticket === generation) {
+        cover.uploading = false;
+        render();
+        renderCover();
+      }
+    }
+  });
+  discordDest.addEventListener('change', renderCover);
+  discord.addEventListener('change', renderCover);
   function render() {
     for (const field of fields) field.disabled = busy;
+    coverLineup.disabled = coverOwn.disabled = coverUpload.disabled = busy || cover.uploading;
     roomSelect.disabled = busy || !!editing;
     cardChannel.disabled = busy || !cardAuto.checked;
     save.disabled = discard.disabled = busy;
@@ -363,6 +471,8 @@ function mount({ request }) {
       destOptions.push(option(value, `${item.guildName} · Voice: ${item.channelName}`));
       if (item.isDefault && !defaultDest) defaultDest = value;
     }
+    // Voice is the usual home for a night: its Activity link opens uburoom in that channel.
+    if (!defaultDest && voice.length === 1) defaultDest = `voice:${voice[0].guildId}:${voice[0].channelId}`;
     const desiredDest = event ? discordValueFromEvent(event) : defaultDest;
     if (desiredDest && !destOptions.some(o => o.value === desiredDest)) {
       destOptions.push(option(desiredDest, 'Current Discord destination'));
@@ -663,6 +773,19 @@ function mount({ request }) {
     guestsRow.hidden = true;
     mystery.checked = !!event?.mystery;
     mysteryWarning.hidden = true;
+    cover.choice = cover.original = event?.cover === 'custom' ? 'custom' : 'lineup';
+    cover.token = undefined;
+    cover.uploading = false;
+    showCover(undefined);
+    if (event?.cover === 'custom' && event.coverUrl)
+      coverImage(event.coverUrl)
+        .then(blob => {
+          if (ticket === generation && !cover.token) {
+            showCover(blob);
+            renderCover();
+          }
+        })
+        .catch(() => {});
     getDuration = currentDuration;
     changed = onChange;
     dirty = false;
@@ -677,6 +800,7 @@ function mount({ request }) {
     useStructuredDiscord = false;
     busy = true;
     render();
+    renderCover();
     dialogs.open(dialog);
     try {
       const [lobby, saved, targets] = await Promise.all([
@@ -691,6 +815,7 @@ function mount({ request }) {
       roomRow.hidden = !canCreateRooms && choices === 1;
       if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule events in it.';
       fillDiscord(targets, lobby, event);
+      renderCover();
       guestsRow.hidden = !lobby.draft?.canAllowGuests;
       allowGuests.checked = !!lobby.draft?.allowGuests;
       renderRoomOptions();
@@ -739,6 +864,16 @@ function mount({ request }) {
       args.discord = !discordRow.hidden && discord.checked;
     }
     if (!editing || mystery.checked !== !!editing.mystery) args.mystery = mystery.checked;
+    if (cover.uploading) {
+      popover(save, { text: 'Wait for the cover to upload.', state: 'error' });
+      return;
+    }
+    if (!coverRow.hidden && cover.choice === 'custom' && !hasOwnCover()) {
+      popover(coverUpload, { text: 'Upload a cover image, or choose From lineup.', state: 'error' });
+      return;
+    }
+    if (!coverRow.hidden && cover.choice === 'custom' && cover.token) args.cover = cover.token;
+    else if (editing && cover.original === 'custom' && cover.choice === 'lineup') args.cover = 'lineup';
     if (!editing && !roomOptions.hidden) {
       if (draftHosts.length)
         args.hosts = draftHosts.map(person =>
@@ -820,6 +955,8 @@ function mount({ request }) {
     media = undefined;
     preview = undefined;
     submission = undefined;
+    showCover(undefined);
+    cover.token = undefined;
     lineupGeneration++;
     searchGeneration++;
     clearTimeout(searchTimer);

@@ -3,6 +3,7 @@ import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
 import { landingRoom } from '../../shared/landing.mjs';
+import { lobbyArt } from './lobby-art.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -216,6 +217,7 @@ export function mount(host, deps) {
       }
     }
     if (!$('room-lobby').hidden) renderRoomChoices(rooms, $('lobby-rooms'));
+    deps.lobbyEvents?.render();
     $('status').textContent =
       !store.lobby.outside && !store.room.selected && rooms.length ? 'Choose an active room or create your own.' : '';
     $('create').textContent = 'New room';
@@ -270,6 +272,14 @@ export function mount(host, deps) {
   }
   let roomChoice, roomChoiceOptions;
   function renderRoomChoices(rooms, container = $('room-choices')) {
+    const lobby = container.id === 'lobby-rooms';
+    // One row per room: an open room's night is its card in Upcoming (web/watch-lobby-events.js).
+    if (lobby) {
+      const nights = new Set(
+        (deps.lobbyEvents?.events() || []).filter(event => event.active).map(event => event.roomId),
+      );
+      rooms = rooms.filter(room => !nights.has(room.id));
+    }
     const key = JSON.stringify([
       store.room.selected,
       rooms.map(room => [
@@ -282,6 +292,7 @@ export function mount(host, deps) {
         room.maxMembers,
         room.recovering,
         room.locked,
+        room.art,
       ]),
     ]);
     if (container.dataset.roomList === key) return;
@@ -308,6 +319,13 @@ export function mount(host, deps) {
         name.append(iconEl);
         info.className = 'hint';
         copy.append(name, info);
+        // In the lobby a row leads with what the room is playing.
+        const art = lobby ? lobbyArt(document, { fetchArtwork: deps.fetchArtwork, icon: 'film' }) : undefined;
+        const main = art ? document.createElement('div') : copy;
+        if (art) {
+          main.className = 'lobby-row-main';
+          main.append(art.element, copy);
+        }
         const actions = document.createElement('div');
         actions.className = 'room-actions';
         const button = document.createElement('button');
@@ -337,10 +355,20 @@ export function mount(host, deps) {
           }
         });
         actions.append(button);
-        row.append(copy, actions);
+        row.append(main, actions);
         return {
           el: row,
-          refs: { name, iconEl, visibilityIcon, nameVal: null, info, button, btnCurrentRoom: null, loginIcon: null },
+          refs: {
+            name,
+            iconEl,
+            visibilityIcon,
+            nameVal: null,
+            info,
+            button,
+            btnCurrentRoom: null,
+            loginIcon: null,
+            art,
+          },
         };
       },
       patch(entry) {
@@ -366,6 +394,7 @@ export function mount(host, deps) {
           (room.maxMembers || 20) +
           ' people';
         if (refs.info.textContent !== infoText) refs.info.textContent = infoText;
+        refs.art?.update({ art: room.art });
         const currentRoom = container.id === 'room-choices' && room.id === store.room.selected;
         if (refs.button.dataset.joinRoom !== id) refs.button.dataset.joinRoom = id;
         if (refs.btnCurrentRoom !== currentRoom) {

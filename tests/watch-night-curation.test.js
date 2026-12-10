@@ -102,6 +102,9 @@ test('a Mystery lineup hides titles from everyone but its curators until each oc
   assert.equal(mystery.journalEntry(f.roomId, added).data.media.title, MYSTERY_TITLE);
   const lobby = (await f.watch.list(f.viewer)).find(entry => entry.id === f.roomId);
   assert.equal(lobby.title, MYSTERY_TITLE);
+  // The lobby row's poster is the uburoom mark, never the hidden title's art; curators see the title's.
+  assert.equal(lobby.art, 'mystery');
+  assert.equal((await f.watch.list(f.host)).find(entry => entry.id === f.roomId).art?.item, '101');
   // Suggesting a hidden title is never refused as a duplicate, so a refusal can't reveal it; its
   // curators, who see the lineup, still are.
   const probe = await f.dispatch(f.viewer, 'queue.suggest', { item: { id: '103' } });
@@ -125,6 +128,7 @@ test('a Mystery lineup hides titles from everyone but its curators until each oc
   assert.ok(current.revealedAt, 'the start is recorded on the occurrence');
   const revealed = f.view(f.viewer);
   assert.equal(revealed.title, 'Movie 101');
+  assert.equal((await f.watch.list(f.viewer)).find(entry => entry.id === f.roomId).art?.item, '101');
   assert.deepEqual(revealed.mystery, { count: 1, runtime: 90, current: true });
   assert.equal(revealed.queueSummary.next.hidden, true, 'advancing never reveals the next title early');
   const shown = await f.dispatch(f.viewer, 'queue.suggest', { item: { id: '101' } });
@@ -181,6 +185,10 @@ test('a night’s Mystery applies to the live room opened for it, and only its o
   // The closed lounge for that night reads hidden; the room preference was never written.
   assert.equal(store.get(f.roomId).mystery, false);
   assert.equal(mystery.hiddenFor(f.roomId, f.viewer, { eventKey: saturday }), true);
+  // Its lobby card shows the uburoom mark to viewers and the first title's poster to curators.
+  const card = actor => events.projection(actor).events.find(event => event.key === saturday);
+  assert.equal(card(f.viewer).art, 'mystery');
+  assert.equal(card(f.host).art?.item, '101');
   // Canceling the night leaves the room preference alone and stops hiding.
   f.registry.transaction(() => events.write(night(saturday, { state: 'canceling' })));
   assert.equal(f.view(f.viewer).title, 'Movie 101');

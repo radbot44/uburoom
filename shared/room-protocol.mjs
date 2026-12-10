@@ -215,6 +215,12 @@ function event(a, action) {
       if (typeof a.mystery !== 'boolean') throw new Error('Choose whether this is a Mystery night');
       args.mystery = a.mystery;
     }
+    // 'lineup', or the token of a cover image uploaded for this night.
+    if (a.cover !== undefined) {
+      if (a.cover !== 'lineup' && (typeof a.cover !== 'string' || !/^[0-9a-f]{32}$/.test(a.cover)))
+        throw new Error('Upload the cover image again');
+      args.cover = a.cover;
+    }
   }
   return args;
 }

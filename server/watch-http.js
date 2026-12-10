@@ -17,6 +17,7 @@ const { roomInvites } = require('./http/watch/invites');
 const { pageBootstrap } = require('./http/watch/bootstrap');
 const { roomUploadRoutes } = require('./http/watch/uploads');
 const { libraryUploadRoutes } = require('./http/watch/library-uploads');
+const { eventCoverRoutes } = require('./http/watch/event-covers');
 const { uploadIntakeRoutes } = require('./http/watch/upload-intake');
 
 function watchHttp({
@@ -106,6 +107,7 @@ function watchHttp({
     throttle,
     uploadQueue,
   });
+  const eventCovers = eventCoverRoutes({ watch, registry, authorized, allowedOrigin, json, throttle });
   const uploadIntake = uploadIntakeRoutes({
     config,
     watch,
@@ -294,6 +296,9 @@ function watchHttp({
         return true;
       }
       await stream(req, res, grants.get(match[1]), match[2], url);
+      return true;
+    }
+    if (url.pathname.startsWith('/api/watch/events/') && (await eventCovers.route(req, res, url))) {
       return true;
     }
     if (url.pathname.startsWith('/api/watch/uploads/') && (await uploadIntake.route(req, res, url))) {

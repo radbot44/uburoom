@@ -263,10 +263,37 @@ $('notifications-toggle').onclick = () => {
   renderNotifications();
 };
 renderNotifications();
-const roomEvents = uburoomEvents.mount({ request: (...args) => deps.call(...args) });
+// A night's cover travels by HTTP: room connection messages are small.
+function coverHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (store.identity.token) headers.Authorization = 'Bearer ' + store.identity.token;
+  if (store.identity.me?.csrf) headers['X-CSRF-Token'] = store.identity.me.csrf;
+  return headers;
+}
+const roomEvents = uburoomEvents.mount({
+  request: (...args) => deps.call(...args),
+  async uploadCover(blob) {
+    const response = await fetch('/api/watch/events/covers', {
+      method: 'POST',
+      headers: coverHeaders({ 'Content-Type': blob.type }),
+      body: blob,
+      signal: AbortSignal.timeout(30000),
+    });
+    const value = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(value.error || 'The cover could not be uploaded.');
+    return value.cover;
+  },
+  async coverImage(url) {
+    const response = await fetch(url, { headers: coverHeaders(), signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error('The cover could not be loaded.');
+    return response.blob();
+  },
+});
 deps.roomEvents = roomEvents;
 const lobbyEvents = uburoomLobbyEvents.mount({
   request: (...args) => deps.call(...args),
+  artwork: fetchArtwork,
+  roomInfo: id => store.lobby.knownRooms?.find(room => room.id === id),
   schedule: options => roomEvents.open(options),
   join: async id => {
     await deps.selectRoom(id);
@@ -275,6 +302,9 @@ const lobbyEvents = uburoomLobbyEvents.mount({
   changed: () => {
     renderScheduleButton();
     deps.lounge.resolve();
+    // An open room's row moves into its night's card and back.
+    if (store.lobby.knownRooms && !$('room-lobby').hidden)
+      deps.renderRoomChoices?.(store.lobby.knownRooms, $('lobby-rooms'));
   },
   wait: (roomId, eventKey) => deps.lounge.enter(roomId, { eventKey }),
   // Opening from a night's card opens the room for that night (its Mystery applies while it is live).

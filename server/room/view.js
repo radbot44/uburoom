@@ -141,6 +141,7 @@ module.exports = {
       if (!accessible && !(activity && room.visibility === 'private' && sameVoice(room, actor, this.hub.access)))
         continue;
       const members = [...new Map([...room.viewers.values()].map(v => [v.userId, v.name])).values()];
+      const shownTitle = accessible ? this.roomState.mystery.lobbyTitle(room, actor, room.media?.title || '') : '';
       rooms.push({
         maxMembers: Math.min(
           room.saved.maxMembers || this.roomState.limits.maxMembers,
@@ -154,7 +155,13 @@ module.exports = {
         viewers: members.length,
         ...(accessible
           ? {
-              title: this.roomState.mystery.lobbyTitle(room, actor, room.media?.title || ''),
+              title: shownTitle,
+              // The lobby row's poster: the playing title's, or the uburoom mark while it is a Mystery.
+              ...(room.media && shownTitle !== room.media.title
+                ? { art: 'mystery' }
+                : fromProvider(room.media) && /^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(room.media.id)
+                  ? { art: { item: room.media.id, type: room.media.type || 'movie', server: room.media.roomServerId } }
+                  : {}),
               members,
               canManage: this.hub.authorize(actor, room, 'roomSettings').ok,
             }

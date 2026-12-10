@@ -30,6 +30,7 @@ function makeMultiGuildDiscord() {
     failNextSend: new Map(),
     loseNextCreate: new Map(),
     rateLimitNextEdit: new Map(),
+    invites: new Map(),
   };
 
   function addGuild(id, name, { canManageEvents = true } = {}) {
@@ -138,6 +139,13 @@ function makeMultiGuildDiscord() {
       type,
       permitted,
       permissionsFor: () => ({ has: () => ch.permitted }),
+      async createInvite(options) {
+        state.calls.push({ guildId, chId, method: 'invite-create', options: structuredClone(options) });
+        if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
+        const code = 'inv' + ++seq;
+        state.invites.set(code, { code, channelId: chId, ...structuredClone(options) });
+        return { code };
+      },
       async send(payload) {
         state.calls.push({ guildId, chId, method: 'send', payload: structuredClone(payload) });
         if (state.offline) throw Object.assign(new Error('Discord offline'), { status: 503 });
@@ -180,6 +188,10 @@ function makeMultiGuildDiscord() {
   }
 
   client.user = { id: 'fixture-bot' };
+  client.fetchInvite = async code => {
+    if (!state.invites.has(code)) throw Object.assign(new Error('Unknown Invite'), { code: 10006, status: 404 });
+    return state.invites.get(code);
+  };
   client.isReady = () => !state.offline;
   client.guilds = {
     cache: new Map(),
@@ -475,7 +487,47 @@ test(
     assert.equal(remoteEvents.length, 1);
     assert.equal(remoteEvents[0].entityType, GuildScheduledEventEntityType.Voice);
     assert.equal(remoteEvents[0].channelId, VOICE_APPROVED);
-    assert.ok(remoteEvents[0].description.includes('Watch in browser:'));
+    // Links come first (a phone's event list shows one line): the channel's Activity
+    // invite, then the room's own link.
+    const [discordLine, browserLine] = remoteEvents[0].description.split('\n');
+    const invites = discord.calls.filter(call => call.method === 'invite-create');
+    assert.equal(invites.length, 1);
+    assert.equal(invites[0].chId, VOICE_APPROVED);
+    assert.equal(invites[0].options.temporary, true);
+    assert.equal(invites[0].options.maxAge, 0);
+    assert.equal(invites[0].options.targetApplication, f.config.clientId);
+    const [code] = [...discord.invites.keys()];
+    assert.equal(discordLine, 'Watch in Discord: https://discord.gg/' + code);
+    assert.ok(browserLine.startsWith('Watch in a browser: ' + f.config.publicUrl + '/join/'), browserLine);
+    // Another night in the same channel reuses that invite.
+    const second = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(72),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_APPROVED },
+    });
+    assert.equal(second.body.status, 'applied', JSON.stringify(second.body));
+    assert.equal(discord.calls.filter(call => call.method === 'invite-create').length, 1);
+    // Overlapping nights cannot share one voice channel: its invite cannot say which room.
+    const clash = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(49, { title: 'Overlap Night' }),
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_APPROVED },
+    });
+    assert.notEqual(clash.body.status, 'applied');
+    assert.match(clash.body.message, /“Multi-Guild Night” already uses that voice channel/);
+    // A server manager revokes it: the next full pass makes a new one and rewrites the event.
+    discord.invites.delete(code);
+    await f.app.watch.events.reconcile({ full: true });
+    await f.app.watch.events.reconcile();
+    const [renewed] = [...discord.invites.keys()];
+    assert.notEqual(renewed, code);
+    assert.ok(
+      [...discord.guilds.get(GUILD_A).remotes.values()].every(remote =>
+        remote.description.startsWith('Watch in Discord: https://discord.gg/' + renewed),
+      ),
+    );
 
     // 5. Open room and test text channel approval: unapproved bot-writable channel is refused, approved succeeds.
     const liveRoom = (await host.call('/api/watch/rooms/' + roomId + '/reopen', {})).body.id;
@@ -542,6 +594,67 @@ test(
     assert.equal(created.body.status, 'applied', JSON.stringify(created.body));
     const record = f.app.watch.roomState.store.get(created.body.roomId);
 
+    // A cover chosen in the scheduler: uploaded first, then named by Save; Discord gets
+    // it, the night shows it, and choosing the lineup again goes back to automatic art.
+    const upload = (identity, bytes, type = 'image/png') =>
+      new Promise((resolve, reject) => {
+        const req = https.request(
+          f.config.publicUrl + '/api/watch/events/covers',
+          {
+            method: 'POST',
+            ca: f.cert,
+            headers: { Origin: f.config.publicUrl, Authorization: 'Bearer ' + identity.token, 'Content-Type': type },
+          },
+          res => {
+            let raw = '';
+            res.on('data', b => (raw += b));
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          },
+        );
+        req.on('error', reject);
+        req.end(bytes);
+      });
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('cover')]);
+    assert.equal((await upload(host.identity, Buffer.from('not an image'))).status, 415);
+    const staged = await upload(host.identity, png);
+    assert.equal(staged.status, 200, JSON.stringify(staged.body));
+    const editCover = async cover => {
+      const night = (await host.call('/api/watch/rooms/' + record.id + '/events')).body.events[0];
+      return host.call('/api/watch/rooms/' + record.id + '/events', {
+        action: 'room.event.edit',
+        title: night.title,
+        description: night.description,
+        eventKey: night.key,
+        eventVersion: night.eventVersion,
+        cover,
+      });
+    };
+    const stolen = await editCover(f.app.watch.events.covers.stage('another-account', png));
+    assert.notEqual(stolen.body.status, 'applied', 'only the uploader can use a staged cover');
+    assert.match(stolen.body.message, /Upload the cover image again/);
+    assert.equal((await editCover(staged.body.cover)).body.status, 'applied');
+    const posted = [...discord.guilds.get(GUILD_A).remotes.values()][0];
+    assert.equal(posted.image, 'data:image/png;base64,' + png.toString('base64'));
+    const shown = (await host.call('/api/watch/rooms/' + record.id + '/events')).body.events[0];
+    assert.equal(shown.cover, 'custom');
+    const fetched = await new Promise((resolve, reject) =>
+      https
+        .get(
+          f.config.publicUrl + shown.coverUrl,
+          { ca: f.cert, headers: { Authorization: 'Bearer ' + host.identity.token } },
+          res => {
+            const chunks = [];
+            res.on('data', b => chunks.push(b));
+            res.on('end', () => resolve(Buffer.concat(chunks)));
+          },
+        )
+        .on('error', reject),
+    );
+    assert.deepEqual(fetched, png);
+    assert.equal((await editCover('lineup')).body.status, 'applied');
+    assert.equal(posted.image, f.app.watch.events.discord.placeholderCover());
+    assert.equal((await host.call('/api/watch/rooms/' + record.id + '/events')).body.events[0].cover, 'lineup');
+
     // /j/<code> redirects 302 to lowercase /join/<code>.
     const redir = await new Promise((resolve, reject) => {
       const req = https.request(
@@ -566,14 +679,17 @@ test(
     assert.equal(tooLong.body.status, 'failed');
     assert.match(tooLong.body.message, /100 characters/);
 
-    // Mystery active returns no cover even if provider artwork is present; grant loss returns no image.
+    // A Mystery night shows the uburoom cover, never its titles' art; so does a person who
+    // lost access, and the art follows once access returns.
+    const placeholder = f.app.watch.events.discord.placeholderCover();
     const baseEv = f.app.watch.events.forRoom(record.id)[0];
     const mysteryEv = { ...baseEv, mystery: true };
     const mysteryArt = await f.app.watch.events.discord.fetchCover(record, mysteryEv, {
       userId: f.subjects.host,
       watchCurrent: async () => true,
     });
-    assert.equal(mysteryArt.coverKey, null);
+    assert.equal(mysteryArt.coverKey, 'uburoom');
+    assert.equal(mysteryArt.image, placeholder);
 
     let grantActive = true;
     const mockRecord = { ...record };
@@ -598,7 +714,8 @@ test(
         watchCurrent: async () => grantActive,
       },
     );
-    assert.equal(lostGrant.image, undefined);
+    assert.equal(lostGrant.image, placeholder);
+    assert.equal(lostGrant.coverKey, null);
     grantActive = true;
     const gainedGrant = await f.app.watch.events.discord.fetchCover(
       mockRecord,
@@ -609,6 +726,16 @@ test(
       },
     );
     assert.match(gainedGrant.image, /^data:image\/png;base64,/);
+
+    // Posted with an empty lineup, the night has the uburoom cover; a title added later
+    // becomes the cover on the next sync, even with nobody in the room.
+    const remote = [...discord.guilds.get(GUILD_A).remotes.values()][0];
+    assert.equal(remote.image, placeholder);
+    const art = Buffer.from([4, 5, 6]);
+    f.app.watch.catalogScope = async () => ({ artwork: async () => ({ type: 'image/png', bytes: art }) });
+    await f.app.watch.events.reconcile();
+    assert.equal(remote.image, 'data:image/png;base64,' + art.toString('base64'));
+    assert.match(remote.description, /^Lineup: Cover Movie/);
   },
 );
 
@@ -698,8 +825,9 @@ test(
     assert.equal(f.app.watch.events.forRoom(room1)[0].discord.guildId, GUILD_A);
 
     // Now fail cleanup of old event in Guild A while creating new in Guild B -> move_pending + dualExists.
-    discord.failNextEdit.set(afterRestartEv.discord.eventId, Object.assign(new Error('503'), { status: 503 }));
+    // Reading the summary syncs the event first, so the staged failure meets the cleanup.
     const evSummary1 = (await host.call('/api/watch/rooms/' + room1 + '/events')).body.events[0];
+    discord.failNextEdit.set(afterRestartEv.discord.eventId, Object.assign(new Error('503'), { status: 503 }));
     const partialMove = await host.call('/api/watch/rooms/' + room1 + '/events', {
       action: 'room.event.edit',
       title: evSummary1.title,
@@ -1038,7 +1166,8 @@ test(
       title: 'Private Night',
       description: '',
       visibility: 'private',
-      ...windowTimes(15),
+      // Back to back with the next night: overlapping nights cannot share a voice channel.
+      ...windowTimes(15, 5),
       discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_A },
     });
     const pubRes = await host.call('/api/watch/events', {

@@ -1,6 +1,9 @@
 'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   ChannelType,
+  InviteTargetType,
   PermissionFlagsBits,
   GuildScheduledEventEntityType,
   GuildScheduledEventPrivacyLevel,
@@ -10,18 +13,32 @@ const { discordRequest } = require('./discord-request');
 const { guildPolicy } = require('./discord-policy');
 const { isServerOperator } = require('./operator-policy');
 const { waitFor } = require('./operation');
+const { repositories } = require('./repositories');
 
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
 const iso = at => new Date(at).toISOString();
 const ENDED = [GuildScheduledEventStatus.Completed, GuildScheduledEventStatus.Canceled];
-const FOOTER_DELIMITER = '\n\n───\n';
+const DELIMITER = '\n\n───\n';
+const DISCORD_LINE = 'Watch in Discord: ';
+const BROWSER_LINE = 'Watch in a browser: ';
+const LINEUP_LINE = 'Lineup: ';
 const COVER_TIMEOUT_MS = 2500;
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
 const COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const INVITE_KEY = 'discordActivityInvite:';
+const INVITE_RETRY_MS = 10 * 60000;
+const COVER_RETRY_MS = 10 * 60000;
+const PLACEHOLDER_KEY = 'uburoom';
+const PLACEHOLDER_FILE = path.join(__dirname, '../web/assets/discord-event-cover.png');
 
+// uburoom writes its links and lineup first (a phone's event list shows only the first
+// line), then the host's own text. Events posted before that kept them in a footer.
 function stripManagedFooter(description) {
   const text = String(description || '');
-  const idx = text.indexOf(FOOTER_DELIMITER);
+  const idx = text.indexOf(DELIMITER);
+  const first = text.split('\n', 1)[0];
+  if ([DISCORD_LINE, BROWSER_LINE, LINEUP_LINE].some(line => first.startsWith(line)))
+    return idx >= 0 ? text.slice(idx + DELIMITER.length) : '';
   return idx >= 0 ? text.slice(0, idx) : text;
 }
 
@@ -34,6 +51,9 @@ class DiscordEventSync {
     this.hub = events.hub;
     this.lifetime = new AbortController();
     this.lists = new Map();
+    this.invites = new Map();
+    this.inviteFailures = new Map();
+    this.coverFailures = new Map();
     this._legacyShareGuild = undefined;
   }
   get config() {
@@ -311,12 +331,18 @@ class DiscordEventSync {
       throw fail('Discord event locations allow at most 100 characters. This server needs a shorter public URL.', 400);
     return url;
   }
+  // A Voice event carries both ways in: the channel's Activity invite and the room's own
+  // link. External events already show the room link as their location.
   composeDescription(record, event, { kind = 'external', inviteUrl } = {}) {
     const hostText = stripManagedFooter(event.description || '').trim();
     const mystery = this.events.watch.roomState.mystery;
     const roomMystery = mystery.active(record, event);
-    const footerLines = [];
-    if (kind === 'voice' && inviteUrl) footerLines.push('Watch in browser: ' + inviteUrl);
+    const lines = [];
+    if (kind === 'voice') {
+      const activity = this.activityUrl(event.discord?.guildId, event.discord?.channelId);
+      if (activity) lines.push(DISCORD_LINE + activity);
+      if (inviteUrl) lines.push(BROWSER_LINE + inviteUrl);
+    }
     const queue = this.events.queue;
     const current = queue.current(record.id);
     const pending = queue.pending(record.id);
@@ -333,27 +359,134 @@ class DiscordEventSync {
               (mins ? ` (${mins}m)` : ''),
           );
         }
-        footerLines.push('Lineup: ' + parts.join(' · '));
+        lines.push(LINEUP_LINE + parts.join(' · '));
       }
     } else {
       const all = [...(current ? [current] : []), ...pending];
       if (all.length) {
         const titles = all.slice(0, 3).map(entry => entry.title);
         const extra = all.length > 3 ? ` (+${all.length - 3} more)` : '';
-        footerLines.push('Lineup: ' + titles.join(', ') + extra);
+        lines.push(LINEUP_LINE + titles.join(', ') + extra);
       }
     }
-    if (!footerLines.length) return hostText;
-    const footer = footerLines.join('\n');
-    const maxHost = Math.max(0, 1000 - FOOTER_DELIMITER.length - footer.length);
+    if (!lines.length) return hostText.slice(0, 1000);
+    const header = lines.join('\n').slice(0, 1000);
+    const maxHost = Math.max(0, 1000 - DELIMITER.length - header.length);
     const boundedHost = hostText.length > maxHost ? hostText.slice(0, Math.max(0, maxHost - 1)) + '…' : hostText;
-    return (boundedHost ? boundedHost + FOOTER_DELIMITER : '') + footer.slice(0, 1000);
+    return header + (boundedHost ? DELIMITER + boundedHost : '');
   }
-  async fetchCover(record, event, actor, { previousCoverKey } = {}) {
-    const mystery = this.events.watch.roomState.mystery;
-    if (mystery.active(record, event)) {
-      return { image: previousCoverKey ? null : undefined, coverKey: null };
+  // One Activity invite per voice channel, kept and reused: it opens uburoom in that
+  // channel, and uburoom picks the room from the channel (RoomEvents.resolveActivity).
+  // It grants temporary membership, so someone who joins the server through a shared
+  // link leaves it again when they leave voice. The bot cannot revoke invites; a server
+  // manager can, and checkActivityInvites then makes a new one.
+  activityKey(guildId, channelId) {
+    return INVITE_KEY + guildId + ':' + channelId;
+  }
+  savedInvite(guildId, channelId) {
+    if (!guildId || !channelId) return undefined;
+    try {
+      const saved = JSON.parse(this.events.registry.meta(this.activityKey(guildId, channelId)) || 'null');
+      return saved?.code && saved.appId === this.config.clientId ? saved : undefined;
+    } catch {
+      return undefined;
     }
+  }
+  activityUrl(guildId, channelId) {
+    const saved = this.savedInvite(guildId, channelId);
+    return saved ? 'https://discord.gg/' + saved.code : undefined;
+  }
+  // Resolves to the channel's invite URL, or undefined when Discord refuses one (the
+  // event then carries only the browser link); a refusal is tried again later.
+  async ensureActivityInvite(guild, channelId, current) {
+    if (!guild?.id || !channelId || !/^\d{17,20}$/.test(this.config.clientId || '')) return undefined;
+    const existing = this.activityUrl(guild.id, channelId);
+    if (existing) return existing;
+    const key = this.activityKey(guild.id, channelId);
+    if ((this.inviteFailures.get(key) || 0) > Date.now()) return undefined;
+    if (!this.invites.has(key)) {
+      const task = (async () => {
+        try {
+          const channel = await this.fetchChannel(guild, channelId);
+          if (!channel || channel.type !== ChannelType.GuildVoice || typeof channel.createInvite !== 'function')
+            return undefined;
+          const invite = await this.request(
+            () =>
+              channel.createInvite({
+                maxAge: 0,
+                maxUses: 0,
+                temporary: true,
+                unique: true,
+                targetType: InviteTargetType.EmbeddedApplication,
+                targetApplication: this.config.clientId,
+                reason: 'uburoom: opens watch nights in this voice channel',
+              }),
+            current,
+          );
+          if (!invite?.code) return undefined;
+          this.events.store.healthy();
+          this.events.registry.meta(
+            key,
+            JSON.stringify({ code: invite.code, appId: this.config.clientId, createdAt: Date.now() }),
+          );
+          this.inviteFailures.delete(key);
+          return 'https://discord.gg/' + invite.code;
+        } catch (error) {
+          this.inviteFailures.set(key, Date.now() + INVITE_RETRY_MS);
+          this.hub.logger?.warn?.(
+            'Events',
+            'Could not make a Discord Activity invite for voice channel ' +
+              channelId +
+              ': ' +
+              (error?.message || error),
+          );
+          return undefined;
+        } finally {
+          this.invites.delete(key);
+        }
+      })();
+      this.invites.set(key, task);
+    }
+    return this.invites.get(key);
+  }
+  // Forgets invites a server manager revoked, so the next sync makes new ones and
+  // rewrites the events that carried them.
+  async checkActivityInvites() {
+    const client = this.hub.discord.client;
+    if (!client?.isReady() || typeof client.fetchInvite !== 'function') return;
+    for (const row of repositories(this.events.db).accounts.listMetaPrefix(INVITE_KEY + '%')) {
+      let saved;
+      try {
+        saved = JSON.parse(row.value);
+      } catch {
+        saved = undefined;
+      }
+      if (!saved?.code) continue;
+      try {
+        await this.request(() => client.fetchInvite(saved.code));
+      } catch (error) {
+        if (error?.code !== 10006) continue;
+        this.events.store.healthy();
+        repositories(this.events.db).accounts.deleteMetaByKey(row.key);
+      }
+    }
+  }
+  placeholderCover() {
+    this._placeholder ??= 'data:image/png;base64,' + fs.readFileSync(PLACEHOLDER_FILE).toString('base64');
+    return this._placeholder;
+  }
+  // The cover is the lineup's first title (a backdrop, else its poster); a Mystery night,
+  // an empty lineup or missing art shows the uburoom cover. image: undefined leaves
+  // Discord's cover as it is, so an unchanged coverKey costs nothing.
+  async fetchCover(record, event, actor, { previousCoverKey } = {}) {
+    const placeholder = (coverKey = PLACEHOLDER_KEY) =>
+      previousCoverKey === PLACEHOLDER_KEY
+        ? { image: undefined, coverKey: PLACEHOLDER_KEY }
+        : { image: this.placeholderCover(), coverKey };
+    // A cover the host chose wins, even for a Mystery night.
+    const own = this.events.covers.get(event.id);
+    if (own) return { image: previousCoverKey === own.key ? undefined : own.image, coverKey: own.key };
+    if (this.events.watch.roomState.mystery.active(record, event)) return placeholder();
     const queue = this.events.queue;
     const live = this.events.watch.rooms.get(record.id);
     const targetItem =
@@ -362,27 +495,29 @@ class DiscordEventSync {
         : null) ||
       queue.current(record.id) ||
       queue.pending(record.id)[0];
-    if (!targetItem || !targetItem.mediaId || targetItem.mediaId === 'demo') {
-      return { image: previousCoverKey ? null : undefined, coverKey: null };
-    }
+    if (!targetItem || !targetItem.mediaId || targetItem.mediaId === 'demo') return placeholder();
     const coverKey = `${targetItem.serverId || ''}:${targetItem.mediaId}`;
-    if (previousCoverKey && previousCoverKey === coverKey) {
-      return { image: undefined, coverKey };
-    }
-    const candidates = [actor, ...[...(live?.viewers?.values() || [])].map(viewer => viewer.actor)].filter(Boolean);
-    for (const person of [...new Map(candidates.map(c => [c.userId, c])).values()].slice(0, 2)) {
+    if (previousCoverKey && previousCoverKey === coverKey) return { image: undefined, coverKey };
+    const unchanged = () => (previousCoverKey ? { image: undefined, coverKey: previousCoverKey } : placeholder(null));
+    const media = { id: targetItem.mediaId, roomServerId: targetItem.serverId, type: targetItem.type };
+    const people = [actor, ...[...(live?.viewers?.values() || [])].map(viewer => viewer.actor)].filter(Boolean);
+    // Background art that just failed is not fetched again on every sync.
+    if (!people.length && (this.coverFailures.get(coverKey) || 0) > Date.now()) return unchanged();
+    // Someone asked: their access counts. A background refresh is the room's own work.
+    const scopes = people.length
+      ? [...new Map(people.map(person => [person.userId, person])).values()].slice(0, 2).map(person => async () => {
+          if (person.watchCurrent && !(await person.watchCurrent())) return undefined;
+          return this.events.watch.streamScope(person, media);
+        })
+      : [() => this.events.watch.catalogScope(undefined, targetItem.serverId, record.id)];
+    for (const scope of scopes) {
       try {
         const art = await waitFor(
           (async () => {
-            if (person.watchCurrent && !(await person.watchCurrent())) return;
-            const provider = await this.events.watch.streamScope(person, {
-              id: targetItem.mediaId,
-              roomServerId: targetItem.serverId,
-              type: targetItem.type,
-            });
+            const provider = await scope();
             if (!provider?.artwork) return;
             return (
-              (await provider.artwork(targetItem.mediaId, 'backdrop', targetItem.type)) ||
+              (await provider.artwork(targetItem.mediaId, 'backdrop', targetItem.type).catch(() => undefined)) ||
               (await provider.artwork(targetItem.mediaId, 'poster', targetItem.type))
             );
           })(),
@@ -395,15 +530,14 @@ class DiscordEventSync {
           art.bytes.length > COVER_MAX_BYTES
         )
           continue;
-        return {
-          image: `data:${art.type};base64,${art.bytes.toString('base64')}`,
-          coverKey,
-        };
+        this.coverFailures.delete(coverKey);
+        return { image: `data:${art.type};base64,${art.bytes.toString('base64')}`, coverKey };
       } catch {
         /* Missing or timed-out cover art never blocks event publication. */
       }
     }
-    return { image: undefined, coverKey: previousCoverKey || null };
+    if (!people.length) this.coverFailures.set(coverKey, Date.now() + COVER_RETRY_MS);
+    return unchanged();
   }
   owned(remote) {
     const botId = this.hub.discord.client?.user?.id;
@@ -514,14 +648,12 @@ class DiscordEventSync {
     };
     return this.request(() => guild.scheduledEvents.edit(event.discord.eventId, payload), current);
   }
-  relocate(guild, discord, invite, description) {
-    const payload =
-      discord.kind === 'voice'
-        ? { description }
-        : {
-            entityMetadata: { location: invite },
-            ...(description !== undefined ? { description } : {}),
-          };
+  relocate(guild, discord, invite, description, image) {
+    const payload = {
+      ...(discord.kind === 'voice' ? {} : { entityMetadata: { location: invite } }),
+      ...(description !== undefined ? { description } : {}),
+      ...(image !== undefined ? { image } : {}),
+    };
     return this.request(
       () => guild.scheduledEvents.edit(discord.eventId, payload),
       () => !this.events.stopped,
