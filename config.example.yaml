@@ -136,7 +136,6 @@ discord:
   owner_id: ''
   excluded_guild_ids: [] # Quoted server IDs whose members cannot use that server for entry.
   command_channel_ids: [] # e.g. ['123456789012345678']
-  share_channel_id: '' # One text channel for explicit room publication; blank disables it.
   guild_defaults: {} # Optional per-server External/Voice event & text-channel destinations, keyed by quoted Discord server ID.
   # guild_defaults:
   #   '123456789012345678':
@@ -248,7 +247,22 @@ rooms:
   # Creators have all perms; hosts inherit from viewers; viewers can't get management perms.
   # Names: playPause, seek, chooseMedia, addQueue, suggestMedia, editQueue, autoplay,
   # roomSettings, closeRoom, deleteRoom, continueWithoutHost, addHosts, kickParticipants, announce, runPolls
-  host_permissions: [playPause, seek, chooseMedia, addQueue, suggestMedia, editQueue, autoplay, roomSettings, closeRoom, continueWithoutHost, kickParticipants, announce, runPolls]
+  host_permissions:
+    [
+      playPause,
+      seek,
+      chooseMedia,
+      addQueue,
+      suggestMedia,
+      editQueue,
+      autoplay,
+      roomSettings,
+      closeRoom,
+      continueWithoutHost,
+      kickParticipants,
+      announce,
+      runPolls,
+    ]
   viewer_permissions: [playPause, suggestMedia]
 
   # Exact identities ('discord:<id>', 'plex:<id>', 'local:<subject>', 'jellyfin:<server id>:<user id>')

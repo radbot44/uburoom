@@ -106,20 +106,16 @@ function serializeGuildDefaults(normalized = {}) {
 }
 
 /**
- * Resolves the effective Discord publishing policy for one guild.
- * Excluded guilds always win. Explicit `discord.guild_defaults[guildId]` entries replace
- * legacy `discord.share_channel_id` for that guild; unconfigured guilds fall back to the
- * legacy share channel's guild until explicitly configured.
+ * Resolves the effective Discord publishing policy for one guild: its
+ * `discord.guild_defaults` entry. Excluded guilds always win.
  * @param {any} config
  * @param {string} guildId
- * @param {{legacyShareGuildId?: string}} [options]
  */
-function guildPolicy(config, guildId, { legacyShareGuildId } = {}) {
+function guildPolicy(config, guildId) {
   if (!guildId || config?.discordExcludedGuildIds?.includes(guildId)) {
     return {
       configured: false,
       excluded: true,
-      legacy: false,
       externalEvents: false,
       textChannels: [],
       voiceChannels: [],
@@ -133,7 +129,6 @@ function guildPolicy(config, guildId, { legacyShareGuildId } = {}) {
     return {
       configured: true,
       excluded: false,
-      legacy: false,
       externalEvents: !!entry.externalEvents,
       textChannels: (entry.textChannels || []).slice(),
       voiceChannels: (entry.voiceChannels || []).slice(),
@@ -141,22 +136,9 @@ function guildPolicy(config, guildId, { legacyShareGuildId } = {}) {
       defaultVoiceChannel: entry.defaultVoiceChannel || '',
     };
   }
-  if (config?.shareChannelId && legacyShareGuildId === guildId) {
-    return {
-      configured: true,
-      excluded: false,
-      legacy: true,
-      externalEvents: true,
-      textChannels: [config.shareChannelId],
-      voiceChannels: [],
-      defaultTextChannel: config.shareChannelId,
-      defaultVoiceChannel: '',
-    };
-  }
   return {
     configured: false,
     excluded: false,
-    legacy: false,
     externalEvents: false,
     textChannels: [],
     voiceChannels: [],
@@ -166,7 +148,6 @@ function guildPolicy(config, guildId, { legacyShareGuildId } = {}) {
 }
 
 function hasAnyDestination(config) {
-  if (config?.shareChannelId) return true;
   const defaults = config?.discordGuildDefaults || {};
   for (const [guildId, entry] of Object.entries(defaults)) {
     if (config?.discordExcludedGuildIds?.includes(guildId)) continue;
@@ -175,24 +156,10 @@ function hasAnyDestination(config) {
   return false;
 }
 
-function isEventAllowed(config, guildId, kind, channelId, options = {}) {
-  const policy = guildPolicy(config, guildId, options);
-  if (kind === 'external') return policy.externalEvents;
-  if (kind === 'voice') return !!channelId && policy.voiceChannels.includes(channelId);
-  return false;
-}
-
-function isTextChannelAllowed(config, guildId, channelId, options = {}) {
-  const policy = guildPolicy(config, guildId, options);
-  return !!channelId && policy.textChannels.includes(channelId);
-}
-
 module.exports = {
   SNOWFLAKE,
   validateGuildDefaults,
   serializeGuildDefaults,
   guildPolicy,
   hasAnyDestination,
-  isEventAllowed,
-  isTextChannelAllowed,
 };

@@ -32,7 +32,6 @@ function runningSettings(config, { canRestart = Boolean(process.send) } = {}) {
       },
       discord: {
         excludedGuildIds: (config.discordExcludedGuildIds || []).slice(),
-        shareChannelId: config.shareChannelId || '',
         guildDefaults: structuredClone(config.discordGuildDefaults || {}),
       },
       events: {

@@ -1157,17 +1157,6 @@ async function checkProviderConnectivity(config, options = {}) {
   const fetchDiscord =
     options.fetchDiscord || (config.botToken && config.botToken.length >= 20 ? discordRestGet : undefined);
 
-  if (config.shareChannelId) {
-    checks.push({
-      category: 'Providers',
-      name: 'Discord room publishing',
-      status: 'warn',
-      message: 'Explicit room publishing is configured; channel access is checked when Share opens or a post updates.',
-      remediation:
-        'Give the bot View Channel, Send Messages, Embed Links and Read Message History in discord.share_channel_id; optional event scheduling also needs Create Events at server level.',
-    });
-  }
-
   for (const guildId of configuredGuilds) {
     if (excluded.has(guildId)) {
       checks.push({
@@ -1180,9 +1169,9 @@ async function checkProviderConnectivity(config, options = {}) {
     }
   }
 
-  const anyExternal =
-    Boolean(config.shareChannelId) ||
-    configuredGuilds.some(guildId => !excluded.has(guildId) && guildDefaults[guildId]?.externalEvents);
+  const anyExternal = configuredGuilds.some(
+    guildId => !excluded.has(guildId) && guildDefaults[guildId]?.externalEvents,
+  );
   if (anyExternal && config.publicUrl) {
     const sampleLong = config.publicUrl + '/join/aaaaaa-bbbbbb';
     const sampleShort = config.publicUrl + '/j/aaaaaa-bbbbbb';
@@ -1235,38 +1224,12 @@ async function checkProviderConnectivity(config, options = {}) {
     }
   }
 
-  if (fetchDiscord && (configuredGuilds.length > 0 || config.shareChannelId)) {
+  if (fetchDiscord && configuredGuilds.length > 0) {
     try {
       const me = await fetchDiscord(config.botToken, '/users/@me');
       const inspectGuilds = new Set(configuredGuilds.filter(id => !excluded.has(id)));
-      let legacyShareGuildId;
-      if (config.shareChannelId) {
-        try {
-          const shareChannel = await fetchDiscord(config.botToken, `/channels/${config.shareChannelId}`);
-          if (shareChannel?.guild_id) {
-            legacyShareGuildId = shareChannel.guild_id;
-            if (!excluded.has(legacyShareGuildId)) inspectGuilds.add(legacyShareGuildId);
-          } else {
-            checks.push({
-              category: 'Providers',
-              name: `Discord channel (${config.shareChannelId})`,
-              status: 'warn',
-              message: 'discord.share_channel_id is missing or is not a server text channel.',
-              remediation: 'Update discord.share_channel_id to a valid server text channel ID.',
-            });
-          }
-        } catch (err) {
-          checks.push({
-            category: 'Providers',
-            name: `Discord channel (${config.shareChannelId})`,
-            status: 'warn',
-            message: `Could not verify discord.share_channel_id (${err.message}). Local scheduling remains available.`,
-            remediation: 'Verify the bot is in that server and can View Channel in discord.share_channel_id.',
-          });
-        }
-      }
       for (const guildId of inspectGuilds) {
-        const policy = guildPolicy(config, guildId, { legacyShareGuildId });
+        const policy = guildPolicy(config, guildId);
         if (!policy.configured) continue;
         let guild, channels, member, roles;
         try {

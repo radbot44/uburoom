@@ -116,6 +116,11 @@
     color: var(--text);
     margin-bottom: var(--space-6);
   }
+  /* A switch keeps its own row (switch, gap, text) inside a field; the hint follows the row. */
+  .dialog-field > label.watch-switch-label {
+    display: flex;
+    margin-bottom: 0;
+  }
   .dialog-form :is(input:not([type='checkbox'], [type='radio']), select, textarea) {
     box-sizing: border-box;
     width: 100%;

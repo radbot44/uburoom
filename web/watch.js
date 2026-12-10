@@ -288,6 +288,24 @@ const roomEvents = uburoomEvents.mount({
     if (!response.ok) throw new Error('The cover could not be loaded.');
     return response.blob();
   },
+  // Where the scheduler sends someone who cannot post to Discord yet; both open over it.
+  openAccount: () => {
+    const button = document.getElementById('identity');
+    if (!button || button.disabled || button.hidden) return false;
+    button.click();
+    return true;
+  },
+  openServerSettings: () => {
+    const button = document.getElementById('server-settings-open');
+    if (!button || button.hidden) return false;
+    button.click();
+    return true;
+  },
+  canOpenServerSettings: () => document.getElementById('server-settings-open')?.hidden === false,
+  canOpenAccount: () => {
+    const button = document.getElementById('identity');
+    return !!button && !button.disabled && !button.hidden;
+  },
 });
 deps.roomEvents = roomEvents;
 const lobbyEvents = uburoomLobbyEvents.mount({

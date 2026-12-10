@@ -35,7 +35,15 @@ async function coverBlob(file) {
   }
   throw new Error('That image is too detailed to use as a cover.');
 }
-function mount({ request, uploadCover, coverImage }) {
+function mount({
+  request,
+  uploadCover,
+  coverImage,
+  openAccount,
+  openServerSettings,
+  canOpenAccount,
+  canOpenServerSettings,
+}) {
   const $ = id => document.getElementById(id),
     dialog = $('event-dialog'),
     dialogs = uburoomDialogs;
@@ -62,8 +70,9 @@ function mount({ request, uploadCover, coverImage }) {
     endBadge = $('event-end-badge');
   const customRow = $('event-custom-duration-row'),
     customSelect = $('event-custom-duration');
-  const discordRow = $('event-discord-row'),
-    discord = $('event-discord'),
+  const discordNote = $('event-discord-note'),
+    discordNoteText = $('event-discord-note-text'),
+    discordNoteAction = $('event-discord-note-action'),
     discordSection = $('event-discord-section'),
     discordDest = $('event-discord-dest'),
     cardRow = $('event-card-row'),
@@ -97,7 +106,6 @@ function mount({ request, uploadCover, coverImage }) {
     date,
     time,
     customSelect,
-    discord,
     discordDest,
     cardAuto,
     cardChannel,
@@ -356,9 +364,7 @@ function mount({ request, uploadCover, coverImage }) {
   // Covers show on the Discord event, so the row appears only when the night posts there.
   // Own image shows its preview and the Upload button; choosing a segment never opens the picker.
   function renderCover() {
-    const posting = useStructuredDiscord
-      ? !discordSection.hidden && !!discordDest.value
-      : !discordRow.hidden && discord.checked;
+    const posting = useStructuredDiscord && !discordSection.hidden && !!discordDest.value;
     coverRow.hidden = !posting;
     coverLineup.setAttribute('aria-pressed', String(cover.choice === 'lineup'));
     coverOwn.setAttribute('aria-pressed', String(cover.choice === 'custom'));
@@ -415,7 +421,7 @@ function mount({ request, uploadCover, coverImage }) {
     }
   });
   discordDest.addEventListener('change', renderCover);
-  discord.addEventListener('change', renderCover);
+  discordNoteAction.addEventListener('click', () => discordNoteRun?.());
   function render() {
     for (const field of fields) field.disabled = busy;
     coverLineup.disabled = coverOwn.disabled = coverUpload.disabled = busy || cover.uploading;
@@ -440,24 +446,44 @@ function mount({ request, uploadCover, coverImage }) {
     if (parts[0] === 'external' && parts[1]) return { kind: 'external', guildId: parts[1] };
     return false;
   }
+  // Says why someone cannot post a night to Discord, when they can do something about it.
+  let discordNoteRun;
+  function showDiscordNote(targets) {
+    const reason = targets && !targets.external?.length && !targets.voice?.length ? targets.reason : undefined;
+    let text = '',
+      action = '';
+    discordNoteRun = undefined;
+    if (reason === 'unlinked') {
+      text = 'Connect your Discord account to post this night to Discord.';
+      if (canOpenAccount?.()) [action, discordNoteRun] = ['Account settings', openAccount];
+    } else if (reason === 'not-member') {
+      text = 'Your Discord account isn’t in a server this uburoom posts to.';
+    } else if (reason === 'unconfigured' && targets.privileged) {
+      if (canOpenServerSettings?.()) {
+        text = 'No Discord channels are set up for watch nights yet.';
+        [action, discordNoteRun] = ['Set up in Server settings', openServerSettings];
+      } else
+        text = 'No Discord channels are set up for watch nights yet. The server owner can add them in Server settings.';
+    } else if (reason === 'unavailable' && targets.privileged) {
+      text = 'The bot can’t use any of the Discord channels set up for watch nights. Check its permissions in Discord.';
+    }
+    discordNote.hidden = !text;
+    discordNoteText.textContent = text;
+    discordNoteAction.hidden = !action;
+    discordNoteAction.textContent = action;
+  }
   function fillDiscord(targets, lobby, event) {
     const ext = targets?.external || [],
       voice = targets?.voice || [],
       text = targets?.text || [];
-    useStructuredDiscord = !!(
-      targets &&
-      !targets.legacy &&
-      (ext.length || voice.length || text.length || event?.discord)
-    );
+    useStructuredDiscord = !!(targets && (ext.length || voice.length || text.length || event?.discord));
+    showDiscordNote(targets);
     if (!useStructuredDiscord) {
       discordSection.hidden = true;
-      discordRow.hidden = !lobby.discord?.configured;
-      discord.checked = event ? !!event.discord : true;
-      originalDiscordKey = event ? String(!!event.discord) : '';
+      originalDiscordKey = '';
       originalCardKey = '';
       return;
     }
-    discordRow.hidden = true;
     discordSection.hidden = false;
     const destOptions = [option('', "Don't post to Discord")];
     let defaultDest = '';
@@ -794,7 +820,7 @@ function mount({ request, uploadCover, coverImage }) {
     fillRooms([], selected, event?.roomName || roomName);
     fillForm(event, suggested);
     lineupRow.hidden = true;
-    discordRow.hidden = true;
+    discordNote.hidden = true;
     discordSection.hidden = true;
     useStructuredDiscord = false;
     busy = true;
@@ -859,8 +885,6 @@ function mount({ request, uploadCover, coverImage }) {
           if (guildId && channelId) args.cardTarget = { guildId, channelId, autoPublish: true };
         }
       }
-    } else if (!editing || (!discordRow.hidden && discord.checked !== !!editing.discord)) {
-      args.discord = !discordRow.hidden && discord.checked;
     }
     if (!editing || mystery.checked !== !!editing.mystery) args.mystery = mystery.checked;
     if (cover.uploading) {

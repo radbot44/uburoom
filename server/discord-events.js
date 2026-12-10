@@ -69,13 +69,11 @@ class DiscordEventSync {
     this.invites = new Map();
     this.inviteFailures = new Map();
     this.coverFailures = new Map();
-    this._legacyShareGuild = undefined;
   }
   get config() {
     return this.events.config;
   }
   configured() {
-    if (this.config.shareChannelId && (this.config.botToken || this.hub.discord.client)) return true;
     const defaults = this.config.discordGuildDefaults || {};
     const excluded = new Set(this.config.discordExcludedGuildIds || []);
     return (
@@ -91,35 +89,6 @@ class DiscordEventSync {
   }
   request(action, current) {
     return discordRequest(action, { signal: this.lifetime.signal, ...(current ? { current } : {}) });
-  }
-  async legacyShareGuildId() {
-    const channelId = this.config.shareChannelId;
-    if (!channelId) return undefined;
-    const client = this.hub.discord.client;
-    if (!client) return undefined;
-    if (
-      this._legacyShareGuild?.client === client &&
-      this._legacyShareGuild?.channelId === channelId &&
-      this._legacyShareGuild.guildId
-    ) {
-      return this._legacyShareGuild.guildId;
-    }
-    const cached = client.channels?.cache?.get?.(channelId);
-    if (cached?.guildId) {
-      this._legacyShareGuild = { client, channelId, guildId: cached.guildId };
-      return cached.guildId;
-    }
-    if (!client.isReady()) return undefined;
-    try {
-      const channel = await this.request(() => client.channels.fetch(channelId));
-      if (channel?.guildId && channel.type === ChannelType.GuildText) {
-        this._legacyShareGuild = { client, channelId, guildId: channel.guildId };
-        return channel.guildId;
-      }
-    } catch {
-      /* Missing or unreachable legacy share channel. */
-    }
-    return undefined;
   }
   async fetchGuild(guildId) {
     const client = this.hub.discord.client;
@@ -151,11 +120,6 @@ class DiscordEventSync {
     if (actor.guestRoomId) throw fail('Guests cannot publish to Discord.', 403);
     if (this.isPrivilegedActor(actor)) return;
     const rawAccess = this.hub.access?.raw?.();
-    const hasExplicitDefaults = Object.keys(this.config.discordGuildDefaults || {}).length > 0;
-    if (!rawAccess?.checkGuildMember && !hasExplicitDefaults) {
-      // Legacy share_channel_id-only test fixtures without checkGuildMember rely on ordinary admission.
-      return;
-    }
     if (!rawAccess?.checkGuildMember) {
       throw fail('You must be a verified member of that Discord server to publish there.', 403);
     }
@@ -171,8 +135,7 @@ class DiscordEventSync {
   }
   async authorizeDestination(actor, target) {
     if (!target || !target.guildId) throw fail('Choose an approved Discord destination.', 400);
-    const legacyGuildId = await this.legacyShareGuildId();
-    const policy = guildPolicy(this.config, target.guildId, { legacyShareGuildId: legacyGuildId });
+    const policy = guildPolicy(this.config, target.guildId);
     if (policy.excluded) throw fail('That Discord server is excluded on this server.', 403);
     if (target.kind === 'external') {
       if (!policy.externalEvents) throw fail('External Discord events are not enabled for this server.', 403);
@@ -226,26 +189,22 @@ class DiscordEventSync {
   async guild(guildId) {
     const client = this.hub.discord.client;
     if (!client?.isReady()) throw fail('Discord is reconnecting. Try again shortly.');
-    if (!guildId) {
-      if (!this.config.shareChannelId) throw fail('Choose a Discord server to post watch nights.');
-      const channel = await this.request(() => client.channels.fetch(this.config.shareChannelId));
-      if (!channel?.guildId || channel.type !== ChannelType.GuildText)
-        throw fail('Choose a Discord server text channel the bot can access.');
-      guildId = channel.guildId;
-    }
+    if (!guildId) throw fail('Choose a Discord server to post watch nights.');
     const guild = await this.fetchGuild(guildId);
     const member = await this.botMember(guild);
     if (member?.permissions && !member.permissions.has(PermissionFlagsBits.CreateEvents))
       throw fail('The bot needs Create Events in the Discord server.');
     return guild;
   }
+  // The destinations this person may post a night to. When there are none, `reason` says why:
+  // nothing is set up (`unconfigured`), they have no linked Discord account (`unlinked`), their
+  // account is in none of the servers (`not-member`), or the bot can use none of them (`unavailable`).
   async targets(actor) {
     const client = this.hub.discord.client;
     const ready = !!client?.isReady();
     if (!ready) {
-      return { configured: this.configured(), available: false, external: [], voice: [], text: [], legacy: false };
+      return { configured: this.configured(), available: false, external: [], voice: [], text: [] };
     }
-    const legacyGuildId = await this.legacyShareGuildId();
     const isPrivileged = this.isPrivilegedActor(actor);
     const rawAccess = this.hub.access?.raw?.();
     let discordSubject;
@@ -260,19 +219,19 @@ class DiscordEventSync {
       }
     }
     const candidateIds = new Set(Object.keys(this.config.discordGuildDefaults || {}));
-    if (legacyGuildId) candidateIds.add(legacyGuildId);
     const external = [];
     const voice = [];
     const text = [];
-    let legacy = false;
+    let memberOfAny = false;
     for (const guildId of candidateIds) {
-      const policy = guildPolicy(this.config, guildId, { legacyShareGuildId: legacyGuildId });
+      const policy = guildPolicy(this.config, guildId);
       if (policy.excluded || !policy.configured) continue;
       if (!isPrivileged && rawAccess?.checkGuildMember) {
         if (!discordSubject) continue;
         const member = await rawAccess.checkGuildMember(guildId, discordSubject).catch(() => undefined);
         if (member !== true) continue;
       }
+      memberOfAny = true;
       let guild;
       try {
         guild = await this.fetchGuild(guildId);
@@ -282,12 +241,10 @@ class DiscordEventSync {
       if (!guild || guild.available === false) continue;
       const me = await this.botMember(guild).catch(() => undefined);
       const canCreate = !me?.permissions || me.permissions.has(PermissionFlagsBits.CreateEvents);
-      if (policy.legacy) legacy = true;
       if (policy.externalEvents && canCreate) {
         external.push({
           guildId,
           guildName: guild.name || guildId,
-          legacy: !!policy.legacy,
         });
       }
       for (const cid of policy.voiceChannels) {
@@ -324,17 +281,28 @@ class DiscordEventSync {
           channelId: cid,
           channelName: ch.name || cid,
           isDefault: policy.defaultTextChannel === cid,
-          legacy: !!policy.legacy,
         });
       }
     }
+    const configured = this.configured();
+    const reason =
+      external.length || voice.length
+        ? undefined
+        : !configured
+          ? 'unconfigured'
+          : !isPrivileged && rawAccess?.checkGuildMember && !discordSubject
+            ? 'unlinked'
+            : !memberOfAny
+              ? 'not-member'
+              : 'unavailable';
     return {
-      configured: this.configured(),
+      configured,
       available: true,
+      privileged: isPrivileged,
+      ...(reason ? { reason } : {}),
       external,
       voice,
       text,
-      legacy,
     };
   }
   location(record) {

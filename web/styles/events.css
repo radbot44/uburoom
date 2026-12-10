@@ -45,7 +45,6 @@
   .event-error:empty {
     display: none;
   }
-  .event-discord-row[hidden],
   .event-discord-section[hidden],
   .event-card-row[hidden],
   .event-discord-status[hidden],
@@ -443,6 +442,8 @@
   }
   .event-room-options[hidden],
   .event-mystery-warning[hidden],
+  .event-discord-note[hidden],
+  #event-discord-note-action[hidden],
   #event-guests-row[hidden] {
     display: none;
   }
@@ -485,6 +486,15 @@
   }
   .event-mystery .hint {
     margin: var(--space-4) 0 0;
+    font-size: var(--font-size-12);
+  }
+  /* Why this person cannot post the night to Discord, with where to fix it. */
+  .event-discord-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-4) var(--space-8);
+    margin: var(--space-14) 0 0;
     font-size: var(--font-size-12);
   }
   .event-mystery-warning {

@@ -21,7 +21,6 @@ const KEYS = [
   'discord.owner_id',
   'discord.excluded_guild_ids',
   'discord.command_channel_ids',
-  'discord.share_channel_id',
   'discord.guild_defaults',
   'discord.rich_presence',
   'server.host',
@@ -289,7 +288,6 @@ function normalizeConfig(
     ownerId: get('discord.owner_id'),
     discordExcludedGuildIds: list('discord.excluded_guild_ids') || [],
     channels: list('discord.command_channel_ids') || [],
-    shareChannelId: get('discord.share_channel_id'),
     discordGuildDefaults: validateGuildDefaults(value.discord?.guild_defaults),
     discordRichPresence: boolean('discord.rich_presence', true),
     ffmpegPath,
@@ -521,9 +519,6 @@ function normalizeConfig(
     throw new Error('discord.excluded_guild_ids requires distinct quoted Discord server IDs');
   if (config.channels.some(id => !/^\d{17,20}$/.test(id)))
     throw new Error('discord.command_channel_ids requires exact quoted IDs');
-  if (config.shareChannelId && !/^\d{17,20}$/.test(config.shareChannelId))
-    throw new Error('discord.share_channel_id requires one quoted Discord channel ID');
-  if (config.shareChannelId && !config.botToken) throw new Error('discord.share_channel_id requires discord.bot_token');
   const logFile = get('logging.file');
   config.logging = {
     level: choice('logging.level', 'info', ['error', 'warn', 'info', 'debug']),

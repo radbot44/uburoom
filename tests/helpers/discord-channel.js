@@ -13,7 +13,7 @@ function discordChannel(config) {
     }
   }
   const channel = {
-    id: config.shareChannelId,
+    id: '100000000000000050',
     guildId: config.guildId,
     name: 'watch-together',
     type: ChannelType.GuildText,

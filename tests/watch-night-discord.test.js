@@ -381,7 +381,7 @@ function futureNight(hoursAhead = 48, extra = {}) {
 }
 
 test(
-  'two fixture guilds enforce allowlists, refuse bot-writable unapproved, Stage, and excluded guilds, and preserve legacy share_channel_id',
+  'two fixture guilds enforce allowlists, refuse bot-writable unapproved, Stage, and excluded guilds, and say why none are offered',
   tls,
   async t => {
     const GUILD_A = '100000000000000010';
@@ -432,7 +432,6 @@ test(
 
     const targetsRes = await host.call('/api/watch/discord/targets');
     assert.equal(targetsRes.status, 200);
-    assert.equal(targetsRes.body.legacy, false);
     assert.deepEqual(
       targetsRes.body.external.map(x => x.guildId),
       [GUILD_A],
@@ -548,23 +547,15 @@ test(
     assert.equal(okCard.body.status, 'applied', JSON.stringify(okCard.body));
     assert.equal(discord.guilds.get(GUILD_A).messages.size, 1);
 
-    // 6. Legacy share_channel_id still works without guild_defaults.
-    const LEGACY_TEXT = '200000000000000099';
-    discord.addChannel(GUILD_A, LEGACY_TEXT, 'legacy-watch', ChannelType.GuildText);
-    const legacyFixture = await createMultiFixture(t, {
-      mockDiscord: discord,
-      settings: { shareChannelId: LEGACY_TEXT, events: { schedulers: 'members' } },
-    });
-    const legacyHost = await legacyFixture.login('host');
-    const legacyTargets = await legacyHost.call('/api/watch/discord/targets');
-    assert.equal(legacyTargets.body.legacy, true);
-    const legacyScheduled = await legacyHost.call('/api/watch/events', {
-      room: 'new',
-      requestId: randomUUID(),
-      ...futureNight(),
-      discord: true,
-    });
-    assert.equal(legacyScheduled.body.status, 'applied');
+    // 6. Empty destinations say why: a member of no allowed server, or nothing set up at all.
+    const outsider = await f.login('guest');
+    const outsiderTargets = (await outsider.call('/api/watch/discord/targets')).body;
+    assert.equal(outsiderTargets.reason, 'not-member', JSON.stringify(outsiderTargets));
+    assert.equal(outsiderTargets.privileged, false);
+    const bare = await createMultiFixture(t, { mockDiscord: discord, settings: { events: { schedulers: 'members' } } });
+    const bareTargets = (await (await bare.login('host')).call('/api/watch/discord/targets')).body;
+    assert.equal(bareTargets.reason, 'unconfigured', JSON.stringify(bareTargets));
+    assert.deepEqual([bareTargets.external, bareTargets.voice], [[], []]);
   },
 );
 

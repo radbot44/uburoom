@@ -187,7 +187,7 @@ class DiscordPublications {
       .catch(() => {});
     return task;
   }
-  async channel(channelId = this.config.shareChannelId, guildId) {
+  async channel(channelId, guildId) {
     const client = this.hub.discord.client;
     if (!client?.isReady()) throw fail('Discord is unavailable. Try again when the bot reconnects.');
     if (!channelId) throw fail('Discord publishing is unavailable. Try again shortly.');
@@ -222,19 +222,6 @@ class DiscordPublications {
         return channel;
       }
       return this.channel(args.channelId, args.guildId);
-    }
-    if (this.config.shareChannelId) {
-      const channel = await this.channel(this.config.shareChannelId);
-      if (discordSync && Object.keys(this.config.discordGuildDefaults || {}).length > 0) {
-        await discordSync.authorizeDestination(actor, {
-          kind: 'text',
-          guildId: channel.guildId,
-          channelId: channel.id,
-        });
-      } else if (discordSync && this.config.discordExcludedGuildIds?.includes(channel.guildId)) {
-        throw fail('That Discord server is excluded on this server.', 403);
-      }
-      return channel;
     }
     if (discordSync) {
       const available = await discordSync.targets(actor);
@@ -436,7 +423,7 @@ class DiscordPublications {
     const publication = this.records.get(id),
       canManage = this.hub.authorize(actor, record, 'room.host').ok;
     const targets = canManage && this.watch.events?.discord ? await this.watch.events.discord.targets(actor) : null;
-    const hasConfigured = !!this.config.shareChannelId || !!publication || hasAnyDestination(this.config);
+    const hasConfigured = !!publication || hasAnyDestination(this.config);
     const value = {
       invite: {
         code: record.inviteCode,
@@ -447,7 +434,7 @@ class DiscordPublications {
       preview: this.preview(record),
       canManage,
       configured: hasConfigured,
-      canPublish: Boolean(this.config.shareChannelId || (targets && targets.text.length > 0)),
+      canPublish: Boolean(targets && targets.text.length > 0),
       published: !!publication?.active,
       hasPost: !!publication?.messageId,
       removing: !!publication?.remove,
@@ -473,11 +460,9 @@ class DiscordPublications {
       };
     if (targets) value.targets = targets.text;
     if (publication?.channelName) value.channelName = publication.channelName;
-    if (this.config.shareChannelId || publication) {
+    if (publication) {
       try {
-        value.channelName = (
-          await this.channel(publication?.channelId || this.config.shareChannelId, publication?.guildId)
-        ).name;
+        value.channelName = (await this.channel(publication.channelId, publication.guildId)).name;
         value.available = true;
       } catch (error) {
         value.available = false;

@@ -74,6 +74,23 @@ const configMigrations = [
     }
     return changed;
   },
+  // discord.share_channel_id is gone: destinations live in discord.guild_defaults. The update cannot tell
+  // which Discord server a channel belongs to, so a channel not already listed there is named in a note.
+  (doc, notes) => {
+    if (!doc.hasIn(['discord', 'share_channel_id'])) return false;
+    const channel = String(doc.getIn(['discord', 'share_channel_id']) ?? '').trim();
+    doc.deleteIn(['discord', 'share_channel_id']);
+    const defaults = doc.getIn(['discord', 'guild_defaults']);
+    const listed = Object.values(YAML.isMap(defaults) ? defaults.toJSON() : {}).some(entry =>
+      [entry?.text_channels].flat().map(String).includes(channel),
+    );
+    if (channel && !listed) {
+      const note = `The update removed discord.share_channel_id (${channel}).`;
+      notes.push(note + ' Add that channel under Server settings → Access → Discord publishing destinations.');
+      doc.commentBefore = [doc.commentBefore, ' ' + note].filter(Boolean).join('\n');
+    }
+    return true;
+  },
 ];
 
 function syncDirectory(directory) {

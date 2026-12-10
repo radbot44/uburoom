@@ -19,7 +19,7 @@ test(
     assert.equal(eventTime('2030-01-11T20:00', 'America/New_York'), '2030-01-12T01:00:00.000Z');
     assert.throws(() => eventTime('2030-03-10T02:30', 'America/New_York'), /does not exist/);
     assert.throws(() => eventTime('2030-11-03T01:30', 'America/New_York'), /occurs twice/);
-    const f = await fixture(t, true, { shareChannelId: '100000000000000050' }),
+    const f = await fixture(t, true, { ...publishTo('share-channel-guild') }),
       creator = await f.login('host'),
       viewer = await f.login('guest');
     const remote = require('./helpers/discord-channel').discordChannel({ ...f.config, guildId: 'share-channel-guild' });
@@ -203,7 +203,7 @@ test(
   tls,
   async t => {
     const f = await fixture(t, true, {
-      shareChannelId: '100000000000000050',
+      ...publishTo(),
       events: { schedulers: 'admins' },
       roomAdministrators: { discord: ['100000000000000002'], plex: [], discordRoles: [] },
     });
@@ -450,7 +450,7 @@ test(
   'explicit Discord publication uses current room details, enforces host authority and preserves stable posts across restart',
   tls,
   async t => {
-    const f = await fixture(t, true, { shareChannelId: '100000000000000050' });
+    const f = await fixture(t, true, { ...publishTo('share-channel-guild') });
     const remote = require('./helpers/discord-channel').discordChannel({ ...f.config, guildId: 'share-channel-guild' });
     remote.attach(f.app.hub);
     const creator = await f.login('host'),
@@ -567,7 +567,7 @@ test(
   'Discord publication fences revoked authority, rejects unsafe destinations and reconciles a lost create receipt without duplication',
   tls,
   async t => {
-    const f = await fixture(t, false, { shareChannelId: '100000000000000050' }),
+    const f = await fixture(t, false, { ...publishTo() }),
       creator = await f.login('host'),
       host = await f.login('guest');
     const remote = require('./helpers/discord-channel').discordChannel(f.config);
@@ -649,7 +649,7 @@ test(
   'Discord room posters expose only bounded cached artwork for the active publication and current media',
   tls,
   async t => {
-    const f = await fixture(t, false, { shareChannelId: '100000000000000050' }),
+    const f = await fixture(t, false, { ...publishTo() }),
       creator = await f.login('host');
     const remote = require('./helpers/discord-channel').discordChannel(f.config);
     remote.attach(f.app.hub);
@@ -954,6 +954,14 @@ test(
   },
 );
 
+// The one text channel the Discord fixture offers, allowed for publishing in its server.
+const SHARE_CHANNEL = '100000000000000050';
+const publishTo = (guildId = 'fixture') => ({
+  discordGuildDefaults: {
+    [guildId]: { externalEvents: true, textChannels: [SHARE_CHANNEL], defaultTextChannel: SHARE_CHANNEL },
+  },
+});
+
 async function fixture(t, disk = false, settings = {}) {
   const cert = fs.readFileSync(certFile),
     directory = disk ? fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-room-live-')) : undefined;
@@ -988,6 +996,7 @@ async function fixture(t, disk = false, settings = {}) {
       voiceChannel: () => undefined,
       validVoiceChannel: () => false,
       hasRole: (id, requested) => requested === role && roleUsers.has(id),
+      checkGuildMember: async () => true,
       options: () => ({ available: true }),
     });
     await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
@@ -2021,7 +2030,7 @@ test(
   'background Watch Night reconciliation coalesces in-flight Discord lists per guild without caching or stalling host summaries',
   tls,
   async t => {
-    const f = await fixture(t, false, { shareChannelId: '100000000000000050' }),
+    const f = await fixture(t, false, { ...publishTo() }),
       creator = await f.login('host');
     const events = f.app.watch.events;
     const creatorId = (await creator.call('/api/watch/me')).body.account.id;
@@ -2089,7 +2098,7 @@ test(
       user: { id: 'fixture-bot' },
       isReady: () => true,
       channels: {
-        fetch: async () => ({ id: f.config.shareChannelId, guildId: guildA.id, type: ChannelType.GuildText }),
+        fetch: async () => ({ id: SHARE_CHANNEL, guildId: guildA.id, type: ChannelType.GuildText }),
       },
       guilds: {
         fetch: async id => {

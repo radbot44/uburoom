@@ -446,11 +446,6 @@ class RoomEvents {
           value.available = targets.available;
           const firstGuild = targets.external[0] || targets.voice[0];
           if (firstGuild) value.guildName = firstGuild.guildName;
-          else if (this.config.shareChannelId) {
-            const guild = await this.discord.guild();
-            value.available = true;
-            value.guildName = guild.name;
-          }
         } catch (error) {
           value.available ??= false;
           value.error = this.safeError(error);
@@ -475,17 +470,15 @@ class RoomEvents {
           url: shown.discord?.url,
           statusName: shown.canceling
             ? 'Canceling…'
-            : shown.discord?.conflict
-              ? 'Conflict'
-              : shown.discord?.movePending
-                ? 'Move pending'
-                : !discord
-                  ? 'Scheduled'
-                  : discord.failed
-                    ? 'Not posted'
-                    : discord.eventId
-                      ? { 1: 'Scheduled', 2: 'Active', 3: 'Completed', 4: 'Canceled' }[discord.status] || 'Unavailable'
-                      : 'Unconfirmed',
+            : shown.discord?.movePending
+              ? 'Move pending'
+              : !discord
+                ? 'Scheduled'
+                : discord.failed
+                  ? 'Not posted'
+                  : discord.eventId
+                    ? { 1: 'Scheduled', 2: 'Active', 3: 'Completed', 4: 'Canceled' }[discord.status] || 'Unavailable'
+                    : 'Unconfirmed',
         };
       });
       return value;
@@ -503,11 +496,6 @@ class RoomEvents {
   async resolveEventTarget(actor, rawDiscord) {
     if (!rawDiscord) return null;
     if (rawDiscord === true) {
-      if (this.config.shareChannelId) {
-        const legacyGuild = await this.discord.guild();
-        await this.discord.authorizeDestination(actor, { kind: 'external', guildId: legacyGuild.id });
-        return { kind: 'external', guildId: legacyGuild.id };
-      }
       const available = await this.discord.targets(actor);
       if (!available.available) throw fail('Discord is reconnecting. Try again shortly.');
       if (available.external.length === 1 && !available.voice.length)
