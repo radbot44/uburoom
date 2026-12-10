@@ -256,6 +256,7 @@ class DiscordPublications {
     const room = this.watch.rooms.get(record.id),
       recovering = this.watch.roomState.recoveries.has(record.id);
     const live = !!room && !room.closed;
+    const night = this.nightPost(room);
     const viewers = new Set(
       [...(room?.viewers.values() || [])]
         .filter(v => !v.watchSocket || v.watchSocket.readyState === 1)
@@ -297,6 +298,24 @@ class DiscordPublications {
       epoch: room?.epoch,
       invite: this.config.publicUrl + '/join/' + record.inviteCode,
       posterUrl: masked ? undefined : this.posterUrl(record.id),
+      ...(night ? { night } : {}),
+    };
+  }
+  // A room open for a night that is on Discord posts that event: Discord shows its own card
+  // for the link (cover, time, Interested), and the post adds the two ways in.
+  nightPost(room) {
+    const events = this.watch.events;
+    if (!room || room.closed || !room.night || !events) return undefined;
+    const event = events.get(room.night);
+    const discord = event?.discord;
+    if (!discord?.eventId || discord.failed) return undefined;
+    const voice = (discord.kind || (discord.channelId ? 'voice' : 'external')) === 'voice';
+    return {
+      title: event.title,
+      eventUrl: events.discord.url(discord),
+      ...(voice && events.discord.activityUrl(discord.guildId, discord.channelId)
+        ? { activityUrl: events.discord.activityUrl(discord.guildId, discord.channelId) }
+        : {}),
     };
   }
   posterKey(room) {
@@ -369,6 +388,25 @@ class DiscordPublications {
   }
   payload(preview, closed = false) {
     const status = closed ? 'Closed' : preview.status;
+    if (preview.night) {
+      const link = (label, url) => ({ type: 2, style: 5, label, url });
+      return {
+        content: preview.night.eventUrl,
+        allowedMentions: { parse: [] },
+        embeds: [],
+        components: closed
+          ? []
+          : [
+              {
+                type: 1,
+                components: [
+                  ...(preview.night.activityUrl ? [link('Watch in Discord', preview.night.activityUrl)] : []),
+                  link('Open in browser', preview.invite),
+                ],
+              },
+            ],
+      };
+    }
     return {
       content: '',
       allowedMentions: { parse: [] },
@@ -379,7 +417,7 @@ class DiscordPublications {
           description: closed
             ? 'This room is closed.'
             : [markdown(preview.title), markdown(preview.subtitle)].filter(Boolean).join('\n'),
-          ...(!closed && preview.posterUrl ? { thumbnail: { url: preview.posterUrl } } : {}),
+          ...(!closed && preview.posterUrl ? { image: { url: preview.posterUrl } } : {}),
           fields: [
             { name: 'Status', value: status, inline: true },
             { name: 'Viewers', value: String(closed ? 0 : preview.viewers), inline: true },
@@ -840,7 +878,11 @@ class DiscordPublications {
       if (!publication) return;
     }
     if (publication.active) await this.refreshPoster(id);
-    const payload = this.payload(record ? this.preview(record) : publication.preview, !publication.active);
+    let preview = record ? this.preview(record) : publication.preview;
+    // A night's post keeps its event link once the room closes; Discord's card shows it ended.
+    if (!publication.active && !preview?.night && publication.preview?.night)
+      preview = { ...preview, night: publication.preview.night };
+    const payload = this.payload(preview, !publication.active);
     const signature = JSON.stringify(payload);
     if (!force && this.sent.get(id) === signature) return;
     try {

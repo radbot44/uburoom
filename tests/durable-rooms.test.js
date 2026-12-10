@@ -713,7 +713,7 @@ test(
         'applied',
       );
       const message = [...remote.messages.values()][0],
-        url = message.embeds[0].thumbnail.url;
+        url = message.embeds[0].image.url;
       assert.equal(new URL(url).origin, f.config.publicUrl);
       assert.ok(!url.includes('token'));
       const result = await get(url);
@@ -727,13 +727,13 @@ test(
       room.media = { ...room.media, id: '43' };
       assert.equal((await get(url)).status, 404, 'the previous title cannot serve a new title poster');
       await f.app.watch.publications.reconcile();
-      const next = message.embeds[0].thumbnail.url;
+      const next = message.embeds[0].image.url;
       assert.notEqual(next, url);
       assert.equal((await get(next)).status, 200);
       room.media = { ...room.media, id: '44' };
       allowed = false;
       await f.app.watch.publications.reconcile();
-      assert.equal(message.embeds[0].thumbnail, undefined, 'denied artwork has no implicit provider fallback');
+      assert.equal(message.embeds[0].image, undefined, 'denied artwork has no implicit provider fallback');
       allowed = true;
       assert.equal((await creator.call(root + '/share', { action: 'room.unpublish' })).body.status, 'applied');
       assert.equal((await get(next)).status, 404, 'removal revokes the cached artwork URL');

@@ -1034,6 +1034,17 @@ test(
     const ev1Remote = [...discord.guilds.get(GUILD_A).remotes.values()].find(r => r.name === 'Tonight Feature');
     assert.equal(ev1Remote.status, GuildScheduledEventStatus.Active, 'Discord event transitioned to Active');
     assert.equal(discord.guilds.get(GUILD_A).messages.size, 1, 'showtime card auto-published');
+    // The post is the night's own Discord event, with its two ways in.
+    const [nightPost] = discord.guilds.get(GUILD_A).messages.values();
+    assert.equal(nightPost.content, 'https://discord.com/events/' + GUILD_A + '/' + ev1Remote.id);
+    assert.deepEqual(nightPost.embeds, []);
+    const buttons = nightPost.components[0].components;
+    assert.deepEqual(
+      buttons.map(button => button.label),
+      ['Watch in Discord', 'Open in browser'],
+    );
+    assert.match(buttons[0].url, /^https:\/\/discord\.gg\//);
+    assert.ok(buttons[1].url.endsWith('/join/' + f.app.watch.roomState.store.get(roomId).inviteCode));
 
     const roomEpoch = afterStartView.body.epoch;
     const closeWithoutComplete = await host.call('/api/watch/rooms/' + roomId + '/close', { epoch: roomEpoch });
@@ -1072,7 +1083,9 @@ test(
     assert.equal(f.app.watch.events.get(night2.key).state, 'scheduled', 'unrelated future Night 2 untouched');
     const cardMsgs = [...discord.guilds.get(GUILD_A).messages.values()];
     assert.equal(cardMsgs.length, 1);
-    assert.match(cardMsgs[0].embeds[0].description, /closed/i);
+    // Closed, it keeps the event link without the ways in.
+    assert.equal(cardMsgs[0].content, 'https://discord.com/events/' + GUILD_A + '/' + ev1Remote.id);
+    assert.deepEqual(cardMsgs[0].components, []);
   },
 );
 
