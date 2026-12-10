@@ -19,7 +19,9 @@ const { repositories } = require('./repositories');
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
 const iso = at => new Date(at).toISOString();
 const ENDED = [GuildScheduledEventStatus.Completed, GuildScheduledEventStatus.Canceled];
-const DELIMITER = '\n\n───\n';
+// Older events kept their own lines apart from the host's text with this rule, or put them last.
+const LEGACY_DELIMITER = '\n\n───\n';
+const SEPARATOR = '\n\n';
 const DISCORD_LINE = 'Watch in Discord: ';
 const BROWSER_LINE = 'Watch in a browser: ';
 const LINEUP_LINE = 'Lineup: ';
@@ -46,14 +48,21 @@ const tagOf = remote =>
 // Oldest first: Discord IDs are snowflakes, so a shorter or smaller ID was made earlier.
 const oldest = (a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-// uburoom writes its links and lineup first (a phone's event list shows only the first
-// line), then the host's own text. Events posted before that kept them in a footer.
+// uburoom writes its links and lineup first (a phone's event list shows only the first line),
+// then a blank line and the host's own text. Earlier events put a ─── rule between them, and the
+// first ones kept uburoom's lines in a footer under the rule; all three read back the same.
+const MANAGED = [DISCORD_LINE, BROWSER_LINE, LINEUP_LINE];
 function stripManagedFooter(description) {
   const text = String(description || '');
-  const idx = text.indexOf(DELIMITER);
-  const first = text.split('\n', 1)[0];
-  if ([DISCORD_LINE, BROWSER_LINE, LINEUP_LINE].some(line => first.startsWith(line)))
-    return idx >= 0 ? text.slice(idx + DELIMITER.length) : '';
+  const lines = text.split('\n');
+  if (MANAGED.some(line => lines[0].startsWith(line))) {
+    let at = 0;
+    while (at < lines.length && MANAGED.some(line => lines[at].startsWith(line))) at++;
+    if (lines[at] === '') at++;
+    if (lines[at] === '───') at++;
+    return lines.slice(at).join('\n');
+  }
+  const idx = text.indexOf(LEGACY_DELIMITER);
   return idx >= 0 ? text.slice(0, idx) : text;
 }
 
@@ -138,7 +147,8 @@ class DiscordEventSync {
     const policy = guildPolicy(this.config, target.guildId);
     if (policy.excluded) throw fail('That Discord server is excluded on this server.', 403);
     if (target.kind === 'external') {
-      if (!policy.externalEvents) throw fail('External Discord events are not enabled for this server.', 403);
+      if (!policy.externalEvents)
+        throw fail('Events without a voice channel are not enabled for that Discord server.', 403);
     } else if (target.kind === 'voice') {
       if (!target.channelId || !policy.voiceChannels.includes(target.channelId))
         throw fail('That Discord voice channel is not enabled for watch nights.', 403);
@@ -208,7 +218,7 @@ class DiscordEventSync {
     const isPrivileged = this.isPrivilegedActor(actor);
     const rawAccess = this.hub.access?.raw?.();
     let discordSubject;
-    if (!isPrivileged && rawAccess?.checkGuildMember) {
+    if (rawAccess?.checkGuildMember) {
       try {
         const accountId = this.events.store.account(actor.userId);
         discordSubject = this.events.registry
@@ -226,10 +236,15 @@ class DiscordEventSync {
     for (const guildId of candidateIds) {
       const policy = guildPolicy(this.config, guildId);
       if (policy.excluded || !policy.configured) continue;
-      if (!isPrivileged && rawAccess?.checkGuildMember) {
-        if (!discordSubject) continue;
-        const member = await rawAccess.checkGuildMember(guildId, discordSubject).catch(() => undefined);
-        if (member !== true) continue;
+      // Others see only servers their own Discord account is in; the owner and admins see every
+      // allowed server, with a note on those they are not in (unknown counts as in).
+      let outside = false;
+      if (rawAccess?.checkGuildMember) {
+        const member = discordSubject
+          ? await rawAccess.checkGuildMember(guildId, discordSubject).catch(() => undefined)
+          : false;
+        if (!isPrivileged && member !== true) continue;
+        outside = member === false;
       }
       memberOfAny = true;
       let guild;
@@ -245,6 +260,7 @@ class DiscordEventSync {
         external.push({
           guildId,
           guildName: guild.name || guildId,
+          ...(outside ? { outside: true } : {}),
         });
       }
       for (const cid of policy.voiceChannels) {
@@ -256,6 +272,7 @@ class DiscordEventSync {
         voice.push({
           guildId,
           guildName: guild.name || guildId,
+          ...(outside ? { outside: true } : {}),
           channelId: cid,
           channelName: ch.name || cid,
           isDefault: policy.defaultVoiceChannel === cid,
@@ -278,6 +295,7 @@ class DiscordEventSync {
         text.push({
           guildId,
           guildName: guild.name || guildId,
+          ...(outside ? { outside: true } : {}),
           channelId: cid,
           channelName: ch.name || cid,
           isDefault: policy.defaultTextChannel === cid,
@@ -364,9 +382,9 @@ class DiscordEventSync {
     }
     if (!lines.length) return hostText.slice(0, 1000);
     const header = lines.join('\n').slice(0, 1000);
-    const maxHost = Math.max(0, 1000 - DELIMITER.length - header.length);
+    const maxHost = Math.max(0, 1000 - SEPARATOR.length - header.length);
     const boundedHost = hostText.length > maxHost ? hostText.slice(0, Math.max(0, maxHost - 1)) + '…' : hostText;
-    return header + (boundedHost ? DELIMITER + boundedHost : '');
+    return header + (boundedHost ? SEPARATOR + boundedHost : '');
   }
   // One Activity invite per voice channel, kept and reused: it opens uburoom in that
   // channel, and uburoom picks the room from the channel (RoomEvents.resolveActivity).

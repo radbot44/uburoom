@@ -2561,12 +2561,14 @@
               <label for="event-discord-dest">Discord destination</label>
               <select id="event-discord-dest"></select>
               <div id="event-card-row" class="event-card-row" hidden>
-                <label class="form-checkbox"
-                  ><input id="event-card-auto" type="checkbox" /><span
-                    >Post the night in a channel at showtime</span
-                  ></label
-                >
-                <select id="event-card-channel" class="event-card-channel" aria-label="Showtime post channel"></select>
+                <label for="event-card-channel">Post the night in</label>
+                <select id="event-card-channel" class="event-card-channel"></select>
+                <div
+                  id="event-card-when"
+                  class="event-card-when"
+                  role="group"
+                  aria-label="When to post the night"
+                ></div>
               </div>
               <p id="event-discord-status" class="hint event-discord-status" hidden></p>
             </div>

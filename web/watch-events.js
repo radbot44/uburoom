@@ -76,7 +76,6 @@ function mount({
     discordSection = $('event-discord-section'),
     discordDest = $('event-discord-dest'),
     cardRow = $('event-card-row'),
-    cardAuto = $('event-card-auto'),
     cardChannel = $('event-card-channel'),
     discordStatus = $('event-discord-status');
   const roomOptions = $('event-room-options'),
@@ -107,7 +106,6 @@ function mount({
     time,
     customSelect,
     discordDest,
-    cardAuto,
     cardChannel,
     mystery,
     hostSearch,
@@ -220,10 +218,39 @@ function mount({
     customMinutes = Number(customSelect.value) || 90;
     updateEnd();
   });
-  cardAuto.addEventListener('change', () => {
-    dirty = true;
-    cardChannel.disabled = busy || !cardAuto.checked;
+  // The night is posted in one channel: when it is scheduled, at showtime, or both.
+  const cardWhen = $('event-card-when');
+  const postPill = label =>
+    uburoomControls.switchPill(document, {
+      label,
+      onChange: () => {
+        dirty = true;
+        render();
+      },
+    });
+  const announcePill = postPill('When scheduled'),
+    showtimePill = postPill('At showtime');
+  cardWhen.replaceChildren(announcePill.element, showtimePill.element);
+  const posting = () => announcePill.input.checked || showtimePill.input.checked;
+  // Until someone picks a post channel, it follows the event's Discord server.
+  let cardTouched = false,
+    cardFollows = false,
+    textTargets = [];
+  cardChannel.addEventListener('change', () => {
+    cardTouched = true;
   });
+  function cardKey() {
+    if (cardRow.hidden || !posting()) return '';
+    return [cardChannel.value, announcePill.input.checked, showtimePill.input.checked].join('|');
+  }
+  function followCard() {
+    if (!cardFollows || cardTouched || !textTargets.length) return;
+    const guildId = discordDest.value.split(':')[1];
+    const inServer = textTargets.filter(t => t.guildId === guildId);
+    const chosen =
+      inServer.find(t => t.isDefault) || inServer[0] || textTargets.find(t => t.isDefault) || textTargets[0];
+    cardChannel.value = `${chosen.guildId}:${chosen.channelId}`;
+  }
 
   function option(value, label) {
     const element = document.createElement('option');
@@ -420,13 +447,18 @@ function mount({
       }
     }
   });
-  discordDest.addEventListener('change', renderCover);
+  discordDest.addEventListener('change', () => {
+    followCard();
+    renderCover();
+  });
   discordNoteAction.addEventListener('click', () => discordNoteRun?.());
   function render() {
     for (const field of fields) field.disabled = busy;
     coverLineup.disabled = coverOwn.disabled = coverUpload.disabled = busy || cover.uploading;
     roomSelect.disabled = busy || !!editing;
-    cardChannel.disabled = busy || !cardAuto.checked;
+    cardChannel.disabled = busy || !posting();
+    announcePill.update({ disabled: busy });
+    showtimePill.update({ disabled: busy });
     save.disabled = discard.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
   }
@@ -472,6 +504,8 @@ function mount({
     discordNoteAction.hidden = !action;
     discordNoteAction.textContent = action;
   }
+  // Only the owner and admins are offered servers they are not in; the note says so.
+  const outsideNote = item => (item.outside ? ' (you’re not in this server)' : '');
   function fillDiscord(targets, lobby, event) {
     const ext = targets?.external || [],
       voice = targets?.voice || [],
@@ -489,12 +523,12 @@ function mount({
     let defaultDest = '';
     for (const item of ext) {
       const value = `external:${item.guildId}`;
-      destOptions.push(option(value, `${item.guildName} · External event`));
+      destOptions.push(option(value, `${item.guildName} · No voice channel` + outsideNote(item)));
       if (item.isDefault && !defaultDest) defaultDest = value;
     }
     for (const item of voice) {
       const value = `voice:${item.guildId}:${item.channelId}`;
-      destOptions.push(option(value, `${item.guildName} · Voice: ${item.channelName}`));
+      destOptions.push(option(value, `${item.guildName} · Voice: ${item.channelName}` + outsideNote(item)));
       if (item.isDefault && !defaultDest) defaultDest = value;
     }
     // Voice is the usual home for a night: its Activity link opens uburoom in that channel.
@@ -508,24 +542,28 @@ function mount({
     originalDiscordKey = desiredDest;
 
     const textOptions = text.map(item =>
-      option(`${item.guildId}:${item.channelId}`, `${item.guildName} · #${item.channelName}`),
+      option(`${item.guildId}:${item.channelId}`, `${item.guildName} · #${item.channelName}` + outsideNote(item)),
     );
     const desiredCard = event ? cardValueFromTarget(event.cardTarget) : '';
     if (desiredCard && !textOptions.some(o => o.value === desiredCard)) {
-      textOptions.push(option(desiredCard, 'Current showtime card channel'));
+      textOptions.push(option(desiredCard, 'Current post channel'));
     }
+    textTargets = text;
+    cardTouched = false;
+    cardFollows = !desiredCard;
     if (textOptions.length) {
       cardRow.hidden = false;
       cardChannel.replaceChildren(...textOptions);
-      const defaultCard = text.find(t => t.isDefault);
-      cardChannel.value =
-        desiredCard || (defaultCard ? `${defaultCard.guildId}:${defaultCard.channelId}` : textOptions[0].value);
-      cardAuto.checked = Boolean(event?.cardTarget && event.cardTarget.autoPublish !== false);
-      originalCardKey = cardAuto.checked ? cardChannel.value : '';
+      if (desiredCard) cardChannel.value = desiredCard;
+      else followCard();
+      announcePill.update({ checked: !!event?.cardTarget?.announce });
+      showtimePill.update({ checked: Boolean(event?.cardTarget && event.cardTarget.autoPublish !== false) });
+      originalCardKey = cardKey();
     } else {
       cardRow.hidden = true;
       cardChannel.replaceChildren();
-      cardAuto.checked = false;
+      announcePill.update({ checked: false });
+      showtimePill.update({ checked: false });
       originalCardKey = '';
     }
 
@@ -874,17 +912,13 @@ function mount({
     if (useStructuredDiscord) {
       const nextDestKey = discordSection.hidden ? '' : discordDest.value;
       if (!editing || nextDestKey !== originalDiscordKey) args.discord = discordArgFromSelect(nextDestKey);
-      const nextCardKey = !cardRow.hidden && cardAuto.checked ? cardChannel.value : '';
-      if (!editing && nextCardKey) {
-        const [guildId, channelId] = nextCardKey.split(':');
-        if (guildId && channelId) args.cardTarget = { guildId, channelId, autoPublish: true };
-      } else if (editing && nextCardKey !== originalCardKey) {
-        if (!nextCardKey) args.cardTarget = null;
-        else {
-          const [guildId, channelId] = nextCardKey.split(':');
-          if (guildId && channelId) args.cardTarget = { guildId, channelId, autoPublish: true };
-        }
-      }
+      const nextCardKey = cardKey();
+      const [guildId, channelId] = cardChannel.value.split(':');
+      const cardTarget =
+        nextCardKey && guildId && channelId
+          ? { guildId, channelId, autoPublish: showtimePill.input.checked, announce: announcePill.input.checked }
+          : null;
+      if (!editing ? cardTarget : nextCardKey !== originalCardKey) args.cardTarget = cardTarget;
     }
     if (!editing || mystery.checked !== !!editing.mystery) args.mystery = mystery.checked;
     if (cover.uploading) {

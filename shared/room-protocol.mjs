@@ -158,8 +158,16 @@ function cardDestination(value) {
   )
     throw new Error('Choose a Discord server and text channel for the room card');
   if (value.autoPublish !== undefined && typeof value.autoPublish !== 'boolean')
-    throw new Error('Choose whether to post the room card at showtime');
-  return { guildId: value.guildId, channelId: value.channelId, autoPublish: value.autoPublish !== false };
+    throw new Error('Choose whether to post the night at showtime');
+  if (value.announce !== undefined && typeof value.announce !== 'boolean')
+    throw new Error('Choose whether to post the night when it is scheduled');
+  // autoPublish posts at showtime (on unless turned off, as before); announce posts when scheduled.
+  return {
+    guildId: value.guildId,
+    channelId: value.channelId,
+    autoPublish: value.autoPublish !== false,
+    announce: value.announce === true,
+  };
 }
 function event(a, action) {
   const args = {};

@@ -709,7 +709,30 @@ class DiscordPublications {
       });
     } catch (error) {
       this.recordError(record.id, error);
+      this.hub.logger?.warn?.(
+        'Discord',
+        'Could not post watch night ' + event.id + ' at showtime: ' + (error?.message || error),
+      );
     }
+  }
+  // The post when a night is scheduled: its Discord event link alone, so Discord shows the event's own
+  // card. Checked like any post: the night's poster still hosts the room and may post in that channel.
+  // Returns the message ID.
+  async announceNight(record, event) {
+    const target = event.cardTarget,
+      url = this.watch.events?.discord?.url(event.discord);
+    if (!url || !target?.guildId || !target.channelId || !event.autoPublishActorId)
+      throw fail('This watch night has nothing to post.', 409);
+    const actor = { userId: event.autoPublishActorId };
+    if (!this.hub.authorize(actor, record, 'room.host').ok)
+      throw fail('Whoever chose this post no longer hosts the room.', 403);
+    const { channel } = await this.watch.events.discord.authorizeDestination(actor, {
+      kind: 'text',
+      guildId: target.guildId,
+      channelId: target.channelId,
+    });
+    const message = await discordRequest(() => channel.send({ content: url, allowedMentions: { parse: [] } }));
+    return message.id;
   }
   async removeSaved(id, actor, ticket) {
     return this.lane(id, async () => {

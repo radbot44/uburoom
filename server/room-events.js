@@ -37,7 +37,8 @@ const version = ({ title, description, start, end, mystery, discord, cardTarget 
         end,
         mystery: !!mystery,
         dest: destKey(discord),
-        cardTarget: cardTarget || null,
+        // Which message announced the night is a record, not part of what was scheduled.
+        cardTarget: cardTarget ? { ...cardTarget, announced: undefined } : null,
       }),
     )
     .digest('hex');
@@ -540,18 +541,45 @@ class RoomEvents {
       );
     }
   }
+  // Where the night is posted: when it is scheduled (announce), at showtime (autoPublish), or both.
   async resolveCardTarget(actor, rawCard) {
     if (!rawCard) return null;
+    const autoPublish = rawCard.autoPublish !== false,
+      announce = rawCard.announce === true;
+    if (!autoPublish && !announce) return null;
     await this.discord.authorizeDestination(actor, {
       kind: 'text',
       guildId: rawCard.guildId,
       channelId: rawCard.channelId,
     });
-    return {
-      guildId: rawCard.guildId,
-      channelId: rawCard.channelId,
-      autoPublish: rawCard.autoPublish !== false,
-    };
+    return { guildId: rawCard.guildId, channelId: rawCard.channelId, autoPublish, announce };
+  }
+  // Posts a scheduled night's Discord event link once, in its post channel; Discord shows the event's
+  // own card (time, cover, Interested). Runs in the room's lane. The message is recorded first, so a
+  // retry after a lost answer cannot post twice; a refusal is logged and not tried again.
+  async announce(eventId) {
+    const event = this.get(eventId);
+    const target = event?.cardTarget;
+    if (!target?.announce || target.announced || !event.discord?.eventId || event.discord.failed) return;
+    if (!['scheduled', 'active'].includes(event.state) || Date.parse(event.end) <= Date.now()) return;
+    if (ENDED_STATUSES.includes(event.discord.status)) return;
+    const record = this.room(event.roomId);
+    if (!record) return;
+    await this.save({ ...event, cardTarget: { ...target, announced: 'sending' } });
+    let announced;
+    try {
+      announced = await this.watch.publications.announceNight(record, event);
+    } catch (error) {
+      // A refusal (permissions, membership) stays refused; a Discord outage is tried again later.
+      if (!(error.status >= 400 && error.status < 500)) announced = undefined;
+      else announced = 'refused';
+      this.hub.logger?.warn?.(
+        'Events',
+        'Could not post watch night ' + event.id + ' when scheduled: ' + (error?.message || error),
+      );
+    }
+    const latest = this.get(eventId);
+    if (latest?.cardTarget) await this.save({ ...latest, cardTarget: { ...latest.cardTarget, announced } });
   }
   backoffMs(attempts, error) {
     const rate = retryDelay(error);
@@ -863,8 +891,17 @@ class RoomEvents {
         return applied('Event canceled.');
       }
       if (version(event) !== args.eventVersion) throw fail('The event changed. Refresh before editing it.', 409);
-      const nextCardTarget =
+      let nextCardTarget =
         args.cardTarget === undefined ? event.cardTarget : await this.resolveCardTarget(actor, args.cardTarget);
+      // The night stays announced in a channel it was already posted to.
+      const announced = event.cardTarget?.announced;
+      if (
+        nextCardTarget &&
+        announced &&
+        nextCardTarget.guildId === event.cardTarget.guildId &&
+        nextCardTarget.channelId === event.cardTarget.channelId
+      )
+        nextCardTarget = { ...nextCardTarget, announced };
       let requestedTarget;
       if (args.discord === undefined) {
         requestedTarget = event.discord
@@ -897,7 +934,7 @@ class RoomEvents {
         ...event,
         ...planned,
         cardTarget: nextCardTarget,
-        autoPublishActorId: nextCardTarget?.autoPublish ? actorId : null,
+        autoPublishActorId: nextCardTarget ? actorId : null,
         updatedAt: now,
       };
       const oldKind = event.discord ? event.discord.kind || (event.discord.channelId ? 'voice' : 'external') : null;
@@ -1016,9 +1053,16 @@ class RoomEvents {
       this.errors.delete(id);
       this.touched(id);
       return applied('Event updated.');
-    }).catch(error => {
-      throw fail(this.safeError(error), error.status || 503);
-    });
+    })
+      .then(async result => {
+        // An edit can turn on the post when scheduled, or move it to another channel.
+        if (command.action === 'room.event.edit')
+          await this.lane(id, () => this.announce(command.args.eventKey)).catch(() => {});
+        return result;
+      })
+      .catch(error => {
+        throw fail(this.safeError(error), error.status || 503);
+      });
   }
   async startInOpenRoom(id, event, expectedVersion, actor, current) {
     const live = this.watch.rooms.get(id);
@@ -1503,7 +1547,7 @@ class RoomEvents {
               }
             : null,
           cardTarget,
-          autoPublishActorId: cardTarget?.autoPublish ? actorId : null,
+          autoPublishActorId: cardTarget ? actorId : null,
         };
         this.write(event);
         repositories(this.db).rooms.insertReceipt(
@@ -1550,7 +1594,11 @@ class RoomEvents {
       message = 'Event scheduled.';
     this.touched(record.id);
     if (discordTarget) {
-      const outcome = await this.lane(record.id, () => this.post(event, record, actor));
+      const outcome = await this.lane(record.id, async () => {
+        const posted = await this.post(event, record, actor);
+        if (posted === 'posted') await this.announce(event.id);
+        return posted;
+      });
       event = this.get(event.id) || event;
       message =
         outcome === 'posted'
@@ -1750,6 +1798,8 @@ class RoomEvents {
         await this.save({ ...next, updatedAt: Date.now() });
         this.touched(id);
       }
+      // A night confirmed in Discord after it was scheduled is posted now.
+      if (this.discord.scheduled(remote)) await this.announce(event.id);
       if (pub) {
         const nextInterested = remote.userCount ?? pub.confirmed?.interested ?? null;
         const coverKey = cover.coverKey ?? null;

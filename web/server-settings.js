@@ -952,7 +952,7 @@ function mount({ request, trigger, getCsrf }) {
       extInput.type = 'checkbox';
       extInput.checked = !!saved.externalEvents;
       extInput.dataset.fixed = String(isExcluded);
-      node('span', extLabel, 'Allow External watch-night events');
+      node('span', extLabel, 'Allow events without a voice channel');
       if (guild.canCreateEvents === false) node('span', extLabel, '(bot lacks Create Events)', 'hint');
 
       for (const kind of ['text', 'voice']) {

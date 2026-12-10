@@ -51,7 +51,9 @@ function discordAccess(client, excludedGuildIds = [], log) {
       return member && !member.user.bot ? new Set(member.roles?.cache?.keys() || []) : null;
     } catch (error) {
       if (!ready(guild) || client.guilds.cache.get(id) !== guild) return undefined;
-      log?.warn('Discord membership check got no answer.');
+      // Which server and why, so a check that keeps failing can be traced (no user is named).
+      const reason = error?.message || String(error || '');
+      log?.warn('Discord membership check got no answer in server ' + id + (reason ? ' (' + reason + ')' : '') + '.');
       return undefined;
     } finally {
       clearTimeout(timer);

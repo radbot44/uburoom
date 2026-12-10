@@ -67,6 +67,16 @@
   .event-card-channel[hidden] {
     display: none;
   }
+  .event-card-row > label {
+    font-size: var(--font-size-14);
+    font-weight: 500;
+  }
+  /* When the night is posted: two switch pills, side by side, wrapping on narrow screens. */
+  .event-card-when {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+  }
   .event-discord-status {
     margin: 0;
     font-size: var(--font-size-12);

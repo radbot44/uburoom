@@ -10,6 +10,7 @@ const { randomUUID } = require('node:crypto');
 const { ChannelType, Events, GuildScheduledEventEntityType, GuildScheduledEventStatus } = require('discord.js');
 const { createApp } = require('../server/app');
 const { controlClient } = require('./helpers/control-client');
+const { stripManagedFooter } = require('../server/discord-events');
 
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
 const tls = { skip: !fs.existsSync(certFile) };
@@ -1315,3 +1316,95 @@ test(
     assert.equal(liveRemote.status, GuildScheduledEventStatus.Active, 'Discord ends it at its scheduled end');
   },
 );
+
+test('a night posts its event link once when scheduled; admins see a note on servers they are not in', tls, async t => {
+  const GUILD_A = '100000000000000010';
+  const GUILD_B = '100000000000000020';
+  const TEXT_A = '200000000000000011';
+  const TEXT_B = '200000000000000021';
+  const discord = makeMultiGuildDiscord();
+  discord.addGuild(GUILD_A, 'Guild Alpha');
+  discord.addGuild(GUILD_B, 'Guild Beta');
+  discord.addChannel(GUILD_A, TEXT_A, 'nights', ChannelType.GuildText);
+  discord.addChannel(GUILD_B, TEXT_B, 'other', ChannelType.GuildText);
+  const f = await createMultiFixture(t, {
+    disk: true,
+    mockDiscord: discord,
+    settings: {
+      events: { schedulers: 'members' },
+      // The guest persona stands in for the server owner here.
+      serverOperator: { identities: [{ provider: 'discord', subject: '100000000000000003' }] },
+      discordGuildDefaults: {
+        [GUILD_A]: { textChannels: [TEXT_A], externalEvents: true },
+        [GUILD_B]: { textChannels: [TEXT_B], externalEvents: true },
+      },
+    },
+  });
+  discord.setMember(GUILD_A, f.subjects.host, true);
+  const host = await f.login('host');
+  const sends = () => discord.calls.filter(call => call.method === 'send' && call.chId === TEXT_A);
+
+  const res = await host.call('/api/watch/events', {
+    room: 'new',
+    requestId: randomUUID(),
+    ...futureNight(30, { title: 'Announced Night' }),
+    discord: { kind: 'external', guildId: GUILD_A },
+    cardTarget: { guildId: GUILD_A, channelId: TEXT_A, autoPublish: false, announce: true },
+  });
+  assert.equal(res.body.status, 'applied', JSON.stringify(res.body));
+  const night = f.app.watch.events.forRoom(res.body.roomId)[0];
+  assert.equal(sends().length, 1, 'posted when scheduled');
+  assert.equal(sends()[0].payload.content, f.app.watch.events.discord.url(night.discord), 'the event link alone');
+  assert.equal(sends()[0].payload.components, undefined);
+  assert.ok(night.cardTarget.announced && night.cardTarget.announced !== 'sending');
+
+  const summary = (await host.call('/api/watch/rooms/' + res.body.roomId + '/events')).body.events[0];
+  const edited = await host.call('/api/watch/rooms/' + res.body.roomId + '/events', {
+    action: 'room.event.edit',
+    title: 'Announced Night, renamed',
+    description: summary.description || '',
+    eventKey: summary.key,
+    eventVersion: summary.eventVersion,
+    cardTarget: { guildId: GUILD_A, channelId: TEXT_A, autoPublish: true, announce: true },
+  });
+  assert.equal(edited.body.status, 'applied', JSON.stringify(edited.body));
+  await f.app.watch.events.reconcile({ full: true });
+  assert.equal(sends().length, 1, 'an edit or a sync does not post it again');
+
+  // Members are offered only servers they are in; the owner sees the rest with a note.
+  const hostTargets = (await host.call('/api/watch/discord/targets')).body;
+  assert.deepEqual(
+    hostTargets.external.map(t => t.guildId),
+    [GUILD_A],
+  );
+  assert.equal(hostTargets.external[0].outside, undefined);
+  const owner = await f.login('guest');
+  const ownerTargets = (await owner.call('/api/watch/discord/targets')).body;
+  assert.deepEqual(
+    ownerTargets.external.map(t => [t.guildId, !!t.outside]),
+    [
+      [GUILD_A, true],
+      [GUILD_B, true],
+    ],
+  );
+  discord.setMember(GUILD_A, f.subjects.guest, true);
+  const ownerAgain = (await owner.call('/api/watch/discord/targets')).body;
+  assert.deepEqual(
+    ownerAgain.external.map(t => [t.guildId, !!t.outside]),
+    [
+      [GUILD_A, false],
+      [GUILD_B, true],
+    ],
+  );
+});
+
+test('the host text reads back from every event description layout', () => {
+  const header =
+    'Watch in Discord: https://discord.gg/abc\nWatch in a browser: https://x/join/y?n=AAAAAAAA\nLineup: A, B';
+  const host = 'Doors at 8.\n\nBring snacks.';
+  assert.equal(stripManagedFooter(header + '\n\n' + host), host, 'a blank line after uburoom’s lines');
+  assert.equal(stripManagedFooter(header + '\n\n───\n' + host), host, 'the earlier ─── rule');
+  assert.equal(stripManagedFooter(host + '\n\n───\nLineup: A'), host, 'the first footer layout');
+  assert.equal(stripManagedFooter(header), '', 'no host text');
+  assert.equal(stripManagedFooter(host), host, 'a description uburoom never wrote');
+});

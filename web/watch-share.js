@@ -89,7 +89,11 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     if (channelSelect && targets.length > 1) {
       const options = targets.map(t => {
         const key = `${t.guildId}:${t.channelId}`;
-        return { key, label: `${t.guildName} · #${t.channelName}`, isDefault: !!t.isDefault };
+        return {
+          key,
+          label: `${t.guildName} · #${t.channelName}` + (t.outside ? ' (you’re not in this server)' : ''),
+          isDefault: !!t.isDefault,
+        };
       });
       if (currentKey && !options.some(o => o.key === currentKey)) {
         options.unshift({
