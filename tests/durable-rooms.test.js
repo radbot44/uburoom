@@ -62,7 +62,7 @@ test(
       });
     await edit({ action: 'invite.reroll' });
     await f.app.watch.events.reconcile();
-    assert.ok(native.entityMetadata.location.endsWith(f.app.watch.roomState.store.get(id).inviteCode));
+    assert.ok(native.entityMetadata.location.includes(f.app.watch.roomState.store.get(id).inviteCode + '?n='));
     const stale = (await returning.call(root + '/events')).body.events[0];
     native.name = 'Changed in Discord';
     const args = {
@@ -94,7 +94,7 @@ test(
       ).body.status,
       'applied',
     );
-    assert.ok(native.entityMetadata.location.endsWith(f.app.watch.roomState.store.get(id).inviteCode));
+    assert.ok(native.entityMetadata.location.includes(f.app.watch.roomState.store.get(id).inviteCode + '?n='));
     const updated = (await returning.call(root + '/events')).body.events[0];
     await edit({ action: 'rename', name: 'Room changed after event edit', isCustom: true });
     native.name = 'Event changed again';
@@ -2108,7 +2108,8 @@ test(
       ).body.id;
       await f.app.watch.remove(roomId);
       const record = f.app.watch.roomState.store.get(roomId);
-      const invite = events.discord.location(record);
+      const localId = randomUUID();
+      const invite = events.discord.link(record, localId);
       const eventId = `${guildState.id}-ev-${index}`;
       const title = `Watch night ${guildState.id}-${index}`;
       const remote = {
@@ -2124,7 +2125,6 @@ test(
         creatorId: 'fixture-bot',
       };
       guildState.remotes.set(eventId, remote);
-      const localId = randomUUID();
       await events.save({
         id: localId,
         roomId,

@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const {
   ChannelType,
@@ -30,6 +31,20 @@ const INVITE_RETRY_MS = 10 * 60000;
 const COVER_RETRY_MS = 10 * 60000;
 const PLACEHOLDER_KEY = 'uburoom';
 const PLACEHOLDER_FILE = path.join(__dirname, '../web/assets/discord-event-cover.png');
+const NIGHT_TAG = /[?&]n=([A-Za-z0-9_-]{8})(?![A-Za-z0-9_-])/;
+
+// Each night's Discord event carries a short code on its browser link (?n=…), so a
+// create whose reply was lost is found again by that code, never by looks alone.
+function nightCode(eventId) {
+  return createHash('sha256')
+    .update('uburoom-night:' + eventId)
+    .digest('base64url')
+    .slice(0, 8);
+}
+const tagOf = remote =>
+  NIGHT_TAG.exec(remote.entityMetadata?.location || '')?.[1] || NIGHT_TAG.exec(remote.description || '')?.[1];
+// Oldest first: Discord IDs are snowflakes, so a shorter or smaller ID was made earlier.
+const oldest = (a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 // uburoom writes its links and lineup first (a phone's event list shows only the first
 // line), then the host's own text. Events posted before that kept them in a footer.
@@ -150,6 +165,8 @@ class DiscordEventSync {
       .find(identity => identity.provider === 'discord' && identity.verified === 1);
     if (!discordIdentity) throw fail('Connect a Discord account that belongs to that server to publish there.', 403);
     const member = await rawAccess.checkGuildMember(guildId, discordIdentity.subject);
+    // Unknown (Discord still connecting, or unreachable) is not a refusal: the post retries.
+    if (member === undefined) throw fail('Discord could not confirm your membership yet. Try again shortly.', 503);
     if (member !== true) throw fail('You must be a member of that Discord server to publish there.', 403);
   }
   async authorizeDestination(actor, target) {
@@ -325,8 +342,16 @@ class DiscordEventSync {
     if (longUrl.length <= 100) return longUrl;
     return this.config.publicUrl + '/j/' + record.inviteCode;
   }
-  invite(record) {
-    const url = this.location(record);
+  // The room link tagged with the night's code. An External event's location allows 100
+  // characters, so a server with a long public URL drops the tag there and its lost
+  // creates fall back to matching by look-alike details.
+  link(record, eventId, kind = 'external') {
+    const base = this.location(record);
+    const tagged = base + '?n=' + nightCode(eventId);
+    return kind === 'voice' || tagged.length <= 100 ? tagged : base;
+  }
+  invite(record, eventId) {
+    const url = this.link(record, eventId, 'external');
     if (url.length > 100)
       throw fail('Discord event locations allow at most 100 characters. This server needs a shorter public URL.', 400);
     return url;
@@ -590,16 +615,30 @@ class DiscordEventSync {
     request.then(clear, clear);
     return request;
   }
-  // A create whose receipt was lost is identified by its exact details, never guessed.
-  // Returns { match, conflict } so multiple indistinguishable remotes surface a conflict.
-  matchOutcome(remotes, event, { description, inviteUrl } = {}) {
+  tagged(remote, eventId) {
+    return this.owned(remote) && tagOf(remote) === nightCode(eventId);
+  }
+  // Finds the event a create whose reply was lost made. Events carrying this night's code
+  // are all its own: the oldest live one is kept and the rest are duplicates from a retried
+  // create. An event without any code (posted before codes, or from a server whose public
+  // URL is too long for one) is matched only by its exact details; extra look-alikes are
+  // left alone, since they might belong to another night.
+  matchOutcome(remotes, event, { description, inviteUrl, code } = {}) {
+    const owned = [...remotes.values()].filter(remote => this.owned(remote));
+    const night = code || (event.id ? nightCode(event.id) : undefined);
+    const tagged = night ? owned.filter(remote => tagOf(remote) === night) : [];
+    if (tagged.length) {
+      const live = tagged.filter(remote => !ENDED.includes(remote.status)).sort(oldest);
+      const [match = tagged.sort(oldest)[0], ...duplicates] = live;
+      return { match, duplicates };
+    }
     const kind = event.discord?.kind || (event.discord?.channelId ? 'voice' : 'external');
     const expectedEntityType =
       kind === 'voice' ? GuildScheduledEventEntityType.Voice : GuildScheduledEventEntityType.External;
     const expectedDescription = description ?? event.description ?? '';
     const expectedLocation = inviteUrl ?? event.discord?.invite;
-    const found = [...remotes.values()].filter(remote => {
-      if (!this.owned(remote) || remote.entityType !== expectedEntityType) return false;
+    const found = owned.filter(remote => {
+      if (tagOf(remote) || remote.entityType !== expectedEntityType) return false;
       if (remote.name !== event.title) return false;
       if ((remote.description || '') !== expectedDescription) return false;
       if (remote.scheduledStartTimestamp !== Date.parse(event.start)) return false;
@@ -607,11 +646,7 @@ class DiscordEventSync {
       if (kind === 'voice') return remote.channelId === event.discord?.channelId;
       return remote.entityMetadata?.location === expectedLocation;
     });
-    if (found.length === 1) return { match: found[0], conflict: false };
-    return { match: undefined, conflict: found.length > 1 };
-  }
-  match(remotes, event, options) {
-    return this.matchOutcome(remotes, event, options).match;
+    return { match: found.sort(oldest)[0], duplicates: [] };
   }
   create(guild, event, current, { description, image } = {}) {
     const kind = event.discord?.kind || (event.discord?.channelId ? 'voice' : 'external');
@@ -709,4 +744,4 @@ class DiscordEventSync {
     this.lists.clear();
   }
 }
-module.exports = { DiscordEventSync, stripManagedFooter };
+module.exports = { DiscordEventSync, stripManagedFooter, nightCode };

@@ -6,7 +6,7 @@ const Engine = require('../shared/engine.mjs');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 const { eventDetails } = require('./event-time');
 const { retryDelay } = require('./discord-request');
-const { DiscordEventSync } = require('./discord-events');
+const { DiscordEventSync, nightCode } = require('./discord-events');
 const { EventCovers } = require('./event-covers');
 const path = require('node:path');
 const { Events, GuildScheduledEventStatus } = require('discord.js');
@@ -258,13 +258,6 @@ class RoomEvents {
         failed: true,
         state: 'failed',
         error: discord?.error || pub?.lastError || 'Discord refused the post.',
-      };
-    if (pub?.state === 'conflict')
-      return {
-        confirmed: false,
-        conflict: true,
-        state: 'conflict',
-        error: pub.lastError || 'Multiple matching Discord events exist. Resolve the duplicate in Discord.',
       };
     const status = discord?.status ?? pub?.confirmed?.status;
     const ended = pub?.state === 'ended' || ENDED_STATUSES.includes(status);
@@ -572,12 +565,6 @@ class RoomEvents {
       autoPublish: rawCard.autoPublish !== false,
     };
   }
-  outboundOptions(record, event, cover) {
-    const kind = event.discord?.kind || (event.discord?.channelId ? 'voice' : 'external');
-    const inviteUrl = this.discord.invite(record);
-    const description = this.discord.composeDescription(record, event, { kind, inviteUrl });
-    return { kind, inviteUrl, description, image: cover?.image };
-  }
   backoffMs(attempts, error) {
     const rate = retryDelay(error);
     if (rate) return Math.max(rate, 250) + 50;
@@ -598,7 +585,9 @@ class RoomEvents {
       await this.discord.authorizeDestination(actor, target);
       if (current && !(await current())) throw fail('Event change timed out. Try again.', 409);
     } catch (error) {
+      const movingPub = this.getPub(event.id);
       if (error.status >= 400 && error.status < 500) {
+        if (movingPub?.previous?.eventId) await this.restorePrevious(event, actorId, movingPub.previous, error);
         const failed = { ...event, discord: { ...target, failed: true, error: this.safeError(error) } };
         await this.save(failed);
         await this.savePub({
@@ -616,13 +605,17 @@ class RoomEvents {
         return 'failed';
       }
       this.errors.set(event.roomId, this.safeError(error));
+      // A move keeps its old event (previous) until the new one is confirmed.
       await this.savePub({
         id: pubId,
         roomId: event.roomId,
         eventId: event.id,
         actorId,
-        state: 'pending',
+        state: movingPub?.previous ? 'move_pending' : 'pending',
         remoteGuildId: target.guildId,
+        remoteId: movingPub?.remoteId || null,
+        confirmed: movingPub?.confirmed || null,
+        previous: movingPub?.previous || null,
         intended: {
           ...target,
           title: event.title,
@@ -631,7 +624,7 @@ class RoomEvents {
           end: event.end,
           invite: event.discord.invite,
         },
-        pendingOp: 'create',
+        pendingOp: movingPub?.previous ? 'move_create' : 'create',
         attempts: 1,
         nextRetryAt: Date.now() + this.backoffMs(0, error),
         lastError: this.safeError(error),
@@ -641,7 +634,8 @@ class RoomEvents {
     }
     const guild = await this.discord.fetchGuild(target.guildId);
     if (target.kind === 'voice') await this.discord.ensureActivityInvite(guild, target.channelId, current);
-    const inviteUrl = target.kind === 'external' ? this.discord.invite(record) : this.discord.location(record);
+    const inviteUrl =
+      target.kind === 'external' ? this.discord.invite(record, event.id) : this.discord.link(record, event.id, 'voice');
     const prepared = { ...event, discord: { ...target, invite: inviteUrl } };
     const description = this.discord.composeDescription(record, prepared, { kind: target.kind, inviteUrl });
     const existingPub = this.getPub(event.id);
@@ -699,30 +693,7 @@ class RoomEvents {
     } catch (error) {
       if (error.status >= 400 && error.status < 500) {
         const latestPub = this.getPub(event.id);
-        if (latestPub?.previous?.eventId) {
-          // Failed move: restore previous confirmed projection so the original event stays usable.
-          const restored = {
-            ...event,
-            discord: { ...latestPub.previous },
-          };
-          await this.save(restored);
-          await this.savePub({
-            id: pubId,
-            roomId: event.roomId,
-            eventId: event.id,
-            actorId,
-            state: 'confirmed',
-            remoteGuildId: latestPub.previous.guildId,
-            remoteId: latestPub.previous.eventId,
-            intended: latestPub.previous,
-            confirmed: latestPub.previous,
-            previous: null,
-            pendingOp: null,
-            lastError: null,
-            updatedAt: Date.now(),
-          });
-          throw error;
-        }
+        if (latestPub?.previous?.eventId) await this.restorePrevious(event, actorId, latestPub.previous, error);
         await this.save({
           ...event,
           discord: { ...target, failed: true, error: this.safeError(error) },
@@ -763,6 +734,26 @@ class RoomEvents {
       this.errors.set(event.roomId, this.safeError(error));
       return 'pending';
     }
+  }
+  // A refused move puts the night back on its old Discord event, which stays usable.
+  async restorePrevious(event, actorId, previous, error) {
+    await this.save({ ...event, discord: { ...previous } });
+    await this.savePub({
+      id: 'event:' + event.id,
+      roomId: event.roomId,
+      eventId: event.id,
+      actorId,
+      state: 'confirmed',
+      remoteGuildId: previous.guildId,
+      remoteId: previous.eventId,
+      intended: previous,
+      confirmed: previous,
+      previous: null,
+      pendingOp: null,
+      lastError: null,
+      updatedAt: Date.now(),
+    });
+    throw error;
   }
   async cleanupPreviousEvent(pub) {
     if (!pub?.previous?.eventId) return true;
@@ -815,11 +806,17 @@ class RoomEvents {
       }
       if (event.discord?.failed) event = { ...event, discord: null };
       const pub = this.getPub(event.id);
-      if (pub?.state === 'conflict')
-        throw fail('Multiple matching Discord events exist. Resolve the duplicate in Discord before changing it.', 409);
       if (event.discord && !event.discord.eventId && action !== 'room.event.cancel')
         throw fail('The event could not be confirmed. Check Discord before changing it.', 409);
       if (action === 'room.event.cancel') {
+        // A post still unconfirmed may have reached Discord: the night goes now, and the
+        // background repair finds its event (or a move's old one) and cancels it.
+        if (!event.discord?.eventId && event.discord && (pub?.pendingOp || pub?.previous?.eventId)) {
+          await current();
+          await this.detachAndRemove(event, { ...pub, nextRetryAt: 0 });
+          this.touched(id);
+          return applied('Event canceled.');
+        }
         if (!event.discord?.eventId || !(this.config.botToken || this.hub.discord.client)) {
           await current();
           await this.remove(event.id);
@@ -939,7 +936,8 @@ class RoomEvents {
       } else if (event.discord?.eventId && (sameGuildSameKind || sameGuildVoiceSwitch)) {
         const guild = await this.discord.fetchGuild(requestedTarget.guildId);
         if (newKind === 'voice') await this.discord.ensureActivityInvite(guild, requestedTarget.channelId, current);
-        const inviteUrl = newKind === 'external' ? this.discord.invite(record) : this.discord.location(record);
+        const inviteUrl =
+          newKind === 'external' ? this.discord.invite(record, event.id) : this.discord.link(record, event.id, newKind);
         const cover = await this.discord.fetchCover(record, next, actor, { previousCoverKey: pub?.coverKey });
         record = await current();
         await this.discord.authorizeDestination(actor, requestedTarget);
@@ -991,7 +989,7 @@ class RoomEvents {
           status: event.discord.status,
         };
         const pubId = 'event:' + event.id;
-        next.discord = { ...requestedTarget, invite: this.discord.location(record) };
+        next.discord = { ...requestedTarget, invite: this.discord.link(record, event.id, requestedTarget.kind) };
         await this.savePub({
           id: pubId,
           roomId: id,
@@ -1019,7 +1017,7 @@ class RoomEvents {
           return applied('Event moved; finishing removal of the previous Discord event.');
         return applied(outcome === 'pending' ? 'Event updated. Confirming the Discord move…' : 'Event updated.');
       } else if (requestedTarget) {
-        next.discord = { ...requestedTarget, invite: this.discord.location(record) };
+        next.discord = { ...requestedTarget, invite: this.discord.link(record, event.id, requestedTarget.kind) };
         await this.save(next);
         const outcome = await this.post(next, record, actor, current);
         this.touched(id);
@@ -1049,10 +1047,15 @@ class RoomEvents {
     if (!this.withinShowtimeWindow(event, now))
       throw fail('You can start a watch night up to 60 minutes before its scheduled start.', 409);
     if (!(await current())) throw fail('Room access changed.', 403);
-    await this.activateForShowtime(id, event.id, { actor });
+    await this.showtime(id, await this.markActive(id, event.id, { actor }));
     return applied('Watch night started.');
   }
-  async activateForShowtime(roomId, eventKey, { expectedVersion, actor } = {}) {
+  // Opening a room for a night. The night's own record changes in the room's lane, so a
+  // background sync holding an older copy cannot write it back over the change.
+  async activateForShowtime(roomId, eventKey, options = {}) {
+    return this.showtime(roomId, await this.lane(roomId, () => this.markActive(roomId, eventKey, options)));
+  }
+  async markActive(roomId, eventKey, { expectedVersion } = {}) {
     const event = this.get(eventKey);
     if (!event || event.roomId !== roomId) throw fail('That watch night does not belong to this room.', 404);
     if (!['scheduled', 'active'].includes(event.state)) throw fail('That watch night is no longer scheduled.', 409);
@@ -1063,6 +1066,9 @@ class RoomEvents {
       throw fail('You can start a watch night up to 60 minutes before its scheduled start.', 409);
     const updated = event.state === 'active' ? event : { ...event, state: 'active', updatedAt: now };
     if (updated !== event) await this.save(updated);
+    return updated;
+  }
+  async showtime(roomId, updated) {
     const live = this.watch.rooms.get(roomId);
     if (live && !live.closed) {
       await this.watch.inRoom(
@@ -1089,7 +1095,9 @@ class RoomEvents {
     }
     return updated;
   }
-  async activateRemote(event) {
+  async activateRemote(queued) {
+    const event = this.get(queued.id);
+    if (!event?.discord?.eventId) return;
     const pub = this.getPub(event.id);
     if (pub?.state === 'ended' || ENDED_STATUSES.includes(event.discord?.status)) return;
     const actor = pub?.actorId ? { userId: pub.actorId } : undefined;
@@ -1147,8 +1155,13 @@ class RoomEvents {
       }
     }
   }
-  async completeForClose(roomId, { eventKey, eventVersion } = {}) {
-    if (!eventKey) return;
+  async completeForClose(roomId, options = {}) {
+    if (!options.eventKey) return;
+    const done = await this.lane(roomId, () => this.markCompleted(roomId, options));
+    if (done) void this.lane(roomId, () => this.completeRemote(this.get(done.eventId), done)).catch(() => {});
+  }
+  // Returns the publication to complete in Discord, if any.
+  async markCompleted(roomId, { eventKey, eventVersion }) {
     const event = this.get(eventKey);
     if (!event || event.roomId !== roomId) throw fail('That watch night does not belong to this room.', 404);
     if (eventVersion && version(event) !== eventVersion)
@@ -1176,7 +1189,7 @@ class RoomEvents {
             updatedAt: now,
           };
       await this.savePub(nextPub);
-      void this.lane(roomId, () => this.completeRemote(completed, nextPub)).catch(() => {});
+      return nextPub;
     }
   }
   async completeRemote(event, pub) {
@@ -1483,8 +1496,9 @@ class RoomEvents {
           at,
         }).length;
         const saved = this.store.get(id);
+        const eventId = randomUUID();
         const event = {
-          id: randomUUID(),
+          id: eventId,
           roomId: id,
           creatorId: actorId,
           ...planned,
@@ -1494,7 +1508,10 @@ class RoomEvents {
           discord: discordTarget
             ? {
                 ...discordTarget,
-                invite: discordTarget.kind === 'external' ? this.discord.invite(saved) : this.discord.location(saved),
+                invite:
+                  discordTarget.kind === 'external'
+                    ? this.discord.invite(saved, eventId)
+                    : this.discord.link(saved, eventId, 'voice'),
               }
             : null,
           cardTarget,
@@ -1586,12 +1603,13 @@ class RoomEvents {
   }
   async detachAndRemove(event, pub) {
     const detachedId = 'deleted-event:' + event.id + ':' + randomBytes(4).toString('hex');
-    const record = pub || {
+    const base = pub || {
       remoteGuildId: event.discord.guildId,
       remoteId: event.discord.eventId,
       confirmed: event.discord,
       intended: event.discord,
     };
+    const record = { ...base, intended: { ...(base.intended || event.discord), night: nightCode(event.id) } };
     this.store.healthy();
     this.registry.transaction(() => {
       if (pub?.id) repositories(this.db).rooms.deletePublicationById(pub.id);
@@ -1610,35 +1628,35 @@ class RoomEvents {
     });
     await this.registry.flush();
   }
+  // Ends extra copies of a night that a create retried after a lost reply made.
+  async dropDuplicates(guild, duplicates = []) {
+    for (const copy of duplicates) {
+      await this.discord
+        .cancel(guild, { eventId: copy.id }, () => !this.stopped)
+        .catch(error =>
+          this.hub.logger?.warn?.(
+            'Events',
+            'Could not remove duplicate Discord event ' + copy.id + ': ' + (error?.message || error),
+          ),
+        );
+    }
+  }
   async sync(id, record, guild, { finish = true, coalesce = false } = {}) {
     const linked = this.forRoom(id).filter(event => event.discord?.guildId === guild.id && !event.discord.failed);
     if (!linked.length) return;
-    const remotes = await this.discord.list(guild, { coalesce }),
-      invite = this.discord.location(record);
+    const remotes = await this.discord.list(guild, { coalesce });
     for (const event of linked) {
       const pub = this.getPub(event.id);
+      const kind = event.discord.kind || (event.discord.channelId ? 'voice' : 'external');
+      const invite = this.discord.link(record, event.id, kind);
       if (!event.discord.eventId) {
-        if (pub?.state === 'conflict') continue;
         const expectedDesc =
-          pub?.intended?.description ??
-          this.discord.composeDescription(record, event, { kind: event.discord.kind || 'external', inviteUrl: invite });
-        const { match: found, conflict } = this.discord.matchOutcome(remotes, event, {
+          pub?.intended?.description ?? this.discord.composeDescription(record, event, { kind, inviteUrl: invite });
+        const { match: found, duplicates } = this.discord.matchOutcome(remotes, event, {
           description: expectedDesc,
           inviteUrl: event.discord.invite || invite,
         });
-        if (conflict) {
-          if (pub) {
-            await this.savePub({
-              ...pub,
-              state: 'conflict',
-              pendingOp: null,
-              lastError: 'Multiple matching Discord events exist. Resolve the duplicate in Discord.',
-              updatedAt: Date.now(),
-            });
-            this.touched(id);
-          }
-          continue;
-        }
+        await this.dropDuplicates(guild, duplicates);
         if (found) {
           const merged = this.discord.merge(event, found);
           await this.save(merged);
@@ -1681,6 +1699,14 @@ class RoomEvents {
         continue;
       }
       let remote = remotes.get(event.discord.eventId);
+      // Copies of this night made by a create retried after a lost reply.
+      const copies = this.discord.matchOutcome(remotes, event);
+      await this.dropDuplicates(
+        guild,
+        [copies.match, ...copies.duplicates].filter(
+          copy => copy && copy.id !== remote?.id && this.discord.tagged(copy, event.id),
+        ),
+      );
       if (this.discord.ended(remote)) {
         // Remote ended/deleted (e.g., Voice auto-complete after voice departure):
         // if live room is actively using this night, reflect Discord status without closing playback;
@@ -1713,7 +1739,6 @@ class RoomEvents {
         this.touched(id);
         continue;
       }
-      const kind = event.discord.kind || (remote.channelId ? 'voice' : 'external');
       if (kind === 'voice') await this.discord.ensureActivityInvite(guild, event.discord.channelId);
       // Text edited in Discord wins; uburoom's own lines (links, lineup) follow the room.
       const merged = this.discord.merge(event, remote);
@@ -1946,18 +1971,20 @@ class RoomEvents {
         ),
     );
   }
+  // Each repair runs in its room's lane (a detached record's own), on the record as it is
+  // then: an overlapping reconcile that already finished the work finds nothing to do.
   async repairPublication(rawPub) {
-    const pub = this.decodePub(rawPub);
-    if (!pub || !pub.pendingOp) return;
+    const queued = this.decodePub(rawPub);
+    if (!queued?.pendingOp) return;
+    await this.lane(queued.roomId || queued.id, async () => {
+      const pub = this.decodePub(repositories(this.db).rooms.findPublicationById(queued.id));
+      if (pub?.pendingOp !== queued.pendingOp || (pub.nextRetryAt || 0) > queued.nextRetryAt) return;
+      await this.repairNow(pub);
+    });
+  }
+  async repairNow(pub) {
     if (pub.pendingOp === 'cleanup_previous') {
-      if (pub.roomId) {
-        await this.lane(pub.roomId, async () => {
-          const latest = pub.eventId
-            ? this.getPub(pub.eventId)
-            : this.decodePub(repositories(this.db).rooms.findPublicationById(pub.id));
-          if (latest?.pendingOp === 'cleanup_previous') await this.cleanupPreviousEvent(latest);
-        });
-      }
+      if (pub.roomId) await this.cleanupPreviousEvent(pub);
       return;
     }
     if (pub.pendingOp === 'complete') {
@@ -1973,10 +2000,12 @@ class RoomEvents {
           return;
         }
         const guild = await this.discord.fetchGuild(guildId);
-        let remoteId = pub.remoteId || pub.confirmed?.eventId;
+        // During a move, confirmed still names the old event; that one is pub.previous.
+        const confirmedId = pub.confirmed?.eventId !== pub.previous?.eventId ? pub.confirmed?.eventId : undefined;
+        let remoteId = pub.remoteId || confirmedId;
         if (!remoteId && pub.intended) {
           const remotes = await this.discord.list(guild, { coalesce: true });
-          const { match, conflict } = this.discord.matchOutcome(
+          const { match, duplicates } = this.discord.matchOutcome(
             remotes,
             {
               title: pub.intended.title,
@@ -1985,18 +2014,9 @@ class RoomEvents {
               end: pub.intended.end,
               discord: pub.intended,
             },
-            { description: pub.intended.description, inviteUrl: pub.intended.invite },
+            { description: pub.intended.description, inviteUrl: pub.intended.invite, code: pub.intended.night },
           );
-          if (conflict) {
-            await this.savePub({
-              ...pub,
-              state: 'conflict',
-              pendingOp: null,
-              lastError: 'Multiple matching Discord events exist. Resolve the duplicate in Discord.',
-              updatedAt: Date.now(),
-            });
-            return;
-          }
+          await this.dropDuplicates(guild, duplicates);
           if (match) remoteId = match.id;
         }
         if (remoteId) {
@@ -2030,7 +2050,7 @@ class RoomEvents {
       return;
     }
     if ((pub.pendingOp === 'create' || pub.pendingOp === 'move_create') && pub.roomId && pub.eventId) {
-      await this.lane(pub.roomId, async () => {
+      await (async () => {
         const record = this.room(pub.roomId);
         const event = this.get(pub.eventId);
         if (!record || !event || Date.parse(event.end) <= Date.now()) {
@@ -2040,21 +2060,11 @@ class RoomEvents {
         const guildId = pub.intended?.guildId || event.discord?.guildId;
         const guild = await this.discord.fetchGuild(guildId);
         const remotes = await this.discord.list(guild, { coalesce: true });
-        const { match, conflict } = this.discord.matchOutcome(remotes, event, {
+        const { match, duplicates } = this.discord.matchOutcome(remotes, event, {
           description: pub.intended?.description,
           inviteUrl: pub.intended?.invite,
         });
-        if (conflict) {
-          await this.savePub({
-            ...pub,
-            state: 'conflict',
-            pendingOp: null,
-            lastError: 'Multiple matching Discord events exist. Resolve the duplicate in Discord.',
-            updatedAt: Date.now(),
-          });
-          this.touched(pub.roomId);
-          return;
-        }
+        await this.dropDuplicates(guild, duplicates);
         if (match) {
           const merged = this.discord.merge(event, match);
           await this.save(merged);
@@ -2088,15 +2098,37 @@ class RoomEvents {
         const after = this.getPub(event.id);
         if (after?.previous?.eventId && after?.confirmed?.eventId) await this.cleanupPreviousEvent(after);
         this.touched(pub.roomId);
-      }).catch(() => {});
+      })().catch(() => {});
       return;
     }
     if (pub.pendingOp === 'activate' && pub.eventId) {
       const event = this.get(pub.eventId);
-      if (event) await this.lane(event.roomId, () => this.activateRemote(event)).catch(() => {});
+      if (event) await this.activateRemote(event).catch(() => {});
     }
   }
-  async reconcile({ full = false } = {}) {
+  // One reconcile at a time. A request during a run waits for it, then runs once more for
+  // everyone who asked meanwhile (as a full run if any of them wanted one).
+  reconcile({ full = false } = {}) {
+    if (this.stopped) return Promise.resolve();
+    if (!this.reconciling) {
+      const run = this.reconcileOnce({ full }).finally(() => {
+        if (this.reconciling === run) this.reconciling = null;
+      });
+      this.reconciling = run;
+      return run;
+    }
+    this.reconcileFull ||= full;
+    this.reconcileNext ??= this.reconciling
+      .catch(() => {})
+      .then(() => {
+        const wantFull = this.reconcileFull;
+        this.reconcileFull = false;
+        this.reconcileNext = null;
+        return this.reconcile({ full: wantFull });
+      });
+    return this.reconcileNext;
+  }
+  async reconcileOnce({ full = false } = {}) {
     if (this.stopped) return;
     const now = Date.now(),
       at = iso(now);
@@ -2108,13 +2140,7 @@ class RoomEvents {
         const event = this.get(row.id);
         if (!event) return;
         const pub = this.getPub(row.id);
-        if (
-          pub &&
-          pub.state !== 'ended' &&
-          pub.state !== 'failed' &&
-          pub.state !== 'conflict' &&
-          (pub.remoteId || pub.pendingOp)
-        ) {
+        if (pub && pub.state !== 'ended' && pub.state !== 'failed' && (pub.remoteId || pub.pendingOp)) {
           await this.detachAndRemove(event, {
             ...pub,
             nextRetryAt: 0,

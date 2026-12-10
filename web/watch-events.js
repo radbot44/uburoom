@@ -506,8 +506,7 @@ function mount({ request, uploadCover, coverImage }) {
     const pub = event?.discord;
     let statusText = '';
     if (pub) {
-      if (pub.conflict) statusText = pub.error || 'Conflict: duplicate Discord event exists. Resolve in Discord.';
-      else if (pub.failed) statusText = 'Refused: ' + (pub.error || 'Discord refused the event.');
+      if (pub.failed) statusText = 'Refused: ' + (pub.error || 'Discord refused the event.');
       else if (pub.ended) statusText = 'Discord event ended.';
       else if (pub.movePending)
         statusText = pub.dualExists

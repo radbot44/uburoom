@@ -209,8 +209,7 @@ function mount({ request, schedule, join, reopen, wait, changed, artwork, roomIn
           ...(live ? [live.viewers + ' / ' + (live.maxMembers || 20) + ' people'] : []),
         ];
         refs.art.update({ art: live?.art || event.art, coverUrl: event.coverUrl });
-        if (event.discord?.conflict) details.push('Discord conflict');
-        else if (event.discord?.failed) details.push('Discord refused');
+        if (event.discord?.failed) details.push('Discord refused');
         else if (event.discord?.ended) details.push('Discord event ended');
         else if (event.discord?.movePending) details.push('Moving in Discord');
         else if (event.discord?.pending) details.push('Discord sync pending');

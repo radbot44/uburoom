@@ -740,7 +740,7 @@ test(
 );
 
 test(
-  'Gateway updates, deletes, UserAdd/Remove snapshot reconcile, Ready/Resume, ambiguous create conflict, durable backoff retry, failed & partial guild/card moves, and local expiry cleanup',
+  'Gateway updates, deletes, UserAdd/Remove snapshot reconcile, Ready/Resume, lost creates found by night code, durable backoff retry, failed & partial guild/card moves, and local expiry cleanup',
   tls,
   async t => {
     const GUILD_A = '100000000000000010';
@@ -857,7 +857,8 @@ test(
     assert.equal(f.app.watch.events.forRoom(room1).length, 0);
     assert.equal(discord.guilds.get(GUILD_B).remotes.get(movedRemoteId).status, GuildScheduledEventStatus.Canceled);
 
-    // 5. Ambiguous create reconciliation surfaces conflict without duplicating further.
+    // 5. A create whose reply was lost is found by the night's code; a copy a retry made is canceled.
+    discord.loseNextCreate.set(GUILD_A, true);
     const dupRes = await host.call('/api/watch/events', {
       room: 'new',
       requestId: randomUUID(),
@@ -866,45 +867,24 @@ test(
     });
     const room2 = dupRes.body.roomId;
     const ev2 = f.app.watch.events.forRoom(room2)[0];
-    const rec2 = f.app.watch.roomState.store.get(room2);
-    const loc2 = f.app.watch.events.discord.location(rec2);
-    // Simulate a lost receipt leaving pending create, plus 2 matching remotes in Discord.
-    for (const dupId of ['dup-a', 'dup-b']) {
-      discord.guilds.get(GUILD_A).remotes.set(dupId, {
-        id: dupId,
-        guildId: GUILD_A,
-        name: 'Duplicate Lost Create',
-        description: ev2.description,
-        scheduledStartTimestamp: Date.parse(ev2.start),
-        scheduledEndTimestamp: Date.parse(ev2.end),
-        entityMetadata: { location: loc2 },
-        entityType: GuildScheduledEventEntityType.External,
-        status: GuildScheduledEventStatus.Scheduled,
-        creatorId: discord.client.user.id,
-      });
-    }
-    const pub2 = f.app.watch.events.getPub(ev2.id);
-    await f.app.watch.events.save({ ...ev2, discord: { kind: 'external', guildId: GUILD_A, invite: loc2 } });
-    await f.app.watch.events.savePub({
-      ...pub2,
-      state: 'pending',
-      remoteId: null,
-      confirmed: null,
-      intended: {
-        kind: 'external',
-        guildId: GUILD_A,
-        title: 'Duplicate Lost Create',
-        description: ev2.description,
-        start: ev2.start,
-        end: ev2.end,
-        invite: loc2,
-      },
-      pendingOp: 'create',
-      nextRetryAt: 0,
-    });
-    await f.app.watch.events.reconcile();
-    const conflictSummary = (await host.call('/api/watch/rooms/' + room2 + '/events')).body.events[0];
-    assert.equal(conflictSummary.discord.conflict, true);
+    assert.equal(ev2.discord.eventId, undefined, 'the lost reply leaves the post unconfirmed');
+    const [landed] = [...discord.guilds.get(GUILD_A).remotes.values()].filter(r => r.name === 'Duplicate Lost Create');
+    assert.match(landed.entityMetadata.location, /\?n=[\w-]{8}$/, 'the location carries the night code');
+    discord.guilds.get(GUILD_A).remotes.set('ev-99999', { ...landed, id: 'ev-99999' });
+    await f.app.watch.events.reconcile({ full: true });
+    const found2 = f.app.watch.events.forRoom(room2)[0];
+    assert.equal(found2.discord.eventId, landed.id, 'the first copy is adopted');
+    assert.equal(f.app.watch.events.getPub(ev2.id).state, 'confirmed');
+    assert.equal(
+      discord.guilds.get(GUILD_A).remotes.get('ev-99999').status,
+      GuildScheduledEventStatus.Canceled,
+      'the extra copy is canceled',
+    );
+    assert.equal(
+      discord.calls.filter(c => c.method === 'event-create' && c.payload.name === 'Duplicate Lost Create').length,
+      1,
+      'a found event is not created again',
+    );
 
     // 6. Card channel move with failure cleans up old or preserves original.
     await host.call('/api/watch/rooms/' + room2 + '/reopen', {});
@@ -1220,5 +1200,127 @@ test(
     assert.equal(livePriority.body.action, 'join');
     assert.equal(livePriority.body.roomId, pubRoom);
     assert.equal(livePriority.body.eventKey, pubEv.key);
+  },
+);
+
+test(
+  'unconfirmed cancels, refused moves, unknown membership, overlapping reconciles and nights that end live',
+  tls,
+  async t => {
+    const GUILD_A = '100000000000000010';
+    const GUILD_B = '100000000000000020';
+    const VOICE_A = '300000000000000011';
+    const discord = makeMultiGuildDiscord();
+    discord.addGuild(GUILD_A, 'Guild Alpha');
+    discord.addGuild(GUILD_B, 'Guild Beta');
+    discord.addChannel(GUILD_A, VOICE_A, 'Voice Cinema', ChannelType.GuildVoice);
+    const f = await createMultiFixture(t, {
+      disk: true,
+      mockDiscord: discord,
+      settings: {
+        events: { schedulers: 'members' },
+        discordGuildDefaults: {
+          [GUILD_A]: { voiceChannels: [VOICE_A], externalEvents: true },
+          [GUILD_B]: { externalEvents: true },
+        },
+      },
+    });
+    discord.setMember(GUILD_A, f.subjects.host, true);
+    discord.setMember(GUILD_B, f.subjects.host, true);
+    const host = await f.login('host');
+    const events = () => f.app.watch.events;
+    const remotesNamed = (guildId, name) =>
+      [...discord.guilds.get(guildId).remotes.values()].filter(r => r.name === name);
+    const schedule = async (title, extra = {}) => {
+      const res = await host.call('/api/watch/events', {
+        room: 'new',
+        requestId: randomUUID(),
+        ...futureNight(40, { title }),
+        discord: { kind: 'external', guildId: GUILD_A },
+        ...extra,
+      });
+      assert.equal(res.body.status, 'applied', JSON.stringify(res.body));
+      return { roomId: res.body.roomId, event: events().forRoom(res.body.roomId)[0] };
+    };
+
+    // Canceling a night whose post is unconfirmed still cancels the event that landed.
+    discord.loseNextCreate.set(GUILD_A, true);
+    const lost = await schedule('Lost Then Canceled');
+    assert.equal(lost.event.discord.eventId, undefined);
+    const cancel = await host.call('/api/watch/rooms/' + lost.roomId + '/events', {
+      action: 'room.event.cancel',
+      eventKey: lost.event.id,
+    });
+    assert.equal(cancel.body.status, 'applied', JSON.stringify(cancel.body));
+    assert.equal(events().forRoom(lost.roomId).length, 0, 'the night is gone at once');
+    await events().reconcile({ full: true });
+    assert.deepEqual(
+      remotesNamed(GUILD_A, 'Lost Then Canceled').map(r => r.status),
+      [GuildScheduledEventStatus.Canceled],
+    );
+
+    // A move whose new server then refuses the host keeps the old event and its night.
+    const moving = await schedule('Moving Night');
+    const oldId = moving.event.discord.eventId;
+    assert.ok(oldId);
+    const summary = (await host.call('/api/watch/rooms/' + moving.roomId + '/events')).body.events[0];
+    discord.failNextCreate.set(GUILD_B, Object.assign(new Error('Upstream timeout'), { status: 503 }));
+    await host.call('/api/watch/rooms/' + moving.roomId + '/events', {
+      action: 'room.event.edit',
+      title: summary.title,
+      description: summary.description || '',
+      eventKey: summary.key,
+      eventVersion: summary.eventVersion,
+      discord: { kind: 'external', guildId: GUILD_B },
+    });
+    assert.equal(events().getPub(moving.event.id).pendingOp, 'move_create');
+    discord.setMember(GUILD_B, f.subjects.host, false);
+    await events().reconcile({ full: true });
+    const restored = events().forRoom(moving.roomId)[0];
+    assert.equal(restored.discord.guildId, GUILD_A, 'the night is back on its old server');
+    assert.equal(restored.discord.eventId, oldId);
+    assert.equal(events().getPub(moving.event.id).state, 'confirmed');
+    assert.equal(discord.guilds.get(GUILD_A).remotes.get(oldId).status, GuildScheduledEventStatus.Scheduled);
+    discord.setMember(GUILD_B, f.subjects.host, true);
+
+    // Membership Discord cannot confirm yet is retried, not refused for good; one reconcile at a time.
+    discord.failNextCreate.set(GUILD_A, Object.assign(new Error('Upstream timeout'), { status: 503 }));
+    const unsure = await schedule('Unsure Member');
+    const raw = f.app.access.raw();
+    const checkGuildMember = raw.checkGuildMember;
+    raw.checkGuildMember = async () => undefined;
+    await events().reconcile({ full: true });
+    assert.equal(events().getPub(unsure.event.id).state, 'pending', 'unknown membership is not a refusal');
+    raw.checkGuildMember = checkGuildMember;
+    await Promise.all([events().reconcile({ full: true }), events().reconcile({ full: true })]);
+    assert.ok(events().forRoom(unsure.roomId)[0].discord.eventId);
+    assert.equal(remotesNamed(GUILD_A, 'Unsure Member').length, 1, 'overlapping reconciles post once');
+
+    // A night that ends without being closed as complete leaves its live event to Discord.
+    const live = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      title: 'Ends Live',
+      description: '',
+      startLocal: new Date(Date.now() + 10 * 60000).toISOString().slice(0, 16),
+      durationMinutes: 120,
+      timeZone: 'UTC',
+      discord: { kind: 'voice', guildId: GUILD_A, channelId: VOICE_A },
+    });
+    const liveRoom = live.body.roomId;
+    const liveEvent = (await host.call('/api/watch/rooms/' + liveRoom + '/events')).body.events[0];
+    await host.call('/api/watch/rooms/' + liveRoom + '/reopen', {
+      eventKey: liveEvent.key,
+      eventVersion: liveEvent.eventVersion,
+    });
+    await events().reconcile({ full: true });
+    const [liveRemote] = remotesNamed(GUILD_A, 'Ends Live');
+    assert.equal(liveRemote.status, GuildScheduledEventStatus.Active);
+    events()
+      .db.prepare('UPDATE watch_room_events SET start=?, end=? WHERE id=?')
+      .run(new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 1000).toISOString(), liveEvent.key);
+    await events().reconcile({ full: true });
+    assert.equal(events().forRoom(liveRoom).length, 0);
+    assert.equal(liveRemote.status, GuildScheduledEventStatus.Active, 'Discord ends it at its scheduled end');
   },
 );

@@ -83,13 +83,7 @@ export function mount(deps) {
     if (night) {
       const text = when(night) + ' · ' + night.title;
       if (label.textContent !== text) label.textContent = text;
-      const statusText = night.discord?.ended
-        ? 'Discord event ended'
-        : night.discord?.conflict
-          ? 'Discord conflict'
-          : night.discord?.failed
-            ? 'Discord refused'
-            : '';
+      const statusText = night.discord?.ended ? 'Discord event ended' : night.discord?.failed ? 'Discord refused' : '';
       status.textContent = statusText;
       status.hidden = !statusText;
       const event = listed();
