@@ -73,9 +73,6 @@
   .watch-popover .popover-icon svg {
     width: 14px;
     height: 14px;
-    stroke: currentColor;
-    stroke-width: 2;
-    fill: none;
   }
   .watch-popover.state-success {
     border-color: color-mix(in srgb, var(--success) 40%, var(--border));

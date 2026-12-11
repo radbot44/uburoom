@@ -193,11 +193,6 @@
   .section-tabs svg {
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   [data-layout='phone'] .app {
     grid-template-columns: minmax(0, 1fr);
@@ -490,11 +485,6 @@
   .watch-panel-symbol svg {
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
-    stroke: currentColor;
-    fill: none;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     display: block;
   }
   .watch-panel-heading .watch-panel-title {

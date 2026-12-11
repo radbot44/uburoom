@@ -51,9 +51,6 @@
   .watch-toast-symbol svg {
     width: 24px;
     height: 24px;
-    stroke: currentColor;
-    stroke-width: 2;
-    fill: none;
   }
   .watch-toast[data-loading='true'] .watch-toast-symbol svg {
     animation: toast-spin 2s linear infinite;

@@ -25,11 +25,6 @@
     display: block;
     width: 18px;
     height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     flex-shrink: 0;
     pointer-events: none;
   }
@@ -43,11 +38,6 @@
   .queue-content svg {
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     flex: none;
   }
 }
