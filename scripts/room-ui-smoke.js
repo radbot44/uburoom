@@ -1,7 +1,8 @@
 /* Durable room controls in disposable browsers/accounts. No .env or real providers.
  * Checks what is on screen (elements, text, ARIA state) and confirms shared state on the
  * fixture server. Page globals still used, for want of an on-screen signal:
- *   transport.ready  - socket readiness before the first command (lobby looks ready earlier)
+ *   transport.ready  - socket readiness before a command (the UI can appear ready earlier)
+ *   playbackClock    - command timing after a reconnect
  *   refreshState()   - re-read room state after the runner changes server-side presence
  *   queueUI.add()    - queue an item without a library entry for the synchronization video
  *   execute()        - send a seek the viewer's disabled timeline cannot, to prove the server refuses it
@@ -110,10 +111,32 @@ async function main() {
           hasText('#break-card-title', 'Intermission'),
         'Break starts and closes the readiness dialog',
       );
-      const initialBreakTitle = await run(text('#break-card-title'));
-      await until(text('#break-card-title') + ' !== ' + JSON.stringify(initialBreakTitle), 'Break countdown advances');
-      await run(pressId('break-end'));
-      await until(hidden('#break-card'), 'Ending the break clears its stage card');
+      // A reconnect drops the time from the title until the clock recovers. Only a lower time counts as a tick.
+      let initialSeconds;
+      await waitFor(async () => {
+        const title = await run(text('#break-card-title'));
+        const time = title.match(/(\d+):(\d{2})$/);
+        if (!time) return false;
+        const seconds = Number(time[1]) * 60 + Number(time[2]);
+        initialSeconds ??= seconds;
+        return seconds < initialSeconds;
+      }, 'Break countdown advances');
+      // Check readiness and click in the same browser turn. Never retry a submitted command.
+      await until(
+        `(() => {
+          if (!transport?.ready || reconnecting || !playbackClock.read().valid || !${shown('#break-end:enabled')})
+            return false;
+          document.getElementById('break-end').click();
+          return true;
+        })()`,
+        'End break available',
+      );
+      await waitFor(async () => {
+        const feedback = await run(text('.watch-popover.state-error'));
+        if (feedback) throw new Error('End break failed: ' + feedback);
+        return run(hidden('#break-card'));
+      }, 'Ending the break clears its stage card');
+      assert.ok(!app.watch.rooms.get(id).activities.has('check'), 'Break ended on the server');
       await run(pressId('room-tools-btn'));
       await until('document.getElementById("room-tools-menu").matches(":popover-open")', 'Tools popover reopens');
       await run(pressId('room-human-check-ask'));
@@ -1402,7 +1425,7 @@ async function defaultRoomEntry(name) {
 async function waitFor(check, label, timeout = 20000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    if (check()) return;
+    if (await check()) return;
     await pause(100);
   }
   throw new Error(label + ' timed out');
