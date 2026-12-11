@@ -7,8 +7,9 @@ const aliases = Object.freeze({
   home: 'home',
   sun: 'sun',
   moon: 'moon',
-  libraryCards: 'layout-grid',
+  libraryCards: 'columns-2',
   libraryList: 'list-details',
+  libraryPosters: 'border-all',
   media: 'video',
   film: 'movie',
   tv: 'device-tv',
@@ -212,6 +213,11 @@ const glyphs = Object.freeze({
     ['path', { d: 'M3 7h3a5 5 0 0 1 5 5a5 5 0 0 0 5 5h5' }],
     ['path', { d: 'M21 7h-5a4.978 4.978 0 0 0 -3 1m-4 8a4.984 4.984 0 0 1 -3 1h-3' }],
   ],
+  'border-all': [
+    ['path', { d: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12' }],
+    ['path', { d: 'M4 12l16 0' }],
+    ['path', { d: 'M12 4l0 16' }],
+  ],
   'chair-director': [
     ['path', { d: 'M6 21l12 -9' }],
     ['path', { d: 'M6 12l12 9' }],
@@ -222,6 +228,10 @@ const glyphs = Object.freeze({
     ['path', { d: 'M6 5h12' }],
   ],
   'chevron-down': [['path', { d: 'M6 9l6 6l6 -6' }]],
+  'columns-2': [
+    ['path', { d: 'M3 4a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v16a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-16' }],
+    ['path', { d: 'M12 3v18' }],
+  ],
   crown: [['path', { d: 'M12 6l4 6l5 -4l-2 10h-14l-2 -10l5 4l4 -6' }]],
   'device-tv': [
     ['path', { d: 'M3 9a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -9' }],
