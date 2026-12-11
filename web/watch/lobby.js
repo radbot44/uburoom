@@ -3,7 +3,6 @@ import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
 import { landingRoom } from '../../shared/landing.mjs';
-import { lobbyArt } from './lobby-art.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -11,7 +10,20 @@ import { store } from './store.js';
 export function mount(host, deps) {
   // Someone who arrives for a watch night before a host opens its room waits in its
   // lounge (web/watch/lounge.js) and joins from there as soon as the room opens.
-  async function selectRoom(id) {
+  let entering;
+  // The room opening and the button that opened it both bring someone in: one join serves both.
+  function selectRoom(id) {
+    if (entering?.id !== id) {
+      const current = { id, joined: enterRoom(id) };
+      entering = current;
+      const done = () => {
+        if (entering === current) entering = undefined;
+      };
+      current.joined.then(done, done);
+    }
+    return entering.joined;
+  }
+  async function enterRoom(id) {
     if (store.lobby.lounge && store.lobby.lounge.roomId !== id) deps.lounge.leave();
     deps.time.clearTimeout(store.connection.disconnectGraceTimer);
     store.connection.disconnectGraceTimer = undefined;
@@ -149,46 +161,39 @@ export function mount(host, deps) {
       throw error;
     }
   }
-  const COME_BACK = 'You can come back when you’re ready.';
+  // What the lobby's stage says above Rejoin, when someone didn't simply leave.
   const OUTSIDE = {
-    left: () => ({ title: 'You left the room', hint: COME_BACK, action: 'Rejoin room' }),
-    removed: () => ({ title: 'You were removed from the room', hint: COME_BACK, action: 'Rejoin room' }),
-    lost: error => ({ title: 'You’re no longer in the room', hint: error.message, action: 'Rejoin room' }),
+    left: () => ({ action: 'Rejoin room' }),
+    removed: () => ({ note: 'You were removed from the room', action: 'Rejoin room' }),
+    lost: error => ({ note: 'You’re no longer in the room. ' + error.message, action: 'Rejoin room' }),
     unopened: error => ({
-      title: error.status === 429 ? 'The room is full' : 'The room didn’t open',
-      hint: error.message,
+      note: (error.status === 429 ? 'The room is full. ' : 'The room didn’t open. ') + error.message,
       action: 'Try again',
     }),
   };
   /**
-   * Someone is out of the room they were in, for any reason. Out of the default room, they stay on its stage,
-   * free to browse, until they ask to go back in. Out of any other room, the lobby is where they choose next.
+   * Someone is out of the room they were in, for any reason. The lobby is where they choose next; out of the
+   * default room, it leads with that room so they can go back in, and says why they are out.
    * @param {keyof typeof OUTSIDE} reason @param {string} [roomId] @param {any} [error]
-   * @returns {boolean} whether the stage now says why, so nothing else needs to
+   * @returns {boolean} whether the lobby now says why, so nothing else needs to
    */
   function roomOutside(reason, roomId, error) {
-    store.lobby.outside = undefined;
-    if (roomId && roomId === store.identity.me?.defaultRoomId) {
-      store.lobby.outside = OUTSIDE[reason](error);
-      uburoomControls.content($('empty-rejoin'), { icon: 'login', label: store.lobby.outside.action });
-    }
+    store.lobby.outside = roomId && roomId === store.identity.me?.defaultRoomId ? OUTSIDE[reason](error) : undefined;
     applyRooms(store.lobby.knownRooms);
     return !!store.lobby.outside;
   }
-  $('empty-rejoin').addEventListener('click', async () => {
-    store.lobby.outside = undefined;
+  /** Back into the default room, as the lobby's Rejoin or Try again asks. */
+  async function rejoinHome() {
+    const id = store.identity.me.defaultRoomId;
     deps.toasts.dismiss('room-removed');
     // A join that failed may have been refused for this viewer's own identity.
     store.identity.viewerId = crypto.randomUUID();
-    $('empty-rejoin').disabled = true;
     try {
-      await selectRoom(store.identity.me.defaultRoomId);
+      await selectRoom(id);
     } catch (error) {
-      roomOutside('unopened', store.identity.me.defaultRoomId, error);
-    } finally {
-      $('empty-rejoin').disabled = false;
+      roomOutside('unopened', id, error);
     }
-  });
+  }
   /** Takes someone who has just arrived to where the landing rule says, once per page load. */
   async function arrive() {
     if (store.lobby.arrived) return;
@@ -216,11 +221,8 @@ export function mount(host, deps) {
         });
       }
     }
-    if (!$('room-lobby').hidden) renderRoomChoices(rooms, $('lobby-rooms'));
     deps.lobbyEvents?.render();
-    $('status').textContent =
-      !store.lobby.outside && !store.room.selected && rooms.length ? 'Choose an active room or create your own.' : '';
-    $('create').textContent = 'New room';
+    $('status').textContent = '';
     $('create').hidden = !!store.room.selected;
     // A page still entering a room keeps the screen the server painted.
     if (!store.room.selected && !store.identity.directRoomEntry) {
@@ -229,20 +231,11 @@ export function mount(host, deps) {
       $('empty-browse').hidden = true;
       if ($('empty-share')) $('empty-share').hidden = true;
       $('details').textContent = '';
-      if (store.lobby.outside) {
-        $('title').textContent = rooms.find(room => room.isDefault)?.name || 'Room';
-        $('empty-title').textContent = store.lobby.outside.title;
-        $('empty-hint').textContent = store.lobby.outside.hint;
-      } else {
-        $('title').textContent = 'Watch together';
-        $('empty-title').textContent = 'Join or create a room';
-        $('empty-hint').textContent = rooms.length
-          ? 'Choose an active room or create your own.'
-          : 'No active rooms. Start one to watch together.';
-      }
+      $('title').textContent = 'Watch together';
       deps.lounge.render();
     }
     deps.placeRoomBar();
+    deps.lobbyStage.render();
     renderBrowsing();
     deps.renderVisibility();
   }
@@ -271,15 +264,9 @@ export function mount(host, deps) {
     });
   }
   let roomChoice, roomChoiceOptions;
-  function renderRoomChoices(rooms, container = $('room-choices')) {
-    const lobby = container.id === 'lobby-rooms';
-    // One row per room: an open room's night is its card in Upcoming (web/watch-lobby-events.js).
-    if (lobby) {
-      const nights = new Set(
-        (deps.lobbyEvents?.events() || []).filter(event => event.active).map(event => event.roomId),
-      );
-      rooms = rooms.filter(room => !nights.has(room.id));
-    }
+  /** The room chooser's active rooms; the lobby itself features one (web/watch/lobby-stage.js). */
+  function renderRoomChoices(rooms) {
+    const container = $('room-choices');
     const key = JSON.stringify([
       store.room.selected,
       rooms.map(room => [
@@ -292,22 +279,21 @@ export function mount(host, deps) {
         room.maxMembers,
         room.recovering,
         room.locked,
-        room.art,
       ]),
     ]);
     if (container.dataset.roomList === key) return;
     container.dataset.roomList = key;
     uburoomControls.reconcileList(container, rooms, {
       key: room => String(room.id),
-      empty:
-        container.id !== 'lobby-rooms'
-          ? () => {
-              const empty = document.createElement('p');
-              empty.className = 'hint';
-              empty.textContent = 'No active rooms. Create a new room or reopen one of yours.';
-              return empty;
-            }
-          : undefined,
+      empty: () => {
+        const empty = document.createElement('p');
+        empty.className = 'hint';
+        empty.textContent =
+          store.identity.me?.canCreateRooms === false
+            ? 'No active rooms.'
+            : 'No active rooms. Create a new room or reopen one of yours.';
+        return empty;
+      },
       create(entry) {
         const row = document.createElement('div');
         row.className = 'saved-room';
@@ -319,13 +305,6 @@ export function mount(host, deps) {
         name.append(iconEl);
         info.className = 'hint';
         copy.append(name, info);
-        // In the lobby a row leads with what the room is playing.
-        const art = lobby ? lobbyArt(document, { fetchArtwork: deps.fetchArtwork, icon: 'film' }) : undefined;
-        const main = art ? document.createElement('div') : copy;
-        if (art) {
-          main.className = 'lobby-row-main';
-          main.append(art.element, copy);
-        }
         const actions = document.createElement('div');
         actions.className = 'room-actions';
         const button = document.createElement('button');
@@ -333,7 +312,7 @@ export function mount(host, deps) {
         button.className = 'quiet';
         button.addEventListener('click', async () => {
           const room = entry.item;
-          const currentRoom = container.id === 'room-choices' && room.id === store.room.selected;
+          const currentRoom = room.id === store.room.selected;
           if (currentRoom) {
             $('room-dialog').close('cancel');
             return;
@@ -348,14 +327,14 @@ export function mount(host, deps) {
               throw new Error('Room unavailable. Choose another room.');
             $('room-dialog').close('joined');
           } catch (error) {
-            $(container.id === 'lobby-rooms' ? 'lobby-error' : 'room-dialog-error').textContent = error.message;
+            $('room-dialog-error').textContent = error.message;
           } finally {
             store.lobby.creating = false;
             button.disabled = !!entry.item.locked;
           }
         });
         actions.append(button);
-        row.append(main, actions);
+        row.append(copy, actions);
         return {
           el: row,
           refs: {
@@ -367,7 +346,6 @@ export function mount(host, deps) {
             button,
             btnCurrentRoom: null,
             loginIcon: null,
-            art,
           },
         };
       },
@@ -392,10 +370,9 @@ export function mount(host, deps) {
           room.viewers +
           ' / ' +
           (room.maxMembers || 20) +
-          ' people';
+          ' viewers';
         if (refs.info.textContent !== infoText) refs.info.textContent = infoText;
-        refs.art?.update({ art: room.art });
-        const currentRoom = container.id === 'room-choices' && room.id === store.room.selected;
+        const currentRoom = room.id === store.room.selected;
         if (refs.button.dataset.joinRoom !== id) refs.button.dataset.joinRoom = id;
         if (refs.btnCurrentRoom !== currentRoom) {
           refs.btnCurrentRoom = currentRoom;
@@ -813,7 +790,7 @@ export function mount(host, deps) {
     refreshRooms,
     renderBrowsing,
     renderLibrary,
-    renderRoomChoices,
+    rejoinHome,
     renderRooms,
     roomOutside,
     arrive,

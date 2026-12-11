@@ -267,24 +267,9 @@
   .chips button[aria-pressed='true'] {
     color: var(--on-primary);
   }
-  .server-settings-trigger {
-    display: grid;
-    place-items: center;
-    background: var(--elevated);
-    color: var(--muted);
-    width: var(--space-32);
-    height: var(--space-32);
-    min-width: var(--space-32);
-    min-height: var(--space-32);
-    border-radius: var(--radius-8);
-    flex-shrink: 0;
-  }
-  .server-settings-trigger:hover:not(:disabled) {
-    color: var(--text);
-  }
   .server-settings-trigger svg {
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.9;
@@ -297,13 +282,6 @@
   .personal-sync .hint {
     grid-column: 1/-1;
     margin: 0;
-  }
-  .room-lobby .chips {
-    flex-basis: 100%;
-    justify-content: center;
-  }
-  .room-lobby .chips:empty {
-    display: none;
   }
   .tracks-dialog .error {
     color: var(--error);
@@ -349,12 +327,7 @@
   :is(.saved-room, .room-invited-item) .hint {
     margin: var(--space-5) 0;
   }
-  .lobby-rooms .saved-room .hint {
-    color: var(--chrome-muted);
-  }
-  .lobby-room-bar .icon-button svg,
-  .room-actions .icon-button svg,
-  .lobby-event-icon svg {
+  .room-actions .icon-button svg {
     margin: 0;
   }
   .saved-rooms .room-actions .icon-button {
@@ -423,19 +396,6 @@
   .room-settings-dialog > header .icon-button svg {
     width: 24px;
     height: 24px;
-  }
-  @media (max-width: 620px) {
-    .lobby-rooms .hint {
-      font-size: var(--font-size-12);
-    }
-  }
-  .lobby-rooms a.quiet {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-    box-sizing: border-box;
-    color: var(--text);
-    text-decoration: none;
   }
   .watch-control-group {
     display: flex;

@@ -1,12 +1,14 @@
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomIcons from '../icons.js';
-import * as uburoomLobbyEvents from '../watch-lobby-events.js';
 import * as uburoomPopover from '../watch-popover.js';
+import { poster } from './lobby-art.js';
+import { whenLabel } from './night-time.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
 /* A closed room's lounge (docs/ui-behavior.md "Watch nights"): whoever arrives for its watch
-   night waits here, sees the night and its lineup, and joins as soon as a host opens the room.
+   night waits here and joins as soon as a host opens the room. The stage counts down to the night
+   (web/watch/lobby-stage.js) and the Queue panel holds its lineup.
    Its hosts stage the lineup from the library and open the room; anyone the room lets suggest
    suggests and agrees from the library, and its hosts accept or dismiss. Under Mystery everyone
    else sees the hidden titles as one summary card. No player, no playback. */
@@ -99,6 +101,8 @@ export function mount(host, deps) {
     if (entering) {
       deps.syncRoomUrl(id, view.room.slug);
       deps.placeRoomBar();
+      // Phones open on the lineup, which the stage has no room for.
+      deps.selectSection('queue');
     }
     render();
     deps.library.refreshSuggestions();
@@ -129,6 +133,8 @@ export function mount(host, deps) {
     if (!store.lobby.lounge) return;
     store.lobby.lounge = undefined;
     section.hidden = true;
+    $('queue-content').hidden = false;
+    deps.selectSection('room');
     uburoomControls.reconcileList(list, [], { key: item => item.id, create: createRow, patch: patchRow });
     uburoomControls.reconcileList(suggestionList, [], suggestionRows);
     deps.library.refreshSuggestions();
@@ -226,10 +232,11 @@ export function mount(host, deps) {
       name = document.createElement('strong'),
       detail = document.createElement('span'),
       badge = document.createElement('span'),
-      actions = document.createElement('div');
+      actions = document.createElement('div'),
+      art = poster(document, { fetchArtwork: deps.fetchArtwork, icon: 'film' });
     copy.className = 'lounge-item-copy';
     detail.className = 'hint';
-    badge.className = 'lounge-badge';
+    badge.className = 'lounge-first';
     badge.textContent = 'Up first';
     actions.className = 'lounge-item-actions';
     const current = () => entry.item;
@@ -241,9 +248,9 @@ export function mount(host, deps) {
       ),
       remove = iconButton('Remove', 'x', () => queueCommand({ action: 'remove', entryId: current().id }));
     actions.append(up, down, remove);
-    copy.append(name, detail);
-    row.append(copy, badge, actions);
-    return { el: row, refs: { name, detail, badge, actions, up, down, remove } };
+    copy.append(badge, name, detail);
+    row.append(art.element, copy, actions);
+    return { el: row, refs: { art, name, detail, badge, actions, up, down, remove } };
   }
   const setText = (el, text) => {
     if (el.textContent !== text) el.textContent = text;
@@ -274,7 +281,12 @@ export function mount(host, deps) {
         .join(' · '),
     );
     el.classList.toggle('lounge-item-current', !!item.current);
-    refs.badge.hidden = !item.current;
+    refs.badge.hidden = !item.first;
+    refs.art.update(
+      item.mediaId && item.mediaId !== 'demo'
+        ? { item: item.mediaId, type: item.type || 'movie', server: item.serverId }
+        : undefined,
+    );
     refs.actions.hidden = !!item.current || !item.stage;
     refs.up.hidden = item.rank <= 0;
     refs.down.hidden = item.rank >= item.pending - 1;
@@ -329,10 +341,7 @@ export function mount(host, deps) {
       setLabel(refs.dismiss, 'Dismiss ' + title);
     },
   };
-  /**
-   * Draws the lounge into the empty stage. Returns whether it did, so the lobby leaves the
-   * stage's title and hint alone while someone waits.
-   */
+  /** Draws the lineup in the Queue panel and has the stage count down. Returns whether someone is waiting. */
   function render() {
     const lounge = store.lobby.lounge;
     if (!lounge || store.room.selected) return false;
@@ -342,16 +351,17 @@ export function mount(host, deps) {
       now = deps.time.wall();
     const start = Date.parse(night.start),
       end = Date.parse(night.end);
-    $('empty-title').textContent = night.title;
-    $('empty-hint').textContent =
-      (start <= now ? 'Starting now' : 'Starts ' + uburoomLobbyEvents.startsLabel(night)) +
-      ' · ' +
-      (can.open ? 'Open the room when everyone’s ready' : 'Waiting for host');
     const items = view.lineup.items,
       pending = items.filter(item => !item.current).length,
       hidden = view.lineup.mystery;
     let rank = 0;
-    const rows = items.map(item => ({ ...item, rank: item.current ? -1 : rank++, pending, stage: can.stage }));
+    const rows = items.map((item, index) => ({
+      ...item,
+      first: index === 0,
+      rank: item.current ? -1 : rank++,
+      pending,
+      stage: can.stage,
+    }));
     if (hidden?.count) rows.push({ id: 'mystery', mystery: hidden });
     else if (view.lineup.total > items.length) rows.push({ id: 'more', more: view.lineup.total - items.length });
     uburoomControls.reconcileList(list, rows, { key: item => item.id, create: createRow, patch: patchRow });
@@ -360,10 +370,7 @@ export function mount(host, deps) {
     // The Mystery card already says how many and how long.
     runtime.textContent =
       view.lineup.total && !hidden?.count
-        ? view.lineup.total +
-          (view.lineup.total === 1 ? ' video' : ' videos') +
-          ' · ' +
-          minutes(view.lineup.runtime) +
+        ? minutes(view.lineup.runtime) +
           // Its curators see the whole lineup and are reminded who doesn't.
           (view.mystery?.active && !view.mystery.hidden ? ' · Mystery for guests' : '')
         : '';
@@ -379,7 +386,7 @@ export function mount(host, deps) {
       const options = [
         ...qualifying.map(item => ({
           value: item.key,
-          label: uburoomLobbyEvents.startsLabel(item) + ' · ' + item.title,
+          label: whenLabel(item.start, now) + ' · ' + item.title,
         })),
         { value: '', label: 'Open without starting a watch night' },
       ];
@@ -413,7 +420,10 @@ export function mount(host, deps) {
     }
     openButton.hidden = !can.open;
     browseButton.hidden = !can.stage;
+    $('lounge-note').hidden = !rows.length;
+    $('queue-content').hidden = true;
     section.hidden = false;
+    deps.lobbyStage.render();
     // "Starting now" begins at the start; at the end the server picks the next night or none.
     clearTimeout(timer);
     const next = (start > now ? start : end) - now;

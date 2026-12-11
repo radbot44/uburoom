@@ -45,7 +45,7 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
     for (const section of overflowSections) {
       const b = button(choiceList, section.title, undefined, 'library-choice-item');
       b.setAttribute('role', 'menuitem');
-      controls.content(b, { label: section.title, icon: sectionIcon(section) });
+      controls.content(b, { label: section.title, icon: sectionIcon(section), responsive: false });
       if (section.hasYouTube) {
         const badge = uburoomIcons.icon(doc, 'youtube');
         badge.classList.add('library-choice-badge');

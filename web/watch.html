@@ -52,56 +52,42 @@
           ><img class="brand" src="/assets/branding/uburoom-wordmark-brand.svg" alt="uburoom" width="164" height="51"
         /></a>
         <div class="account-actions">
+          <button
+            id="nights-open"
+            class="quiet nights-open"
+            type="button"
+            popovertarget="nights-popover"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="nights-popover"
+            aria-label="Watch nights"
+            title="Watch nights"
+            hidden
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              data-tabler-icon="calendar-event"
+            >
+              <use href="#icon-calendar-event"></use></svg
+            ><span id="nights-open-label" class="nights-open-label"></span>
+          </button>
+          <div
+            id="nights-popover"
+            class="nights-popover"
+            popover="auto"
+            role="dialog"
+            aria-labelledby="lobby-events-title"
+          ></div>
           <span class="identity-group"
             ><button
-              id="theme-toggle"
-              aria-label="Theme: Dark. Switch to light."
-              title="Theme: Dark. Switch to light."
-              class="appearance-toggle"
-              type="button"
-              role="switch"
-              aria-checked="false"
-            >
-              <span class="appearance-track" aria-hidden="true"
-                ><span class="appearance-thumb"
-                  ><svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                    data-tabler-icon="moon"
-                  >
-                    <use href="#icon-moon"></use></svg></span
-              ></span></button
-            ><button
-              id="identity"
-              class="identity"
-              type="button"
-              aria-haspopup="dialog"
-              aria-controls="account-dialog"
-              aria-label="Account settings"
-              title="Account settings"
-              disabled
-            >
-              <span id="identity-admin-badge" class="identity-admin-badge" aria-hidden="true" hidden
-                ><svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                  data-tabler-icon="shield-check"
-                >
-                  <use href="#icon-shield-check"></use></svg></span
-              ><span id="identity-name" class="identity-name"></span></button
-            ><button
               id="server-settings-open"
-              class="server-settings-trigger"
+              class="server-settings-trigger icon-button"
               type="button"
               aria-haspopup="dialog"
               aria-controls="server-settings-dialog"
@@ -122,27 +108,40 @@
                 <use href="#icon-adjustments-horizontal"></use>
               </svg></button
             ><button
-              id="downloads-open"
-              class="downloads-trigger"
+              id="identity"
+              class="identity quiet"
               type="button"
               aria-haspopup="dialog"
-              aria-controls="downloads-dialog"
-              aria-label="Downloads"
-              title="Downloads"
-              hidden
+              aria-controls="account-dialog"
+              aria-label="Account settings"
+              title="Account settings"
+              disabled
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                data-tabler-icon="download"
-              >
-                <use href="#icon-download"></use></svg
-              ><span id="downloads-open-badge" class="downloads-trigger-badge" hidden></span></button></span
+              <span id="identity-admin-badge" class="identity-admin-badge" aria-hidden="true" hidden
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="shield-check"
+                >
+                  <use href="#icon-shield-check"></use></svg></span
+              ><span class="identity-icon" aria-hidden="true"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="user"
+                >
+                  <use href="#icon-user"></use></svg></span
+              ><span id="identity-name" class="identity-name"></span></button></span
           ><button id="open-browser" class="quiet browser-button" hidden>
             <span id="browser-symbol" class="browser-symbol"
               ><svg
@@ -157,20 +156,6 @@
               >
                 <use href="#icon-external-link"></use></svg></span
             ><span>Open in Browser</span></button
-          ><button id="install-app" class="quiet browser-button" type="button" hidden>
-            <span class="browser-symbol"
-              ><svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                data-tabler-icon="download"
-              >
-                <use href="#icon-download"></use></svg></span
-            ><span>Install app</span></button
           ><button
             id="drawer-close"
             class="drawer-close icon-button"
@@ -202,6 +187,168 @@
               <div id="youtube-stage" class="youtube-stage" hidden>
                 <div id="youtube-mount" class="youtube-mount"></div>
                 <div id="youtube-shield" class="youtube-shield" aria-hidden="true"></div>
+              </div>
+              <!-- The lobby and a closed room's lounge, instead of the empty stage (web/watch/lobby-stage.js). -->
+              <div id="room-lobby" class="room-lobby" data-mode="empty" hidden>
+                <div id="lobby-backdrop" class="lobby-backdrop" aria-hidden="true"></div>
+                <div id="lobby-screen" class="lobby-screen">
+                  <div class="lobby-top">
+                    <svg
+                      class="empty-oomark lobby-mark"
+                      viewBox="528.41 544.4 298.99 249.1061"
+                      width="68"
+                      height="56"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        class="oomark-eye"
+                        cx="618.46"
+                        cy="634.45"
+                        r="48.3813"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="35.3374"
+                      />
+                      <circle
+                        class="oomark-eye"
+                        cx="737.35"
+                        cy="634.45"
+                        r="48.3813"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="35.3374"
+                      />
+                      <line
+                        class="oomark-mouth"
+                        x1="601.9475"
+                        x2="753.8625"
+                        y1="743.0031"
+                        y2="743.0031"
+                        stroke="var(--secondary)"
+                        stroke-width="53.0061"
+                        stroke-linecap="butt"
+                      />
+                    </svg>
+                    <button id="lounge-back" class="quiet lobby-glass" type="button" hidden>
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                        data-tabler-icon="arrow-left"
+                      >
+                        <use href="#icon-arrow-left"></use></svg
+                      ><span>Back to lobby</span>
+                    </button>
+                    <div id="lobby-actions" class="lobby-actions">
+                      <button id="lobby-more-rooms" class="quiet lobby-glass" type="button" hidden></button
+                      ><button id="lobby-reopen" class="quiet lobby-glass" type="button" hidden>
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                          data-tabler-icon="history"
+                        >
+                          <use href="#icon-history"></use></svg
+                        ><span>Reopen room</span></button
+                      ><button id="lobby-create" class="primary lobby-glass" type="button">
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                          data-tabler-icon="plus"
+                        >
+                          <use href="#icon-plus"></use></svg
+                        ><span>New room</span>
+                      </button>
+                    </div>
+                    <button id="lobby-invite" class="quiet lobby-glass" type="button" hidden></button>
+                  </div>
+                  <section
+                    id="activity-chooser"
+                    class="activity-chooser card"
+                    aria-labelledby="activity-chooser-title"
+                    hidden
+                  >
+                    <div class="activity-chooser-head">
+                      <h2 id="activity-chooser-title">Choose a room or watch night</h2>
+                      <button id="activity-chooser-dismiss" class="quiet" type="button">Stay in lobby</button>
+                    </div>
+                    <div id="activity-chooser-list" class="activity-chooser-list"></div>
+                  </section>
+                  <div id="lobby-feature" class="lobby-feature">
+                    <p id="lobby-note" class="lobby-note" role="status" hidden></p>
+                    <p id="lobby-label" class="lobby-label" hidden></p>
+                    <h1 id="lobby-title">Nothing on yet</h1>
+                    <p id="lobby-detail" class="lobby-detail">Start a room to watch together.</p>
+                    <div class="lobby-feature-actions">
+                      <button id="lobby-join" class="primary" type="button" hidden>
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                          data-tabler-icon="login"
+                        >
+                          <use href="#icon-login"></use></svg
+                        ><span>Join room</span></button
+                      ><button id="lobby-lineup" class="primary" type="button" hidden>
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                          data-tabler-icon="list-details"
+                        >
+                          <use href="#icon-list-details"></use></svg
+                        ><span>See lineup</span></button
+                      ><button id="lobby-open" class="quiet lobby-glass" type="button" hidden>
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                          data-tabler-icon="door"
+                        >
+                          <use href="#icon-door"></use></svg
+                        ><span>Open room now</span>
+                      </button>
+                      <div id="lounge-actions" class="lounge-actions" hidden>
+                        <button id="lounge-open" class="primary" type="button" hidden>Open room</button>
+                      </div>
+                    </div>
+                    <p id="lobby-error" class="lobby-error" role="alert"></p>
+                  </div>
+                  <section id="lobby-next" class="lobby-next" aria-label="Next watch night" hidden>
+                    <div class="lobby-next-copy">
+                      <p class="lobby-next-lead">
+                        <span id="lobby-next-lead" class="lobby-next-prefix"></span><span id="lobby-next-when"></span>
+                      </p>
+                      <strong id="lobby-next-title"></strong>
+                    </div>
+                    <button id="lobby-next-action" class="quiet" type="button"></button>
+                  </section>
+                </div>
               </div>
               <div id="empty-stage" class="empty-stage">
                 <span id="empty-symbol" class="empty-symbol"
@@ -243,29 +390,7 @@
                 ></span>
                 <h1 id="empty-title">Join or create a room</h1>
                 <p id="empty-hint" class="empty-hint">Choose an active room or create your own.</p>
-                <!-- A closed room's lounge: its watch night and lineup until a host opens it (web/watch/lounge.js). -->
-                <section id="lounge" class="lounge card" aria-labelledby="lounge-label" hidden>
-                  <div class="lounge-head">
-                    <h2 id="lounge-label">Lineup</h2>
-                    <span id="lounge-runtime" class="hint"></span>
-                  </div>
-                  <ol id="lounge-lineup" class="lounge-lineup"></ol>
-                  <p id="lounge-empty" class="hint" hidden>Nothing in the lineup yet.</p>
-                  <section
-                    id="lounge-suggestions"
-                    class="lounge-suggestions"
-                    aria-labelledby="lounge-suggestions-label"
-                    hidden
-                  >
-                    <h3 id="lounge-suggestions-label">Suggestions</h3>
-                    <ol id="lounge-suggestion-list" class="lounge-lineup"></ol>
-                  </section>
-                  <div class="lounge-actions">
-                    <button id="lounge-open" class="primary" type="button" hidden>Open room</button
-                    ><button id="lounge-browse" class="quiet" type="button" hidden>Add media</button
-                    ><button id="lounge-back" class="quiet" type="button">Back to lobby</button>
-                  </div>
-                </section>
+
                 <div id="auth-overlay" class="lobby-auth">
                   <section id="auth-loading" class="card auth-card" aria-labelledby="auth-title">
                     <h2 id="auth-title" hidden>Unable to load uburoom</h2>
@@ -401,7 +526,6 @@
                     >
                       <use href="#icon-video"></use></svg
                     >Browse media</button
-                  ><button id="empty-rejoin" class="empty-browse primary" type="button" hidden></button
                   ><button id="empty-share" class="empty-share quiet" type="button" hidden>
                     <svg
                       viewBox="0 0 24 24"
@@ -416,79 +540,6 @@
                       <use href="#icon-share"></use></svg
                     >Invite
                   </button>
-                </div>
-                <div id="room-lobby" class="room-lobby" hidden>
-                  <div class="lobby-room-bar room-bar" id="lobby-room-bar">
-                    <button id="lobby-reopen" class="lobby-reopen quiet" hidden>
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                        data-tabler-icon="history"
-                      >
-                        <use href="#icon-history"></use></svg
-                      >Reopen room</button
-                    ><button
-                      id="lobby-schedule"
-                      class="lobby-schedule quiet"
-                      type="button"
-                      aria-label="Schedule event"
-                      hidden
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                        data-tabler-icon="calendar-event"
-                      >
-                        <use href="#icon-calendar-event"></use></svg
-                      ><span class="lobby-schedule-label">Schedule</span></button
-                    ><button id="lobby-create" class="lobby-create primary">
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                        data-tabler-icon="plus"
-                      >
-                        <use href="#icon-plus"></use></svg
-                      >New room
-                    </button>
-                    <p id="lobby-error" class="lobby-error" role="alert"></p>
-                    <section
-                      id="activity-chooser"
-                      class="activity-chooser card"
-                      aria-labelledby="activity-chooser-title"
-                      hidden
-                    >
-                      <div class="activity-chooser-head">
-                        <h2 id="activity-chooser-title">Choose a room or watch night</h2>
-                        <button id="activity-chooser-dismiss" class="quiet" type="button">Stay in lobby</button>
-                      </div>
-                      <div id="activity-chooser-list" class="activity-chooser-list"></div>
-                    </section>
-                    <div id="lobby-event-home">
-                      <section id="lobby-events" class="lobby-events" aria-labelledby="lobby-events-title" hidden>
-                        <h2 id="lobby-events-title">Watch nights</h2>
-                        <div id="lobby-event-list" class="lobby-event-list lobby-rooms"></div>
-                        <button id="lobby-events-more" class="lobby-events-more quiet" type="button" hidden>
-                          More
-                        </button>
-                      </section>
-                    </div>
-                    <div id="lobby-rooms" class="lobby-room-list lobby-rooms" aria-label="Active rooms"></div>
-                  </div>
                 </div>
               </div>
               <section id="ending-stage" class="ending-stage" aria-label="Playback ended" hidden></section>
@@ -1634,6 +1685,93 @@
           </section>
         </section>
         <div class="room-column below-video" id="room-column">
+          <!-- Takes the Room panel's place in the lobby and the lounge. In a room the list moves to the header's popover. -->
+          <section
+            id="nights-panel"
+            class="options-panel nights-panel below-video card section-tab-inactive"
+            aria-labelledby="lobby-events-title"
+            hidden
+          >
+            <div id="lobby-events" class="lobby-events">
+              <header class="watch-panel-header">
+                <h2 class="watch-panel-heading">
+                  <span class="watch-panel-symbol" aria-hidden="true"
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                      data-tabler-icon="calendar-event"
+                    >
+                      <use href="#icon-calendar-event"></use></svg></span
+                  ><span id="lobby-events-title" class="watch-panel-title">Watch nights</span>
+                </h2>
+                <button id="lobby-schedule" class="quiet watch-control" type="button" hidden>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    data-tabler-icon="plus"
+                  >
+                    <use href="#icon-plus"></use></svg
+                  ><span class="watch-control-label">Schedule</span>
+                </button>
+              </header>
+              <p id="lobby-events-empty" class="lobby-events-empty">None planned yet.</p>
+              <div id="lobby-event-list" class="lobby-event-list"></div>
+              <button id="lobby-events-more" class="lobby-events-more quiet" type="button" hidden>More</button>
+            </div>
+            <div class="nights-actions">
+              <button id="nights-schedule" class="quiet" type="button" hidden>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="plus"
+                >
+                  <use href="#icon-plus"></use></svg
+                ><span>Schedule</span></button
+              ><button id="choose-room" class="quiet" type="button" hidden></button
+              ><button id="reopen" class="quiet" type="button" hidden>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="history"
+                >
+                  <use href="#icon-history"></use></svg
+                ><span class="watch-control-label">Reopen room</span></button
+              ><button id="create" class="quiet" type="button">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="plus"
+                >
+                  <use href="#icon-plus"></use></svg
+                ><span class="watch-control-label">New room</span>
+              </button>
+            </div>
+          </section>
           <section
             id="options-panel"
             class="options-panel below-video card section-tab-inactive"
@@ -1701,7 +1839,7 @@
                   </div>
                 </section>
               </div>
-              <div id="room-upcoming"></div>
+
               <p id="room-save-error" class="room-save-error" role="alert"></p>
               <div
                 class="current-room-bar below-video room-bar watch-control-group"
@@ -1841,29 +1979,6 @@
                   >
                     <use href="#icon-refresh"></use>
                   </svg></button
-                ><button id="choose-room" class="quiet watch-control" aria-label="Choose room" title="Choose room">
-                  <span class="watch-control-label">Choose room</span></button
-                ><button id="create" class="quiet watch-control" aria-label="New room" title="New room">
-                  <span class="watch-control-label">New room</span></button
-                ><button
-                  id="reopen"
-                  class="quiet watch-control watch-control-responsive"
-                  aria-label="Reopen room"
-                  title="Reopen room"
-                  hidden
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                    data-tabler-icon="history"
-                  >
-                    <use href="#icon-history"></use></svg
-                  ><span class="watch-control-label">Reopen room</span></button
                 ><button
                   id="admin-end-room"
                   class="quiet watch-control"
@@ -1956,6 +2071,53 @@
                 </section>
               </div>
             </div>
+            <!-- A closed room's lineup and suggestions, in place of the queue until a host opens it (web/watch/lounge.js). -->
+            <section id="lounge" class="queue-content lounge" aria-labelledby="lounge-label" hidden>
+              <header class="queue-header watch-panel-header">
+                <h2 class="queue-heading watch-panel-heading">
+                  <span class="watch-panel-symbol" aria-hidden="true"
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                      data-tabler-icon="player-track-next"
+                    >
+                      <use href="#icon-player-track-next"></use></svg></span
+                  ><span id="lounge-label" class="watch-panel-title">Queue</span>
+                </h2>
+                <span id="lounge-runtime" class="queue-up-next"></span>
+                <button id="lounge-browse" class="quiet watch-control" type="button" hidden>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    data-tabler-icon="playlist-add"
+                  >
+                    <use href="#icon-playlist-add"></use></svg
+                  ><span class="watch-control-label">Add media</span>
+                </button>
+              </header>
+              <ol id="lounge-lineup" class="lounge-lineup"></ol>
+              <p id="lounge-empty" class="hint" hidden>Nothing in the lineup yet.</p>
+              <p id="lounge-note" class="hint" hidden>Plays in this order once the room opens.</p>
+              <section
+                id="lounge-suggestions"
+                class="lounge-suggestions"
+                aria-labelledby="lounge-suggestions-label"
+                hidden
+              >
+                <h3 id="lounge-suggestions-label">Suggestions</h3>
+                <ol id="lounge-suggestion-list" class="lounge-lineup"></ol>
+              </section>
+            </section>
           </section>
         </div>
       </section>
@@ -2006,6 +2168,54 @@
             </svg>
           </button>
         </header>
+        <!-- This browser's own settings: here whatever the account below is still loading. -->
+        <div class="account-device">
+          <div class="account-device-row">
+            <span>Light theme</span
+            ><button
+              id="theme-toggle"
+              aria-label="Theme: Dark. Switch to light."
+              title="Theme: Dark. Switch to light."
+              class="appearance-toggle"
+              type="button"
+              role="switch"
+              aria-checked="false"
+            >
+              <span class="appearance-track" aria-hidden="true"
+                ><span class="appearance-thumb"
+                  ><svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    data-tabler-icon="moon"
+                  >
+                    <use href="#icon-moon"></use></svg></span
+              ></span>
+            </button>
+          </div>
+          <div class="account-device-row">
+            <span>uburoom on this device</span
+            ><button id="install-app" class="quiet browser-button" type="button" hidden>
+              <span class="browser-symbol"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  data-tabler-icon="download"
+                >
+                  <use href="#icon-download"></use></svg></span
+              ><span>Install app</span>
+            </button>
+          </div>
+        </div>
         <p id="account-loading" role="status" hidden>Loading your account…</p>
         <div id="account-content" hidden>
           <label for="account-display-name">Display name</label>

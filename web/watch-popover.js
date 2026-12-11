@@ -35,8 +35,19 @@ function dismiss() {
   }
 }
 
+// A menu item goes away with its menu: feedback then belongs to whatever opened that menu.
+function visibleAnchor(trigger) {
+  let anchor = trigger;
+  while (anchor && !anchor.getClientRects().length) {
+    const layer = anchor.closest('[popover]');
+    anchor = layer?.id ? layer.ownerDocument.querySelector('[popovertarget="' + CSS.escape(layer.id) + '"]') : null;
+  }
+  return anchor || trigger;
+}
+
 function show(trigger, options = {}) {
   if (!trigger || !trigger.isConnected) return null;
+  trigger = visibleAnchor(trigger);
   const text = typeof options === 'string' ? options : options.text || '';
   const state = options.state || 'success';
   const duration = options.duration !== undefined ? options.duration : state === 'loading' ? 0 : 2500;
@@ -57,8 +68,9 @@ function show(trigger, options = {}) {
   const win = doc.defaultView || window;
   activeDoc = doc;
   activeWin = win;
-  const modal = trigger.closest('dialog[open]');
-  const container = modal || doc.fullscreenElement || doc.body;
+  // Inside an open dialog or popover it has to share that top layer to be seen.
+  const layer = trigger.closest('dialog[open], [popover]:popover-open');
+  const container = layer || doc.fullscreenElement || doc.body;
 
   const popover = doc.createElement('div');
   popover.className = 'watch-popover state-' + state;

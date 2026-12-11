@@ -62,7 +62,7 @@ async function main() {
         '!document.body.classList.contains("auth-pending") && ' +
           hasText('#identity', 'Demo host') +
           ' && ' +
-          shown('#create') +
+          shown('#lobby-create') +
           ' && transport?.ready',
         'Durable room login',
       );
@@ -544,8 +544,12 @@ async function main() {
 
       guest = await openPage(browser, config.publicUrl + '/?demo=guest');
       await browser.until(guest, hasText('#identity', 'Demo guest') + ' && transport?.ready', 'Guest login');
-      await browser.until(guest, shown('#lobby-rooms .room-actions :is(a,button)'), 'Guest sees the room');
-      await browser.evaluate(guest, press('#lobby-rooms .room-actions :is(a,button)'));
+      await browser.until(
+        guest,
+        shown('#lobby-join') + ' && ' + text('#lobby-title') + '==="Friday room"',
+        'Guest sees the room',
+      );
+      await browser.evaluate(guest, pressId('lobby-join'));
       await browser.until(
         guest,
         text('#options-title') + '==="Friday room" && ' + shown('#player-play'),
@@ -768,7 +772,7 @@ async function main() {
 
       const admin = await openPage(browser, config.publicUrl + '/?demo=guest2');
       await browser.until(admin, enabled('#identity') + ' && transport?.ready', 'Configured administrator');
-      assert.equal(await browser.evaluate(admin, count('#lobby-rooms .saved-room')), 0);
+      assert.equal(await browser.evaluate(admin, shown('#lobby-join')), false);
       await browser.evaluate(admin, pressId('identity'));
       await browser.until(admin, shown('#account-content') + ' && ' + shown('#admin-mode'), 'Admin account dialog');
       assert.equal(await browser.evaluate(admin, attr('#admin-mode', 'aria-checked')), 'false');
@@ -779,13 +783,12 @@ async function main() {
           '==="true" && ' +
           shown('#identity-admin-badge') +
           ' && ' +
-          count('#lobby-rooms .saved-room') +
-          '===1',
+          shown('#lobby-join'),
         'Admin mode private visibility',
       );
       await browser.evaluate(admin, pressId('account-close'));
       await browser.until(admin, '!' + isOpen('#account-dialog'), 'Close admin account dialog');
-      await browser.evaluate(admin, press('#lobby-rooms .room-actions :is(a,button)'));
+      await browser.evaluate(admin, pressId('lobby-join'));
       await browser.until(admin, text('#options-title') + '==="Friday room"', 'Admin joins private room');
       await browser.evaluate(admin, pressId('identity'));
       await browser.until(
@@ -947,7 +950,7 @@ async function main() {
       } finally {
         await browser.closePage?.(directRoom).catch(() => {});
       }
-      // Leaving a room from the ending stage must unhide #empty-stage and return to the visible lobby.
+      // Leaving a room from the ending stage must return to the visible lobby.
       await browser.activate(host);
       await run(seekTo(54));
       await until(text('#time') + '.startsWith("0:54")', 'Seek near end before leaving');
@@ -958,7 +961,7 @@ async function main() {
       await run(pressId('close-room'));
       await until(
         'document.body.classList.contains("outside-room") && ' +
-          shown('#empty-stage') +
+          hidden('#empty-stage') +
           ' && ' +
           shown('#room-lobby') +
           ' && ' +
@@ -1345,15 +1348,10 @@ async function defaultRoomEntry(name) {
     await until(inRoom, 'Arrival goes straight into the default room');
     await run(pressId('close-room'));
     await until(
-      shown('#empty-rejoin') +
-        ' && ' +
-        hidden('#room-lobby') +
-        ' && ' +
-        text('#empty-title') +
-        '==="You left the room"',
+      shown('#room-lobby') + ' && ' + shown('#nights-panel') + ' && ' + text('#lobby-join') + '==="Rejoin room"',
       'Leaving offers Rejoin',
     );
-    await run(pressId('empty-rejoin'));
+    await run(pressId('lobby-join'));
     await until(inRoom, 'Rejoin goes back in');
     await navigatePage(browser, page, config.publicUrl + '/');
     await until(inRoom, 'Reloading goes back in');
@@ -1361,7 +1359,7 @@ async function defaultRoomEntry(name) {
     await navigatePage(browser, page, config.publicUrl + '/?demo=guest2');
     await until(inRoom + ' && ' + hasText('#identity', 'guest2'), 'Switching accounts in one tab goes back in');
 
-    // Being removed is the same screen as leaving, with a notification that stays.
+    // Being removed is the same lobby as leaving, saying why, with a notification that stays.
     const other = await openPage(browser, config.publicUrl + '/?demo=host');
     await browser.until(other, text('#viewers') + '.includes("2 viewers")', 'Host joins the default room');
     const removed = app.registry.identity('discord', subjects.guest2).userId;
@@ -1369,16 +1367,16 @@ async function defaultRoomEntry(name) {
     // A background tab holds a dismissed notification until it is in front.
     await browser.activate(page);
     await until(
-      shown('#empty-rejoin') + ' && ' + text('#empty-title') + '==="You were removed from the room"',
+      shown('#lobby-join') + ' && ' + text('#lobby-note') + '==="You were removed from the room"',
       'Removal offers Rejoin',
     );
     await until('!!document.querySelector("[data-toast=room-removed]")', 'Removal notification');
-    await run(pressId('empty-rejoin'));
+    await run(pressId('lobby-join'));
     await until(inRoom + ' && !document.querySelector("[data-toast=room-removed]")', 'Rejoin after removal');
 
     const id = app.watch.roomState.defaultId;
     await run(pressId('close-room'));
-    await until(shown('#empty-rejoin'), 'Left before someone starts another room');
+    await until(shown('#lobby-join'), 'Left before someone starts another room');
     const userId = app.registry.identity('discord', subjects.host).userId;
     const club = await app.watch.roomState.create({ userId, name: 'Host' }, { name: 'Club' }, async () => true);
     await navigatePage(browser, other, config.publicUrl + '/room/club');

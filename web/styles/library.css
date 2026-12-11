@@ -1544,11 +1544,8 @@
     .library-header-left {
       display: contents;
     }
-    /* The heading takes the first row; the navigation group fills the second beside Back to top (rows wrap
-       before anything shrinks, so it starts from no width and grows, letting the library button shrink). */
-    .library-panel > .library-header .library-heading {
-      flex-basis: 100%;
-    }
+    /* The navigation group fills the row beside Back to top (rows wrap before anything shrinks, so it starts
+       from no width and grows, letting the library button shrink). */
     .library-navigation-history {
       order: 1;
       flex: 1 1 0;
@@ -1558,6 +1555,34 @@
       order: 2;
       margin-left: auto;
     }
+  }
+  /* Media Home on phones: search stands in the header row, where a library's buttons will be. It stays its
+     own element after the header, lifted over the header's empty end, so focus and typing are untouched. */
+  body[data-layout='phone'] .library-at-home:has(> .library-offline[hidden]) {
+    --home-nav: calc(3 * var(--watch-control-height) + 2 * var(--watch-icon-gap) + var(--space-8));
+    .library-content > .library-tools {
+      position: sticky;
+      top: var(--space-12);
+      z-index: calc(var(--z-local-6) + 1);
+      margin-top: calc(var(--space-12) - var(--media-header-height, 64px));
+      background: none;
+      transform: none;
+      pointer-events: none;
+    }
+    .library-tools .search-field {
+      flex: 1 1 calc(100% - var(--home-nav));
+      min-width: 0;
+      margin-left: var(--home-nav);
+      pointer-events: auto;
+    }
+    .library-tools .tool-controls {
+      flex-basis: 100%;
+      background: var(--card);
+      pointer-events: auto;
+    }
+  }
+  body[data-layout='phone'] .library-at-home.library-scrolled .library-tools .search-field {
+    margin-right: calc(var(--watch-control-height) + var(--space-8));
   }
   @container plex-library (max-width:440px) {
     .tool-controls {

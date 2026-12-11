@@ -25,7 +25,8 @@
   /* Fallback for native scrollbars where OverlayScrollbars has not attached or is unsupported */
   :is(
     .empty-stage,
-    .lobby-room-list,
+    .lobby-screen,
+    .nights-popover,
     .room-roster,
     .watch-dialog,
     .server-settings-content,

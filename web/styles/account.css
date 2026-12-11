@@ -1,32 +1,36 @@
 /* Account dialog and identity controls. Owned by web/watch/account.js. */
 @layer components {
-  @media (max-width: 700px) {
-    .account .identity-group {
-      margin-left: auto;
-    }
-    .identity,
-    .account .identity {
-      max-width: min(var(--identity-phone-max), calc(100vw - 140px));
-      font-size: var(--font-size-12);
-    }
-  }
-  @media (max-width: 500px) {
-    .account .identity-group {
-      margin-left: 0;
-      flex: 1;
-    }
-  }
   .identity {
-    max-width: 220px;
-    min-width: 0;
-    background: none;
-    color: inherit;
-    min-height: var(--space-32);
+    max-width: 240px;
+    min-width: var(--watch-control-height);
+    height: var(--watch-control-height);
     display: inline-flex;
     align-items: center;
-    gap: var(--space-5);
-    line-height: var(--space-20);
-    padding: var(--space-6) 0;
+    justify-content: center;
+    gap: var(--space-8);
+    padding: 0 var(--space-12);
+    color: var(--text);
+  }
+  .identity svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .identity-icon {
+    display: inline-flex;
+    flex: none;
+  }
+  /* Admin mode's shield takes the icon's place. */
+  .identity-admin-badge:not([hidden]) + .identity-icon {
+    display: none;
+  }
+  /* Signed out there is nobody to name. */
+  .identity:has(.identity-name:empty) {
+    display: none;
   }
   .identity-name {
     min-width: 0;
@@ -43,15 +47,6 @@
   .identity-admin-badge[hidden] {
     display: none;
   }
-  .identity-admin-badge svg {
-    width: 16px;
-    height: 16px;
-  }
-  .identity:hover:not(:disabled) {
-    color: var(--text);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
   .identity:disabled {
     opacity: 1;
     cursor: default;
@@ -59,8 +54,39 @@
   .identity-group {
     display: flex;
     align-items: center;
-    gap: var(--space-7);
+    gap: var(--space-8);
     min-width: 0;
+  }
+  body[data-layout='phone'] {
+    .identity-group {
+      gap: var(--space-4);
+    }
+    .identity {
+      padding-inline: var(--space-10);
+      gap: var(--space-6);
+      font-size: var(--font-size-14);
+    }
+    /* Beside tonight's watch night the name needs the icon's room. */
+    .nights-open-soon:not([hidden]) ~ .identity-group .identity-icon {
+      display: none;
+    }
+  }
+  .account-device {
+    display: grid;
+    gap: var(--space-4);
+    margin-bottom: var(--space-20);
+    padding-bottom: var(--space-16);
+    border-bottom: 1px solid var(--border);
+  }
+  .account-device-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    min-height: 44px;
+  }
+  .account-device-row:has(> button[hidden]) {
+    display: none;
   }
   .account-section-title {
     font-size: var(--font-size-12);
@@ -164,9 +190,6 @@
     .provider-row button {
       font-size: var(--font-size-14);
     }
-  }
-  .drawer .identity {
-    max-width: 160px;
   }
   .account-logout {
     margin-top: var(--space-24);

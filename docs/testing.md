@@ -15,6 +15,14 @@
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Lobby redesign
+
+**A/B, December 10, Windows, uncommitted tree on `6aec360`.** `npm test` and `npm run smoke` passed in full, the smoke in Chrome and Firefox. `tests/watch-page.test.js` covers what the lobby features and its first paint; `tests/watch-night-curation.test.js` covers a Mystery night's titles staying out of the lobby. A one-off script (not committed) rendered the lobby, lounge and in-room header at 320 to 1920 px in Chrome and Firefox with fixture artwork: no controls overlapped, focus stayed through an update, and opening a room from its lounge no longer showed "Wait for the room to open." with one viewer waiting. A second review in both browsers also covered a room guest (lounge, back to the lobby, brought in on opening, leaving, rejoining, removal), long titles at 320 and 390 px, a 680×450 viewport (as at 200% zoom), canceling the last night from inside a room and a night that can no longer be opened.
+
+The header and phone layout that followed had the same checks in Chrome and Firefox: 320, 390, 820 and 1360 px, both themes, theater, the simulated Activity drawer, every header button at once, Media search keeping focus while its results load, and Back to top beside it once scrolled. Downloads in Media was checked in both browsers with a real download of a local film to browser storage: the card, the library button, the phone's More menu, the count during and after, a reload, and opening the window and the page with the server stopped.
+
+- **Open:** a real library's artwork, the real Discord Activity, a real phone, and a screen reader (C/D).
+
 ## Watch nights and Discord
 
 **A/B/C, December 10, Windows and Vigrid, `57d4fef` to `ab60435`.** Voice events tied to a channel with a reusable Activity invite, event covers, a night code on each event's browser link, recovery from lost Discord creates, the post when scheduled and at showtime, the wide scheduler, lobby posters, and the removal of `discord.share_channel_id`.

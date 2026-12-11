@@ -1,21 +1,36 @@
-/* Lobby Upcoming list for watch nights; no playback ownership. */
+/* Watch nights: the list in the lobby's panel and, in a room, the header button's popover; no playback ownership. */
+import { byStart } from '../shared/lobby-feature.mjs';
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
+import * as uburoomMenu from './watch-menu.js';
 import * as uburoomPopover from './watch-popover.js';
-import { lobbyArt } from './watch/lobby-art.js';
+import {
+  besideTileLabel,
+  clockLabel,
+  dateTile,
+  dayLabel,
+  isToday,
+  patchDateTile,
+  whenLabel,
+} from './watch/night-time.js';
 
 const SHOWN = 3;
 // setTimeout's longest wait; a later boundary is checked again when this one fires.
 const LONGEST_WAIT = 2 ** 31 - 1;
-function mount({ request, schedule, join, reopen, wait, changed, artwork, roomInfo }) {
+function mount({ request, schedule, actions, changed, currentNight }) {
   const $ = id => document.getElementById(id),
     icons = uburoomIcons,
     dialogs = uburoomDialogs;
   const section = $('lobby-events'),
     list = $('lobby-event-list'),
+    empty = $('lobby-events-empty'),
     more = $('lobby-events-more'),
-    scheduleButton = $('lobby-schedule');
+    scheduleButton = $('lobby-schedule'),
+    // Phones show no heading: Schedule sits with the room buttons under the list.
+    phoneSchedule = $('nights-schedule'),
+    openButton = $('nights-open'),
+    nightsPopover = $('nights-popover');
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
   const latestEvents = new Map();
   let value,
@@ -25,52 +40,14 @@ function mount({ request, schedule, join, reopen, wait, changed, artwork, roomIn
     timer,
     room;
 
-  if (!scheduleButton.querySelector('svg')) scheduleButton.prepend(icons.icon(document, 'calendar-event'));
-  scheduleButton.addEventListener('click', () => void schedule({ onChange: refresh }));
+  uburoomMenu.attach(openButton, nightsPopover, { align: 'end' });
+  for (const button of [scheduleButton, phoneSchedule])
+    button.addEventListener('click', () => void schedule({ onChange: refresh }));
   more.addEventListener('click', () => {
     expanded = !expanded;
     render();
   });
 
-  function day(at) {
-    return at.getFullYear() + '-' + at.getMonth() + '-' + at.getDate();
-  }
-  // "Tonight · 8:00 PM", "Tomorrow · 8:00 PM" or "Sat, Nov 14 · 8:00 PM", in the viewer's own zone.
-  function when(event) {
-    const start = new Date(event.start),
-      now = new Date(),
-      tomorrow = new Date(now);
-    tomorrow.setDate(now.getDate() + 1);
-    const time = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    const label =
-      day(start) === day(now)
-        ? start.getHours() >= 17
-          ? 'Tonight'
-          : 'Today'
-        : day(start) === day(tomorrow)
-          ? 'Tomorrow'
-          : start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-    return label + ' · ' + time;
-  }
-  function iconButton(label, icon, action, className = 'icon-button') {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = className + ' lobby-event-icon';
-    button.setAttribute('aria-label', label);
-    button.title = label;
-    button.append(icons.icon(document, icon));
-    button.addEventListener('click', () => void action(button));
-    return button;
-  }
-  function textButton(label, icon, action, className = 'quiet') {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = className;
-    if (icon) button.append(icons.icon(document, icon));
-    button.append(label);
-    button.addEventListener('click', () => void action(button));
-    return button;
-  }
   async function guarded(button, action) {
     if (busy) return;
     busy = true;
@@ -84,178 +61,176 @@ function mount({ request, schedule, join, reopen, wait, changed, artwork, roomIn
       if (button.isConnected) button.disabled = false;
     }
   }
-  /** In a room, the list moves to its panel and shows that room's nights; outside, every night. */
+  /** The list sits in the lobby's panel; in a room it waits behind the header's button. */
   function place(roomId) {
     if (roomId === room) return;
     room = roomId;
-    const home = room ? $('room-upcoming') : $('lobby-event-home');
-    if (section.parentElement !== home) home.append(section);
+    if (nightsPopover.matches(':popover-open')) nightsPopover.hidePopover();
+    if (room) nightsPopover.append(section);
+    else $('nights-panel').prepend(section);
     render();
   }
+  const started = event => Date.parse(event.start) <= Date.now();
+  const when = (event, label = whenLabel) =>
+    started(event) ? (event.active ? 'On now' : 'Starting now') : label(event.start);
+
+  /** The header button says when the next night is: the one to act on, not the one already being watched. */
+  function renderOpenButton(events) {
+    openButton.hidden = !room || !events.length;
+    if (openButton.hidden) return;
+    const next = events.find(
+      event => event.key !== currentNight() && !(event.roomId === room && (event.active || started(event))),
+    );
+    const soon = next && (started(next) || isToday(next.start));
+    const text = !soon
+      ? ''
+      : started(next)
+        ? next.active
+          ? 'Open now'
+          : 'Starting now'
+        : dayLabel(next.start) + ' ' + clockLabel(next.start);
+    const label = $('nights-open-label');
+    // Phones keep the time alone; the day is today's.
+    label.dataset.short = soon && !started(next) ? clockLabel(next.start) : text;
+    if (label.textContent !== text) label.textContent = text;
+    openButton.classList.toggle('nights-open-soon', !!soon);
+    const name = 'Watch nights' + (next ? ': ' + next.title + ', ' + when(next) : '');
+    if (openButton.title !== name) {
+      openButton.title = name;
+      openButton.setAttribute('aria-label', name);
+    }
+  }
+
+  function createRow(entry) {
+    const current = () => latestEvents.get(entry.item.key) || entry.item;
+    const row = document.createElement('div');
+    row.className = 'night-row';
+    const tile = dateTile(document),
+      copy = document.createElement('button'),
+      title = document.createElement('strong'),
+      info = document.createElement('span');
+    copy.type = 'button';
+    copy.className = 'night-copy';
+    info.className = 'night-info';
+    copy.append(title, info);
+    copy.addEventListener(
+      'click',
+      () => void guarded(copy, () => (current().active ? actions.join(current()) : actions.lineup(current()))),
+    );
+    const joinButton = document.createElement('button');
+    joinButton.type = 'button';
+    joinButton.className = 'primary';
+    joinButton.textContent = 'Join';
+    joinButton.addEventListener('click', () => void guarded(joinButton, () => actions.join(current())));
+
+    const menuButton = document.createElement('button'),
+      menu = document.createElement('div');
+    menu.id = 'night-menu-' + entry.item.key;
+    menu.className = 'room-tools-menu night-menu';
+    menu.setAttribute('popover', 'auto');
+    menu.setAttribute('role', 'menu');
+    menuButton.type = 'button';
+    menuButton.className = 'icon-button night-menu-button';
+    menuButton.setAttribute('popovertarget', menu.id);
+    menuButton.setAttribute('aria-haspopup', 'menu');
+    menuButton.setAttribute('aria-expanded', 'false');
+    menuButton.setAttribute('aria-controls', menu.id);
+    menuButton.append(icons.icon(document, 'dots'));
+    uburoomMenu.attach(menuButton, menu, { menu: true, align: 'end' });
+    const item = (label, icon, action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'room-tools-item';
+      button.setAttribute('role', 'menuitem');
+      uburoomControls.content(button, { icon, label, responsive: false });
+      button.addEventListener('click', () => void action());
+      menu.append(button);
+      return button;
+    };
+    const open = item('Open room', 'door', () => guarded(menuButton, () => actions.open(current())));
+    const edit = item('Edit', 'edit', () => schedule({ event: current(), onChange: refresh }));
+    const invite = item('Copy invite', 'copy', () =>
+      guarded(menuButton, async () => {
+        await navigator.clipboard.writeText(current().invite);
+        popover(menuButton, { text: 'Invite link copied', state: 'success' });
+      }),
+    );
+    const cancel = item('Cancel night', 'trash', () => guarded(menuButton, () => cancelNight(current(), menuButton)));
+    cancel.classList.add('night-menu-danger');
+    row.append(tile, copy, joinButton, menuButton, menu);
+    return { el: row, refs: { tile, copy, title, info, joinButton, menuButton, menu, open, edit, invite, cancel } };
+  }
+  async function cancelNight(event, anchor) {
+    const where = event.discord ? ' It is also canceled in Discord.' : '';
+    if (!(await dialogs.confirm('Cancel “' + event.title + '”?' + where, { destructive: true }))) return;
+    popover(anchor, { text: 'Canceling…', state: 'loading' });
+    const result = await request('room.events.command', {
+      roomId: event.roomId,
+      args: { action: 'room.event.cancel', eventKey: event.key },
+    });
+    if (result.status !== 'applied') throw new Error(result.message || 'The event could not be canceled.');
+    await refresh();
+    // The row is gone, and with the last one a room's header button too: what is left of the list says so.
+    const left = room
+      ? [openButton, $('room-tools-btn')]
+      : [scheduleButton, phoneSchedule, $('lobby-events-title'), $('section-tab-room')];
+    popover(left.find(element => element.getClientRects().length) || scheduleButton, {
+      text: result.message,
+      state: 'success',
+    });
+  }
+  const setText = (element, text) => {
+    if (element.textContent !== text) element.textContent = text;
+  };
+  function patchRow({ el: row, item: event, index, refs }) {
+    if (row.dataset.eventKey !== event.key) row.dataset.eventKey = event.key;
+    patchDateTile(refs.tile, event.start, index === 0);
+    setText(refs.title, event.title);
+    const count = event.lineup?.total;
+    const details = [
+      // A room made for the event shares its name; say it once.
+      ...(event.roomName === event.title ? [] : [event.roomName]),
+      ...(count ? [count + (count === 1 ? ' video' : ' videos')] : []),
+    ];
+    if (event.discord?.failed) details.push('Discord refused');
+    else if (event.discord?.ended) details.push('Discord event ended');
+    else if (event.discord?.movePending) details.push('Moving in Discord');
+    else if (event.discord?.pending) details.push('Discord sync pending');
+    else if (event.discord?.kind === 'voice') details.push('Discord voice');
+    if (event.discord && Number.isInteger(event.discord.interested))
+      details.push(event.discord.interested + ' interested');
+    setText(refs.info, [when(event, besideTileLabel), ...details].join(' · '));
+
+    // From a room, going to another night's lounge would leave the film: only an open room offers Join.
+    refs.copy.disabled = !!room;
+    const action = event.active ? 'Join' : 'See lineup';
+    const name = room ? '' : [event.title, when(event), ...details].join(', ') + '. ' + action;
+    if (name) refs.copy.setAttribute('aria-label', name);
+    else refs.copy.removeAttribute('aria-label');
+    refs.joinButton.hidden = !room || !event.active || event.roomId === room;
+    refs.menuButton.setAttribute('aria-label', 'Options for ' + event.title);
+    refs.menuButton.title = 'Options';
+    refs.menuButton.hidden = !event.canManage;
+    refs.open.hidden = event.active;
+    refs.edit.hidden = !event.canEdit;
+    refs.invite.hidden = !event.invite;
+    if (refs.menuButton.hidden && refs.menu.matches(':popover-open')) refs.menu.hidePopover();
+  }
   function render() {
-    // A night whose room is open is that room's one row in the lobby (web/watch/lobby.js),
-    // so it always shows, ahead of nights still to come.
-    const events = (value?.events || [])
-      .filter(event => !room || event.roomId === room)
-      .sort((a, b) => Number(b.active) - Number(a.active));
+    if (!value) return;
+    const events = byStart(value.events || []);
     latestEvents.clear();
     for (const event of events) latestEvents.set(event.key, event);
-    scheduleButton.hidden = !value?.canSchedule;
-    section.hidden = !events.length;
-    const shownEvents = expanded ? events : events.slice(0, SHOWN);
-    uburoomControls.reconcileList(list, shownEvents, {
+    scheduleButton.hidden = phoneSchedule.hidden = !value.canSchedule;
+    empty.hidden = !!events.length;
+    uburoomControls.reconcileList(list, expanded ? events : events.slice(0, SHOWN), {
       key: event => event.key,
-      create(entry) {
-        const current = () => latestEvents.get(entry.item.key) || entry.item;
-        const row = document.createElement('div');
-        row.className = 'saved-room lobby-event';
-        const copy = document.createElement('div'),
-          name = document.createElement('strong'),
-          info = document.createElement('p');
-        const iconEl = icons.icon(document, 'calendar-event');
-        name.append(iconEl);
-        info.className = 'hint';
-        copy.append(name, info);
-        const art = lobbyArt(document, { fetchArtwork: artwork, icon: 'calendar-event' });
-        const main = document.createElement('div');
-        main.className = 'lobby-row-main';
-        main.append(art.element, copy);
-        const actions = document.createElement('div');
-        actions.className = 'room-actions';
-
-        const joinBtn = textButton('Join', 'login', button => guarded(button, () => join(current().roomId)), 'quiet');
-        const openBtn = textButton(
-          'Open room',
-          undefined,
-          button =>
-            guarded(button, () =>
-              reopen(
-                current().roomId,
-                current().qualifiesShowtime ? current().key : undefined,
-                current().qualifiesShowtime ? current().eventVersion : undefined,
-              ),
-            ),
-          'quiet',
-        );
-        // Before the room opens, its lounge shows the night's lineup; hosts stage it there.
-        const lineupBtn = textButton(
-          'Lineup',
-          'list-details',
-          button => guarded(button, () => wait(current().roomId, current().key)),
-          'quiet',
-        );
-        const editBtn = iconButton('Edit event', 'edit', () => schedule({ event: current(), onChange: refresh }));
-        const copyBtn = iconButton('Copy invite', 'copy', button =>
-          guarded(button, async () => {
-            await navigator.clipboard.writeText(current().invite);
-            popover(button, { text: 'Invite link copied', state: 'success' });
-          }),
-        );
-        const cancelBtn = iconButton('Cancel event', 'trash', button =>
-          guarded(button, async () => {
-            const latest = current();
-            const release = button.closest('dialog') ? dialogs.hold(button.closest('dialog')) : () => {};
-            try {
-              const where = latest.discord ? ' It is also canceled in Discord.' : '';
-              if (!(await dialogs.confirm('Cancel “' + latest.title + '”?' + where, { destructive: true }))) return;
-            } finally {
-              release();
-            }
-            popover(button, { text: 'Canceling…', state: 'loading' });
-            const result = await request('room.events.command', {
-              roomId: latest.roomId,
-              args: { action: 'room.event.cancel', eventKey: latest.key },
-            });
-            if (result.status !== 'applied') throw new Error(result.message || 'The event could not be canceled.');
-            await refresh();
-            popover(scheduleButton, { text: result.message, state: 'success' });
-          }),
-        );
-
-        row.append(main, actions);
-        return {
-          el: row,
-          refs: {
-            name,
-            iconEl,
-            title: null,
-            info,
-            actions,
-            art,
-            joinBtn,
-            openBtn,
-            lineupBtn,
-            editBtn,
-            copyBtn,
-            cancelBtn,
-          },
-        };
-      },
-      patch(entry) {
-        const { el: row, item: event, refs } = entry;
-        if (row.dataset.eventKey !== event.key) row.dataset.eventKey = event.key;
-        if (refs.title !== event.title) {
-          refs.title = event.title;
-          refs.name.textContent = event.title;
-          refs.name.prepend(refs.iconEl);
-        }
-        // An open room's night carries the room's own line: what plays and who is there.
-        const live = event.active && !room ? roomInfo?.(event.roomId) : undefined;
-        // A room made for the event shares its name; say it once.
-        const details = [
-          event.live ? 'Starting now' : when(event),
-          ...(room || event.roomName === event.title ? [] : [event.roomName]),
-          ...(live?.title ? [live.title] : []),
-          ...(live ? [live.viewers + ' / ' + (live.maxMembers || 20) + ' people'] : []),
-        ];
-        refs.art.update({ art: live?.art || event.art, coverUrl: event.coverUrl });
-        if (event.discord?.failed) details.push('Discord refused');
-        else if (event.discord?.ended) details.push('Discord event ended');
-        else if (event.discord?.movePending) details.push('Moving in Discord');
-        else if (event.discord?.pending) details.push('Discord sync pending');
-        else if (event.discord?.kind === 'voice') details.push('Discord voice');
-        if (event.discord && Number.isInteger(event.discord.interested))
-          details.push(event.discord.interested + ' interested');
-        const infoText = details.join(' · ');
-        if (refs.info.textContent !== infoText) refs.info.textContent = infoText;
-
-        const btnClass = event.live ? 'primary' : 'quiet';
-        if (refs.joinBtn.className !== btnClass) refs.joinBtn.className = btnClass;
-        if (refs.openBtn.className !== btnClass) refs.openBtn.className = btnClass;
-
-        const wanted = [];
-        // Already here: a night only needs opening when its time has come.
-        if (room) {
-          if (event.canManage && !event.active && event.qualifiesShowtime) wanted.push(refs.openBtn);
-        } else if (event.active) wanted.push(refs.joinBtn);
-        else {
-          if (event.canManage) wanted.push(refs.openBtn);
-          wanted.push(refs.lineupBtn);
-        }
-        if (event.canManage) {
-          if (event.canEdit) wanted.push(refs.editBtn);
-          if (event.invite) wanted.push(refs.copyBtn);
-          wanted.push(refs.cancelBtn);
-        }
-        const sameOrder =
-          refs.actions.children.length === wanted.length &&
-          wanted.every((node, idx) => refs.actions.children[idx] === node);
-        if (!sameOrder) {
-          let cursor = refs.actions.firstChild;
-          for (const node of wanted) {
-            if (node === cursor) cursor = cursor.nextSibling;
-            else refs.actions.insertBefore(node, cursor);
-          }
-          while (cursor) {
-            const next = cursor.nextSibling;
-            cursor.remove();
-            cursor = next;
-          }
-        }
-      },
+      create: createRow,
+      patch: patchRow,
     });
     more.hidden = events.length <= SHOWN;
     more.textContent = expanded ? 'Show fewer' : 'More (' + (events.length - SHOWN) + ')';
+    renderOpenButton(events);
   }
   async function refresh() {
     const ticket = ++generation;
@@ -282,7 +257,7 @@ function mount({ request, schedule, join, reopen, wait, changed, artwork, roomIn
     if (next === Infinity) return;
     timer = setTimeout(
       () => {
-        if (!$('room-lobby').hidden) void refresh();
+        if (room || !$('room-lobby').hidden) void refresh();
       },
       Math.min(Math.max(next - now + 250, 1000), LONGEST_WAIT),
     );
@@ -300,26 +275,9 @@ function mount({ request, schedule, join, reopen, wait, changed, artwork, roomIn
     place,
     refresh,
     hydrate,
-    render: () => value && render(),
+    render,
     canSchedule: () => !!value?.canSchedule,
     events: () => value?.events || [],
   };
 }
-// Shared wording for when an event starts, relative to the viewer's own day.
-function startsLabel(event) {
-  const start = new Date(event.start),
-    now = new Date(),
-    tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  const same = (a, b) => a.toDateString() === b.toDateString();
-  const time = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  if (same(start, now)) return time;
-  return (
-    (same(start, tomorrow)
-      ? 'tomorrow'
-      : start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) +
-    ' · ' +
-    time
-  );
-}
-export { mount, startsLabel };
+export { mount };

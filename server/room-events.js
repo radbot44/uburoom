@@ -14,6 +14,8 @@ const { Events, GuildScheduledEventStatus } = require('discord.js');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const iso = at => new Date(at).toISOString();
 const MAX_UPCOMING = 20;
+// Titles the lobby names for a closed night.
+const LINEUP_TITLES = 3;
 const MAX_SEED = 1;
 const MAX_DRAFT_HOSTS = 10;
 const SNOWFLAKE = { discord: /^\d{17,20}$/, plex: /^\d{1,20}$/ };
@@ -301,6 +303,7 @@ class RoomEvents {
       eventVersion: version(event),
       ...this.coverView(event),
       ...this.artView(event, record, actor),
+      ...this.lineupView(event, record, actor),
       invite: manage ? this.config.publicUrl + '/join/' + record.inviteCode : undefined,
       discord: this.publication(event.discord, pub),
       ...(manage && event.cardTarget ? { cardTarget: event.cardTarget } : {}),
@@ -313,7 +316,22 @@ class RoomEvents {
       ? { cover: 'custom', coverUrl: '/api/watch/events/' + event.id + '/cover?v=' + cover.key.slice(7) }
       : { cover: 'lineup' };
   }
-  // The lobby card's poster: the night's own cover, the uburoom mark while its lineup is a
+  // What the lobby says a night will play: how many titles and the first few. A Mystery keeps its titles,
+  // and an open room's queue is whatever it is playing now, not this night's lineup.
+  lineupView(event, record, actor) {
+    if (this.open(record.id)) return {};
+    const current = this.queue.current(record.id),
+      page = this.queue.list(record.id, { limit: LINEUP_TITLES }),
+      total = page.total + (current ? 1 : 0);
+    if (!total) return {};
+    if (this.watch.roomState.mystery.hides(record, actor, event)) return { lineup: { total } };
+    const titles = [...(current ? [current] : []), ...page.items]
+      .slice(0, LINEUP_TITLES)
+      .map(item => item.grandparentTitle || item.title)
+      .filter((title, index, all) => title && all.indexOf(title) === index);
+    return { lineup: { total, titles } };
+  }
+  // The lobby's artwork: the night's own cover, the uburoom mark while its lineup is a
   // Mystery to this person, or the lineup's first title.
   artView(event, record, actor) {
     if (this.covers.get(event.id)) return {};

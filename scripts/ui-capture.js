@@ -158,7 +158,7 @@ async function captureBrowser(name, out, only) {
       '!document.body.classList.contains("auth-pending") && ' +
         hasText('#identity', 'Demo host') +
         ' && ' +
-        shown('#create') +
+        shown('#lobby-create') +
         ' && transport?.ready',
       'Lobby',
     );

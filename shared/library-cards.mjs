@@ -1,5 +1,6 @@
-/** A library's icon: a folder for local folders, YouTube for YouTube, upload for Uploads. */
+/** A library's icon, or Downloads': a folder for local folders, YouTube for YouTube, upload for Uploads. */
 export function sectionIcon(section) {
+  if (section.source === 'downloads') return 'download';
   if (section.source === 'folder') return 'folder';
   if (section.source === 'uploads') return 'upload';
   if (section.source === 'link') return 'youtube';
@@ -70,4 +71,7 @@ function homeCards(items = []) {
 /** The synchronization test video's card, shown on Libraries home only in Admin mode. */
 const SYNC_CARD = { title: 'Sync test video', icon: 'play', source: { text: 'Admin mode' } };
 
-export { homeCards, SYNC_CARD };
+/** What this browser has downloaded, listed with the libraries: a card on Home and a button beside theirs. */
+const DOWNLOADS_CARD = { title: 'Downloads', icon: 'download', source: { text: 'On this device' } };
+
+export { homeCards, SYNC_CARD, DOWNLOADS_CARD };

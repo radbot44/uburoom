@@ -1,4 +1,4 @@
-/* Watch nights: event scheduler, the lobby Upcoming list and a closed room's lounge. Owned by web/watch-events.js,
+/* Watch nights: event scheduler, the nights list and header button, and a closed room's lounge. Owned by web/watch-events.js,
    web/watch-lobby-events.js and web/watch/lounge.js. */
 @layer components {
   #event-form {
@@ -180,56 +180,203 @@
     min-height: 40px;
     padding: var(--space-10) var(--space-18);
   }
-  /* The list's lobby home is a line of its own under the buttons; in a room the list moves out. */
-  #lobby-event-home {
-    flex-basis: 100%;
-    width: 100%;
+  /* The nights list: in the lobby's panel and, in a room, the header button's popover. */
+  .lobby-events > .watch-panel-header {
+    gap: var(--space-8);
+    margin-bottom: var(--space-4);
   }
-  #lobby-event-home:not(:has(> .lobby-events:not([hidden]))) {
-    display: none;
+  .lobby-events-empty {
+    margin: var(--space-12) 0 0;
+    color: var(--muted);
   }
-  .lobby-events {
-    flex-basis: 100%;
-    width: 100%;
-    text-align: left;
-    margin-top: var(--space-6);
+  .night-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-12);
+    min-height: 56px;
+    padding: var(--space-12) 0;
   }
-  .lobby-events[hidden] {
-    display: none;
+  .night-row + .night-row {
+    border-top: 1px solid var(--border);
   }
-  .lobby-events h2 {
-    margin: 0 0 var(--space-4);
-    font-family: var(--font-body);
-    font-size: var(--font-size-14);
+  .night-date {
+    flex: none;
+    box-sizing: border-box;
+    width: 52px;
+    height: 56px;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    border-radius: var(--radius-10);
+    background: var(--elevated);
+    line-height: 1.15;
+  }
+  .night-date span {
+    color: var(--muted);
+    font-size: var(--font-size-12);
     font-weight: 600;
-    color: var(--chrome-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
-  .lobby-event-list {
-    max-height: none;
-    overflow: visible;
+  .night-date b {
+    font-family: var(--font-heading);
+    font-size: var(--font-size-24);
+    font-weight: 700;
   }
-  .lobby-event strong svg {
-    color: var(--primary);
+  .night-date-next,
+  .night-date-next span {
+    background: var(--secondary);
+    color: var(--on-primary);
   }
-  .lobby-event .lobby-event-icon {
-    width: var(--watch-control-height);
-    height: var(--watch-control-height);
-    min-width: var(--watch-control-height);
+  .night-copy {
+    flex: 1;
+    min-width: 0;
     min-height: var(--watch-control-height);
     padding: 0;
-    display: inline-grid;
-    place-items: center;
+    display: grid;
+    align-content: center;
+    background: none;
+    color: var(--text);
+    text-align: left;
   }
-  .lobby-event .lobby-event-icon svg {
-    margin: 0;
+  .night-copy:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+  .night-copy strong {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .night-copy:not(:disabled):hover strong {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .night-info {
+    color: var(--muted);
+    font-size: var(--font-size-14);
+  }
+  .night-row > .primary {
+    flex: none;
+    padding-block: var(--space-8);
+  }
+  .night-menu-button {
+    flex: none;
+    background: none;
+  }
+  .night-menu-danger {
+    --text: var(--error);
+  }
+  .room-tools-menu .night-menu-danger {
+    color: var(--error);
   }
   .lobby-events-more {
     min-height: var(--watch-control-height);
-    padding: var(--space-4) var(--space-10);
-    font-size: var(--font-size-12);
-    margin-top: var(--space-4);
+    padding: var(--space-4) var(--space-12);
+  }
+  /* Phones only: the stage holds these everywhere else. */
+  .nights-actions {
+    display: none;
+  }
+  body[data-layout='phone'] {
+    .nights-actions:has(> :not([hidden])) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-8);
+      margin-top: var(--space-12);
+    }
+    .nights-actions > button.quiet {
+      gap: var(--space-5);
+      padding-inline: var(--space-4);
+      font-size: var(--font-size-14);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .nights-actions > button.quiet svg {
+      width: 18px;
+      height: 18px;
+    }
+    /* An empty lobby's stage offers the rooms itself, and a lounge is already in its room. */
+    &:has(#room-lobby:is([data-mode='empty'], [data-mode='lounge'])) .nights-actions > :not(#nights-schedule) {
+      display: none;
+    }
+  }
+  .nights-actions > button.quiet {
+    flex: 1 1 auto;
+    gap: var(--space-8);
+  }
+  .nights-open svg,
+  .nights-actions svg,
+  .night-menu-button svg,
+  #lobby-schedule svg,
+  #lounge-browse svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .nights-open {
+    flex: none;
+    gap: var(--space-8);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .nights-open-label:empty {
+    display: none;
+  }
+  .nights-open-soon {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .nights-open-soon svg {
+    color: var(--secondary);
+  }
+  :root:not([data-theme='light']) .nights-open-soon {
+    color: var(--secondary);
+  }
+  @media (max-width: 700px) {
+    .nights-open {
+      padding-inline: var(--space-10);
+    }
+    .nights-open-label:not(:empty) {
+      font-size: 0;
+    }
+    .nights-open-label::after {
+      content: attr(data-short);
+      font-size: var(--font-size-14);
+    }
+  }
+  /* With more buttons in a phone's header the time speaks for itself; the narrowest keep only the calendar. */
+  @media (min-width: 361px) {
+    body[data-layout='phone'] .nights-open-soon:has(~ .identity-group > .server-settings-trigger:not([hidden])) svg {
+      display: none;
+    }
+  }
+  @media (max-width: 360px) {
+    .nights-open .nights-open-label {
+      display: none;
+    }
+  }
+  .nights-popover {
+    position: fixed;
+    inset: auto;
+    left: var(--x);
+    top: var(--y);
+    margin: 0;
+    box-sizing: border-box;
+    width: min(420px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+    padding: var(--space-16) var(--space-20);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-22);
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 8px 30px var(--black-a53);
+  }
+  .nights-popover .watch-panel-heading {
+    font-size: var(--font-size-20);
   }
   /* The scheduler's lineup preview: what the room already holds, then what this night adds. */
   .event-lineup[hidden] {
@@ -270,8 +417,7 @@
   .event-lineup-add {
     border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
   }
-  .event-lineup-badge,
-  .lounge-badge {
+  .event-lineup-badge {
     margin-left: auto;
     flex: none;
     font-size: var(--font-size-12);
@@ -287,34 +433,18 @@
     padding: 0 var(--space-10);
     font-size: var(--font-size-12);
   }
-  /* A closed room's lounge, under the night's title and start in the empty stage. */
-  .lounge {
-    width: min(100%, 520px);
-    margin: 0 auto;
-    text-align: left;
-    padding: var(--space-16);
-  }
-  .lounge[hidden] {
-    display: none;
-  }
-  .lounge-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-8);
-  }
-  .lounge-head h2 {
+  /* A closed room's lineup, where its queue will be. */
+  .lounge > .queue-header {
     margin: 0;
-    font-family: var(--font-body);
-    font-size: var(--font-size-14);
-    font-weight: 600;
-    color: var(--chrome-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
   .lounge-lineup {
-    max-height: 320px;
+    max-height: var(--queue-max-height);
     overflow-y: auto;
+  }
+  .lounge-first {
+    color: var(--accent-text);
+    font-size: var(--font-size-12);
+    font-weight: 600;
   }
   .lounge-item {
     display: flex;
@@ -385,8 +515,7 @@
   .lounge-night-select[hidden],
   .activity-chooser[hidden],
   .lounge-item-actions[hidden],
-  .lounge-item-actions button[hidden],
-  .lounge-badge[hidden] {
+  .lounge-item-actions button[hidden] {
     display: none;
   }
   .lounge-night-select {
@@ -515,14 +644,5 @@
     margin: var(--space-6) 0 0;
     font-size: var(--font-size-12);
     color: var(--warning);
-  }
-  @media (max-width: 620px) {
-    /* Three lobby buttons fit one row only when Schedule collapses to its icon. */
-    .lobby-schedule .lobby-schedule-label {
-      display: none;
-    }
-    #lobby-room-bar #lobby-schedule svg {
-      margin-right: 0;
-    }
   }
 }

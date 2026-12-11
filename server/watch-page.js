@@ -1,7 +1,8 @@
 'use strict';
 
 const { svgMarkup, spriteMarkup } = require('../shared/icons-data.mjs');
-const { homeCards, SYNC_CARD } = require('../shared/library-cards.mjs');
+const { homeCards, SYNC_CARD, DOWNLOADS_CARD } = require('../shared/library-cards.mjs');
+const { lobbyFeature, byStart } = require('../shared/lobby-feature.mjs');
 
 const escapeText = value =>
   String(value ?? '').replace(
@@ -80,6 +81,63 @@ function template(source) {
     },
     toString: () => html,
   };
+}
+
+/**
+ * The lobby as the page will draw it (web/watch/lobby-stage.js, web/watch-lobby-events.js), so nothing moves when
+ * it takes over. Starts are in the viewer's own zone, which only the page knows: their places are left blank.
+ */
+function paintLobby(page, initial) {
+  const rooms = initial.rooms.value.rooms,
+    events = initial.events?.status === 200 ? initial.events.value?.events || [] : [],
+    feature = lobbyFeature({ rooms, events });
+  const line = (id, text) => page.set('id', id, { hidden: !text }).content('id', id, escapeText(text || ''));
+  page
+    .set('id', 'watch-body', { class: 'outside-room idle-player' })
+    .set('id', 'auth-overlay', { hidden: true })
+    .set('id', 'room-lobby', { hidden: false, 'data-mode': feature.room ? 'room' : feature.night ? 'night' : 'empty' })
+    .set('id', 'nights-panel', { hidden: false })
+    .set('id', 'options-panel', { hidden: true })
+    .content('id', 'section-tab-room', svgMarkup('calendar-event') + 'Nights');
+  if (feature.room) {
+    const { room } = feature,
+      viewers = room.viewers || 0;
+    line('lobby-label', 'Open now');
+    line('lobby-title', room.name || room.hostName || 'Room');
+    line(
+      'lobby-detail',
+      (room.recovering ? 'Recovering · ' : '') +
+        (viewers
+          ? (room.title ? 'Watching ' + room.title + ' · ' : '') + viewers + (viewers === 1 ? ' viewer' : ' viewers')
+          : 'Nobody’s here right now'),
+    );
+    page.set('id', 'lobby-join', { hidden: false });
+  } else if (feature.night) {
+    line('lobby-label', 'Next watch night');
+    line('lobby-title', feature.night.title);
+    line('lobby-detail', (feature.night.lineup?.titles || []).join(', ') || '\u00a0');
+    page.set('id', 'lobby-lineup', { hidden: false }).set('id', 'lobby-open', {
+      hidden: !feature.night.canManage || !!feature.night.active,
+    });
+  } else if (initial.me.value.canCreateRooms === false) line('lobby-detail', 'You can join here once a room opens.');
+  if (feature.room || feature.night) page.set('id', 'lobby-create', { class: 'quiet lobby-glass' });
+  if (feature.next) {
+    page.set('id', 'lobby-next', { hidden: false });
+    page.content('id', 'lobby-next-title', escapeText(feature.next.title)).content('id', 'lobby-next-when', '&nbsp;');
+  }
+  if (!events.length) return;
+  const rows = byStart(events)
+    .slice(0, 3)
+    .map(
+      event =>
+        '<div class="night-row"><span class="night-date"><span></span><b></b></span><span class="night-copy"><strong>' +
+        escapeText(event.title) +
+        '</strong><span class="night-info">&nbsp;</span></span></div>',
+    );
+  page
+    .set('id', 'lobby-events-empty', { hidden: true })
+    .content('id', 'lobby-event-list', rows.join(''))
+    .set('id', 'lobby-events-more', { hidden: events.length <= 3 });
 }
 
 // Personalized HTML is sent with no-store. JSON remains inert, and every value
@@ -180,40 +238,13 @@ function watchPage(source, initial, scrollbarStyleNonce) {
             : '',
         );
       });
+      if (initial.config?.downloads?.enabled && !me.guestRoomId)
+        cards.push(homeCard(DOWNLOADS_CARD, 'data-downloads=""'));
       if (lib.testVideo && me.adminMode) cards.push(homeCard(SYNC_CARD, 'data-action="play" data-play="demo"'));
       page.content('id', 'library-content', '<div class="library-landing">' + cards.join('') + '</div>');
     }
     if (initial.lobby) {
-      const rows = initial.rooms.value.rooms
-        .map(room => {
-          const info =
-            (room.title || 'No video selected') + ' · ' + room.viewers + (room.viewers === 1 ? ' viewer' : ' viewers');
-          const action = room.locked
-            ? '<button class="quiet" disabled>Join</button>'
-            : '<a class="quiet" href="/room/' + encodeURIComponent(room.slug || room.id) + '">Join</a>';
-          return (
-            '<div class="saved-room"><div><strong>' +
-            escapeText(room.name || room.hostName) +
-            '</strong><p class="hint">' +
-            escapeText(info) +
-            '</p></div><div class="room-actions">' +
-            action +
-            '</div></div>'
-          );
-        })
-        .join('');
-      page
-        .set('id', 'watch-body', { class: 'outside-room idle-player' })
-        .set('id', 'auth-overlay', { hidden: true })
-        .set('id', 'room-lobby', { hidden: false })
-        .content(
-          'id',
-          'empty-hint',
-          initial.rooms.value.rooms.length
-            ? 'Choose an active room or create your own.'
-            : 'No active rooms. Start one to watch together.',
-        )
-        .content('id', 'lobby-rooms', rows);
+      paintLobby(page, initial);
     } else if (initial.targetRoom?.name) {
       const roomName = escapeText(initial.targetRoom.name);
       const media = initial.targetRoom.media;
@@ -221,8 +252,6 @@ function watchPage(source, initial, scrollbarStyleNonce) {
         .set('id', 'auth-overlay', { hidden: true })
         .content('id', 'options-title', roomName)
         .set('id', 'current-room', { hidden: false })
-        .set('id', 'choose-room', { hidden: true })
-        .set('id', 'create', { hidden: true })
         .set('id', 'close-room', { hidden: false, disabled: true });
       if (media?.title) {
         page

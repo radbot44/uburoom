@@ -1,49 +1,5 @@
-/* Downloads dialog, options dialog, and header trigger. Owned by web/watch/downloads-ui.js. */
+/* Downloads dialog and options dialog. Owned by web/watch/downloads-ui.js. */
 @layer components {
-  .downloads-trigger {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--space-32);
-    height: var(--space-32);
-    padding: 0;
-    border-radius: var(--radius-8);
-    background: transparent;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-  .downloads-trigger[hidden] {
-    display: none;
-  }
-  .downloads-trigger:hover:not(:disabled) {
-    color: var(--text);
-    background: var(--elevated);
-  }
-  .downloads-trigger svg {
-    width: 18px;
-    height: 18px;
-  }
-  .downloads-trigger-badge {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    min-width: 15px;
-    height: 15px;
-    padding: 0 3px;
-    border-radius: 999px;
-    background: var(--primary);
-    color: var(--on-primary, #0b0e14);
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 15px;
-    text-align: center;
-    pointer-events: none;
-  }
-  .downloads-trigger-badge[hidden] {
-    display: none;
-  }
-
   .downloads-storage-bar {
     display: flex;
     align-items: center;

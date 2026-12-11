@@ -2,6 +2,7 @@
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
+import * as uburoomMenu from './watch-menu.js';
 import * as uburoomPopover from './watch-popover.js';
 import { mountRoomSync } from './watch-room-sync.js';
 import { CAPABILITIES, PRESET_NAMES, preset } from '../shared/sync/policy.mjs';
@@ -79,7 +80,7 @@ function mount({
   const controls = uburoomControls;
   const roomSync = mountRoomSync({ request, every, getState });
   $('room-bar').classList.add('watch-control-group');
-  for (const id of ['choose-room', 'create', 'reopen', 'admin-end-room', 'close-room']) {
+  for (const id of ['admin-end-room', 'close-room']) {
     const control = $(id);
     controls.content(control, { label: control.textContent, icon: id === 'close-room' ? 'logout' : undefined });
   }
@@ -545,65 +546,7 @@ function mount({
     }
     uburoomDialogs.open($('break-dialog'), humanCheckButton);
   });
-  function toolsMenuItems() {
-    return toolsMenu ? [...toolsMenu.querySelectorAll('button:not([hidden])')] : [];
-  }
-  function placeToolsMenu() {
-    if (!toolsButton || !toolsMenu) return;
-    const anchor = toolsButton.getBoundingClientRect();
-    const width = parseFloat(getComputedStyle(toolsMenu).width) || 220;
-    const height = toolsMenu.offsetHeight || 220;
-    const x = Math.max(8, Math.min(innerWidth - width - 8, anchor.left));
-    const spaceBelow = innerHeight - anchor.bottom - 8;
-    const spaceAbove = anchor.top - 8;
-    const y =
-      spaceBelow >= height || spaceBelow >= spaceAbove
-        ? Math.min(innerHeight - height - 8, anchor.bottom + 6)
-        : Math.max(8, anchor.top - height - 6);
-    toolsMenu.style.setProperty('--x', x + 'px');
-    toolsMenu.style.setProperty('--y', Math.max(8, y) + 'px');
-  }
-  if (toolsMenu) {
-    toolsMenu.addEventListener('beforetoggle', event => {
-      if (event.newState === 'open') placeToolsMenu();
-    });
-    toolsMenu.addEventListener('toggle', event => {
-      const open = event.newState === 'open';
-      toolsButton?.setAttribute('aria-expanded', String(open));
-      if (!open) return;
-      placeToolsMenu();
-      toolsMenuItems()[0]?.focus();
-    });
-    toolsMenu.addEventListener('keydown', event => {
-      const items = toolsMenuItems();
-      if (!items.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault();
-      const index = items.indexOf(document.activeElement);
-      const nextIndex =
-        event.key === 'Home'
-          ? 0
-          : event.key === 'End'
-            ? items.length - 1
-            : event.key === 'ArrowDown'
-              ? (index + 1) % items.length
-              : index <= 0
-                ? items.length - 1
-                : index - 1;
-      items[nextIndex].focus();
-    });
-    toolsMenu.addEventListener(
-      'click',
-      event => {
-        if (event.target.closest('button') && toolsMenu.matches(':popover-open')) toolsMenu.hidePopover();
-      },
-      true,
-    );
-    document.addEventListener('scroll', () => toolsMenu.matches(':popover-open') && placeToolsMenu(), {
-      capture: true,
-      passive: true,
-    });
-    addEventListener('resize', () => toolsMenu.matches(':popover-open') && toolsMenu.hidePopover());
-  }
+  if (toolsButton && toolsMenu) uburoomMenu.attach(toolsButton, toolsMenu, { menu: true });
   function syncToolsVisibility() {
     if (!toolsButton || !toolsMenu) return;
     const visible = Boolean(getState() && toolsMenu.querySelector('button:not([hidden])'));
@@ -2111,7 +2054,6 @@ function mount({
     ['room-create-back', 'reopen'],
   ])
     if (!$(id).querySelector('svg')) $(id).prepend(uburoomIcons.icon(document, icon));
-  controls.content($('reopen'), { label: 'Reopen room', icon: 'reopen' });
   for (const [id, icon, label] of [
     ['room-settings-open', 'settings', 'Room settings'],
     ['room-settings-refresh', 'refresh', 'Refresh settings'],

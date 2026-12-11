@@ -1,5 +1,5 @@
 // @ts-check
-/* Downloads UI (Phase 4): header button, Downloads list dialog (storage status, progress, pause/resume/cancel,
+/* Downloads UI (Phase 4), opened from Media (web/watch-library.js): Downloads list dialog (storage status, progress, pause/resume/cancel,
  * play/delete), and Download options dialog (first-time folder choice, original vs converted, quality and tracks). */
 import { reconcileList } from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
@@ -26,16 +26,12 @@ function formatSpeed(bps) {
  * @param {{
  *   downloads: ReturnType<typeof import('./downloads.js').createDownloadManager>,
  *   isOffline: () => boolean,
- *   isGuest: () => boolean,
- *   isSignedIn: () => boolean,
  *   playDownload: (record: any) => Promise<void>,
  *   toasts?: any,
  * }} deps
  */
 export function mount(doc, deps) {
   const { downloads } = deps;
-  const trigger = $('downloads-open');
-  const badge = $('downloads-open-badge');
   const listDialog = $('downloads-dialog');
   const storageBar = $('downloads-storage-bar');
   const listContainer = $('downloads-list');
@@ -59,20 +55,6 @@ export function mount(doc, deps) {
     if (!optionsError) return;
     optionsError.textContent = message || '';
     optionsError.hidden = !message;
-  }
-
-  function renderTrigger() {
-    if (!trigger) return;
-    const list = downloads.list();
-    const canSee = (downloads.serverEnabled() && deps.isSignedIn() && !deps.isGuest()) || list.length > 0;
-    trigger.hidden = !canSee;
-    const active = downloads.activeCount();
-    if (badge) {
-      badge.hidden = active <= 0;
-      badge.textContent = active > 0 ? String(active) : '';
-    }
-    trigger.title = active > 0 ? `Downloads (${active} active)` : 'Downloads';
-    trigger.setAttribute('aria-label', trigger.title);
   }
 
   async function renderStorageBar() {
@@ -225,7 +207,6 @@ export function mount(doc, deps) {
   }
 
   function renderList() {
-    renderTrigger();
     if (!listDialog?.open || !listContainer) return;
     void renderStorageBar();
     const list = downloads.list();
@@ -388,7 +369,7 @@ export function mount(doc, deps) {
   function openDownloadsDialog() {
     if (!listDialog) return;
     showListError('');
-    uburoomDialogs.open(listDialog, trigger);
+    uburoomDialogs.open(listDialog);
     renderList();
   }
 
@@ -691,7 +672,6 @@ export function mount(doc, deps) {
     }
   }
 
-  if (trigger) trigger.addEventListener('click', openDownloadsDialog);
   $('downloads-dialog-close')?.addEventListener('click', () => listDialog?.close());
   $('download-options-close')?.addEventListener('click', () => optionsDialog?.close());
   $('download-options-cancel')?.addEventListener('click', () => optionsDialog?.close());
@@ -701,10 +681,8 @@ export function mount(doc, deps) {
   });
 
   downloads.subscribe(() => renderList());
-  renderTrigger();
 
   return {
-    renderTrigger,
     openDownloadsDialog,
     openOptions,
   };

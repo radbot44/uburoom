@@ -74,8 +74,8 @@ export function mount() {
     const emptyStage = document.getElementById('empty-stage');
     toggleInner(emptyStage, useCustom && !!emptyStage && !emptyStage.hidden);
 
-    const lobbyRooms = document.getElementById('lobby-rooms');
-    toggleInner(lobbyRooms, useCustom && !!lobbyRooms && !lobbyRooms.hidden && (!emptyStage || !emptyStage.hidden));
+    const lobby = document.getElementById('room-lobby');
+    toggleInner(document.getElementById('lobby-screen'), useCustom && !!lobby && !lobby.hidden);
 
     const settingsRoster = document.getElementById('room-current-people');
     toggleInner(
@@ -138,7 +138,7 @@ export function mount() {
         attributes: true,
         attributeFilter: ['hidden'],
       });
-    for (const id of ['empty-stage', 'poll-card', 'break-card', 'human-check-prompt']) {
+    for (const id of ['empty-stage', 'room-lobby', 'poll-card', 'break-card', 'human-check-prompt']) {
       const element = document.getElementById(id);
       if (element)
         new MutationObserver(syncInnerScrollbars).observe(element, { attributes: true, attributeFilter: ['hidden'] });

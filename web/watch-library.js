@@ -5,7 +5,7 @@ import { mediaIdentity } from '../shared/room-protocol.mjs';
 import { libraryProgress, libraryProgressKey } from '../shared/library-progress.mjs';
 import { pictureLoader } from './watch-library-pictures.js';
 import { libraryChoices } from './watch-library-choices.js';
-import { combineSections, homeCards, libraryKey, SYNC_CARD } from '../shared/library-cards.mjs';
+import { combineSections, DOWNLOADS_CARD, homeCards, libraryKey, SYNC_CARD } from '../shared/library-cards.mjs';
 import { libraryScroll } from './watch-library-scroll.js';
 import { libraryDetails } from './watch-library-details.js';
 import { libraryShelves } from './watch-library-shelves.js';
@@ -39,6 +39,8 @@ function mount(
     hasDownload = () => false,
     downloadStatus = () => undefined,
     openDownload,
+    downloadsStatus = () => ({ shown: false, active: 0, ready: 0 }),
+    openDownloads,
     playOffline,
     scheduleItem,
     canSchedule = () => false,
@@ -111,7 +113,8 @@ function mount(
     headerRight,
     node,
     button,
-    onChoose: library => void chooseLibrary(library, screen?.tab),
+    onChoose: library =>
+      library.source === 'downloads' ? openDownloads?.() : void chooseLibrary(library, screen?.tab),
   });
   const tools = node('div', host, undefined, 'library-tools');
   const row = node('div', tools, undefined, 'library-toolbar watch-toolbar');
@@ -757,6 +760,11 @@ function mount(
     return b;
   }
   function refreshDownloads() {
+    if (screen && catalog) {
+      const { shown, active } = downloadsStatus();
+      if (screen.kind === 'home') syncDownloadsCard();
+      else if (downloadsShown !== shown + ':' + active) renderChoices();
+    }
     const root = host.closest('#library-panel') || host;
     for (const b of root.querySelectorAll('[data-play]')) {
       const downloaded = Boolean(hasDownload({ serverId: b.dataset.serverId, id: b.dataset.play }));
@@ -1129,6 +1137,14 @@ function mount(
       }
     }
   }
+  // Downloads sits with the libraries but opens its own window; its button says while something is under way.
+  let downloadsShown;
+  function renderChoices() {
+    const { shown, active } = downloadsStatus();
+    downloadsShown = shown + ':' + active;
+    const downloads = { id: 'downloads', source: 'downloads', title: 'Downloads' + (active ? ' · ' + active : '') };
+    choices.render(shown ? [...sections, downloads] : sections, screen.library, screen.kind !== 'home');
+  }
   function renderTools() {
     if (!screen) return;
     navigationControls.forEach(n => {
@@ -1140,7 +1156,7 @@ function mount(
     previous.title = previous.disabled ? 'No earlier Media page.' : 'Back';
     next.title = next.disabled ? 'No later Media page.' : 'Forward';
     home.title = home.disabled ? 'Already at Libraries home.' : 'Libraries home';
-    choices.render(sections, screen.library, screen.kind !== 'home');
+    renderChoices();
     const details = screen.kind === 'details',
       atHome = screen.kind === 'home',
       homeSearching = atHome && Boolean(screen.q),
@@ -1225,6 +1241,8 @@ function mount(
     }
     row.hidden = details || (atHome && !showHomeBar && !homeSearching);
     toolControls.hidden = atHome && !homeSearching;
+    // Home has no library buttons, so phones give its search their place (web/styles/library.css).
+    host.closest('#library-panel')?.classList.toggle('library-at-home', atHome && !tools.hidden);
     const hasLinkPreview = Boolean(linkResults.childElementCount || linkStatus.textContent);
     linkBar.hidden = !hasLinkPreview || (!isLinkSection && !isCombinedUploads);
     sortWrap.hidden = isLinkSection;
@@ -1374,6 +1392,7 @@ function mount(
         };
       }
     }
+    syncDownloadsCard();
     if (testVideo && isAdmin()) {
       const { open } = homeCard(SYNC_CARD);
       open.dataset.action = 'play';
@@ -1383,6 +1402,28 @@ function mount(
     syncHomeUploadButtons();
     // The rows above are fetched last: the library cards never wait on, or fail with, them.
     loadShelves();
+  }
+  /** The Downloads card after the libraries: added, removed or brought up to date in place. */
+  function syncDownloadsCard() {
+    let open = landing.querySelector('[data-downloads]');
+    const { shown, active, ready } = downloadsStatus();
+    if (!shown || screen?.kind !== 'home' || screen.q) {
+      open?.closest('.library-home-item').remove();
+      return;
+    }
+    if (!open) {
+      const card = homeCard(DOWNLOADS_CARD);
+      open = card.open;
+      open.dataset.downloads = '';
+      open.setAttribute('aria-haspopup', 'dialog');
+      open.onclick = () => openDownloads?.();
+      landing.querySelector('[data-play="demo"]')?.closest('.library-home-item').before(card.item);
+    }
+    const text = active ? active + ' downloading' : ready ? ready + ' on this device' : DOWNLOADS_CARD.source.text;
+    const line = open.querySelector('.library-home-source > span');
+    if (line.textContent !== text) line.textContent = text;
+    const label = DOWNLOADS_CARD.title + ', ' + text;
+    if (open.getAttribute('aria-label') !== label) open.setAttribute('aria-label', label);
   }
   /** A card's frame and its main button: the icon at the top, the name and server at the bottom. */
   function homeCard(card) {
@@ -2272,7 +2313,11 @@ function mount(
         renderResults();
         saveVisit();
       } catch (error) {
-        if (version === generation && error.name !== 'AbortError') signalError(error.message, () => void start());
+        if (version !== generation || error.name === 'AbortError') return;
+        signalError(error.message, () => void start());
+        // Saved films need no library, least of all when there is no connection to read one.
+        syncDownloadsCard();
+        landing.hidden = !landing.querySelector('[data-downloads]');
       }
     }
     await start();

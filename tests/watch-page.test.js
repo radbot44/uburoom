@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { watchPage } = require('../server/watch-page');
+const { lobbyFeature } = require('../shared/lobby-feature.mjs');
 const template = fs.readFileSync(path.join(__dirname, '../web/watch.html'), 'utf8');
 
 function tag(html, value, attribute = 'id') {
@@ -27,7 +28,10 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   const html = watchPage(template, initial, 'testNonce1234==');
   assert.ok(html.includes('&lt;/script&gt;&lt;img src=x onerror=&quot;attack()&quot;&gt; &amp; room'));
   assert.ok(!html.includes(name));
-  assert.ok(html.includes('href="/room/room"'));
+  assert.equal(attr(html, 'room-lobby', 'data-mode'), 'room', 'an open room leads the lobby');
+  assert.equal(attr(html, 'lobby-join', 'hidden'), undefined);
+  assert.equal(attr(html, 'nights-panel', 'hidden'), undefined);
+  assert.equal(attr(html, 'options-panel', 'hidden'), true, 'Watch nights takes the Room panel’s place');
   assert.equal(attr(html, 'room-lobby', 'hidden'), undefined);
   assert.equal(attr(html, 'auth-overlay', 'hidden'), true);
   const data = JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(html)[1]);
@@ -56,4 +60,65 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
     () => watchPage(template.replace('id="reopen"', 'id="reopen-drifted"'), initial),
     /watch\.html template target missing/,
   );
+});
+
+test('the lobby paints its watch nights escaped, without times only the viewer’s zone can give', () => {
+  const start = new Date(Date.now() + 3600000).toISOString();
+  const html = watchPage(template, {
+    config: {},
+    me: { status: 200, value: { canCreateRooms: false } },
+    rooms: { status: 200, value: { rooms: [] } },
+    events: {
+      status: 200,
+      value: {
+        events: [
+          { key: 'late', roomId: 'b', title: 'Later', start: new Date(Date.now() + 7200000).toISOString() },
+          { key: 'next', roomId: 'a', title: '<b>Next</b>', start, lineup: { total: 2, titles: ['One & Two'] } },
+        ],
+      },
+    },
+    lobby: true,
+  });
+  assert.equal(attr(html, 'room-lobby', 'data-mode'), 'night');
+  assert.match(html, /<h1 id="lobby-title"[^>]*>&lt;b&gt;Next&lt;\/b&gt;<\/h1>/);
+  assert.match(html, /id="lobby-detail"[^>]*>One &amp; Two</);
+  assert.match(html, /id="lobby-next-title"[^>]*>Later</);
+  assert.equal(html.match(/class="night-row"/g).length, 2);
+  assert.equal(attr(html, 'lobby-create', 'hidden'), true, 'no way to create a room is painted for someone who can’t');
+});
+
+test('the lobby features an open room before the next night, and never announces a night already showing', () => {
+  const now = Date.parse('2026-12-11T20:00:00Z'),
+    at = minutes => new Date(now + minutes * 60000).toISOString();
+  const quiet = { id: 'quiet', viewers: 1 },
+    busy = { id: 'busy', viewers: 4 },
+    locked = { id: 'locked', viewers: 9, locked: true };
+  const tonight = { key: 'tonight', roomId: 'quiet', start: at(30) },
+    later = { key: 'later', roomId: 'closed', start: at(3000) };
+  const feature = input => lobbyFeature({ now, ...input });
+
+  assert.deepEqual(feature({}), { room: undefined, night: undefined, next: undefined, others: 0 });
+  const nights = feature({ events: [later, tonight] });
+  assert.equal(nights.night, tonight);
+  assert.equal(nights.next, later);
+
+  const open = feature({ rooms: [locked, quiet, busy], events: [later, tonight] });
+  assert.equal(open.room, busy, 'the most viewers, among rooms this person can join');
+  assert.equal(open.night, undefined);
+  assert.equal(open.next, tonight);
+  assert.equal(open.others, 2);
+
+  // Its night has begun: that room leads however few are in it, and its night is not also "next".
+  const showing = { ...tonight, start: at(-5), active: true };
+  const on = feature({ rooms: [busy, quiet], events: [showing, later] });
+  assert.equal(on.room, quiet);
+  assert.equal(on.next, later);
+  // An always-open room's future night doesn't count as showing.
+  assert.equal(feature({ rooms: [busy, quiet], events: [{ ...tonight, active: true }] }).room, busy);
+
+  // Out of the default room, it leads even when it is empty or missing from the list.
+  assert.equal(feature({ rooms: [busy, quiet], home: 'quiet' }).room, quiet);
+  const missing = feature({ rooms: [busy], home: 'home' });
+  assert.equal(missing.room.id, 'home');
+  assert.equal(missing.others, 1);
 });

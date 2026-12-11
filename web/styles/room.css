@@ -31,10 +31,6 @@
       grid-template-columns: minmax(0, 1fr);
     }
   }
-  .room-lobby .room-bar {
-    justify-content: center;
-    margin: 0;
-  }
   .theater:not(.immersive) .options-panel .personal-sync {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -72,14 +68,7 @@
     width: 100%;
     margin: 0 0 var(--space-16);
   }
-  .empty-stage .room-bar {
-    flex-wrap: wrap;
-  }
-  .lobby-event .room-actions {
-    align-items: center;
-    gap: var(--space-6);
-  }
-  :is(#lobby-reopen, #lobby-schedule, #lobby-create, #room-chooser-new, #room-create-back) > svg,
+  :is(#room-chooser-new, #room-create-back) > svg,
   .room-actions button:not(.icon-button) > svg,
   #room-settings-delete > svg {
     width: 19px;
@@ -102,9 +91,6 @@
     gap: var(--space-8);
     margin: var(--space-16) 0 0;
     width: 100%;
-  }
-  .outside-room .options-content > .current-room-bar {
-    justify-content: flex-end;
   }
   #close-room {
     margin-inline-start: auto;

@@ -1,5 +1,6 @@
 import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
+import { whenLabel } from './night-time.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -50,24 +51,7 @@ export function mount(deps) {
     selectedNightKey = startSelect.value;
   });
 
-  // This night as its row reads it, in the viewer's own day.
-  function when(night, now = Date.now()) {
-    const start = new Date(night.start);
-    if (start.getTime() <= now) return 'Now';
-    const today = new Date(now),
-      tomorrow = new Date(now);
-    tomorrow.setDate(today.getDate() + 1);
-    const time = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    const day =
-      start.toDateString() === today.toDateString()
-        ? start.getHours() >= 17
-          ? 'Tonight'
-          : 'Today'
-        : start.toDateString() === tomorrow.toDateString()
-          ? 'Tomorrow'
-          : start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-    return day + ' · ' + time;
-  }
+  const when = night => (Date.parse(night.start) <= Date.now() ? 'Now' : whenLabel(night.start));
   function minutes(total) {
     const hours = Math.floor(total / 60),
       rest = total % 60;

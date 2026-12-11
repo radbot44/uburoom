@@ -89,7 +89,6 @@ export function mount(doc, deps) {
     document.body.classList.remove('auth-pending');
     $('identity-name').textContent = owner.name;
     $('create').hidden = true;
-    $('choose-room').hidden = true;
     $('empty-title').textContent = 'Rooms need a connection';
     $('empty-hint').textContent = '';
     $('library-panel').hidden = false;
@@ -97,7 +96,6 @@ export function mount(doc, deps) {
     await deps.library.setCatalog(owner.account);
     deps.library.setOffline(true);
     deps.library.refreshDownloads?.();
-    deps.downloadsUI?.renderTrigger?.();
   }
 
   return { startOffline };

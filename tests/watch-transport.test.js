@@ -98,7 +98,7 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
       Hls: {},
       diagnostics: { record() {} },
       roomUI: { render() {} },
-      library: { refreshShelves() {}, refreshAdmin() {} },
+      library: { refreshShelves() {}, refreshAdmin() {}, refreshDownloads() {} },
       offlineCatalog: { state: { offline: false }, reachable() {}, forget: async () => {} },
       time: { clock: { begin: () => ({ sent: 0 }), add() {}, read: () => ({}) }, observation: { update: () => 1 } },
       applyState: next => applied.resolve(next),

@@ -113,6 +113,41 @@
   .outside-room .empty-stage h1 {
     display: block;
   }
+  /* The lobby stands in for the empty stage, and its one player button moves to the top corner. */
+  .room-lobby:not([hidden]) + .empty-stage,
+  :is(.room-lobby, .nights-panel, .night-row, .lounge, .nights-open)[hidden],
+  :is(.room-lobby, .night-row, .lobby-events, .nights-actions, .lounge) [hidden] {
+    display: none;
+  }
+  .stage:has(> .room-lobby:not([hidden])) > .transport {
+    inset: var(--space-16) var(--space-12) auto auto;
+    padding: 0;
+    background: none;
+  }
+  body[data-layout='phone'] .stage:has(> .room-lobby:not([hidden])) > .transport {
+    top: var(--space-8);
+  }
+  .server-settings-trigger[hidden] {
+    display: none;
+  }
+  /* Fullscreen and Activity reach Watch nights, the library and the account from the menu. */
+  .immersive .stage:has(> .room-lobby:not([hidden])) {
+    > .title-bar {
+      display: flex;
+      left: auto;
+      padding: var(--space-16) var(--space-16) 0 0;
+      background: none;
+    }
+    .media-heading {
+      display: none;
+    }
+    > .transport {
+      right: calc(var(--space-16) + 108px);
+    }
+    .lobby-top {
+      padding-right: 180px;
+    }
+  }
   .empty-symbol .empty-oomark circle {
     stroke: var(--text);
     fill: none;
@@ -281,7 +316,7 @@
       .library-home-collections,
       .library-tile,
       .saved-room,
-      .lobby-event,
+      .night-row,
       .queue-entry,
       .queue-history-entry,
       .queue-now-playing,

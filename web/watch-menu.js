@@ -1,0 +1,74 @@
+/* Native popovers placed beside the button that opens them: action menus and the header's Watch nights list. */
+
+/**
+ * Keeps `popover` beside `button`, inside the viewport, while it is open.
+ * @param {HTMLElement} button its popovertarget is the popover
+ * @param {HTMLElement} popover
+ * @param {{menu?: boolean, align?: 'start'|'end'}} [options] `menu` adds arrow keys between its buttons,
+ *   focuses the first on opening and closes it once one is used
+ */
+export function attach(button, popover, { menu = false, align = 'start' } = {}) {
+  const view = popover.ownerDocument.defaultView;
+  const isOpen = () => popover.matches(':popover-open');
+  const items = () => [...popover.querySelectorAll('button:not([hidden])')];
+  function place() {
+    const anchor = button.getBoundingClientRect(),
+      width = popover.offsetWidth || parseFloat(view.getComputedStyle(popover).width) || 220,
+      height = popover.offsetHeight || 220;
+    const left = align === 'end' ? anchor.right - width : anchor.left;
+    const below = view.innerHeight - anchor.bottom - 8,
+      above = anchor.top - 8;
+    const top =
+      below >= height || below >= above
+        ? Math.min(view.innerHeight - height - 8, anchor.bottom + 6)
+        : anchor.top - height - 6;
+    popover.style.setProperty('--x', Math.max(8, Math.min(view.innerWidth - width - 8, left)) + 'px');
+    popover.style.setProperty('--y', Math.max(8, top) + 'px');
+  }
+  // Only an open one follows the page, so a list of rows does not leave listeners behind.
+  let following;
+  function follow(open) {
+    following?.abort();
+    following = open ? new AbortController() : undefined;
+    if (!following) return;
+    const { signal } = following;
+    // One removed with its row closes without saying so.
+    view.document.addEventListener('scroll', () => (isOpen() ? place() : follow(false)), {
+      capture: true,
+      passive: true,
+      signal,
+    });
+    view.addEventListener('resize', () => (isOpen() ? popover.hidePopover() : follow(false)), { signal });
+  }
+  const close = () => isOpen() && popover.hidePopover();
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') place();
+  });
+  popover.addEventListener('toggle', event => {
+    const open = event.newState === 'open';
+    button.setAttribute('aria-expanded', String(open));
+    follow(open);
+    if (!open) return;
+    place();
+    if (menu) items()[0]?.focus();
+  });
+  if (!menu) return;
+  popover.addEventListener('keydown', event => {
+    const list = items();
+    if (!list.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = list.indexOf(popover.ownerDocument.activeElement);
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? list.length - 1
+          : event.key === 'ArrowDown'
+            ? (index + 1) % list.length
+            : index <= 0
+              ? list.length - 1
+              : index - 1;
+    list[next].focus();
+  });
+  popover.addEventListener('click', event => event.target.closest('button') && close(), true);
+}

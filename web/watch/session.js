@@ -152,7 +152,7 @@ export function mount(host, deps) {
     }
     $('open-browser').hidden = !deps.activity || store.identity.config.access?.publicWeb === false;
     if (typeof deps.updateAccountButton === 'function') deps.updateAccountButton();
-    deps.downloadsUI?.renderTrigger?.();
+    deps.library.refreshDownloads();
     deps.roomUI.render();
     deps.library.refreshShelves();
     deps.library.refreshAdmin();
@@ -674,7 +674,9 @@ export function mount(host, deps) {
           });
           // A removed guest has nowhere else to go; their sign-in ends with the room.
           if (store.identity.me?.guestRoomId) {
+            store.lobby.guestEnded = true;
             deps.unavailable('', 'kicked');
+            deps.placeRoomBar();
             deps.guestRoomClosed();
             $('empty-title').textContent = 'You were removed from the room';
             $('empty-hint').textContent = '';

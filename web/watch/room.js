@@ -39,15 +39,10 @@ export function mount(host, deps) {
     $('rooms').hidden = true;
     $('refresh').hidden = true;
     $('room-bar').hidden = !store.identity.me && $('auth-overlay').hidden;
-    $('choose-room').hidden =
-      inRoom ||
-      !!store.identity.me?.guestRoomId ||
-      (store.identity.me?.canCreateRooms === false && store.lobby.knownRooms.length < 2);
     $('create').hidden = inRoom || store.identity.me?.canCreateRooms === false;
     $('close-room').hidden = !inRoom;
     // Painted while the page enters a room, and usable once it has.
     $('close-room').disabled = !store.room.selected;
-    $('empty-rejoin').hidden = inRoom || !store.lobby.outside;
     for (const id of ['lobby-create', 'room-chooser-new']) $(id).hidden = store.identity.me?.canCreateRooms === false;
     if (store.identity.me?.guestRoomId) $('lobby-reopen').hidden = true;
     if ($('options-title'))
@@ -92,8 +87,10 @@ export function mount(host, deps) {
     deps.nightStrip.render();
     deps.roomUploadsUI?.syncRoomState?.(store.room.state);
     deps.library?.refreshSuggestions?.();
-    for (const id of ['options-panel', 'queue-panel', 'library-panel']) $(id).inert = !store.identity.me;
-    $('options-panel').hidden = !store.identity.me && $('auth-overlay').hidden;
+    for (const id of ['nights-panel', 'options-panel', 'queue-panel', 'library-panel'])
+      $(id).inert = !store.identity.me;
+    $('options-panel').hidden = !$('room-lobby').hidden || (!store.identity.me && $('auth-overlay').hidden);
+    deps.lobbyEvents.render();
     if ($('watch-settings')) {
       $('watch-settings').hidden = !store.room.state || !store.room.state.canManage;
       $('watch-settings').inert = !store.room.state;

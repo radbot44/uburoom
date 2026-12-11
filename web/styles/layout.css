@@ -8,21 +8,6 @@
     grid-area: 1/1;
     display: block;
   }
-  @media (max-width: 700px) {
-    .account {
-      flex-wrap: wrap;
-      gap: var(--space-8);
-    }
-    .account .account-actions {
-      flex: 1;
-    }
-  }
-  @media (max-width: 500px) {
-    .account > .account-actions {
-      flex: 1 1 100%;
-      flex-wrap: nowrap;
-    }
-  }
   .brand {
     display: block;
     width: 164px;
@@ -32,6 +17,26 @@
   }
   .account {
     margin-bottom: var(--space-22);
+  }
+  /* A phone's header is one row: the name in the account button gives way first. */
+  body[data-layout='phone'] {
+    .account {
+      gap: var(--space-8);
+      margin-bottom: var(--space-8);
+    }
+    .account .brand {
+      width: 104px;
+    }
+    .account-actions {
+      flex: 1;
+      gap: var(--space-4);
+    }
+    main > .account {
+      margin-top: 0;
+    }
+    main > .account > .account-actions {
+      flex-wrap: nowrap;
+    }
   }
   .account-actions {
     color: var(--muted);
@@ -110,9 +115,6 @@
     }
   }
   @media (max-width: 700px) {
-    .account {
-      margin-bottom: var(--space-14);
-    }
     .brand {
       width: 130px;
       height: auto;
@@ -199,7 +201,7 @@
   }
   [data-layout='phone'] .app {
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-16);
+    gap: var(--space-8);
   }
   [data-layout='phone']:not(.immersive) :is(.screen-column, .room-column) {
     display: contents;
@@ -217,7 +219,7 @@
     width: 100%;
     min-width: 0;
     margin: 0;
-    padding: var(--space-20);
+    padding: var(--space-16);
     position: relative;
     top: auto;
   }
@@ -377,6 +379,7 @@
     padding-top: 0;
   }
   .options-panel > .watch-panel-header,
+  .nights-panel > .lobby-events > .watch-panel-header,
   .queue-content > .queue-header {
     height: auto;
     min-height: 80px;
@@ -390,6 +393,31 @@
     padding: var(--space-20) 0 var(--space-12);
     margin: 0;
     box-sizing: border-box;
+  }
+  /* On phones the tab already names the panel. A room's own name stays, without the icon. */
+  body[data-layout='phone'] {
+    .section-tabs {
+      padding: var(--space-4);
+    }
+    .section-tabs button {
+      min-height: var(--watch-control-height);
+      padding: var(--space-4) var(--space-8);
+    }
+    :is(.nights-panel > .lobby-events > .watch-panel-header, .queue-heading, .library-heading),
+    .options-panel > .watch-panel-header .watch-panel-symbol {
+      display: none;
+    }
+    .nights-panel {
+      padding-top: var(--space-4);
+    }
+    .options-panel > .watch-panel-header,
+    .queue-content > .queue-header {
+      min-height: 0;
+      padding: var(--space-12) 0 var(--space-8);
+    }
+    .library-panel > .library-header {
+      padding: var(--space-12) 0;
+    }
   }
   .options-content {
     margin-top: 0;

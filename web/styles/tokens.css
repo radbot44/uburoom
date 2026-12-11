@@ -165,7 +165,6 @@
     --watch-switch-small-width: 28px;
     --watch-switch-small-height: 16px;
     --watch-switch-small-knob: 12px;
-    --identity-phone-max: 200px;
     /* Queue list: fallbacks until a row can be measured (four and a half rows; never below one and a half). */
     --queue-min-height: 188px;
     --queue-max-height: 572px;

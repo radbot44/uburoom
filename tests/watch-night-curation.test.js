@@ -219,6 +219,10 @@ test('a closed room’s lounge shows a Mystery night’s lineup as one summary t
       mystery: true,
     }),
   );
+  // The lobby names a closed night's titles to its curators only.
+  const listed = actor => events.projection(actor).events.find(event => event.key === key).lineup;
+  assert.deepEqual(listed(f.viewer), { total: 2 });
+  assert.deepEqual(listed(f.host), { total: 2, titles: ['Movie 101', 'Movie 103'] });
   const guest = events.staged(f.roomId, f.viewer);
   assert.deepEqual(guest.lineup.items, []);
   assert.deepEqual(guest.lineup.mystery, { count: 2, runtime: 150 });

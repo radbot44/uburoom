@@ -37,6 +37,7 @@ import * as roomResync from './watch/room-resync.js';
 import * as recovery from './watch/recovery.js';
 import * as transportBar from './watch/transport-bar.js';
 import * as lobby from './watch/lobby.js';
+import * as lobbyStage from './watch/lobby-stage.js';
 import * as lounge from './watch/lounge.js';
 import * as nightStrip from './watch/night-strip.js';
 import * as account from './watch/account.js';
@@ -308,31 +309,41 @@ const roomEvents = uburoomEvents.mount({
   },
 });
 deps.roomEvents = roomEvents;
+// What a watch night's row, the lobby's stage and the header's list can do with a night.
+deps.nightActions = {
+  async join(event) {
+    if (store.lobby.outside && event.roomId === store.identity.me?.defaultRoomId) return deps.rejoinHome();
+    await deps.selectRoom(event.roomId);
+    if (!store.room.state || store.room.selected !== event.roomId) throw new Error('Room unavailable');
+  },
+  // A closed room's lounge shows the night's lineup; hosts stage it there.
+  async lineup(event) {
+    if (
+      !(await deps.lounge.enter(event.roomId, { eventKey: event.key })) &&
+      !store.room.selected &&
+      !store.lobby.lounge
+    )
+      throw new Error('That watch night isn’t available. Try again.');
+  },
+  // Opening from a night opens the room for that night (its Mystery applies while it is live).
+  async open(event) {
+    const args = event.qualifiesShowtime
+      ? { eventKey: event.key, ...(event.eventVersion ? { eventVersion: event.eventVersion } : {}) }
+      : {};
+    const opened = await deps.call('room.reopen', { roomId: event.roomId, args }, { timeoutMs: 35000 });
+    await deps.selectRoom(opened.id);
+    if (!store.room.state) throw new Error('Room unavailable');
+  },
+};
 const lobbyEvents = uburoomLobbyEvents.mount({
   request: (...args) => deps.call(...args),
-  artwork: fetchArtwork,
-  roomInfo: id => store.lobby.knownRooms?.find(room => room.id === id),
   schedule: options => roomEvents.open(options),
-  join: async id => {
-    await deps.selectRoom(id);
-    if (!store.room.state || store.room.selected !== id) throw new Error('Room unavailable');
-  },
+  actions: deps.nightActions,
+  currentNight: () => store.room.state?.night?.key,
   changed: () => {
     renderScheduleButton();
     deps.lounge.resolve();
-    // An open room's row moves into its night's card and back.
-    if (store.lobby.knownRooms && !$('room-lobby').hidden)
-      deps.renderRoomChoices?.(store.lobby.knownRooms, $('lobby-rooms'));
-  },
-  wait: (roomId, eventKey) => deps.lounge.enter(roomId, { eventKey }),
-  // Opening from a night's card opens the room for that night (its Mystery applies while it is live).
-  reopen: async (id, eventKey, eventVersion) => {
-    const reopenArgs = {};
-    if (eventKey) reopenArgs.eventKey = eventKey;
-    if (eventVersion) reopenArgs.eventVersion = eventVersion;
-    const opened = await deps.call('room.reopen', { roomId: id, args: reopenArgs }, { timeoutMs: 35000 });
-    await deps.selectRoom(opened.id);
-    if (!store.room.state) throw new Error('Room unavailable');
+    deps.lobbyStage.render();
   },
 });
 deps.lobbyEvents = lobbyEvents;
@@ -519,6 +530,17 @@ const library = uburoomLibrary.mount($('library-content'), {
       void deps.downloadsUI?.openOptions(item, trigger);
     }
   },
+  // Listed wherever downloading is offered, and anywhere something is already saved.
+  downloadsStatus: () => {
+    const me = store.identity.me || store.identity.pageBootstrap?.me?.value,
+      saved = downloads.list();
+    return {
+      shown: saved.length > 0 || (downloads.serverEnabled() && !!me?.account && !me.guestRoomId),
+      active: downloads.activeCount(),
+      ready: saved.filter(record => record.status === 'ready').length,
+    };
+  },
+  openDownloads: () => deps.downloadsUI?.openDownloadsDialog(),
   playOffline: async item => {
     const rec = item?.id ? downloads.readyFor(item.serverId || '', item.id) : undefined;
     if (!rec) return;
@@ -593,7 +615,8 @@ Object.assign(deps, recovery.mount($('stage'), deps));
 Object.assign(deps, room.mount(document, deps));
 Object.assign(deps, commands.mount(document, deps));
 Object.assign(deps, roomResync.mount(document, deps));
-Object.assign(deps, lobby.mount($('room-lobby'), deps));
+Object.assign(deps, lobbyStage.mount($('room-lobby'), deps));
+Object.assign(deps, lobby.mount(document, deps));
 Object.assign(deps, lounge.mount($('lounge'), deps));
 Object.assign(deps, nightStrip.mount(deps));
 Object.assign(deps, offline.mount(document, deps));
@@ -601,8 +624,6 @@ deps.offlinePlayer = offlinePlayerModule.mount(document, deps);
 deps.downloadsUI = downloadsUIModule.mount(document, {
   downloads,
   isOffline: () => offlineCatalog.state.offline,
-  isGuest: () => Boolean(store.identity.me?.guestRoomId),
-  isSignedIn: () => Boolean(store.identity.me),
   playDownload: async rec => {
     if (offlineCatalog.state.offline || !store.room.selected) {
       await deps.offlinePlayer.playRecord(rec);

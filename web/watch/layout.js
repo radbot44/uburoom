@@ -8,6 +8,7 @@ import { store } from './store.js';
 export function mount(host, deps) {
   // Move the actual shells so their controls, state and listeners stay shared.
   const sections = [
+    // In the lobby and the lounge, Watch nights stands where the Room panel will be.
     ['room', 'Room', 'options-panel'],
     ['queue', 'Queue', 'queue-panel'],
     ['media', 'Media', 'library-panel'],
@@ -48,13 +49,22 @@ export function mount(host, deps) {
   function updateSectionTabs() {
     const mobile = store.player.layout === 'phone';
     if (!mobileSection && mobile && store.identity.me)
-      mobileSection = store.room.state?.durable || store.identity.directRoomEntry ? 'room' : 'media';
+      mobileSection = store.room.state && !store.room.state.durable ? 'media' : 'room';
     if (mobileSection === 'queue' && store.room.state && !store.room.state.durable) mobileSection = 'media';
     sectionTabs.hidden = !mobile;
+    const nights = !$('nights-panel').hidden;
     for (const [key, , id] of sections) {
-      const panel = $(id),
+      const panel = $(key === 'room' && nights ? 'nights-panel' : id),
         tab = $('section-tab-' + key),
         active = key === (mobileSection || 'media');
+      if (key === 'room' && tab.dataset.nights !== String(nights)) {
+        tab.dataset.nights = String(nights);
+        tab.setAttribute('aria-controls', panel.id);
+        tab.replaceChildren(
+          uburoomIcons.icon(document, nights ? 'calendar-event' : 'armchair-2'),
+          nights ? 'Nights' : 'Room',
+        );
+      }
       tab.disabled = key === 'queue' && !!store.room.state && !store.room.state.durable;
       tab.setAttribute('aria-selected', String(active));
       tab.tabIndex = active ? 0 : -1;
@@ -80,6 +90,7 @@ export function mount(host, deps) {
   const shells = [
     'account',
     'section-tabs',
+    'nights-panel',
     'options-panel',
     'queue-panel',
     'library-panel',
@@ -157,17 +168,20 @@ export function mount(host, deps) {
     updateSectionTabs();
     updateViewingLayout();
   }
+  /** Shows the lobby (or the lounge) on the stage and Watch nights beside it, or the room and its panel. */
   function placeRoomBar() {
     $('room-bar').hidden = !store.identity.me && $('auth-overlay').hidden;
-    // Waiting in a closed room's lounge is being in that room, not choosing one.
-    const inRoom = Boolean(store.room.selected || store.identity.directRoomEntry || store.lobby.lounge);
-    const lobbyHidden = inRoom || !store.identity.me || !!store.lobby.outside;
+    // A removed guest's sign-in ended with their room: there is nothing left for them to choose.
+    const lobbyHidden =
+      !store.identity.me || Boolean(store.room.selected || store.identity.directRoomEntry) || !!store.lobby.guestEnded;
     const opening = $('room-lobby').hidden && !lobbyHidden;
-    $('room-lobby').hidden = lobbyHidden;
+    $('room-lobby').hidden = $('nights-panel').hidden = lobbyHidden;
+    $('options-panel').hidden = !lobbyHidden || (!store.identity.me && $('auth-overlay').hidden);
     deps.lobbyEvents?.place(store.room.selected);
+    updateSectionTabs();
     if (opening) {
-      if (store.lobby.knownRooms) deps.renderRoomChoices?.(store.lobby.knownRooms, $('lobby-rooms'));
-      // The Upcoming list refreshes whenever the lobby comes back into view.
+      deps.lobbyStage?.render();
+      // The nights list refreshes whenever the lobby comes back into view.
       if (store.connection.transport?.ready && store.identity.me?.durableRooms) void deps.lobbyEvents.refresh();
     }
   }
