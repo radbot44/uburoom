@@ -304,11 +304,6 @@
   .empty-share svg {
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   /* Both lobbies share the player frame and centered empty-room presentation. */
   body.idle-player .empty-stage {

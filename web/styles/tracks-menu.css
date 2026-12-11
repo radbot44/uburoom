@@ -91,7 +91,6 @@
   #captions-spinner svg {
     width: 14px;
     height: 14px;
-    stroke-width: 2.2;
     animation: spin 0.75s linear infinite;
   }
   .captions-toggle[data-loading='true'] .captions-spinner {
@@ -255,11 +254,6 @@
     width: 20px;
     height: 20px;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     color: var(--muted);
   }
   .video-check-items li[data-level='problem'] > svg {
@@ -285,11 +279,6 @@
   .video-check-refresh svg {
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   #tracks-dialog .diagnostic-report {
     display: flex;
@@ -307,11 +296,6 @@
     width: 20px;
     height: 20px;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .tracks-dialog .player-media-columns summary {
     font-size: var(--font-size-14);
@@ -579,11 +563,6 @@
     width: 16px;
     height: 16px;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     margin-left: auto;
   }
   .settings-value {
@@ -659,10 +638,5 @@
   .player-extras > button svg {
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
 }

@@ -94,11 +94,6 @@
     width: var(--space-18);
     height: var(--space-18);
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .room-share-heading-row {
     display: flex;

@@ -79,13 +79,10 @@
       use = document.createElementNS(ns, 'use');
     for (const [key, value] of Object.entries({
       viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '2',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
+      fill: 'currentColor',
+      'fill-rule': 'evenodd',
       'aria-hidden': 'true',
-      'data-tabler-icon': name,
+      'data-ubu-icon': name,
     }))
       svg.setAttribute(key, value);
     use.setAttribute('href', '#icon-' + name);

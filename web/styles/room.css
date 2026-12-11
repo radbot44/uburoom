@@ -74,11 +74,6 @@
     width: 19px;
     height: 19px;
     vertical-align: middle;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     margin-right: var(--space-6);
   }
   .current-room-bar {

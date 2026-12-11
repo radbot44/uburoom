@@ -31,11 +31,6 @@
     width: 16px;
     height: 16px;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   :is(.saved-room, .room-invited-item) button {
     display: inline-flex;
@@ -112,11 +107,6 @@
   .room-settings-dialog svg {
     width: 22px;
     height: 22px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .room-settings-status {
     min-height: 0;
@@ -485,11 +475,6 @@
     display: block;
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .room-roster .room-roster-sync-quality[data-quality='excellent'] {
     color: var(--success);
@@ -528,11 +513,6 @@
     width: 18px;
     height: 18px;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .telemetry-health {
     display: grid;
@@ -592,11 +572,6 @@
     width: 18px;
     height: 18px;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .telemetry-card-header {
     display: flex;
@@ -615,8 +590,6 @@
     width: 20px;
     height: 20px;
     flex: none;
-    stroke: currentColor;
-    fill: none;
   }
   .telemetry-user-name {
     min-width: 0;
@@ -781,8 +754,6 @@
   .room-roster-role > svg {
     width: 24px;
     height: 24px;
-    fill: none;
-    stroke: currentColor;
     flex: none;
   }
   .room-roster-role[aria-label='Host'] {
@@ -823,11 +794,6 @@
   .watch-permission-indicator svg {
     width: 24px;
     height: 24px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .watch-permission-pill:is(.is-readonly, .is-disabled) {
     background: transparent;
@@ -1134,11 +1100,6 @@
     flex: none;
     width: var(--watch-icon-size);
     height: var(--watch-icon-size);
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .room-tools-menu .room-tools-item.room-human-check-ask[aria-pressed='true'] {
     color: var(--accent-text);
@@ -1216,11 +1177,6 @@
     width: var(--space-16);
     height: var(--space-16);
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     rotate: 180deg;
   }
   /* One shared role/host slot; kick cells exist only for actionable targets. */

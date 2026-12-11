@@ -34,11 +34,6 @@
   .appearance-thumb svg {
     width: 12px;
     height: 12px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     pointer-events: none;
   }
   .appearance-toggle[aria-checked='true'] .appearance-thumb {
@@ -208,11 +203,6 @@
   .watch-busy-spinner svg {
     width: var(--space-18);
     height: var(--space-18);
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     animation: spin 0.75s linear infinite;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -227,11 +217,6 @@
   .solid-button svg {
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     display: block;
   }
   .chips {
@@ -251,11 +236,6 @@
     width: 17px;
     height: 17px;
     flex-shrink: 0;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .chips button:disabled {
     opacity: 0.4;
@@ -270,11 +250,6 @@
   .server-settings-trigger svg {
     width: 20px;
     height: 20px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .watch-dialog > header .icon-button {
     flex: none;
@@ -375,11 +350,6 @@
   .button-group .group-button svg {
     width: 18px;
     height: 18px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .button-group .group-button:hover {
     color: var(--text);
@@ -445,11 +415,6 @@
     height: var(--watch-icon-size);
     margin: 0;
     flex: none;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   :is(
       .watch-control,

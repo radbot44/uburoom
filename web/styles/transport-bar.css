@@ -29,11 +29,6 @@
   .center-play svg {
     width: 24px;
     height: 24px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
     display: block;
     pointer-events: none;
   }
@@ -386,8 +381,6 @@
   .skip-marker svg {
     width: 18px;
     height: 18px;
-    stroke: currentColor;
-    fill: none;
   }
   .transport-row {
     justify-content: space-between;
