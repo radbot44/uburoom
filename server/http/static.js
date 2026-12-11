@@ -39,7 +39,7 @@ const DENIED = {
 const ALIASES = {
   '/assets/branding/uburoom-wordmark-brand.svg': path.join(WEB, 'assets/uburoom-wordmark-brand.svg'),
   '/assets/branding/uburoom-oomark-brand.svg': path.join(WEB, 'assets/uburoom-oomark-brand.svg'),
-  '/favicon.svg': path.join(WEB, 'assets/uburoom-oomark-brand.svg'),
+  '/favicon.svg': path.join(WEB, 'assets/uburoom-favicon.svg'),
   '/favicon.ico': path.join(WEB, 'assets/uburoom-favicon.ico'),
   '/vendor/hls.js': path.join(ROOT, 'node_modules/hls.js/dist/hls.min.js'),
   '/__diagnostics/codec': path.join(DIAGNOSTICS, 'codec.html'),
@@ -236,7 +236,8 @@ function createStaticFiles({ config }) {
           if (!themeScript) {
             const [wordmark, favicon, script] = await Promise.all([
               readAsset(ALIASES['/assets/branding/uburoom-wordmark-brand.svg'], 'utf8'),
-              readAsset(ALIASES['/favicon.svg'], 'utf8'),
+              // Keep the transparent mark for clients that recolor it under the legacy favicon key.
+              readAsset(ALIASES['/assets/branding/uburoom-oomark-brand.svg'], 'utf8'),
               readAsset(path.join(WEB, 'theme.js'), 'utf8'),
             ]);
             const sources = { '/assets/branding/uburoom-wordmark-brand.svg': wordmark, '/favicon.svg': favicon };
