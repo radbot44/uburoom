@@ -273,6 +273,7 @@ function coverHeaders(extra = {}) {
 }
 const roomEvents = uburoomEvents.mount({
   request: (...args) => deps.call(...args),
+  artwork: fetchArtwork,
   async uploadCover(blob) {
     const response = await fetch('/api/watch/events/covers', {
       method: 'POST',

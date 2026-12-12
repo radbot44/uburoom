@@ -465,8 +465,173 @@
     flex: none;
   }
   .event-lineup-results {
-    max-height: 220px;
+    position: fixed;
+    inset: auto;
+    left: var(--x);
+    top: var(--y);
+    width: var(--w);
+    max-height: var(--max-h, 320px);
+    margin: 0;
+    box-sizing: border-box;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-6);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-14);
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 8px 30px var(--black-a53);
+  }
+  .event-lineup-results:popover-open {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+  .event-lineup-results-message {
+    margin: 0;
+    padding: var(--space-8) var(--space-10);
+    font-size: var(--font-size-12);
+  }
+  .event-lineup-result {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-10);
+    width: 100%;
+    min-width: 0;
+    padding: var(--space-8) var(--space-10);
+    background: var(--elevated);
+    border: 1px solid transparent;
+    border-radius: var(--radius-10);
+    color: var(--text);
+    text-align: left;
+    transition:
+      background-color 0.12s,
+      border-color 0.12s;
+  }
+  .event-lineup-result:hover:not(:disabled) {
+    background: var(--hover);
+    border-color: var(--border);
+  }
+  .event-lineup-result-backdrop {
+    display: none;
+    pointer-events: none;
+  }
+  :root:not([data-theme='light']) .event-lineup-result {
+    background: var(--chrome-background);
+    --text: var(--chrome-text);
+    --muted: var(--chrome-muted);
+    color: var(--text);
+  }
+  :root:not([data-theme='light']) .event-lineup-result-backdrop {
+    display: block;
+    position: absolute;
+    inset: -20px;
+    background-position: center;
+    background-size: cover;
+    filter: blur(22px) brightness(0.24);
+    opacity: 0.85;
+    z-index: var(--z-behind);
+    transition: filter 0.12s;
+  }
+  :root:not([data-theme='light']) .event-lineup-result:hover:not(:disabled) {
+    background: var(--chrome-elevated);
+    border-color: var(--border);
+  }
+  :root:not([data-theme='light']) .event-lineup-result:hover:not(:disabled) .event-lineup-result-backdrop {
+    filter: blur(22px) brightness(0.34);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .event-lineup-result,
+    .event-lineup-result-backdrop {
+      transition: none;
+    }
+  }
+  .event-lineup-result-art {
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 60px;
+    aspect-ratio: 2 / 3;
+    display: grid;
+    place-items: center;
+    background: var(--card);
+    border-radius: var(--radius-5);
+    overflow: hidden;
+    color: var(--muted);
+  }
+  .event-lineup-result-art > svg {
+    width: 20px;
+    height: 20px;
+    opacity: 0.55;
+  }
+  .event-lineup-result-art img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .event-lineup-art-fill {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--chrome-background);
+  }
+  .event-lineup-art-fill-image {
+    position: absolute;
+    inset: calc(-1 * var(--space-12));
+    background-position: center;
+    background-size: cover;
+    filter: blur(10px) brightness(0.6) saturate(0.85);
+  }
+  .event-lineup-result-art.poster-fill img {
+    object-fit: contain;
+  }
+  .event-lineup-result-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .event-lineup-result-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .event-lineup-result-library {
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .event-lineup-result-title {
+    font-size: var(--font-size-14);
+    font-weight: 650;
+    line-height: 1.3;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .event-lineup-result-meta {
+    font-size: var(--font-size-12);
+    line-height: 1.3;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .event-lineup-status {
     margin: var(--space-4) 0 0;

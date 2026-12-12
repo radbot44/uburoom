@@ -3,6 +3,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { syncPosterFill } from './watch-library-pictures.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
 const NEW_ROOM = 'new';
@@ -42,6 +43,7 @@ async function coverBlob(file) {
 }
 function mount({
   request,
+  artwork,
   uploadCover,
   coverImage,
   openAccount,
@@ -58,6 +60,7 @@ function mount({
   const roomRow = $('event-room-row'),
     roomSelect = $('event-room');
   const lineupRow = $('event-lineup'),
+    lineupPicker = $('event-lineup-picker'),
     lineupList = $('event-lineup-list'),
     lineupNote = $('event-lineup-note'),
     lineupSearch = $('event-lineup-search'),
@@ -159,6 +162,8 @@ function mount({
     lineupSearchTimer,
     lineupSearchGeneration = 0,
     lineupGeneration = 0,
+    followLineupResults,
+    artController,
     browseStack = [],
     browseItems = [],
     browseNextOffset = null,
@@ -861,6 +866,7 @@ function mount({
       parts.push('Movie');
     }
     if (item.year) parts.push(String(item.year));
+    if (item.edition) parts.push(item.edition);
     const mins =
       Number.isFinite(Number(item.duration)) && Number(item.duration) > 60 ? Math.ceil(Number(item.duration) / 60) : 0;
     if (mins) parts.push(durationLabel(mins));
@@ -995,30 +1001,187 @@ function mount({
     [draftLineup[index], draftLineup[next]] = [draftLineup[next], draftLineup[index]];
     renderCurrentLineup();
   }
+  const artCache = new Map(),
+    artPending = new Map();
+  function clearLineupArt() {
+    artController?.abort();
+    artController = undefined;
+    for (const url of artCache.values()) URL.revokeObjectURL(url);
+    artCache.clear();
+    artPending.clear();
+  }
+  function loadLineupArt(item) {
+    const id = item.mediaId || item.id || '';
+    if (!artwork || item.thumb === 'none' || !/^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(id)) {
+      return Promise.resolve(undefined);
+    }
+    const type = item.type || 'movie';
+    const key = (item.serverId || '') + ':' + id + ':' + type;
+    if (artCache.has(key)) return Promise.resolve(artCache.get(key));
+    if (artPending.has(key)) return artPending.get(key);
+    artController ||= new AbortController();
+    const signal = artController.signal;
+    const params = new URLSearchParams({ item: id, kind: 'poster', type });
+    if (item.serverId) params.set('server', item.serverId);
+    const promise = artwork('/api/watch/library/art?' + params, signal)
+      .then(blob => {
+        if (signal.aborted) return undefined;
+        const url = URL.createObjectURL(blob);
+        artCache.set(key, url);
+        return url;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (artPending.get(key) === promise) artPending.delete(key);
+      });
+    artPending.set(key, promise);
+    return promise;
+  }
+  function attachLineupArt(item, artBox, backdrop) {
+    const apply = url => {
+      if (!url || !artBox.isConnected) return;
+      const img = document.createElement('img');
+      img.alt = '';
+      img.decoding = 'async';
+      img.addEventListener('load', () => syncPosterFill(artBox, img, { fillClass: 'event-lineup-art-fill' }));
+      img.src = url;
+      artBox.append(img);
+      if (img.complete && img.naturalWidth > 0) syncPosterFill(artBox, img, { fillClass: 'event-lineup-art-fill' });
+      backdrop.style.backgroundImage = 'url(' + url + ')';
+    };
+    const id = item.mediaId || item.id || '';
+    const key = (item.serverId || '') + ':' + id + ':' + (item.type || 'movie');
+    if (artCache.has(key)) return apply(artCache.get(key));
+    void loadLineupArt(item).then(apply);
+  }
+  function isLineupResultsOpen() {
+    return lineupResults.matches(':popover-open');
+  }
+  function placeLineupResults() {
+    if (!isLineupResultsOpen()) return;
+    const anchor = lineupPicker.getBoundingClientRect();
+    if (!anchor.width && !anchor.height) return void closeLineupResults();
+    const width = Math.min(anchor.width, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, anchor.left));
+    const below = window.innerHeight - anchor.bottom - 16;
+    const above = anchor.top - 16;
+    const placeBelow = below >= 180 || below >= above;
+    const maxHeight = Math.max(120, Math.min(320, placeBelow ? below : above));
+    lineupResults.style.setProperty('--w', Math.round(width) + 'px');
+    lineupResults.style.setProperty('--x', Math.round(left) + 'px');
+    lineupResults.style.setProperty('--max-h', Math.round(maxHeight) + 'px');
+    const height = Math.min(lineupResults.scrollHeight || maxHeight, maxHeight);
+    const top = placeBelow ? anchor.bottom + 8 : Math.max(8, anchor.top - height - 8);
+    lineupResults.style.setProperty('--y', Math.round(top) + 'px');
+  }
+  function closeLineupResults() {
+    followLineupResults?.abort();
+    followLineupResults = undefined;
+    if (isLineupResultsOpen()) lineupResults.hidePopover();
+    lineupSearch.setAttribute('aria-expanded', 'false');
+  }
+  function openLineupResults() {
+    if (!dialog.open || !lineupResults.childElementCount) return;
+    if (!isLineupResultsOpen()) lineupResults.showPopover();
+    lineupSearch.setAttribute('aria-expanded', String(!!lineupResults.querySelector('button[role="option"]')));
+    placeLineupResults();
+    followLineupResults?.abort();
+    followLineupResults = new AbortController();
+    const { signal } = followLineupResults;
+    dialog.addEventListener('scroll', placeLineupResults, { passive: true, signal });
+    window.addEventListener('resize', placeLineupResults, { passive: true, signal });
+    document.addEventListener(
+      'pointerdown',
+      event => {
+        if (!lineupPicker.contains(event.target) && !lineupResults.contains(event.target)) closeLineupResults();
+      },
+      { capture: true, signal },
+    );
+  }
+  function showLineupMessage(text) {
+    if (!text) return void showLineupResults([]);
+    const message = document.createElement('p');
+    message.className = 'event-lineup-results-message hint';
+    message.setAttribute('role', 'status');
+    message.textContent = text;
+    lineupResults.replaceChildren(message);
+    openLineupResults();
+  }
+  function lineupLibraryLabel(item, multiServer) {
+    if (item.sectionTitle) {
+      return multiServer && item.serverName ? item.sectionTitle + ' (' + item.serverName + ')' : item.sectionTitle;
+    }
+    return item.serverName || '';
+  }
   function showLineupResults(results) {
-    lineupSearch.setAttribute('aria-expanded', String(!!results.length));
+    if (!results.length) {
+      lineupResults.replaceChildren();
+      closeLineupResults();
+      return;
+    }
+    const multiServer = new Set(results.map(item => item.serverId).filter(Boolean)).size > 1;
     lineupResults.replaceChildren(
       ...results.map(item => {
         const button = document.createElement('button');
         button.type = 'button';
+        button.className = 'event-lineup-result';
         button.setAttribute('role', 'option');
         const staged = isStaged(item),
           inQueue = existingKeys().has(mediaKey(item));
         button.disabled = staged || inQueue;
-        const name = document.createElement('strong');
-        name.textContent = item.title;
-        const caption = document.createElement('small');
-        caption.className = 'hint';
-        const meta = itemCaption(item);
-        const suffix = staged
+
+        const backdrop = document.createElement('span');
+        backdrop.className = 'event-lineup-result-backdrop';
+        backdrop.setAttribute('aria-hidden', 'true');
+
+        const art = document.createElement('span');
+        art.className = 'event-lineup-result-art';
+        art.setAttribute('aria-hidden', 'true');
+        const fallbackIcon = item.type === 'episode' || item.type === 'show' || item.type === 'season' ? 'tv' : 'film';
+        art.append(uburoomIcons.icon(document, fallbackIcon));
+
+        const body = document.createElement('span');
+        body.className = 'event-lineup-result-body';
+
+        const library = lineupLibraryLabel(item, multiServer);
+        const badgeText = staged
           ? 'Added'
           : inQueue
             ? 'In lineup'
             : item.type === 'show' || item.type === 'season'
               ? 'Adds every episode'
               : '';
-        caption.textContent = [meta, suffix].filter(Boolean).join(' · ');
-        button.append(name, caption);
+        if (library || badgeText) {
+          const top = document.createElement('span');
+          top.className = 'event-lineup-result-top';
+          const lib = document.createElement('span');
+          lib.className = 'event-lineup-result-library';
+          lib.textContent = library;
+          top.append(lib);
+          if (badgeText) {
+            const badge = document.createElement('span');
+            badge.className = 'event-lineup-badge';
+            badge.textContent = badgeText;
+            top.append(badge);
+          }
+          body.append(top);
+        }
+
+        const name = document.createElement('strong');
+        name.className = 'event-lineup-result-title';
+        name.textContent = item.title;
+        body.append(name);
+
+        const metaText = itemCaption(item);
+        if (metaText) {
+          const caption = document.createElement('span');
+          caption.className = 'event-lineup-result-meta';
+          caption.textContent = metaText;
+          body.append(caption);
+        }
+
+        button.append(backdrop, art, body);
+        attachLineupArt(item, art, backdrop);
         button.addEventListener('click', () => {
           addToLineup(item);
           lineupSearch.value = '';
@@ -1029,18 +1192,23 @@ function mount({
         return button;
       }),
     );
+    openLineupResults();
   }
   async function searchLineup(query) {
     const ticket = ++lineupSearchGeneration;
-    lineupStatus.textContent = 'Searching…';
+    lineupStatus.textContent = '';
+    showLineupMessage('Searching…');
     try {
       const found = await request('library.browse', { args: { q: query, limit: 12 } });
       if (ticket !== lineupSearchGeneration || !dialog.open) return;
       const items = (found.items || []).filter(item => item.serverId && item.id && !NON_STAGEABLE_TYPES.has(item.type));
-      showLineupResults(items);
-      lineupStatus.textContent = items.length ? '' : 'No matching titles found.';
+      if (items.length) showLineupResults(items);
+      else showLineupMessage('No matching titles found.');
     } catch (error) {
-      if (ticket === lineupSearchGeneration && dialog.open) lineupStatus.textContent = error.message;
+      if (ticket === lineupSearchGeneration && dialog.open) {
+        showLineupResults([]);
+        lineupStatus.textContent = error.message;
+      }
     }
   }
   lineupSearch.addEventListener('input', () => {
@@ -1052,12 +1220,43 @@ function mount({
     }
     lineupSearchTimer = setTimeout(() => void searchLineup(query), 250);
   });
+  lineupSearch.addEventListener('focus', () => {
+    if (lineupSearch.value.trim() && lineupResults.childElementCount && !isLineupResultsOpen()) openLineupResults();
+  });
   lineupSearch.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && lineupResults.childElementCount) {
+    if (event.key === 'Escape' && isLineupResultsOpen()) {
       event.preventDefault();
       event.stopPropagation();
-      showLineupResults([]);
+      closeLineupResults();
+      return;
     }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const options = [...lineupResults.querySelectorAll('button[role="option"]:not(:disabled)')];
+      if (!options.length) return;
+      event.preventDefault();
+      if (!isLineupResultsOpen()) openLineupResults();
+      (event.key === 'ArrowDown' ? options[0] : options[options.length - 1]).focus();
+    }
+  });
+  lineupResults.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLineupResults();
+      lineupSearch.focus();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const options = [...lineupResults.querySelectorAll('button[role="option"]:not(:disabled)')];
+    if (!options.length) return;
+    event.preventDefault();
+    const index = options.indexOf(document.activeElement);
+    if (event.key === 'Home') return void options[0].focus();
+    if (event.key === 'End') return void options[options.length - 1].focus();
+    if (event.key === 'ArrowUp' && index <= 0) return void lineupSearch.focus();
+    const next =
+      event.key === 'ArrowDown' ? (index + 1) % options.length : (index - 1 + options.length) % options.length;
+    options[next].focus();
   });
   function updateBrowseCount() {
     const n = draftLineup.length;
@@ -1184,6 +1383,7 @@ function mount({
   }
   lineupBrowse.addEventListener('click', () => {
     if (busy) return;
+    closeLineupResults();
     browseStack = [];
     browseSearch.value = '';
     updateBrowseCount();
@@ -1462,6 +1662,7 @@ function mount({
     lineupSearchGeneration++;
     clearTimeout(lineupSearchTimer);
     showLineupResults([]);
+    clearLineupArt();
     searchGeneration++;
     clearTimeout(searchTimer);
     draftHosts = [];
