@@ -10,6 +10,8 @@
 
 The update fixture migrated populated schema 22, recovered the original state and retained its credential key. The offline backup fixture restored saved video and subtitles and rejected altered bytes. In disposable Chrome and Firefox sessions, System & backup preserved focus and scroll through refresh, excluded a prepared copy with an active reader and listed it after release. The fixture had no saved-settings editor. These checks did not exercise a live installation, a packaged release, the intermediate 0.12.0 upgrade or a Docker build.
 
+**B, packaged follow-up on `49dd03f`.** The Linux amd64 Docker rehearsal passed the intermediate 0.12.0 upgrade, pre-activation rollback, schema 23 activation and offline saved-media restore. A clean Windows 11 standard-user VM passed an in-place installer upgrade from the running 0.12.0 release and a matched rollback. Both builds report 0.12.0, so the checks compared full Git revisions. See the [verification log](archive/testing-log.md#2026-12-12-storage-and-upgrade-rehearsal).
+
 ## Verification standard for new work
 
 | Method | Evidence | Limit |
