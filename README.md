@@ -44,6 +44,7 @@ Before switching computers, choose **Server settings → System & backup → Bac
 - [Accounts and access](docs/accounts-and-access.md) · [Rooms and queues](docs/rooms-and-queues.md)
 - [Backups and upgrades](docs/upgrading.md) — keep your original encryption key with your backups when moving or restoring a server.
 - [Development and local demo](docs/development.md#local-demo) · [Product spec](SPEC.md) · [Roadmap](ROADMAP.md) · [Testing status](docs/testing.md)
+- [LLM guide (llms.txt)](https://uburoom.com/llms.txt) — setup, configuration, and troubleshooting index for AI assistants.
 
 ## Default service policies
 
