@@ -54,8 +54,50 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
 
   const unauthHtml = watchPage(template, { config: {}, me: { status: 401, value: { error: 'Sign in' } } });
   assert.equal(attr(unauthHtml, 'room-lobby', 'hidden'), true);
+  assert.equal(attr(unauthHtml, 'welcome', 'hidden'), undefined, 'signed-out page paints sign-in immediately');
+  assert.equal(attr(unauthHtml, 'auth-loading', 'hidden'), true);
+  assert.equal(attr(unauthHtml, 'empty-hint', 'hidden'), true);
+  assert.equal(attr(unauthHtml, 'watch-body', 'class'), 'outside-room idle-player');
   assert.ok(!unauthHtml.includes('/room/'));
   assert.ok(unauthHtml.includes('id="welcome"'));
+
+  const gatedHtml = watchPage(template, {
+    config: {
+      unifiedAccounts: true,
+      plexSignIn: true,
+      access: {
+        discord: true,
+        plex: true,
+        accounts: true,
+        password: false,
+        jellyfin: [{ id: 'jf1', name: 'Home <JF>' }],
+      },
+    },
+    me: { status: 401, value: { error: 'Sign in' } },
+    admission: { identity: false, activityOnly: false, admitted: false },
+  });
+  assert.equal(attr(gatedHtml, 'welcome', 'hidden'), undefined);
+  assert.equal(attr(gatedHtml, 'auth-loading', 'hidden'), true);
+  assert.match(gatedHtml, /<h1 id="empty-title"[^>]*>Sign in to join<\/h1>/);
+  assert.match(gatedHtml, /id="entry-status"[^>]*>Sign in to join this server\.<\/p>/);
+  assert.equal(attr(gatedHtml, 'plex-login', 'hidden'), undefined);
+  assert.equal(attr(gatedHtml, 'account-sign-in-open', 'hidden'), undefined);
+  assert.equal(attr(gatedHtml, 'entry-password-open', 'hidden'), true);
+  assert.equal(attr(gatedHtml, 'invite-code-form', 'hidden'), undefined);
+  assert.ok(gatedHtml.includes('data-jellyfin-entry=""'));
+  assert.ok(gatedHtml.includes('Sign in with Jellyfin'));
+
+  const activityHtml = watchPage(template, { config: { clientId: '123', access: { discord: true } } });
+  assert.equal(
+    attr(activityHtml, 'welcome', 'hidden'),
+    true,
+    'Activity entry waits for SDK auth before showing sign-in',
+  );
+  assert.equal(attr(activityHtml, 'auth-loading', 'hidden'), undefined);
+
+  const offlineHtml = watchPage(template, { offlineShell: true });
+  assert.equal(attr(offlineHtml, 'welcome', 'hidden'), true, 'offline shell keeps loading state until script runs');
+
   assert.throws(
     () => watchPage(template.replace('id="reopen"', 'id="reopen-drifted"'), initial),
     /watch\.html template target missing/,

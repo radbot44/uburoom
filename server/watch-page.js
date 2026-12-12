@@ -140,6 +140,87 @@ function paintLobby(page, initial) {
     .set('id', 'lobby-events-more', { hidden: events.length <= 3 });
 }
 
+/**
+ * The sign-in screen as web/watch/session.js will draw it, so signed-out visits never flash the
+ * empty stage and panels before the script runs.
+ */
+function paintSignIn(page, initial) {
+  page
+    .set('id', 'watch-body', { class: 'outside-room idle-player' })
+    .set('id', 'auth-loading', { hidden: true })
+    .set('id', 'welcome', { hidden: false })
+    .set('id', 'empty-hint', { hidden: true });
+  const config = initial.config || {};
+  if (!config.access || !initial.admission) {
+    page.set('id', 'plex-login', { hidden: !config.unifiedAccounts || !config.plexSignIn });
+    return;
+  }
+  const access = config.access;
+  const admission = initial.admission;
+  const jellyfin = !admission.activityOnly ? access.jellyfin || [] : [];
+  const signIns = access.discord !== false || !!config.plexSignIn || !!access.accounts || jellyfin.length;
+  page
+    .content(
+      'id',
+      'empty-title',
+      escapeText(
+        admission.activityOnly
+          ? 'Discord Activity only'
+          : admission.identity
+            ? 'This account can’t join'
+            : access.password && !signIns
+              ? 'Enter uburoom'
+              : 'Sign in to join',
+      ),
+    )
+    .content(
+      'id',
+      'entry-status',
+      escapeText(
+        admission.activityOnly
+          ? 'Open uburoom through Discord Activity. Browser playback is disabled.'
+          : admission.identity
+            ? 'Your account does not meet this server’s entry requirements.' +
+              (access.discord !== false || config.plexSignIn
+                ? ' Check your Discord membership or Plex server access.'
+                : '') +
+              (access.password ? ' You can also enter with the server password.' : '')
+            : access.password && !signIns
+              ? 'Enter this server’s password to continue.'
+              : access.password
+                ? 'Sign in, or enter with the server password.'
+                : 'Sign in to join this server.',
+      ),
+    )
+    .set('class', 'provider-button discord-button', { hidden: access.discord === false || !!admission.activityOnly })
+    .set('id', 'plex-login', { hidden: !config.plexSignIn || (!!admission.activityOnly && !admission.identity) })
+    .set('id', 'account-sign-in-open', { hidden: !access.accounts || !!admission.activityOnly })
+    .set('id', 'entry-password-open', { hidden: !access.password || !!admission.activityOnly })
+    .set('id', 'entry-recheck', { hidden: !admission.identity })
+    .set('id', 'invite-code-form', { hidden: !!admission.activityOnly });
+  if (jellyfin.length) {
+    const buttons = jellyfin
+      .map(
+        source =>
+          '<button type="button" class="provider-button quiet" data-jellyfin-entry="" aria-expanded="false" aria-controls="jellyfin-sign-in">' +
+          '<img src="/assets/jellyfin-icon.svg" alt="" width="24" height="24">' +
+          escapeText('Sign in with Jellyfin' + (jellyfin.length > 1 ? ' (' + source.name + ')' : '')) +
+          '</button>',
+      )
+      .join('');
+    page.before('id', 'account-sign-in-open', buttons);
+  }
+  if (admission.identity && admission.pendingIdentity?.name) {
+    const label = escapeText(admission.pendingIdentity.name + (config.demo ? ' · local demo' : ''));
+    page
+      .set('id', 'identity', {
+        'aria-label': label + ' · Account settings',
+        disabled: !config.unifiedAccounts,
+      })
+      .content('id', 'identity-name', label);
+  }
+}
+
 // Personalized HTML is sent with no-store. JSON remains inert, and every value
 // used in the initial visible room rows is escaped independently of that JSON.
 function watchPage(source, initial, scrollbarStyleNonce) {
@@ -268,6 +349,13 @@ function watchPage(source, initial, scrollbarStyleNonce) {
           .content('id', 'empty-hint', '');
       }
     }
+  } else if (
+    !initial.offlineShell &&
+    !initial.inviteCode &&
+    ((initial.config?.access && initial.admission && !initial.admission.admitted) ||
+      (!initial.config?.access && initial.me?.status === 401))
+  ) {
+    paintSignIn(page, initial);
   }
   const data = JSON.stringify(initial).replace(
     /[<>&\u2028\u2029]/g,

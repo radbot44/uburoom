@@ -57,6 +57,7 @@ export function jellyfinEntry(api, ways, { onSignedIn = () => location.reload() 
     previous = key;
     if (ways.isOpen(panel)) ways.close();
     for (const button of buttons) button.remove();
+    for (const button of $('entry-ways').querySelectorAll('[data-jellyfin-entry]')) button.remove();
     buttons = [];
     const before = $('account-sign-in-open');
     for (const source of sources) {
