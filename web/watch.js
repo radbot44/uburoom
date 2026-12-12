@@ -199,7 +199,7 @@ for (const pair of [
   ['tracks-open', 'settings'],
   ['tracks-close', 'close'],
   ['drawer-symbol', 'drawer'],
-  ['media-symbol', 'video'],
+  ['media-symbol', 'clapperboard'],
   ['drawer-close', 'close'],
   ['server-settings-open', 'adjustments-horizontal'],
   ['browser-symbol', 'open'],

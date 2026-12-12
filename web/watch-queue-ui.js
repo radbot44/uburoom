@@ -105,7 +105,7 @@ function mount(
   const symbol = node('span', heading, undefined, 'watch-panel-symbol');
   symbol.id = 'queue-symbol';
   symbol.setAttribute('aria-hidden', 'true');
-  symbol.append(uburoomIcons.icon(doc, 'player-track-next'));
+  symbol.append(uburoomIcons.icon(doc, 'queue-cards'));
   const queueTitle = node('span', heading, 'Queue', 'watch-panel-title');
   queueTitle.id = 'queue-title';
   const upNext = node('span', header, '', 'queue-up-next');
