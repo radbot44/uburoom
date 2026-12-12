@@ -539,6 +539,9 @@
     translate: 14px;
     background: var(--on-primary);
   }
+  :root[data-theme='light'] input.watch-switch:checked::after {
+    background: var(--card);
+  }
   input.watch-switch.watch-switch-secondary:checked {
     background: var(--secondary);
   }
@@ -686,7 +689,7 @@
   :is(#queue-panel, #library-panel) .watch-control.watch-control-solid-disabled:disabled {
     background: var(--elevated);
     color: var(--muted);
-    opacity: 1;
+    opacity: 0.42;
   }
   .server-settings-dialog > p.hint {
     margin: var(--space-8) 0 var(--space-16);

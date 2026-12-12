@@ -27,7 +27,7 @@
       animation: none;
     }
   }
-  [data-layout='phone'] .section-tab-inactive {
+  :is([data-layout='phone'], [data-tabs='on']) .section-tab-inactive {
     display: none;
   }
   .activity-pip .section-tabs {
@@ -123,6 +123,46 @@
     inset: var(--space-16) var(--space-12) auto auto;
     padding: 0;
     background: none;
+  }
+  /* Hide lone notification bell / gear on the empty lobby stage and signed-out screen. */
+  body.outside-room .stage:has(> .room-lobby:not([hidden])[data-mode='empty']) :is(.notifications-toggle, .tracks-open),
+  body:has(#welcome:not([hidden])) .tracks-open {
+    display: none;
+  }
+  /* Signed-out entry: standalone centered auth card outside the 16:9 stage clamp, with empty panels hidden. */
+  body:has(#welcome:not([hidden])) .app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body:has(#welcome:not([hidden])) :is(.room-column, .options-panel, .queue-panel, #library-panel, #section-tabs) {
+    display: none;
+  }
+  body:has(#welcome:not([hidden])) .stage {
+    aspect-ratio: auto;
+    min-height: 0;
+    background: transparent;
+    border-radius: 0;
+    overflow: visible;
+  }
+  body:has(#welcome:not([hidden])) .stage :is(.player-chrome, .notifications-toggle, #player-settings-open) {
+    display: none;
+  }
+  body:has(#welcome:not([hidden])) .empty-stage {
+    width: 100%;
+    max-width: 440px;
+    max-height: none;
+    overflow: visible;
+    margin: var(--space-24) auto;
+    padding: var(--space-28);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-16);
+    color: var(--text);
+  }
+  @media (max-width: 500px) {
+    body:has(#welcome:not([hidden])) .empty-stage {
+      margin: var(--space-12) auto;
+      padding: var(--space-20);
+    }
   }
   body[data-layout='phone'] .stage:has(> .room-lobby:not([hidden])) > .transport {
     top: var(--space-8);
@@ -268,11 +308,11 @@
     display: none;
   }
   .queue-next {
-    color: var(--primary);
+    color: var(--accent-text);
   }
   .queue-entry-auto .queue-rank-auto,
   .queue-entry-auto .queue-entry-caption {
-    color: var(--secondary);
+    color: var(--secondary-text);
   }
   @media (forced-colors: active) {
     body {

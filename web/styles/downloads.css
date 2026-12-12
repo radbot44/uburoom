@@ -88,10 +88,10 @@
     color: var(--muted);
   }
   .download-row-status.is-error {
-    color: var(--danger);
+    color: var(--error);
   }
   .download-row-status.is-ready {
-    color: var(--primary);
+    color: var(--accent-text);
   }
   .download-row-actions {
     display: flex;
@@ -218,6 +218,6 @@
   .download-error {
     margin: 0;
     font-size: var(--font-size-13);
-    color: var(--danger);
+    color: var(--error);
   }
 }

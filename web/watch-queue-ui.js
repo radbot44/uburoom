@@ -400,7 +400,16 @@ function mount(
       : parseFloat(styles.getPropertyValue('--queue-min-height')) || 188;
     const panel = host.closest('.queue-panel') || host;
     const chrome = panel.offsetHeight - layout.offsetHeight;
-    const maxBoxHeight = Math.max(minBoxHeight, Math.min(rowsHeight, innerHeight - chrome));
+    let above = 0;
+    if (innerWidth > 1100 && !doc.body.classList.contains('immersive')) {
+      const header = doc.getElementById('account');
+      const options = doc.getElementById('options-panel');
+      const nights = doc.getElementById('nights-panel');
+      above += header && !header.hidden ? header.offsetHeight : 0;
+      if (options && !options.hidden) above += options.offsetHeight + 18;
+      else if (nights && !nights.hidden) above += nights.offsetHeight + 18;
+    }
+    const maxBoxHeight = Math.max(minBoxHeight, Math.min(rowsHeight, innerHeight - above - chrome - 24));
     const maxText = maxBoxHeight + 'px';
     if (layout.style.maxHeight !== maxText) layout.style.maxHeight = maxText;
     if (!hadHistory) {

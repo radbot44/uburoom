@@ -12,7 +12,7 @@
     color: var(--chrome-text);
     color-scheme: dark;
   }
-  .empty-stage,
+  .empty-stage:not(:has(#welcome:not([hidden]))),
   .center-play,
   .ready-status,
   .seek-feedback {
@@ -21,7 +21,7 @@
     --elevated: var(--chrome-elevated);
     color: var(--chrome-text);
   }
-  .icon-button svg,
+  :is(.player-chrome, .empty-stage) .icon-button svg,
   .player-button svg {
     filter: drop-shadow(0 var(--space-1) var(--space-2) var(--black-a75));
   }

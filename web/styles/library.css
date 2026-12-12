@@ -119,6 +119,7 @@
     color: var(--text);
     border: 1px solid var(--white-a14);
     opacity: 0;
+    pointer-events: none;
     z-index: var(--z-local-4);
     transition:
       opacity 0.15s,
@@ -155,6 +156,7 @@
   .library-tile:not(.episode):focus-within .library-art > .library-suggest,
   .library-tile:not(.episode).revealed .library-art > .library-suggest {
     opacity: 1;
+    pointer-events: auto;
   }
   .library-suggest[hidden],
   .library-queue-add[hidden],
@@ -164,6 +166,7 @@
   /* A suggested video's bulb stays lit without hovering; past one supporter it shows how many agree. */
   .library-tile:not(.episode) .library-art > .library-suggest[data-suggested='true'] {
     opacity: 1;
+    pointer-events: auto;
   }
   .library-suggest[data-suggested='true'],
   [data-view='cards'] .library-tile:not(.episode) > .library-art > .library-suggest[data-suggested='true'],

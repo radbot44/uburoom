@@ -1,7 +1,7 @@
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomIcons from '../icons.js';
 import { $ } from './page.js';
-import { PHONE_LAYOUT } from './breakpoints.js';
+import { PHONE_LAYOUT, SINGLE_COLUMN_LAYOUT } from './breakpoints.js';
 import { store } from './store.js';
 
 /* Page layout: section panels and tabs, the drawer, theater, the phone player, fullscreen and Picture-in-Picture, and the Discord Activity layout. */
@@ -47,11 +47,12 @@ export function mount(host, deps) {
     if (focus) $('section-tab-' + key).focus();
   }
   function updateSectionTabs() {
-    const mobile = store.player.layout === 'phone';
-    if (!mobileSection && mobile && store.identity.me)
+    const tabbed = store.player.layout === 'phone' || singleColumnLayout.matches;
+    document.body.dataset.tabs = tabbed ? 'on' : 'off';
+    if (!mobileSection && tabbed && store.identity.me)
       mobileSection = store.room.state && !store.room.state.durable ? 'media' : 'room';
     if (mobileSection === 'queue' && store.room.state && !store.room.state.durable) mobileSection = 'media';
-    sectionTabs.hidden = !mobile;
+    sectionTabs.hidden = !tabbed;
     const nights = !$('nights-panel').hidden;
     for (const [key, , id] of sections) {
       const panel = $(key === 'room' && nights ? 'nights-panel' : id),
@@ -68,8 +69,8 @@ export function mount(host, deps) {
       tab.disabled = key === 'queue' && !!store.room.state && !store.room.state.durable;
       tab.setAttribute('aria-selected', String(active));
       tab.tabIndex = active ? 0 : -1;
-      panel.classList.toggle('section-tab-inactive', mobile && !active);
-      if (mobile) {
+      panel.classList.toggle('section-tab-inactive', tabbed && !active);
+      if (tabbed) {
         panel.setAttribute('role', 'tabpanel');
         panel.setAttribute('aria-labelledby', tab.id);
       } else {
@@ -136,6 +137,7 @@ export function mount(host, deps) {
   // The phone layout follows the phone breakpoint, and stays while fullscreen lasts so rotating a phone does
   // not switch layouts under the video. One value in the store, mirrored to body[data-layout] for the CSS.
   const phoneLayout = matchMedia(PHONE_LAYOUT);
+  const singleColumnLayout = matchMedia(SINGLE_COLUMN_LAYOUT);
   function updateMobilePlayer() {
     const mobile = phoneLayout.matches || (!!document.fullscreenElement && store.player.layout === 'phone');
     store.player.layout = mobile ? 'phone' : 'wide';
@@ -218,6 +220,7 @@ export function mount(host, deps) {
   }
   updateMobilePlayer();
   phoneLayout.addEventListener('change', updateMobilePlayer);
+  singleColumnLayout.addEventListener('change', updateMobilePlayer);
   setTheater(store.player.theater, false);
   updateFullscreenLayout();
   updateActivityLayout();

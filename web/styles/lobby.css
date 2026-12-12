@@ -15,7 +15,15 @@
   #room-save-error {
     color: var(--error);
   }
-  /* The lobby fills the player's frame and stays dark in both themes, like the video it stands in for. */
+  /* The lobby fills the player's frame and stays dark in both themes, like the video it stands in for.
+     When empty outside a room, keep a compact height so Media stays visible above the fold. */
+  body.outside-room:not(.immersive) .stage:has(> .room-lobby:not([hidden])[data-mode='empty']) {
+    aspect-ratio: auto;
+    min-height: 260px;
+  }
+  body.outside-room:not([data-tabs='on']) #queue-empty-screen .queue-empty-actions {
+    display: none;
+  }
   .room-lobby {
     --text: var(--chrome-text);
     --muted: var(--chrome-muted);

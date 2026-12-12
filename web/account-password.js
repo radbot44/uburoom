@@ -1,8 +1,43 @@
 /* The set-password page opened from a local account's one-time link (/account/password#<token>). */
 const $ = id => document.getElementById(id);
-// The token lives only in the fragment, which browsers never send; take it out of the address bar.
-const token = location.hash.slice(1);
-history.replaceState(null, '', location.pathname);
+const TOKEN_STORAGE_KEY = 'uburoom.passwordLinkToken';
+// The token lives only in the fragment, which browsers never send; stash it in sessionStorage
+// so accidental refreshes do not strand the user, then take it out of the address bar.
+function readToken() {
+  const fromHash = location.hash.slice(1);
+  if (fromHash) {
+    try {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, fromHash);
+    } catch {}
+    history.replaceState(null, '', location.pathname);
+    return fromHash;
+  }
+  try {
+    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+function clearStoredToken() {
+  try {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {}
+}
+const token = readToken();
+
+function wirePasswordToggle(toggleId, inputId) {
+  const toggle = $(toggleId);
+  const input = $(inputId);
+  if (!toggle || !input) return;
+  toggle.addEventListener('click', () => {
+    const reveal = input.type === 'password';
+    input.type = reveal ? 'text' : 'password';
+    toggle.setAttribute('aria-pressed', String(reveal));
+    toggle.textContent = reveal ? 'Hide' : 'Show';
+  });
+}
+wirePasswordToggle('password-new-toggle', 'password-new');
+wirePasswordToggle('password-confirm-toggle', 'password-confirm');
 
 async function post(path, data) {
   const response = await fetch(path, {
@@ -16,6 +51,19 @@ async function post(path, data) {
   return value;
 }
 
+function renderAccountStatus(info) {
+  const status = $('password-status');
+  status.textContent = '';
+  if (info.name && info.name !== info.username) {
+    status.append(`For ${info.name} — Username: `);
+  } else {
+    status.append('Username: ');
+  }
+  const code = document.createElement('code');
+  code.textContent = info.username;
+  status.append(code);
+}
+
 async function start() {
   if (!token) {
     $('password-status').textContent = 'This link is incomplete. Open the whole link you were given.';
@@ -24,7 +72,7 @@ async function start() {
   try {
     const info = await post('/api/local-accounts/link', { token });
     $('password-title').textContent = info.purpose === 'reset' ? 'Choose a new password' : 'Set your password';
-    $('password-status').textContent = `For ${info.name} (${info.username}).`;
+    renderAccountStatus(info);
     $('password-username').value = info.username;
     $('password-form').hidden = false;
     $('password-new').focus();
@@ -45,6 +93,7 @@ $('password-form').addEventListener('submit', async event => {
   $('password-submit').disabled = true;
   try {
     await post('/api/local-accounts/password', { token, password });
+    clearStoredToken();
     $('password-form').hidden = true;
     $('password-status').textContent = 'Password set. Opening uburoom…';
     location.assign('/');

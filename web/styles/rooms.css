@@ -486,13 +486,13 @@
     color: var(--warning);
   }
   .room-roster .room-roster-sync-quality[data-quality='poor'] {
-    color: var(--danger);
+    color: var(--error);
   }
   .room-roster .room-roster-sync-quality[data-issue='warning'] {
     color: var(--warning);
   }
   .room-roster .room-roster-sync-quality[data-issue='error'] {
-    color: var(--danger);
+    color: var(--error);
   }
   .telemetry-issue {
     display: flex;
@@ -507,7 +507,7 @@
   }
   .telemetry-issue[data-issue='error'] {
     background: color-mix(in srgb, var(--danger) 16%, transparent);
-    color: var(--danger);
+    color: var(--error);
   }
   .telemetry-issue svg {
     width: 18px;
@@ -656,7 +656,7 @@
   }
   .telemetry-status-pill[data-status='error'] {
     background: color-mix(in srgb, var(--danger) 20%, transparent);
-    color: var(--danger);
+    color: var(--error);
   }
   .telemetry-score-badge {
     font-size: var(--font-size-12);
@@ -677,7 +677,7 @@
     color: var(--warning);
   }
   .telemetry-score-badge[data-quality='poor'] {
-    color: var(--danger);
+    color: var(--error);
   }
   .telemetry-details-box {
     display: grid;
@@ -736,7 +736,7 @@
     color: var(--warning);
   }
   .telemetry-session-score[data-quality='poor'] {
-    color: var(--danger);
+    color: var(--error);
   }
   .room-roster .room-roster-name {
     min-width: 0;

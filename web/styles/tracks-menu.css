@@ -257,7 +257,7 @@
     color: var(--muted);
   }
   .video-check-items li[data-level='problem'] > svg {
-    color: var(--danger);
+    color: var(--error);
   }
   .video-check-items li[data-level='warning'] > svg {
     color: var(--warning);

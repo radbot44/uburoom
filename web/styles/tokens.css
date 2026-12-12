@@ -39,6 +39,7 @@
     --secondary: var(--pink);
     --on-primary: #101217;
     --accent-text: var(--primary);
+    --secondary-text: var(--secondary);
     --error: #ff9ca1;
     --danger: #b6263c;
     --success: #44c78a;
@@ -180,11 +181,12 @@
     --elevated: #f0ece6;
     --border: #ddd7cf;
     --text: #242329;
-    --muted: #706d77;
+    --muted: #5f5c66;
     --success: #218a60;
     --good: #6c8c30;
     --warning: #a96d12;
     --accent-text: color-mix(in srgb, var(--primary) 30%, var(--text));
+    --secondary-text: #b5254f;
     --error: #a52439;
   }
 }

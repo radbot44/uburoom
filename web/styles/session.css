@@ -141,12 +141,26 @@
   .entry-submit {
     min-height: 44px;
   }
+  .password-input-row {
+    display: flex;
+    align-items: stretch;
+    gap: var(--space-8);
+  }
+  .password-input-row .entry-password {
+    flex: 1;
+  }
+  .password-toggle {
+    flex: none;
+    min-width: 64px;
+    min-height: 44px;
+    padding: 0 var(--space-12);
+  }
   /* Local account forms: the set-password page and the sign-in form (web/account-sign-in.js). */
   /* Outranks .card p, which mutes paragraphs on cards. */
   .form-error,
   .card .form-error {
     margin: 0;
-    color: var(--danger);
+    color: var(--error);
   }
   .form-error:empty {
     display: none;
