@@ -7,6 +7,21 @@ const { startBot, connectBot } = require('../server/discord');
 const { discordAccess } = require('../server/sharing');
 const { Admission } = require('../server/admission');
 const { accessPolicy } = require('./helpers/access');
+const { withinDiscordLimits } = require('../scripts/discord-payload.mjs');
+
+test('Discord Activity bounds collections and total validation work before parsing RPC messages', () => {
+  assert.ok(withinDiscordLimits({ cmd: 'DISPATCH', evt: 'READY', nonce: null, data: { v: 1 } }));
+  const batch = Array(1024).fill(true);
+  assert.ok(withinDiscordLimits({ data: batch }));
+  assert.equal(withinDiscordLimits({ data: [...batch, false] }), false);
+  assert.equal(withinDiscordLimits(new Array(1025)), false);
+  assert.equal(withinDiscordLimits(Array(8).fill(batch)), false);
+  assert.equal(withinDiscordLimits(['a'.repeat(524288), 'b'.repeat(524289)]), false);
+  assert.equal(withinDiscordLimits(new Set([1])), false);
+  const cyclic = {};
+  cyclic.self = cyclic;
+  assert.equal(withinDiscordLimits(cyclic), false);
+});
 
 test('any eligible Discord guild can grant entry, while exclusions, outages and guild removal stay distinct', async () => {
   const client = new EventEmitter();

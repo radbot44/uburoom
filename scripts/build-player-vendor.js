@@ -2,8 +2,12 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const root = path.resolve(__dirname, '..');
+// The Activity wrapper relies on the SDK dispatching to two internal methods.
+const sdk = require('../node_modules/@discord/embedded-app-sdk/package.json');
+if (sdk.version !== '2.5.0')
+  throw new Error('Review Discord message limits and embedded Zod before upgrading the SDK.');
 const result = require('esbuild').buildSync({
-  stdin: { contents: 'export { DiscordSDK } from "@discord/embedded-app-sdk";', resolveDir: root },
+  entryPoints: [path.join(__dirname, 'discord-activity.mjs')],
   bundle: true,
   minify: true,
   format: 'iife',

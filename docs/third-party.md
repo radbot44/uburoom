@@ -6,7 +6,7 @@ First-party source code is **GPL-3.0-only** (Copyright © 2026 radbot44); preser
 
 | Component | Version | License | Scope / location |
 | --- | --- | --- | --- |
-| @discord/embedded-app-sdk | 2.5.0 | MIT | Bundled in `web/vendor/discord-sdk.js` |
+| @discord/embedded-app-sdk | 2.5.0 | MIT | Build dependency bundled in `web/vendor/discord-sdk.js` |
 | discord.js | 14.27.0 | Apache-2.0 | Server runtime (`package-lock.json`) |
 | hls.js | 1.7.3 | Apache-2.0 | Browser HLS playback; notice in `web/vendor/THIRD_PARTY_NOTICES.txt` |
 | OverlayScrollbars | 2.17.0 | MIT | `web/vendor/overlayscrollbars/`; notice in `web/vendor/THIRD_PARTY_NOTICES.txt` |
@@ -20,6 +20,8 @@ First-party source code is **GPL-3.0-only** (Copyright © 2026 radbot44); preser
 | esbuild | 0.28.2 | MIT | Development-only vendor bundler |
 
 `@discord/embedded-app-sdk` also embeds `eventemitter3`, `zod`, `big-integer`, `uuid`, `decimal.js-light`, `lodash.transform` and `tslib`. [Player vendor notices](../web/vendor/THIRD_PARTY_NOTICES.txt) preserve embedded-source comments, `hls.js` Dailymotion/Brightcove attribution, `OverlayScrollbars` and `Tabler Icons`; [Apache-2.0](../web/vendor/licenses/Apache-2.0.txt) is retained in full.
+
+The SDK carries its own Zod code, so npm overrides cannot patch the browser copy. To mitigate [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5), the [Activity wrapper](../scripts/discord-activity.mjs) drops oversized frame and close payloads before validation. The [limits](../scripts/discord-payload.mjs) apply after the browser receives the message. When upgrading the pinned SDK, check its embedded Zod and verify both dispatch paths before rebuilding with `node scripts/build-player-vendor.js`.
 
 In source-only checkouts, FFmpeg and FFprobe are operator-supplied external system binaries, not bundled or distributed by uburoom. Docker configurations (`Dockerfile`, `docker-compose.yml`) are distributed as source build definitions.
 
