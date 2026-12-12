@@ -32,7 +32,7 @@ export function mount(host, deps) {
       tab.setAttribute('aria-controls', panel);
       tab.dataset.section = key;
       tab.append(
-        uburoomIcons.icon(document, key === 'room' ? 'armchair-2' : key === 'queue' ? 'player-track-next' : 'video'),
+        uburoomIcons.icon(document, key === 'room' ? 'armchair-2' : key === 'queue' ? 'queue-cards' : 'clapperboard'),
       );
       tab.append(document.createTextNode(label));
       sectionTabs.append(tab);
