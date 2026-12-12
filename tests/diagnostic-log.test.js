@@ -219,3 +219,20 @@ test('authenticated HTTPS uploads still acknowledge acceptance and persist at ca
     rows(now, 1, 11).map(row => row.sequence),
   );
 });
+
+test('event-loop diagnostics report excess delay once and ignore wall clock jumps', async t => {
+  const dir = await directory(t);
+  let wall = now;
+  const { log } = recorder(dir, { now: () => wall });
+  const start = log.lastTick;
+  log.sampleLoop(start + 50);
+  wall += 3600000;
+  log.sampleLoop(start + 100);
+  log.sampleLoop(start + 400);
+  log.sampleLoop(start + 450);
+  await log.close();
+  const line = JSON.parse(await fs.readFile(path.join(dir, today), 'utf8'));
+  assert.equal(line.tag, 'EventLoop');
+  assert.equal(line.delayMs, 250);
+  assert.equal(line.source, 'server');
+});

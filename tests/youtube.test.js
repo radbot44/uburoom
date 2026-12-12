@@ -1283,3 +1283,41 @@ test('YouTubeCache omits production mock binary fallback, ignores non-fatal subt
   assert.equal(avail.get('dQw4w9WgXcQ'), true);
   assert.equal(avail.has('UNKNOWN9999'), false);
 });
+
+test('cache startup and shutdown only collect marked jobs and trust matching media names', async t => {
+  const { createJobDirectory } = require('../server/staging');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const id = 'dQw4w9WgXcQ';
+  const stale = path.join(dir, '_tmp', id + '-deadbeef');
+  const keep = path.join(dir, '_generations', id + '-' + randomUUID());
+  await createJobDirectory(stale);
+  fs.mkdirSync(keep, { recursive: true });
+  const foreign = path.join(dir, '_tmp', 'notes.txt');
+  fs.writeFileSync(foreign, 'keep');
+  fs.writeFileSync(path.join(dir, 'personal.mp4'), 'keep');
+  const meta = path.join(dir, id + '.meta.json');
+  fs.writeFileSync(meta, JSON.stringify({ id, filename: 'personal.mp4' }));
+  const cache = new YouTubeCache({ cacheDirectory: dir });
+  assert.equal((await cache.storageReport()).count, 0);
+  assert.ok(fs.existsSync(stale), 'review must not run cache cleanup');
+  await cache.ensureReady();
+  await cache.close();
+  assert.equal(cache.ready.size, 0);
+  assert.equal(fs.existsSync(stale), false);
+  assert.ok(fs.existsSync(keep));
+  assert.equal(fs.readFileSync(foreign, 'utf8'), 'keep');
+  fs.writeFileSync(path.join(dir, id + '.mp4'), 'cache');
+  fs.writeFileSync(
+    meta,
+    JSON.stringify({ id, filename: id + '.mp4', subtitles: [{ id: 'en', file: 'personal.mp4' }] }),
+  );
+  const next = new YouTubeCache({ cacheDirectory: dir });
+  assert.equal((await next.storageReport()).items.length, 1);
+  const release = next.acquire(id);
+  assert.equal((await next.storageReport()).items.length, 0);
+  release();
+  await next.ensureReady();
+  assert.deepEqual(next.ready.get(id).subtitles, []);
+  await next.close();
+});

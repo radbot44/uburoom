@@ -244,4 +244,8 @@ async function libraries(entry) {
   return [{ id: 'youtube', name: entry.name || 'YouTube', type: 'link' }];
 }
 
-module.exports = { validate, validateAll, create, check, libraries, setup, YouTubeMedia };
+function storageDirectories(entry) {
+  return entry.delivery === 'embed' ? [] : [{ directory: entry.cacheDirectory, label: 'YouTube cache' }];
+}
+
+module.exports = { storageDirectories, validate, validateAll, create, check, libraries, setup, YouTubeMedia };

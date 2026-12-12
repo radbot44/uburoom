@@ -203,20 +203,6 @@ function queueEntriesSql(states = UPLOAD_STATES) {
     CREATE INDEX watch_queue_room_history ON watch_queue_entries(roomId, state, endedAt DESC);
     CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';`;
 }
-/**
- * Rebuilds watch_queue_entries in place with a new upload-state check (SQLite cannot alter a CHECK).
- * Runs inside the caller's transaction; rows, ids and indexes are kept.
- */
-function rebuildQueueEntries(db, states = UPLOAD_STATES) {
-  const columns = COLUMNS.watch_queue_entries.join(',');
-  db.exec(`ALTER TABLE watch_queue_entries RENAME TO watch_queue_entries_previous;
-    DROP INDEX watch_queue_room_state_rank;
-    DROP INDEX watch_queue_room_history;
-    DROP INDEX watch_queue_current;
-    ${queueEntriesSql(states)}
-    INSERT INTO watch_queue_entries(${columns}) SELECT ${columns} FROM watch_queue_entries_previous;
-    DROP TABLE watch_queue_entries_previous;`);
-}
 function initializeSchema(db, { checkOnly = false } = {}) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
@@ -331,8 +317,6 @@ module.exports = {
   SCHEMA_VERSION,
   UPLOAD_STATES,
   queueEntriesSql,
-  rebuildQueueEntries,
-  AUDIT_INDEX_SQL,
   COLUMNS,
   INVITE_SQL,
   EVENTS_SQL,

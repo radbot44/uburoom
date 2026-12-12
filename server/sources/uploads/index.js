@@ -241,7 +241,8 @@ const setup = {
 };
 
 module.exports = {
-  storageDirectories: entry => [entry.directory],
+  savedDirectory: entry => path.join(entry.directory, 'source-' + entry.id),
+  storageDirectories: entry => [{ directory: entry.directory, label: 'Managed Uploads', roomUploads: true }],
   validate,
   validateAll,
   checkLibraryDirectories,

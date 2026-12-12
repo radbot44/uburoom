@@ -565,6 +565,7 @@ function isPrivateCertFile(name, destPath, configuredTlsKey) {
  *   environment?: NodeJS.ProcessEnv,
  *   platform?: NodeJS.Platform,
  *   inspectOnly?: boolean,
+ *   inspectSnapshot?: (db: import('node:sqlite').DatabaseSync, config:any) => void,
  * }} options
  */
 function inspectAndRestoreBackup({
@@ -575,6 +576,7 @@ function inspectAndRestoreBackup({
   environment = process.env,
   platform = process.platform,
   inspectOnly = false,
+  inspectSnapshot,
 }) {
   if (!configFile) throw new BackupError('BACKUP_INVALID_CONFIG', 'Target config.yaml path is required');
   const resolvedConfigFile = path.resolve(configFile);
@@ -768,6 +770,7 @@ function inspectAndRestoreBackup({
           'Backup credentials.key does not match the encrypted credentials in accounts.sqlite',
         );
       }
+      if (inspectOnly) inspectSnapshot?.(stagedDb, targetConfig);
     } catch (error) {
       if (error instanceof BackupError) throw error;
       throw new BackupError('BACKUP_INVALID_DATABASE', 'Backup accounts.sqlite could not be verified');

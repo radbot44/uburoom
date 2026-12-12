@@ -12,6 +12,7 @@ const { findUpdate } = require('./update-release');
 const { version } = require('../package.json');
 
 function operatorHttp({
+  storage,
   config,
   registry,
   editor,
@@ -72,6 +73,13 @@ function operatorHttp({
     return reply(200, result);
   }
   async function route(req, res, url, reply) {
+    if (req.method === 'GET' && url.pathname === '/api/operator/storage') {
+      res.setHeader('Cache-Control', 'no-store');
+      await running(req, res, reply, () =>
+        storage().catch(() => ({ error: 'Could not inspect storage. Check directory access and try again.' })),
+      );
+      return true;
+    }
     if (req.method === 'GET' && url.pathname === '/api/operator/updates/status') {
       await running(req, res, reply, () => ({ version, bootId, inProgress: !!updateProcess }));
       return true;

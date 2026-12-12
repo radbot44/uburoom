@@ -1073,7 +1073,7 @@ function describeWasmSuite() {
     assert.ok(Math.abs(stereoNight.rms - plain.rms) / plain.rms < 1e-3, 'no double processing through the chain');
   });
 
-  test('a paused in-place source swap presents the new source first frame', async () => {
+  test('a paused in-place source swap presents the new source first frame', { timeout: 30000 }, async t => {
     const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
     const presented = [];
     let eng;
@@ -1084,22 +1084,31 @@ function describeWasmSuite() {
           setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
         } else if (msg.type === 'framePresented') {
           presented.push(msg.seekGen);
-          resolve();
+          if (msg.seekGen === 1 && presented.length === 1)
+            setImmediate(() =>
+              eng.onMessage({
+                type: 'setSource',
+                fileSize: buf.length,
+                aheadSeconds: 5,
+                seekGen: 2,
+                audioGen: 2,
+                subGen: 2,
+              }),
+            );
+          if (msg.seekGen === 2) resolve();
         } else if (msg.type === 'error')
           reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
       }, createMockWebCodecs());
+      t.after(() => eng.cleanup());
       eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
     });
-    eng.onMessage({ type: 'setSource', fileSize: buf.length, aheadSeconds: 5, seekGen: 2, audioGen: 2, subGen: 2 });
-    for (let i = 0; i < 500 && !presented.includes(2); i++) await new Promise(r => setTimeout(r, 10));
-    await eng.cleanup();
     assert.ok(presented.includes(2), 'the new source shows its first frame while paused');
   });
 
   test(
     'a seek during slow read-ahead runs promptly instead of waiting for the buffer to fill',
     { timeout: 60000 },
-    async () => {
+    async t => {
       const file = path.join(tmpDir, 'seekahead.mkv');
       execFileSync('ffmpeg', [
         '-v',
@@ -1134,29 +1143,33 @@ function describeWasmSuite() {
       const seekFrames = [];
       let readsAtSeekFrame = -1;
       let eng;
+      let playing = false;
+      let readsAtSeek = -1;
       await new Promise((resolve, reject) => {
         eng = createWorkerEngine(msg => {
           if (msg.type === 'read') {
             reads++;
+            // Queue the seek with a read outstanding, before delivering its result.
+            if (playing && readsAtSeek < 0) {
+              readsAtSeek = reads;
+              queueMicrotask(() => eng.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 }));
+            }
             const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
-            setTimeout(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }), 10);
+            setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
           } else if (msg.type === 'seeked' && msg.seekGen === 2) readsAtSeeked = reads;
           else if (msg.type === 'framePresented' && msg.seekGen === 2) {
             if (!seekFrames.length) readsAtSeekFrame = reads;
             seekFrames.push(msg.mediaTime);
-          } else if (msg.type === 'framePresented') resolve();
-          else if (msg.type === 'error')
+          } else if (msg.type === 'framePresented' && !playing) {
+            playing = true;
+            eng.onMessage({ type: 'clockSync', mediaTime: 0, paused: false, playbackRate: 1 });
+          } else if (msg.type === 'error')
             reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
+          if (readsAtSeeked >= 0 && seekFrames.length) resolve();
         }, createMockWebCodecs());
+        t.after(() => eng.cleanup());
         eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 600, canvas: {}, seekGen: 1 });
       });
-      eng.onMessage({ type: 'clockSync', mediaTime: 0, paused: false, playbackRate: 1 });
-      await new Promise(r => setTimeout(r, 100));
-      const readsAtSeek = reads;
-      eng.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 });
-      for (let i = 0; i < 1000 && readsAtSeeked < 0; i++) await new Promise(r => setTimeout(r, 10));
-      for (let i = 0; i < 300 && seekFrames.length === 0; i++) await new Promise(r => setTimeout(r, 10));
-      await eng.cleanup();
       assert.ok(readsAtSeeked >= 0, 'the seek completed');
       assert.ok(
         readsAtSeeked - readsAtSeek <= 20,

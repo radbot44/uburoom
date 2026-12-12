@@ -282,6 +282,7 @@ function mount({ request, trigger, getCsrf }) {
     }
     if ((key === 'sources' || key === 'access') && dialog.open) void sourcesPanel.load(focusLibraries);
     if (key === 'sources' && dialog.open) void loadYtDlpStatus();
+    if (key === 'backup' && dialog.open) void loadStorage();
     state();
     refreshAfterSourceSave();
   }
@@ -683,6 +684,116 @@ function mount({ request, trigger, getCsrf }) {
   backupError.id = 'server-settings-backup-error';
   backupError.setAttribute('role', 'alert');
   // The installed web app's name (docs/ui-behavior.md, Installable app and offline).
+  const storagePanel = settingsPanel(panels.backup, 'Media storage');
+  const storageRows = node('div', storagePanel);
+  storageRows.id = 'storage-rows';
+  const storageStatus = node('p', storagePanel, null, 'hint server-settings-status');
+  storageStatus.setAttribute('role', 'status');
+  const storageActions = node('div', storagePanel, null, 'server-source-actions');
+  const storageReview = node('button', storageActions, 'Review cleanup', 'quiet');
+  const refresh = node('button', storageActions, 'Refresh', 'quiet');
+  storageReview.type = refresh.type = 'button';
+  storageReview.id = 'review-storage';
+  refresh.id = 'refresh-storage';
+  const preview = node('div', storagePanel, null, 'storage-preview');
+  preview.hidden = true;
+  preview.id = 'storage-preview';
+  storageReview.setAttribute('aria-controls', preview.id);
+  storageReview.setAttribute('aria-expanded', 'false');
+  storageReview.hidden = true;
+  const backupHelp = node('details', storagePanel);
+  node('summary', backupHelp, 'Back up saved uploads');
+  node(
+    'p',
+    backupHelp,
+    'The browser ZIP excludes videos and subtitles. Stop the server and run this command from the installation folder with a new private destination.',
+    'hint',
+  );
+  node('code', backupHelp, 'node scripts/backup-saved.js create BACKUP_FOLDER --config config.yaml');
+  node(
+    'p',
+    backupHelp,
+    'Keep the entire folder together. Use verify to check the copy or restore with a new config path on a clean installation.',
+    'hint',
+  );
+  backupHelp.hidden = true;
+  const formatSize = value => {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[unit];
+  };
+  let storageGeneration = 0;
+  const renderedStores = new Map();
+  function togglePreview(open) {
+    preview.hidden = !open;
+    storageReview.setAttribute('aria-expanded', String(open));
+    storageReview.textContent = open ? 'Hide cleanup' : 'Review cleanup';
+  }
+  storageReview.addEventListener('click', () => togglePreview(preview.hidden));
+  refresh.addEventListener('click', () => void loadStorage());
+  async function loadStorage() {
+    const token = ++storageGeneration;
+    refresh.setAttribute('aria-busy', 'true');
+    if (!renderedStores.size) storageStatus.textContent = 'Checking storage…';
+    try {
+      const result = await request('/api/operator/storage');
+      if (token !== storageGeneration) return;
+      if (!result.rows) throw new Error();
+      const rows = result.rows;
+      for (const [name, element] of renderedStores)
+        if (!rows.some(row => row.name === name)) {
+          element.remove();
+          renderedStores.delete(name);
+        }
+      for (const row of rows) {
+        let line = renderedStores.get(row.name);
+        if (!line) {
+          line = node('div', storageRows, null, 'storage-row');
+          node('strong', line, row.name);
+          node('span', line);
+          node('div', line, null, 'hint');
+          renderedStores.set(row.name, line);
+        }
+        const detail = [row.count + (row.name === 'Temporary jobs' ? ' jobs' : row.count === 1 ? ' item' : ' items')];
+        if (row.active) detail.push(row.active + ' active');
+        if (row.readers) detail.push(row.readers + ' reading');
+        if (row.nextExpiry) detail.push('Next expiry ' + new Date(row.nextExpiry).toLocaleString());
+        if (row.reclaimable) detail.push(formatSize(row.reclaimable) + ' reclaimable');
+        if (row.unknown) detail.push(row.unknown + ' unrecognized entries left alone');
+        if (row.name === 'Saved uploads') detail.push('Excluded from browser ZIP');
+        if (row.unavailable) detail.push(row.unavailable + ' unavailable');
+        const size = formatSize(row.bytes);
+        if (line.children[1].textContent !== size) line.children[1].textContent = size;
+        if (line.lastChild.textContent !== detail.join(' · ')) line.lastChild.textContent = detail.join(' · ');
+      }
+      backupHelp.hidden = !rows.some(row => row.name === 'Saved uploads');
+      storageReview.hidden = !rows.length;
+      storageStatus.textContent = rows.length ? '' : 'No media stores enabled.';
+      const lines = rows.flatMap(row =>
+        row.items.map(item => row.name + ' · ' + item.name + ' · ' + formatSize(item.bytes) + ' · ' + item.reason),
+      );
+      const message = lines.length
+        ? 'Eligible for automatic cleanup as items expire or space is needed. This preview deletes nothing.'
+        : 'Nothing is eligible for cleanup.';
+      if (preview.textContent !== message + lines.join('')) {
+        preview.replaceChildren();
+        node('p', preview, message, 'hint');
+        if (lines.length) {
+          const list = node('ul', preview);
+          for (const line of lines) node('li', list, line, 'hint');
+        }
+      }
+    } catch {
+      if (token === storageGeneration)
+        storageStatus.textContent = 'Storage could not be refreshed. Previous figures may be out of date.';
+    } finally {
+      if (token === storageGeneration) refresh.removeAttribute('aria-busy');
+    }
+  }
   const identity = settingsPanel(panels.backup);
   const serverName = field(identity, 'server.name', 'Server name', 'text');
   serverName.maxLength = 60;
@@ -692,6 +803,15 @@ function mount({ request, trigger, getCsrf }) {
   manualRestart.type = 'button';
   manualRestart.addEventListener('click', () => void triggerRestart(false));
   function resetBackupPanel() {
+    storageGeneration++;
+    refresh.removeAttribute('aria-busy');
+    togglePreview(false);
+    backupHelp.open = false;
+    storageRows.replaceChildren();
+    renderedStores.clear();
+    preview.replaceChildren();
+    backupHelp.hidden = storageReview.hidden = true;
+    storageStatus.textContent = '';
     backupConfirmBox.hidden = true;
     backupDownloadButton.hidden = false;
     backupStatus.textContent = '';

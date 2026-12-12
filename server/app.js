@@ -380,6 +380,7 @@ function createApp(config, options = {}) {
         accountRoutes,
         operatorRoutes: operatorHttp({
           config,
+          storage: require('./storage-report').storageReporter({ providers, roomUploads, downloads, db: registry.db }),
           registry,
           editor,
           discordServers: () => access.raw()?.joinedServers?.(),

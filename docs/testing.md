@@ -4,6 +4,12 @@
 
 ---
 
+### Storage and upgrade checks, December 12, 2026
+
+**B, isolated Windows fixtures.** On the working tree based on `abe8915`, `npm run check` passed 844 tests on rerun. The first run timed out waiting for the standalone launcher. The fixture now waits for a second ready event and requests clean shutdown before reopening the same database. The additional operator storage test passed separately with `node --test --test-name-pattern="storage preview respects" tests/downloads.test.js`. `npm run test:ffmpeg` passed 19 tests. Doctor with an isolated uploads and downloads configuration passed 21 checks with warnings for localhost and the missing first-run key.
+
+The update fixture migrated populated schema 22, recovered the original state and retained its credential key. The offline backup fixture restored saved video and subtitles and rejected altered bytes. In disposable Chrome and Firefox sessions, System & backup preserved focus and scroll through refresh, excluded a prepared copy with an active reader and listed it after release. The fixture had no saved-settings editor. These checks did not exercise a live installation, a packaged release, the intermediate 0.12.0 upgrade or a Docker build.
+
 ## Verification standard for new work
 
 | Method | Evidence | Limit |

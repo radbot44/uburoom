@@ -523,7 +523,9 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
   });
   await seedApp.close();
 
-  const supervisor = spawn(process.execPath, [launcherPath, '--no-browser'], {
+  // Reuse the fixture tray connection so we can wait for a clean database
+  // release before the next supervisor takes over, including on Windows.
+  const supervisor = spawn(process.execPath, [launcherPath, '--no-browser', '--tray-pipe', setupPipePath], {
     env: { ...process.env, LOCALAPPDATA: keysDir, XDG_DATA_HOME: keysDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -565,15 +567,22 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
     assert.equal(restartRes.body.bootId, before.bootId);
 
     // Wait for respawn on the same port and confirm slot2 booted cleanly with WAL/lock intact
-    await new Promise(resolve => setTimeout(resolve, 700));
+    await setupPipe.waitForEvent(() => setupPipe.events.filter(ev => ev.state === 'running').length >= 2);
     const after = await waitForHealth(appBase);
     assert.equal(after.version, before.version);
     assert.notEqual(after.bootId, before.bootId);
     assert.match(fs.readFileSync(logFile, 'utf8'), /g2222222/);
     assert.match(supOut, /Restarting uburoom/);
   } finally {
-    killTree(supervisor);
-    await new Promise(resolve => supervisor.once('exit', resolve));
+    if (supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exited = new Promise(resolve => supervisor.once('exit', resolve));
+      try {
+        setupPipe.sendCommand({ type: 'shutdown' });
+      } catch {
+        killTree(supervisor);
+      }
+      await exited;
+    }
   }
 
   // 4. --tray-pipe server mode switches slot on restart command and exits cleanly on shutdown

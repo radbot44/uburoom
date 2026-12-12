@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { leftoverJobs, webJob } = require('../../staging');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const Policy = require('../../room-policy');
@@ -67,16 +68,18 @@ function storageFor(db, sourceId, directory, logger, isPlaying) {
       }
     }
     if (fs.existsSync(directory)) {
-      for (const name of fs.readdirSync(directory)) {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const name = entry.name;
         if (name === '_staging') {
           try {
-            fs.rmSync(path.join(directory, name), { recursive: true, force: true });
+            for (const job of leftoverJobs(path.join(directory, name), webJob))
+              fs.rmSync(job, { recursive: true, force: true });
           } catch {
             logger?.warn?.('Uploads', 'Could not clean up leftover upload staging directory');
           }
           continue;
         }
-        if (!known.has(name) && GENERATED.test(name)) {
+        if (entry.isFile() && !known.has(name) && GENERATED.test(name)) {
           try {
             fs.unlinkSync(path.join(directory, name));
           } catch {
@@ -607,6 +610,7 @@ function managedUploads(
     root,
     uploads: root.uploads,
     roomUploads,
+    storageUploads: store,
     webIngest,
     sourceConfig: source,
     identity: async () => serverId,

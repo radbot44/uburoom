@@ -219,7 +219,7 @@ jobs:
           ) -join "`n"
 
           $manifest = Join-Path $env:RUNNER_TEMP 'uburoom-update.json'
-          @{ format = 1; version = $env:TAG.Substring(1); commit = (git rev-parse HEAD).Trim(); minimumVersion = '0.9.0' } |
+          @{ format = 1; version = $env:TAG.Substring(1); commit = (git rev-parse HEAD).Trim(); minimumVersion = (Get-Content -Raw server/update-baseline.json | ConvertFrom-Json).minimumVersion } |
             ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM -LiteralPath $manifest
           $hostUpdater = Join-Path $env:RUNNER_TEMP 'uburoom-update.js'
           Copy-Item -LiteralPath 'scripts/update-host.js' -Destination $hostUpdater

@@ -4,14 +4,11 @@ const path = require('node:path');
 const os = require('node:os');
 const { DatabaseSync } = require('node:sqlite');
 const { randomUUID } = require('node:crypto');
-const { SCHEMA_VERSION, AUDIT_INDEX_SQL, rebuildQueueEntries } = require('./storage');
+const { SCHEMA_VERSION } = require('./storage');
 const { ensurePrivateDirectorySync } = require('./local-tls');
 
-// Schema 20 shipped in the first supported releases (0.9.0 and 0.10.0).
+const { minimumVersion, minimumSchema } = require('./update-baseline.json');
 const MIGRATIONS = Object.freeze([
-  { version: 21, up: db => db.exec(AUDIT_INDEX_SQL) },
-  // Queue entries may be 'arriving': playable while the uploaded file is still coming in.
-  { version: 22, up: db => rebuildQueueEntries(db) },
   // The single room becomes the default room, keeping its queue, history and invite.
   {
     version: 23,
@@ -53,38 +50,24 @@ function lockFile(file) {
       }
     };
   };
-  const noRecovery = () => {
-    if (fs.existsSync(recovering))
-      throw new Error(
-        'Account database lock recovery is in progress or was interrupted; verify its owner has stopped before removing the .lock.recovery file',
-      );
-  };
-  noRecovery();
-  try {
-    const release = publish(lock);
-    try {
-      noRecovery();
-      return release;
-    } catch (error) {
-      release();
-      throw error;
-    }
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-  }
-  // One recovery owner checks and replaces a dead PID. New owners check this
-  // guard both before and after publishing, so they cannot race stale removal.
+  // Serialize every claim, including a first open. Otherwise a new contender can
+  // publish in the gap between stale removal and replacement, then give up when
+  // it sees the recovery guard. The guard owner would also have lost its claim.
   let releaseRecovery;
   try {
     releaseRecovery = publish(recovering);
   } catch (error) {
-    if (error.code === 'EEXIST') throw busy();
+    if (error.code === 'EEXIST')
+      throw new Error(
+        'Account database lock recovery is in progress or was interrupted; verify its owner has stopped before removing the .lock.recovery file',
+      );
     throw error;
   }
   try {
     let owner;
     try {
       owner = JSON.parse(fs.readFileSync(lock, 'utf8'));
+      if (!owner) throw new Error('Invalid lock record');
     } catch (error) {
       if (error.code !== 'ENOENT')
         throw new Error(
@@ -121,6 +104,7 @@ function lockFile(file) {
 function migrationPlan(version) {
   if (version > SCHEMA_VERSION) throw new Error('Account database requires a newer uburoom version');
   if (version < 20) throw new Error('Unsupported pre-release database; review a manual state transfer before starting');
+  if (version < minimumSchema) throw new Error('Upgrade to uburoom ' + minimumVersion + ' first, then run this update');
   const pending = MIGRATIONS.filter(step => step.version > version);
   if (
     pending.length !== SCHEMA_VERSION - version ||

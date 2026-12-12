@@ -717,6 +717,30 @@
   .server-source-confirm > h3 {
     margin-top: 0;
   }
+  .storage-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-4) var(--space-12);
+    padding-block: var(--space-12);
+    border-bottom: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+  }
+  .storage-row .hint {
+    grid-column: 1/-1;
+  }
+  .storage-preview,
+  #server-settings-backup code {
+    overflow-wrap: anywhere;
+  }
+  .storage-preview ul {
+    padding-inline-start: var(--space-20);
+  }
+  .storage-preview li + li {
+    margin-top: var(--space-8);
+  }
+  #server-settings-backup details {
+    margin-top: var(--space-12);
+  }
   .server-backup-actions {
     margin-top: var(--space-16);
   }

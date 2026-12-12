@@ -21,6 +21,7 @@
 !scripts/
 !scripts/doctor.js
 !scripts/update-state.js
+!scripts/backup-saved.js
 .env*
 **/.env*
 **/personal/

@@ -593,18 +593,25 @@ function normalizeConfig(
     return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
   };
   const stores = config.sources.flatMap(entry => sourceType(entry.type).storageDirectories?.(entry) || []);
-  if (!stores.length && config.uploads.enabled) stores.push(config.uploads.directory);
-  if (config.downloads.enabled) stores.push(config.downloads.directory);
+  if (config.uploads.enabled && !stores.some(store => store.roomUploads))
+    stores.push({ directory: config.uploads.directory, label: 'uploads.directory' });
+  if (config.downloads.enabled) stores.push({ directory: config.downloads.directory, label: 'downloads.directory' });
   if (stores.length) {
-    const libraries = config.sources
+    const protectedPaths = config.sources
       .flatMap(entry => sourceType(entry.type).mediaDirectories?.(entry) || [])
-      .map(canonical);
-    for (const store of stores.map(canonical)) {
-      if (within(store, canonical(dataDirectory)) || libraries.some(dir => within(dir, store) || within(store, dir)))
-        throw new Error(
-          'Upload and download directories must be separate from each other and media libraries and cannot contain storage.data_directory',
-        );
-      libraries.push(store);
+      .map(directory => ({ directory: canonical(directory), label: 'folder libraries' }));
+    for (const name of ['diagnostics', 'event-covers', 'local-art', 'tools', 'certs'])
+      protectedPaths.push({
+        directory: canonical(path.join(dataDirectory, name)),
+        label: 'storage.data_directory/' + name,
+      });
+    for (const { directory, label } of stores) {
+      const store = canonical(directory);
+      const conflict = protectedPaths.find(item => within(item.directory, store) || within(store, item.directory));
+      if (conflict) throw new Error(label + ' must be separate from ' + conflict.label);
+      if (within(store, canonical(dataDirectory)))
+        throw new Error(label + ' must be separate from the storage.data_directory root');
+      protectedPaths.push({ directory: store, label });
     }
   }
   if (config.guests.enabled && !config.accessPolicy.publicWeb)

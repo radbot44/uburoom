@@ -49,6 +49,7 @@ The owner chose the placement and library choice on 2026-11-29: its own tab, wit
 
 ## Local accounts
 
+- **Server settings → System & backup:** Media storage reads the running stores on entry and on Refresh. Review cleanup expands a read-only list of generated names, sizes and eligibility reasons. Keep backup coverage beside saved uploads and leave settings drafts and focus intact while refreshing. Unrecognized entries are counted separately.
 - **Server settings → Accounts:** a section after Sources. Unlike the other tabs it saves nothing for a restart: each action applies at once, and it works even when saved settings can't load. A hint says so. Username and Display name (optional, "Same as username") with Add account, then one row per account: name, username and status (Active, Waiting for password with the link's expiry, Disabled), with New link and Disable, or Enable when disabled.
 - **The link:** shown once, in a bordered box under the form, after Add account or New link: "Send this link to Name. It works once, until <time>. It won't be shown again.", a selected read-only field and Copy link. Closing the dialog forgets it.
 - **Set-password page** (`/account/password`): the hand-off page card: "Set your password" (or "Choose a new password" for a recovery link), "For Name (username).", New password, Confirm password, "At least 10 characters.", Set password, then it opens uburoom signed in. A used or expired link shows only its message and Back to uburoom.

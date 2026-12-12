@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { createJobDirectory } = require('../../staging');
 const fsp = fs.promises;
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
@@ -1370,7 +1371,7 @@ function createWebIngest({
 
     const id = randomBytes(12).toString('hex');
     const stagingDir = path.join(directory, '_staging', id);
-    await fsp.mkdir(stagingDir, { recursive: true, mode: 0o700 });
+    await createJobDirectory(stagingDir);
 
     const customTitle = typeof title === 'string' && title.trim() ? sanitizeJobTitle(title, '') : '';
     const job = {

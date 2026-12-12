@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const { cleanRow } = require('../shared/playback-diagnostics.mjs');
 
+const SAMPLE_MS = 50;
+const LATE_MS = 100;
 const DAY = 86400000;
 const FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const pad = (n, size = 2) => String(n).padStart(size, '0');
@@ -63,10 +65,29 @@ class DiagnosticLog {
       .catch(error => {
         this.logger?.warn?.('Diagnostics', `Diagnostics folder unavailable: ${error.message}`);
       });
+    // Use monotonic time for delay and wall time only for the timeline.
+    this.lastTick = performance.now();
+    this.sampler = setInterval(() => this.sampleLoop(performance.now()), SAMPLE_MS);
+    this.sampler.unref();
     this.timer = setInterval(() => void this.flush(), 2000);
     this.pruner = setInterval(() => void this.prune(), 3600000);
     this.timer.unref?.();
     this.pruner.unref?.();
+  }
+  sampleLoop(tick) {
+    const delay = tick - this.lastTick - SAMPLE_MS;
+    this.lastTick = tick;
+    if (delay < LATE_MS) return;
+    const at = this.now(),
+      delayMs = Math.round(delay);
+    this.append(at, {
+      at: localTime(at),
+      source: 'server',
+      tag: 'EventLoop',
+      level: 'warn',
+      delayMs,
+      message: 'Server timer ran ' + delayMs + ' ms late',
+    });
   }
   append(at, line) {
     const day = localDay(at),
@@ -208,6 +229,7 @@ class DiagnosticLog {
     }
   }
   async close() {
+    clearInterval(this.sampler);
     clearInterval(this.timer);
     clearInterval(this.pruner);
     await this.flush();

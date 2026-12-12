@@ -124,7 +124,7 @@ sources: []
 #    delivery: 'auto' # 'auto' (yt-dlp cache + IFrame fallback), 'ytdlp' (cache only), or 'embed' (IFrame only).
 #    max_cache_gb: 20 # LRU disk cache ceiling in GB (0.1 - 2000).
 #    api_key: '' # Optional YouTube Data API v3 key for fast metadata, playlists in embed mode, and embeddable checks.
-#    cache_directory: '' # Defaults to <data_directory>/youtube-cache.
+#    cache_directory: '' # Dedicated cache only, separate from libraries, uploads and downloads. Defaults to <data_directory>/youtube-cache.
 #    yt_dlp: '' # Blank searches PATH; or explicit path to yt-dlp executable.
 #    cookies_file: '' # Optional cookies.txt path for yt-dlp.
 #    po_token_url: '' # Optional bgutil PO token HTTP provider URL.

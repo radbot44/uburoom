@@ -13,7 +13,7 @@ const { createHash } = require('node:crypto');
 const { loadConfig } = require('../server/config');
 const { credentialVault } = require('../server/accounts');
 const { createApp } = require('../server/app');
-const { rebuildQueueEntries } = require('../server/storage');
+const { migrationPlan } = require('../server/database');
 const { planUpdate, pendingUpdate, prepareUpdate, rollbackUpdate, updateBuild } = require('../server/update-state');
 const { findUpdate } = require('../server/update-release');
 
@@ -35,7 +35,7 @@ async function populated(t, port) {
   });
   const room = await app.watch.roomState.store.create(userId, { name: 'Saved room', visibility: 'private' });
   app.registry.credential('plex', 'fixture-source', { token: 'encrypted-fixture' });
-  // A queued entry must survive the schema 22 queue-table rebuild with its id and state.
+  // A queued entry must survive the room migration with its id and state.
   app.registry.db
     .prepare(
       `INSERT INTO watch_queue_entries(id,roomId,state,rank,serverId,mediaId,type,title,duration,createdAt,updatedAt,uploadState)
@@ -43,12 +43,11 @@ async function populated(t, port) {
     )
     .run(room.id);
   app.registry.db.exec('BEGIN');
-  rebuildQueueEntries(app.registry.db, ['uploading', 'fetching', 'probing', 'failed', 'interrupted']);
   // Recorded under the names schema 23 retires, the way a single-room server has it.
   app.registry.db.exec(
     "UPDATE meta SET key='singleRoomId' WHERE key='defaultRoomId'; UPDATE meta SET key='singleRoomDefaultHosts' WHERE key='defaultRoomHosts';",
   );
-  app.registry.db.exec('DROP INDEX audit_at_id; PRAGMA user_version=20; COMMIT;');
+  app.registry.db.exec('PRAGMA user_version=22; COMMIT;');
   await app.close();
   return { config, file, source, userId, room, key };
 }
@@ -91,6 +90,15 @@ const entry = path.join(__dirname, '..', 'server', 'index.js');
 const stateCli = path.join(__dirname, '..', 'scripts', 'update-state.js');
 const hostCli = path.join(__dirname, '..', 'scripts', 'update-host.js');
 
+test('the direct update floor matches the published intermediate release', () => {
+  const floor = require('../server/update-baseline.json');
+  for (const v of [20, 21])
+    assert.throws(
+      () => migrationPlan(v),
+      error => error.message.includes(floor.minimumVersion),
+    );
+  assert.equal(migrationPlan(floor.minimumSchema)[0].version, 23);
+});
 test('standalone updaters enforce the manifest floor', () => {
   const { checkMinimum } = require('../scripts/update-host');
   for (const invalid of [undefined, 'bad', '0.12.1', ['0.9.0']]) assert.throws(() => checkMinimum('0.12.0', invalid));
@@ -103,9 +111,23 @@ test('current schema preserves omitted default room even with creation disabled'
   prepareUpdate(fixture.file, updateBuild());
   fs.writeFileSync(fixture.file, fixture.source + '  creators: nobody\n');
   const plan = planUpdate(fixture.file);
-  assert.doesNotMatch(plan.updated, /default_room:/);
+  assert.equal(plan.updated, plan.original);
+  assert.equal(plan.config.defaultRoom, true);
   fs.writeFileSync(fixture.file, plan.updated);
   assert.equal(planUpdate(fixture.file).updated, plan.updated);
+});
+
+test('an explicit legacy opt-out survives while omitted room settings follow startup defaults', async t => {
+  const fixture = await populated(t, 6773);
+  fs.appendFileSync(fixture.file, '  creators: nobody\n');
+  const plan = planUpdate(fixture.file);
+  assert.equal(plan.updated, plan.original);
+  assert.equal(plan.config.defaultRoom, true);
+  fs.writeFileSync(fixture.file, fixture.source + '  single_room: false\n');
+  const legacy = planUpdate(fixture.file);
+  assert.equal(legacy.config.defaultRoom, false);
+  fs.writeFileSync(fixture.file, legacy.updated);
+  assert.equal(planUpdate(fixture.file).updated, legacy.updated);
 });
 
 test('an update turns single room settings into the default room settings, once', async t => {
@@ -166,7 +188,7 @@ test('an update removes discord.share_channel_id and names a channel no destinat
   assert.deepEqual(again.notes, []);
 });
 
-test('explicit update migrates populated schema 20 and activates only after listening', async t => {
+test('explicit update migrates populated schema 22 and activates only after listening', async t => {
   const port = 0;
   // Load config using a valid port and then verify the real process using its readiness IPC.
   const probe = net.createServer();
@@ -174,7 +196,7 @@ test('explicit update migrates populated schema 20 and activates only after list
   const targetPort = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const fixture = await populated(t, targetPort);
-  assert.equal(planUpdate(fixture.file).pending.length, 3);
+  assert.equal(planUpdate(fixture.file).pending.length, 1);
   assert.match(
     spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
     /needs an update\..*update-host\.js migrate/,
@@ -185,8 +207,7 @@ test('explicit update migrates populated schema 20 and activates only after list
   const migrated = fs.readFileSync(fixture.file, 'utf8');
   assert.match(migrated, /# Keep this comment/);
   assert.match(migrated, /max_saved: 14 # Keep this choice/);
-  assert.match(migrated, /recovery_seconds: 60/);
-  assert.match(migrated, /default_room: false/, 'an existing multi-room server stays lobby-first');
+  assert.equal(migrated, fixture.source, 'schema migration leaves modern YAML byte-for-byte intact');
   const child = spawn(process.execPath, [entry, '--config', fixture.file, '--activate-update'], {
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
@@ -233,7 +254,7 @@ test('an installation updated in place migrates with one command, recovers, and 
 
   const migrated = host('migrate');
   assert.equal(migrated.status, 0, migrated.stderr);
-  assert.match(migrated.stdout, /database changes: 3/);
+  assert.match(migrated.stdout, /database changes: 1/);
   verifyState(fixture, 23);
   assert.equal(pendingUpdate(fixture.file).record.armed, true);
   assert.notEqual(host('migrate').status, 0, 'a second migration waits for the first to finish');
@@ -241,7 +262,7 @@ test('an installation updated in place migrates with one command, recovers, and 
   // Before the new version starts, the previous state comes back exactly.
   const recovered = host('migrate-recover');
   assert.equal(recovered.status, 0, recovered.stderr);
-  verifyState(fixture, 20);
+  verifyState(fixture, 22);
   assert.equal(pendingUpdate(fixture.file), null);
 
   assert.equal(host('migrate').status, 0);
@@ -280,14 +301,15 @@ test('failed migration leaves live state untouched and an interrupted or failed 
   t.after(() => busy.close());
   const fixture = await populated(t, busy.address().port);
   const db = new DatabaseSync(fixture.config.accountFile);
-  db.exec('CREATE INDEX audit_at_id ON audit(id);');
+  db.exec("INSERT INTO meta(key,value) SELECT 'defaultRoomHosts', value FROM meta WHERE key='singleRoomId'");
+  db.exec("INSERT INTO meta(key,value) SELECT 'defaultRoomId', value FROM meta WHERE key='singleRoomId'");
   db.close();
-  assert.throws(() => prepareUpdate(fixture.file, updateBuild()), /index audit_at_id already exists/);
+  assert.throws(() => prepareUpdate(fixture.file, updateBuild()), /UNIQUE constraint failed/);
   assert.equal(pendingUpdate(fixture.file), null);
   assert.equal(fs.readFileSync(fixture.file, 'utf8'), fixture.source);
-  verifyState(fixture, 20);
+  verifyState(fixture, 22);
   const cleaned = new DatabaseSync(fixture.config.accountFile);
-  cleaned.exec('DROP INDEX audit_at_id;');
+  cleaned.exec("DELETE FROM meta WHERE key IN ('defaultRoomId','defaultRoomHosts')");
   cleaned.close();
   prepareUpdate(fixture.file, updateBuild());
   assert.match(
@@ -316,7 +338,7 @@ test('failed migration leaves live state untouched and an interrupted or failed 
   assert.equal(recovery.status, 0, recovery.stderr);
   assert.deepEqual(JSON.parse(recovery.stdout), { restored: true });
   assert.equal(fs.readFileSync(fixture.file, 'utf8'), fixture.source);
-  verifyState(fixture, 20);
+  verifyState(fixture, 22);
 });
 
 test('update discovery only exposes managed artifacts matching the verified release', async () => {

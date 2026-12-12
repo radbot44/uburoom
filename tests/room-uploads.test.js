@@ -1609,6 +1609,13 @@ test('managed saved uploads use the library routes, durable storage, playback an
     403,
   );
   const { create } = require('../server/sources/uploads');
+  const { createJobDirectory } = require('../server/staging');
+  const staging = path.join(dir, '_staging');
+  const unfinished = path.join(staging, 'a'.repeat(24));
+  const unmarked = path.join(staging, 'b'.repeat(24));
+  await createJobDirectory(unfinished);
+  fs.mkdirSync(unmarked);
+  fs.writeFileSync(path.join(staging, 'notes.txt'), 'keep');
   const reopenedDb = new DatabaseSync(fx.f.config.accountFile, { readOnly: true });
   const reopened = create(
     fx.f.config.sources.find(source => source.id === 'uploads'),
@@ -1625,7 +1632,10 @@ test('managed saved uploads use the library routes, durable storage, playback an
     200,
   );
   assert.equal(await scope.allows(id), false);
-  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.deepEqual(fs.readdirSync(dir), ['_staging']);
+  assert.equal(fs.existsSync(unfinished), false);
+  assert.ok(fs.existsSync(unmarked));
+  assert.equal(fs.readFileSync(path.join(staging, 'notes.txt'), 'utf8'), 'keep');
 });
 
 test('progressive ingest: moov index, growing reads and readiness over unarrived bytes', async t => {

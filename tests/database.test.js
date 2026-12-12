@@ -437,6 +437,7 @@ test('uncertain lock ownership and interrupted recovery fail closed without chan
   const before = durableSnapshot(file);
   for (const [suffix, contents, message] of [
     ['.lock', 'invalid-json', /unreadable/],
+    ['.lock', 'null', /unreadable/],
     ['.lock', JSON.stringify({ pid: 1, host: 'other-fixture-host', token: 'fixture' }), /another host/],
     ['.lock.recovery', 'interrupted', /recovery is in progress or was interrupted/],
   ]) {
@@ -444,6 +445,40 @@ test('uncertain lock ownership and interrupted recovery fail closed without chan
     assert.throws(() => new Accounts(file, vault), message);
     assert.deepEqual(durableSnapshot(file), before);
     fs.unlinkSync(file + suffix);
+  }
+});
+
+test('a competing open cannot take the vacant path during stale lock replacement', t => {
+  const { lockFile } = require('../server/database');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-lock-gap-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'accounts.sqlite');
+  const dead = require('node:child_process').spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  assert.equal(dead.status, 0);
+  fs.writeFileSync(file + '.lock', JSON.stringify({ pid: dead.pid, host: os.hostname(), token: 'old' }));
+  // Even a contender that began before stale removal must take the guard
+  // before attempting its first link. A preflight exists check can go stale.
+  const link = fs.linkSync;
+  const claim = t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to === file + '.lock') assert.ok(fs.existsSync(file + '.lock.recovery'), 'unguarded claim');
+    return link(from, to);
+  });
+  const unlink = fs.unlinkSync;
+  let attempts = 0;
+  const hook = t.mock.method(fs, 'unlinkSync', name => {
+    unlink(name);
+    if (name === file + '.lock' && !attempts++) {
+      assert.throws(() => lockFile(file), /recovery/);
+    }
+  });
+  const release = lockFile(file);
+  hook.mock.restore();
+  claim.mock.restore();
+  try {
+    assert.equal(attempts, 1);
+    assert.equal(JSON.parse(fs.readFileSync(file + '.lock')).pid, process.pid);
+  } finally {
+    release();
   }
 });
 

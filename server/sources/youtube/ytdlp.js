@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { createJobDirectory, leftoverJobs, videoJob, generationJob } = require('../../staging');
 const fsp = fs.promises;
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -407,14 +408,20 @@ class YouTubeCache {
 
   async loadExisting() {
     await fsp.mkdir(this.cacheDirectory, { recursive: true });
-    await fsp.rm(this.tmpDirectory, { recursive: true, force: true });
-    await fsp.rm(this.generationDirectory, { recursive: true, force: true });
-    await fsp.mkdir(this.tmpDirectory, { recursive: true });
+    for (const job of leftoverJobs(this.tmpDirectory, videoJob)) await fsp.rm(job, { recursive: true, force: true });
+    for (const job of leftoverJobs(this.generationDirectory, generationJob))
+      await fsp.rm(job, { recursive: true, force: true });
 
+    await this.readCatalog(this.ready, true);
+  }
+
+  // Settings can inspect a cold cache without running startup cleanup.
+  async readCatalog(records, clean = false) {
     let entries;
     try {
       entries = await fsp.readdir(this.cacheDirectory, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (!clean && error.code !== 'ENOENT') throw error;
       return;
     }
     for (const entry of entries) {
@@ -423,20 +430,49 @@ class YouTubeCache {
       try {
         const data = JSON.parse(await fsp.readFile(metaFile, 'utf8'));
         const vid = String(data?.id || '');
-        if (!VIDEO_ID.test(vid)) continue;
+        if (!VIDEO_ID.test(vid) || entry.name !== vid + '.meta.json' || typeof data.filename !== 'string') continue;
+        const ext = path.extname(data.filename);
+        if (!MEDIA_EXTS.has(ext) || data.filename !== vid + ext) continue;
+        data.subtitles = (Array.isArray(data.subtitles) ? data.subtitles : []).filter(
+          sub => typeof sub?.id === 'string' && SAFE_TRACK.test(sub.id) && sub.file === vid + '.' + sub.id + '.vtt',
+        );
         const safe = await safeCacheFile(this.cacheDirectory, data.filename);
         if (!safe) {
-          await fsp.unlink(metaFile).catch(() => {});
+          if (clean) await fsp.unlink(metaFile).catch(() => {});
           continue;
         }
         data.size = safe.stat.size;
         data.status = 'ready';
         if (!Number.isFinite(data.lastUsedMs)) data.lastUsedMs = data.mtimeMs || safe.stat.mtimeMs || Date.now();
-        this.ready.set(vid, data);
+        records.set(vid, data);
       } catch {
         /* Ignore corrupt metadata files on startup. */
       }
     }
+  }
+
+  async storageReport() {
+    const records = new Map();
+    if (!this.initPromise) await this.readCatalog(records);
+    if (this.initPromise) await this.initPromise;
+    const cached = this.initPromise ? this.ready : records;
+    const items = [];
+    let bytes = 0;
+    for (const rec of [...cached.values()].sort((a, b) => a.lastUsedMs - b.lastUsedMs)) {
+      const size = await this.entryBytes(rec);
+      if (cached.get(rec.id) !== rec) continue;
+      bytes += size;
+      if (!this.evictions.has(rec.id) && !this.active.has(rec.id) && !this.jobs.has(rec.id) && !this.leases.has(rec.id))
+        items.push({ name: rec.filename, bytes: size, reason: 'Unused cache entry' });
+    }
+    return {
+      name: 'YouTube cache',
+      count: cached.size,
+      bytes,
+      items,
+      active: this.jobs.size,
+      readers: [...this.leases.values()].reduce((a, b) => a + b, 0),
+    };
   }
 
   async entryBytes(record) {
@@ -508,6 +544,7 @@ class YouTubeCache {
 
   collectGeneration(generation) {
     if (!generation.done || generation.users || generation.readers || !this.generations.delete(generation.id)) return;
+    if (!generation.staged) return;
     const cleanup = fsp
       .rm(generation.directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
       .catch(() => {})
@@ -868,13 +905,15 @@ class YouTubeCache {
     this.logger?.info?.('YouTube', `Downloading ${videoId} (yt-dlp ${this.ytdlpVersion || 'unknown'})`);
     const ffmpeg = this.resolveFfmpeg();
     const releaseJob = this.ytdlpManager?.acquireJob?.();
+    let staged = false;
     const stage = path.join(this.tmpDirectory, `${videoId}-${randomUUID().slice(0, 8)}`);
     try {
       if (ffmpeg && this.maxCacheBytes > 0) {
         const result = await this.downloadDash({ videoId, canonicalUrl, ytDlp, ffmpeg, publish });
         if (result) return result;
       }
-      await fsp.mkdir(stage, { recursive: true });
+      await createJobDirectory(stage);
+      staged = true;
       const outTemplate = path.join(stage, `${videoId}.%(ext)s`);
       const formatArgs = ffmpeg
         ? [
@@ -958,7 +997,7 @@ class YouTubeCache {
       return await this.publishMedia(videoId, meta, stage, mediaEntry.name, await this.stageSubtitles(stage, videoId));
     } finally {
       releaseJob?.();
-      await fsp.rm(stage, { recursive: true, force: true }).catch(() => {});
+      if (staged) await fsp.rm(stage, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -1011,7 +1050,8 @@ class YouTubeCache {
     const signal = AbortSignal.any([this.abort.signal, generation.abort.signal]);
     try {
       await this.evictIfNeeded();
-      await fsp.mkdir(generation.directory, { recursive: true });
+      await createJobDirectory(generation.directory);
+      generation.staged = true;
       const info = path.join(generation.directory, 'download.json');
       // Reload only the selected transfers. If either URL fails, the cache owns retry and fallback.
       const selected = { ...raw, formats: raw.requested_formats };
@@ -1149,7 +1189,8 @@ class YouTubeCache {
       this.logger?.info?.('YouTube', `No playable DASH stream for ${videoId}; using the complete-file download.`);
     } finally {
       await proxy?.close().catch(() => {});
-      await fsp.rm(path.join(generation.directory, 'download.json'), { force: true }).catch(() => {});
+      if (generation.staged)
+        await fsp.rm(path.join(generation.directory, 'download.json'), { force: true }).catch(() => {});
       generation.done = true;
       this.collectGeneration(generation);
     }
@@ -1242,8 +1283,6 @@ class YouTubeCache {
     for (const child of [...this.children]) killChild(child);
     await Promise.allSettled([...this.active.values()]);
     await Promise.allSettled([...this.cleanups]);
-    await fsp.rm(this.generationDirectory, { recursive: true, force: true }).catch(() => {});
-    await fsp.rm(this.tmpDirectory, { recursive: true, force: true }).catch(() => {});
   }
 }
 

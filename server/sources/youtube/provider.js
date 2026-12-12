@@ -968,6 +968,7 @@ function youtubeProvider({ source, config, pipeline, logger, youtubeFetch, youtu
   return {
     kind: 'youtube',
     root: provider,
+    storageCache: provider.cache,
     identity: async () => YOUTUBE_SERVER,
     scopeFor: async () => provider,
     ...(delivery === 'embed' || delivery === 'auto'

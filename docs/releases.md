@@ -4,6 +4,15 @@ This document defines how uburoom versions and releases work, including the oper
 
 For a maintainer release, follow the [release runbook](#release-runbook), build the [Docker image](#docker-image) from the same application commit, and record both results in [testing](testing.md). The [upgrade guide](upgrading.md) is what hosts follow after publication.
 
+## Unreleased upgrade notes
+
+- Direct upgrades now start at 0.12.0 (schema 22). Older supported releases must update through 0.12.0. Keep a matched backup for each step. See [upgrade paths](upgrading.md#choose-the-upgrade-path).
+- Server settings → System & backup shows media usage and a read-only cleanup preview. The [offline backup tool](upgrading.md#include-saved-uploads) pairs the state ZIP with saved videos and subtitles.
+
+- An update leaves omitted room settings alone, even when upgrading an older database. Set `rooms.default_room: false` to keep the lobby first. Explicit legacy room settings still migrate. The database schema remains 23.
+- Use separate directories for original libraries, uploads, prepared downloads and the active YouTube cache. Overlap can now block startup or update planning. Review any paths named in the error before moving data. Keep saved uploads with their source ID and back them up separately.
+- Startup only removes marked, generated job directories from web import and YouTube staging areas. Unmarked leftovers from interrupted older jobs may need manual review with the server stopped.
+
 ## Authority and version identity
 
 - `package.json` is the source of truth for the **application** version. Keep the root `package-lock.json` in sync when that version changes. Diagnostic output, UI, startup messages, and distribution metadata should derive their version from this value, not hardcoded copies.
@@ -25,7 +34,7 @@ Use [Semantic Versioning](https://semver.org/), with explicit pre-1.0 convention
 | Breaking change at or after 1.0 | Increment MAJOR |
 | Backward-compatible feature at or after 1.0 | Increment MINOR |
 
-`0.9.0` is the first supported self-hosted baseline upon final release. Earlier prereleases have no supported forward migration to `0.9.0`. A transparent schema change follows the version rule for the feature or fix it serves, provided normal upgrade and rollback remain compatible. Before `1.0.0`, rehearse a populated upgrade from a supported public release and recovery from an interrupted or failed upgrade.
+The direct upgrade baseline lives in `server/update-baseline.json`. The release manifest takes the minimum application version from this file and the migration planner uses its minimum schema. Keep intermediate release instructions in [upgrading](upgrading.md) when retiring earlier steps. The first supported self-hosted release was `0.9.0`. Earlier prereleases have no supported forward migration to `0.9.0`. A transparent schema change follows the version rule for the feature or fix it serves, provided normal upgrade and rollback remain compatible. Before `1.0.0`, rehearse a populated upgrade from a supported public release and recovery from an interrupted or failed upgrade.
 
 During preparation, an owner may choose `X.Y.Z-dev` as the next development version and `X.Y.Z-rc.1`, `rc.2`, etc. for frozen release candidates. The next `-dev` version is a planning choice, not something agents calculate and write automatically. The Git commit distinguishes development builds sharing the same package version. Prereleases are not stable releases.
 

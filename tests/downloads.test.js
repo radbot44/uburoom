@@ -583,3 +583,64 @@ test('enabled transfer stores cannot overlap each other, a library or the data r
     );
   }
 });
+
+test('active provider caches need dedicated storage, including through junctions', t => {
+  const { normalizeConfig } = require('../server/config');
+  const os = require('node:os');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-paths-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(base, 'incoming'));
+  fs.symlinkSync(
+    path.join(base, 'incoming'),
+    path.join(base, 'alias'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const check = (cache_directory, delivery = 'auto') =>
+    normalizeConfig(
+      {
+        uploads: { enabled: true, directory: 'incoming' },
+        downloads: { enabled: true, directory: 'prepared' },
+        sources: [
+          { id: 'yt', type: 'youtube', delivery, cache_directory },
+          { id: 'local', type: 'folders', libraries: [{ id: 'films', name: 'Films', paths: ['media/films'] }] },
+        ],
+      },
+      { base },
+    );
+  for (const dir of [
+    'incoming',
+    'alias/cache',
+    'prepared/cache',
+    'media',
+    'data/diagnostics',
+    'data/tools',
+    'data/certs',
+  ])
+    assert.throws(() => check(dir), /must be separate/);
+  assert.doesNotThrow(() => check('incoming', 'embed'));
+  assert.doesNotThrow(() => check('data/youtube-cache', 'ytdlp'));
+});
+
+test('storage preview respects operator access, holds and active readers without deleting files', async t => {
+  const { f, person } = await downloadApp(t);
+  const host = await person();
+  const endpoint = '/api/operator/storage';
+  assert.equal((await host.get(endpoint)).status, 403);
+  f.config.serverOperator = { identities: [{ provider: 'discord', subject: f.provider.subjects.host }] };
+  const store = f.app.downloads.store;
+  const { copy } = await store.ensure({ key: 'preview', kind: 'converted', name: 'film.mkv', settings: {} });
+  fs.writeFileSync(store.file(copy), 'movie');
+  await store.set(copy, { status: 'ready', size: 5 });
+  const preview = async () => {
+    const response = await host.get(endpoint);
+    assert.equal(response.status, 200);
+    return response.body.rows.find(row => row.name === 'Prepared downloads');
+  };
+  const release = store.reading(copy);
+  assert.equal((await preview()).reclaimable, 0);
+  release();
+  assert.equal((await preview()).reclaimable, 5);
+  await store.hold(copy, 'fixture');
+  assert.equal((await preview()).items.length, 0);
+  assert.equal(fs.readFileSync(store.file(copy), 'utf8'), 'movie');
+});

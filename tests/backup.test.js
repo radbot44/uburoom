@@ -458,6 +458,13 @@ test('round-trip: operator backup download streams with security headers and res
     const baseUrl = `https://127.0.0.1:${port}`;
     const cookieHeader = `__Host-uburoom=${sessionToken}`;
 
+    const storageUrl = baseUrl + '/api/operator/storage';
+    assert.equal((await rawRequest(storageUrl)).status, 401);
+    const report = await rawRequest(storageUrl, { headers: { cookie: cookieHeader } });
+    assert.equal(report.status, 200);
+    assert.ok(Array.isArray(report.json.rows));
+    assert.equal(report.headers['cache-control'], 'no-store');
+
     // Unauthenticated download must be rejected (401).
     const unauth = await rawRequest(baseUrl + '/api/operator/backup', {
       method: 'POST',
@@ -645,4 +652,39 @@ test('createBackupArchive enforces restore size and entry caps so exports are al
   } finally {
     accounts.close();
   }
+});
+
+test('offline saved backup verifies media against the paired snapshot and restores only saved files', async t => {
+  const { savedBackup } = require('../scripts/backup-saved');
+  const fixture = createInstallation(t, { includeKeyInConfig: true });
+  fs.appendFileSync(fixture.configFile, '  - type: uploads\n    id: saved\n');
+  const accounts = new Accounts(fixture.config.accountFile, credentialVault(fixture.keyFile));
+  const id = 'a'.repeat(24),
+    dir = path.join(fixture.installDir, 'data', 'uploads', 'source-saved');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, id + '.mp4'), 'movie');
+  fs.writeFileSync(path.join(dir, id + '.en.vtt'), 'text');
+  fs.writeFileSync(path.join(dir, 'private.mp4'), 'ignore');
+  const folder = path.join(fixture.root, 'snapshot');
+  try {
+    accounts.db
+      .prepare("INSERT INTO uploads_items VALUES ('saved',?,'saved',NULL,NULL,'ready',?,5,?)")
+      .run(id, id + '.mp4', JSON.stringify({ ext: '.mp4', subtitles: [{ file: id + '.en.vtt', sizeBytes: 4 }] }));
+    await assert.rejects(savedBackup('create', folder, fixture.configFile), /already open/);
+  } finally {
+    await accounts.close();
+  }
+  assert.equal(await savedBackup('create', folder, fixture.configFile), 2);
+  assert.ok(!fs.existsSync(path.join(folder, 'private.mp4')));
+  const target = path.join(tempDir(t), 'clean', 'config.yaml');
+  assert.equal(await savedBackup('verify', folder, target), 2);
+  fs.writeFileSync(path.join(folder, id + '.mp4'), 'other');
+  await assert.rejects(savedBackup('restore', folder, target), /Checksum mismatch/);
+  assert.equal(fs.existsSync(target), false);
+  fs.writeFileSync(path.join(folder, id + '.mp4'), 'movie');
+  assert.equal(await savedBackup('restore', folder, target), 2);
+  const restored = path.join(path.dirname(target), 'data', 'uploads', 'source-saved');
+  assert.equal(fs.readFileSync(path.join(restored, id + '.en.vtt'), 'utf8'), 'text');
+  assert.equal(fs.readFileSync(path.join(restored, id + '.mp4'), 'utf8'), 'movie');
+  await assert.rejects(savedBackup('restore', folder, target), /clean installation/);
 });

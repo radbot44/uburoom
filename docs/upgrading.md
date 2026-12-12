@@ -2,19 +2,43 @@
 
 Before changing versions, read the [release notes](https://github.com/radbot44/uburoom/releases) for the version you're installing. Check whether it can open your existing database and whether you need to change any settings. Keep the previous version and a backup you can restore with it.
 
-> **Compatibility for 0.9.0.** Upgrade support starts with the final `0.9.0` release. Earlier prereleases, including `v0.8.0`, require a fresh installation to try this series. Keep your old installation and its matched backup together. Use a separate host or isolated profile with fresh config, data, and key paths for the new installation. Restore a `v0.8.0` backup with its original version. [Tested builds and results](testing.md#v080-source-upgrade-and-rollback-rehearsal)
+## Choose the upgrade path
 
-For the **0.10.0 update test**, install over 0.9.0 with your normal installation method. Both versions use SQLite schema 20 and config example v2zl. Back up before updating. Returning to 0.9.0 with the same state was also tested for this pair. [Upgrade rehearsal](testing.md#090-to-0100-upgrade-rehearsal)
+Direct upgrades to this checkout start at **0.12.0 (SQLite schema 22)**.
 
-For **0.11.0**, use the managed update or run the new Windows installer over the existing installation. The update migrates SQLite schema 20 to 21. To return to 0.9.0 or 0.10.0, restore the matched pre-update backup with that version. Keep the original credential key with the backup.
+| Starting point | Path |
+| --- | --- |
+| 0.12.0 or schema 22 | Back up, then run this version's updater. |
+| 0.9.0 through 0.11.0 (schemas 20 and 21) | Back up, install [0.12.0](https://github.com/radbot44/uburoom/releases/tag/v0.12.0) first and finish its first startup. Verify the saved room and account, then take another backup before continuing. |
+| An older ZIP | Restore with the matching version first. A ZIP restore requires a matching schema. |
+| Prereleases before 0.9.0 | Keep the matching code and state together. Use a fresh installation for this series. |
 
-For **0.12.0**, use the managed update or the Windows installer. The update migrates SQLite to schema 22 and preserves saved rooms and queued items. To return to an earlier release after starting 0.12.0, restore that release's matched pre-update backup, including the original credential key. On Docker, GPU access is optional and can be added to the same Compose project. [Docker hardware setup](docker.md#hardware-transcoding-optional)
+Keep a separate matched backup at each step. Before the candidate starts, use the update runner's recovery. After startup, reverting across a schema change requires restoring the backup with its matching version, which discards later changes.
 
 ## Retaining state
 
-As the server operator, open **Server settings → Backup → Back up this server**, then confirm **Download backup archive**. On v0.8.0 the first button is labeled **Download backup**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
+As the server operator, open **Server settings → System & backup → Back up this server**, then confirm **Download backup archive**. On v0.8.0 the first button is labeled **Download backup**. You can do this while uburoom is running. Store the ZIP somewhere private with a copy you can reach if the host computer fails.
 
 The archive includes your settings, a consistent snapshot of the accounts and rooms database, the **original credential encryption key**, and certificate files from the server's `data/certs/` folder. Back up your media, uploaded library files, and any certificates or other files stored at custom paths separately. Anyone who can read the ZIP can read your private server credentials.
+
+### Include saved uploads
+
+Stop uburoom first. From the application directory, choose a new folder on private storage outside the installation and its media directories. Its parent must already exist. Allow enough space for all saved videos and subtitles.
+
+```sh
+node scripts/backup-saved.js create /backups/watch-1 --config /watch/config.yaml
+node scripts/backup-saved.js verify /backups/watch-1 --config /watch/config.yaml
+```
+
+The command takes the database lock, checks the server ZIP and copies only ready saved uploads and their recorded subtitles. Files are hashed individually, so media bytes do not count against the ZIP size limit. Keep `state.zip`, `saved.json` and all copied files together. The receipt is written last. An interrupted run can leave a partial folder containing credentials. Keep it private and retry into a new folder. Checksums detect corruption. Keep a separate trusted copy to protect against tampering.
+
+To restore, use matching code on a stopped, clean installation. Check the archived paths first. Relative paths resolve beside the new configuration, and absolute paths still refer to their original locations. The configured key, database, config and managed `source-<id>` destination must be unused.
+
+```sh
+node scripts/backup-saved.js restore /backups/watch-1 --config /new-watch/config.yaml
+```
+
+Restore verifies the snapshot and media before writing, rechecks each copy and publishes the configuration last. Start the server and check saved playback. A browser ZIP alone cannot restore these videos. Back up original libraries and custom certificate paths separately. Room-only uploads, prepared downloads, jobs and caches are excluded.
 
 ### Back up by hand
 
@@ -32,7 +56,7 @@ Follow custom paths even on Windows or Docker. Copy the entire stopped database 
 
 Open **Server settings → System & backup → Check for updates** to see the installed version and the latest stable release. Review the release notes and update when your rooms are empty. Keep a private backup ZIP somewhere you can reach if the host fails.
 
-Managed updates start at the final `0.9.0` baseline and require a target release with an update manifest. The updater keeps a verified recovery copy beside the active config file and carries your database, settings, and original credential key forward. Before the new version serves requests, recovery can restore the matching pre-update state. After that point, restoring the backup discards later changes.
+Direct managed updates to this checkout start at `0.12.0` and require a target release with an update manifest. The updater keeps a verified recovery copy beside the active config file and carries your database, settings, and original credential key forward. Before the new version serves requests, recovery can restore the matching pre-update state. After that point, restoring the backup discards later changes.
 
 | Installation | Update |
 | --- | --- |
@@ -68,7 +92,11 @@ After startup, sign in with an existing account and check the saved settings, ro
 
 ## Current storage contract
 
-This checkout expects SQLite schema **23**. The update runner upgrades schema 20 from `0.9.0` and `0.10.0` by adding the audit retention index (21), and schema 21 from `0.11.0` by rebuilding the queue table so an uploaded video can be queued and played while it is still arriving (22). Schema 23 records the single room as the default room, keeping its queue, history and invite. All steps run in one transaction and keep every queue row. It also writes `rooms.recovery_seconds: 60` when absent, matching the existing default, and replaces `rooms.single_room`: a server with `single_room: true` gets `default_room: true` and `creators: nobody`, and any other pre-schema-23 server gets `default_room: false`, so it stays lobby-first until the operator turns the default room on. On schema 23 or later with no legacy room keys, omitting `rooms.default_room` keeps the startup default of true, including when `rooms.creators` is `nobody`. `single_room_leader` and `single_room_leader_plex_id` become `default_room_leader`. The trusted tier is removed: settings set to `trusted`, such as `events.schedulers` and upload `allow` values, become `admins`, and `rooms.trusted_*` lists are deleted. Anyone listed there loses that standing. The update prints who they were and records them in a comment at the top of `config.yaml`, so you can move anyone who should keep it to `rooms.admin_*`, which also grants Admin mode. `discord.share_channel_id` is removed: Discord destinations live only in `discord.guild_defaults` (Server settings → Access). The update deletes the setting; if its channel is not already one of the text channels there, the update names it and records it in a comment at the top of `config.yaml`, so you can add it as a destination. Ordinary startup requires the current schema. The local `v0.8.0` tag uses schema **15** and needs a matched version and backup for recovery. Configurations that use `uburoom:<subject>` in operator identities fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
+This checkout expects SQLite schema **23**. The 0.12.0 release handles the older audit index and queue table migrations. Schema 23 records the single room as the default room, keeping its queue, history and invite. All steps run in one transaction and keep every queue row.
+
+Room settings migrate only when the old keys are present. An explicit `single_room: true` becomes `default_room: true` and `creators: nobody`. Explicit `single_room: false` keeps the lobby first. The old leader keys become `default_room_leader`. Existing modern settings take precedence. Omitted settings stay omitted regardless of schema, so the default room is on and recovery lasts 60 seconds unless configured otherwise. Set `rooms.default_room: false` explicitly to open the lobby first.
+
+The trusted tier is removed: settings set to `trusted`, such as `events.schedulers` and upload `allow` values, become `admins`, and `rooms.trusted_*` lists are deleted. Anyone listed there loses that standing. The update prints who they were and records them in a comment at the top of `config.yaml`, so you can move anyone who should keep it to `rooms.admin_*`, which also grants Admin mode. `discord.share_channel_id` is removed: Discord destinations live only in `discord.guild_defaults` (Server settings → Access). The update deletes the setting; if its channel is not already one of the text channels there, the update names it and records it in a comment at the top of `config.yaml`, so you can add it as a destination. Ordinary startup requires the current schema. The local `v0.8.0` tag uses schema **15** and needs a matched version and backup for recovery. Configurations that use `uburoom:<subject>` in operator identities fail validation on this checkout, which expects `local:<subject>` for local accounts. Use the release notes for packaged versions and consult the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal) for the tested revisions.
 
 Optional `tools.yt_dlp` in `config.yaml` and managed `yt-dlp` storage (`<data_directory>/tools/yt-dlp/`) are independent of existing sources; file-only `uploads` sources keep working without `yt-dlp`, and `sources[].web_links.enabled` defaults to `false`.
 
@@ -78,6 +106,6 @@ Writes use one direct SQLite connection with WAL, synchronous=NORMAL and foreign
 
 Before startup writes, uburoom authenticates all stored credential and OAuth envelopes, including expired or context-mismatched browser logins, with the selected key. A stored encrypted key canary also detects a replacement key when no credentials remain. An installation without a canary receives one only after its existing encrypted records pass validation; an empty installation has no older ciphertext with which to prove a prior key. An authentication failure leaves login/context and retention data unchanged. Restore the original key and matched database; do not generate a replacement key to bypass the failure.
 
-File-backed databases have a cooperative instance lock beside the canonical database path (`accounts.sqlite.lock` by default). A second uburoom instance fails before opening SQLite; read-only doctor and supported online backup access remain available. The filesystem must support atomic hard links for complete lock records. Graceful close removes the lock, and startup can recover a dead PID on the same host. Unknown ownership, another host/container, an apparently live or reused PID, or an interrupted `.lock.recovery` guard fails closed. PID checks apply within the current host/PID namespace (do not pin a static `hostname` across Docker containers sharing a volume, because isolated container PID namespaces could otherwise falsely match a live PID in another container). `docker-compose.yml` sets `stop_grace_period: 45s` so normal stops cleanly release `.lock`. After a container replacement or interrupted recovery, confirm that **no instance uses the database** before removing only the stale `.lock` / `.lock.recovery` records. Never remove them from a running installation. These are process ownership records, not backup state; do not copy them into a restored installation. Preserve the database, WAL, original credential key and private configuration.
+File-backed databases have a cooperative instance lock beside the canonical database path (`accounts.sqlite.lock` by default). A second uburoom instance fails before opening SQLite; read-only doctor and supported online backup access remain available. The filesystem must support atomic hard links for complete lock records. Every claim briefly holds the `.lock.recovery` guard so a second process cannot take the lock between stale removal and replacement. Graceful close removes the lock, and startup can recover a dead PID on the same host. Unknown ownership, another host/container, an apparently live or reused PID, or an interrupted `.lock.recovery` guard fails closed. PID checks apply within the current host/PID namespace (do not pin a static `hostname` across Docker containers sharing a volume, because isolated container PID namespaces could otherwise falsely match a live PID in another container). `docker-compose.yml` sets `stop_grace_period: 45s` so normal stops cleanly release `.lock`. After a container replacement or interrupted recovery, confirm that **no instance uses the database** before removing only the stale `.lock` / `.lock.recovery` records. Never remove them from a running installation. These are process ownership records, not backup state; do not copy them into a restored installation. Preserve the database, WAL, original credential key and private configuration.
 
 For restore verification evidence, see [testing](testing.md).
