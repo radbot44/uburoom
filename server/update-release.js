@@ -60,6 +60,7 @@ async function findUpdate({ request = fetch, installed = version, kind = install
     metadata.format !== 1 ||
     metadata.version !== target ||
     !/^[a-f0-9]{40}$/.test(metadata.commit) ||
+    typeof metadata.minimumVersion !== 'string' ||
     !stable.test(metadata.minimumVersion) ||
     compare(metadata.minimumVersion, installed) > 0
   )

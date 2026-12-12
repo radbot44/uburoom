@@ -627,7 +627,13 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
   // on the interstitial and in the activity, and removes the file.
   const storedFile = path.join(fx.uploadDir, uploaded.id + '.mp4');
   assert.equal(fs.existsSync(storedFile), true);
-  const delPlaying = await fx.httpRequest('DELETE', `/api/watch/rooms/${roomA}/uploads/${uploaded.id}`, {
+  const lateCancel = await fx.httpRequest('DELETE', `/api/watch/rooms/${roomA}/uploads/${uploaded.id}`, {
+    headers: fx.authHeaders(host),
+  });
+  assert.equal(lateCancel.json.item.id, uploaded.id);
+  assert.ok(fx.app.watch.rooms.get(roomA).media);
+  assert.ok(fs.existsSync(storedFile));
+  const delPlaying = await fx.httpRequest('DELETE', `/api/watch/rooms/${roomA}/uploads/${uploaded.id}/remove`, {
     headers: fx.authHeaders(host),
   });
   assert.equal(delPlaying.status, 200, JSON.stringify(delPlaying.json));
@@ -729,7 +735,9 @@ test('a repeat upload is refused, and deleting one ends it in the room whatever 
 
   // Its uploader deletes it: the room ends it as interrupted and counts down to the next.
   const remove = item =>
-    fx.httpRequest('DELETE', `/api/watch/rooms/${roomId}/uploads/${item.id}`, { headers: fx.authHeaders(member) });
+    fx.httpRequest('DELETE', `/api/watch/rooms/${roomId}/uploads/${item.id}/remove`, {
+      headers: fx.authHeaders(member),
+    });
   const removedFirst = await remove(first);
   assert.equal(removedFirst.status, 200, JSON.stringify(removedFirst.json));
   assert.equal(room.media, undefined);
@@ -839,14 +847,18 @@ test('RoomUploads persists verified metadata across restarts and wipes orphans',
   await store1.writeChunk(roomId, started.uploadId, actor, 0, mp4Bytes);
   const { item: entry } = await store1.complete(roomId, started.uploadId, actor);
 
-  const orphanPart = path.join(uploadDir, 'orphan1234.part');
+  const orphanPart = path.join(uploadDir, 'a'.repeat(24) + '.part');
   const orphanFile = path.join(uploadDir, 'unreferenced.mp4');
   fs.writeFileSync(orphanPart, 'partial');
   fs.writeFileSync(orphanFile, 'junk');
 
   const store2 = new RoomUploads({ config: storeConfig, pipeline });
   assert.equal(fs.existsSync(orphanPart), false, 'orphaned .part wiped on startup');
-  assert.equal(fs.existsSync(orphanFile), false, 'unreferenced file wiped on startup');
+  assert.equal(fs.readFileSync(orphanFile, 'utf8'), 'junk');
+  fs.writeFileSync(orphanPart, 'partial');
+  fs.writeFileSync(path.join(uploadDir, 'index.json'), '{');
+  new RoomUploads({ config: storeConfig, pipeline });
+  assert.equal(fs.readFileSync(orphanPart, 'utf8'), 'partial');
   assert.equal(store2.list(roomId).uploads.length, 1, 'verified file survived restart');
   assert.equal(store2.list(roomId).uploads[0].id, entry.id);
 });
@@ -2003,3 +2015,61 @@ for (const [format, ending] of [
     }
   });
 }
+
+test('upload selection keeps the first copy per destination and ignores unknown fingerprints', async () => {
+  const { createUploadTransfers } = await import('../web/upload-transfers.js');
+  const starts = [];
+  const finished = Promise.withResolvers();
+  const client = {
+    requestJson: async () => ({}),
+    uploadChunked: async ({ file }) => {
+      starts.push(file.name);
+      return {};
+    },
+  };
+  const queue = createUploadTransfers({
+    client,
+    onChange() {},
+    onSettled() {
+      if (!queue.busy) finished.resolve();
+    },
+  });
+  const room = { kind: 'room', roomId: 'one' };
+  const file = name => new File(['same'], name);
+  queue.add(file('first.mp4'), room);
+  const duplicate = queue.add(file('second.mp4'), room);
+  for (const libraryId of ['a', 'b'])
+    queue.add(file(libraryId), { kind: 'library', target: { serverId: 's', libraryId } });
+  for (const name of ['unknown-1', 'unknown-2']) {
+    const unknown = file(name);
+    unknown.slice = () => {
+      throw new Error('read failed');
+    };
+    queue.add(unknown, room);
+  }
+  await finished.promise;
+  assert.equal(duplicate.state, 'failed');
+  assert.deepEqual(starts, ['first.mp4', 'a', 'b', 'unknown-1', 'unknown-2']);
+});
+
+test('a lost completion reply reconciles the published room upload by ID', async () => {
+  const { createUploadTransfers } = await import('../web/upload-transfers.js');
+  const finished = Promise.withResolvers();
+  const item = { id: 'saved', serverId: 'room' };
+  const queue = createUploadTransfers({
+    client: {
+      requestJson: async (path, options) => (options.method === 'DELETE' ? { item } : {}),
+      uploadChunked: async ({ onStart, onVerifying }) => {
+        onStart({ uploadId: item.id });
+        onVerifying();
+        throw new Error('lost reply');
+      },
+    },
+    onChange() {},
+    onSettled: finished.resolve,
+  });
+  queue.add(new File(['test'], 'film.mp4'), { kind: 'room', roomId: 'one' });
+  const result = await finished.promise;
+  assert.equal(result.state, 'done');
+  assert.equal(result.item, item);
+});

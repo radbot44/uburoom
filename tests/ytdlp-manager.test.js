@@ -215,6 +215,13 @@ test('YtDlpManager resolution precedence, signature/hash verification, atomic sw
   assert.equal(resolved1.source, 'managed');
   assert.equal(resolved1.ok, true);
 
+  currentRelease = makeRelease('2026.01.02', 'new-binary');
+  const realWriter = fs.createWriteStream;
+  const broken = t.mock.method(fs, 'createWriteStream', file => realWriter(path.join(file, 'missing')));
+  await assert.rejects(mgr.update(), /ENOENT|ENOTDIR/);
+  broken.mock.restore();
+  assert.equal(mgr.resolve().path, resolved1.path);
+
   // Bad signature leaves v1 intact
   currentRelease = makeRelease('2026.01.02', 'tampered', { badSig: true });
   await assert.rejects(() => mgr.update(), /signature verification failed/i);

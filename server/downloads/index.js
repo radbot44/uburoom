@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { pipeline: streamToFile } = require('node:stream/promises');
 const { Readable } = require('node:stream');
 const { mediaIdentity } = require('../../shared/room-protocol.mjs');
 const { fileStream } = require('../file-stream');
@@ -515,19 +516,25 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
       const inner = new AbortController();
       const stop = () => inner.abort(signal.reason);
       signal.addEventListener('abort', stop, { once: true });
-      const out = fs.createWriteStream(store.file(copy), { flags: 'w' });
       let bytes = 0;
       try {
-        for await (const piece of Readable.fromWeb(/** @type {any} */ (response.body))) {
-          inner.signal.throwIfAborted();
-          if (!out.write(piece)) await new Promise(resolve => out.once('drain', () => resolve(undefined)));
-          bytes += piece.length;
-          note(copy, bytes);
-          overBudget(copy, inner);
-        }
-        await new Promise((resolve, reject) => out.end(error => (error ? reject(error) : resolve(undefined))));
+        signal.throwIfAborted();
+        const input = Readable.fromWeb(/** @type {any} */ (response.body));
+        await streamToFile(
+          input,
+          async function* (source) {
+            for await (const piece of source) {
+              bytes += piece.length;
+              note(copy, bytes);
+              overBudget(copy, inner);
+              inner.signal.throwIfAborted();
+              yield piece;
+            }
+          },
+          fs.createWriteStream(store.file(copy), { flags: 'w' }),
+          { signal: inner.signal },
+        );
       } catch (error) {
-        out.destroy();
         throw inner.signal.aborted ? inner.signal.reason : error;
       } finally {
         signal.removeEventListener('abort', stop);

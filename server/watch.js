@@ -37,11 +37,13 @@ const parts = [
   require('./room/effects'),
   require('./room/extensions'),
 ];
-/** @type {new () => typeof import('./room/view') & typeof import('./room/viewer-streams') & typeof import('./room/personal-commands') & typeof import('./room/commands') & typeof import('./room/queue-commands') & typeof import('./room/queue-transitions') & typeof import('./room/effects') & typeof import('./room/extensions')} */
+/** @type {new () => typeof import('./room/view') & typeof import('./room/viewer-streams') & typeof import('./room/personal-commands') & typeof import('./room/commands') & typeof import('./room/queue-commands') & typeof import('./room/queue-transitions') & typeof import('./room/ingest-hold') & typeof import('./room/effects') & typeof import('./room/extensions')} */
 const WatchParts = /** @type {any} */ (function WatchParts() {});
 for (const part of parts)
-  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(part)))
+  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
+    if (Object.hasOwn(WatchParts.prototype, name)) throw new Error('Duplicate Watch method ' + name);
     Object.defineProperty(WatchParts.prototype, name, { ...descriptor, enumerable: false });
+  }
 
 class Watch extends WatchParts {
   constructor(hub, plex, demoMedia, registry, plexAuth, pipeline = plex?.pipeline, providers) {

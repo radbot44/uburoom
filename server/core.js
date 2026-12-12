@@ -282,15 +282,15 @@ class Hub {
    * Runs one command. When it is done, whatever it answered, the subscribers of its
    * room (or the lobby) are told through `onCommand`, which the room registry supplies.
    */
-  async dispatch(actor, input) {
+  async dispatch(actor, input, origin = undefined) {
     const done = this.onCommand(input?.roomId);
     try {
-      return await this.runCommand(actor, input);
+      return await this.runCommand(actor, input, origin);
     } finally {
       done(input?.action);
     }
   }
-  async runCommand(actor, input) {
+  async runCommand(actor, input, origin = undefined) {
     if (Object.hasOwn(input, 'sessionId')) return { status: 'unsupported', message: 'Use the current room protocol.' };
     actor = this.accountActor(actor);
     await this.refreshAdmin(actor);
@@ -301,6 +301,9 @@ class Hub {
         return { status: 'forbidden', message: 'No controllable room.' };
       }
     }
+    const stale = () => origin && (this.rooms.get(input.roomId) !== origin.room || origin.room.epoch !== origin.epoch);
+    const changed = { status: 'unavailable', message: 'Room changed or command expired.', httpStatus: 409 };
+    if (stale()) return changed;
     if (!UUID.test(input.roomId || '')) return { status: 'forbidden', message: 'No controllable room.' };
     let command;
     try {
@@ -391,6 +394,7 @@ class Hub {
     if (!s || this.authorize(actor, s, command.action).reason === 'room')
       return { status: 'forbidden', message: 'No controllable room.' };
     if (!(await this.watchCanView(s, actor))) return { status: 'forbidden', message: 'No controllable room.' };
+    if (stale()) return changed;
     if (!this.authorize(actor, s, command.action).ok)
       return { status: 'forbidden', message: 'Your room permissions do not allow this action.' };
     if (s.execute) {

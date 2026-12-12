@@ -13,7 +13,8 @@ const { isUploadFingerprint } = require('../../../shared/upload-index.mjs');
  *   POST   /api/watch/rooms/:roomId/uploads/start
  *   PUT    /api/watch/rooms/:roomId/uploads/:uploadId/chunk?offset=<n>
  *   POST   /api/watch/rooms/:roomId/uploads/:uploadId/complete
- *   DELETE /api/watch/rooms/:roomId/uploads/:uploadId
+ *   DELETE /api/watch/rooms/:roomId/uploads/:uploadId (partial only)
+ *   DELETE /api/watch/rooms/:roomId/uploads/:uploadId/remove (confirmed removal)
  */
 function roomUploadRoutes({
   config,
@@ -90,7 +91,7 @@ function roomUploadRoutes({
 
   async function route(req, res, url) {
     const match =
-      /^\/api\/watch\/rooms\/([a-f0-9-]{36})\/uploads(?:\/(start|check)|\/([a-f0-9]{24})(?:\/(chunk|complete|promote|queue))?)?$/.exec(
+      /^\/api\/watch\/rooms\/([a-f0-9-]{36})\/uploads(?:\/(start|check)|\/([a-f0-9]{24})(?:\/(chunk|complete|promote|queue|remove))?)?$/.exec(
         url.pathname,
       );
     if (!match) return false;
@@ -254,7 +255,7 @@ function roomUploadRoutes({
       }
 
       // DELETE /api/watch/rooms/:roomId/uploads/:uploadId
-      if (req.method === 'DELETE' && uploadId && !action) {
+      if (req.method === 'DELETE' && uploadId && (!action || action === 'remove')) {
         const ctx = await requireRoom(req, res, roomId, true);
         if (!ctx) return true;
         if (roomUploads.managed && !isStrictHost(ctx.room, ctx.auth.actor)) {
@@ -264,7 +265,10 @@ function roomUploadRoutes({
             return true;
           }
         }
-        const outcome = await roomUploads.cancelOrRemove(roomId, uploadId, { actor: ctx.auth.actor });
+        const outcome = await roomUploads.cancelOrRemove(roomId, uploadId, {
+          actor: ctx.auth.actor,
+          remove: action === 'remove',
+        });
         json(res, 200, outcome);
         return true;
       }

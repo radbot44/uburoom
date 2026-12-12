@@ -363,7 +363,10 @@ async function segments(
             const ready = listed !== undefined && listed > n ? true : await exists(file(output, n + 1));
             if (!ready) break;
           }
-          const bytes = await fsp.readFile(file(output, n));
+          const segment = file(output, n);
+          if ((await fsp.stat(segment)).size > maxSegment)
+            throw new PlaybackError('WebM output exceeded the supported limit.');
+          const bytes = await fsp.readFile(segment);
           next.set(output, n + 1);
           await fsp.unlink(file(output, n));
           if (bytes.length > maxSegment) throw new PlaybackError('WebM output exceeded the supported limit.');
@@ -378,6 +381,7 @@ async function segments(
   let decoders = [],
     fsWatcher;
   try {
+    signal?.throwIfAborted();
     await new Promise((resolve, reject) => {
       const child = spawn(binary, args, { windowsHide: true, stdio: ['ignore', sound ? 'pipe' : 'ignore', 'pipe'] });
       decoders = (sound?.commands || []).map((command, i) =>
@@ -407,6 +411,10 @@ async function segments(
         fsWatcher = fs.watch(directory, () => {
           if (!failure && !settled) scan(false).catch(stop);
         });
+        fsWatcher.on('error', () => {
+          fsWatcher?.close();
+          fsWatcher = undefined;
+        }); // Polling continues.
       } catch {}
       const watcher = setInterval(() => {
         if (!failure) scan(false).catch(stop);

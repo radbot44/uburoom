@@ -2000,6 +2000,33 @@ test('room deletion waits for media cleanup while preserving the row and a healt
   assert.equal((await creator.call('/api/watch/rooms')).status, 200);
 });
 
+test('watch night maintenance handles transient failures and stops on read-only storage', async t => {
+  const f = await fixture(t, false);
+  const events = f.app.watch.events;
+  const logs = [];
+  const before = events.hub.logger;
+  events.hub.logger = { warn: (tag, msg) => logs.push(msg) };
+  try {
+    const original = events.covers.sweep;
+    events.covers.sweep = () => {
+      throw new Error('temporary failure');
+    };
+    await events.backgroundReconcile();
+    assert.match(logs.pop(), /temporary failure/);
+    events.covers.sweep = original;
+    await events.backgroundReconcile();
+    assert.equal(logs.length, 0);
+    events.db.exec('PRAGMA query_only=ON');
+    await events.backgroundReconcile();
+    assert.throws(() => events.store.healthy(), /storage unavailable/);
+    assert.match(logs.pop(), /restart/);
+  } finally {
+    events.db.exec('PRAGMA query_only=OFF');
+    events.store.failure = undefined;
+    events.hub.logger = before;
+  }
+});
+
 test('withClosedLock preserves caller error without unhandledRejection and keeps later operations working', async t => {
   const f = await fixture(t, false);
   const roomState = f.app.watch.roomState;

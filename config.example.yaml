@@ -317,7 +317,7 @@ uploads:
   max_file_mb: 4096 # Maximum single file size in MiB (1-65536). Default 4 GiB.
   max_total_mb: 20480 # Maximum total disk space across all rooms in MiB (1-1048576). Default 20 GiB.
   expire_hours: 24 # Delete uploads after this many hours or when the room closes (1-720; deferred while playing).
-  directory: '' # Optional directory for room uploads; blank uses <data_directory>/room-uploads.
+  directory: '' # Dedicated room uploads folder, separate from libraries and downloads; blank uses <data_directory>/room-uploads.
 
 # Downloads for offline viewing and local room playback. Off by default.
 # Converted copies use the transcoding settings above: they count against transcoding.max_jobs
@@ -332,7 +332,7 @@ downloads:
   max_upload_mbps: 0 # Server-wide cap on download serving in Mbps; 0 is no cap.
   keep_hours: 72 # Delete a prepared copy this long after its last use (1-720; deferred while downloading).
   max_total_gb: 100 # Disk budget for prepared copies in GB (1-100000).
-  directory: '' # Optional directory for prepared copies; blank uses <data_directory>/downloads.
+  directory: '' # Dedicated prepared copies folder, separate from libraries and uploads; blank uses <data_directory>/downloads.
 
 # Show never-signed-in Discord members in authorized room host search.
 # Discord discovery/presence also need the matching privileged bot intents enabled.

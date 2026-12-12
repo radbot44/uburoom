@@ -255,7 +255,9 @@ function describeWasmSuite() {
             const copy = new Uint8Array(fileBuf.subarray(msg.start, Math.min(fileBuf.length, msg.end)));
             setImmediate(() => engine.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
           } else if (msg.type === 'error') {
-            void engine.cleanup().then(() => reject(new Error(msg.message)));
+            void engine
+              .cleanup()
+              .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
           } else if (msg.type === 'ready') {
             readyMsg = msg;
             engine.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: msg.subtitleTracks[0].id, time: 0 });
@@ -356,7 +358,9 @@ function describeWasmSuite() {
               maybeDone(engine);
             }
           } else if (msg.type === 'error') {
-            void engine.cleanup().then(() => reject(new Error(msg.message)));
+            void engine
+              .cleanup()
+              .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
           }
         }, mockWC);
 
@@ -462,7 +466,9 @@ function describeWasmSuite() {
               if (msg.channels?.[0]?.length) leftChunks.push(new Float32Array(msg.channels[0]));
               if (msg.eof) void engine.cleanup().then(resolve);
             } else if (msg.type === 'error') {
-              void engine.cleanup().then(() => reject(new Error(msg.message)));
+              void engine
+                .cleanup()
+                .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
             }
           }, mockWC);
           engine.onMessage({
@@ -560,7 +566,9 @@ function describeWasmSuite() {
               duplicateError = msg;
               void engine.cleanup().then(resolve);
             } else {
-              void engine.cleanup().then(() => reject(new Error(msg.message)));
+              void engine
+                .cleanup()
+                .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
             }
           }
         }, mockWC);
@@ -633,7 +641,9 @@ function describeWasmSuite() {
           if (msg.audioGen === (after?.audioGen ?? 0) && msg.samples > 0) planes.push(msg.channels);
           if (msg.eof) void engine.cleanup().then(resolve);
         } else if (msg.type === 'error') {
-          void engine.cleanup().then(() => reject(new Error(msg.message)));
+          void engine
+            .cleanup()
+            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
         }
       }, createMockWebCodecs());
       engine.onMessage({ type: 'init', fileSize: fileBuf.length, aheadSeconds: 10, canvas: {}, ...init });
@@ -782,7 +792,9 @@ function describeWasmSuite() {
             }
             if (msg.eof) void eng.cleanup().then(resolve);
           } else if (msg.type === 'error') {
-            void eng.cleanup().then(() => reject(new Error(msg.message)));
+            void eng
+              .cleanup()
+              .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
           }
         }, createMockWebCodecs());
         eng.onMessage({ type: 'init', fileSize: buf.length, audioMode: mode, aheadSeconds: 5, canvas: {} });
@@ -855,7 +867,9 @@ function describeWasmSuite() {
           if (msg.channels[0]?.length) core.push(msg.channels, msg.startSample);
           if (msg.eof) void eng.cleanup().then(resolve);
         } else if (msg.type === 'error') {
-          void eng.cleanup().then(() => reject(new Error(msg.message)));
+          void eng
+            .cleanup()
+            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
         }
       }, createMockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: gapBuf.length, audioMode: 'normal', aheadSeconds: 5, canvas: {} });
@@ -889,7 +903,9 @@ function describeWasmSuite() {
           }
           if (msg.eof) void eng.cleanup().then(resolve);
         } else if (msg.type === 'error') {
-          void eng.cleanup().then(() => reject(new Error(msg.message)));
+          void eng
+            .cleanup()
+            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
         }
       }, createMockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: opusBuf.length, audioMode: 'normal', aheadSeconds: 5, canvas: {} });
@@ -924,7 +940,9 @@ function describeWasmSuite() {
           }
           if (msg.eof) void eng.cleanup().then(resolve);
         } else if (msg.type === 'error') {
-          void eng.cleanup().then(() => reject(new Error(msg.message)));
+          void eng
+            .cleanup()
+            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
         }
       }, createMockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: tsBuf.length, audioMode: 'normal', aheadSeconds: 5, canvas: {} });
@@ -933,6 +951,16 @@ function describeWasmSuite() {
       tsFirstSample !== null && tsFirstSample < 4800,
       `Expected TS start_time normalized near 0, got first sample ${tsFirstSample}`,
     );
+  });
+
+  test('closing during a suspended LibAV read drains the engine before reuse', { timeout: 10000 }, async () => {
+    const requested = Promise.withResolvers();
+    const engine = createWorkerEngine(msg => {
+      if (msg.type === 'read') requested.resolve();
+    }, createMockWebCodecs());
+    engine.onMessage({ type: 'init', fileSize: 1024 * 1024, aheadSeconds: 5, canvas: {} });
+    await requested.promise;
+    await engine.cleanup();
   });
 
   test('worker caps MKV embedded fonts at 16 MiB and bounds sparse-subtitle read amplification', async () => {
@@ -951,7 +979,9 @@ function describeWasmSuite() {
           fontsTruncated = Boolean(msg.fontsTruncated);
           void eng.cleanup().then(resolve);
         } else if (msg.type === 'error') {
-          void eng.cleanup().then(() => reject(new Error(msg.message)));
+          void eng
+            .cleanup()
+            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
         }
       }, createMockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: fontBuf.length, aheadSeconds: 5, canvas: {} });
@@ -971,15 +1001,20 @@ function describeWasmSuite() {
           setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
         } else if (msg.type === 'ready') {
           eng.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: msg.subtitleTracks[0].id, time: 0 });
-          setTimeout(() => {
-            if (!done) {
+          void eng
+            ._idle()
+            .then(async () => {
+              if (done) return;
               done = true;
-              void eng.cleanup().then(resolve);
-            }
-          }, 150);
+              await eng.cleanup();
+              resolve();
+            })
+            .catch(reject);
         } else if (msg.type === 'error' && !done) {
           done = true;
-          void eng.cleanup().then(() => reject(new Error(msg.message)));
+          void eng
+            .cleanup()
+            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
         }
       }, createMockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: sparseBuf.length, aheadSeconds: 10, canvas: {} });
@@ -1004,7 +1039,9 @@ function describeWasmSuite() {
             if (msg.channels[0]?.length) left.push(msg.channels[0]);
             if (msg.eof) void eng.cleanup().then(resolve);
           } else if (msg.type === 'error') {
-            void eng.cleanup().then(() => reject(new Error(msg.message)));
+            void eng
+              .cleanup()
+              .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
           }
         }, createMockWebCodecs());
         eng.onMessage({
@@ -1048,7 +1085,8 @@ function describeWasmSuite() {
         } else if (msg.type === 'framePresented') {
           presented.push(msg.seekGen);
           resolve();
-        } else if (msg.type === 'error') reject(new Error(msg.message));
+        } else if (msg.type === 'error')
+          reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
       }, createMockWebCodecs());
       eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
     });
@@ -1107,7 +1145,8 @@ function describeWasmSuite() {
             if (!seekFrames.length) readsAtSeekFrame = reads;
             seekFrames.push(msg.mediaTime);
           } else if (msg.type === 'framePresented') resolve();
-          else if (msg.type === 'error') reject(new Error(msg.message));
+          else if (msg.type === 'error')
+            reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
         }, createMockWebCodecs());
         eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 600, canvas: {}, seekGen: 1 });
       });

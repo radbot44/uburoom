@@ -1,5 +1,5 @@
 /* Shared browser chunked HTTP upload client for room uploads and writable folder libraries. */
-import { uploadTailStart } from '/shared/upload-index.mjs';
+import { uploadTailStart } from '../shared/upload-index.mjs';
 
 const STEERED_FIRST_CHUNK = 1024 * 1024;
 const STEERED_MIN_CHUNK = 256 * 1024;

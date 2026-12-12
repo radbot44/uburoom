@@ -660,6 +660,7 @@ function watchOperations({
           ...(viewer ? { watchViewerId: envelope.coordination.viewerId } : {}),
         },
         { ...envelope.payload, roomId: room.roomId, expiresAt: envelope.coordination.expiresAt },
+        { room, epoch: message.epoch },
       );
       return result(200, applied);
     });

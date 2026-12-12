@@ -80,73 +80,16 @@ class Admission {
     if (!access || access.options?.()?.available === false) return false;
     return access.isMember(discord.subject) === false;
   }
-  async admit(id, context) {
-    if (!this.settings) return false;
-    const account = this.registry.canonical(id);
-    if (!account) return false;
-    const guestRoom = this.guestRoom(context);
-    const key = this.admissionKey(account.id, context);
-    const identities = this.registry.identities(account.id).filter(identity => identity.verified);
-    if (!this.registry.isGuest?.(account.id)) {
-      const regularKey = context?.activity === true ? 'activity:' + account.id : account.id;
-      const now = Date.now();
-      const proof = [
-        ...identities.map(identity => identity.provider + ':' + identity.subject).sort(),
-        'password:' + (context?.serverPassword || ''),
-      ].join();
-      let held = this.confirmed.get(regularKey);
-      if (held?.proof !== proof || held.expires <= now) held = undefined;
-      let regularAllowed = held?.recheck > now && !this.discordDropped(identities, held);
-      if (!regularAllowed) {
-        const regularContext = guestRoom ? { ...context, guestRoom: undefined, guestRoomId: undefined } : context;
-        const outcome = await this.answerWithRule(account, identities, regularContext);
-        const answer = outcome.allowed;
-        regularAllowed = answer === true || (answer === undefined && !!held);
-        if (answer === true) {
-          const discord = identities.find(identity => identity.provider === 'discord');
-          this.confirmed.set(regularKey, {
-            proof,
-            via: outcome.via,
-            cachedMember: !!(discord && this.discordAccess()?.isMember?.(discord.subject) === true),
-            unanswered: false,
-            recheck: Date.now() + RECHECK_MS,
-            expires: Date.now() + CONFIRMED_MS,
-          });
-        } else if (regularAllowed) {
-          held.unanswered = true;
-          held.recheck = Date.now() + UNANSWERED_RECHECK_MS;
-          this.logger.warn('Access', `Keeping ${account.name || account.id} admitted: no provider answer`);
-        } else {
-          this.confirmed.delete(regularKey);
-          this.allowed.delete(regularKey);
-        }
-      }
-      if (regularAllowed) {
-        const until = Date.now() + 1000;
-        this.allowed.set(regularKey, until);
-        if (key !== regularKey) this.allowed.set(key, until);
-        if (account.signedInAt === null) this.registry.seen(account.id);
-        return true;
-      }
-      if (!guestRoom) {
-        this.allowed.delete(key);
-        return false;
-      }
-    }
-    if (guestRoom) {
-      if (!this.viaGuest(account.id, context)) {
-        this.allowed.delete(key);
-        return false;
-      }
-      this.allowed.set(key, Date.now() + 1000);
-      return true;
-    }
-    const now = Date.now();
-    // Linking a provider, or entering with another password, changes who has to vouch for this account.
-    const proof = [
+  proof(identities, context) {
+    return [
       ...identities.map(identity => identity.provider + ':' + identity.subject).sort(),
       'password:' + (context?.serverPassword || ''),
     ].join();
+  }
+  async cachedAdmission(account, identities, context, key) {
+    const now = Date.now();
+    // Linking a provider, or entering with another password, changes who has to vouch for this account.
+    const proof = this.proof(identities, context);
     let held = this.confirmed.get(key);
     if (held?.proof !== proof || held.expires <= now) held = undefined;
     let allowed = held?.recheck > now && !this.discordDropped(identities, held);
@@ -170,6 +113,41 @@ class Admission {
         this.logger.warn('Access', `Keeping ${account.name || account.id} admitted: no provider answer`);
       } else this.confirmed.delete(key);
     }
+    return allowed;
+  }
+  async admit(id, context) {
+    if (!this.settings) return false;
+    const account = this.registry.canonical(id);
+    if (!account) return false;
+    const guestRoom = this.guestRoom(context);
+    const key = this.admissionKey(account.id, context);
+    const identities = this.registry.identities(account.id).filter(identity => identity.verified);
+    if (!this.registry.isGuest?.(account.id)) {
+      const regularKey = context?.activity === true ? 'activity:' + account.id : account.id;
+      const regularContext = guestRoom ? { ...context, guestRoom: undefined, guestRoomId: undefined } : context;
+      const regularAllowed = await this.cachedAdmission(account, identities, regularContext, regularKey);
+      if (!regularAllowed) this.allowed.delete(regularKey);
+      if (regularAllowed) {
+        const until = Date.now() + 1000;
+        this.allowed.set(regularKey, until);
+        if (key !== regularKey) this.allowed.set(key, until);
+        if (account.signedInAt === null) this.registry.seen(account.id);
+        return true;
+      }
+      if (!guestRoom) {
+        this.allowed.delete(key);
+        return false;
+      }
+    }
+    if (guestRoom) {
+      if (!this.viaGuest(account.id, context)) {
+        this.allowed.delete(key);
+        return false;
+      }
+      this.allowed.set(key, Date.now() + 1000);
+      return true;
+    }
+    const allowed = await this.cachedAdmission(account, identities, context, key);
     if (allowed) {
       this.allowed.set(key, Date.now() + 1000);
       if (account.signedInAt === null) this.registry.seen(account.id);
@@ -352,10 +330,7 @@ class Admission {
     if (guestRoom && this.viaGuest(canonicalId, context)) return true;
     const key = this.admissionKey(canonicalId, context);
     const identities = account ? this.registry.identities(account.id).filter(identity => identity.verified) : [];
-    const proof = [
-      ...identities.map(identity => identity.provider + ':' + identity.subject).sort(),
-      'password:' + (context?.serverPassword || ''),
-    ].join();
+    const proof = this.proof(identities, context);
     const regularKey = context?.activity === true ? 'activity:' + canonicalId : canonicalId;
     const held = this.confirmed.get(guestRoom && (!account || this.registry.isGuest(account.id)) ? key : regularKey);
     if (!guestRoom || (account && !this.registry.isGuest(account.id))) {

@@ -23,10 +23,15 @@ const configMigrations = [
     doc.setIn(['rooms', 'recovery_seconds'], 60);
     return true;
   },
-  // A default room and a creation setting replace rooms.single_room. An existing server keeps
-  // what it does today: a single room stays one shared room, and any other stays lobby-first.
-  doc => {
+  // Only pre-23 schemas and explicit legacy keys need conversion. An omitted
+  // modern default_room already means true, including with creators: nobody.
+  (doc, notes, version) => {
     if (doc.hasIn(['rooms', 'default_room'])) return false;
+    if (
+      version >= 23 &&
+      !['single_room', 'single_room_leader', 'single_room_leader_plex_id'].some(key => doc.hasIn(['rooms', key]))
+    )
+      return false;
     const single = doc.getIn(['rooms', 'single_room']) === true,
       leader = doc.getIn(['rooms', 'single_room_leader']),
       plexLeader = doc.getIn(['rooms', 'single_room_leader_plex_id']);
@@ -162,13 +167,19 @@ function planUpdate(configFile) {
   // Only the migrated file is checked: this version doesn't know the settings it replaces.
   const doc = YAML.parseDocument(original);
   const notes = [];
-  const changed = configMigrations.map(migrate => migrate(doc, notes)).includes(true);
+  const accountFile = path.resolve(
+    path.dirname(configFile),
+    parseConfig(original).storage?.data_directory || 'data',
+    'accounts.sqlite',
+  );
+  const version = inspect(accountFile, db => db.prepare('PRAGMA user_version').get().user_version);
+  const changed = configMigrations.map(migrate => migrate(doc, notes, version)).includes(true);
   const updated = changed ? String(doc).replaceAll('\n', original.includes('\r\n') ? '\r\n' : '\n') : original;
   const storage = source => JSON.stringify(parseConfig(source).storage ?? null);
   if (storage(updated) !== storage(original))
     throw new Error('Update migrations cannot move account or credential storage');
   const config = normalizeConfig(parseConfig(updated), { base: path.dirname(configFile) });
-  const version = inspect(config.accountFile, db => db.prepare('PRAGMA user_version').get().user_version);
+  if (config.accountFile !== accountFile) throw new Error('Update changed database path');
   const pending = migrationPlan(version);
   const key = fs.readFileSync(config.credentialKeyFile);
   const vault = credentialVault(key);

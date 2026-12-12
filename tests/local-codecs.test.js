@@ -222,3 +222,22 @@ test('local VP8/VP9 preparation enforces allowed formats, Plex policy and subtit
     await plex.close();
   }
 });
+
+test('a local quality refresh keeps the decoder only for the same live title and tracks', () => {
+  const previous = { mediaVersion: 'a', format: 'av1', mediaUrl: 'first', tracks: { audioId: 'en' } };
+  const next = { ...previous, mediaUrl: 'second' };
+  const stream = { mediaVersion: 'a', mediaSource: 'first', av1: { abort: new AbortController() } };
+  assert.deepEqual(Playback.streamChange(stream, previous, next, false), {
+    seamless: true,
+    changed: false,
+    mediaChanged: false,
+  });
+  for (const replacement of [
+    { mediaVersion: 'b' },
+    { tracks: { audioId: 'fr' } },
+    { tracks: { audioId: 'en', subtitleDelivery: 'burn', subtitleId: 'cc' } },
+  ])
+    assert.equal(Playback.streamChange(stream, previous, { ...next, ...replacement }, false).changed, true);
+  stream.av1.abort.abort();
+  assert.equal(Playback.streamChange(stream, previous, next, false).changed, true);
+});

@@ -861,7 +861,8 @@ function mount({
       parts.push('Movie');
     }
     if (item.year) parts.push(String(item.year));
-    const mins = Number.isFinite(Number(item.duration)) && Number(item.duration) > 60 ? Math.ceil(Number(item.duration) / 60) : 0;
+    const mins =
+      Number.isFinite(Number(item.duration)) && Number(item.duration) > 60 ? Math.ceil(Number(item.duration) / 60) : 0;
     if (mins) parts.push(durationLabel(mins));
     return parts.join(' · ');
   }
@@ -907,17 +908,11 @@ function mount({
       actions.className = 'event-lineup-actions';
       if (totalAdded > 1) {
         if (index > 0)
-          actions.append(
-            smallIconButton('Move ' + item.title + ' up', 'arrow-up', () => moveLineup(item, -1)),
-          );
+          actions.append(smallIconButton('Move ' + item.title + ' up', 'arrow-up', () => moveLineup(item, -1)));
         if (index < totalAdded - 1)
-          actions.append(
-            smallIconButton('Move ' + item.title + ' down', 'arrow-down', () => moveLineup(item, 1)),
-          );
+          actions.append(smallIconButton('Move ' + item.title + ' down', 'arrow-down', () => moveLineup(item, 1)));
       }
-      actions.append(
-        smallIconButton('Remove ' + item.title, 'x', () => removeFromLineup(item)),
-      );
+      actions.append(smallIconButton('Remove ' + item.title, 'x', () => removeFromLineup(item)));
       row.append(actions);
     }
     return row;
@@ -1015,7 +1010,13 @@ function mount({
         const caption = document.createElement('small');
         caption.className = 'hint';
         const meta = itemCaption(item);
-        const suffix = staged ? 'Added' : inQueue ? 'In lineup' : item.type === 'show' || item.type === 'season' ? 'Adds every episode' : '';
+        const suffix = staged
+          ? 'Added'
+          : inQueue
+            ? 'In lineup'
+            : item.type === 'show' || item.type === 'season'
+              ? 'Adds every episode'
+              : '';
         caption.textContent = [meta, suffix].filter(Boolean).join(' · ');
         button.append(name, caption);
         button.addEventListener('click', () => {

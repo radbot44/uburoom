@@ -74,7 +74,7 @@ class RoomEvents {
       this.config.dataDirectory || (this.config.accountFile ? path.dirname(this.config.accountFile) : undefined),
     );
     this.timer = setInterval(() => {
-      void this.reconcile();
+      this.backgroundReconcile();
     }, 30000);
     this.timer.unref();
   }
@@ -1444,8 +1444,7 @@ class RoomEvents {
     return this.submissions.get(key);
   }
   parseSeed(raw) {
-    if (!Array.isArray(raw) || raw.length > MAX_SEED)
-      throw fail(`Choose up to ${MAX_SEED} titles for the lineup.`);
+    if (!Array.isArray(raw) || raw.length > MAX_SEED) throw fail(`Choose up to ${MAX_SEED} titles for the lineup.`);
     return raw.map(ref => {
       if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw fail('Choose a movie or episode.');
       const mediaId = mediaIdentity(ref.mediaId)?.id;
@@ -1948,7 +1947,7 @@ class RoomEvents {
     this.attachedClients.add(client);
     if (typeof client.on !== 'function') return;
     const reconcileAll = () => {
-      if (!this.stopped) void this.reconcile({ full: true });
+      if (!this.stopped) this.backgroundReconcile(true);
     };
     client.on(Events.ClientReady, reconcileAll);
     client.on(Events.ShardResume, reconcileAll);
@@ -1956,17 +1955,17 @@ class RoomEvents {
     if (typeof client.isReady === 'function' && client.isReady()) queueMicrotask(reconcileAll);
     client.on(Events.GuildScheduledEventUpdate, (_oldEvent, newEvent) => {
       if (this.stopped || !newEvent?.id) return;
-      void this.onGatewayEventUpdate(newEvent);
+      this.background('Discord event update', () => this.onGatewayEventUpdate(newEvent));
     });
     client.on(Events.GuildScheduledEventDelete, remote => {
       if (this.stopped || !remote?.id) return;
-      void this.onGatewayEventDelete(remote);
+      this.background('Discord event deletion', () => this.onGatewayEventDelete(remote));
     });
     const scheduleGuildSnapshot = guildId => {
       if (this.stopped || !guildId || this.guildRefreshTimers.has(guildId)) return;
       const timer = setTimeout(() => {
         this.guildRefreshTimers.delete(guildId);
-        if (!this.stopped) void this.reconcileGuild(guildId);
+        if (!this.stopped) this.background('Discord guild refresh', () => this.reconcileGuild(guildId));
       }, 200);
       timer.unref?.();
       this.guildRefreshTimers.set(guildId, timer);
@@ -2208,6 +2207,27 @@ class RoomEvents {
       if (event) await this.activateRemote(event).catch(() => {});
     }
   }
+  backgroundReconcile(full = false) {
+    return this.background('Watch night maintenance', () => this.reconcile({ full }));
+  }
+  async background(operation, run) {
+    if (this.stopped || this.store.failure) return;
+    try {
+      await run();
+    } catch (error) {
+      if (this.stopped) return;
+      // SQLite READONLY, IOERR, CORRUPT and NOTADB require operator recovery.
+      const unsafe = [8, 10, 11, 26].includes(error?.errcode & 255);
+      if (unsafe) {
+        this.store.failure = error;
+        clearInterval(this.timer);
+      }
+      this.hub.logger?.warn?.(
+        'Events',
+        operation + (unsafe ? ' failed, check the database and restart: ' : ' failed: ') + (error?.message || error),
+      );
+    }
+  }
   // One reconcile at a time. A request during a run waits for it, then runs once more for
   // everyone who asked meanwhile (as a full run if any of them wanted one).
   reconcile({ full = false } = {}) {
@@ -2288,7 +2308,12 @@ class RoomEvents {
     for (const timer of this.cancelTimers.values()) clearTimeout(timer);
     for (const timer of this.guildRefreshTimers.values()) clearTimeout(timer);
     this.guildRefreshTimers.clear();
-    await Promise.allSettled([...this.lanes.values(), ...this.submissions.values()]);
+    await Promise.allSettled([
+      this.reconciling,
+      this.reconcileNext,
+      ...this.lanes.values(),
+      ...this.submissions.values(),
+    ]);
   }
 }
 module.exports = { RoomEvents, version, MAX_SEED, SHOWTIME_EARLY_MS };

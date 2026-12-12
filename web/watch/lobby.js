@@ -779,7 +779,6 @@ export function mount(host, deps) {
   return {
     INVITE_CODE,
     applyRooms,
-    browseMedia,
     chooseRoom,
     createRoom,
     syncCreateFormHints,

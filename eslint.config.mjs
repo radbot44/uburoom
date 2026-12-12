@@ -2,6 +2,7 @@
 import globals from 'globals';
 
 const defects = {
+  'no-dupe-keys': 'error',
   'no-undef': 'error',
   // Unused parameters are often part of a callback or API signature, so only unused bindings are reported.
   'no-unused-vars': ['error', { args: 'none', caughtErrors: 'none', ignoreRestSiblings: true }],

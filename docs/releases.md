@@ -59,6 +59,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
    - Run `npm run check` on the release candidate. Use the browser smoke suites when their paths changed or the release has no applicable pass. Reuse a recorded candidate pass when the final changes only affect version metadata or packaging. Record the candidate commit and run focused checks on the changed boundary.
      ```powershell
      npm run check
+     npm run test:ffmpeg
      npm run smoke
      npm run smoke:uploads
      ```

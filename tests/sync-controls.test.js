@@ -82,6 +82,68 @@ test('a durable room holds an ended player until verified advancement, while an 
   assert.equal(plays, 1);
 });
 
+test('a delayed Play survives Seek but cannot undo Pause', async t => {
+  const f = await fixture(t);
+  await f.load();
+  await f.ready(f.h);
+  await f.ready(f.g);
+  f.advance(2000);
+  await f.dispatch('media.pause');
+  f.advance(1000);
+  f.room.media.kind = 'provider';
+  for (const pause of [true, false]) {
+    const started = Promise.withResolvers(),
+      resume = Promise.withResolvers();
+    const provider = {
+      principal: 'fixture',
+      allows: async () => true,
+      playableItem: () => {
+        started.resolve();
+        return resume.promise;
+      },
+    };
+    f.watch.streamScope = async () => provider;
+    const version = f.room.mediaVersion;
+    const play = f.dispatch('media.play');
+    await started.promise;
+    const later = await (pause ? f.dispatch('media.pause') : f.dispatch('media.seek.absolute', { seconds: 20 }));
+    assert.equal(later.status, 'applied');
+    resume.resolve();
+    const reply = await play;
+    assert.equal(
+      reply.status,
+      pause ? 'unavailable' : 'applied',
+      JSON.stringify({ reply, version, after: f.room.mediaVersion }),
+    );
+    if (pause) assert.equal(f.room.state.paused, true);
+  }
+});
+
+test('a command cannot cross an epoch change during admission', async t => {
+  const f = await fixture(t);
+  await f.load();
+  const hub = f.watch.hub;
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers();
+  hub.admit = async () => {
+    entered.resolve();
+    await resume.promise;
+    return true;
+  };
+  const send = () =>
+    hub.dispatch(
+      f.host,
+      { roomId: f.room.roomId, action: 'media.seek.absolute', args: { seconds: 37 } },
+      { room: f.room, epoch: f.room.epoch },
+    );
+  const waiting = send();
+  await entered.promise;
+  f.room.epoch = randomUUID();
+  resume.resolve();
+  assert.equal((await waiting).httpStatus, 409);
+  assert.equal((await send()).status, 'applied');
+});
+
 test('pause and resume share deadlines, project the pause target, and supersede pending controls', async t => {
   const f = await fixture(t);
   await f.load();

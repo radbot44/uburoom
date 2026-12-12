@@ -4,7 +4,22 @@
 
 /**
  * @typedef {{
- *   transport: any,
+ *   epoch?: string,
+ *   offlineLocal?: boolean,
+ *   mediaVersion: string | number,
+ *   streamVersion?: string | number,
+ *   mediaUrl?: string,
+ *   waitingForReady?: boolean,
+ *   durable?: boolean,
+ *   state: {paused:boolean, duration:number, position:number, volume?:number, muted?:boolean, [field:string]:any},
+ *   [field:string]: any
+ * }} RoomSnapshot
+ * @typedef {{action:string,args?:Record<string,any>}} RoomCommand
+ */
+
+/**
+ * @typedef {{
+ *   transport: import('../watch-transport.js').WatchTransport | undefined,
  *   roomLanes: any,
  *   reconnecting: boolean,
  *   disconnectGraceTimer: ReturnType<typeof setTimeout> | undefined,
@@ -55,7 +70,7 @@
 /**
  * @typedef {{
  *   selected: string | undefined,
- *   state: any,
+ *   state: RoomSnapshot | undefined,
  *   receivedAt: number | undefined,
  *   pending: boolean,
  *   seekPendingValue: number | undefined,
@@ -104,7 +119,7 @@
  *   directStartupTimer: ReturnType<typeof setTimeout> | undefined,
  *   directStallTimer: ReturnType<typeof setTimeout> | undefined,
  *   directRecovery: any,
- *   qualityPending: boolean,
+ *   qualityPending: false | object,
  *   heldStream: any,
  *   preparedStream: any,
  *   lastQualityRequest: any,

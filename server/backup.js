@@ -3,7 +3,7 @@
 /**
  * WAL-safe operator backup archive creation and verified first-run restore.
  *
- * Uses only Node.js built-ins (node:sqlite VACUUM INTO, node:zlib DEFLATE/CRC32, node:crypto SHA-256).
+ * Uses only Node.js built-ins (node:sqlite backup or VACUUM INTO, node:zlib DEFLATE/CRC32, node:crypto SHA-256).
  * Backup archives contain sensitive material (config.yaml tokens, TLS private keys, credentials.key);
  * temporary files live inside private directories and are cleaned up on completion or failure, and
  * credentials.key is kept in memory only (zeroed after use) during staging and verification.
@@ -13,12 +13,13 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { createHash, timingSafeEqual } = require('node:crypto');
-const { DatabaseSync } = require('node:sqlite');
+const { Worker } = require('node:worker_threads');
+const { DatabaseSync, backup } = require('node:sqlite');
 const { parseConfig, normalizeConfig } = require('./config');
 const { SCHEMA_VERSION, initializeSchema } = require('./storage');
 const { credentialVault, authenticateDatabaseEnvelopes } = require('./accounts');
 const { readBuildIdentity } = require('./build-identity');
-const { privateDirectory, ensurePrivateDirectorySync, writePrivateFileSync } = require('./local-tls');
+const { protectDirectory, privateDirectory, ensurePrivateDirectorySync, writePrivateFileSync } = require('./local-tls');
 
 const MANIFEST_NAME = 'BACKUP_MANIFEST.json';
 const FORMAT_VERSION = 1;
@@ -331,7 +332,7 @@ function backupFilename(date) {
 }
 
 /**
- * Creates a WAL-safe backup ZIP archive in a private temporary directory using `VACUUM INTO`.
+ * Creates a WAL-safe backup ZIP archive in a private temporary directory from the live connection.
  * The caller must invoke `cleanup()` after reading or streaming `archivePath`.
  * On any error, all temporary files are removed before throwing.
  *
@@ -348,7 +349,7 @@ function backupFilename(date) {
  *   maxEntryCount?: number,
  * }} options
  */
-function createBackupArchive({
+async function createBackupArchive({
   config,
   db,
   registry,
@@ -387,33 +388,81 @@ function createBackupArchive({
     } catch {}
   };
 
-  /** @type {Buffer | undefined} */
-  let keyBuffer;
-  /** @type {Buffer | undefined} */
-  let zipBuffer;
   try {
-    privateDirectory(tmpDir);
-
-    // 1. WAL-safe SQLite snapshot via VACUUM INTO on the live connection.
+    await protectDirectory(tmpDir);
     const snapshotPath = path.join(tmpDir, 'accounts.sqlite');
-    if (snapshotPath.includes('\0')) throw new BackupError('BACKUP_IO', 'Invalid temporary snapshot path', 500);
-    const escapedPath = snapshotPath.replace(/'/g, "''");
-    let snapshotBuffer;
-    try {
-      activeDb.exec(`VACUUM INTO '${escapedPath}'`);
-      snapshotBuffer = fs.readFileSync(snapshotPath);
-    } finally {
-      try {
-        fs.rmSync(snapshotPath, { force: true });
-      } catch {}
-    }
+    // Older supported Node versions only have VACUUM INTO. Never open another live connection.
+    if (typeof backup === 'function') await backup(activeDb, snapshotPath);
+    else activeDb.exec("VACUUM INTO '" + snapshotPath.replaceAll("'", "''") + "'");
+    const workerData = {
+      tmpDir,
+      snapshotPath,
+      resolvedConfigFile,
+      resolvedKeyFile,
+      resolvedDataDir,
+      now,
+      maxArchiveBytes,
+      maxExtractedBytes,
+      maxEntryCount,
+    };
+    /** @type {{archivePath:string,filename:string,size:number,manifest:any}} */
+    const result = await new Promise((resolve, reject) => {
+      const worker = new Worker(require.resolve('./backup-worker'), { workerData });
+      let reply;
+      worker.once('message', message => {
+        reply = message;
+      });
+      worker.once('error', reject);
+      worker.once('exit', code => {
+        if (code || !reply) return reject(new Error('Backup worker failed'));
+        if (reply.error) return reject(new BackupError(reply.error.code, reply.error.message, reply.error.status));
+        resolve(reply);
+      });
+    });
+    return { ...result, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
 
-    // 2. Read config.yaml and credentials.key (kept in memory only, never copied to temp disk).
-    const configBuffer = fs.readFileSync(resolvedConfigFile);
-    keyBuffer = fs.readFileSync(resolvedKeyFile);
-    if (keyBuffer.length !== 32)
+// Runs only in the archive worker. The snapshot is private and no longer changing.
+function packageSnapshot({
+  tmpDir,
+  snapshotPath,
+  resolvedConfigFile,
+  resolvedKeyFile,
+  resolvedDataDir,
+  now,
+  maxArchiveBytes,
+  maxExtractedBytes,
+  maxEntryCount,
+}) {
+  let keyBuffer, zipBuffer;
+  let remaining = maxExtractedBytes;
+  function boundedRead(file) {
+    const size = fs.statSync(file).size;
+    if (size > remaining) throw new BackupError('BACKUP_TOO_LARGE', 'Backup exceeds the restore size limit', 413);
+    const data = fs.readFileSync(file);
+    remaining -= data.length;
+    return data;
+  }
+  try {
+    if (fs.statSync(resolvedKeyFile).size !== 32)
       throw new BackupError('BACKUP_UNAVAILABLE', 'Credential encryption key has an invalid length', 503);
-
+    keyBuffer = boundedRead(resolvedKeyFile);
+    const snapshot = new DatabaseSync(snapshotPath, { readOnly: true });
+    try {
+      authenticateDatabaseEnvelopes(snapshot, credentialVault(keyBuffer));
+    } catch {
+      throw new BackupError('BACKUP_KEY_MISMATCH', 'Credential key does not match the database snapshot', 503);
+    } finally {
+      snapshot.close();
+    }
+    const snapshotBuffer = boundedRead(snapshotPath);
+    // Opening a WAL snapshot for authentication can create empty sidecars.
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(snapshotPath + suffix, { force: true });
+    const configBuffer = boundedRead(resolvedConfigFile);
     /** @type {Array<{name: string, data: Buffer, mtime: Date}>} */
     const archivedFiles = [
       { name: 'config.yaml', data: configBuffer, mtime: now },
@@ -421,7 +470,7 @@ function createBackupArchive({
       { name: 'credentials.key', data: keyBuffer, mtime: now },
     ];
 
-    // 3. Collect regular files under data/certs/* when present.
+    // Collect regular files under data/certs/* when present.
     if (resolvedDataDir) {
       const certsDir = path.join(resolvedDataDir, 'certs');
       if (pathExists(certsDir) && fs.lstatSync(certsDir).isDirectory()) {
@@ -434,7 +483,7 @@ function createBackupArchive({
           if (fs.lstatSync(certPath).isSymbolicLink()) continue;
           archivedFiles.push({
             name: 'data/certs/' + entry.name,
-            data: fs.readFileSync(certPath),
+            data: boundedRead(certPath),
             mtime: now,
           });
         }
@@ -483,10 +532,7 @@ function createBackupArchive({
     writePrivateFileSync(archivePath, zipBuffer);
     const size = zipBuffer.length;
 
-    return { archivePath, filename, manifest, size, cleanup };
-  } catch (error) {
-    cleanup();
-    throw error;
+    return { archivePath, filename, manifest, size };
   } finally {
     keyBuffer?.fill(0);
     zipBuffer?.fill(0);
@@ -812,5 +858,6 @@ module.exports = {
   createZip,
   readZip,
   createBackupArchive,
+  packageSnapshot,
   inspectAndRestoreBackup,
 };

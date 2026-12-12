@@ -82,13 +82,15 @@ class PreparedStore extends EventEmitter {
   }
   /**
    * Reads the manifests. Copies that were queued or being written start again as a new attempt (their
-   * partial file is deleted); files no manifest names are removed.
+   * partial file is deleted); only generated orphan files are removed.
    * @returns {Promise<Copy[]>} The copies to start again.
    */
   async open() {
     await fsp.mkdir(this.directory, { recursive: true });
     const restart = [];
-    const names = await fsp.readdir(this.directory);
+    const names = (await fsp.readdir(this.directory, { withFileTypes: true }))
+      .filter(entry => entry.isFile())
+      .map(entry => entry.name);
     for (const name of names) {
       if (!name.endsWith('.json') || !ID.test(name.slice(0, -5))) continue;
       let copy;
@@ -98,7 +100,15 @@ class PreparedStore extends EventEmitter {
         await fsp.rm(path.join(this.directory, name), { force: true });
         continue;
       }
-      if (!copy || copy.id !== name.slice(0, -5) || !STATUSES.has(copy.status) || !Array.isArray(copy.holders))
+      if (
+        !copy ||
+        !Number.isSafeInteger(copy.attempt) ||
+        copy.attempt < 1 ||
+        typeof copy.name !== 'string' ||
+        copy.id !== name.slice(0, -5) ||
+        !STATUSES.has(copy.status) ||
+        !Array.isArray(copy.holders)
+      )
         continue;
       this.copies.set(copy.id, copy);
       if (copy.status === 'queued' || copy.status === 'preparing') {
@@ -124,7 +134,8 @@ class PreparedStore extends EventEmitter {
       [...this.copies.values()].flatMap(copy => [copy.id + '.json', path.basename(this.file(copy))]),
     );
     for (const name of names)
-      if (!kept.has(name) && !name.endsWith('.tmp')) await fsp.rm(path.join(this.directory, name), { force: true });
+      if (!kept.has(name) && /^[a-f0-9]{32}\.[1-9]\d*\.[a-zA-Z0-9]{1,12}$/.test(name))
+        await fsp.rm(path.join(this.directory, name), { force: true });
     for (const copy of [...this.copies.values()])
       if (!copy.holders.length && copy.status !== 'ready') await this.remove(copy);
     return restart;

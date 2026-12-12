@@ -202,14 +202,23 @@ async function main() {
       );
       assert.equal(await run(hidden('#room-member-limit-save')), true);
       await run(choose('room-member-limit', '12'));
-      await run(byId('room-member-limit') + '.focus(); refreshState()');
+      await run(`window.capacityDraft=document.getElementById('room-member-limit');
+        capacityDraft.focus({preventScroll:true});
+        window.capacityPanel=document.getElementById('room-settings-panels');
+        capacityPanel.style.maxHeight='180px';
+        capacityPanel.scrollTop+=capacityDraft.getBoundingClientRect().top-capacityPanel.getBoundingClientRect().top-40;
+        window.capacityScroll=capacityPanel.scrollTop;
+        true`);
+      await until('capacityScroll>0 && capacityPanel.scrollTop===capacityScroll', 'Capacity draft scrolled into view');
+      await run('refreshState()');
       await until(
         shown('#room-member-limit-save') +
-          ' && document.activeElement.id==="room-member-limit" && ' +
+          ' && capacityScroll>0 && capacityPanel.scrollTop===capacityScroll && document.activeElement===capacityDraft && ' +
           byId('room-member-limit') +
           '.value==="12"',
         'Room refresh preserves the focused capacity draft',
       );
+      await run('capacityPanel.style.maxHeight="";true');
       await run(pressId('room-member-limit-save'));
       await until(
         hidden('#room-member-limit-save') + ' && ' + hasText('#room-settings-status', 'Saved'),

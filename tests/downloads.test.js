@@ -366,8 +366,12 @@ test('prepared store: a restart starts an unfinished copy again as a new attempt
   const unheld = (await store.ensure({ ...fields, key: 'nobody' })).copy;
   await store.close();
 
+  fs.mkdirSync(path.join(directory, 'subfolder'));
+  fs.writeFileSync(path.join(directory, 'family.json'), 'keep');
   const reopened = new PreparedStore(options);
   const restart = await reopened.open();
+  assert.equal(fs.readFileSync(path.join(directory, 'family.json'), 'utf8'), 'keep');
+  assert.ok(fs.statSync(path.join(directory, 'subfolder')).isDirectory());
   assert.deepEqual(
     restart.map(item => item.id),
     [copy.id],
@@ -433,6 +437,23 @@ test('a source that must be fetched first (YouTube) is served from the store and
   t.mock.method(app.scope, 'download', async id => ({ ...(await own(id)), fetch: true, name: 'video' }));
   const host = await app.person('host');
   const media = await app.mediaId('Fetched.mkv');
+  const { Writable } = require('node:stream');
+  const broken = t.mock.method(
+    fs,
+    'createWriteStream',
+    () =>
+      new Writable({
+        write(chunk, encoding, done) {
+          done(new Error('disk full'));
+        },
+      }),
+  );
+  const first = await host.post('/api/downloads', { server: app.serverId, media, kind: 'original' });
+  await until(
+    async () => (await host.get('/api/downloads/' + first.body.id)).body.status === 'failed',
+    'failed disk write',
+  );
+  broken.mock.restore();
   const asked = await host.post('/api/downloads', { server: app.serverId, media, kind: 'original' });
   assert.equal(asked.status, 201, JSON.stringify(asked.body));
   const ready = await until(async () => {
@@ -546,4 +567,19 @@ test('Server settings save download settings to config.yaml, and a removed sourc
   await editor.save({ revision: again.revision, changes: { 'downloads.libraries': null } });
   assert.equal(YAML.parse(fs.readFileSync(file, 'utf8')).downloads.libraries, undefined);
   assert.notEqual(saved.revision, again.revision);
+});
+
+test('enabled transfer stores cannot overlap each other, a library or the data root', () => {
+  const { normalizeConfig } = require('../server/config');
+  for (const directory of ['data', 'incoming/cache', 'films/converted']) {
+    assert.throws(
+      () =>
+        normalizeConfig({
+          uploads: { enabled: true, directory: 'incoming' },
+          downloads: { enabled: true, directory },
+          sources: [{ id: 'local', type: 'folders', libraries: [{ id: 'films', name: 'Films', paths: ['films'] }] }],
+        }),
+      /must be separate/,
+    );
+  }
 });

@@ -508,6 +508,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   }
 
   function requestBlock(blockIndex) {
+    if (closed) return Promise.reject(new Error('Worker closed'));
     if (inflightBlocks.has(blockIndex)) return inflightBlocks.get(blockIndex);
     const start = blockIndex * BLOCK_SIZE;
     const end = Math.min(fileSize, start + BLOCK_SIZE);
@@ -2070,6 +2071,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           postMessageFn({
             type: 'error',
             kind: err?.kind || 'demux-failed',
+            ...(globalThis.process?.versions?.node ? { stack: err?.stack } : {}),
             message: err?.message || 'Media demuxer failed.',
           });
         }
@@ -2134,8 +2136,16 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     } catch {}
   }
 
-  async function cleanup() {
+  let closing;
+  function cleanup() {
+    return (closing ??= closeEngine());
+  }
+  async function closeEngine() {
     closed = true;
+    // Wake Asyncify before waiting for the owner of the native contexts to unwind.
+    for (const pending of pendingReads.values()) pending.reject(new Error('Worker closed'));
+    pendingReads.clear();
+    await opChain.catch(() => {});
     await resetMediaSource();
     renderer?.destroy?.();
     renderer = null;
@@ -2252,6 +2262,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             postMessageFn({
               type: 'error',
               kind: err?.kind || 'init-failed',
+              ...(globalThis.process?.versions?.node ? { stack: err?.stack } : {}),
               message: err?.message || 'Could not open media container.',
             });
           }
@@ -2474,13 +2485,31 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         subDemuxUntil = subStart;
         subEof = false;
         await seekFormatContext(sFmtCtx, nextSub, subStart);
-      }).then(() => pumpLoop());
+      }).then(
+        () => pumpLoop(),
+        err => {
+          if (!closed)
+            postMessageFn({
+              type: 'error',
+              kind: 'subtitle-switch',
+              message: err?.message || 'Subtitle switch failed.',
+              ...(globalThis.process?.versions?.node ? { stack: err?.stack } : {}),
+            });
+        },
+      );
     }
   }
 
   return {
     onMessage,
     cleanup,
+    async _idle() {
+      let current;
+      do {
+        current = opChain;
+        await current;
+      } while (current !== opChain);
+    },
     _videoStream: () => vStream,
     _latestRpu: () => latestRpu,
   };

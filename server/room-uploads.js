@@ -525,16 +525,17 @@ class RoomUploads {
 
   loadPersisted() {
     if (!fs.existsSync(this.directory)) return;
-    let saved = [];
+    let saved;
     if (fs.existsSync(this.indexPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.indexPath, 'utf8'));
         if (Array.isArray(parsed?.entries)) saved = parsed.entries;
       } catch {
-        this.logger?.warn?.('Uploads', 'Could not parse persisted room-uploads index; rebuilding from empty state');
+        this.logger?.warn?.('Uploads', 'Could not parse persisted room-uploads index, skipping cleanup');
       }
     }
     const now = this.now();
+    if (!saved) return;
     const keepFiles = new Set(['index.json']);
     let dirty = false;
     for (const raw of saved) {
@@ -556,6 +557,17 @@ class RoomUploads {
       }
       const file = path.join(this.directory, raw.id + raw.ext);
       const candidate = { ...raw, serverId: roomUploadServer(raw.roomId), mediaId: raw.id };
+      let stat;
+      try {
+        stat = fs.lstatSync(file);
+        if (!stat.isFile()) {
+          dirty = true;
+          continue;
+        }
+      } catch {
+        dirty = true;
+        continue;
+      }
       if (raw.expiresAt <= now && !this.isInUse(candidate)) {
         try {
           fs.unlinkSync(file);
@@ -563,14 +575,7 @@ class RoomUploads {
         dirty = true;
         continue;
       }
-      let stat;
-      try {
-        stat = fs.statSync(file);
-      } catch {
-        dirty = true;
-        continue;
-      }
-      if (!stat.isFile() || stat.size !== raw.sizeBytes) {
+      if (stat.size !== raw.sizeBytes) {
         try {
           fs.unlinkSync(file);
         } catch {}
@@ -583,8 +588,10 @@ class RoomUploads {
     }
     // Remove orphaned .part files and unreferenced files from previous runs.
     try {
-      for (const name of fs.readdirSync(this.directory)) {
-        if (keepFiles.has(name)) continue;
+      for (const entry of fs.readdirSync(this.directory, { withFileTypes: true })) {
+        const name = entry.name;
+        if (!entry.isFile() || keepFiles.has(name) || !/^[a-f0-9]{24}\.[a-z0-9]+$/.test(name)) continue;
+        if (!name.endsWith('.part') && !Object.hasOwn(TYPES, path.extname(name))) continue;
         try {
           fs.unlinkSync(path.join(this.directory, name));
         } catch {}
@@ -1218,8 +1225,8 @@ class RoomUploads {
     return this.deleteEntry(entry, { force: true });
   }
 
-  /** @param {string} roomId @param {string} uploadId @param {{actor?: any}} [options] */
-  async cancelOrRemove(roomId, uploadId, { actor } = {}) {
+  /** @param {string} roomId @param {string} uploadId @param {{actor?: any, remove?:boolean}} [options] */
+  async cancelOrRemove(roomId, uploadId, { actor, remove = false } = {}) {
     const partial = this.inProgress.get(uploadId);
     if (partial) {
       if (partial.roomId !== roomId) throw failure('Upload not found in this room.', 404);
@@ -1228,6 +1235,8 @@ class RoomUploads {
     }
     const entry = this.entries.get(uploadId);
     if (!entry || entry.roomId !== roomId || entry.deleting) throw failure('Upload not found in this room.', 404);
+    // Session cancellation can race publication. Only explicit removal may withdraw a finished video.
+    if (!remove) return { canceled: false, removed: false, item: this.publicItem(entry), limits: this.limits() };
     await this.remove(entry, { actor });
     return { canceled: false, removed: true, limits: this.limits() };
   }

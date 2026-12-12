@@ -6,7 +6,7 @@ const os = require('node:os');
 const YAML = require('yaml');
 const Policy = require('./room-policy');
 const { findOnPath, findBundledTool, findSiblingTool } = require('./media-tools');
-const { validateSources, ownerAccountSources, memberIdentities } = require('./sources');
+const { sourceType, validateSources, ownerAccountSources, memberIdentities } = require('./sources');
 const { downloadSettings } = require('./downloads/settings');
 const { validateGuildDefaults } = require('./discord-policy');
 const ROOT = path.resolve(__dirname, '..');
@@ -581,6 +581,32 @@ function normalizeConfig(
     dataDirectory: resolveFile('storage.data_directory', 'data'),
     resolve: file => path.resolve(base, file),
   });
+  // Resolve existing ancestors too, so a junction cannot alias another store.
+  const canonical = file => {
+    let parent = file;
+    while (!fs.existsSync(parent) && parent !== path.dirname(parent)) parent = path.dirname(parent);
+    const value = fs.existsSync(parent) ? path.resolve(fs.realpathSync(parent), path.relative(parent, file)) : file;
+    return platform === 'win32' ? value.toLowerCase() : value;
+  };
+  const within = (root, file) => {
+    const rel = path.relative(root, file);
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+  };
+  const stores = config.sources.flatMap(entry => sourceType(entry.type).storageDirectories?.(entry) || []);
+  if (!stores.length && config.uploads.enabled) stores.push(config.uploads.directory);
+  if (config.downloads.enabled) stores.push(config.downloads.directory);
+  if (stores.length) {
+    const libraries = config.sources
+      .flatMap(entry => sourceType(entry.type).mediaDirectories?.(entry) || [])
+      .map(canonical);
+    for (const store of stores.map(canonical)) {
+      if (within(store, canonical(dataDirectory)) || libraries.some(dir => within(dir, store) || within(store, dir)))
+        throw new Error(
+          'Upload and download directories must be separate from each other and media libraries and cannot contain storage.data_directory',
+        );
+      libraries.push(store);
+    }
+  }
   if (config.guests.enabled && !config.accessPolicy.publicWeb)
     throw new Error('Guests need the public web app (server.public_web_app: true)');
   return config;

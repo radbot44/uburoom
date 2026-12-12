@@ -374,7 +374,9 @@ test('scheduling and editing accept multiple staged titles and enforce queue rev
   const events = f.watch.events;
   const origPlayable = f.plex.playableItem;
   f.plex.playableItem = async id =>
-    String(id) === '102' ? { id: '102', type: 'movie', title: 'Movie 102', duration: 4200, thumb: '/t/102' } : origPlayable(id);
+    String(id) === '102'
+      ? { id: '102', type: 'movie', title: 'Movie 102', duration: 4200, thumb: '/t/102' }
+      : origPlayable(id);
   f.hub.canScheduleEvents = () => true;
   const at = new Date(Date.now() + 48 * 3600000).toISOString().slice(0, 16);
   const current = async () => true;

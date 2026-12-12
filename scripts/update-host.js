@@ -46,7 +46,15 @@ async function releaseCommit(version) {
   const manifest = JSON.parse(data.toString('utf8'));
   if (manifest.format !== 1 || manifest.version !== version || !/^[a-f0-9]{40}$/.test(manifest.commit))
     throw new Error('Invalid target release manifest');
-  return manifest.commit;
+  return manifest;
+}
+
+function checkMinimum(installed, minimum) {
+  const stable = /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/;
+  if (typeof minimum !== 'string' || !stable.test(minimum) || !stable.test(installed))
+    throw new Error('Invalid minimum or installed version');
+  if (minimum.localeCompare(installed, 'en', { numeric: true }) > 0)
+    throw new Error('Update requires at least uburoom ' + minimum);
 }
 
 function atomicWrite(file, content, mode = 0o600) {
@@ -67,7 +75,7 @@ function atomicWrite(file, content, mode = 0o600) {
   }
 }
 
-function composeUpdate(version, commit, selectedFile = 'compose.yml') {
+function composeUpdate(version, { commit, minimumVersion }, selectedFile = 'compose.yml') {
   const file = path.resolve(selectedFile);
   if (!fs.lstatSync(file).isFile()) throw new Error('Select the existing Compose project file with --file');
   const companions = [
@@ -89,6 +97,7 @@ function composeUpdate(version, commit, selectedFile = 'compose.yml') {
   const imagePrefix = 'ghcr.io/radbot44/uburoom:';
   if (!service?.image?.startsWith(imagePrefix) || service.build)
     throw new Error('Use the published uburoom image in the uburoom Compose service');
+  checkMinimum(service.image.slice(imagePrefix.length), minimumVersion);
   if (version.localeCompare(service.image.slice(imagePrefix.length), 'en', { numeric: true }) <= 0)
     throw new Error('Select a newer stable version');
   const engine = run('docker', ['inspect', '--format', '{{.Id}}', service.image], { capture: true });
@@ -244,13 +253,14 @@ function composeRecover(file) {
 
 const git = (args, cwd = process.cwd()) => run('git', args, { capture: true, cwd });
 
-function gitUpdate(version, commit, file) {
+function gitUpdate(version, { commit, minimumVersion }, file) {
   const root = git(['rev-parse', '--show-toplevel']);
   const config = path.resolve(file || path.join(root, 'config.yaml'));
   if (git(['status', '--porcelain'], root)) throw new Error('Save local checkout edits before updating');
   const prior = git(['rev-parse', 'HEAD'], root);
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], root);
   const installed = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+  checkMinimum(installed, minimumVersion);
   if (
     !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(installed) ||
     version === installed ||
@@ -396,12 +406,14 @@ async function main() {
     throw new Error(
       'Usage: node update-host.js <git|compose> <version> [--config|--file <path>], or migrate [--config <path>]',
     );
-  const commit = await releaseCommit(value);
-  if (kind === 'git') gitUpdate(value, commit, file);
-  else composeUpdate(value, commit, file);
+  const manifest = await releaseCommit(value);
+  if (kind === 'git') gitUpdate(value, manifest, file);
+  else composeUpdate(value, manifest, file);
 }
 
-main().catch(error => {
-  process.stderr.write(`[uburoom update] ${error.message}\n`);
-  process.exitCode = 1;
-});
+module.exports = { checkMinimum };
+if (require.main === module)
+  main().catch(error => {
+    process.stderr.write(`[uburoom update] ${error.message}\n`);
+    process.exitCode = 1;
+  });

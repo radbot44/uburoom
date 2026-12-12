@@ -91,6 +91,23 @@ const entry = path.join(__dirname, '..', 'server', 'index.js');
 const stateCli = path.join(__dirname, '..', 'scripts', 'update-state.js');
 const hostCli = path.join(__dirname, '..', 'scripts', 'update-host.js');
 
+test('standalone updaters enforce the manifest floor', () => {
+  const { checkMinimum } = require('../scripts/update-host');
+  for (const invalid of [undefined, 'bad', '0.12.1', ['0.9.0']]) assert.throws(() => checkMinimum('0.12.0', invalid));
+  checkMinimum('0.12.0', '0.12.0');
+  checkMinimum('0.12.0', '0.9.0');
+});
+
+test('current schema preserves omitted default room even with creation disabled', async t => {
+  const fixture = await populated(t, 6772);
+  prepareUpdate(fixture.file, updateBuild());
+  fs.writeFileSync(fixture.file, fixture.source + '  creators: nobody\n');
+  const plan = planUpdate(fixture.file);
+  assert.doesNotMatch(plan.updated, /default_room:/);
+  fs.writeFileSync(fixture.file, plan.updated);
+  assert.equal(planUpdate(fixture.file).updated, plan.updated);
+});
+
 test('an update turns single room settings into the default room settings, once', async t => {
   const fixture = await populated(t, 6771);
   fs.appendFileSync(fixture.file, "  single_room: true\n  single_room_leader_plex_id: '102'\n");

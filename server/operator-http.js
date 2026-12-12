@@ -35,6 +35,7 @@ function operatorHttp({
   let restartState;
   let offeredUpdate;
   let updateProcess;
+  let preparingBackup = false;
   function roomActivity() {
     let openRooms = 0;
     let activeViewers = 0;
@@ -421,13 +422,34 @@ function operatorHttp({
         reply(current() ? 403 : 401, { error: 'Operator authorization changed' });
         return true;
       }
+      if (preparingBackup) {
+        reply(409, { error: 'A backup is already being prepared' });
+        return true;
+      }
       let backup;
+      preparingBackup = true;
       try {
-        backup = createBackupArchive({ config, db: registry.db });
+        backup = await createBackupArchive({ config, db: registry.db });
       } catch (error) {
         reply(error?.expose && error?.status ? error.status : 503, {
           error: error?.expose ? error.message : 'Could not create backup archive; check server configuration',
         });
+        return true;
+      } finally {
+        preparingBackup = false;
+      }
+      if (res.destroyed) {
+        backup.cleanup();
+        return true;
+      }
+      if (
+        !operator() ||
+        !isAllowedBrowserOrigin(config, req.headers.origin, req) ||
+        req.headers['x-csrf-token'] !== login.csrf ||
+        (login.oauth && login.oauth.expires <= Date.now())
+      ) {
+        backup.cleanup();
+        reply(current() ? 403 : 401, { error: 'Operator authorization changed' });
         return true;
       }
       res.writeHead(200, {
@@ -438,10 +460,9 @@ function operatorHttp({
       });
       const stream = fs.createReadStream(backup.archivePath);
       const cleanup = () => backup.cleanup();
-      res.once('close', cleanup);
-      res.once('finish', cleanup);
+      res.once('close', () => stream.destroy());
+      stream.once('close', cleanup);
       stream.once('error', () => {
-        cleanup();
         if (!res.headersSent) json(res, 500, { error: 'Backup download failed' });
         else res.destroy();
       });

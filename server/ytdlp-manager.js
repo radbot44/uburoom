@@ -819,30 +819,20 @@ class YtDlpManager {
           expose: true,
         });
       const hash = crypto.createHash('sha256');
-      const ws = fs.createWriteStream(stagedBin, { flags: 'wx' });
-      try {
-        let total = 0;
-        if (!binRes.body) {
-          const buf = Buffer.from(await binRes.arrayBuffer());
-          if (buf.length > MAX_BIN_BYTES) throw new Error('Binary exceeds size limit');
-          hash.update(buf);
-          ws.write(buf);
-        } else {
-          for await (const chunk of binRes.body) {
+      const input = binRes.body || [Buffer.from(await binRes.arrayBuffer())];
+      await require('node:stream/promises').pipeline(
+        input,
+        async function* (source) {
+          let total = 0;
+          for await (const chunk of source) {
             total += chunk.length;
             if (total > MAX_BIN_BYTES) throw new Error('Binary exceeds size limit');
             hash.update(chunk);
-            if (!ws.write(chunk)) await new Promise(resolve => ws.once('drain', () => resolve(undefined)));
+            yield chunk;
           }
-        }
-        await new Promise((resolve, reject) => {
-          ws.on('error', reject);
-          ws.end(resolve);
-        });
-      } catch (err) {
-        ws.destroy();
-        throw err;
-      }
+        },
+        fs.createWriteStream(stagedBin, { flags: 'wx' }),
+      );
 
       const actualSha = hash.digest('hex');
       if (actualSha !== expectedSha) {

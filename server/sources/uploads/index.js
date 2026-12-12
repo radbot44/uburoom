@@ -240,4 +240,13 @@ const setup = {
   }),
 };
 
-module.exports = { validate, validateAll, checkLibraryDirectories, create, check, libraries, setup };
+module.exports = {
+  storageDirectories: entry => [entry.directory],
+  validate,
+  validateAll,
+  checkLibraryDirectories,
+  create,
+  check,
+  libraries,
+  setup,
+};

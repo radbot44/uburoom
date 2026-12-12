@@ -278,6 +278,10 @@ module.exports = {
         );
         return this.acknowledge(room, declared, reply);
       };
+    // A seek also cancels autoplay, but does not supersede Play.
+    if (['media.play', 'media.toggle', 'media.pause'].includes(action))
+      room.playPauseGeneration = (room.playPauseGeneration || 0) + 1;
+    const generation = room.playPauseGeneration;
     if (
       ['media.play', 'media.toggle'].includes(action) &&
       !(action === 'media.toggle' && room.bufferingViewerId) &&
@@ -306,7 +310,7 @@ module.exports = {
         const reply = await this.inRoom(
           room,
           () =>
-            !this.hub.current(ticket) || room.mediaVersion !== version
+            !this.hub.current(ticket) || room.mediaVersion !== version || generation !== room.playPauseGeneration
               ? expired()
               : this.applyCommand(room, command, actor),
           expired(),

@@ -25,6 +25,7 @@ const { loadConfig } = require('../server/config');
 const { MediaChecks } = require('../server/media-check');
 const { MediaPipeline } = require('../server/media-pipeline');
 const { parseSidx } = require('../server/container-index');
+const { dashProgress } = require('./helpers/dash-progress');
 const { withActivity } = require('../server/sources/youtube/dash');
 const subtitles = require('../server/subtitles');
 const { fixture } = require('./helpers/account-app');
@@ -95,6 +96,14 @@ test('an arriving YouTube generation serves exact ranges and stays pinned after 
   const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-youtube-dash-'));
   const id = 'dQw4w9WgXcQ';
   const bytes = { video: dashBytes(0), audio: dashBytes(1) };
+  const writePrefix = dashProgress(
+    t,
+    [2, 5, 8].map(index =>
+      Object.fromEntries(
+        Object.entries(bytes).map(([kind, data]) => [kind, parseSidx(data, data.length).segments[index].offset]),
+      ),
+    ),
+  );
   let finish;
   const releaseDownload = new Promise(resolve => {
     finish = resolve;
@@ -132,20 +141,12 @@ test('an arriving YouTube generation serves exact ranges and stays pinned after 
         const kind = target.endsWith('.m4a') ? 'audio' : 'video';
         assert.ok(args.includes('--no-part') && args.includes('never') && args.includes('--proxy'));
         const data = bytes[kind];
-        const { segments } = parseSidx(data, data.length);
         if (kind === 'video') await fsp.writeFile(path.join(cwd, 'video.en.vtt'), VTT_TEXT);
-        let offset = 0;
-        for (const i of [2, 5, 8]) {
-          await fsp.appendFile(target, data.subarray(offset, segments[i].offset));
-          offset = segments[i].offset;
-          await delay(1150, undefined, { signal });
-        }
-        await Promise.race([
-          releaseDownload,
-          delay(10000, undefined, { signal, ref: false }).then(() => {
-            throw new Error('Fixture did not release the transfer');
-          }),
-        ]);
+        const offset = await writePrefix(kind, target, data, signal);
+        const timeout = delay(10000, undefined, { signal, ref: false }).then(() => {
+          throw new Error('Fixture did not release the transfer');
+        });
+        await Promise.race([releaseDownload, timeout]);
         await fsp.appendFile(target, data.subarray(offset));
         return { code: 0 };
       }

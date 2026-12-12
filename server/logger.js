@@ -2,7 +2,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const util = require('node:util');
+const execute = util.promisify(require('node:child_process').execFile);
 const { privateFile, writePrivateFileSync, ensurePrivateDirectorySync } = require('./local-tls');
+
+// Use the token SID, independent of account name, language or domain. Protect
+// the empty replacement before writing. The renamed log already has its ACL.
+async function protectReplacement(file) {
+  if (process.platform !== 'win32') return;
+  const options = { windowsHide: true, timeout: 15000 };
+  const { stdout } = await execute('whoami.exe', ['/user', '/fo', 'csv', '/nh'], options);
+  const sid = stdout.match(/"(S-1-[0-9-]+)"\s*$/)?.[1];
+  if (!sid) throw new Error('Cannot identify the log owner');
+  await execute('icacls.exe', [file, '/inheritance:r', '/grant:r', '*' + sid + ':(F)', '*S-1-5-18:(F)'], options);
+}
 
 const DEFAULT_MAX_LOG_BYTES = 25 * 1024 * 1024;
 
@@ -148,7 +160,10 @@ class Logger {
     this.isTTY = options.isTTY !== undefined ? options.isTTY : process.stdout.isTTY && !process.env.NO_COLOR;
     this.maxFileBytes =
       Number.isFinite(options.maxFileBytes) && options.maxFileBytes > 0 ? options.maxFileBytes : DEFAULT_MAX_LOG_BYTES;
-    this.fileFd = null;
+    this.writes = Promise.resolve();
+    this.queuedBytes = 0;
+    this.overloaded = false;
+    this.closed = false;
     this.fileBytes = 0;
     this.filePath = null;
     /** @type {Set<(level:string, tag:string, message:string) => void>} */
@@ -175,34 +190,7 @@ class Logger {
     return target <= current;
   }
 
-  _closeFd() {
-    if (this.fileFd === null) return;
-    const fd = this.fileFd;
-    this.fileFd = null;
-    fs.closeSync(fd);
-  }
-
-  _rotateIfNeeded(incomingBytes) {
-    if (this.fileFd === null || !this.filePath) return;
-    if (this.fileBytes === 0 || this.fileBytes + incomingBytes <= this.maxFileBytes) return;
-    const target = this.filePath;
-    const backup = target + '.1';
-    this._closeFd();
-    fs.rmSync(backup, { force: true });
-    fs.renameSync(target, backup);
-    privateFile(backup);
-    writePrivateFileSync(target, '');
-    this.fileFd = fs.openSync(target, 'a', 0o600);
-    this.fileBytes = 0;
-  }
-
   setFile(filePath) {
-    try {
-      this._closeFd();
-    } catch (err) {
-      process.stderr.write(`[uburoom:logger] Could not close previous log file: ${err.message}\n`);
-    }
-    this.fileBytes = 0;
     if (!filePath) {
       this.filePath = null;
       return;
@@ -212,23 +200,36 @@ class Logger {
       ensurePrivateDirectorySync(path.dirname(resolved));
       if (!fs.existsSync(resolved)) writePrivateFileSync(resolved, '');
       else privateFile(resolved);
-      this.fileFd = fs.openSync(resolved, 'a', 0o600);
       this.fileBytes = fs.statSync(resolved).size;
       this.filePath = resolved;
-      if (this.fileBytes >= this.maxFileBytes) this._rotateIfNeeded(1);
-    } catch (err) {
-      try {
-        this._closeFd();
-      } catch {}
+    } catch (error) {
       this.filePath = null;
-      process.stderr.write(`[uburoom:logger] Could not open log file ${filePath}: ${err.message}\n`);
+      process.stderr.write('[uburoom:logger] Cannot open log: ' + error.message + '\n');
     }
   }
 
+  async append(line, size) {
+    const file = this.filePath;
+    if (!file) return;
+    if (this.fileBytes && this.fileBytes + size > this.maxFileBytes) {
+      await this.handle?.close();
+      this.handle = undefined;
+      await fs.promises.rm(file + '.1', { force: true });
+      await fs.promises.rename(file, file + '.1');
+      await fs.promises.writeFile(file, '', { flag: 'wx', mode: 0o600 });
+      await protectReplacement(file);
+      this.fileBytes = 0;
+    }
+    // O_APPEND without O_CREAT cannot recreate a missing file with inherited permissions.
+    this.handle ??= await fs.promises.open(file, fs.constants.O_APPEND | fs.constants.O_WRONLY);
+    await this.handle.appendFile(line);
+    this.fileBytes += size;
+  }
+
   async close() {
-    try {
-      this._closeFd();
-    } catch {}
+    this.closed = true;
+    await this.writes;
+    await this.handle?.close();
   }
 
   /**
@@ -279,19 +280,26 @@ class Logger {
     }
 
     // Write to log file if configured
-    if (this.fileFd !== null) {
-      const plainMsg = `${time} ${levelUpper} ${cleanTag ? cleanTag + ' ' : ''}${stripAnsi(formattedMsg)}\n`;
-      const byteLength = Buffer.byteLength(plainMsg, 'utf8');
-      try {
-        this._rotateIfNeeded(byteLength);
-        fs.writeSync(this.fileFd, plainMsg, null, 'utf8');
-        this.fileBytes += byteLength;
-      } catch (err) {
-        process.stderr.write(`[uburoom:logger] File write error (${err.message}). Falling back to console only.\n`);
-        try {
-          this._closeFd();
-        } catch {}
+    if (this.filePath && !this.closed) {
+      const line = `${time} ${levelUpper} ${cleanTag ? cleanTag + ' ' : ''}${stripAnsi(formattedMsg)}\n`;
+      const size = Buffer.byteLength(line);
+      if (this.queuedBytes + size > 1024 * 1024) {
+        if (!this.overloaded)
+          process.stderr.write('[uburoom:logger] File queue full. Excess lines go to console only.\n');
+        this.overloaded = true;
+        return;
       }
+      this.queuedBytes += size;
+      this.writes = this.writes
+        .then(() => this.append(line, size))
+        .catch(error => {
+          this.filePath = null;
+          process.stderr.write('[uburoom:logger] File write failed, continuing on console: ' + error.message + '\n');
+        })
+        .finally(() => {
+          this.queuedBytes -= size;
+          if (!this.queuedBytes) this.overloaded = false;
+        });
     }
   }
 

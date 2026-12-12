@@ -1350,7 +1350,7 @@ function mount({
     renderList();
     try {
       await client.requestJson(
-        '/api/watch/rooms/' + encodeURIComponent(roomId) + '/uploads/' + encodeURIComponent(item.id),
+        '/api/watch/rooms/' + encodeURIComponent(roomId) + '/uploads/' + encodeURIComponent(item.id) + '/remove',
         { method: 'DELETE', timeoutMs: 60000 },
       );
       transfers.forget(item.serverId, item.id);

@@ -1262,6 +1262,40 @@ test('segments hands over each finished segment in order and only a real end fin
   );
 });
 
+test('a watcher failure falls back to polling and oversized output is refused', async t => {
+  const fs = require('node:fs');
+  const watch = fs.watch;
+  let observed = false;
+  t.mock.method(fs, 'watch', (...args) => {
+    const watcher = watch(...args);
+    queueMicrotask(() => {
+      observed = true;
+      watcher.emit('error', new Error('directory unavailable'));
+    });
+    return watcher;
+  });
+  const script = "require('fs').writeFileSync(process.argv[1].replace('%d','0'),Buffer.alloc(4096))";
+  await assert.rejects(
+    segments(process.execPath, ['-e', script, 'segments:0'], undefined, {
+      maxSegment: 128,
+      onSegment() {
+        assert.fail();
+      },
+    }),
+    /supported limit/,
+  );
+  assert.equal(observed, true);
+});
+
+test('segments respects cancellation during temporary directory creation', async () => {
+  const controller = new AbortController();
+  const pending = segments(process.execPath, ['-e', 'process.exit(0)', 'segments:0'], controller.signal, {
+    onSegment() {},
+  });
+  controller.abort(new Error('cancelled before launch'));
+  await assert.rejects(pending, /cancelled before launch/);
+});
+
 test('segments stops a process whose route quietly lost its hardware decoder', async () => {
   // FFmpeg replaces a Vulkan decoder that fails setup with the CPU and carries on, slowly.
   const started = Date.now();

@@ -1402,6 +1402,14 @@ test(
     const videoSidx = parseSidx(videoBytes, videoBytes.length);
     const audioSidx = parseSidx(audioBytes, audioBytes.length);
     assert.ok(videoSidx && audioSidx, 'synthetic DASH fixtures must have sidx');
+    const { dashProgress } = require('./helpers/dash-progress');
+    const writePrefix = dashProgress(
+      t,
+      [3, 6, 9].map(i => ({
+        video: videoSidx.segments[Math.min(videoSidx.segments.length - 2, i)].offset,
+        audio: audioSidx.segments[Math.min(audioSidx.segments.length - 2, i)].offset,
+      })),
+    );
 
     let releaseTail;
     const tailGate = new Promise(resolve => {
@@ -1476,16 +1484,7 @@ test(
             const fmt = args[args.indexOf('--format') + 1];
             const outPath = args[args.indexOf('-o') + 1];
             const data = fmt === 'v1' ? videoBytes : audioBytes;
-            const sidx = fmt === 'v1' ? videoSidx : audioSidx;
-            const segIdx = Math.min(sidx.segments.length - 2, 9);
-            const split = sidx.segments[segIdx].offset;
-            const mid1 = sidx.segments[3].offset;
-            const mid2 = sidx.segments[6].offset;
-            fs.writeFileSync(outPath, data.subarray(0, mid1));
-            await new Promise(r => setTimeout(r, 1100));
-            fs.appendFileSync(outPath, data.subarray(mid1, mid2));
-            await new Promise(r => setTimeout(r, 1100));
-            fs.appendFileSync(outPath, data.subarray(mid2, split));
+            const split = await writePrefix(fmt === 'v1' ? 'video' : 'audio', outPath, data, signal);
             await Promise.race([
               tailGate,
               new Promise((_, reject) =>

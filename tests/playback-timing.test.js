@@ -616,3 +616,30 @@ test('clock tolerates one isolated outlier sample and invalidates only after con
   assert.equal(ex(20, 5600), true, 'third agreeing outlier rebases onto the new step');
   assert.equal(c.read().valid, true);
 });
+
+test('a local unlock cannot retarget a click or renew its deadline', () => {
+  const state = {
+    room: { selected: 'room', state: { epoch: 'one', mediaVersion: 'video' } },
+    identity: { viewerId: 'viewer' },
+    connection: { transport: { ready: true, socket: {} } },
+    stream: { mediaSource: 'source' },
+    lobby: {},
+  };
+  const click = commands.captureCommand(state);
+  const current = (time = 1000) => commands.commandCurrent(state, click, { valid: true, serverTime: time }, 3500);
+  assert.ok(current());
+  assert.equal(current(3500), false);
+  for (const [target, key, value] of [
+    [state.room, 'selected', 'other'],
+    [state.room.state, 'epoch', 'two'],
+    [state.room.state, 'mediaVersion', 'replacement'],
+    [state.connection.transport, 'socket', {}],
+    [state.connection, 'reconnecting', true],
+    [state.room, 'state', undefined],
+  ]) {
+    const original = target[key];
+    target[key] = value;
+    assert.equal(current(), false);
+    target[key] = original;
+  }
+});

@@ -11,9 +11,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const RUNNERS = ['room-ui-smoke.js', 'plex-library-smoke.js'];
 
 const browsers = process.argv.find(arg => arg.startsWith('--browsers='));
-// Two lanes: the room UI runner beside the other three in turn, each runner with its own fixture server,
-// about 160 s instead of about 290 s (10 of 10 clean on 2026-11-16 once the runners waited for a settled
-// page). --sequential runs one at a time with live output. All four at once overloads the machine.
+// Run the two fixture servers side by side. --sequential runs one at a time with live output.
 const lanes = !process.argv.includes('--sequential');
 const root = path.resolve(__dirname, '..');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).trim();

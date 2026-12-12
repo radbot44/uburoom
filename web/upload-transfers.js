@@ -30,6 +30,7 @@ import { formatBytes } from './upload-client.js';
  *   queueing?: boolean,
  *   queueError?: string,
  *   queued: boolean,
+ *   checked?: boolean,
  *   remoteCanceled?: boolean,
  *   limits?: any,
  *   error: string,
@@ -70,6 +71,10 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
   /** Files this tab sent, by the identity rooms play them under. */
   const files = new Map();
   let running = false;
+  // Sample sequentially so later selections cannot overtake earlier copies.
+  let sampled = Promise.resolve();
+  const targetKey = d =>
+    d.kind === 'room' ? base(d) : JSON.stringify([d.target.serverId, d.target.sourceId, d.target.libraryId]);
   const identity = (serverId, mediaId) => serverId + '\n' + mediaId;
 
   function changed() {
@@ -175,9 +180,16 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
       transfer.state = 'done';
       transfer.limits = completed.limits;
     } catch (error) {
-      if (transfer.uploadId) await cancelRemote(transfer);
-      if (transfer.serverId) files.delete(identity(transfer.serverId, transfer.uploadId));
-      fail(transfer, error);
+      const published = transfer.uploadId && (await cancelRemote(transfer));
+      if (destination.kind === 'room' && published?.item && published.item.id === transfer.uploadId) {
+        transfer.item = published.item;
+        transfer.limits = published.limits;
+        transfer.state = 'done';
+        files.set(identity(transfer.item.serverId, transfer.item.id), file);
+      } else {
+        if (transfer.serverId) files.delete(identity(transfer.serverId, transfer.uploadId));
+        fail(transfer, error);
+      }
     }
     changed();
     onSettled?.(transfer);
@@ -189,7 +201,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
     try {
       for (;;) {
         const next = transfers.find(transfer => transfer.state === 'waiting');
-        if (!next) return;
+        if (!next?.checked) return;
         await run(next);
       }
     } finally {
@@ -201,7 +213,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
     if (!transfer.uploadId || transfer.remoteCanceled) return;
     transfer.remoteCanceled = true;
     try {
-      await client.requestJson(base(transfer.destination) + '/' + encodeURIComponent(transfer.uploadId), {
+      return await client.requestJson(base(transfer.destination) + '/' + encodeURIComponent(transfer.uploadId), {
         method: 'DELETE',
         timeoutMs: 8000,
       });
@@ -246,7 +258,8 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
      * @param {File} file @param {UploadDestination} destination @param {{title?: string}} [options]
      */
     add(file, destination, { title = '' } = {}) {
-      const fingerprint = fileFingerprint(file).catch(() => undefined);
+      const fingerprint = sampled.then(() => fileFingerprint(file)).catch(() => undefined);
+      sampled = fingerprint.then(() => {});
       /** @type {Transfer} */
       const transfer = {
         id: crypto.randomUUID(),
@@ -268,20 +281,30 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
         duplicate: null,
         controller: new AbortController(),
       };
+      // Capture competitors at selection time, even if one finishes while we sample.
+      const earlier = transfers.filter(
+        other =>
+          other.file.size === file.size &&
+          targetKey(other.destination) === targetKey(destination) &&
+          ['waiting', 'uploading', 'checking'].includes(other.state),
+      );
       transfers.push(transfer);
       changed();
       void (async () => {
         const mine = await fingerprint;
-        for (const other of transfers) {
-          if (other === transfer || other.file.size !== file.size) continue;
-          if (other.state !== 'waiting' && other.state !== 'uploading' && other.state !== 'checking') continue;
-          if ((await other.fingerprint) !== mine || transfer.state !== 'waiting') continue;
+        if (!transfers.includes(transfer)) return;
+        for (const other of earlier) {
+          if (mine === undefined) break;
+          if ((await other.fingerprint) !== mine || !transfers.includes(other) || other.state === 'failed') continue;
           transfer.state = 'failed';
           transfer.error = 'This video is already in your uploads.';
           changed();
+          void pump();
           return;
         }
+        if (!transfers.includes(transfer)) return;
         await checkDuplicate(transfer);
+        transfer.checked = true;
         void pump();
       })();
       return transfer;
@@ -290,6 +313,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
     async cancel(transfer) {
       if (transfer.state === 'waiting') {
         transfers.splice(transfers.indexOf(transfer), 1);
+        void pump();
         changed();
         return;
       }
@@ -315,6 +339,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
           else await this.cancel(transfer);
         }
       }
+      void pump();
       changed();
     },
     /** Whether a file is still waiting or being sent. */

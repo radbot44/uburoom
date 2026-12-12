@@ -1,9 +1,53 @@
+// @ts-check
 import * as uburoom from '../../shared/engine.mjs';
 import { $ } from './page.js';
 import { store } from './store.js';
 
+/** @param {typeof store} state */
+export function captureCommand({ room, connection, stream, identity }) {
+  const { transport } = connection;
+  return {
+    transport,
+    socket: transport.socket,
+    connectionId: transport.connectionId,
+    viewerId: identity.viewerId,
+    id: room.selected,
+    epoch: room.state.epoch,
+    mediaVersion: room.state.mediaVersion,
+    source: stream.mediaSource,
+  };
+}
+
+/**
+ * @param {typeof store} state
+ * @param {ReturnType<typeof captureCommand>} request
+ * @param {{valid:boolean,serverTime:number}} now
+ * @param {number} expiresAt
+ */
+export function commandCurrent({ room, connection, stream, identity, lobby }, request, now, expiresAt) {
+  const { transport } = connection;
+  return (
+    !!room.state &&
+    room.selected === request.id &&
+    room.state.epoch === request.epoch &&
+    room.state.mediaVersion === request.mediaVersion &&
+    stream.mediaSource === request.source &&
+    !lobby.switchingRoom &&
+    !connection.reconnecting &&
+    transport === request.transport &&
+    transport.ready &&
+    transport.socket === request.socket &&
+    transport.connectionId === request.connectionId &&
+    identity.viewerId === request.viewerId &&
+    now.valid &&
+    now.serverTime < expiresAt
+  );
+}
+
 /* Room commands through the shared validated command engine: one control at a time, fresh mapped deadlines, never queued while reconnecting. */
 export function mount(host, deps) {
+  let pendingRequest;
+  /** @param {import('./store.js').RoomCommand} command */
   async function execute(command) {
     if (store.room.state?.offlineLocal && deps.offlinePlayer) {
       return deps.offlinePlayer.executeOffline(command);
@@ -28,22 +72,38 @@ export function mount(host, deps) {
       ].includes(command.action)
     )
       throw new Error('Wait for your quality change to finish.');
-    if (
-      (command.action === 'media.play' || (command.action === 'media.toggle' && !store.room.state.waitingForReady)) &&
-      store.room.state.state.paused &&
-      (store.player.autoplayBlocked || store.stream.readyVersion !== store.room.state.mediaVersion) &&
-      deps.expected() < store.room.state.state.duration - 0.1
-    )
-      await deps.unlockLocal();
-    const id = store.room.selected,
-      epoch = store.room.state.epoch,
-      qualityRequest = qualityChange ? {} : undefined;
+    const request = captureCommand(store);
+    const { viewerId, id, epoch } = request;
+    const qualityRequest = qualityChange ? request : undefined;
     if (qualityChange) {
       store.stream.qualityPending = qualityRequest;
       store.stream.lastQualityRequest = deps.time.mono();
     } else if (volumeChange) store.player.volumePending = true;
-    else store.room.pending = true;
+    else {
+      pendingRequest = request;
+      store.room.pending = true;
+    }
     try {
+      const timing = deps.time.clock.read();
+      if (!timing.valid)
+        throw new Error('Playback timing is refreshing. Retry the control after the next room update.');
+      const expiresAt = timing.serverTime + 2500;
+      if (
+        (command.action === 'media.play' || (command.action === 'media.toggle' && !store.room.state.waitingForReady)) &&
+        store.room.state.state.paused &&
+        (store.player.autoplayBlocked || store.stream.readyVersion !== store.room.state.mediaVersion) &&
+        deps.expected() < store.room.state.state.duration - 0.1
+      ) {
+        const unlocked = await deps.unlockLocal();
+        const now = deps.time.clock.read();
+        if (
+          unlocked === false ||
+          pendingRequest !== request ||
+          !store.room.pending ||
+          !commandCurrent(store, request, now, expiresAt)
+        )
+          return { status: 'unavailable' };
+      }
       deps.fail('');
       deps.renderTransport();
       deps.renderHumanCheckPrompt?.();
@@ -60,9 +120,6 @@ export function mount(host, deps) {
       )
         deps.choppyDetector.interrupt();
       deps.diagnosticSample('command-start', { action: command.action });
-      const timing = deps.time.clock.read();
-      if (!timing.valid)
-        throw new Error('Playback timing is refreshing. Retry the control after the next room update.');
       const { prepares, loadsFirstItem } = uburoom.command(command.action) || {};
       // A missing viewer URL can mean the room is idle. Allow the longer wait in that case.
       const possiblyIdle = store.room.state?.durable && !store.room.state.mediaUrl;
@@ -70,7 +127,7 @@ export function mount(host, deps) {
         prepares === true || prepares === 'personal' || (possiblyIdle && (prepares === 'idle' || loadsFirstItem));
       const result = await deps.roomLink.command(
         id,
-        { viewerId: store.identity.viewerId, epoch, expiresAt: timing.serverTime + 2500, command },
+        { viewerId, epoch, expiresAt, command },
         preparing ? { timeoutMs: 120000 } : {},
       );
       if (store.room.selected !== id) return { status: 'unavailable' };
@@ -97,7 +154,10 @@ export function mount(host, deps) {
       if (qualityChange) {
         if (store.stream.qualityPending === qualityRequest) store.stream.qualityPending = false;
       } else if (volumeChange) store.player.volumePending = false;
-      else store.room.pending = false;
+      else if (pendingRequest === request) {
+        pendingRequest = undefined;
+        store.room.pending = false;
+      }
       if (qualityChange && store.room.selected === id && store.room.state?.mediaUrl)
         $('quality').value = uburoom.qualityId(store.room.state.quality);
       deps.renderLibrary();

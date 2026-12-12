@@ -157,7 +157,7 @@ function rawRequest(urlString, { method = 'GET', headers = {}, body, secure } = 
   });
 }
 
-test('WAL-safe snapshot fidelity captures uncheckpointed WAL writes and cleans up temp files', t => {
+test('WAL-safe snapshot fidelity captures uncheckpointed WAL writes and cleans up temp files', async t => {
   const fixture = createInstallation(t);
   const vault = credentialVault(fixture.keyFile);
   const accounts = new Accounts(fixture.config.accountFile, vault);
@@ -170,7 +170,13 @@ test('WAL-safe snapshot fidelity captures uncheckpointed WAL writes and cleans u
     accounts.meta('backupTestMarker', 'wal-committed-value');
     assert.ok(fs.existsSync(fixture.config.accountFile + '-wal'), 'WAL file should exist with committed frames');
 
-    const backup = createBackupArchive({ config: fixture.config, db: accounts.db });
+    const originalKey = fs.readFileSync(fixture.keyFile);
+    fs.writeFileSync(fixture.keyFile, Buffer.alloc(32, 98));
+    await assert.rejects(createBackupArchive({ config: fixture.config, db: accounts.db }), {
+      code: 'BACKUP_KEY_MISMATCH',
+    });
+    fs.writeFileSync(fixture.keyFile, originalKey);
+    const backup = await createBackupArchive({ config: fixture.config, db: accounts.db });
     const archiveDir = path.dirname(backup.archivePath);
     const zipBytes = fs.readFileSync(backup.archivePath);
 
@@ -216,14 +222,14 @@ test('WAL-safe snapshot fidelity captures uncheckpointed WAL writes and cleans u
   }
 });
 
-test('missing or mismatched credentials.key, corrupt DB, hash mismatch, and existing targets are rejected without writing', t => {
+test('missing or mismatched credentials.key, corrupt DB, hash mismatch, and existing targets are rejected without writing', async t => {
   const fixture = createInstallation(t);
   const vault = credentialVault(fixture.keyFile);
   const accounts = new Accounts(fixture.config.accountFile, vault);
   accounts.resolve('plex', '1001', 'Bob');
   accounts.credential('plex', '1001', { token: 'bob-secret-token' });
 
-  const backup = createBackupArchive({ config: fixture.config, db: accounts.db });
+  const backup = await createBackupArchive({ config: fixture.config, db: accounts.db });
   const goodZip = fs.readFileSync(backup.archivePath);
   backup.cleanup();
   accounts.close();
@@ -309,14 +315,14 @@ test('missing or mismatched credentials.key, corrupt DB, hash mismatch, and exis
   assert.equal(fs.existsSync(targetConfigFile), false);
 });
 
-test('restore places state and the original key in separate destinations for custom paths and Docker mount layout', t => {
+test('restore places state and the original key in separate destinations for custom paths and Docker mount layout', async t => {
   for (const custom of [true, false]) {
     const source = createInstallation(t, custom ? { includeKeyInConfig: true, dataDir: 'custom-state' } : {});
     const accounts = new Accounts(source.config.accountFile, credentialVault(source.keyFile));
     try {
       accounts.resolve('plex', '1001', 'Fixture');
       accounts.credential('plex', '1001', { token: 'fixture-credential' });
-      const archive = createBackupArchive({ config: source.config, db: accounts.db });
+      const archive = await createBackupArchive({ config: source.config, db: accounts.db });
       try {
         const target = tempDir(t, 'uburoom-split-restore-');
         const configMount = path.join(target, 'config');
@@ -620,19 +626,19 @@ test('round-trip: operator backup download streams with security headers and res
   }
 });
 
-test('createBackupArchive enforces restore size and entry caps so exports are always restorable', t => {
+test('createBackupArchive enforces restore size and entry caps so exports are always restorable', async t => {
   const fixture = createInstallation(t, { port: 5756 });
   const accounts = new Accounts(fixture.config.accountFile, credentialVault(fixture.keyFile));
   try {
-    assert.throws(
+    await assert.rejects(
       () => createBackupArchive({ config: fixture.config, db: accounts.db, maxArchiveBytes: 64 }),
       error => error.code === 'BACKUP_TOO_LARGE' && error.status === 413,
     );
-    assert.throws(
+    await assert.rejects(
       () => createBackupArchive({ config: fixture.config, db: accounts.db, maxExtractedBytes: 64 }),
       error => error.code === 'BACKUP_TOO_LARGE' && error.status === 413,
     );
-    assert.throws(
+    await assert.rejects(
       () => createBackupArchive({ config: fixture.config, db: accounts.db, maxEntryCount: 2 }),
       error => error.code === 'BACKUP_TOO_LARGE' && error.status === 413,
     );

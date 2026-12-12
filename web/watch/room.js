@@ -491,21 +491,13 @@ export function mount(host, deps) {
     store.player.sync.transition(next);
     deps.diagnostics.state(next);
     recordSyncSpread(next.syncSpread);
-    const mediaChanged = store.stream.mediaVersion !== next.mediaVersion || !next.mediaUrl;
     const grantRebuild = deps.rebuildExpiredGrant(next, local);
-    // A new quality of the same converted stream keeps the player and buffer.
-    const burned = value => (value?.tracks?.subtitleDelivery === 'burn' ? value.tracks.subtitleId : undefined);
-    const seamless =
-      !mediaChanged &&
-      !!store.stream.av1 &&
-      !store.stream.av1.abort.signal.aborted &&
-      store.stream.mediaSource !== next.mediaUrl &&
-      uburoomPlayback.localFormat(next.format) &&
-      store.room.state?.format === next.format &&
-      !!store.room.state?.fallbackActive === !!next.fallbackActive &&
-      store.room.state.tracks?.audioId === next.tracks?.audioId &&
-      burned(store.room.state) === burned(next);
-    const changed = !seamless && (mediaChanged || store.stream.mediaSource !== next.mediaUrl || grantRebuild);
+    const { mediaChanged, seamless, changed } = uburoomPlayback.streamChange(
+      store.stream,
+      store.room.state,
+      next,
+      grantRebuild,
+    );
     let released = false;
     if (store.stream.heldStream) {
       const held = store.stream.heldStream.next;
