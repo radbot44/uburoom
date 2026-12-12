@@ -16,7 +16,7 @@ const iso = at => new Date(at).toISOString();
 const MAX_UPCOMING = 20;
 // Titles the lobby names for a closed night.
 const LINEUP_TITLES = 3;
-const MAX_SEED = 1;
+const MAX_SEED = 20;
 const MAX_DRAFT_HOSTS = 10;
 const SNOWFLAKE = { discord: /^\d{17,20}$/, plex: /^\d{1,20}$/ };
 const RECEIPT_MS = 24 * 3600000;
@@ -265,6 +265,9 @@ class RoomEvents {
     const status = discord?.status ?? pub?.confirmed?.status;
     const ended = pub?.state === 'ended' || ENDED_STATUSES.includes(status);
     const movePending = pub?.state === 'move_pending' || !!discord?.movePending;
+    const channelName = discord?.channelId
+      ? this.discord.channelName(discord.guildId, discord.channelId) || discord.channelName
+      : undefined;
     return {
       confirmed: !!(discord?.eventId || pub?.confirmed?.eventId),
       ...(movePending ? { movePending: true, dualExists: !!(pub?.previous?.eventId && pub?.confirmed?.eventId) } : {}),
@@ -273,6 +276,7 @@ class RoomEvents {
       kind: discord?.kind || (discord?.channelId ? 'voice' : 'external'),
       guildId: discord?.guildId,
       ...(discord?.channelId ? { channelId: discord.channelId } : {}),
+      ...(channelName ? { channelName } : {}),
       status,
       interested: discord?.interested ?? null,
       url: this.discord.url(discord),
@@ -671,7 +675,7 @@ class RoomEvents {
     const inviteUrl =
       target.kind === 'external' ? this.discord.invite(record, event.id) : this.discord.link(record, event.id, 'voice');
     const prepared = { ...event, discord: { ...target, invite: inviteUrl } };
-    const description = this.discord.composeDescription(record, prepared, { kind: target.kind, inviteUrl });
+    const description = await this.discord.composeDescription(record, prepared, { kind: target.kind, inviteUrl });
     const existingPub = this.getPub(event.id);
     await this.savePub({
       id: pubId,
@@ -909,6 +913,13 @@ class RoomEvents {
         return applied('Event canceled.');
       }
       if (version(event) !== args.eventVersion) throw fail('The event changed. Refresh before editing it.', 409);
+      const editSeed = args.seed !== undefined ? this.parseSeed(args.seed) : [];
+      let editExpectedQueueRevision;
+      if (editSeed.length) {
+        if (!Number.isSafeInteger(args.expectedQueueRevision) || args.expectedQueueRevision < 0)
+          throw fail('Refresh the lineup and try again.');
+        editExpectedQueueRevision = args.expectedQueueRevision;
+      }
       let nextCardTarget =
         args.cardTarget === undefined ? event.cardTarget : await this.resolveCardTarget(actor, args.cardTarget);
       // The night stays announced in a channel it was already posted to.
@@ -942,9 +953,36 @@ class RoomEvents {
       }
       const planned = eventDetails(args, event);
       this.channelClash(requestedTarget, planned, event.id, actor);
+      const editSeedItems = editSeed.length
+        ? await this.resolveSeedItems({ ...actor, watchCurrent: current }, editSeed, id)
+        : [];
       const nextCover =
         args.cover && args.cover !== 'lineup' ? this.covers.take(this.store.account(actor.userId), args.cover) : null;
       record = await current();
+      if (editSeedItems.length) {
+        if (this.watch.rooms.get(id)?.transition) throw fail('Wait for the current queue operation.', 409);
+        this.queue.planAppend(id, editSeedItems);
+        this.store.healthy();
+        this.registry.transaction(() => {
+          this.queue.appendWithin(id, editSeedItems, {
+            expectedRevision: editExpectedQueueRevision,
+            at: now,
+          });
+        });
+        await this.registry.flush();
+        const live = this.watch.rooms.get(id);
+        if (live)
+          await this.watch.inRoom(
+            live,
+            () => {
+              this.watch.roomState.apply(live, this.store.get(id));
+              live.revision++;
+              this.watch.changed(live, { lobby: true });
+            },
+            undefined,
+          );
+        record = this.store.get(id);
+      }
       if (nextCover) this.covers.save(event.id, nextCover);
       else if (args.cover === 'lineup') this.covers.remove(event.id);
       const actorId = this.store.account(actor.userId);
@@ -985,7 +1023,7 @@ class RoomEvents {
         record = await current();
         await this.discord.authorizeDestination(actor, requestedTarget);
         const prepared = { ...next, discord: { ...event.discord, ...requestedTarget, invite: inviteUrl } };
-        const description = this.discord.composeDescription(record, prepared, { kind: newKind, inviteUrl });
+        const description = await this.discord.composeDescription(record, prepared, { kind: newKind, inviteUrl });
         const remote = await this.discord.edit(guild, prepared, current, { description, image: cover.image });
         next = this.discord.merge(prepared, remote);
         await this.savePub({
@@ -1367,22 +1405,7 @@ class RoomEvents {
         return { provider: person.provider, subject: person.subject };
       throw fail('Search for the host again.');
     });
-    const raw = data.seed ?? [];
-    if (!Array.isArray(raw) || raw.length > MAX_SEED) throw fail('Choose one movie or episode for the lineup.');
-    const seed = raw.map(ref => {
-      if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw fail('Choose a movie or episode.');
-      const mediaId = mediaIdentity(ref.mediaId)?.id;
-      if (!mediaId || (mediaId === 'demo' && ref.serverId !== 'local-demo')) throw fail('Choose a movie or episode.');
-      if (typeof ref.serverId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(ref.serverId))
-        throw fail('Choose a movie or episode.');
-      if (ref.type !== undefined) {
-        if (!['show', 'season'].includes(ref.type) || mediaId === 'demo') throw fail('Choose a show or a season.');
-        if (ref.includeSpecials !== undefined && typeof ref.includeSpecials !== 'boolean')
-          throw fail('Choose whether to include specials.');
-        return { serverId: ref.serverId, mediaId, type: ref.type, includeSpecials: !!ref.includeSpecials };
-      }
-      return { serverId: ref.serverId, mediaId };
-    });
+    const seed = this.parseSeed(data.seed ?? []);
     let expectedQueueRevision;
     if (data.expectedQueueRevision !== undefined) {
       if (!Number.isSafeInteger(data.expectedQueueRevision) || data.expectedQueueRevision < 0)
@@ -1419,6 +1442,36 @@ class RoomEvents {
       run.finally(() => this.submissions.delete(key)).catch(() => {});
     }
     return this.submissions.get(key);
+  }
+  parseSeed(raw) {
+    if (!Array.isArray(raw) || raw.length > MAX_SEED)
+      throw fail(`Choose up to ${MAX_SEED} titles for the lineup.`);
+    return raw.map(ref => {
+      if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw fail('Choose a movie or episode.');
+      const mediaId = mediaIdentity(ref.mediaId)?.id;
+      if (!mediaId || (mediaId === 'demo' && ref.serverId !== 'local-demo')) throw fail('Choose a movie or episode.');
+      if (typeof ref.serverId !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(ref.serverId))
+        throw fail('Choose a movie or episode.');
+      if (ref.type !== undefined) {
+        if (!['show', 'season'].includes(ref.type) || mediaId === 'demo') throw fail('Choose a show or a season.');
+        if (ref.includeSpecials !== undefined && typeof ref.includeSpecials !== 'boolean')
+          throw fail('Choose whether to include specials.');
+        return { serverId: ref.serverId, mediaId, type: ref.type, includeSpecials: !!ref.includeSpecials };
+      }
+      return { serverId: ref.serverId, mediaId };
+    });
+  }
+  async resolveSeedItems(scope, seed, roomId) {
+    const items = [];
+    for (const ref of seed)
+      if (ref.type) items.push(...(await this.episodes(scope, ref)));
+      else
+        items.push(
+          ref.mediaId === 'demo'
+            ? this.demoItem()
+            : await this.watch.resolvePlayableQueueItem(scope, ref, { verifyServer: true, roomId }),
+        );
+    return items;
   }
   async episodes(scope, ref) {
     const serverId = await this.watch.roomState.identify({ id: ref.mediaId, serverId: ref.serverId });
@@ -1486,15 +1539,7 @@ class RoomEvents {
       return record;
     };
     await authorized();
-    const items = [];
-    for (const ref of input.seed)
-      if (ref.type) items.push(...(await this.episodes(scope, ref)));
-      else
-        items.push(
-          ref.mediaId === 'demo'
-            ? this.demoItem()
-            : await this.watch.resolvePlayableQueueItem(scope, ref, { verifyServer: true, roomId }),
-        );
+    const items = await this.resolveSeedItems(scope, input.seed, roomId);
     const hosts = [];
     for (const person of input.hosts)
       hosts.push(
@@ -1705,7 +1750,8 @@ class RoomEvents {
       const invite = this.discord.link(record, event.id, kind);
       if (!event.discord.eventId) {
         const expectedDesc =
-          pub?.intended?.description ?? this.discord.composeDescription(record, event, { kind, inviteUrl: invite });
+          pub?.intended?.description ??
+          (await this.discord.composeDescription(record, event, { kind, inviteUrl: invite }));
         const { match: found, duplicates } = this.discord.matchOutcome(remotes, event, {
           description: expectedDesc,
           inviteUrl: event.discord.invite || invite,
@@ -1796,7 +1842,7 @@ class RoomEvents {
       if (kind === 'voice') await this.discord.ensureActivityInvite(guild, event.discord.channelId);
       // Text edited in Discord wins; uburoom's own lines (links, lineup) follow the room.
       const merged = this.discord.merge(event, remote);
-      const desiredDesc = this.discord.composeDescription(record, merged, { kind, inviteUrl: invite });
+      const desiredDesc = await this.discord.composeDescription(record, merged, { kind, inviteUrl: invite });
       // The cover follows the lineup's first title.
       const cover = this.discord.scheduled(remote)
         ? await this.discord.fetchCover(record, merged, null, { previousCoverKey: pub?.coverKey })

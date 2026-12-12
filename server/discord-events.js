@@ -25,7 +25,11 @@ const SEPARATOR = '\n\n';
 const DISCORD_LINE = 'Watch in Discord: ';
 const BROWSER_LINE = 'Watch in a browser: ';
 const LINEUP_LINE = 'Lineup: ';
+const DISCORD_MD_PREFIX = '[Watch in Discord](';
+const BROWSER_MD_PREFIX = '[Watch in a browser](';
+const LINEUP_MARK = '\u200B';
 const COVER_TIMEOUT_MS = 2500;
+const YEAR_TIMEOUT_MS = 1000;
 const COVER_MAX_BYTES = 2 * 1024 * 1024;
 const COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const INVITE_KEY = 'discordActivityInvite:';
@@ -52,12 +56,17 @@ const oldest = (a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : a.id >
 // then a blank line and the host's own text. Earlier events put a ─── rule between them, and the
 // first ones kept uburoom's lines in a footer under the rule; all three read back the same.
 const MANAGED = [DISCORD_LINE, BROWSER_LINE, LINEUP_LINE];
+const isManagedLine = line =>
+  MANAGED.some(prefix => line.startsWith(prefix)) ||
+  line.startsWith(DISCORD_MD_PREFIX) ||
+  line.startsWith(BROWSER_MD_PREFIX) ||
+  line.endsWith(LINEUP_MARK);
 function stripManagedFooter(description) {
   const text = String(description || '');
   const lines = text.split('\n');
-  if (MANAGED.some(line => lines[0].startsWith(line))) {
+  if (isManagedLine(lines[0])) {
     let at = 0;
-    while (at < lines.length && MANAGED.some(line => lines[at].startsWith(line))) at++;
+    while (at < lines.length && isManagedLine(lines[at])) at++;
     if (lines[at] === '') at++;
     if (lines[at] === '───') at++;
     return lines.slice(at).join('\n');
@@ -78,6 +87,7 @@ class DiscordEventSync {
     this.invites = new Map();
     this.inviteFailures = new Map();
     this.coverFailures = new Map();
+    this.years = new Map();
   }
   get config() {
     return this.events.config;
@@ -342,18 +352,56 @@ class DiscordEventSync {
       throw fail('Discord event locations allow at most 100 characters. This server needs a shorter public URL.', 400);
     return url;
   }
-  // A Voice event carries both ways in: the channel's Activity invite and the room's own
-  // link. External events already show the room link as their location.
-  composeDescription(record, event, { kind = 'external', inviteUrl } = {}) {
+  channelName(guildId, channelId) {
+    if (!channelId) return undefined;
+    const client = this.hub.discord.client;
+    const guild = guildId ? client?.guilds?.cache?.get?.(guildId) : undefined;
+    return (
+      guild?.channels?.cache?.get?.(channelId)?.name || client?.channels?.cache?.get?.(channelId)?.name || undefined
+    );
+  }
+  async resolveYear(record, entry) {
+    const direct = Number(entry?.year);
+    if (Number.isSafeInteger(direct) && direct > 0) return direct;
+    if (!entry?.mediaId || entry.mediaId === 'demo') return undefined;
+    const key = `${entry.serverId || ''}:${entry.mediaId}`;
+    if (this.years.has(key)) return this.years.get(key) || undefined;
+    try {
+      const item = await waitFor(
+        (async () => {
+          const provider = await this.events.watch.catalogScope(undefined, entry.serverId, record.id);
+          return typeof provider?.playableItem === 'function' ? provider.playableItem(entry.mediaId) : undefined;
+        })(),
+        AbortSignal.timeout(YEAR_TIMEOUT_MS),
+      );
+      if (!item) return undefined;
+      const year = Number(item.year);
+      const valid = Number.isSafeInteger(year) && year > 0 ? year : 0;
+      this.years.set(key, valid);
+      return valid || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  // A Voice event carries both ways in on one masked-link line: the channel's Activity invite
+  // and the room's own link (keeping ?n= hidden inside the markdown URL so it never wraps).
+  // External events already show the room link as their location.
+  async composeDescription(record, event, { kind = 'external', inviteUrl } = {}) {
     const hostText = stripManagedFooter(event.description || '').trim();
     const mystery = this.events.watch.roomState.mystery;
     const roomMystery = mystery.active(record, event);
     const lines = [];
     if (kind === 'voice') {
+      const links = [];
       const activity = this.activityUrl(event.discord?.guildId, event.discord?.channelId);
-      if (activity) lines.push(DISCORD_LINE + activity);
-      if (inviteUrl) lines.push(BROWSER_LINE + inviteUrl);
+      if (activity) links.push(`[Watch in Discord](${activity})`);
+      if (inviteUrl) links.push(`[Watch in a browser](${inviteUrl})`);
+      if (links.length) lines.push(links.join(' · '));
     }
+    const titleWithYear = async entry => {
+      const year = await this.resolveYear(record, entry);
+      return year ? `${entry.title} (${year})` : entry.title;
+    };
     const queue = this.events.queue;
     const current = queue.current(record.id);
     const pending = queue.pending(record.id);
@@ -362,7 +410,7 @@ class DiscordEventSync {
       const shown = current?.revealedAt ? [current] : [];
       if (shown.length || hidden.length) {
         const parts = [];
-        if (shown.length) parts.push(shown[0].title);
+        if (shown.length) parts.push(await titleWithYear(shown[0]));
         if (hidden.length) {
           const mins = Math.round(hidden.reduce((sum, entry) => sum + (entry.duration || 0), 0) / 60);
           parts.push(
@@ -370,14 +418,14 @@ class DiscordEventSync {
               (mins ? ` (${mins}m)` : ''),
           );
         }
-        lines.push(LINEUP_LINE + parts.join(' · '));
+        lines.push(parts.join(' · ') + LINEUP_MARK);
       }
     } else {
       const all = [...(current ? [current] : []), ...pending];
       if (all.length) {
-        const titles = all.slice(0, 3).map(entry => entry.title);
+        const titles = await Promise.all(all.slice(0, 3).map(titleWithYear));
         const extra = all.length > 3 ? ` (+${all.length - 3} more)` : '';
-        lines.push(LINEUP_LINE + titles.join(', ') + extra);
+        lines.push(titles.join(', ') + extra + LINEUP_MARK);
       }
     }
     if (!lines.length) return hostText.slice(0, 1000);
@@ -564,6 +612,9 @@ class DiscordEventSync {
   // Discord edits flow back into the uburoom event; a missing count keeps the last one.
   merge(event, remote) {
     const kind = remote.entityType === GuildScheduledEventEntityType.Voice ? 'voice' : 'external';
+    const channelId = remote.channelId || event.discord?.channelId;
+    const guildId = remote.guildId || event.discord?.guildId;
+    const channelName = channelId ? this.channelName(guildId, channelId) || event.discord?.channelName : undefined;
     return {
       ...event,
       title: remote.name,
@@ -574,6 +625,7 @@ class DiscordEventSync {
         ...event.discord,
         ...(kind === 'voice' || event.discord?.kind ? { kind } : {}),
         ...(remote.channelId ? { channelId: remote.channelId } : {}),
+        ...(channelName ? { channelName } : {}),
         eventId: remote.id,
         status: remote.status,
         invite: remote.entityMetadata?.location || event.discord?.invite,
@@ -728,6 +780,7 @@ class DiscordEventSync {
   close() {
     this.lifetime.abort();
     this.lists.clear();
+    this.years.clear();
   }
 }
 module.exports = { DiscordEventSync, stripManagedFooter, nightCode };

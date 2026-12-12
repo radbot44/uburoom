@@ -1,6 +1,7 @@
 /* Watch-night scheduler shared by every entry point; no playback ownership. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
+import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
@@ -9,8 +10,12 @@ const NEW_ROOM = 'new';
 const MYSTERY_TITLE = 'Mystery night';
 // Hosts a new room's draft can name (server/room-events.js).
 const MAX_DRAFT_HOSTS = 10;
+// Titles a scheduler draft can stage at once (server/room-events.js).
+const MAX_DRAFT_SEED = 20;
 // How much of a room's current lineup the preview lists before summarizing the rest.
 const LINEUP_SHOWN = 6;
+const CONTAINER_TYPES = new Set(['show', 'season', 'collection', 'folder']);
+const NON_STAGEABLE_TYPES = new Set(['collection', 'folder', 'playlist']);
 // Discord shows event covers at 2.5:1; uploads are cropped to that here, at a size it keeps sharp.
 const COVER_WIDTH = 1600,
   COVER_HEIGHT = 640,
@@ -54,7 +59,21 @@ function mount({
     roomSelect = $('event-room');
   const lineupRow = $('event-lineup'),
     lineupList = $('event-lineup-list'),
-    lineupNote = $('event-lineup-note');
+    lineupNote = $('event-lineup-note'),
+    lineupSearch = $('event-lineup-search'),
+    lineupBrowse = $('event-lineup-browse'),
+    lineupResults = $('event-lineup-results'),
+    lineupStatus = $('event-lineup-status');
+  const browseDialog = $('event-browse-dialog'),
+    browseClose = $('event-browse-close'),
+    browseBack = $('event-browse-back'),
+    browseCrumb = $('event-browse-crumb'),
+    browseSearch = $('event-browse-search'),
+    browseStatus = $('event-browse-status'),
+    browseList = $('event-browse-list'),
+    browseMore = $('event-browse-more'),
+    browseCount = $('event-browse-count'),
+    browseDone = $('event-browse-done');
   const title = $('event-title'),
     titleCount = $('event-title-count'),
     description = $('event-description');
@@ -70,7 +89,8 @@ function mount({
     endBadge = $('event-end-badge');
   const customRow = $('event-custom-duration-row'),
     customSelect = $('event-custom-duration');
-  const discordNote = $('event-discord-note'),
+  const discordCard = $('event-discord-card'),
+    discordNote = $('event-discord-note'),
     discordNoteText = $('event-discord-note-text'),
     discordNoteAction = $('event-discord-note-action'),
     discordSection = $('event-discord-section'),
@@ -79,6 +99,7 @@ function mount({
     cardChannel = $('event-card-channel'),
     discordStatus = $('event-discord-status');
   const roomOptions = $('event-room-options'),
+    roomOptionsSummary = $('event-room-options-summary'),
     hostSearch = $('event-host-search'),
     hostResults = $('event-host-results'),
     hostStatus = $('event-host-status'),
@@ -110,6 +131,7 @@ function mount({
     mystery,
     hostSearch,
     allowGuests,
+    lineupSearch,
   ];
   let generation = 0,
     busy = false,
@@ -124,9 +146,9 @@ function mount({
     changed,
     opener,
     useStructuredDiscord = false,
-    // The movie or episode this night was scheduled from, seeded into its lineup.
-    media,
-    // The chosen existing room's lineup revision, which an append must match.
+    // Titles staged in this scheduler draft to seed or append on save.
+    draftLineup = [],
+    // The chosen existing room's lineup preview and revision, which an append must match.
     preview,
     // The title the night was suggested from, which Mystery swaps for a neutral one.
     suggestedTitle,
@@ -134,7 +156,14 @@ function mount({
     draftHosts = [],
     searchTimer,
     searchGeneration = 0,
+    lineupSearchTimer,
+    lineupSearchGeneration = 0,
     lineupGeneration = 0,
+    browseStack = [],
+    browseItems = [],
+    browseNextOffset = null,
+    browseGeneration = 0,
+    browseSearchTimer,
     // The request ID of the last submission, kept while its payload is unchanged so a retry
     // after a timeout or reconnect returns the night it already made.
     submission;
@@ -146,6 +175,7 @@ function mount({
     customMinutes = 90;
 
   dialogs.register(dialog, { busy: () => busy, dirty: () => dirty });
+  dialogs.register(browseDialog, {});
   dialog.addEventListener('keydown', event => {
     if (event.key === 'Escape' && (busy || dirty)) {
       event.preventDefault();
@@ -176,8 +206,9 @@ function mount({
   });
   zone.addEventListener('change', () => {
     zoneDisplay.textContent = zoneLabel(zone.value);
-    const selected = chips.find(chip => chip.getAttribute('aria-pressed') === 'true');
-    if (selected) preset(selected.dataset.preset);
+    const selectedIndex = chips.findIndex(chip => chip.getAttribute('aria-pressed') === 'true');
+    updateStartPresets();
+    if (selectedIndex >= 0) preset(chips[selectedIndex].dataset.preset);
     else updateEnd();
   });
   for (const chip of chips)
@@ -202,6 +233,11 @@ function mount({
     else if (!mystery.checked && title.value === MYSTERY_TITLE && suggestedTitle) title.value = suggestedTitle;
     titleCount.textContent = title.value.length + ' / 100';
     renderMystery();
+    renderCover();
+  });
+  allowGuests.addEventListener('change', () => {
+    dirty = true;
+    renderRoomOptionsSummary();
   });
   $('event-mystery-new-room').addEventListener('click', () => {
     dirty = true;
@@ -280,13 +316,29 @@ function mount({
     return h === 0 ? m + 'm' : m === 0 ? h + 'h' : h + 'h ' + m + 'm';
   }
   function videoMinutes() {
-    const seconds = Number(media ? media.duration : getDuration?.());
+    if (draftLineup.length) {
+      const total = draftLineup.reduce((sum, item) => {
+        const seconds = Number(item.duration);
+        return Number.isFinite(seconds) && seconds > 0 ? sum + seconds : sum;
+      }, 0);
+      return total > 60 ? Math.ceil(total / 60) : undefined;
+    }
+    const seconds = Number(getDuration?.());
     return Number.isFinite(seconds) && seconds > 60 ? Math.ceil(seconds / 60) : undefined;
   }
   // The video's runtime plus a quarter hour, when known and short enough for one night.
   function runtimeMinutes() {
     const video = videoMinutes();
     return video && video + 15 <= MAX_EVENT_MINUTES ? video + 15 : undefined;
+  }
+  function refreshRuntimePill() {
+    const runtime = !editing && runtimeMinutes();
+    runtimePill.hidden = !runtime;
+    if (runtime) runtimePill.title = 'Runtime ' + durationLabel(videoMinutes()) + ' + 15m = ' + durationLabel(runtime);
+    if (duration === 'runtime') {
+      if (!runtime) setDuration(60);
+      else updateEnd();
+    }
   }
   function customOptions(selected = customMinutes) {
     const options = [30, 45, 75, 90, 105, 135, 150, 165, 210, 240],
@@ -313,6 +365,48 @@ function mount({
   function pressChip(name) {
     for (const chip of chips) chip.setAttribute('aria-pressed', String(chip.dataset.preset === name));
   }
+  function eveningPresets(now, timeZone) {
+    const format = formatter(timeZone);
+    const today = wallTime(format, now).slice(0, 10);
+    const cutoff = wallTime(format, new Date(now.getTime() + 120000));
+    const dayAfter = days => new Date(Date.parse(today + 'T00:00Z') + days * 86400000);
+    const tomorrow = dayAfter(1).toISOString().slice(0, 10);
+    if (today + 'T20:00' > cutoff) {
+      return [
+        { id: 'tonight8', label: 'Tonight 8:00 PM', target: today + 'T20:00' },
+        { id: 'tomorrow8', label: 'Tomorrow 8:00 PM', target: tomorrow + 'T20:00' },
+      ];
+    }
+    if (today + 'T22:00' > cutoff) {
+      return [
+        { id: 'tonight10', label: 'Tonight 10:00 PM', target: today + 'T22:00' },
+        { id: 'tomorrow8', label: 'Tomorrow 8:00 PM', target: tomorrow + 'T20:00' },
+      ];
+    }
+    let weekend = dayAfter(2);
+    for (let offset = 2; offset <= 8; offset++) {
+      const candidate = dayAfter(offset);
+      const day = candidate.getUTCDay();
+      if (day === 0 || day === 6) {
+        weekend = candidate;
+        break;
+      }
+    }
+    const weekday = weekend.getUTCDay() === 0 ? 'Sun' : 'Sat';
+    return [
+      { id: 'tomorrow8', label: 'Tomorrow 8:00 PM', target: tomorrow + 'T20:00' },
+      { id: 'weekend8', label: weekday + ' 8:00 PM', target: weekend.toISOString().slice(0, 10) + 'T20:00' },
+    ];
+  }
+  function updateStartPresets(now = new Date()) {
+    const slots = eveningPresets(now, zone.value);
+    for (let i = 0; i < slots.length; i++) {
+      const chip = chips[i + 1];
+      if (!chip) continue;
+      chip.dataset.preset = slots[i].id;
+      chip.textContent = slots[i].label;
+    }
+  }
   function preset(name) {
     pressChip(name);
     const now = new Date(),
@@ -332,13 +426,7 @@ function mount({
         }
       }
     } else {
-      const today = wallTime(format, now).slice(0, 10);
-      const tonight = today + 'T20:00';
-      const tomorrow = new Date(Date.parse(today + 'T00:00Z') + 86400000).toISOString().slice(0, 10);
-      target =
-        name === 'tomorrow8' || tonight <= wallTime(format, new Date(now.getTime() + 120000))
-          ? tomorrow + 'T20:00'
-          : tonight;
+      target = eveningPresets(now, zone.value).find(slot => slot.id === name)?.target;
     }
     if (!target) return;
     [date.value, time.value] = target.split('T');
@@ -401,7 +489,9 @@ function mount({
     if (!cover.uploading)
       coverNote.textContent =
         cover.choice === 'lineup'
-          ? 'The first title’s artwork, or the uburoom cover'
+          ? mystery.checked
+            ? 'Uses the uburoom cover while Mystery night is on'
+            : 'The first title’s artwork, or the uburoom cover'
           : hasOwnCover()
             ? ''
             : 'JPEG, PNG or WebP, cropped to fit';
@@ -456,11 +546,16 @@ function mount({
     for (const field of fields) field.disabled = busy;
     coverLineup.disabled = coverOwn.disabled = coverUpload.disabled = busy || cover.uploading;
     roomSelect.disabled = busy || !!editing;
+    lineupBrowse.disabled = busy;
+    cardChannel.hidden = !posting();
     cardChannel.disabled = busy || !posting();
     announcePill.update({ disabled: busy });
     showtimePill.update({ disabled: busy });
     save.disabled = discard.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
+  }
+  function syncDiscordCard() {
+    discordCard.hidden = discordNote.hidden && discordSection.hidden;
   }
   function discordValueFromEvent(ev) {
     if (!ev?.discord || ev.discord.failed) return '';
@@ -503,6 +598,7 @@ function mount({
     discordNoteText.textContent = text;
     discordNoteAction.hidden = !action;
     discordNoteAction.textContent = action;
+    syncDiscordCard();
   }
   // Only the owner and admins are offered servers they are not in; the note says so.
   const outsideNote = item => (item.outside ? ' (you’re not in this server)' : '');
@@ -516,9 +612,11 @@ function mount({
       discordSection.hidden = true;
       originalDiscordKey = '';
       originalCardKey = '';
+      syncDiscordCard();
       return;
     }
     discordSection.hidden = false;
+    syncDiscordCard();
     const destOptions = [option('', "Don't post to Discord")];
     let defaultDest = '';
     for (const item of ext) {
@@ -610,6 +708,7 @@ function mount({
     zoneDisplay.textContent = zoneLabel(name);
     zoneWrapper.hidden = true;
     zoneToggle.setAttribute('aria-expanded', 'false');
+    updateStartPresets();
     title.value = event?.title || suggested || '';
     titleCount.textContent = title.value.length + ' / 100';
     description.value = event?.description || '';
@@ -642,9 +741,16 @@ function mount({
     runtimePill.hidden = !runtime;
     if (runtime) runtimePill.title = 'Runtime ' + durationLabel(videoMinutes()) + ' + 15m = ' + durationLabel(runtime);
   }
+  function renderRoomOptionsSummary() {
+    const parts = [draftHosts.length ? draftHosts.length + 1 + ' hosts' : 'Just you'];
+    if (!guestsRow.hidden) parts.push(allowGuests.checked ? 'Guests allowed' : 'Members only');
+    roomOptionsSummary.textContent = '· ' + parts.join(' · ');
+  }
   // Room options belong to a new room; an existing room changes in its own Settings.
   function renderRoomOptions() {
-    roomOptions.hidden = !!editing || roomRow.hidden || roomSelect.value !== NEW_ROOM;
+    const isNewRoom = !editing && !roomRow.hidden && roomSelect.value === NEW_ROOM;
+    roomOptions.hidden = !isNewRoom;
+    renderRoomOptionsSummary();
   }
   // A Mystery night on a room whose lineup guests can already see would keep no secret.
   function renderMystery() {
@@ -723,85 +829,411 @@ function mount({
         return row;
       }),
     );
+    renderRoomOptionsSummary();
   }
-  function lineupEntry(item, adding) {
+  function normalizeLineupItem(item) {
+    return {
+      serverId: item.serverId,
+      mediaId: item.mediaId || item.id,
+      title: item.title,
+      type: item.type,
+      duration: item.duration,
+      year: item.year,
+      grandparentTitle: item.grandparentTitle,
+      parentTitle: item.parentTitle,
+    };
+  }
+  function suggestTitleFromItem(item) {
+    if (!item) return undefined;
+    return item.type === 'episode' && item.grandparentTitle ? item.grandparentTitle + ': ' + item.title : item.title;
+  }
+  function itemCaption(item) {
+    const parts = [];
+    if (item.type === 'episode') {
+      if (item.grandparentTitle) parts.push(item.grandparentTitle);
+      if (item.parentTitle) parts.push(item.parentTitle);
+    } else if (item.type === 'show') {
+      parts.push('Show');
+    } else if (item.type === 'season') {
+      if (item.parentTitle) parts.push(item.parentTitle);
+      parts.push('Season');
+    } else if (item.type === 'movie') {
+      parts.push('Movie');
+    }
+    if (item.year) parts.push(String(item.year));
+    const mins = Number.isFinite(Number(item.duration)) && Number(item.duration) > 60 ? Math.ceil(Number(item.duration) / 60) : 0;
+    if (mins) parts.push(durationLabel(mins));
+    return parts.join(' · ');
+  }
+  const mediaKey = item => item.serverId + ':' + (item.mediaId || item.id);
+  const existingKeys = () => new Set((preview?.items || []).map(mediaKey));
+  const isStaged = item => draftLineup.some(entry => mediaKey(entry) === mediaKey(item));
+  const isPresent = item => isStaged(item) || existingKeys().has(mediaKey(item));
+  function smallIconButton(label, iconName, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'icon-button';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.disabled = busy;
+    button.append(uburoomIcons.icon(document, iconName));
+    button.addEventListener('click', onClick);
+    return button;
+  }
+  function lineupEntry(item, { adding = false, index = -1, totalAdded = 0 } = {}) {
     const row = document.createElement('li');
     row.className = 'event-lineup-item' + (adding ? ' event-lineup-add' : '');
+    const copy = document.createElement('div');
+    copy.className = 'event-lineup-copy';
     const name = document.createElement('span');
     name.className = 'event-lineup-title';
     name.textContent = item.title;
-    row.append(name);
+    copy.append(name);
     const subtitle = item.grandparentTitle || (item.type === 'episode' ? item.parentTitle : '');
     if (subtitle) {
       const detail = document.createElement('span');
       detail.className = 'hint';
       detail.textContent = subtitle;
-      row.append(detail);
+      copy.append(detail);
     }
+    row.append(copy);
     if (adding) {
       const badge = document.createElement('span');
       badge.className = 'event-lineup-badge';
       // A show or a season adds its episodes in order.
       badge.textContent = item.type === 'show' || item.type === 'season' ? 'Adds every episode' : 'Adds';
       row.append(badge);
+      const actions = document.createElement('div');
+      actions.className = 'event-lineup-actions';
+      if (totalAdded > 1) {
+        if (index > 0)
+          actions.append(
+            smallIconButton('Move ' + item.title + ' up', 'arrow-up', () => moveLineup(item, -1)),
+          );
+        if (index < totalAdded - 1)
+          actions.append(
+            smallIconButton('Move ' + item.title + ' down', 'arrow-down', () => moveLineup(item, 1)),
+          );
+      }
+      actions.append(
+        smallIconButton('Remove ' + item.title, 'x', () => removeFromLineup(item)),
+      );
+      row.append(actions);
     }
     return row;
   }
   function renderLineup(existing, adds, note) {
-    const rows = existing.slice(0, LINEUP_SHOWN).map(item => lineupEntry(item, false));
+    const rows = existing.slice(0, LINEUP_SHOWN).map(item => lineupEntry(item));
     if (existing.length > LINEUP_SHOWN) {
       const more = document.createElement('li');
       more.className = 'event-lineup-more hint';
       more.textContent = '+' + (existing.length - LINEUP_SHOWN) + ' more';
       rows.push(more);
     }
-    lineupList.replaceChildren(...rows, ...adds.map(item => lineupEntry(item, true)));
+    const addedRows = adds.map((item, index) => lineupEntry(item, { adding: true, index, totalAdded: adds.length }));
+    lineupList.replaceChildren(...rows, ...addedRows);
     lineupNote.textContent = note;
   }
-  const mediaKey = item => item.serverId + ':' + item.mediaId;
+  function renderCurrentLineup() {
+    const room = editing ? editing.roomId : roomSelect.value;
+    if (!editing && (roomRow.hidden || room === NEW_ROOM)) {
+      const note = !draftLineup.length
+        ? 'Optional — or stage titles in the lounge later'
+        : roomRow.hidden
+          ? 'Adds to the room’s queue'
+          : 'In the new room';
+      renderLineup([], draftLineup, note);
+      return;
+    }
+    const existing = preview?.roomId === room ? preview.items : [];
+    const present = new Set(existing.map(mediaKey));
+    const adds = draftLineup.filter(item => !present.has(mediaKey(item)));
+    const note =
+      draftLineup.length && !adds.length
+        ? 'Already in the lineup'
+        : existing.length || adds.length
+          ? 'Events in this room share its queue'
+          : 'Optional — search or browse to add';
+    renderLineup(existing, adds, note);
+  }
+  function addToLineup(raw) {
+    const item = normalizeLineupItem(raw);
+    if (!item.serverId || !item.mediaId) return;
+    if (isPresent(item)) return;
+    if (draftLineup.length >= MAX_DRAFT_SEED) {
+      lineupStatus.textContent = 'You can stage up to ' + MAX_DRAFT_SEED + ' titles at once.';
+      return;
+    }
+    dirty = true;
+    draftLineup.push(item);
+    lineupStatus.textContent = '';
+    if (!editing && (!title.value.trim() || title.value === suggestedTitle)) {
+      const next = suggestTitleFromItem(draftLineup[0]);
+      if (next) {
+        suggestedTitle = next;
+        if (!mystery.checked) {
+          title.value = next;
+          titleCount.textContent = title.value.length + ' / 100';
+        }
+      }
+    }
+    renderCurrentLineup();
+    refreshRuntimePill();
+    updateBrowseCount();
+    if (browseDialog.open) renderBrowseList();
+  }
+  function removeFromLineup(target) {
+    const index = typeof target === 'number' ? target : draftLineup.indexOf(target);
+    if (index < 0 || index >= draftLineup.length) return;
+    dirty = true;
+    draftLineup.splice(index, 1);
+    renderCurrentLineup();
+    refreshRuntimePill();
+    updateBrowseCount();
+    if (browseDialog.open) renderBrowseList();
+  }
+  function moveLineup(target, delta) {
+    const index = typeof target === 'number' ? target : draftLineup.indexOf(target);
+    const next = index + delta;
+    if (index < 0 || next < 0 || index >= draftLineup.length || next >= draftLineup.length) return;
+    dirty = true;
+    [draftLineup[index], draftLineup[next]] = [draftLineup[next], draftLineup[index]];
+    renderCurrentLineup();
+  }
+  function showLineupResults(results) {
+    lineupSearch.setAttribute('aria-expanded', String(!!results.length));
+    lineupResults.replaceChildren(
+      ...results.map(item => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('role', 'option');
+        const staged = isStaged(item),
+          inQueue = existingKeys().has(mediaKey(item));
+        button.disabled = staged || inQueue;
+        const name = document.createElement('strong');
+        name.textContent = item.title;
+        const caption = document.createElement('small');
+        caption.className = 'hint';
+        const meta = itemCaption(item);
+        const suffix = staged ? 'Added' : inQueue ? 'In lineup' : item.type === 'show' || item.type === 'season' ? 'Adds every episode' : '';
+        caption.textContent = [meta, suffix].filter(Boolean).join(' · ');
+        button.append(name, caption);
+        button.addEventListener('click', () => {
+          addToLineup(item);
+          lineupSearch.value = '';
+          showLineupResults([]);
+          lineupStatus.textContent = '';
+          lineupSearch.focus();
+        });
+        return button;
+      }),
+    );
+  }
+  async function searchLineup(query) {
+    const ticket = ++lineupSearchGeneration;
+    lineupStatus.textContent = 'Searching…';
+    try {
+      const found = await request('library.browse', { args: { q: query, limit: 12 } });
+      if (ticket !== lineupSearchGeneration || !dialog.open) return;
+      const items = (found.items || []).filter(item => item.serverId && item.id && !NON_STAGEABLE_TYPES.has(item.type));
+      showLineupResults(items);
+      lineupStatus.textContent = items.length ? '' : 'No matching titles found.';
+    } catch (error) {
+      if (ticket === lineupSearchGeneration && dialog.open) lineupStatus.textContent = error.message;
+    }
+  }
+  lineupSearch.addEventListener('input', () => {
+    clearTimeout(lineupSearchTimer);
+    const query = lineupSearch.value.trim();
+    if (!query) {
+      lineupStatus.textContent = '';
+      return void showLineupResults([]);
+    }
+    lineupSearchTimer = setTimeout(() => void searchLineup(query), 250);
+  });
+  lineupSearch.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && lineupResults.childElementCount) {
+      event.preventDefault();
+      event.stopPropagation();
+      showLineupResults([]);
+    }
+  });
+  function updateBrowseCount() {
+    const n = draftLineup.length;
+    browseCount.textContent = n === 0 ? 'No titles staged' : n === 1 ? '1 title staged' : n + ' titles staged';
+  }
+  function renderBrowseList() {
+    const atRoot = !browseStack.length && !browseSearch.value.trim();
+    browseList.replaceChildren(
+      ...browseItems.map(item => {
+        const li = document.createElement('li');
+        li.className = 'event-browse-row';
+        const main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'event-browse-main';
+        const copy = document.createElement('div');
+        copy.className = 'event-browse-copy';
+        const titleEl = document.createElement('strong');
+        titleEl.textContent = item.title;
+        copy.append(titleEl);
+        if (atRoot) {
+          const meta = document.createElement('small');
+          meta.className = 'hint';
+          meta.textContent = item.serverName || 'Library';
+          copy.append(meta);
+          main.append(copy);
+          main.addEventListener('click', () => {
+            browseStack.push({ kind: 'section', title: item.title, server: item.serverId, section: item.id });
+            void loadBrowse();
+          });
+          li.append(main);
+          return li;
+        }
+        const meta = document.createElement('small');
+        meta.className = 'hint';
+        meta.textContent = itemCaption(item);
+        if (meta.textContent) copy.append(meta);
+        main.append(copy);
+        const isContainer = CONTAINER_TYPES.has(item.type);
+        const stagedIdx = draftLineup.findIndex(entry => mediaKey(entry) === mediaKey(item));
+        const inQueue = existingKeys().has(mediaKey(item));
+        if (stagedIdx >= 0 || inQueue) li.classList.add('is-added');
+        if (isContainer) {
+          main.addEventListener('click', () => {
+            browseSearch.value = '';
+            browseStack.push({ kind: 'parent', title: item.title, server: item.serverId, parent: item.id });
+            void loadBrowse();
+          });
+          li.append(main);
+          if (item.type === 'show' || item.type === 'season') {
+            const action = document.createElement('button');
+            action.type = 'button';
+            action.className = 'quiet';
+            if (stagedIdx >= 0) {
+              action.textContent = 'Remove';
+              action.addEventListener('click', () => removeFromLineup(stagedIdx));
+            } else if (inQueue) {
+              action.textContent = 'In lineup';
+              action.disabled = true;
+            } else {
+              action.textContent = 'Add all';
+              action.addEventListener('click', () => addToLineup(item));
+            }
+            li.append(action);
+          }
+          return li;
+        }
+        const toggle = () => {
+          if (stagedIdx >= 0) removeFromLineup(stagedIdx);
+          else if (!inQueue) addToLineup(item);
+        };
+        main.disabled = inQueue;
+        main.addEventListener('click', toggle);
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'quiet';
+        if (stagedIdx >= 0) {
+          action.textContent = 'Remove';
+          action.addEventListener('click', () => removeFromLineup(stagedIdx));
+        } else if (inQueue) {
+          action.textContent = 'In lineup';
+          action.disabled = true;
+        } else {
+          action.textContent = 'Add';
+          action.addEventListener('click', () => addToLineup(item));
+        }
+        li.append(main, action);
+        return li;
+      }),
+    );
+  }
+  async function loadBrowse({ append = false } = {}) {
+    const ticket = ++browseGeneration;
+    const q = browseSearch.value.trim();
+    const top = browseStack[browseStack.length - 1];
+    browseBack.hidden = !q && !browseStack.length;
+    browseCrumb.textContent = q ? 'Search: ' + q : top ? top.title : 'Libraries';
+    browseMore.hidden = true;
+    if (!append) {
+      browseItems = [];
+      browseNextOffset = null;
+      browseList.replaceChildren();
+      browseStatus.textContent = 'Loading…';
+    }
+    try {
+      let args;
+      if (q) args = { q, limit: 30 };
+      else if (!top) args = {};
+      else if (top.kind === 'section')
+        args = { server: top.server, section: top.section, offset: append ? browseNextOffset || 0 : 0, limit: 40 };
+      else args = { server: top.server, parent: top.parent, offset: append ? browseNextOffset || 0 : 0, limit: 60 };
+      const data = await request('library.browse', { args });
+      if (ticket !== browseGeneration || !browseDialog.open) return;
+      const incoming = (data.items || []).filter(item =>
+        !top && !q ? item.id && item.serverId : item.id && item.serverId && item.type !== 'playlist',
+      );
+      browseItems = append ? [...browseItems, ...incoming] : incoming;
+      browseNextOffset = !q && top && data.nextOffset != null ? data.nextOffset : null;
+      browseMore.hidden = browseNextOffset == null;
+      browseStatus.textContent = browseItems.length ? '' : q ? 'No matching titles found.' : 'Nothing here yet.';
+      renderBrowseList();
+    } catch (error) {
+      if (ticket === browseGeneration && browseDialog.open) browseStatus.textContent = error.message;
+    }
+  }
+  lineupBrowse.addEventListener('click', () => {
+    if (busy) return;
+    browseStack = [];
+    browseSearch.value = '';
+    updateBrowseCount();
+    dialogs.open(browseDialog);
+    void loadBrowse();
+  });
+  browseBack.addEventListener('click', () => {
+    if (browseSearch.value.trim()) browseSearch.value = '';
+    else browseStack.pop();
+    void loadBrowse();
+  });
+  browseSearch.addEventListener('input', () => {
+    clearTimeout(browseSearchTimer);
+    browseSearchTimer = setTimeout(() => void loadBrowse(), 250);
+  });
+  browseMore.addEventListener('click', () => void loadBrowse({ append: true }));
+  browseClose.addEventListener('click', () => dialogs.close(browseDialog));
+  browseDone.addEventListener('click', () => dialogs.close(browseDialog));
+  browseDialog.addEventListener('close', () => {
+    browseGeneration++;
+    clearTimeout(browseSearchTimer);
+  });
   // Shows exactly what scheduling will add: the new room's lineup, or an existing room's queue
   // (which every night in that room shares) followed by what this night appends.
-  async function updateLineup() {
+  async function updateLineup({ preOpen = false } = {}) {
     const ticket = ++lineupGeneration,
-      room = roomSelect.value,
-      adding = media ? [media] : [];
+      room = editing ? editing.roomId : roomSelect.value;
     preview = undefined;
     renderRoomOptions();
     renderMystery();
-    if (editing) {
-      lineupRow.hidden = true;
+    if (!editing && (roomRow.hidden || room === NEW_ROOM)) {
+      renderCurrentLineup();
       return;
     }
-    if (roomRow.hidden || room === NEW_ROOM) {
-      lineupRow.hidden = !adding.length;
-      renderLineup([], adding, roomRow.hidden ? 'Adds to the room’s queue' : 'In the new room');
-      return;
-    }
-    lineupRow.hidden = false;
-    renderLineup([], [], 'Loading…');
+    if (!preOpen) renderLineup([], draftLineup, 'Loading…');
     try {
       const view = await request('room.staged', { roomId: room });
-      if (ticket !== lineupGeneration || !dialog.open) return;
+      if (ticket !== lineupGeneration || (!preOpen && !dialog.open)) return;
       // Guests already see this lineup unless the room's own Mystery hides it.
       preview = {
         roomId: room,
         queueRevision: view.lineup.queueRevision,
         visible: view.lineup.total > 0 && !view.mystery?.room,
+        items: view.lineup.items,
       };
       renderMystery();
-      const present = new Set(view.lineup.items.map(mediaKey));
-      const adds = adding.filter(item => !present.has(mediaKey(item)));
-      if (!view.lineup.items.length && !adds.length) {
-        lineupRow.hidden = !adding.length;
-        renderLineup([], [], '');
-      } else
-        renderLineup(
-          view.lineup.items,
-          adds,
-          adding.length && !adds.length ? 'Already in the lineup' : 'Events in this room share its queue',
-        );
+      renderCurrentLineup();
     } catch (error) {
-      if (ticket === lineupGeneration && dialog.open) renderLineup([], adding, error.message);
+      if (ticket === lineupGeneration && (preOpen || dialog.open)) {
+        renderLineup([], draftLineup, error.message);
+      }
     }
   }
   roomSelect.addEventListener('change', () => void updateLineup());
@@ -821,17 +1253,18 @@ function mount({
     const selected = event ? event.roomId : roomId;
     opener = document.activeElement;
     editing = event;
-    media = event ? undefined : seed;
+    draftLineup = !event && seed ? [normalizeLineupItem(seed)] : [];
     submission = undefined;
-    if (media && !suggested)
-      suggested =
-        media.type === 'episode' && media.grandparentTitle ? media.grandparentTitle + ': ' + media.title : media.title;
+    if (draftLineup.length && !suggested) suggested = suggestTitleFromItem(draftLineup[0]);
     suggestedTitle = suggested;
     draftHosts = [];
     hostSearch.value = '';
     hostStatus.textContent = '';
     showResults([]);
     renderHosts();
+    lineupSearch.value = '';
+    lineupStatus.textContent = '';
+    showLineupResults([]);
     roomOptions.open = false;
     guestsRow.hidden = true;
     mystery.checked = !!event?.mystery;
@@ -840,15 +1273,6 @@ function mount({
     cover.token = undefined;
     cover.uploading = false;
     showCover(undefined);
-    if (event?.cover === 'custom' && event.coverUrl)
-      coverImage(event.coverUrl)
-        .then(blob => {
-          if (ticket === generation && !cover.token) {
-            showCover(blob);
-            renderCover();
-          }
-        })
-        .catch(() => {});
     getDuration = currentDuration;
     changed = onChange;
     dirty = false;
@@ -857,21 +1281,31 @@ function mount({
     errorEl.textContent = '';
     fillRooms([], selected, event?.roomName || roomName);
     fillForm(event, suggested);
-    lineupRow.hidden = true;
+    lineupRow.hidden = false;
+    renderCurrentLineup();
     discordNote.hidden = true;
     discordSection.hidden = true;
+    syncDiscordCard();
     useStructuredDiscord = false;
     busy = true;
     render();
     renderCover();
-    dialogs.open(dialog);
+    let showedLoader = false;
+    const loaderTimer = setTimeout(() => {
+      if (ticket === generation && !dialog.open && opener?.isConnected) {
+        showedLoader = true;
+        popover(opener, { text: 'Loading…', state: 'loading' });
+      }
+    }, 180);
     try {
-      const [lobby, saved, targets] = await Promise.all([
+      const [lobby, saved, targets, existingCover] = await Promise.all([
         request('events.list'),
         event ? { rooms: [] } : request('rooms.saved'),
         request('discord.targets').catch(() => null),
+        event?.cover === 'custom' && event.coverUrl ? coverImage(event.coverUrl).catch(() => null) : null,
       ]);
-      if (ticket !== generation || !dialog.open) return;
+      if (ticket !== generation) return;
+      if (existingCover && !cover.token) showCover(existingCover);
       canCreateRooms = lobby.canCreateRooms !== false;
       defaultRoomId = lobby.defaultRoomId;
       const choices = fillRooms(saved.rooms, selected, event?.roomName || roomName);
@@ -883,13 +1317,16 @@ function mount({
       allowGuests.checked = !!lobby.draft?.allowGuests;
       renderRoomOptions();
       if (!event && !lobby.canSchedule) errorEl.textContent = 'Scheduling events is limited on this server.';
-      void updateLineup();
+      await updateLineup({ preOpen: true });
     } catch (error) {
-      if (ticket === generation && dialog.open) errorEl.textContent = error.message;
+      if (ticket === generation) errorEl.textContent = error.message;
     } finally {
+      clearTimeout(loaderTimer);
+      if (showedLoader) uburoomPopover.dismiss();
       if (ticket === generation) {
         busy = false;
         render();
+        if (!dialog.open) dialogs.open(dialog);
         const active = dialog.ownerDocument.activeElement;
         if (dialog.open && (!dialog.contains(active) || active === dialog || active === $('event-dismiss')))
           title.focus();
@@ -938,14 +1375,20 @@ function mount({
         );
       if (!guestsRow.hidden) args.allowGuests = allowGuests.checked;
     }
-    if (!editing && media) {
-      args.seed = [
-        media.type === 'show' || media.type === 'season'
-          ? { serverId: media.serverId, mediaId: media.mediaId, type: media.type }
-          : { serverId: media.serverId, mediaId: media.mediaId },
-      ];
-      if (!roomRow.hidden && room !== NEW_ROOM) {
-        if (preview?.roomId !== room) {
+    const targetRoom = editing ? editing.roomId : room;
+    const present = existingKeys();
+    const pendingSeed =
+      editing || (!roomRow.hidden && room !== NEW_ROOM)
+        ? draftLineup.filter(item => !present.has(mediaKey(item)))
+        : draftLineup;
+    if (pendingSeed.length) {
+      args.seed = pendingSeed.map(item =>
+        item.type === 'show' || item.type === 'season'
+          ? { serverId: item.serverId, mediaId: item.mediaId, type: item.type }
+          : { serverId: item.serverId, mediaId: item.mediaId },
+      );
+      if (editing || (!roomRow.hidden && room !== NEW_ROOM)) {
+        if (preview?.roomId !== targetRoom) {
           popover(save, { text: 'Wait for the lineup to load.', state: 'error' });
           return;
         }
@@ -971,7 +1414,7 @@ function mount({
         : await request('events.schedule', { args: { room, ...args } });
       if (result.status !== 'applied') {
         // A changed lineup needs a fresh look before the night can append to it.
-        if (!editing && args.expectedQueueRevision !== undefined) void updateLineup();
+        if (args.expectedQueueRevision !== undefined) void updateLineup();
         throw new Error(result.message || 'The event could not be saved.');
       }
       if (ticket !== generation) return;
@@ -1009,15 +1452,19 @@ function mount({
     dirty = false;
     editing = undefined;
     changed = undefined;
-    media = undefined;
+    draftLineup = [];
     preview = undefined;
     submission = undefined;
     showCover(undefined);
     cover.token = undefined;
     lineupGeneration++;
+    lineupSearchGeneration++;
+    clearTimeout(lineupSearchTimer);
+    showLineupResults([]);
     searchGeneration++;
     clearTimeout(searchTimer);
     draftHosts = [];
+    if (browseDialog.open) dialogs.close(browseDialog);
   });
   return { open };
 }

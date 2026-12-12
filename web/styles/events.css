@@ -5,7 +5,21 @@
     margin-top: var(--space-20);
   }
   /* Wide screens pair the scheduler like Player settings: what and when on the left; the room,
-     its lineup, cover, Mystery and Discord on the right. Phones keep one column in source order. */
+     its lineup and Mystery on the top right; Discord, cover and channel announcements below.
+     Phones keep one column in source order. */
+  .event-group-basics > .dialog-field:first-child,
+  .event-group.settings-panel > :first-child,
+  .event-discord-section > .dialog-field:first-child,
+  .event-discord-section > .event-cover {
+    margin-top: 0;
+  }
+  .event-group.settings-panel {
+    margin-top: var(--space-14);
+    padding: var(--space-12) var(--space-14);
+  }
+  .event-group.settings-panel[hidden] {
+    display: none;
+  }
   @media (min-width: 880px) {
     #event-dialog {
       width: min(880px, calc(100vw - 32px));
@@ -14,8 +28,11 @@
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       grid-template-rows: auto 1fr;
-      column-gap: var(--space-32);
+      gap: var(--space-14) var(--space-24);
       align-items: start;
+    }
+    .event-group.settings-panel {
+      margin-top: 0;
     }
     .event-group-basics {
       grid-column: 1;
@@ -48,21 +65,22 @@
   .event-discord-section[hidden],
   .event-card-row[hidden],
   .event-discord-status[hidden],
-  .event-room-row[hidden] {
+  .event-room-row[hidden],
+  .event-cover[hidden] {
     display: none;
   }
   .event-discord-section {
     display: grid;
-    gap: var(--space-8);
-    margin-top: var(--space-8);
+    gap: var(--space-12);
+    margin-top: 0;
   }
   .event-card-row {
     display: grid;
-    gap: var(--space-6);
-    padding: var(--space-8) var(--space-10);
+    gap: var(--space-8);
+    padding: var(--space-10) var(--space-12);
     background: var(--elevated);
     border: 1px solid var(--border);
-    border-radius: var(--radius-8);
+    border-radius: var(--radius-10);
   }
   .event-card-channel[hidden] {
     display: none;
@@ -76,6 +94,13 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-8);
+  }
+  .event-card-row .watch-switch-pill {
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .event-card-row .watch-switch-pill:not(.is-readonly):not(.is-disabled):hover {
+    background: var(--hover);
   }
   .event-discord-status {
     margin: 0;
@@ -186,7 +211,24 @@
     margin-bottom: var(--space-4);
   }
   .lobby-events-empty {
-    margin: var(--space-12) 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-8);
+    margin: var(--space-8) 0 0;
+    padding: var(--space-16) var(--space-12);
+    color: var(--muted);
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    text-align: center;
+  }
+  .lobby-events-empty[hidden] {
+    display: none;
+  }
+  .lobby-events-empty svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
     color: var(--muted);
   }
   .night-row {
@@ -233,17 +275,48 @@
     padding: 0;
     display: grid;
     align-content: center;
+    gap: var(--space-2);
     background: none;
     color: var(--text);
     text-align: left;
+    line-height: 1.3;
   }
   .night-copy:disabled {
     opacity: 1;
     cursor: default;
   }
+  .night-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    min-width: 0;
+  }
   .night-copy strong {
     font-weight: 600;
     overflow-wrap: anywhere;
+  }
+  .night-interested {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-1) var(--space-7);
+    border-radius: 999px;
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: var(--font-size-12);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+  }
+  .night-interested[hidden] {
+    display: none;
+  }
+  .night-interested svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
   }
   .night-copy:not(:disabled):hover strong {
     text-decoration: underline;
@@ -252,6 +325,7 @@
   .night-info {
     color: var(--muted);
     font-size: var(--font-size-14);
+    line-height: 1.3;
   }
   .night-row > .primary {
     flex: none;
@@ -374,7 +448,31 @@
     font-size: var(--font-size-20);
   }
   /* The scheduler's lineup preview: what the room already holds, then what this night adds. */
-  .event-lineup[hidden] {
+  .event-lineup[hidden],
+  .event-lineup-picker[hidden] {
+    display: none;
+  }
+  .event-lineup-picker {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+  }
+  .event-lineup-picker > input {
+    flex: 1;
+    min-width: 0;
+  }
+  .event-lineup-picker > button {
+    flex: none;
+  }
+  .event-lineup-results {
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .event-lineup-status {
+    margin: var(--space-4) 0 0;
+    font-size: var(--font-size-12);
+  }
+  .event-lineup-status:empty {
     display: none;
   }
   .event-lineup-list,
@@ -385,16 +483,30 @@
     display: grid;
     gap: var(--space-4);
   }
+  .event-lineup-list {
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .event-lineup-list:empty {
+    display: none;
+  }
   .event-lineup-item {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-8);
-    padding: var(--space-6) var(--space-10);
+    padding: var(--space-4) var(--space-6) var(--space-4) var(--space-10);
     background: var(--elevated);
     border: 1px solid var(--border);
     border-radius: var(--radius-8);
     font-size: var(--font-size-14);
     min-width: 0;
+  }
+  .event-lineup-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-6);
   }
   .event-lineup-title {
     color: var(--text);
@@ -408,12 +520,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+    font-size: var(--font-size-12);
   }
   .event-lineup-add {
     border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
   }
   .event-lineup-badge {
-    margin-left: auto;
     flex: none;
     font-size: var(--font-size-12);
     font-weight: 600;
@@ -423,10 +535,148 @@
     padding: var(--space-1) var(--space-7);
     border-radius: var(--radius-6);
   }
+  .event-lineup-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: none;
+  }
+  .event-lineup-actions .icon-button {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+  }
+  .event-lineup-actions .icon-button svg {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+  }
   .event-lineup-more,
   .lounge-more {
     padding: 0 var(--space-10);
     font-size: var(--font-size-12);
+  }
+  /* Library picker dialog opened over the scheduler to browse titles for the lineup. */
+  .event-browse-dialog {
+    width: min(620px, calc(100vw - 32px));
+  }
+  .event-browse-toolbar {
+    display: grid;
+    gap: var(--space-10);
+  }
+  .event-browse-nav {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .event-browse-nav button[hidden] {
+    display: none;
+  }
+  .event-browse-crumb {
+    font-size: var(--font-size-14);
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .event-browse-toolbar input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--watch-control-height);
+    padding: var(--space-9) var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-10);
+    background: var(--elevated);
+    color: var(--text);
+    font: inherit;
+  }
+  .event-browse-status {
+    margin: var(--space-10) 0 0;
+    font-size: var(--font-size-12);
+  }
+  .event-browse-status:empty {
+    display: none;
+  }
+  .event-browse-list {
+    list-style: none;
+    margin: var(--space-10) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-6);
+    max-height: min(420px, 52dvh);
+    overflow-y: auto;
+  }
+  .event-browse-list:empty {
+    display: none;
+  }
+  .event-browse-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-10);
+    padding: var(--space-6) var(--space-8) var(--space-6) var(--space-10);
+    background: var(--elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-10);
+    min-width: 0;
+  }
+  .event-browse-row.is-added {
+    border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  }
+  .event-browse-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--space-10);
+    padding: var(--space-2) 0;
+    background: none;
+    border: 0;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+  }
+  .event-browse-main:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
+  .event-browse-copy {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+  .event-browse-copy strong {
+    color: var(--text);
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .event-browse-copy small {
+    font-size: var(--font-size-12);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .event-browse-row > button.quiet {
+    flex: none;
+  }
+  .event-browse-more {
+    margin-top: var(--space-10);
+    width: 100%;
+  }
+  .event-browse-more[hidden] {
+    display: none;
+  }
+  .event-browse-footer {
+    justify-content: space-between;
   }
   /* A closed room's lineup, where its queue will be. */
   .lounge > .queue-header {
@@ -572,7 +822,7 @@
   }
   /* The scheduler's room options and Mystery switch. */
   .event-room-options {
-    margin-bottom: var(--space-12);
+    margin-top: var(--space-8);
   }
   .event-room-options[hidden],
   .event-mystery-warning[hidden],
@@ -583,14 +833,54 @@
   }
   .event-room-options > summary {
     cursor: pointer;
-    color: var(--muted);
+    list-style: none;
+    color: var(--text);
     font-size: var(--font-size-14);
     min-height: var(--watch-control-height);
     display: flex;
     align-items: center;
+    gap: var(--space-6);
+    border-radius: var(--radius-8);
+    user-select: none;
+  }
+  .event-room-options > summary::-webkit-details-marker {
+    display: none;
+  }
+  .event-room-options-chevron {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: var(--muted);
+    transform: rotate(-90deg);
+    transition: transform 120ms ease;
+  }
+  .event-room-options[open] .event-room-options-chevron {
+    transform: rotate(0deg);
+  }
+  .event-room-options-label {
+    font-weight: 500;
+    flex: none;
+  }
+  .event-room-options-summary {
+    font-size: var(--font-size-12);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .event-room-options > summary:hover .event-room-options-chevron {
+    color: var(--text);
   }
   .event-room-options[open] > summary {
     margin-bottom: var(--space-8);
+  }
+  .event-guests-row {
+    margin-top: var(--space-12);
+  }
+  .event-guests-row label {
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    color: var(--text);
   }
   .event-host-list {
     list-style: none;
@@ -618,6 +908,21 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .event-mystery {
+    border-top: 1px solid var(--border);
+    padding-top: var(--space-10);
+    margin-top: var(--space-10);
+  }
+  .event-group-setup > .event-room-row[hidden] ~ .event-room-options[hidden] ~ .event-lineup[hidden] ~ .event-mystery {
+    border-top: 0;
+    padding-top: 0;
+    margin-top: 0;
+  }
+  .event-mystery .settings-row label {
+    font-size: var(--font-size-14);
+    font-weight: 500;
+    color: var(--text);
+  }
   .event-mystery .hint {
     margin: var(--space-4) 0 0;
     font-size: var(--font-size-12);
@@ -628,7 +933,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-4) var(--space-8);
-    margin: var(--space-14) 0 0;
+    margin: 0;
     font-size: var(--font-size-12);
   }
   .event-mystery-warning {

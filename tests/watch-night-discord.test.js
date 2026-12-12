@@ -487,9 +487,9 @@ test(
     assert.equal(remoteEvents.length, 1);
     assert.equal(remoteEvents[0].entityType, GuildScheduledEventEntityType.Voice);
     assert.equal(remoteEvents[0].channelId, VOICE_APPROVED);
-    // Links come first (a phone's event list shows one line): the channel's Activity
-    // invite, then the room's own link.
-    const [discordLine, browserLine] = remoteEvents[0].description.split('\n');
+    // Links come first on one masked-link line (keeping ?n= inside the markdown URL so it
+    // never wraps): the channel's Activity invite and the room's own link.
+    const [linksLine] = remoteEvents[0].description.split('\n');
     const invites = discord.calls.filter(call => call.method === 'invite-create');
     assert.equal(invites.length, 1);
     assert.equal(invites[0].chId, VOICE_APPROVED);
@@ -497,8 +497,16 @@ test(
     assert.equal(invites[0].options.maxAge, 0);
     assert.equal(invites[0].options.targetApplication, f.config.clientId);
     const [code] = [...discord.invites.keys()];
-    assert.equal(discordLine, 'Watch in Discord: https://discord.gg/' + code);
-    assert.ok(browserLine.startsWith('Watch in a browser: ' + f.config.publicUrl + '/join/'), browserLine);
+    assert.ok(
+      linksLine.startsWith(
+        '[Watch in Discord](https://discord.gg/' + code + ') · [Watch in a browser](' + f.config.publicUrl + '/join/',
+      ),
+      linksLine,
+    );
+    assert.match(linksLine, /\?n=[A-Za-z0-9_-]{8}\)$/);
+    const listed = await host.call('/api/watch/events');
+    const voiceEvent = listed.body.events.find(ev => ev.roomId === roomId);
+    assert.equal(voiceEvent?.discord?.channelName, 'Theater Voice');
     // Another night in the same channel reuses that invite.
     const second = await host.call('/api/watch/events', {
       room: 'new',
@@ -525,7 +533,7 @@ test(
     assert.notEqual(renewed, code);
     assert.ok(
       [...discord.guilds.get(GUILD_A).remotes.values()].every(remote =>
-        remote.description.startsWith('Watch in Discord: https://discord.gg/' + renewed),
+        remote.description.startsWith('[Watch in Discord](https://discord.gg/' + renewed + ')'),
       ),
     );
 
@@ -724,10 +732,13 @@ test(
     const remote = [...discord.guilds.get(GUILD_A).remotes.values()][0];
     assert.equal(remote.image, placeholder);
     const art = Buffer.from([4, 5, 6]);
-    f.app.watch.catalogScope = async () => ({ artwork: async () => ({ type: 'image/png', bytes: art }) });
+    f.app.watch.catalogScope = async () => ({
+      artwork: async () => ({ type: 'image/png', bytes: art }),
+      playableItem: async () => ({ title: 'Cover Movie', year: 2026 }),
+    });
     await f.app.watch.events.reconcile();
     assert.equal(remote.image, 'data:image/png;base64,' + art.toString('base64'));
-    assert.match(remote.description, /^Lineup: Cover Movie/);
+    assert.equal(remote.description.replace(/\u200B/g, ''), 'Cover Movie (2026)\n\nDoors open');
   },
 );
 
@@ -1401,7 +1412,14 @@ test('a night posts its event link once when scheduled; admins see a note on ser
 test('the host text reads back from every event description layout', () => {
   const header =
     'Watch in Discord: https://discord.gg/abc\nWatch in a browser: https://x/join/y?n=AAAAAAAA\nLineup: A, B';
+  const maskedHeader =
+    '[Watch in Discord](https://discord.gg/abc) · [Watch in a browser](https://x/join/y?n=AAAAAAAA)\nThe Weight (2026), Next Movie (1999)\u200B';
+  const externalLineup = 'The Weight (2026), Video With No Year\u200B';
   const host = 'Doors at 8.\n\nBring snacks.';
+  assert.equal(stripManagedFooter(maskedHeader + '\n\n' + host), host, 'masked links + unprefixed lineup');
+  assert.equal(stripManagedFooter(maskedHeader), '', 'masked links + unprefixed lineup, no host text');
+  assert.equal(stripManagedFooter(externalLineup + '\n\n' + host), host, 'external unprefixed lineup + host text');
+  assert.equal(stripManagedFooter(externalLineup), '', 'external unprefixed lineup only');
   assert.equal(stripManagedFooter(header + '\n\n' + host), host, 'a blank line after uburoom’s lines');
   assert.equal(stripManagedFooter(header + '\n\n───\n' + host), host, 'the earlier ─── rule');
   assert.equal(stripManagedFooter(host + '\n\n───\nLineup: A'), host, 'the first footer layout');

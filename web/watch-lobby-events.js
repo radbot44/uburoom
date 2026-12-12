@@ -107,12 +107,20 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     row.className = 'night-row';
     const tile = dateTile(document),
       copy = document.createElement('button'),
+      titleRow = document.createElement('span'),
       title = document.createElement('strong'),
+      interested = document.createElement('span'),
+      interestedCount = document.createElement('span'),
       info = document.createElement('span');
     copy.type = 'button';
     copy.className = 'night-copy';
+    titleRow.className = 'night-title-row';
+    interested.className = 'night-interested';
+    interested.hidden = true;
+    interested.append(icons.icon(document, 'users'), interestedCount);
+    titleRow.append(title, interested);
     info.className = 'night-info';
-    copy.append(title, info);
+    copy.append(titleRow, info);
     copy.addEventListener(
       'click',
       () => void guarded(copy, () => (current().active ? actions.join(current()) : actions.lineup(current()))),
@@ -158,7 +166,24 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     const cancel = item('Cancel night', 'trash', () => guarded(menuButton, () => cancelNight(current(), menuButton)));
     cancel.classList.add('night-menu-danger');
     row.append(tile, copy, joinButton, menuButton, menu);
-    return { el: row, refs: { tile, copy, title, info, joinButton, menuButton, menu, open, edit, invite, cancel } };
+    return {
+      el: row,
+      refs: {
+        tile,
+        copy,
+        title,
+        interested,
+        interestedCount,
+        info,
+        joinButton,
+        menuButton,
+        menu,
+        open,
+        edit,
+        invite,
+        cancel,
+      },
+    };
   }
   async function cancelNight(event, anchor) {
     const where = event.discord ? ' It is also canceled in Discord.' : '';
@@ -187,24 +212,34 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     patchDateTile(refs.tile, event.start, index === 0);
     setText(refs.title, event.title);
     const count = event.lineup?.total;
+    const firstTitle = event.lineup?.titles?.[0];
+    let lineupLabel;
+    if (event.mystery || (count && !firstTitle)) lineupLabel = 'Mystery night';
+    else if (firstTitle) lineupLabel = count > 1 ? `${firstTitle}, +${count - 1}` : firstTitle;
     const details = [
       // A room made for the event shares its name; say it once.
       ...(event.roomName === event.title ? [] : [event.roomName]),
-      ...(count ? [count + (count === 1 ? ' video' : ' videos')] : []),
+      ...(lineupLabel ? [lineupLabel] : []),
     ];
     if (event.discord?.failed) details.push('Discord refused');
     else if (event.discord?.ended) details.push('Discord event ended');
     else if (event.discord?.movePending) details.push('Moving in Discord');
     else if (event.discord?.pending) details.push('Discord sync pending');
-    else if (event.discord?.kind === 'voice') details.push('Discord voice');
-    if (event.discord && Number.isInteger(event.discord.interested))
-      details.push(event.discord.interested + ' interested');
+    else if (event.discord?.kind === 'voice')
+      details.push(event.discord.channelName ? '#' + event.discord.channelName : 'Discord voice');
+    const hasInterested = !!(event.discord && Number.isInteger(event.discord.interested));
+    refs.interested.hidden = !hasInterested;
+    if (hasInterested) {
+      setText(refs.interestedCount, String(event.discord.interested));
+      refs.interested.title = event.discord.interested + ' interested';
+    }
     setText(refs.info, [when(event, besideTileLabel), ...details].join(' · '));
 
     // From a room, going to another night's lounge would leave the film: only an open room offers Join.
     refs.copy.disabled = !!room;
     const action = event.active ? 'Join' : 'See lineup';
-    const name = room ? '' : [event.title, when(event), ...details].join(', ') + '. ' + action;
+    const ariaDetails = hasInterested ? [...details, event.discord.interested + ' interested'] : details;
+    const name = room ? '' : [event.title, when(event), ...ariaDetails].join(', ') + '. ' + action;
     if (name) refs.copy.setAttribute('aria-label', name);
     else refs.copy.removeAttribute('aria-label');
     refs.joinButton.hidden = !room || !event.active || event.roomId === room;

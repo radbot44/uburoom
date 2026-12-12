@@ -368,3 +368,87 @@ test('Mystery redacts serverId and mediaId on unavailable unrevealed queue items
   assert.equal('serverId' in afterReveal.unavailableMedia[1], false);
   assert.equal('mediaId' in afterReveal.unavailableMedia[1], false);
 });
+
+test('scheduling and editing accept multiple staged titles and enforce queue revision on edit', async t => {
+  const f = await fixture(t);
+  const events = f.watch.events;
+  const origPlayable = f.plex.playableItem;
+  f.plex.playableItem = async id =>
+    String(id) === '102' ? { id: '102', type: 'movie', title: 'Movie 102', duration: 4200, thumb: '/t/102' } : origPlayable(id);
+  f.hub.canScheduleEvents = () => true;
+  const at = new Date(Date.now() + 48 * 3600000).toISOString().slice(0, 16);
+  const current = async () => true;
+
+  const made = await events.schedule(
+    f.host,
+    {
+      room: 'new',
+      requestId: randomUUID(),
+      title: 'Double feature',
+      description: '',
+      startLocal: at,
+      durationMinutes: 180,
+      timeZone: 'UTC',
+      seed: [
+        { serverId: 'fixture-plex', mediaId: '101' },
+        { serverId: 'fixture-plex', mediaId: '102' },
+      ],
+    },
+    current,
+  );
+  assert.equal(made.status, 'applied', made.message);
+  assert.equal(made.appended, 2);
+  assert.deepEqual(
+    f.watch.roomState.queue.pending(made.roomId).map(entry => entry.mediaId),
+    ['101', '102'],
+  );
+
+  // Editing with a stale queue revision is refused without appending.
+  const queueRev = f.watch.roomState.store.get(made.roomId).queueRevision;
+  const ticket = { deadline: Infinity, adminEpoch: f.hub.adminEpoch, actor: f.host };
+  await assert.rejects(
+    events.command(
+      made.roomId,
+      {
+        action: 'room.event.edit',
+        args: {
+          eventKey: made.eventKey,
+          eventVersion: made.eventVersion,
+          title: 'Triple feature',
+          seed: [{ serverId: 'fixture-plex', mediaId: '103' }],
+          expectedQueueRevision: queueRev + 1,
+        },
+      },
+      f.host,
+      ticket,
+    ),
+    err => err.status === 409,
+  );
+  assert.deepEqual(
+    f.watch.roomState.queue.pending(made.roomId).map(entry => entry.mediaId),
+    ['101', '102'],
+  );
+
+  // Editing with the current queue revision appends the newly staged title.
+  const edited = await events.command(
+    made.roomId,
+    {
+      action: 'room.event.edit',
+      args: {
+        eventKey: made.eventKey,
+        eventVersion: made.eventVersion,
+        title: 'Triple feature',
+        description: '',
+        seed: [{ serverId: 'fixture-plex', mediaId: '103' }],
+        expectedQueueRevision: queueRev,
+      },
+    },
+    f.host,
+    ticket,
+  );
+  assert.equal(edited.status, 'applied');
+  assert.deepEqual(
+    f.watch.roomState.queue.pending(made.roomId).map(entry => entry.mediaId),
+    ['101', '102', '103'],
+  );
+});
