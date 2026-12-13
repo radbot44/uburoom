@@ -382,7 +382,7 @@ function createWizard({
         where: draft.network?.where || (options.home ? 'home' : 'computer'),
         port,
         published,
-        route: draft.network?.route || 'cloudflare',
+        route: draft.network?.route || 'tailscale',
         publicUrl: draft.network?.where === 'internet' ? draft.network.publicUrl : '',
         trustedProxies: draft.network?.trustedProxies || (published ? ['172.30.0.0/24'] : ['127.0.0.1', '::1']),
         allowLan: draft.network?.allowLan ?? true,
@@ -408,7 +408,7 @@ function createWizard({
         );
       if (data.where === 'internet') {
         const publicUrl = parseHttpsOrigin(data.publicUrl);
-        const route = data.route || 'cloudflare';
+        const route = data.route || 'tailscale';
         if (!['cloudflare', 'tailscale', 'caddy', 'https'].includes(route)) throw fail('Choose how people connect');
         if (route === 'https') {
           const allowLan = data.allowLan !== false;

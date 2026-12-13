@@ -5,16 +5,35 @@
  * Invokes `tailscale` directly with an argument array (never through a shell) and short timeouts
  * so missing, logged-out, or unresponsive daemons degrade cleanly.
  */
-const { execFile } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const PROBE_TIMEOUT_MS = 2000;
 const ENABLE_TIMEOUT_MS = 8000;
+const URL_SETTLE_DEBOUNCE_MS = 60;
+const KILL_GRACE_MS = 200;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const FUNNEL_URL_PATTERN = /https:\/\/login\.tailscale\.com\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]+/;
 
 /**
- * @typedef {{ code: number|null, stdout: string, stderr: string, errorCode?: string, timedOut?: boolean }} TailscaleRunResult
- * @typedef {(args: string[], options?: { timeoutMs?: number }) => Promise<TailscaleRunResult>} TailscaleRunner
+ * @typedef {{
+ *   code: number|null,
+ *   stdout: string,
+ *   stderr: string,
+ *   errorCode?: string,
+ *   timedOut?: boolean,
+ *   earlyEnableUrl?: string,
+ * }} TailscaleRunResult
+ * @typedef {{
+ *   timeoutMs?: number,
+ *   stopOnEnableUrl?: boolean,
+ *   platform?: NodeJS.Platform,
+ *   env?: NodeJS.ProcessEnv,
+ *   fileExists?: (candidate: string) => boolean,
+ *   spawnImpl?: typeof spawn,
+ * }} TailscaleRunOptions
+ * @typedef {(args: string[], options?: TailscaleRunOptions) => Promise<TailscaleRunResult>} TailscaleRunner
  * @typedef {{
  *   installed: boolean,
  *   loggedIn: boolean,
@@ -26,39 +45,214 @@ const FUNNEL_URL_PATTERN = /https:\/\/login\.tailscale\.com\/[A-Za-z0-9._~:/?#[\
  */
 
 /**
- * Runs the `tailscale` binary directly without shell interpolation.
+ * Candidate Windows `tailscale.exe` paths checked when `tailscale` is not yet in the running process's `PATH`
+ * (for example, when Tailscale is installed while first-run setup is already running).
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string[]}
+ */
+function windowsTailscaleCandidates(env = process.env) {
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA];
+  /** @type {string[]} */
+  const out = [];
+  for (const root of roots) {
+    if (typeof root !== 'string' || !root.trim()) continue;
+    const candidate = path.win32.join(root.trim(), 'Tailscale', 'tailscale.exe');
+    if (!out.includes(candidate)) out.push(candidate);
+  }
+  return out;
+}
+
+/**
+ * Extracts a safe `https://login.tailscale.com/...` URL from Tailscale CLI output, if present.
+ * @param {string} output
+ * @returns {string}
+ */
+function extractEnableUrl(output) {
+  const match = String(output || '').match(FUNNEL_URL_PATTERN);
+  if (!match) return '';
+  const candidate = match[0].replace(/[).,;]+$/, '');
+  try {
+    const parsed = new URL(candidate);
+    return parsed.origin === 'https://login.tailscale.com' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Spawns one Tailscale binary directly without shell interpolation, optionally resolving immediately
+ * once a complete `https://login.tailscale.com/...` approval URL is printed so interactive consent prompts
+ * do not hang for the full CLI timeout.
+ * @param {string} binary
+ * @param {string[]} args
+ * @param {{ timeoutMs: number, stopOnEnableUrl: boolean, spawnImpl: typeof spawn }} options
+ * @returns {Promise<TailscaleRunResult>}
+ */
+function spawnTailscaleOnce(binary, args, { timeoutMs, stopOnEnableUrl, spawnImpl }) {
+  return new Promise(resolve => {
+    let stdout = '';
+    let stderr = '';
+    let totalBytes = 0;
+    let timedOut = false;
+    let earlyEnableUrl = '';
+    let settled = false;
+    /** @type {NodeJS.Timeout|null} */
+    let timeoutTimer = null;
+    /** @type {NodeJS.Timeout|null} */
+    let urlTimer = null;
+    /** @type {NodeJS.Timeout|null} */
+    let killGraceTimer = null;
+
+    /** @type {import('node:child_process').ChildProcess|null} */
+    let child = null;
+
+    const clearTimers = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (urlTimer) clearTimeout(urlTimer);
+      if (killGraceTimer) clearTimeout(killGraceTimer);
+      timeoutTimer = urlTimer = killGraceTimer = null;
+    };
+
+    /**
+     * @param {TailscaleRunResult} result
+     */
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      resolve(result);
+    };
+
+    const stopChild = () => {
+      if (!child) return;
+      try {
+        child.kill();
+      } catch {
+        /* Child already exited. */
+      }
+    };
+
+    const checkForEnableUrl = () => {
+      if (!stopOnEnableUrl || settled || earlyEnableUrl) return;
+      const combined = `${stdout}\n${stderr}`;
+      const rawMatch = combined.match(FUNNEL_URL_PATTERN);
+      if (!rawMatch || rawMatch.index === undefined) return;
+      const after = combined.slice(rawMatch.index + rawMatch[0].length);
+      const settleWithUrl = () => {
+        if (settled) return;
+        const url = extractEnableUrl(`${stdout}\n${stderr}`);
+        if (!url) return;
+        earlyEnableUrl = url;
+        stopChild();
+        finish({ code: 1, stdout, stderr, earlyEnableUrl });
+      };
+      if (/\s/.test(after)) {
+        settleWithUrl();
+        return;
+      }
+      if (urlTimer) clearTimeout(urlTimer);
+      urlTimer = setTimeout(settleWithUrl, URL_SETTLE_DEBOUNCE_MS);
+    };
+
+    try {
+      child = spawnImpl(binary, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      const err = /** @type {any} */ (error);
+      finish({
+        code: null,
+        stdout: '',
+        stderr: '',
+        ...(typeof err?.code === 'string' ? { errorCode: err.code } : {}),
+      });
+      return;
+    }
+
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      stopChild();
+      killGraceTimer = setTimeout(() => {
+        finish({ code: null, stdout, stderr, timedOut: true });
+      }, KILL_GRACE_MS);
+    }, timeoutMs);
+
+    /**
+     * @param {Buffer|string} chunk
+     * @param {'stdout'|'stderr'} target
+     */
+    const onChunk = (chunk, target) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      const remaining = MAX_OUTPUT_BYTES - totalBytes;
+      if (remaining > 0) {
+        const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+        totalBytes += slice.length;
+        const text = slice.toString('utf8');
+        if (target === 'stdout') stdout += text;
+        else stderr += text;
+      }
+      checkForEnableUrl();
+    };
+
+    if (child.stdout) child.stdout.on('data', chunk => onChunk(chunk, 'stdout'));
+    if (child.stderr) child.stderr.on('data', chunk => onChunk(chunk, 'stderr'));
+
+    child.on('error', error => {
+      const err = /** @type {any} */ (error);
+      finish({
+        code: null,
+        stdout,
+        stderr,
+        ...(typeof err?.code === 'string' ? { errorCode: err.code } : {}),
+        ...(timedOut ? { timedOut: true } : {}),
+      });
+    });
+
+    child.on('close', code => {
+      finish({
+        code: typeof code === 'number' ? code : null,
+        stdout,
+        stderr,
+        ...(timedOut ? { timedOut: true } : {}),
+      });
+    });
+  });
+}
+
+/**
+ * Runs the `tailscale` binary directly without shell interpolation, falling back on Windows
+ * to standard installation paths if `PATH` has not refreshed since Tailscale was installed.
  * @type {TailscaleRunner}
  */
-function runTailscale(args, { timeoutMs = PROBE_TIMEOUT_MS } = {}) {
-  return new Promise(resolve => {
-    execFile(
-      'tailscale',
-      args,
-      {
-        timeout: timeoutMs,
-        maxBuffer: MAX_OUTPUT_BYTES,
-        windowsHide: true,
-        encoding: 'utf8',
-      },
-      (error, stdout = '', stderr = '') => {
-        if (!error) {
-          resolve({ code: 0, stdout: String(stdout), stderr: String(stderr) });
-          return;
-        }
-        const err = /** @type {any} */ (error);
-        const timedOut = Boolean(err.killed && (err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT'));
-        const code = typeof err.code === 'number' ? err.code : null;
-        const errorCode = typeof err.code === 'string' ? err.code : undefined;
-        resolve({
-          code,
-          stdout: String(stdout),
-          stderr: String(stderr),
-          ...(errorCode ? { errorCode } : {}),
-          ...(timedOut ? { timedOut: true } : {}),
-        });
-      },
-    );
-  });
+async function runTailscale(
+  args,
+  {
+    timeoutMs = PROBE_TIMEOUT_MS,
+    stopOnEnableUrl = false,
+    platform = process.platform,
+    env = process.env,
+    fileExists = fs.existsSync,
+    spawnImpl = spawn,
+  } = {},
+) {
+  const first = await spawnTailscaleOnce('tailscale', args, { timeoutMs, stopOnEnableUrl, spawnImpl });
+  if (first.errorCode === 'ENOENT' && platform === 'win32') {
+    for (const candidate of windowsTailscaleCandidates(env)) {
+      let exists = false;
+      try {
+        exists = Boolean(fileExists(candidate));
+      } catch {
+        exists = false;
+      }
+      if (exists) {
+        return spawnTailscaleOnce(candidate, args, { timeoutMs, stopOnEnableUrl, spawnImpl });
+      }
+    }
+  }
+  return first;
 }
 
 /**
@@ -136,23 +330,6 @@ function parseFunnelStatus(text) {
     }
   }
   return { active, port };
-}
-
-/**
- * Extracts a safe `https://login.tailscale.com/...` URL from Tailscale CLI output, if present.
- * @param {string} output
- * @returns {string}
- */
-function extractEnableUrl(output) {
-  const match = String(output || '').match(FUNNEL_URL_PATTERN);
-  if (!match) return '';
-  const candidate = match[0].replace(/[).,;]+$/, '');
-  try {
-    const parsed = new URL(candidate);
-    return parsed.origin === 'https://login.tailscale.com' ? parsed.href : '';
-  } catch {
-    return '';
-  }
 }
 
 /**
@@ -247,11 +424,20 @@ async function probeTailscale({ runner = runTailscale, timeoutMs = PROBE_TIMEOUT
 }
 
 /**
- * Runs `tailscale funnel --bg <port>` with a bounded timeout, falling back cleanly with the exact
- * one-line command to paste if permissions, ACLs, or Tailscale state block automatic setup.
+ * Runs `tailscale funnel --bg <port>` with a bounded timeout, surfacing Tailscale's one-click
+ * browser approval link immediately when Funnel is not yet enabled on the tailnet, or falling back
+ * cleanly with the exact one-line command if permissions or OS state block automatic setup.
  * @param {number} port
  * @param {{ runner?: TailscaleRunner, timeoutMs?: number }} [options]
- * @returns {Promise<{ ok: boolean, command: string, error?: string, enableUrl?: string, status?: TailscaleStatus }>}
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   verified?: boolean,
+ *   needsApproval?: boolean,
+ *   command: string,
+ *   error?: string,
+ *   enableUrl?: string,
+ *   status?: TailscaleStatus,
+ * }>}
  */
 async function enableTailscaleFunnel(port, { runner = runTailscale, timeoutMs = ENABLE_TIMEOUT_MS } = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -260,7 +446,7 @@ async function enableTailscaleFunnel(port, { runner = runTailscale, timeoutMs = 
   const command = `tailscale funnel --bg ${port}`;
   let res;
   try {
-    res = await runner(['funnel', '--bg', String(port)], { timeoutMs });
+    res = await runner(['funnel', '--bg', String(port)], { timeoutMs, stopOnEnableUrl: true });
   } catch {
     return {
       ok: false,
@@ -276,15 +462,22 @@ async function enableTailscaleFunnel(port, { runner = runTailscale, timeoutMs = 
     };
   }
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
-  const enableUrl = extractEnableUrl(combined);
+  const enableUrl = res.earlyEnableUrl || extractEnableUrl(combined);
+  if (enableUrl && (res.earlyEnableUrl || res.timedOut || res.code !== 0)) {
+    return {
+      ok: false,
+      needsApproval: true,
+      command,
+      enableUrl,
+      error:
+        'Tailscale Funnel is not enabled on your tailnet yet. Open the approval link below, allow Funnel, then click Enable Tailscale Funnel again.',
+    };
+  }
   if (res.timedOut) {
     return {
       ok: false,
       command,
-      ...(enableUrl ? { enableUrl } : {}),
-      error: enableUrl
-        ? 'Tailscale Funnel is not enabled on your tailnet yet. Enable it in the Tailscale admin console, then try again.'
-        : 'Tailscale Funnel did not finish in time. Run the command below in a terminal instead.',
+      error: 'Tailscale Funnel did not finish in time. Run the command below in a terminal instead.',
     };
   }
   if (res.code !== 0) {
@@ -292,7 +485,6 @@ async function enableTailscaleFunnel(port, { runner = runTailscale, timeoutMs = 
     return {
       ok: false,
       command,
-      ...(enableUrl ? { enableUrl } : {}),
       error: detail || 'Could not enable Tailscale Funnel automatically. Run the command below in a terminal instead.',
     };
   }
@@ -316,6 +508,8 @@ async function enableTailscaleFunnel(port, { runner = runTailscale, timeoutMs = 
 module.exports = {
   PROBE_TIMEOUT_MS,
   ENABLE_TIMEOUT_MS,
+  windowsTailscaleCandidates,
+  extractEnableUrl,
   runTailscale,
   normalizeDnsOrigin,
   parseFunnelStatus,

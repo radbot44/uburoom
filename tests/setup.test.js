@@ -22,7 +22,7 @@ test.after(() => fs.rmSync(KEYS, { recursive: true, force: true }));
 const { startWithSetup } = require('../server/start');
 const { needsSetup, allowedHost, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
-const { probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
+const { runTailscale, probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
 const { createConfigFile } = require('../server/config-editor');
 const { loadConfig } = require('../server/config');
 const { silentLogger } = require('../server/logger');
@@ -704,6 +704,74 @@ test('tailscale probe and funnel helper detect state, degrade cleanly, and rejec
       }),
     { status: 400 },
   );
+
+  // Windows mid-wizard install fallback: when PATH lookup fails with ENOENT, checks ProgramFiles\Tailscale\tailscale.exe
+  const { EventEmitter } = require('node:events');
+  const seenBinaries = [];
+  const winRes = await runTailscale(['status', '--json'], {
+    platform: 'win32',
+    env: { ProgramFiles: 'C:\\Program Files' },
+    fileExists: candidate => candidate === 'C:\\Program Files\\Tailscale\\tailscale.exe',
+    spawnImpl: /** @type {any} */ (
+      binary => {
+        seenBinaries.push(binary);
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+          kill() {},
+        });
+        queueMicrotask(() => {
+          if (binary === 'tailscale') {
+            child.emit('error', Object.assign(new Error('spawn tailscale ENOENT'), { code: 'ENOENT' }));
+            return;
+          }
+          child.stdout.emit('data', Buffer.from('{"BackendState":"Running"}'));
+          child.emit('close', 0);
+        });
+        return child;
+      }
+    ),
+  });
+  assert.deepEqual(seenBinaries, ['tailscale', 'C:\\Program Files\\Tailscale\\tailscale.exe']);
+  assert.equal(winRes.code, 0);
+
+  // Blocking CLI approval prompt returns needsApproval + enableUrl immediately without waiting for timeoutMs
+  let childKilled = false;
+  const startedAt = Date.now();
+  const approval = await enableTailscaleFunnel(5756, {
+    timeoutMs: 5000,
+    runner: (args, opts) =>
+      runTailscale(args, {
+        ...opts,
+        platform: 'linux',
+        spawnImpl: /** @type {any} */ (
+          () => {
+            const child = Object.assign(new EventEmitter(), {
+              stdout: new EventEmitter(),
+              stderr: new EventEmitter(),
+              kill() {
+                childKilled = true;
+                queueMicrotask(() => child.emit('close', null));
+              },
+            });
+            queueMicrotask(() => {
+              child.stderr.emit(
+                'data',
+                Buffer.from(
+                  'Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/funnel?node=abc123\n',
+                ),
+              );
+            });
+            return child;
+          }
+        ),
+      }),
+  });
+  assert.equal(approval.ok, false);
+  assert.equal(approval.needsApproval, true);
+  assert.equal(approval.enableUrl, 'https://login.tailscale.com/f/funnel?node=abc123');
+  assert.equal(childKilled, true);
+  assert.ok(Date.now() - startedAt < 1000, 'approval URL resolves without waiting out CLI timeout');
 });
 
 test('setup Step 5 Tailscale probe and Funnel enable reject unauthenticated/invalid ports and handle ACL fallback', async t => {
@@ -752,6 +820,19 @@ test('setup Step 5 Tailscale probe and Funnel enable reject unauthenticated/inva
   const f = await setupFixture(t, { tailscaleRunner });
   assert.equal((await f.browser.request('/setup/api/network/tailscale')).status, 401);
   await signIn(f);
+
+  const defaultNet = await f.browser.request('/setup/api/network');
+  assert.equal(defaultNet.status, 200);
+  assert.equal(defaultNet.body.route, 'tailscale');
+
+  const savedDefaultRoute = await f.browser.post('/setup/api/network', {
+    where: 'internet',
+    port: f.port,
+    publicUrl: 'https://livingroom.tail9999.ts.net',
+  });
+  assert.equal(savedDefaultRoute.status, 200);
+  assert.equal(savedDefaultRoute.body.route, 'tailscale');
+  assert.deepEqual(savedDefaultRoute.body.trustedProxies, ['127.0.0.1', '::1']);
 
   const probed = await f.browser.request('/setup/api/network/tailscale');
   assert.equal(probed.status, 200);
