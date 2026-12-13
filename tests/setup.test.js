@@ -23,6 +23,7 @@ const { startWithSetup } = require('../server/start');
 const { needsSetup, allowedHost, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
 const { runTailscale, probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
+const { createNetworkRouteDrafts } = require('../web/setup/network-drafts.js');
 const { createConfigFile } = require('../server/config-editor');
 const { loadConfig } = require('../server/config');
 const { silentLogger } = require('../server/logger');
@@ -818,6 +819,7 @@ test('setup Step 5 Tailscale probe and Funnel enable reject unauthenticated/inva
   };
 
   const f = await setupFixture(t, { tailscaleRunner });
+  assert.equal((await f.browser.request('/setup/network-drafts.js')).status, 200);
   assert.equal((await f.browser.request('/setup/api/network/tailscale')).status, 401);
   await signIn(f);
 
@@ -833,6 +835,100 @@ test('setup Step 5 Tailscale probe and Funnel enable reject unauthenticated/inva
   assert.equal(savedDefaultRoute.status, 200);
   assert.equal(savedDefaultRoute.body.route, 'tailscale');
   assert.deepEqual(savedDefaultRoute.body.trustedProxies, ['127.0.0.1', '::1']);
+
+  // Switching from Caddy back to bare-metal Tailscale never leaks Caddy's proxy IP or public URL
+  const savedCaddy = await f.browser.post('/setup/api/network', {
+    where: 'internet',
+    port: f.port,
+    route: 'caddy',
+    publicUrl: 'https://watch.example.com',
+    trustedProxies: '10.0.0.5',
+  });
+  assert.equal(savedCaddy.status, 200);
+  assert.deepEqual(savedCaddy.body.trustedProxies, ['10.0.0.5']);
+
+  const uiDrafts = createNetworkRouteDrafts();
+  const loadedCaddy = uiDrafts.loadFromServer(savedCaddy.body);
+  assert.equal(loadedCaddy.route, 'caddy');
+  assert.equal(loadedCaddy.publicUrl, 'https://watch.example.com');
+  assert.equal(loadedCaddy.trustedProxies, '10.0.0.5');
+  const switchedFromSavedCaddy = uiDrafts.switchRoute('tailscale', {
+    publicUrl: loadedCaddy.publicUrl,
+    trustedProxies: loadedCaddy.trustedProxies,
+  });
+  assert.equal(switchedFromSavedCaddy.publicUrl, 'https://livingroom.tail9999.ts.net');
+  assert.equal(switchedFromSavedCaddy.trustedProxies, '127.0.0.1, ::1');
+
+  // When only Caddy was ever saved on the server, returning from Step 6 and switching to Tailscale auto-fills dnsName
+  const caddyOnlyDrafts = createNetworkRouteDrafts();
+  const loadedCaddyOnly = caddyOnlyDrafts.loadFromServer({
+    where: 'internet',
+    port: f.port,
+    published: false,
+    route: 'caddy',
+    publicUrl: 'https://watch.example.com',
+    trustedProxies: ['10.0.0.5'],
+    routes: { caddy: { publicUrl: 'https://watch.example.com', trustedProxies: ['10.0.0.5'] } },
+  });
+  const switchedCaddyOnly = caddyOnlyDrafts.switchRoute('tailscale', {
+    publicUrl: loadedCaddyOnly.publicUrl,
+    trustedProxies: loadedCaddyOnly.trustedProxies,
+    detectedDnsName: 'https://livingroom.tail9999.ts.net',
+  });
+  assert.equal(switchedCaddyOnly.publicUrl, 'https://livingroom.tail9999.ts.net');
+  assert.equal(switchedCaddyOnly.trustedProxies, '127.0.0.1, ::1');
+
+  // First entry on Step 5: auto-filled Tailscale URL does not leak to Caddy, and Caddy draft does not leak to Tailscale
+  const freshDrafts2 = createNetworkRouteDrafts();
+  freshDrafts2.loadFromServer({ where: 'home', port: f.port, published: false, route: 'tailscale' });
+  assert.equal(
+    freshDrafts2.autofillTailscale('https://livingroom.tail9999.ts.net', ''),
+    'https://livingroom.tail9999.ts.net',
+  );
+  const onCaddy = freshDrafts2.switchRoute('caddy', {
+    publicUrl: 'https://livingroom.tail9999.ts.net',
+    trustedProxies: '127.0.0.1, ::1',
+  });
+  assert.equal(onCaddy.publicUrl, '');
+  const backToTailscale = freshDrafts2.switchRoute('tailscale', {
+    publicUrl: 'https://watch.example.com',
+    trustedProxies: '10.0.0.5',
+    detectedDnsName: 'https://livingroom.tail9999.ts.net',
+  });
+  assert.equal(backToTailscale.publicUrl, 'https://livingroom.tail9999.ts.net');
+  assert.equal(backToTailscale.trustedProxies, '127.0.0.1, ::1');
+
+  // Even if a hidden DOM input still held '10.0.0.5', buildPayload and the server both enforce loopback proxies
+  const tailscalePayload = freshDrafts2.buildPayload({
+    where: 'internet',
+    port: String(f.port),
+    publicUrl: backToTailscale.publicUrl,
+    trustedProxies: '10.0.0.5',
+  });
+  assert.equal(tailscalePayload.trustedProxies, '127.0.0.1, ::1');
+
+  // Switching back to Caddy restores Caddy's own URL and proxy IP draft
+  const restoredCaddy = freshDrafts2.switchRoute('caddy', {
+    publicUrl: backToTailscale.publicUrl,
+    trustedProxies: backToTailscale.trustedProxies,
+  });
+  assert.equal(restoredCaddy.publicUrl, 'https://watch.example.com');
+  assert.equal(restoredCaddy.trustedProxies, '10.0.0.5');
+
+  // Server also ignores any stale non-loopback trustedProxies sent for bare-metal Tailscale
+  const switchedServerTailscale = await f.browser.post('/setup/api/network', {
+    where: 'internet',
+    port: f.port,
+    route: 'tailscale',
+    publicUrl: 'https://livingroom.tail9999.ts.net',
+    trustedProxies: '10.0.0.5',
+  });
+  assert.equal(switchedServerTailscale.status, 200);
+  assert.deepEqual(switchedServerTailscale.body.trustedProxies, ['127.0.0.1', '::1']);
+  assert.deepEqual(switchedServerTailscale.body.routes.caddy, {
+    publicUrl: 'https://watch.example.com',
+    trustedProxies: ['10.0.0.5'],
+  });
 
   const probed = await f.browser.request('/setup/api/network/tailscale');
   assert.equal(probed.status, 200);

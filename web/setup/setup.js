@@ -7,6 +7,7 @@ import { createGrip, attachDragReorder } from '/drag-reorder.js';
 import { mountFolderBrowser } from '/folder-browser.js';
 import { mountUploadsSourceFields } from '/uploads-source-fields.js';
 import { mountSharingPreview } from '/sharing-preview.js';
+import { createNetworkRouteDrafts } from '/setup/network-drafts.js';
 
 const POLL_MS = 2000;
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube', uploads: 'Uploads' };
@@ -1629,8 +1630,8 @@ let networkView,
   tailscaleStatus = null,
   tailscaleProbeSeq = 0,
   tailscaleFunnelResult = null,
-  tailscaleAutoFilled = '',
   tailscaleEnabling = false;
+const routeDrafts = createNetworkRouteDrafts();
 const ROUTE_HINTS = {
   tailscale:
     'Free, no domain or router changes needed. Friends open your room link in any browser—no Tailscale needed on their device.',
@@ -1653,16 +1654,18 @@ function currentNetworkPort() {
   const raw = $('setup-port').value.trim();
   return /^\d{1,5}$/.test(raw) ? raw : String(networkView?.port ?? 5756);
 }
+function detectedTailscaleDnsName() {
+  return tailscaleStatus && tailscaleStatus !== 'loading' && tailscaleStatus.loggedIn && tailscaleStatus.dnsName
+    ? tailscaleStatus.dnsName
+    : '';
+}
 function applyTailscaleAutofill() {
   if (where !== 'internet' || remoteRoute !== 'tailscale') return;
-  if (!tailscaleStatus || tailscaleStatus === 'loading' || !tailscaleStatus.loggedIn || !tailscaleStatus.dnsName)
-    return;
+  const dnsName = detectedTailscaleDnsName();
+  if (!dnsName) return;
   const input = $('setup-public-url');
-  const currentValue = input.value.trim();
-  if (!currentValue || currentValue === tailscaleAutoFilled) {
-    input.value = tailscaleStatus.dnsName;
-    tailscaleAutoFilled = tailscaleStatus.dnsName;
-  }
+  const filled = routeDrafts.autofillTailscale(dnsName, input.value);
+  if (filled !== null) input.value = filled;
 }
 function renderTailscalePanel(port) {
   const panel = $('network-tailscale-panel');
@@ -1850,14 +1853,14 @@ function renderWhere() {
 async function loadNetwork() {
   networkView = await api('/setup/api/network');
   where = networkView.where;
-  remoteRoute = networkView.route || 'tailscale';
+  const draft = routeDrafts.loadFromServer(networkView);
+  remoteRoute = draft.route;
   tailscaleFunnelResult = null;
-  tailscaleAutoFilled = '';
   $('setup-port').value = String(networkView.port);
   $('setup-port').readOnly = networkView.published;
-  $('setup-public-url').value = networkView.publicUrl || '';
-  $('setup-trusted-proxies').value = (networkView.trustedProxies || []).join(', ');
-  $('setup-allow-lan').checked = networkView.allowLan !== false;
+  $('setup-public-url').value = draft.publicUrl;
+  $('setup-trusted-proxies').value = draft.trustedProxies;
+  $('setup-allow-lan').checked = draft.allowLan;
   $('network-port-hint').textContent = networkView.published
     ? 'Docker’s container port. The address below uses the published port.'
     : 'Use the setup port unless something else needs it.';
@@ -1875,21 +1878,28 @@ $('network-where').addEventListener('click', event => {
 });
 $('setup-route').addEventListener('click', event => {
   const button = event.target.closest('[data-route]');
-  if (!button) return;
-  const previous = remoteRoute;
-  remoteRoute = button.dataset.route;
-  if (previous === 'tailscale' && remoteRoute !== 'tailscale' && tailscaleAutoFilled) {
-    if ($('setup-public-url').value.trim() === tailscaleAutoFilled) $('setup-public-url').value = '';
-    tailscaleAutoFilled = '';
-  }
-  if (remoteRoute === 'tailscale') {
-    if (tailscaleStatus === null) void refreshTailscale();
-    else applyTailscaleAutofill();
-  }
+  if (!button || button.dataset.route === remoteRoute) return;
+  const next = routeDrafts.switchRoute(button.dataset.route, {
+    publicUrl: $('setup-public-url').value,
+    trustedProxies: $('setup-trusted-proxies').value,
+    allowLan: $('setup-allow-lan').checked,
+    detectedDnsName: detectedTailscaleDnsName(),
+  });
+  remoteRoute = next.route;
+  $('setup-public-url').value = next.publicUrl;
+  $('setup-trusted-proxies').value = next.trustedProxies;
+  $('setup-allow-lan').checked = next.allowLan;
+  if (remoteRoute === 'tailscale' && tailscaleStatus === null) void refreshTailscale();
   renderWhere();
 });
 $('setup-public-url').addEventListener('input', () => {
-  if ($('setup-public-url').value.trim() !== tailscaleAutoFilled) tailscaleAutoFilled = '';
+  routeDrafts.setPublicUrl($('setup-public-url').value);
+});
+$('setup-trusted-proxies').addEventListener('input', () => {
+  routeDrafts.setTrustedProxies($('setup-trusted-proxies').value);
+});
+$('setup-allow-lan').addEventListener('change', () => {
+  routeDrafts.setAllowLan($('setup-allow-lan').checked);
 });
 $('setup-port').addEventListener('input', () => {
   tailscaleFunnelResult = null;
@@ -1930,15 +1940,13 @@ $('tailscale-enable-funnel').addEventListener('click', () => {
 });
 $('network-next').addEventListener('click', () =>
   run('network', $('network-next'), async () => {
-    const payload = { where, port: $('setup-port').value.trim() };
-    if (where === 'internet') {
-      payload.publicUrl = $('setup-public-url').value.trim();
-      payload.route = remoteRoute;
-      if (remoteRoute === 'https') payload.allowLan = $('setup-allow-lan').checked;
-      else if (remoteRoute === 'tailscale' && !networkView?.published)
-        payload.trustedProxies = $('setup-trusted-proxies').value.trim() || '127.0.0.1, ::1';
-      else payload.trustedProxies = $('setup-trusted-proxies').value.trim();
-    }
+    const payload = routeDrafts.buildPayload({
+      where,
+      port: $('setup-port').value.trim(),
+      publicUrl: $('setup-public-url').value,
+      trustedProxies: $('setup-trusted-proxies').value,
+      allowLan: $('setup-allow-lan').checked,
+    });
     await api('/setup/api/network', payload);
     await open('check');
   }),

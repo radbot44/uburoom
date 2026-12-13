@@ -13,13 +13,13 @@ For a Discord Activity, choose a public HTTPS route so Discord can reach uburoom
 
 ## Route 1: Tailscale
 
-Tailscale supports two modes with uburoom—**Funnel** for friends over the internet (no Tailscale needed on their device), or **Serve** for a private tailnet only.
+Tailscale supports two modes with uburoom—**Funnel** for friends over the internet (no Tailscale needed on their device), or **Serve** for a private tailnet only. The main Funnel and Serve steps below are for a **bare-metal host** (Windows, macOS, or Linux where uburoom and Tailscale run directly on the same machine); for Docker on a Linux host, see [Tailscale on a Linux Docker host](#tailscale-on-a-linux-docker-host) right below.
 
 ### Tailscale Funnel (friends over the internet — simplest)
 
-1. Install [Tailscale](https://tailscale.com/download) on the uburoom host and sign in.
+1. Install [Tailscale](https://tailscale.com/download) on the bare-metal uburoom host and sign in.
 2. **In first-run setup (Step 5):** choose **The internet** (which selects **Tailscale** by default). uburoom detects your `https://<host>.<tailnet>.ts.net` address, fills in the Public HTTPS address, and offers **Enable Tailscale Funnel on this port**. If Funnel is not enabled on your tailnet yet, setup gives you the direct Tailscale approval link to turn on MagicDNS, HTTPS certificates, and Funnel in one click—return to the setup tab and click **Enable Tailscale Funnel on this port** again. [Tailscale Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
-3. **Or configure `config.yaml` manually:**
+3. **Or configure `config.yaml` manually (bare-metal host):**
 
    ```yaml
    server:
@@ -37,19 +37,37 @@ Tailscale supports two modes with uburoom—**Funnel** for friends over the inte
    tailscale funnel --bg 5756
    ```
 
-   **With Docker on the host:** publish uburoom on host loopback only (`ports: ["127.0.0.1:5756:5756"]`), run `tailscale funnel --bg 5756` on the Docker host, and keep the container's Compose bridge subnet (such as `172.30.0.0/24`) in `server.trusted_proxies`.
-
 4. **Verify.** After setup, check `https://media.tail1234.ts.net/health` once uburoom finishes starting. Confirm external reachability by opening `https://media.tail1234.ts.net/watch` from outside your home network (for example, on a phone using mobile data with Wi-Fi off).
 
 > [!NOTE]
 > Funnel publishes your `*.ts.net` address to the internet so friends can join without installing Tailscale. Keep your uburoom access rules (Step 4 / `access:` in `config.yaml`) set to allow only the people you intend. To stop Funnel later, run `tailscale funnel --https=443 off`.
 
+#### Tailscale on a Linux Docker host
+
+When uburoom runs inside a Docker container and Tailscale runs on the Linux Docker host, `127.0.0.1` inside the container is isolated from the host, and the shipped [`deploy/compose.yml`](../deploy/compose.yml) uses Docker Compose's default bridge network rather than `172.30.0.0/24`. Configure all three of the following (note: this host-gateway layout is for Linux Docker Engine and has not been verified in automated CI or on Docker Desktop VM proxies, where running bare-metal uburoom is simpler):
+
+1. **Publish the port on host loopback only** in `compose.yml` so LAN/WAN peers cannot hit the plain-HTTP container port directly while `tailscaled` (and your local browser during setup) on the host can reach it:
+
+   ```yaml
+   ports:
+     - "127.0.0.1:5756:5756"
+   ```
+
+2. **Bind `0.0.0.0` inside the container.** First-run setup in the Docker image sets `server.host: '0.0.0.0'` automatically. If you write `config.yaml` by hand, set `server.host: '0.0.0.0'` (do **not** use `'127.0.0.1'`, or Docker's port forwarder will not reach the listener).
+3. **Trust the container network's actual Docker bridge gateway IP.** Host-loopback traffic forwarded into the container arrives from the Compose network's bridge gateway rather than `127.0.0.1`. With the container running, inspect its gateway IP on the host:
+
+   ```sh
+   docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$(docker compose ps -q uburoom)"
+   ```
+
+   Enter that gateway IP (for example `172.18.0.1`) in **Trusted proxy addresses** in Step 5 (replacing the placeholder `172.30.0.0/24` CIDR), or set `trusted_proxies: ['172.18.0.1']` in `config.yaml`, then run `tailscale funnel --bg 5756` on the Linux host. Because `docker compose down` removes the default project bridge and a later `up` can assign a different subnet, either re-check the gateway after recreating the network or pin a fixed `networks:` subnet in `compose.yml` as shown in [Route 2](#route-2-cloudflare-tunnel).
+
 ### Tailscale Serve (private tailnet only)
 
-If you want only people invited to your tailnet to be able to reach the server at all:
+If you want only people invited to your tailnet to be able to reach the server at all (bare-metal host):
 
 1. Install Tailscale on the uburoom host and on every viewer's device, invite viewers to your tailnet (admin console → Users), and turn on HTTPS certificates in DNS settings.
-2. Use the same `config.yaml` settings as above (`listen: 'http-proxy'`, `host: '127.0.0.1'`, `public_url: 'https://media.tail1234.ts.net'`, `trusted_proxies: ['127.0.0.1', '::1']`, `trusted_proxy_header: 'x-forwarded-for'`).
+2. Use the same bare-metal `config.yaml` settings as above (`listen: 'http-proxy'`, `host: '127.0.0.1'`, `public_url: 'https://media.tail1234.ts.net'`, `trusted_proxies: ['127.0.0.1', '::1']`, `trusted_proxy_header: 'x-forwarded-for'`).
 3. On the host run `tailscale serve --bg --https=443 http://127.0.0.1:5756` (do not run `tailscale funnel`).
 4. Verify from a device on the tailnet: `https://media.tail1234.ts.net/health`, then `/watch`. A device without Tailscale will not be able to connect.
 
