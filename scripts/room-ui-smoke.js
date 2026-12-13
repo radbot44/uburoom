@@ -101,15 +101,64 @@ async function main() {
       await until('document.getElementById("room-tools-menu").matches(":popover-open")', 'Tools popover opens');
       await run(pressId('room-human-check-ask'));
       await until(isOpen('#break-dialog'), 'Readiness check dialog opens');
+      assert.equal(
+        await run(
+          '(()=>{const m=document.getElementById("break-custom-minutes"),a=document.getElementById("break-auto-resume"),c=[...document.querySelectorAll("#break-dialog .break-chip")].map(b=>b.dataset.minutes+":"+b.getAttribute("aria-pressed")).join(",");return m.value==="10"&&!a.checked&&c==="5:false,10:true,15:false";})()',
+        ),
+        true,
+        'Readiness check dialog defaults to 10 min preset selected and Auto-resume off',
+      );
       await run(press('#break-dialog [data-minutes="5"]'));
+      assert.equal(
+        await run(
+          isOpen('#break-dialog') +
+            ' && ' +
+            byId('break-custom-minutes') +
+            '.value==="5" && ' +
+            attr('#break-dialog [data-minutes="5"]', 'aria-pressed') +
+            '==="true" && ' +
+            attr('#break-dialog [data-minutes="10"]', 'aria-pressed') +
+            '==="false"',
+        ),
+        true,
+        'Selecting 5 min preset updates duration without starting the break',
+      );
+      assert.ok(
+        !app.watch.rooms.get(id).activities.has('check'),
+        'Selecting a preset does not start a break on the server',
+      );
+      await run(choose('break-custom-minutes', '7'));
+      assert.equal(
+        await run(
+          '[...document.querySelectorAll("#break-dialog .break-chip")].every(b=>b.getAttribute("aria-pressed")==="false")',
+        ),
+        true,
+        'Entering a custom duration clears preset selection',
+      );
+      await run(press('#break-dialog [data-minutes="5"]') + ';' + pressId('break-auto-resume'));
+      assert.equal(
+        await run(
+          byId('break-custom-minutes') +
+            '.value==="5" && ' +
+            byId('break-auto-resume') +
+            '.checked && ' +
+            attr('#break-dialog [data-minutes="5"]', 'aria-pressed') +
+            '==="true"',
+        ),
+        true,
+        'Host can select preset and toggle Auto-resume before starting break',
+      );
+      await run(pressId('break-start'));
       await until(
         '!' +
           isOpen('#break-dialog') +
           ' && ' +
           shown('#break-card') +
           ' && ' +
-          hasText('#break-card-title', 'Intermission'),
-        'Break starts and closes the readiness dialog',
+          hasText('#break-card-title', 'Intermission') +
+          ' && ' +
+          hasText('#break-card-meta', 'Auto-resume on'),
+        'Start break closes the readiness dialog and starts the intermission with Auto-resume',
       );
       // A reconnect drops the time from the title until the clock recovers. Only a lower time counts as a tick.
       let initialSeconds;
@@ -119,8 +168,8 @@ async function main() {
         if (!time) return false;
         const seconds = Number(time[1]) * 60 + Number(time[2]);
         initialSeconds ??= seconds;
-        return seconds < initialSeconds;
-      }, 'Break countdown advances');
+        return seconds <= 300 && seconds > 240 && seconds < initialSeconds;
+      }, 'Break countdown starts at ~5 min and advances');
       // Check readiness and click in the same browser turn. Never retry a submitted command.
       await until(
         `(() => {
@@ -725,7 +774,53 @@ async function main() {
       await until('!' + video + '.paused', 'Host resumes after the guest buffers');
       await browser.until(guest, '!' + video + '.paused', 'Guest resumes together with host');
       await browser.activate(host);
-      await run(pressId('player-play'));
+      await run(pressId('room-tools-btn'));
+      await until(
+        'document.getElementById("room-tools-menu").matches(":popover-open")',
+        'Tools popover opens during playback',
+      );
+      await run(pressId('room-human-check-ask'));
+      await until(isOpen('#break-dialog'), 'Readiness check opens during playback');
+      await run(press('#break-dialog [data-minutes="15"]') + ';' + pressId('break-auto-resume'));
+      assert.equal(
+        await run(
+          isOpen('#break-dialog') +
+            ' && ' +
+            byId('break-custom-minutes') +
+            '.value==="15" && ' +
+            attr('#break-dialog [data-minutes="15"]', 'aria-pressed') +
+            '==="true" && !' +
+            video +
+            '.paused',
+        ),
+        true,
+        'Selecting 15 min preset leaves dialog open and host playback running',
+      );
+      assert.equal(
+        await browser.evaluate(guest, '!' + video + '.paused && ' + hidden('#break-card')),
+        true,
+        'Selecting a preset leaves guest playback running with no break card',
+      );
+      await run(pressId('break-start'));
+      await until(
+        '!' + isOpen('#break-dialog') + ' && ' + video + '.paused && ' + shown('#break-card'),
+        'Start break pauses host playback and opens break card',
+      );
+      await browser.until(
+        guest,
+        video +
+          '.paused && ' +
+          shown('#break-card') +
+          ' && ' +
+          hasText('#break-card-meta', 'Auto-resume on') +
+          ' && (()=>{const m=' +
+          text('#break-card-title') +
+          '.match(/(\\d+):(\\d{2})$/);if(!m)return false;const s=Number(m[1])*60+Number(m[2]);return s<=900&&s>840;})()',
+        'Guest pauses and sees the 15 min intermission countdown with Auto-resume',
+      );
+      await run(pressId('break-end'));
+      await until(hidden('#break-card'), 'Host ends intermission');
+      await browser.until(guest, hidden('#break-card'), 'Guest clears intermission card');
       await until(attr('#player-play', 'aria-label') + '==="Play"', 'Two-viewer fixture paused');
       await run(seekTo(17));
       await until(pausedAt('0:17'), 'Two-viewer fixture restored to 0:17');

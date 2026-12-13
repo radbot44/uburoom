@@ -1711,11 +1711,30 @@ export function mount(host, deps) {
     const autoResume = $('break-auto-resume');
     const customMinutes = $('break-custom-minutes');
     const askNow = $('break-ask-now');
+    const chips = [...dialog.querySelectorAll('.break-chip')];
+    for (const group of dialog.querySelectorAll('.activity-form-choices')) uburoomControls.segmented(group);
+    const syncBreakChips = () => {
+      const raw = customMinutes.value.trim();
+      const selected = /^\d+$/.test(raw) ? String(Number(raw)) : '';
+      for (const button of chips) {
+        button.setAttribute('aria-pressed', String(button.dataset.minutes === selected));
+      }
+    };
     const startBreak = (anchor, minutes) =>
       submitRoomTool(dialog, anchor, { action: 'break.start', args: { minutes, autoResume: autoResume.checked } });
+    syncBreakChips();
     askNow.addEventListener('click', () => void submitRoomTool(dialog, askNow, { action: 'check.ask' }));
-    dialog.querySelectorAll('.break-chip').forEach(button => {
-      button.addEventListener('click', () => void startBreak(button, Number(button.dataset.minutes)));
+    for (const button of chips) {
+      button.addEventListener('click', () => {
+        uburoomPopover.dismiss();
+        customMinutes.value = button.dataset.minutes || '';
+        syncBreakChips();
+      });
+    }
+    customMinutes.addEventListener('input', syncBreakChips);
+    dialog.addEventListener('close', () => {
+      form.reset();
+      syncBreakChips();
     });
     form.addEventListener('submit', event => {
       event.preventDefault();
