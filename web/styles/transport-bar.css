@@ -317,6 +317,11 @@
     padding: var(--space-28) var(--space-12) var(--space-10);
     background: linear-gradient(transparent, var(--black-a87));
   }
+  body.idle-player .transport {
+    left: auto;
+    padding: 0 var(--space-12) var(--space-10);
+    background: none;
+  }
   .timeline-row,
   .transport-row,
   .playback-buttons,
@@ -481,6 +486,9 @@
   body[data-layout='phone'] .transport {
     padding: var(--space-20) var(--space-6) var(--space-6);
     gap: 0;
+  }
+  body[data-layout='phone'].idle-player .transport {
+    padding: 0 var(--space-6) var(--space-6);
   }
   body[data-layout='phone'] :is(.transport-row, .playback-buttons, .player-tools) {
     gap: var(--watch-icon-gap);
