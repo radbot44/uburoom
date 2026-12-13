@@ -1,6 +1,7 @@
 // @ts-check
 'use strict';
 const { repositories } = require('./repositories');
+const { historyReplayPlan } = require('../shared/queue-rules.mjs');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 
 const { randomUUID, randomInt } = require('node:crypto');
@@ -988,22 +989,15 @@ class RoomQueue {
 
     const current = this.current(roomId);
     const history = restore ? repositories(this.db).queue.listHistory(roomId).map(rowToEntry) : [];
-    const restored = restore
-      ? [
-          ...history
-            .slice(
-              0,
-              history.findIndex(item => item.id === historyEntryId),
-            )
-            .reverse(),
-          ...(current ? [current] : []),
-        ]
-      : [];
-    if (restore && this.pending(roomId).length + restored.length > this.maxPending)
-      throw error('Going back would exceed the queue limit (maximum ' + this.maxPending + ' upcoming items)');
-    const targetPosition = (restore ? historyEntry.outcome !== 'completed' : resume)
-      ? Math.min(Math.max(0, historyEntry.position), historyEntry.duration)
-      : 0;
+    const plan = historyReplayPlan(historyEntry, {
+      history,
+      current,
+      restore,
+      resume,
+      space: restore ? this.maxPending - this.pending(roomId).length : Infinity,
+    });
+    if (!plan) throw error('Going back would exceed the queue limit (maximum ' + this.maxPending + ' upcoming items)');
+    const { restored, position: targetPosition } = plan;
     const id = randomUUID(),
       at = this.now();
     let restoredIds = [];

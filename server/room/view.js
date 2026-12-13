@@ -9,6 +9,7 @@ const { fromProvider } = require('../media-provider');
 /** @typedef {{room: Room, kind: 'preload'|'transition'|'cleanup', controller: AbortController, signal: AbortSignal, committing: boolean, promise: Promise<any>}} MediaWork */
 /** @typedef {{countdown: any, mediaId: string, startAt: number, viewers: Map<string, any>, work?: MediaWork, dropped?: boolean, media?: any, fallbackStream?: InstanceType<typeof import('../fallback-stream').FallbackStream>, source?: Promise<any>}} Preload */
 
+const { endingState } = require('../../shared/queue-rules.mjs');
 const Engine = require('../../shared/engine.mjs');
 const { isHost, sameVoice, canWatch } = require('../core');
 const { recordRoomSyncTimeline } = require('./sync-history');
@@ -459,7 +460,7 @@ module.exports = {
         const nextMeta = next ? room.endingMeta?.get(sourceMediaKey(next.serverId, next.mediaId)) : undefined;
         const ending = hasInterstitial
           ? {
-              state: room.autoplayCountdown ? 'countdown' : next ? 'upNext' : endingOffer ? 'offer' : 'finished',
+              state: endingState({ countdown: room.autoplayCountdown, next, offer: endingOffer }),
               completed: completed
                 ? {
                     entryId: completed.id,
