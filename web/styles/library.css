@@ -149,14 +149,19 @@
     color: var(--on-primary);
     border-color: transparent;
   }
-  .library-tile:not(.episode):hover .library-art > .library-queue-add,
-  .library-tile:not(.episode):focus-within .library-art > .library-queue-add,
+  .library-tile:not(.episode):has(:focus-visible) .library-art > .library-queue-add,
   .library-tile:not(.episode).revealed .library-art > .library-queue-add,
-  .library-tile:not(.episode):hover .library-art > .library-suggest,
-  .library-tile:not(.episode):focus-within .library-art > .library-suggest,
+  .library-tile:not(.episode):has(:focus-visible) .library-art > .library-suggest,
   .library-tile:not(.episode).revealed .library-art > .library-suggest {
     opacity: 1;
     pointer-events: auto;
+  }
+  @media (hover: hover) {
+    .library-tile:not(.episode):hover .library-art > .library-queue-add,
+    .library-tile:not(.episode):hover .library-art > .library-suggest {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
   .library-suggest[hidden],
   .library-queue-add[hidden],

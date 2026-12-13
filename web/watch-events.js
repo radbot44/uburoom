@@ -159,8 +159,11 @@ function mount({
     draftHosts = [],
     searchTimer,
     searchGeneration = 0,
+    hostResultsQuery = '',
     lineupSearchTimer,
     lineupSearchGeneration = 0,
+    lineupResultsQuery = '',
+    suppressLineupFocusOpen = false,
     lineupGeneration = 0,
     followLineupResults,
     artController,
@@ -251,9 +254,31 @@ function mount({
   });
   hostSearch.addEventListener('input', () => {
     clearTimeout(searchTimer);
+    searchGeneration++;
+    hostResultsQuery = '';
     const query = hostSearch.value.trim();
-    if (!query) return void showResults([]);
+    if (!query) {
+      hostStatus.textContent = '';
+      return void showResults([]);
+    }
     searchTimer = setTimeout(() => void searchHosts(query), 250);
+  });
+  hostSearch.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && hostResults.childElementCount) {
+      event.preventDefault();
+      event.stopPropagation();
+      hostResultsQuery = '';
+      showResults([]);
+      hostStatus.textContent = '';
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (hostResultsQuery && hostResultsQuery === hostSearch.value.trim()) {
+        hostResults.querySelector('button[role="option"]:not(:disabled)')?.click();
+      }
+    }
   });
   customSelect.addEventListener('change', () => {
     customMinutes = Number(customSelect.value) || 90;
@@ -790,6 +815,9 @@ function mount({
           }
           dirty = true;
           draftHosts.push(person);
+          clearTimeout(searchTimer);
+          searchGeneration++;
+          hostResultsQuery = '';
           hostSearch.value = '';
           showResults([]);
           hostStatus.textContent = '';
@@ -806,10 +834,14 @@ function mount({
     try {
       const found = await request('events.people', { args: { q: query } });
       if (ticket !== searchGeneration || !dialog.open) return;
+      hostResultsQuery = query;
       showResults(found.results);
       hostStatus.textContent = found.results.length ? '' : found.notices?.[0] || 'No one found.';
     } catch (error) {
-      if (ticket === searchGeneration && dialog.open) hostStatus.textContent = error.message;
+      if (ticket === searchGeneration && dialog.open) {
+        hostResultsQuery = '';
+        hostStatus.textContent = error.message;
+      }
     }
   }
   function renderHosts() {
@@ -1184,6 +1216,9 @@ function mount({
         attachLineupArt(item, art, backdrop);
         button.addEventListener('click', () => {
           addToLineup(item);
+          clearTimeout(lineupSearchTimer);
+          lineupSearchGeneration++;
+          lineupResultsQuery = '';
           lineupSearch.value = '';
           showLineupResults([]);
           lineupStatus.textContent = '';
@@ -1196,16 +1231,23 @@ function mount({
   }
   async function searchLineup(query) {
     const ticket = ++lineupSearchGeneration;
+    lineupResultsQuery = '';
     lineupStatus.textContent = '';
     showLineupMessage('Searching…');
     try {
       const found = await request('library.browse', { args: { q: query, limit: 12 } });
       if (ticket !== lineupSearchGeneration || !dialog.open) return;
       const items = (found.items || []).filter(item => item.serverId && item.id && !NON_STAGEABLE_TYPES.has(item.type));
-      if (items.length) showLineupResults(items);
-      else showLineupMessage('No matching titles found.');
+      if (items.length) {
+        lineupResultsQuery = query;
+        showLineupResults(items);
+      } else {
+        lineupResultsQuery = '';
+        showLineupMessage('No matching titles found.');
+      }
     } catch (error) {
       if (ticket === lineupSearchGeneration && dialog.open) {
+        lineupResultsQuery = '';
         showLineupResults([]);
         lineupStatus.textContent = error.message;
       }
@@ -1213,6 +1255,8 @@ function mount({
   }
   lineupSearch.addEventListener('input', () => {
     clearTimeout(lineupSearchTimer);
+    lineupSearchGeneration++;
+    lineupResultsQuery = '';
     const query = lineupSearch.value.trim();
     if (!query) {
       lineupStatus.textContent = '';
@@ -1221,9 +1265,18 @@ function mount({
     lineupSearchTimer = setTimeout(() => void searchLineup(query), 250);
   });
   lineupSearch.addEventListener('focus', () => {
+    if (suppressLineupFocusOpen) return;
     if (lineupSearch.value.trim() && lineupResults.childElementCount && !isLineupResultsOpen()) openLineupResults();
   });
   lineupSearch.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (isLineupResultsOpen() && lineupResultsQuery && lineupResultsQuery === lineupSearch.value.trim()) {
+        lineupResults.querySelector('button[role="option"]:not(:disabled)')?.click();
+      }
+      return;
+    }
     if (event.key === 'Escape' && isLineupResultsOpen()) {
       event.preventDefault();
       event.stopPropagation();
@@ -1243,7 +1296,9 @@ function mount({
       event.preventDefault();
       event.stopPropagation();
       closeLineupResults();
+      suppressLineupFocusOpen = true;
       lineupSearch.focus();
+      suppressLineupFocusOpen = false;
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -1459,10 +1514,13 @@ function mount({
     if (draftLineup.length && !suggested) suggested = suggestTitleFromItem(draftLineup[0]);
     suggestedTitle = suggested;
     draftHosts = [];
+    hostResultsQuery = '';
     hostSearch.value = '';
     hostStatus.textContent = '';
     showResults([]);
     renderHosts();
+    lineupResultsQuery = '';
+    suppressLineupFocusOpen = false;
     lineupSearch.value = '';
     lineupStatus.textContent = '';
     showLineupResults([]);
@@ -1660,10 +1718,13 @@ function mount({
     cover.token = undefined;
     lineupGeneration++;
     lineupSearchGeneration++;
+    lineupResultsQuery = '';
+    suppressLineupFocusOpen = false;
     clearTimeout(lineupSearchTimer);
     showLineupResults([]);
     clearLineupArt();
     searchGeneration++;
+    hostResultsQuery = '';
     clearTimeout(searchTimer);
     draftHosts = [];
     if (browseDialog.open) dialogs.close(browseDialog);
