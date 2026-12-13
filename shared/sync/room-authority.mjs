@@ -552,6 +552,7 @@ export const VIEWER_STATE_KEYS = Object.freeze([
   'name',
   'actor',
   'at',
+  'connected',
   'joinedAt',
   'ready',
   'version',
@@ -916,9 +917,14 @@ function review(room, ctx) {
     return { elected: false };
   }
   let elected = false;
-  if (room.hadViewers && !room.recovery && ![...room.viewers.values()].some(viewer => viewer.userId === room.hostId)) {
-    elect(room, ctx);
-    elected = true;
+  if (room.hadViewers && !room.recovery) {
+    const remainingHost = [...room.viewers.entries()].find(([, viewer]) => viewer.userId === room.hostId);
+    if (!remainingHost) {
+      elect(room, ctx);
+      elected = true;
+    } else if (!room.viewers.has(room.hostViewerId)) {
+      room.hostViewerId = remainingHost[0];
+    }
   }
   // Only the lifecycle review settles live activities. A timeline read must not
   // consume an activity deadline or discard the effects it produces.
@@ -1046,7 +1052,9 @@ function leave(room, event, ctx) {
     if (reason === 'left') room.epoch = ctx.createId();
     else invalidateControls(room, ctx);
   }
-  if (![...room.viewers.values()].some(other => other.userId === room.hostId)) elect(room, ctx);
+  const remainingHost = [...room.viewers.entries()].find(([, other]) => other.userId === room.hostId);
+  if (!remainingHost) elect(room, ctx);
+  else if (!room.viewers.has(room.hostViewerId)) room.hostViewerId = remainingHost[0];
   autoStart(room, ctx);
 }
 
@@ -1165,6 +1173,8 @@ const EVENTS = {
   },
   /** A viewer's stream became playable (`available`), or can never be played. */
   stream(room, { viewerId, available }, ctx) {
+    const viewer = room.viewers.get(viewerId);
+    if (viewer) viewer.readinessBypassedVersion = available ? undefined : room.mediaVersion;
     if (!room.initialGate) return;
     if (available) {
       if (!room.bufferingViewerId) room.initialViewers.add(viewerId);

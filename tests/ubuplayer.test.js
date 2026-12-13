@@ -2056,3 +2056,116 @@ test('multi-piece RPU linear_interp_flag=1, cooperative hold()/demand promotion,
   await startPromise;
   assert.equal(portClosed, true);
 });
+
+test('UbuPlayer.createWorkletNode preserves active play state across async init and layout switch', async () => {
+  const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const createdNodes = [];
+  const openedPorts = [];
+  const prevAudioWorkletNode = globalThis.AudioWorkletNode;
+
+  class StubAudioWorkletNode {
+    constructor(_ctx, _name, _opts) {
+      this.messages = [];
+      this.disconnected = false;
+      this.port = {
+        onmessage: null,
+        postMessage: (msg, transfer) => {
+          this.messages.push(msg);
+          if (Array.isArray(transfer)) openedPorts.push(...transfer);
+        },
+        close() {},
+      };
+      createdNodes.push(this);
+    }
+    connect() {}
+    disconnect() {
+      this.disconnected = true;
+    }
+  }
+
+  globalThis.AudioWorkletNode = StubAudioWorkletNode;
+  try {
+    let resolveAddModule;
+    const addModulePromise = new Promise(resolve => {
+      resolveAddModule = resolve;
+    });
+    const p = Object.create(ubuMod.UbuPlayer.prototype);
+    Object.assign(p, {
+      destroyed: false,
+      abort: new AbortController(),
+      listeners: new Map(),
+      options: {},
+      _paused: true,
+      _seeking: false,
+      _ended: false,
+      _volume: 1,
+      _muted: false,
+      _playbackRate: 1,
+      hasAudioTrack: true,
+      audioOutput: 'stereo',
+      chainLatencySec: 0,
+      claimedDestination: false,
+      workletNode: null,
+      audioContext: {
+        state: 'running',
+        sampleRate: 48000,
+        destination: { maxChannelCount: 6, channelCount: 2 },
+        audioWorklet: { addModule: () => addModulePromise },
+      },
+      startClockSyncLoop() {},
+      sendClockSync() {},
+    });
+
+    // 1. play() called while ensureEngine() is still awaiting ensureWorkletModule()
+    const enginePromise = p.ensureEngine({
+      onmessage: null,
+      onerror: null,
+      postMessage() {},
+      terminate() {},
+    });
+    await p.play();
+    assert.equal(p._paused, false);
+    assert.equal(createdNodes.length, 0);
+
+    resolveAddModule();
+    const engine = await enginePromise;
+    assert.ok(engine?.workerAudioPort);
+    openedPorts.push(engine.workerAudioPort);
+    assert.equal(createdNodes.length, 1);
+    const firstMsgs = createdNodes[0].messages.map(m => m.type);
+    assert.deepEqual(firstMsgs, ['volume', 'rate', 'attachWorkerPort', 'play']);
+
+    // 2. Replacing the worklet node on layout switch while playing posts play to the new node
+    const secondPort = p.createWorkletNode('5.1');
+    openedPorts.push(secondPort);
+    assert.equal(createdNodes.length, 2);
+    assert.equal(createdNodes[0].disconnected, true);
+    assert.deepEqual(createdNodes[0].messages.at(-1), { type: 'pause' });
+    assert.deepEqual(
+      createdNodes[1].messages.map(m => m.type),
+      ['volume', 'rate', 'attachWorkerPort', 'play'],
+    );
+
+    // 3. Creating a worklet node while paused or seeking does not post play
+    p._paused = true;
+    openedPorts.push(p.createWorkletNode('stereo'));
+    assert.deepEqual(
+      createdNodes[2].messages.map(m => m.type),
+      ['volume', 'rate', 'attachWorkerPort'],
+    );
+    p._paused = false;
+    p._seeking = true;
+    openedPorts.push(p.createWorkletNode('stereo'));
+    assert.deepEqual(
+      createdNodes[3].messages.map(m => m.type),
+      ['volume', 'rate', 'attachWorkerPort'],
+    );
+  } finally {
+    for (const port of openedPorts) {
+      try {
+        port?.close?.();
+      } catch {}
+    }
+    globalThis.AudioWorkletNode = prevAudioWorkletNode;
+  }
+});

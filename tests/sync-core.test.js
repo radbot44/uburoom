@@ -691,3 +691,176 @@ test('room-authority preserves initial start countdown on media.play, skips comm
   assert.equal(room.revision, revBeforeFail);
   assert.equal(changes, changesBeforeFail, 'failed reducer event does not trigger onChange');
 });
+
+test('room-authority bypasses unplayable viewers across subsequent seeks until stream becomes available or ready', () => {
+  let now = 100000;
+  let monoNow = 20000;
+  const coordinator = Sync.createRoomCoordinator({
+    authorize: Sync.policyAuthorize,
+    now: () => now,
+    monoNow: () => monoNow,
+    setTimer: () => 0,
+    clearTimer: () => {},
+  });
+  const room = coordinator.add(
+    Sync.createRoomState({
+      roomId: 'r-stream-bypass',
+      creatorId: 'host',
+      now,
+      media: { id: 'm', duration: 120 },
+    }),
+  );
+  const host = { userId: 'host', name: 'Host' };
+  const guest = { userId: 'guest', name: 'Guest' };
+  coordinator.runSync(room, { type: 'join', actor: host, viewerId: 'v-host' });
+  coordinator.runSync(room, { type: 'join', actor: guest, viewerId: 'v-guest' });
+  room.initialGate = true;
+  room.initialViewers = new Set(['v-host', 'v-guest']);
+  Sync.beginReadiness(room, now, Sync.READINESS_WAIT_MS, { monoNow });
+
+  // 1. Unplayable during initialGate bypasses the viewer on subsequent shared seeks.
+  coordinator.runSync(room, { type: 'stream', viewerId: 'v-guest', available: false });
+  assert.equal(room.viewers.get('v-guest').readinessBypassedVersion, room.mediaVersion);
+  assert.equal(room.initialViewers.has('v-guest'), false);
+  coordinator.runSync(room, {
+    type: 'ready',
+    actor: host,
+    viewerId: 'v-host',
+    mediaVersion: room.mediaVersion,
+    readinessVersion: room.readinessVersion,
+    ready: true,
+  });
+  assert.equal(room.initialGate, false);
+  assert.equal(room.state.paused, false);
+
+  now += 5000;
+  monoNow += 5000;
+  assert.equal(
+    coordinator.runSync(room, {
+      type: 'command',
+      actor: host,
+      command: { action: 'media.seek.relative', args: { seconds: 10 } },
+    }).error,
+    undefined,
+  );
+  assert.equal(room.initialGate, true);
+  assert.equal(room.initialViewers.has('v-host'), true);
+  assert.equal(room.initialViewers.has('v-guest'), false);
+
+  // Reporting stream available: true clears the bypass and re-includes the viewer.
+  coordinator.runSync(room, { type: 'stream', viewerId: 'v-guest', available: true });
+  assert.equal(room.viewers.get('v-guest').readinessBypassedVersion, undefined);
+  assert.equal(room.initialViewers.has('v-guest'), true);
+
+  // Both ready -> resumes playback.
+  coordinator.runSync(room, {
+    type: 'ready',
+    actor: host,
+    viewerId: 'v-host',
+    mediaVersion: room.mediaVersion,
+    readinessVersion: room.readinessVersion,
+    ready: true,
+  });
+  coordinator.runSync(room, {
+    type: 'ready',
+    actor: guest,
+    viewerId: 'v-guest',
+    mediaVersion: room.mediaVersion,
+    readinessVersion: room.readinessVersion,
+    ready: true,
+  });
+  assert.equal(room.initialGate, false);
+
+  // 2. Unplayable mid-playback (!room.initialGate) also marks the viewer bypassed for subsequent seeks.
+  now += 2000;
+  monoNow += 2000;
+  coordinator.runSync(room, { type: 'stream', viewerId: 'v-guest', available: false });
+  assert.equal(room.viewers.get('v-guest').readinessBypassedVersion, room.mediaVersion);
+  assert.equal(
+    coordinator.runSync(room, {
+      type: 'command',
+      actor: host,
+      command: { action: 'media.seek.relative', args: { seconds: 5 } },
+    }).error,
+    undefined,
+  );
+  assert.equal(room.initialGate, true);
+  assert.equal(room.initialViewers.has('v-host'), true);
+  assert.equal(room.initialViewers.has('v-guest'), false);
+
+  // Reporting ready: true clears the bypass so the next seek re-includes the viewer.
+  coordinator.runSync(room, {
+    type: 'ready',
+    actor: guest,
+    viewerId: 'v-guest',
+    mediaVersion: room.mediaVersion,
+    readinessVersion: room.readinessVersion,
+    ready: true,
+  });
+  assert.equal(room.viewers.get('v-guest').readinessBypassedVersion, undefined);
+  assert.equal(
+    coordinator.runSync(room, {
+      type: 'command',
+      actor: host,
+      command: { action: 'media.seek.relative', args: { seconds: 5 } },
+    }).error,
+    undefined,
+  );
+  assert.equal(room.initialViewers.has('v-guest'), true);
+});
+
+test('room-authority preserves viewer.connected across commits and rebinds multi-tab hostViewerId on leave and disconnect', () => {
+  let now = 200000;
+  let monoNow = 30000;
+  const coordinator = Sync.createRoomCoordinator({
+    authorize: Sync.policyAuthorize,
+    now: () => now,
+    monoNow: () => monoNow,
+    setTimer: () => 0,
+    clearTimer: () => {},
+  });
+  const room = coordinator.add(
+    Sync.createRoomState({
+      roomId: 'r-host-rebind',
+      creatorId: 'host',
+      now,
+      media: { id: 'm', duration: 120 },
+    }),
+  );
+  const host = { userId: 'host', name: 'Host' };
+  const guest = { userId: 'guest', name: 'Guest' };
+
+  // 1. viewer.connected survives commitRoomState on disconnect and touch.
+  coordinator.runSync(room, { type: 'join', actor: host, viewerId: 'v1' });
+  assert.equal(room.viewers.get('v1').connected, true);
+  coordinator.runSync(room, { type: 'disconnect', viewerId: 'v1', planned: false });
+  assert.equal(room.viewers.get('v1').connected, false);
+  coordinator.runSync(room, { type: 'touch', viewerId: 'v1' });
+  assert.equal(room.viewers.get('v1').connected, true);
+
+  // 2. Multi-tab host leave rebinds hostViewerId to surviving tab without freezing playback.
+  coordinator.runSync(room, { type: 'join', actor: host, viewerId: 'v2' });
+  coordinator.runSync(room, { type: 'join', actor: guest, viewerId: 'v-guest' });
+  room.initialGate = false;
+  room.state.paused = false;
+  assert.equal(room.hostId, 'host');
+  assert.equal(room.hostViewerId, 'v2');
+
+  coordinator.runSync(room, { type: 'leave', actor: host, viewerId: 'v2' });
+  assert.equal(room.hostId, 'host');
+  assert.equal(room.hostViewerId, 'v1');
+  assert.equal(room.viewers.has(room.hostViewerId), true);
+  assert.equal(room.state.paused, false);
+  assert.equal(Boolean(room.frozen), false);
+
+  // 3. Multi-tab host disconnect/timeout in review() rebinds hostViewerId to surviving tab without freezing playback.
+  coordinator.runSync(room, { type: 'join', actor: host, viewerId: 'v3' });
+  assert.equal(room.hostViewerId, 'v3');
+  coordinator.runSync(room, { type: 'disconnect', viewerId: 'v3', planned: true });
+  assert.equal(room.viewers.has('v3'), false);
+  assert.equal(room.hostId, 'host');
+  assert.equal(room.hostViewerId, 'v1');
+  assert.equal(room.viewers.has(room.hostViewerId), true);
+  assert.equal(room.state.paused, false);
+  assert.equal(Boolean(room.frozen), false);
+});

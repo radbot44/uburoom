@@ -1365,6 +1365,9 @@ export class UbuPlayer {
     this.downstreamAudioLatencySec = layout === STEREO_LAYOUT ? this.chainLatencySec : 0;
     const channel = new MessageChannel();
     node.port.postMessage({ type: 'attachWorkerPort' }, [channel.port1]);
+    if (!this._paused && !this._seeking) {
+      node.port.postMessage({ type: 'play' });
+    }
     return channel.port2;
   }
 
