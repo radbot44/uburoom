@@ -71,8 +71,8 @@ function createWizard({
   // Setup bound beyond loopback (a container, a NAS) is reached from elsewhere; so is uburoom after it.
   const wide = !LOOPBACK.has(setupHost);
 
-  /** @type {{account?: any, plexAttempt?: any, sources: any[], access?: any, discord?: any, network?: any}} */
-  const draft = { sources: [] };
+  /** @type {{account?: any, plexAttempt?: any, sources: any[], access?: any, discord?: any, network?: any, networkRoutes: Record<string, any>}} */
+  const draft = { sources: [], networkRoutes: {} };
 
   const flows = flowsCore.createSourceFlows({
     stepServices: {
@@ -378,14 +378,16 @@ function createWizard({
     view() {
       const port = draft.network?.port ?? setupPort();
       const options = networkOptions(port);
+      const defaultProxies = published ? ['172.30.0.0/24'] : ['127.0.0.1', '::1'];
       return {
         where: draft.network?.where || (options.home ? 'home' : 'computer'),
         port,
         published,
-        route: draft.network?.route || 'cloudflare',
+        route: draft.network?.route || 'tailscale',
         publicUrl: draft.network?.where === 'internet' ? draft.network.publicUrl : '',
-        trustedProxies: draft.network?.trustedProxies || (published ? ['172.30.0.0/24'] : ['127.0.0.1', '::1']),
+        trustedProxies: draft.network?.trustedProxies?.length ? draft.network.trustedProxies : defaultProxies,
         allowLan: draft.network?.allowLan ?? true,
+        routes: draft.networkRoutes,
         ...options,
       };
     },
@@ -408,12 +410,13 @@ function createWizard({
         );
       if (data.where === 'internet') {
         const publicUrl = parseHttpsOrigin(data.publicUrl);
-        const route = data.route || 'cloudflare';
+        const route = data.route || 'tailscale';
         if (!['cloudflare', 'tailscale', 'caddy', 'https'].includes(route)) throw fail('Choose how people connect');
         if (route === 'https') {
           const allowLan = data.allowLan !== false;
           const pubHost = new URL(publicUrl).hostname.replace(/^\[|\]$/g, '');
           const lanNames = allowLan && !published ? [options.homeAddress, ...localHostname()].filter(Boolean) : [];
+          draft.networkRoutes.https = { publicUrl, allowLan };
           draft.network = {
             where: 'internet',
             route,
@@ -429,13 +432,19 @@ function createWizard({
           };
           return network.view();
         }
-        const rawProxies = Array.isArray(data.trustedProxies)
-          ? data.trustedProxies
-          : String(data.trustedProxies ?? (published ? '172.30.0.0/24' : '127.0.0.1, ::1'))
-              .split(',')
-              .map(s => s.trim())
-              .filter(Boolean);
+        // Bare-metal Tailscale Funnel/Serve always proxies from the local tailscaled daemon over loopback;
+        // ignore any hidden stale proxy draft carried over from another route.
+        const rawProxies =
+          route === 'tailscale' && !published
+            ? ['127.0.0.1', '::1']
+            : Array.isArray(data.trustedProxies)
+              ? data.trustedProxies
+              : String(data.trustedProxies ?? (published ? '172.30.0.0/24' : '127.0.0.1, ::1'))
+                  .split(',')
+                  .map(s => s.trim())
+                  .filter(Boolean);
         if (!rawProxies.length) throw fail('Enter at least one trusted proxy address or CIDR');
+        draft.networkRoutes[route] = { publicUrl, trustedProxies: rawProxies };
         draft.network = {
           where: 'internet',
           route,
