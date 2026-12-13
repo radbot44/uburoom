@@ -255,7 +255,10 @@ class PlexCatalog {
     const seen = new Set();
     return items.filter(item => {
       if (item.available === false) return false;
-      if ((item.type === 'episode' && !includeSpecials && Number(item.seasonIndex) === 0) || seen.has(item.id))
+      if (
+        (item.type === 'episode' && !includeSpecials && type !== 'season' && Number(item.seasonIndex) === 0) ||
+        seen.has(item.id)
+      )
         return false;
       seen.add(item.id);
       return true;

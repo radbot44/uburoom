@@ -124,3 +124,53 @@ test('Jellyfin details name the user library an item sits in, and leave it out w
   assert.equal(detail.section, undefined, 'a failed lookup leaves the library out');
   assert.equal(detail.title, 'Film', 'and still shows the details');
 });
+
+test('Jellyfin queueItems keeps Season 0 episodes when queueing a Specials season directly, while show queueing excludes them by default', async () => {
+  const user = 'a'.repeat(32),
+    showId = 'b'.repeat(32),
+    specialsSeasonId = 'c'.repeat(32),
+    specialEp = {
+      Id: 'd'.repeat(32),
+      Type: 'Episode',
+      Name: 'Holiday Special',
+      ParentIndexNumber: 0,
+      IndexNumber: 1,
+      RunTimeTicks: 1800 * 1e7,
+    },
+    regularEp = {
+      Id: 'e'.repeat(32),
+      Type: 'Episode',
+      Name: 'Pilot',
+      ParentIndexNumber: 1,
+      IndexNumber: 1,
+      RunTimeTicks: 2400 * 1e7,
+    };
+  const jellyfin = new Jellyfin(
+    { url: 'http://jellyfin.invalid:8096', apiKey: 'fixture-key', user: 'Viewer' },
+    {
+      pipeline: {},
+      fetcher: async input => {
+        const url = new URL(input);
+        if (url.pathname === '/Users') return Response.json([{ Id: user, Name: 'Viewer' }]);
+        if (url.pathname === `/Shows/${showId}/Episodes`) return Response.json({ Items: [specialEp, regularEp] });
+        if (url.pathname === '/Items' && url.searchParams.get('parentId') === specialsSeasonId)
+          return Response.json({ Items: [specialEp] });
+        return Response.json({ Items: [] });
+      },
+    },
+  );
+  const showDefault = await jellyfin.queueItems({ type: 'show', id: showId, includeSpecials: false });
+  assert.deepEqual(
+    showDefault.map(item => item.id),
+    [regularEp.Id],
+  );
+  const specialsSeason = await jellyfin.queueItems({
+    type: 'season',
+    id: specialsSeasonId,
+    includeSpecials: false,
+  });
+  assert.deepEqual(
+    specialsSeason.map(item => item.id),
+    [specialEp.Id],
+  );
+});

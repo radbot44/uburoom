@@ -75,7 +75,7 @@ function mount({ request, share, openLink, canNativeShare = false }) {
             : 'Members of this server can join with this link.';
     }
 
-    if (value?.networkHint) hintEl.textContent += ' ' + value.networkHint;
+    if (hintEl && value?.networkHint) hintEl.textContent += ' ' + value.networkHint;
     errorEl.textContent = value?.error || '';
 
     const publishing = !!value?.configured && !!value?.canManage;

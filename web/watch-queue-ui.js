@@ -306,6 +306,7 @@ function mount(
     bulkTitle.textContent = 'Add ' + (item.type === 'season' ? 'season' : 'show') + ' to queue';
     bulkDescription.textContent =
       item.title + (item.episodeCount ? ' · ' + item.episodeCount + ' episodes available' : '');
+    bulkSpecialLabel.hidden = item.type === 'season';
     bulkDirty = false;
     bulkStatus.textContent = '';
     bulkSubmit.disabled = bulkCancel.disabled = false;

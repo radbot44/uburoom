@@ -623,7 +623,7 @@ class Jellyfin {
         x =>
           ['Movie', 'Episode'].includes(x?.Type) &&
           this.playable(x) &&
-          (includeSpecials || x.Type !== 'Episode' || Number(x.ParentIndexNumber) !== 0),
+          (includeSpecials || type === 'season' || x.Type !== 'Episode' || Number(x.ParentIndexNumber) !== 0),
       ),
     );
   }

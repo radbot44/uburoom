@@ -241,7 +241,9 @@ test('show and season queue expansion pages the complete corpus, sorts cross-sea
   const requests = [];
   const plex = fixture(async url => {
     requests.push(url.pathname + ':' + url.searchParams.get('X-Plex-Container-Start'));
-    const rows = url.pathname.endsWith('/children') ? episodes.filter(item => item.parentIndex === 2) : episodes;
+    const rows = url.pathname.endsWith('/children')
+      ? episodes.filter(item => item.parentIndex === (url.pathname.includes('/500/') ? 0 : 2))
+      : episodes;
     const start = Number(url.searchParams.get('X-Plex-Container-Start')),
       size = Math.min(Number(url.searchParams.get('X-Plex-Container-Size')), 120);
     return json({ totalSize: rows.length, Metadata: rows.slice(start, start + size) });
@@ -263,6 +265,9 @@ test('show and season queue expansion pages the complete corpus, sorts cross-sea
   const season = await plex.queueItems({ type: 'season', id: '52' });
   assert.equal(season.length, 80);
   assert.equal(season[0].id, '161');
+  const specials = await plex.queueItems({ type: 'season', id: '500', includeSpecials: false });
+  assert.equal(specials.length, 80);
+  assert.equal(specials[0].id, '1');
 });
 
 test('random scopes accept a movie library or expand mixed collections without duplicating episodes', async t => {
