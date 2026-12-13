@@ -3,6 +3,7 @@
  * Paired 0:30 seeks only: node scripts/room-upload-smoke.js --arriving-seek [--firefox]
  * Slow the upload immediately after release: node scripts/room-upload-smoke.js --rate-drop [--firefox]
  * Saved library checks only: node scripts/room-upload-smoke.js --library-only [--capture-uploads]
+ * Offline movie playback: node scripts/room-upload-smoke.js --offline [--browsers=chrome,firefox]
  *
  * Covers:
  *  1. Host-only upload button visibility (visible to host, hidden to viewer).
@@ -609,6 +610,84 @@ async function checkArrivingSeek(app, roomId, host, hp, viewer, vp, bytes, pace)
   }
 }
 
+async function checkOffline(browser, app, config) {
+  // localhost is a trusted service worker origin even without a trusted test certificate.
+  const server = require('node:http').createServer((req, res) => app.server.emit('request', req, res));
+  server.on('upgrade', (...args) => app.server.emit('upgrade', ...args));
+  const listen = port => new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
+  await listen(0);
+  const port = server.address().port;
+  const url = 'http://localhost:' + port + '/';
+  config.publicUrl = new URL(url).origin;
+  let page;
+  const run = expression => browser.evaluate(page, expression);
+  const until = (expression, label, timeout) => browser.until(page, expression, label, timeout);
+  const activate = async selector => {
+    const button = 'document.querySelector(' + JSON.stringify(selector) + ')';
+    await until(button + '?.getClientRects().length && !' + button + '.disabled', selector);
+    await run(button + '.focus(); true');
+    assert.equal(await run('document.activeElement === ' + button), true, selector + ' takes focus');
+    await browser.key(page, 'Enter');
+  };
+  try {
+    page = await browser.page(url);
+    await loginInPage(browser, page, 'host');
+    await until('!!navigator.serviceWorker.controller', 'Service worker controls the app');
+    await browser.viewport(page, 1280, 900);
+    await activate('.library-home-card[data-section="second-films"]');
+    await activate('#library .library-title');
+    await activate('.library-detail-download');
+    if (await run('!!document.querySelector(".download-storage-prompt")'))
+      await activate('.download-storage-prompt-actions button:last-child');
+    await activate('#download-options-submit');
+    const play = '[...document.querySelectorAll("#downloads-list button")].find(b => b.textContent === "Play")';
+    await until('!!' + play, 'Movie saved');
+    // Drop the online document and take the entire origin down, including service worker requests.
+    server.close();
+    server.closeAllConnections();
+    await run('location.replace("about:blank"); true');
+    await until('location.href === "about:blank"', 'App closed');
+    page = await browser.page(url);
+    await browser.viewport(page, 1280, 900);
+    await until('document.body.classList.contains("offline-shell")', 'Offline shell');
+    await activate('[data-downloads]');
+    await until(play + '?.getClientRects().length', 'Saved movie available');
+    await run(play + '.focus(); true');
+    await browser.key(page, 'Enter');
+    const playing = 'window.state?.offlineLocal && !window.playbackError && !ubuplayer.paused';
+    await until(playing + ' && ubuplayer.currentTime > 0.6 && decodedFrames() > 5', 'Local decoding');
+    assert.equal(await run('document.getElementById("downloads-dialog-error").textContent'), '');
+    await until('document.getElementById("duration").textContent === "0:16"', 'Movie duration');
+    // A pointer click at the midpoint of this 16-second movie must seek immediately.
+    const beforeSeek = await run('decodedFrames()');
+    await browser.click(page, 'timeline');
+    await until(
+      playing +
+        ` && decodedFrames() > ${beforeSeek + 4} && ubuplayer.currentTime >= 8 && ubuplayer.currentTime < 10
+        && Number(document.getElementById("timeline").value) >= 7.9`,
+      'Seek to 0:08',
+      3500,
+    );
+    assert.equal(await run('document.getElementById("offline-reconnect").hidden'), true);
+    await listen(port);
+    await run('dispatchEvent(new Event("online"))');
+    await until('document.getElementById("offline-reconnect")?.getClientRects().length', 'Reconnect offered');
+    const position = await run('ubuplayer.currentTime');
+    const frames = await run('decodedFrames()');
+    assert.ok(position >= 8, 'Still in the selected scene');
+    await until(
+      playing + ` && ubuplayer.currentTime > ${position + 1} && decodedFrames() > ${frames + 10}`,
+      'Saved movie keeps playing after the server answers',
+      4000,
+    );
+    await browser.click(page, 'offline-reconnect');
+    await until('window.me && window.transport?.ready && !window.state?.offlineLocal', 'Viewer reconnected');
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
 async function main() {
   ensureDevCert();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-smoke-'));
@@ -659,7 +738,13 @@ async function main() {
     },
   };
   const libraryOnly = process.argv.includes('--library-only');
-  if (libraryOnly) {
+  const offline = process.argv.includes('--offline');
+  if (offline)
+    config.downloads = require('../server/downloads/settings').downloadSettings(
+      { enabled: true },
+      { dataDirectory: tmpDir },
+    );
+  if (libraryOnly || offline) {
     const directory = path.join(tmpDir, 'other-films');
     fs.mkdirSync(directory);
     fs.copyFileSync(featureMp4, path.join(directory, 'Second existing title.mp4'));
@@ -716,16 +801,17 @@ async function main() {
   let hostBrowser;
   let viewerBrowser;
   try {
-    if (libraryOnly) {
+    if (libraryOnly || offline) {
       const browsers = (process.argv.find(arg => arg.startsWith('--browsers='))?.slice(11) || 'chrome,firefox').split(
         ',',
       );
       for (const name of browsers) {
         hostBrowser = await playbackBrowser(name);
-        await checkLibraryCompletion(hostBrowser, baseUrl, featureBuf, name);
+        if (offline) await checkOffline(hostBrowser, app, config);
+        else await checkLibraryCompletion(hostBrowser, baseUrl, featureBuf, name);
         await hostBrowser.close();
         hostBrowser = null;
-        console.log(`PASS: library upload completion (${name})`);
+        console.log(`PASS: ${offline ? 'offline movie playback' : 'library upload completion'} (${name})`);
       }
       return;
     }

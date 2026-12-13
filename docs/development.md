@@ -57,6 +57,7 @@ Follow the [lean testing rules](../AGENTS.md#testing). Extend existing meaningfu
 | Node suite | `npm test` |
 | Full pass/fail/skip output | `npm run test:full` |
 | Decoded video/audio baseline | `npm run test:playback` |
+| Download a movie, reopen offline, seek and reconnect in Chrome and Firefox | `node scripts/room-upload-smoke.js --offline` |
 | Two-viewer seek during upload and again after verification | `npm run smoke:uploads -- --arriving-seek` (append `--firefox` for Firefox) |
 | Drop upload speed after seek release and check coordinated recovery | `npm run smoke:uploads -- --rate-drop` (append `--firefox` for Firefox) |
 | Converter with real FFmpeg (CPU, about 30 s) | `npm run test:ffmpeg` |

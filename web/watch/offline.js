@@ -1,4 +1,5 @@
 import { $ } from './page.js';
+import { store } from './store.js';
 
 /* The installable app and offline use (docs/ui-behavior.md, Installable app and offline): the service worker,
  * the header's Install app button, the library's offline line, and the offline shell's start when the server
@@ -51,17 +52,20 @@ export function mount(doc, deps) {
     deps.library.setOffline(state.offline);
   });
 
-  /** Reloads once the server answers again: the page it then sends is the real one. */
+  /** A reload replaces the local player. Let the viewer decide when to leave it. */
   function watchForServer() {
+    const reconnect = $('offline-reconnect');
+    reconnect.addEventListener('click', () => location.reload());
     let checking = false;
     const check = async () => {
       if (checking) return;
       checking = true;
       try {
         const response = await fetch('/api/watch/config', { cache: 'no-store' });
-        if (response.ok) location.reload();
+        if (response.ok && !store.room.state?.offlineLocal) location.reload();
+        else reconnect.hidden = !response.ok;
       } catch {
-        /* Still unreachable. */
+        reconnect.hidden = true;
       } finally {
         checking = false;
       }
@@ -91,6 +95,8 @@ export function mount(doc, deps) {
     $('create').hidden = true;
     $('empty-title').textContent = 'Rooms need a connection';
     $('empty-hint').textContent = '';
+    // Startup locks the panels until sign-in. Only saved Media is usable in this shell.
+    $('library-panel').inert = false;
     $('library-panel').hidden = false;
     await deps.downloads?.init?.();
     await deps.library.setCatalog(owner.account);

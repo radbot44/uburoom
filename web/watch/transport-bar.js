@@ -480,6 +480,8 @@ export function mount(host, deps) {
     let value;
     if (store.player.seekDragging) {
       value = Number(timeline.value);
+    } else if (store.room.state?.offlineLocal) {
+      value = deps.activePlayer.currentTime();
     } else if (store.room.seekPendingValue !== undefined) {
       if (deps.time.mono() < store.room.seekPendingUntil) {
         value = store.room.seekPendingValue;

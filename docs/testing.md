@@ -4,6 +4,10 @@
 
 ---
 
+### Offline movie playback, December 13, 2026
+
+**B, isolated Windows fixture on the working tree based on `0c655c7`.** Chrome and Firefox saved a 16-second MP4 through the download dialog in browser storage. With the localhost listener stopped, a fresh page opened Downloads and played the movie. Clicking the timeline sought to 0:08. After the listener returned, frames and playback time continued advancing until the viewer chose Reconnect and the signed-in connection opened. This covers a fresh page in the same browser profile. Installed apps and user-selected folders remain untested here.
+
 ### Storage and upgrade checks, December 12, 2026
 
 **B, isolated Windows fixtures.** On the working tree based on `abe8915`, `npm run check` passed 844 tests on rerun. The first run timed out waiting for the standalone launcher. The fixture now waits for a second ready event and requests clean shutdown before reopening the same database. The additional operator storage test passed separately with `node --test --test-name-pattern="storage preview respects" tests/downloads.test.js`. `npm run test:ffmpeg` passed 19 tests. Doctor with an isolated uploads and downloads configuration passed 21 checks with warnings for localhost and the missing first-run key.

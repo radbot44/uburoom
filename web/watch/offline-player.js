@@ -12,14 +12,12 @@ import { store } from './store.js';
  * @param {any} deps
  */
 export function mount(doc, deps) {
-  let tickTimer;
+  let cancelTick;
   let mediaVersion = 0;
 
   function stopTick() {
-    if (tickTimer) {
-      deps.time.clearInterval(tickTimer);
-      tickTimer = undefined;
-    }
+    cancelTick?.();
+    cancelTick = undefined;
   }
 
   function currentPlayer() {
@@ -36,14 +34,10 @@ export function mount(doc, deps) {
     if (dur > 0) state.state.duration = dur;
     state.state.paused = Boolean(ubu.paused);
     const tl = $('timeline');
-    if (tl && !tl.matches(':active')) {
-      tl.max = String(dur || 0);
-      tl.value = String(pos || 0);
-    }
-    const timeEl = $('time');
-    if (timeEl && typeof deps.clock === 'function') {
-      timeEl.textContent = deps.clock(pos) + ' / ' + deps.clock(dur);
-    }
+    if (tl && Number(tl.max) !== dur) tl.max = String(dur || 0);
+    const duration = $('duration');
+    const label = deps.clock(dur);
+    if (duration && duration.textContent !== label) duration.textContent = label;
     deps.renderTransport?.();
   }
 
@@ -222,7 +216,7 @@ export function mount(doc, deps) {
       deps.renderTransport?.();
     }
 
-    tickTimer = deps.time.setInterval(updateTimeline, 250);
+    cancelTick = deps.every(250, updateTimeline);
     updateTimeline();
     $('stage')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }
@@ -251,7 +245,7 @@ export function mount(doc, deps) {
         state.state.paused = true;
       }
     } else if (action === 'media.seek.absolute') {
-      const target = Math.max(0, Math.min(state.state.duration || 0, Number(args.position) || 0));
+      const target = Math.max(0, Math.min(state.state.duration || 0, Number(args.seconds) || 0));
       ubu.currentTime = target;
       state.state.position = target;
     } else if (action === 'media.seek.relative') {
