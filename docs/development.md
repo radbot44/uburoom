@@ -57,6 +57,8 @@ Follow the [lean testing rules](../AGENTS.md#testing). Extend existing meaningfu
 | Node suite | `npm test` |
 | Full pass/fail/skip output | `npm run test:full` |
 | Decoded video/audio baseline | `npm run test:playback` |
+| Two-viewer seek during upload and again after verification | `npm run smoke:uploads -- --arriving-seek` (append `--firefox` for Firefox) |
+| Drop upload speed after seek release and check coordinated recovery | `npm run smoke:uploads -- --rate-drop` (append `--firefox` for Firefox) |
 | Converter with real FFmpeg (CPU, about 30 s) | `npm run test:ffmpeg` |
 | UI smoke before a deploy (Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
 | Room lifecycle/permissions and queue controls | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |

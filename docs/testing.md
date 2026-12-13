@@ -53,6 +53,23 @@ The same server with conversion off is refused by `normalizeConfig`, the config 
 
 ## Seeking into an arriving upload
 
+**B, December 13, Windows, `0b9d152` before and after the ingest change.** Three paired runs per browser per revision, using `npm run smoke:uploads -- --arriving-seek` and the same command with `--firefox`. Recreated the 40 s fast-start MP4 with the upload harness (640×360, 24 fps, H.264 at 1 Mbps, 48-frame GOP, AAC at 96 kbps). The fixture server paced writes at 1.7× the file's average bitrate. Two viewers sought to 0:30 across a gap, resumed together, and repeated the seek from near the start after the skipped bytes filled in and the same upload verified.
+
+Median seconds from the seek command. The streaming viewer's video frame callbacks distinguish the 0:30 frame from the next advancing frame during playback. The server recorded byte coverage and readiness on writes and sampled the hold every 10 ms.
+
+| Browser | Upload rule | Target bytes | Target frame | Enough buffered | Hold released | Moving | Verified frame | Verified moving |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chrome | Before | 1.11 | 1.11 | 5.69 | 6.18 | 8.02 | 0.09 | 1.76 |
+| Chrome | After | 1.17 | 1.20 | 2.88 | 3.18 | 5.03 | 0.09 | 1.76 |
+| Firefox | Before | 0.59 | 0.68 | 5.16 | 5.68 | 7.48 | 0.06 | 1.75 |
+| Firefox | After | 1.03 | 1.11 | 2.78 | 3.14 | 4.94 | 0.05 | 1.76 |
+
+The old delay reproduced for motion. Both browsers presented the target while paused. After the target bytes arrived, building the buffer took about 4.6 s before and 1.7–1.8 s after. The room reviewed progress within another 0.3–0.7 s. The shared 1.75 s start lead still applies after release and on verified seeks. Verified seeks had no ingest hold.
+
+For a steerable upload beyond a gap, readiness now requires the existing three-second lead on disk and a conservative rate sufficient for the remaining media. The prefix and sequential downloads keep the eight-second minimum. All 25 tests in `node --test tests/room-uploads.test.js` passed, including a slower writer that must keep waiting. These are isolated headless checks. Real-network and human acceptance remain open.
+
+**Rate drop after release (B).** Three runs each in Chrome and Firefox with `--rate-drop`. On release at 0:30 the upload fell from 1.7× to 0.25×. Both players stopped once at 32.81–33.53 s and stayed paused for six more seconds at the low rate, even as the buffer grew past three seconds. Once the rate returned to 1.7×, both resumed together and played through 0:39 without another hold. Sampling player state every 50 ms showed at most 80 ms between resumes. All six uploads verified. The final two runs per browser also asserted decoded frame growth after recovery.
+
 **A/B, December 7, Windows, `03efa12` plus uncommitted changes.** `npm test` passed 811 tests with no failures. The new and changed tests in `tests/room-uploads.test.js` cover stretch start bytes from MP4 sync samples and Matroska cues, block-aligned stretches, per-stretch readiness, and the order bytes are asked for. They also check that trailing-index MP4, fast-start MP4 and MKV room uploads seek into a gap, hold there, ask the uploader for that part, release through the readiness gate, then fill the skipped part. `npm run typecheck` and `npm run lint` passed. `npm run smoke:uploads` passed in Chrome.
 
 A one-off script (not committed) seeked a two-viewer room to 0:30 of a 40 s fast-start MP4 arriving at about 1.7× its bitrate. It ran headless in Chrome and in Firefox. Results:

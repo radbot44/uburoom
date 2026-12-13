@@ -1,5 +1,7 @@
 /* Two-viewer Chrome E2E verification for host-only room file uploads using synthetic media.
  * Usage: node scripts/room-upload-smoke.js
+ * Paired 0:30 seeks only: node scripts/room-upload-smoke.js --arriving-seek [--firefox]
+ * Slow the upload immediately after release: node scripts/room-upload-smoke.js --rate-drop [--firefox]
  * Saved library checks only: node scripts/room-upload-smoke.js --library-only [--capture-uploads]
  *
  * Covers:
@@ -42,7 +44,7 @@ function ensureDevCert() {
   }
 }
 
-function makeSyntheticMp4(ffmpeg, file, durationSec, bitrate) {
+function makeSyntheticMp4(ffmpeg, file, durationSec, bitrate, extra = []) {
   execFileSync(
     ffmpeg,
     [
@@ -62,6 +64,7 @@ function makeSyntheticMp4(ffmpeg, file, durationSec, bitrate) {
       'libx264',
       '-preset',
       'ultrafast',
+      ...extra,
       '-pix_fmt',
       'yuv420p',
       '-b:v',
@@ -446,6 +449,166 @@ async function waitForPartWithFullChunk(uploadDir, minBytes, timeoutMs = 15000) 
   throw new Error(`Timed out waiting for .part file >= ${minBytes} bytes`);
 }
 
+async function checkArrivingSeek(app, roomId, host, hp, viewer, vp, bytes, pace) {
+  const room = app.watch.rooms.get(roomId);
+  const run = script => host.evaluate(hp, script);
+  await run('document.getElementById("queue-upload-open").click()');
+  await host.until(hp, 'document.getElementById("room-uploads-dialog").open', 'upload dialog');
+  await selectFileInUploadDialog(host, hp, 'arriving.mp4', bytes);
+  const play = 'document.querySelector(\'#room-upload-list button[data-action="play"]:enabled\')';
+  await host.until(hp, '!!' + play, 'playable upload', 30000);
+  await run(play + '.click()');
+  const playing = ' !surface.paused() && !window.playbackError && decodedFrames() > 0 && surface.currentTime()';
+  const together = async at => {
+    const condition = playing + ' > ' + at + ' && surface.currentTime() < ' + (at + 5);
+    await Promise.all([
+      host.until(hp, condition, 'host playing', 20000),
+      viewer.until(vp, condition, 'viewer playing', 20000),
+    ]);
+    const [a, b] = await Promise.all([run('surface.currentTime()'), viewer.evaluate(vp, 'surface.currentTime()')]);
+    assert.ok(Math.abs(a - b) < 1, 'viewer times ' + [a, b]);
+  };
+  await together(1);
+  assert.notEqual(await viewer.evaluate(vp, 'state.format'), 'local');
+  const ingest = room.media.ingest;
+  assert.ok(ingest?.live && ingest.stretchStart(30) > ingest.file.coveredEnd(0), 'seek must cross a gap');
+  const seek = seconds => run(`execute({action:'media.seek.absolute',args:{seconds:${seconds}}}).then(()=>true)`);
+  if (pace.drop) {
+    const both = fn => Promise.all([fn(host, hp), fn(viewer, vp)]);
+    const holds = [];
+    let held = false;
+    // Observe actual player transitions independently of the server's hold flag.
+    await both((browser, page) =>
+      browser.evaluate(
+        page,
+        `(() => {
+          window.transitions = [];
+          window.monitor = setInterval(() => {
+            const time = surface.currentTime();
+            if (time < 30.25 || time >= 39.5) return;
+            const paused = surface.paused();
+            if (paused !== transitions.at(-1)?.paused)
+              transitions.push({paused, time, at: Date.now(), frames: decodedFrames()});
+          }, 50);
+        })()`,
+      ),
+    );
+    const timer = setInterval(() => {
+      if (!!room.ingestHold === held) return;
+      held = !!room.ingestHold;
+      holds.push({ held, position: room.position });
+      if (holds.length === 2) pace.multiplier = 0.25;
+    }, 10);
+    try {
+      await seek(30);
+      await both((browser, page) =>
+        browser.until(
+          page,
+          'state.ingest?.holding && surface.paused() && transitions.length >= 2',
+          'both players stopped at the new frontier',
+          20000,
+        ),
+      );
+      const position = room.position;
+      assert.ok(position > 30 && position < 38);
+      // Stay slow for multiple rate samples, even after the three-second lead rebuilds.
+      await pause(6000);
+      assert.ok(room.ingestHold && room.position === position, 'one uninterrupted hold');
+      assert.ok(ingest.playableUntil(position) >= position + 3 && ingest.waitSeconds(position) > 0);
+      pace.multiplier = 1.7;
+      await together(position + 0.5);
+      await together(39);
+      await both(async (browser, page) => {
+        assert.ok(
+          await browser.evaluate(page, 'decodedFrames() > transitions[2]?.frames + 24'),
+          'decoded at least another second after recovery',
+        );
+      });
+      const traces = await both(async (browser, page) =>
+        JSON.parse(await browser.evaluate(page, 'clearInterval(monitor); JSON.stringify(transitions)')),
+      );
+      console.log('Room holds', holds, 'player transitions', traces);
+      assert.deepEqual(
+        holds.map(h => h.held),
+        [true, false, true, false],
+      );
+      for (const trace of traces) {
+        assert.deepEqual(
+          trace.map(t => t.paused),
+          [false, true, false],
+        );
+        assert.ok(Math.abs(trace[1].time - position) < 0.5 && Math.abs(trace[2].time - position) < 0.5);
+        assert.ok(trace[1].frames > trace[0].frames, 'decoded before the second hold');
+      }
+      for (let i = 0; i < 3; i++) assert.ok(Math.abs(traces[0][i].at - traces[1][i].at) < 500);
+      await viewer.until(vp, '!state.ingest', 'upload verified', 40000);
+      assert.ok(ingest.complete);
+      assert.equal(app.roomUploads.list(roomId).uploads.length, 1);
+      assert.equal(room.viewers.size, 2);
+      return;
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  for (const arriving of [true, false]) {
+    if (!arriving) {
+      await viewer.until(vp, '!state.ingest', 'upload verified', 40000);
+      assert.ok(ingest.complete);
+      assert.equal(app.roomUploads.list(roomId).uploads.length, 1);
+      await seek(0);
+      await together(1);
+    }
+    // A paused frame can reach the compositor well before the room starts moving again.
+    await viewer.evaluate(
+      vp,
+      `(() => {
+      window.targetFrame = null;
+      window.movingFrame = null;
+      video.requestVideoFrameCallback(function frame(now, meta) {
+        if (meta.mediaTime >= 29.96) window.targetFrame ??= {at: Date.now(), time: meta.mediaTime};
+        if (window.targetFrame && meta.mediaTime > targetFrame.time && !video.paused) window.movingFrame = Date.now();
+        else video.requestVideoFrameCallback(frame);
+      });
+    })()`,
+    );
+    // Both browser processes and the server share this machine's wall clock.
+    const marks = arriving ? {} : { first: 0, target: 0, ready: 0 };
+    const start = Date.now();
+    const stop = ingest.file.subscribe(() => {
+      const ms = Date.now() - start;
+      if (ingest.stretchEnd(30) > ingest.stretchStart(30)) marks.first ??= ms;
+      if (ingest.playableUntil(30) > 30) marks.target ??= ms;
+      if (ingest.canPlayFrom(30)) marks.ready ??= ms;
+    });
+    const timer = setInterval(() => {
+      const ms = Date.now() - start;
+      if (room.ingestHold) marks.hold ??= ms;
+      if (marks.hold !== undefined && !room.ingestHold) marks.release ??= ms;
+      if (room.position >= 29.9 && !room.initialGate && !room.state.paused) marks.gateOpen ??= ms;
+    }, 10);
+    try {
+      await seek(30);
+      await viewer.until(vp, '!!window.movingFrame', 'streamed frames advancing at 0:30', 20000);
+      const frame = JSON.parse(await viewer.evaluate(vp, 'JSON.stringify({...targetFrame,movingFrame})'));
+      marks.frame = frame.at - start;
+      marks.moving = frame.movingFrame - start;
+      await together(31);
+      console.log(arriving ? 'Arriving' : 'Verified', 'ms from seek', JSON.stringify(marks), 'frame PTS', frame.time);
+      assert.ok(Math.abs(frame.time - 30) < 0.05, 'presented the target frame');
+      assert.ok(marks.gateOpen <= marks.moving, 'shared gate opened before playback advanced');
+      assert.equal(room.viewers.size, 2);
+      assert.equal(marks.release !== undefined, arriving);
+      if (arriving) {
+        assert.ok(marks.first <= marks.target && marks.target <= marks.ready && marks.ready <= marks.release);
+        assert.ok(ingest.live && ingest.file.ranges.length > 1, 'resumed before backfill');
+      }
+    } finally {
+      clearInterval(timer);
+      stop();
+    }
+  }
+}
+
 async function main() {
   ensureDevCert();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-smoke-'));
@@ -457,18 +620,20 @@ async function main() {
   const featureMp4 = path.join(tmpDir, 'synthetic-feature.mp4');
   const multiChunkMp4 = path.join(tmpDir, 'multi-chunk.mp4');
   console.log('[1/10] Generating synthetic media...');
-  makeSyntheticMp4(ffmpeg, featureMp4, 16, '500k');
-  makeSyntheticMp4(ffmpeg, multiChunkMp4, 8, '4M');
+  const pace = { drop: process.argv.includes('--rate-drop'), multiplier: 1.7 };
+  const arriving = pace.drop || process.argv.includes('--arriving-seek');
+  if (arriving) makeSyntheticMp4(ffmpeg, featureMp4, 40, '1M', ['-g', '48']);
+  else makeSyntheticMp4(ffmpeg, featureMp4, 16, '500k');
+  if (!arriving) makeSyntheticMp4(ffmpeg, multiChunkMp4, 8, '4M');
   const featureBuf = fs.readFileSync(featureMp4);
-  const multiChunkBuf = fs.readFileSync(multiChunkMp4);
-  assert.ok(multiChunkBuf.length >= CHUNK_BYTES * 6, 'multi-chunk fixture must span several chunks');
+  const multiChunkBuf = arriving ? null : fs.readFileSync(multiChunkMp4);
+  if (!arriving) assert.ok(multiChunkBuf.length >= CHUNK_BYTES * 6, 'multi-chunk fixture must span several chunks');
   // Tight quota: holds multiChunkBuf (~3.9 MB) OR featureBuf (~1.1 MB), never both simultaneously.
-  const maxTotalBytes = Math.max(
-    multiChunkBuf.length + 256 * 1024,
-    Math.floor(multiChunkBuf.length + featureBuf.length * 0.5),
-  );
+  const maxTotalBytes = arriving
+    ? featureBuf.length
+    : Math.max(multiChunkBuf.length + 256 * 1024, Math.floor(multiChunkBuf.length + featureBuf.length * 0.5));
   console.log(
-    `  feature=${featureBuf.length} bytes, multiChunk=${multiChunkBuf.length} bytes, quota=${maxTotalBytes} bytes`,
+    `  feature=${featureBuf.length} bytes, multiChunk=${multiChunkBuf?.length ?? 0} bytes, quota=${maxTotalBytes} bytes`,
   );
 
   const cert = fs.readFileSync(certFile);
@@ -487,9 +652,9 @@ async function main() {
       maxFileBytes: maxTotalBytes,
       maxTotalBytes,
       expireHours: 24,
-      chunkBytes: CHUNK_BYTES,
+      chunkBytes: arriving ? undefined : CHUNK_BYTES,
       // Short idle timeout for smoke verification so abandoned partial cleanup completes within seconds.
-      idlePartialMs: 1200,
+      idlePartialMs: arriving ? undefined : 1200,
       directory: uploadDir,
     },
   };
@@ -520,6 +685,25 @@ async function main() {
   const origWriteChunk = app.roomUploads.writeChunk.bind(app.roomUploads);
   let chunkDelayMs = 45;
   app.roomUploads.writeChunk = async (...args) => {
+    if (arriving) {
+      const req = args[4];
+      const rate = featureBuf.length / 40;
+      args[4] = {
+        headers: req.headers,
+        async *[Symbol.asyncIterator]() {
+          let due = Date.now();
+          for await (const piece of req) {
+            for (let i = 0; i < piece.length; i += 16384) {
+              const part = piece.subarray(i, i + 16384);
+              due += (part.length * 1000) / (rate * pace.multiplier);
+              await pause(due - Date.now());
+              yield part;
+            }
+          }
+        },
+      };
+      return origWriteChunk(...args);
+    }
     if (chunkDelayMs > 0) await pause(chunkDelayMs);
     return origWriteChunk(...args);
   };
@@ -545,15 +729,16 @@ async function main() {
       }
       return;
     }
-    hostBrowser = await playbackBrowser('chrome');
-    viewerBrowser = await playbackBrowser('chrome');
+    const browserName = arriving && process.argv.includes('--firefox') ? 'firefox' : 'chrome';
+    hostBrowser = await playbackBrowser(browserName);
+    viewerBrowser = await playbackBrowser(browserName);
 
     let hostPage = await hostBrowser.page(baseUrl + '/');
     const viewerPage = await viewerBrowser.page(baseUrl + '/');
     await hostBrowser.viewport(hostPage, 1280, 900);
     await viewerBrowser.viewport(viewerPage, 1280, 900);
 
-    console.log('[3/10] Signing in Host and Viewer in two separate Chrome instances...');
+    console.log(`[3/10] Signing in Host and Viewer in two separate ${browserName} instances...`);
     await loginInPage(hostBrowser, hostPage, 'host');
     await loginInPage(viewerBrowser, viewerPage, 'guest');
 
@@ -586,6 +771,10 @@ async function main() {
     );
     await hostBrowser.until(hostPage, 'window.state && window.state.viewers === 2', '2 viewers in Room A');
     console.log(`  Both viewers joined Room A (${roomA})`);
+    if (arriving) {
+      await checkArrivingSeek(app, roomA, hostBrowser, hostPage, viewerBrowser, viewerPage, featureBuf, pace);
+      return;
+    }
 
     // 1. Host-only UI visibility.
     const hostButtons = JSON.parse(

@@ -194,11 +194,18 @@ class IngestTracker {
     return any ? wait : 0;
   }
 
+  // A redirected upload already has a measured rate. For a stretch beyond a gap,
+  // require the playback lead on disk and let waitSeconds check the entire remainder.
+  // Keep the larger startup buffer for the prefix and for sequential senders.
+  readyThrough(position) {
+    const redirected = this.steerable && this.stretchStart(position) > this.file.coveredEnd(0);
+    return Math.min(this.duration, position + (redirected ? LEAD_SECONDS : READY_SECONDS));
+  }
+
   /** Whether playback from `position` can start now and keep ahead of the arriving bytes. */
   canPlayFrom(position = 0) {
     if (!this.live) return !this.file.error;
-    const need = Math.min(this.duration, position + READY_SECONDS);
-    return this.playableUntil(position) >= need && this.waitSeconds(position) === 0;
+    return this.playableUntil(position) >= this.readyThrough(position) && this.waitSeconds(position) === 0;
   }
 
   /**
@@ -210,7 +217,7 @@ class IngestTracker {
     const end = this.stretchEnd(position);
     const rate = this.feeding(end) ? this.effectiveByteRate() : 0;
     if (!rate) return Infinity;
-    const need = Math.min(this.duration, position + READY_SECONDS);
+    const need = this.readyThrough(position);
     const bytes = this.file.missingBytesBetween(end, this.index.bytesFor(need));
     return Math.max(this.waitSeconds(position), bytes / rate);
   }

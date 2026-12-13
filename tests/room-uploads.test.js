@@ -1759,6 +1759,10 @@ test('progressive ingest: a stretch in the middle plays from its own seek point 
   assert.equal(tracker.nextSpan()?.[0], file.coveredEnd(0), 'with no room waiting the writer goes on in order');
 
   tracker.want('room', 15);
+  // The same writes at half the speed must still wait, even with the lead on disk.
+  const slow = new IngestTracker({ file, index, now: () => now * 2, steerable: true });
+  t.after(() => slow.close());
+  slow.want('room', 15);
   const from = tracker.stretchStart(15);
   // Browsers read whole 32 KiB blocks: the stretch starts at the block boundary before the seek point.
   assert.ok(from % 65536 === 0 && from <= index.startFor(15) && index.startFor(15) - from < 65536);
@@ -1776,8 +1780,12 @@ test('progressive ingest: a stretch in the middle plays from its own seek point 
   const { ranges, growing } = tracker.horizon();
   assert.equal(ranges.length, 2, JSON.stringify(ranges));
   assert.ok(Math.abs(ranges[1][0] - 14) < 0.2 && growing === 1, JSON.stringify(ranges));
-  assert.equal(tracker.canPlayFrom(15), false, 'eight seconds are not here yet');
-  assert.ok(Number.isFinite(tracker.readySeconds(15)), 'the writer is filling this stretch');
+  assert.ok(tracker.playableUntil(15) < 23, 'less than the startup buffer');
+  assert.equal(tracker.canPlayFrom(15), true, 'enough lead and the upload can keep up');
+  assert.equal(tracker.readySeconds(15), 0);
+  assert.equal(tracker.canPlayFrom(18), false, 'less than three seconds of lead');
+  assert.equal(slow.canPlayFrom(15), false);
+  assert.ok(slow.readySeconds(15) > 0 && Number.isFinite(slow.readySeconds(15)));
   assert.equal(tracker.readySeconds(2), Infinity, 'nor the start, while the writer is elsewhere');
   assert.equal(tracker.nextSpan()?.[0], file.coveredEnd(from), 'the stretch keeps growing');
 
