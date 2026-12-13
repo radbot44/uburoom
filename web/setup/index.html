@@ -454,24 +454,11 @@
           </div>
           <div id="network-internet" class="setup-gap" hidden>
             <div class="setup-field">
-              <label for="setup-public-url">Public HTTPS address</label>
-              <input
-                id="setup-public-url"
-                class="setup-text-input"
-                type="url"
-                placeholder="https://watch.example.com"
-                autocomplete="off"
-              />
-              <span class="hint">The HTTPS origin people open in their browser (no path).</span>
-            </div>
-            <div class="setup-field setup-gap">
               <span class="setup-label">How it connects</span>
               <div class="button-group watch-segmented" role="group" aria-label="Remote access route" id="setup-route">
-                <button class="group-button" type="button" data-route="cloudflare" aria-pressed="true">
+                <button class="group-button" type="button" data-route="tailscale" aria-pressed="true">Tailscale</button>
+                <button class="group-button" type="button" data-route="cloudflare" aria-pressed="false">
                   Cloudflare Tunnel
-                </button>
-                <button class="group-button" type="button" data-route="tailscale" aria-pressed="false">
-                  Tailscale
                 </button>
                 <button class="group-button" type="button" data-route="caddy" aria-pressed="false">
                   Caddy / proxy
@@ -492,16 +479,38 @@
             <div class="setup-panel setup-gap" id="network-tailscale-panel" hidden>
               <p class="setup-flush" id="tailscale-status" role="status"></p>
               <p class="hint setup-gap" id="tailscale-detail" hidden></p>
+              <p class="hint setup-gap" id="tailscale-download-row" hidden>
+                <a
+                  id="tailscale-download-link"
+                  class="setup-link"
+                  href="https://tailscale.com/download"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Download Tailscale</a
+                >, sign in on this computer, then return here or click Recheck.
+              </p>
+              <p class="hint setup-gap" id="tailscale-dns-link-row" hidden>
+                Open
+                <a
+                  id="tailscale-dns-link"
+                  class="setup-link"
+                  href="https://login.tailscale.com/admin/dns"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Tailscale DNS settings</a
+                >
+                to enable MagicDNS and HTTPS certificates, then return here or click Recheck.
+              </p>
               <p class="hint setup-gap" id="tailscale-enable-link-row" hidden>
-                Enable Funnel for your tailnet in the
+                Open the
                 <a
                   id="tailscale-enable-link"
                   class="setup-link"
                   href="https://login.tailscale.com/"
                   target="_blank"
                   rel="noopener noreferrer"
-                  >Tailscale admin console</a
-                >, then try again.
+                  >Tailscale Funnel approval page</a
+                >, allow Funnel, then click Enable Tailscale Funnel on this port.
               </p>
               <p class="hint setup-gap" id="tailscale-command-row" hidden>
                 Run in a terminal: <code id="tailscale-command"></code>
@@ -512,6 +521,17 @@
                 </button>
                 <button id="tailscale-refresh" class="quiet" type="button">Recheck</button>
               </div>
+            </div>
+            <div class="setup-field setup-gap">
+              <label for="setup-public-url">Public HTTPS address</label>
+              <input
+                id="setup-public-url"
+                class="setup-text-input"
+                type="url"
+                placeholder="https://media.tail1234.ts.net"
+                autocomplete="off"
+              />
+              <span class="hint">The HTTPS origin people open in their browser (no path).</span>
             </div>
             <div class="setup-field setup-gap" id="network-proxies-field">
               <label for="setup-trusted-proxies">Trusted proxy addresses</label>
@@ -536,7 +556,7 @@
             </p>
           </div>
           <p class="hint setup-gap" id="network-remote-guide">
-            Need help configuring Cloudflare Tunnel, Tailscale, or Caddy? See
+            Need help configuring Tailscale, Cloudflare Tunnel, or Caddy? See
             <code>docs/remote-access.md</code> in the uburoom folder.
           </p>
           <p class="setup-error" role="alert" hidden><span data-icon="alert-triangle"></span><span></span></p>

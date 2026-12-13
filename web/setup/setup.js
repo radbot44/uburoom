@@ -1625,18 +1625,30 @@ $('access-next').addEventListener('click', () =>
 
 let networkView,
   where = 'computer',
-  remoteRoute = 'cloudflare',
+  remoteRoute = 'tailscale',
   tailscaleStatus = null,
   tailscaleProbeSeq = 0,
   tailscaleFunnelResult = null,
-  tailscaleAutoFilled = '';
+  tailscaleAutoFilled = '',
+  tailscaleEnabling = false;
 const ROUTE_HINTS = {
-  cloudflare: 'Uses http-proxy mode with cf-connecting-ip. Point your Cloudflare Tunnel at HTTP on this port.',
   tailscale:
-    'Uses http-proxy mode with x-forwarded-for. Use Tailscale Funnel to share with friends over the internet (no Tailscale needed on their device), or Tailscale Serve for your tailnet only.',
+    'Free, no domain or router changes needed. Friends open your room link in any browser—no Tailscale needed on their device.',
+  cloudflare: 'Uses http-proxy mode with cf-connecting-ip. Point your Cloudflare Tunnel at HTTP on this port.',
   caddy: 'Uses http-proxy mode with x-forwarded-for. Point Caddy or nginx at HTTP on this port.',
   https: 'uburoom serves HTTPS itself with its own certificate and can also accept direct LAN connections.',
 };
+function sameTailscaleStatus(a, b) {
+  return (
+    Boolean(a && typeof a === 'object' && b && typeof b === 'object') &&
+    a.installed === b.installed &&
+    a.loggedIn === b.loggedIn &&
+    a.dnsName === b.dnsName &&
+    a.funnelEnabled === b.funnelEnabled &&
+    a.funnelActive === b.funnelActive &&
+    a.funnelPort === b.funnelPort
+  );
+}
 function currentNetworkPort() {
   const raw = $('setup-port').value.trim();
   return /^\d{1,5}$/.test(raw) ? raw : String(networkView?.port ?? 5756);
@@ -1659,6 +1671,8 @@ function renderTailscalePanel(port) {
   if (!visible) return;
   const statusEl = $('tailscale-status');
   const detailEl = $('tailscale-detail');
+  const downloadRow = $('tailscale-download-row');
+  const dnsLinkRow = $('tailscale-dns-link-row');
   const linkRow = $('tailscale-enable-link-row');
   const linkEl = $('tailscale-enable-link');
   const cmdRow = $('tailscale-command-row');
@@ -1668,6 +1682,8 @@ function renderTailscalePanel(port) {
   const numericPort = Number(port);
   const command = tailscaleFunnelResult?.command || `tailscale funnel --bg ${port}`;
   cmdEl.textContent = command;
+  downloadRow.hidden = true;
+  dnsLinkRow.hidden = true;
   linkRow.hidden = true;
   if (tailscaleStatus === 'loading' || tailscaleStatus === null) {
     statusEl.textContent = 'Checking Tailscale on this computer…';
@@ -1680,6 +1696,15 @@ function renderTailscalePanel(port) {
   refreshButton.disabled = false;
   const ts = tailscaleStatus;
   if (tailscaleFunnelResult && !tailscaleFunnelResult.ok) {
+    if (tailscaleFunnelResult.needsApproval && tailscaleFunnelResult.enableUrl) {
+      statusEl.textContent = 'Allow Tailscale Funnel for your tailnet.';
+      detailEl.hidden = true;
+      linkEl.href = tailscaleFunnelResult.enableUrl;
+      linkRow.hidden = false;
+      cmdRow.hidden = Boolean(!networkView?.published);
+      enableButton.hidden = !(ts.installed && ts.loggedIn && ts.dnsName && !networkView?.published);
+      return;
+    }
     statusEl.textContent = 'Could not enable Tailscale Funnel automatically.';
     detailEl.textContent = tailscaleFunnelResult.error || 'Run the command below in a terminal instead.';
     detailEl.hidden = false;
@@ -1692,27 +1717,31 @@ function renderTailscalePanel(port) {
     return;
   }
   if (!ts.installed) {
-    statusEl.textContent = 'Tailscale was not detected on this computer.';
-    detailEl.textContent =
-      'Install Tailscale and sign in to auto-fill your https://*.ts.net address, or enter your Tailscale HTTPS address above.';
+    statusEl.textContent = networkView?.published
+      ? 'Install Tailscale on the Docker host to share over HTTPS without a custom domain.'
+      : 'Tailscale was not detected on this computer.';
+    detailEl.textContent = networkView?.published
+      ? 'Run Tailscale on the Docker host and enter your https://*.ts.net address below.'
+      : 'Install Tailscale and sign in to fill in your https://*.ts.net address automatically.';
     detailEl.hidden = false;
-    cmdRow.hidden = false;
+    downloadRow.hidden = Boolean(networkView?.published);
+    cmdRow.hidden = !networkView?.published;
     enableButton.hidden = true;
     return;
   }
   if (!ts.loggedIn) {
     statusEl.textContent = 'Tailscale is installed, but not signed in.';
-    detailEl.textContent = 'Sign in to Tailscale on this computer, then click Recheck to detect your HTTPS address.';
+    detailEl.textContent = 'Open Tailscale on this computer and sign in, then return here or click Recheck.';
     detailEl.hidden = false;
-    cmdRow.hidden = false;
+    cmdRow.hidden = true;
     enableButton.hidden = true;
     return;
   }
   if (!ts.dnsName) {
-    statusEl.textContent = 'Tailscale is running, but MagicDNS / HTTPS is not enabled yet.';
-    detailEl.textContent = 'Enable MagicDNS and HTTPS certificates in the Tailscale admin console, then click Recheck.';
-    detailEl.hidden = false;
-    cmdRow.hidden = false;
+    statusEl.textContent = 'Tailscale is running, but MagicDNS and HTTPS are not enabled yet.';
+    detailEl.hidden = true;
+    dnsLinkRow.hidden = false;
+    cmdRow.hidden = true;
     enableButton.hidden = true;
     return;
   }
@@ -1728,7 +1757,7 @@ function renderTailscalePanel(port) {
     statusEl.textContent = `Tailscale detected (${ts.dnsName}). Funnel currently points to port ${ts.funnelPort}.`;
     detailEl.textContent = `Enable Funnel on port ${port} below, or run the command in a terminal.`;
     detailEl.hidden = false;
-    cmdRow.hidden = false;
+    cmdRow.hidden = Boolean(networkView?.published);
     enableButton.hidden = !!networkView?.published;
     return;
   }
@@ -1741,27 +1770,32 @@ function renderTailscalePanel(port) {
     enableButton.hidden = !!networkView?.published;
     return;
   }
-  statusEl.textContent = `Tailscale detected: ${ts.dnsName}`;
-  detailEl.textContent = ts.funnelEnabled
-    ? 'Funnel is available. Click below to publish this port over HTTPS, or run tailscale serve for your tailnet only.'
-    : 'Click below to enable Tailscale Funnel for friends over the internet, or use tailscale serve for your tailnet only.';
+  statusEl.textContent = `Tailscale ready: ${ts.dnsName}`;
+  detailEl.textContent = networkView?.published
+    ? 'Publish this port on the Docker host with Tailscale Funnel (or Tailscale Serve for your tailnet only).'
+    : ts.funnelEnabled
+      ? 'Click below to turn on Tailscale Funnel for friends over the internet (or run tailscale serve for your tailnet only).'
+      : 'Click below to enable Tailscale Funnel for friends over the internet.';
   detailEl.hidden = false;
-  cmdRow.hidden = !!networkView?.published ? false : true;
+  cmdRow.hidden = !networkView?.published;
   enableButton.hidden = !!networkView?.published;
 }
-async function refreshTailscale() {
+async function refreshTailscale({ quiet = false } = {}) {
   const mine = ++tailscaleProbeSeq;
-  tailscaleStatus = 'loading';
-  tailscaleFunnelResult = null;
-  if (networkView) renderWhere();
+  const previousStatus = tailscaleStatus;
+  if (!quiet) {
+    tailscaleStatus = 'loading';
+    tailscaleFunnelResult = null;
+    if (networkView) renderWhere();
+  }
+  let nextStatus;
   try {
     const result = await api('/setup/api/network/tailscale');
     if (mine !== tailscaleProbeSeq) return;
-    tailscaleStatus = result;
-    applyTailscaleAutofill();
+    nextStatus = result;
   } catch (error) {
     if (error instanceof SessionEnded || mine !== tailscaleProbeSeq) return;
-    tailscaleStatus = {
+    nextStatus = {
       installed: false,
       loggedIn: false,
       dnsName: '',
@@ -1770,6 +1804,12 @@ async function refreshTailscale() {
       funnelPort: null,
     };
   }
+  if (quiet && sameTailscaleStatus(previousStatus, nextStatus)) return;
+  tailscaleStatus = nextStatus;
+  if (quiet && tailscaleFunnelResult?.needsApproval && (nextStatus.funnelEnabled || nextStatus.funnelActive)) {
+    tailscaleFunnelResult = null;
+  }
+  applyTailscaleAutofill();
   if (networkView) renderWhere();
 }
 function renderWhere() {
@@ -1780,12 +1820,15 @@ function renderWhere() {
   const port = currentNetworkPort();
   const address = host => 'https://' + (host.includes(':') ? `[${host}]` : host) + ':' + port;
   const isInternet = where === 'internet';
+  const hideTailscaleProxies = remoteRoute === 'tailscale' && !networkView.published;
   $('network-internet').hidden = !isInternet;
   $('network-local-panel').hidden = isInternet;
-  $('network-proxies-field').hidden = !isInternet || remoteRoute === 'https';
+  $('setup-public-url').placeholder =
+    remoteRoute === 'tailscale' ? 'https://media.tail1234.ts.net' : 'https://watch.example.com';
+  $('network-proxies-field').hidden = !isInternet || remoteRoute === 'https' || hideTailscaleProxies;
   $('network-lan-field').hidden = !isInternet || remoteRoute !== 'https' || networkView.published;
   $('network-route-hint').textContent = ROUTE_HINTS[remoteRoute] || '';
-  $('network-proxy-lan-note').hidden = remoteRoute === 'https';
+  $('network-proxy-lan-note').hidden = remoteRoute === 'https' || hideTailscaleProxies;
   renderTailscalePanel(port);
   $('network-computer').hidden = where !== 'computer';
   $('network-computer-hint').hidden = where !== 'computer';
@@ -1807,7 +1850,7 @@ function renderWhere() {
 async function loadNetwork() {
   networkView = await api('/setup/api/network');
   where = networkView.where;
-  remoteRoute = networkView.route || 'cloudflare';
+  remoteRoute = networkView.route || 'tailscale';
   tailscaleFunnelResult = null;
   tailscaleAutoFilled = '';
   $('setup-port').value = String(networkView.port);
@@ -1853,10 +1896,23 @@ $('setup-port').addEventListener('input', () => {
   renderWhere();
 });
 $('tailscale-refresh').addEventListener('click', () => void refreshTailscale());
+// After installing, signing in, or approving Funnel in another window, coming back updates Tailscale silently.
+window.addEventListener('focus', () => {
+  if (
+    current === 'network' &&
+    where === 'internet' &&
+    remoteRoute === 'tailscale' &&
+    tailscaleStatus !== 'loading' &&
+    !tailscaleEnabling
+  ) {
+    void refreshTailscale({ quiet: true });
+  }
+});
 $('tailscale-enable-funnel').addEventListener('click', () => {
   const button = $('tailscale-enable-funnel');
   const label = button.textContent;
   button.textContent = 'Enabling Funnel…';
+  tailscaleEnabling = true;
   void run('network', button, async () => {
     try {
       const result = await api('/setup/api/network/tailscale/funnel', { port: $('setup-port').value.trim() });
@@ -1867,6 +1923,7 @@ $('tailscale-enable-funnel').addEventListener('click', () => {
       }
       renderWhere();
     } finally {
+      tailscaleEnabling = false;
       button.textContent = label;
     }
   });
@@ -1878,6 +1935,8 @@ $('network-next').addEventListener('click', () =>
       payload.publicUrl = $('setup-public-url').value.trim();
       payload.route = remoteRoute;
       if (remoteRoute === 'https') payload.allowLan = $('setup-allow-lan').checked;
+      else if (remoteRoute === 'tailscale' && !networkView?.published)
+        payload.trustedProxies = $('setup-trusted-proxies').value.trim() || '127.0.0.1, ::1';
       else payload.trustedProxies = $('setup-trusted-proxies').value.trim();
     }
     await api('/setup/api/network', payload);
