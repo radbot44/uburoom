@@ -10,7 +10,8 @@ export { buildDirectDiagnosticsReport, collectDirectPeerDiagnostics };
 
 const MAX_RANGE_BYTES = 1024 * 1024;
 const FRAME_BYTES = 16 * 1024;
-const MAX_SENDER_PENDING = 8;
+const MAX_SENDER_PENDING = 16;
+const MAX_CONTROL_JSON_CHARS = 65536;
 const MAX_RECEIVER_INFLIGHT = 2;
 const HIGH_WATER_MARK = 512 * 1024;
 const LOW_WATER_MARK = 128 * 1024;
@@ -444,6 +445,81 @@ function makeTypedError(message, code) {
 }
 
 /**
+ * Shared token-bucket upload bandwidth limiter across one or more peer connections.
+ * Enforces an aggregate bytes-per-second ceiling on real WebRTC DataChannel payload
+ * frames (`limitBytesPerSec <= 0` means unlimited).
+ *
+ * @param {number} [initialBytesPerSec=0]
+ */
+export function createBandwidthLimiter(initialBytesPerSec = 0) {
+  let limitBps = Math.max(0, Math.floor(Number(initialBytesPerSec) || 0));
+  let tokens = 0;
+  let lastRefillAt = performance.now();
+  /** @type {Set<() => void>} */
+  const waiters = new Set();
+
+  function maxBurst() {
+    if (limitBps <= 0) return 0;
+    return Math.min(128 * 1024, Math.max(FRAME_BYTES, Math.floor(limitBps * 0.1)));
+  }
+
+  function refill(now = performance.now()) {
+    if (limitBps <= 0) {
+      tokens = 0;
+      lastRefillAt = now;
+      return;
+    }
+    const elapsedSec = Math.max(0, (now - lastRefillAt) / 1000);
+    lastRefillAt = now;
+    const burst = maxBurst();
+    tokens = Math.min(burst, tokens + elapsedSec * limitBps);
+  }
+
+  function wakeWaiters() {
+    for (const wake of [...waiters]) wake();
+  }
+
+  function setLimit(nextBytesPerSec) {
+    limitBps = Math.max(0, Math.floor(Number(nextBytesPerSec) || 0));
+    lastRefillAt = performance.now();
+    tokens = maxBurst();
+    wakeWaiters();
+  }
+
+  async function consume(bytes, isCancelled) {
+    if (limitBps <= 0 || bytes <= 0) return;
+    refill();
+    tokens -= bytes;
+    if (tokens >= 0) return;
+    const waitMs = Math.max(1, Math.ceil((-tokens / limitBps) * 1000));
+    await new Promise(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        waiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, waitMs);
+      waiters.add(finish);
+      if (isCancelled?.()) finish();
+    });
+  }
+
+  tokens = maxBurst();
+
+  return {
+    get limit() {
+      return limitBps;
+    },
+    setLimit,
+    consume,
+    wakeAll: wakeWaiters,
+  };
+}
+
+/**
  * Multiplexed WebRTC DataChannel peer supporting multiple authorized files over a
  * single direct RTCPeerConnection (host-only by default, optional STUN-only when
  * explicitly configured; never TURN or relayed transfers).
@@ -453,15 +529,29 @@ function makeTypedError(message, code) {
  *   immediate revocation without closing unrelated authorized files.
  * - role === 'receiver': initiates offers, requests file metadata and byte ranges for
  *   any shareId offered by this sender, supports cancellation and truthful speed metering.
+ * - role === 'peer': symmetric bidirectional swarm peer supporting concurrent upload
+ *   and download, signed hash-page exchange (`hreq`/`hres`), and availability control
+ *   messages (`bf`/`have`/`dh`/`up`) over one multiplexed connection (`initiator` picks
+ *   the offerer deterministically to prevent WebRTC glare).
  *
  * @param {{
- *   role: 'sender' | 'receiver',
- *   shares?: Map<string, { file: Blob, size: number, contentTag?: string }>,
+ *   role: 'sender' | 'receiver' | 'peer',
+ *   initiator?: boolean,
+ *   shares?: Map<string, {
+ *     file?: Blob,
+ *     readRange?: (start: number, end: number) => Promise<Uint8Array | null>,
+ *     getHashPage?: (pageIndex: number) => Promise<object | null>,
+ *     canUpload?: () => boolean,
+ *     size: number,
+ *     contentTag?: string,
+ *   }>,
  *   signal: (sdp: string) => void,
  *   onOpen?: () => void,
  *   onClose?: () => void,
  *   onFailure: (message: string, detail?: { stage: string, code: string, reason: string, retryable: boolean, at: number }) => void,
  *   onActivity?: () => void,
+ *   onControl?: (msg: any) => void,
+ *   uploadLimiter?: ReturnType<typeof createBandwidthLimiter> | null,
  *   iceServers?: Array<string | { urls: string | string[] }> | string,
  *   allowServerReflexive?: boolean,
  *   iceGatherTimeoutMs?: number,
@@ -473,12 +563,15 @@ function makeTypedError(message, code) {
  */
 export function createDirectPeer({
   role,
+  initiator,
   shares: initialShares,
   signal,
   onOpen,
   onClose,
   onFailure,
   onActivity,
+  onControl,
+  uploadLimiter: initialUploadLimiter = null,
   iceServers: rawIceServers,
   allowServerReflexive = false,
   iceGatherTimeoutMs = ICE_GATHER_TIMEOUT_MS,
@@ -495,7 +588,9 @@ export function createDirectPeer({
   const effectiveAllowSrflx = Boolean(allowServerReflexive || iceServers.length > 0);
   const iceMode = effectiveAllowSrflx ? 'stun' : 'host-only';
 
-  const isSender = role === 'sender';
+  const canSend = role === 'sender' || role === 'peer';
+  const canReceive = role === 'receiver' || role === 'peer';
+  const isOfferer = role === 'receiver' || (role === 'peer' && Boolean(initiator));
   const createdAt = performance.now();
   const pc = new RTCPeerConnectionImpl({ iceServers });
   const channel = pc.createDataChannel('uburoom-file', { negotiated: true, id: 0, ordered: true });
@@ -503,6 +598,7 @@ export function createDirectPeer({
   channel.bufferedAmountLowThreshold = LOW_WATER_MARK;
 
   let shares = initialShares instanceof Map ? new Map(initialShares) : new Map();
+  let uploadLimiter = initialUploadLimiter || null;
   let closed = false;
   let opened = false;
   let accepted = false;
@@ -545,7 +641,7 @@ export function createDirectPeer({
 
   // Receiver state
   let nextReqId = 1;
-  /** @type {Map<number, { id: number, type: 'meta' | 'get', shareId: string, expected: number, bytes: Uint8Array | null, offset: number, resolve: Function, reject: Function, timer: any }>} */
+  /** @type {Map<number, { id: number, type: 'meta' | 'get' | 'hreq', shareId: string, expected: number, bytes: Uint8Array | null, offset: number, resolve: Function, reject: Function, timer: any }>} */
   const pending = new Map();
   /** @type {{ id: number, shareId: string, expected: number, bytes: Uint8Array, offset: number } | null} */
   let activeBinary = null;
@@ -565,6 +661,7 @@ export function createDirectPeer({
     clearTimers();
     gathered?.();
     resumeSend?.();
+    uploadLimiter?.wakeAll?.();
     senderQueue.length = 0;
     cancelledIds.clear();
     activeBinary = null;
@@ -707,31 +804,38 @@ export function createDirectPeer({
           continue;
         }
         const share = shares.get(req.s);
-        if (!share || !share.file) {
+        if (
+          !share ||
+          (!share.file && typeof share.readRange !== 'function' && typeof share.getHashPage !== 'function')
+        ) {
           sendJson({ t: 'err', id: req.id, code: 'revoked' });
           continue;
         }
+        const shareSize = Number(share.size) || Number(share.file?.size) || 0;
         if (req.t === 'meta') {
+          if (shareSize <= 0) {
+            sendJson({ t: 'err', id: req.id, code: 'unavailable' });
+            continue;
+          }
           sendJson({
             t: 'meta',
             id: req.id,
             s: req.s,
-            size: share.file.size,
+            size: shareSize,
             tag: share.contentTag || '',
           });
           continue;
         }
-        if (req.t === 'get') {
-          if (!validFileRange(req.a, req.b, share.file.size)) {
-            sendJson({ t: 'err', id: req.id, code: 'invalid-range' });
+        if (req.t === 'hreq') {
+          if (!Number.isInteger(req.p) || req.p < 0 || typeof share.getHashPage !== 'function') {
+            sendJson({ t: 'err', id: req.id, code: 'unavailable' });
             continue;
           }
-          let bytes;
+          let page = null;
           try {
-            bytes = new Uint8Array(await share.file.slice(req.a, req.b).arrayBuffer());
+            page = await share.getHashPage(req.p);
           } catch {
-            sendJson({ t: 'err', id: req.id, code: 'read-error' });
-            continue;
+            page = null;
           }
           if (closed) return;
           if (cancelledIds.delete(req.id)) {
@@ -742,6 +846,51 @@ export function createDirectPeer({
             sendJson({ t: 'err', id: req.id, code: 'revoked' });
             continue;
           }
+          if (!page) {
+            sendJson({ t: 'err', id: req.id, code: 'unavailable' });
+            continue;
+          }
+          sendJson({ t: 'hres', id: req.id, s: req.s, page });
+          continue;
+        }
+        if (req.t === 'get') {
+          if (typeof share.canUpload === 'function' && !share.canUpload()) {
+            sendJson({ t: 'err', id: req.id, code: 'choked' });
+            continue;
+          }
+          if (!validFileRange(req.a, req.b, shareSize)) {
+            sendJson({ t: 'err', id: req.id, code: 'invalid-range' });
+            continue;
+          }
+          let bytes = null;
+          try {
+            if (typeof share.readRange === 'function') {
+              bytes = await share.readRange(req.a, req.b);
+            } else if (share.file) {
+              bytes = new Uint8Array(await share.file.slice(req.a, req.b).arrayBuffer());
+            }
+          } catch {
+            sendJson({ t: 'err', id: req.id, code: 'read-error' });
+            continue;
+          }
+          if (closed) return;
+          if (cancelledIds.delete(req.id)) {
+            sendJson({ t: 'aborted', id: req.id });
+            continue;
+          }
+          const latestShare = shares.get(req.s);
+          if (!latestShare) {
+            sendJson({ t: 'err', id: req.id, code: 'revoked' });
+            continue;
+          }
+          if (typeof latestShare.canUpload === 'function' && !latestShare.canUpload()) {
+            sendJson({ t: 'err', id: req.id, code: 'choked' });
+            continue;
+          }
+          if (!bytes) {
+            sendJson({ t: 'err', id: req.id, code: 'unavailable' });
+            continue;
+          }
           if (bytes.byteLength !== req.b - req.a) {
             sendJson({ t: 'err', id: req.id, code: 'read-error' });
             continue;
@@ -749,8 +898,10 @@ export function createDirectPeer({
           if (!sendJson({ t: 'ok', id: req.id, s: req.s, a: req.a, b: req.b, n: bytes.byteLength })) return;
           let aborted = false;
           for (let offset = 0; offset < bytes.byteLength; offset += FRAME_BYTES) {
-            if (cancelledIds.delete(req.id) || !shares.has(req.s)) {
-              sendJson({ t: 'aborted', id: req.id });
+            const curShare = shares.get(req.s);
+            const choked = Boolean(curShare && typeof curShare.canUpload === 'function' && !curShare.canUpload());
+            if (cancelledIds.delete(req.id) || !curShare || choked) {
+              sendJson({ t: 'aborted', id: req.id, ...(choked ? { code: 'choked' } : {}) });
               aborted = true;
               break;
             }
@@ -760,12 +911,28 @@ export function createDirectPeer({
               });
             }
             if (closed) return;
-            if (cancelledIds.delete(req.id) || !shares.has(req.s)) {
-              sendJson({ t: 'aborted', id: req.id });
+            const chunk = bytes.subarray(offset, offset + FRAME_BYTES);
+            if (uploadLimiter && uploadLimiter.limit > 0) {
+              await uploadLimiter.consume(chunk.byteLength, () => {
+                const live = shares.get(req.s);
+                return (
+                  closed ||
+                  cancelledIds.has(req.id) ||
+                  !live ||
+                  (typeof live.canUpload === 'function' && !live.canUpload())
+                );
+              });
+            }
+            if (closed) return;
+            const postShare = shares.get(req.s);
+            const postChoked = Boolean(
+              postShare && typeof postShare.canUpload === 'function' && !postShare.canUpload(),
+            );
+            if (cancelledIds.delete(req.id) || !postShare || postChoked) {
+              sendJson({ t: 'aborted', id: req.id, ...(postChoked ? { code: 'choked' } : {}) });
               aborted = true;
               break;
             }
-            const chunk = bytes.subarray(offset, offset + FRAME_BYTES);
             channel.send(chunk);
             appBytesSent += chunk.byteLength;
             uploadMeter.record(chunk.byteLength);
@@ -782,19 +949,7 @@ export function createDirectPeer({
     }
   }
 
-  function handleSenderMessage(raw) {
-    if (typeof raw !== 'string' || raw.length > 256) {
-      return fail('Malformed peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
-    }
-    let msg;
-    try {
-      msg = JSON.parse(raw);
-    } catch {
-      return fail('Malformed peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
-    }
-    if (!msg || typeof msg !== 'object') {
-      return fail('Malformed peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
-    }
+  function handleSenderRequest(msg) {
     if (msg.t === 'cancel') {
       if (!Number.isSafeInteger(msg.id) || msg.id <= 0) return;
       const queuedIdx = senderQueue.findIndex(r => r.id === msg.id);
@@ -809,7 +964,7 @@ export function createDirectPeer({
       }
       return;
     }
-    if (msg.t !== 'meta' && msg.t !== 'get') {
+    if (msg.t !== 'meta' && msg.t !== 'get' && msg.t !== 'hreq') {
       return fail('Unsupported peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
     if (!Number.isSafeInteger(msg.id) || msg.id <= 0 || typeof msg.s !== 'string' || msg.s.length > 64) {
@@ -831,26 +986,32 @@ export function createDirectPeer({
     fn(req);
   }
 
-  function handleReceiverControl(raw) {
-    let msg;
-    try {
-      msg = JSON.parse(raw);
-    } catch {
-      return fail('Malformed peer response.', { code: 'protocol-error', stage: 'protocol', retryable: false });
-    }
-    if (!msg || typeof msg !== 'object' || !Number.isSafeInteger(msg.id)) {
+  function handleReceiverResponse(msg) {
+    if (!Number.isSafeInteger(msg.id)) {
       return fail('Malformed peer response.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
     if (msg.t === 'aborted') {
       if (activeBinary?.id === msg.id) activeBinary = null;
-      finishPending(msg.id, req => req.reject(makeAbortError('Transfer cancelled.')));
+      finishPending(msg.id, req => {
+        if (msg.code === 'choked') {
+          req.reject(makeTypedError('Peer stopped uploading.', 'choked'));
+        } else {
+          req.reject(makeAbortError('Transfer cancelled.'));
+        }
+      });
       return;
     }
     if (msg.t === 'err') {
       if (activeBinary?.id === msg.id) activeBinary = null;
       const code = typeof msg.code === 'string' ? msg.code : 'unavailable';
       const label =
-        code === 'revoked' ? 'Sharing was stopped.' : code === 'busy' ? 'Sender is busy.' : 'File range unavailable.';
+        code === 'revoked'
+          ? 'Sharing was stopped.'
+          : code === 'choked'
+            ? 'Peer stopped uploading.'
+            : code === 'busy'
+              ? 'Sender is busy.'
+              : 'File range unavailable.';
       finishPending(msg.id, req => req.reject(makeTypedError(label, code)));
       return;
     }
@@ -864,6 +1025,13 @@ export function createDirectPeer({
           contentTag: typeof msg.tag === 'string' ? msg.tag : '',
         }),
       );
+      return;
+    }
+    if (msg.t === 'hres') {
+      if (!msg.page || typeof msg.page !== 'object') {
+        return fail('Invalid hash page response.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+      }
+      finishPending(msg.id, req => req.resolve(msg.page));
       return;
     }
     if (msg.t === 'ok') {
@@ -890,6 +1058,51 @@ export function createDirectPeer({
         bytes: new Uint8Array(msg.n),
         offset: 0,
       };
+      return;
+    }
+    fail('Unsupported peer message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+  }
+
+  function handleJsonMessage(raw) {
+    if (typeof raw !== 'string' || raw.length > MAX_CONTROL_JSON_CHARS) {
+      return fail('Malformed peer message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return fail('Malformed peer message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
+    if (!msg || typeof msg !== 'object') {
+      return fail('Malformed peer message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
+    if (msg.t === 'bf' || msg.t === 'have' || msg.t === 'dh' || msg.t === 'up') {
+      if (typeof msg.s !== 'string' || !msg.s || msg.s.length > 64) {
+        return fail('Invalid swarm control message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+      }
+      onControl?.(msg);
+      return;
+    }
+    const isOutboundReq =
+      msg.t === 'cancel' || msg.t === 'get' || msg.t === 'hreq' || (msg.t === 'meta' && msg.size === undefined);
+    if (isOutboundReq) {
+      if (!canSend) {
+        return fail('Unexpected peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+      }
+      handleSenderRequest(msg);
+      return;
+    }
+    const isInboundRes =
+      msg.t === 'aborted' ||
+      msg.t === 'err' ||
+      msg.t === 'ok' ||
+      msg.t === 'hres' ||
+      (msg.t === 'meta' && msg.size !== undefined);
+    if (isInboundRes) {
+      if (!canReceive) {
+        return fail('Unexpected peer response.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+      }
+      handleReceiverResponse(msg);
       return;
     }
     fail('Unsupported peer message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
@@ -964,13 +1177,12 @@ export function createDirectPeer({
   channel.onmessage = event => {
     if (closed) return;
     const data = event.data;
-    if (isSender) {
-      handleSenderMessage(data);
+    if (typeof data === 'string') {
+      handleJsonMessage(data);
       return;
     }
-    if (typeof data === 'string') {
-      handleReceiverControl(data);
-      return;
+    if (!canReceive) {
+      return fail('Unexpected binary frame.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
     if (data instanceof ArrayBuffer) {
       handleReceiverBinary(data);
@@ -1069,11 +1281,31 @@ export function createDirectPeer({
     getMeta(shareId, { signal: reqSignal } = {}) {
       return sendRequest({ t: 'meta', s: shareId }, { type: 'meta', shareId, signal: reqSignal });
     },
+    getHashPage(shareId, pageIndex, { signal: reqSignal } = {}) {
+      return sendRequest({ t: 'hreq', s: shareId, p: pageIndex }, { type: 'hreq', shareId, signal: reqSignal });
+    },
     getRange(shareId, start, end, { signal: reqSignal } = {}) {
       return sendRequest(
         { t: 'get', s: shareId, a: start, b: end },
         { type: 'get', shareId, expected: end - start, signal: reqSignal },
       );
+    },
+    sendControl(msg) {
+      return sendJson(msg);
+    },
+    setUploadLimiter(nextLimiter) {
+      uploadLimiter = nextLimiter || null;
+      uploadLimiter?.wakeAll?.();
+    },
+    cancelQueuedUploads(shareId = '') {
+      for (let i = senderQueue.length - 1; i >= 0; i--) {
+        const queued = senderQueue[i];
+        if (!shareId || queued.s === shareId) {
+          senderQueue.splice(i, 1);
+          if (queued.t === 'get') sendJson({ t: 'err', id: queued.id, code: shareId ? 'revoked' : 'choked' });
+        }
+      }
+      uploadLimiter?.wakeAll?.();
     },
     getStats() {
       const shareRates = new Map();
@@ -1120,8 +1352,8 @@ export function createDirectPeer({
       }
       accepted = true;
       try {
-        await pc.setRemoteDescription({ type: isSender ? 'offer' : 'answer', sdp });
-        if (isSender && !closed) await describe(await pc.createAnswer());
+        await pc.setRemoteDescription({ type: isOfferer ? 'answer' : 'offer', sdp });
+        if (!isOfferer && !closed) await describe(await pc.createAnswer());
       } catch {
         fail('Could not accept direct connection description.', {
           code: 'accept-failed',

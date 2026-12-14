@@ -14,6 +14,7 @@ const {
   validateDirectIceConfig,
   sanitizeDirectIceServers,
   createDirectRetryController,
+  createBandwidthLimiter,
   createDirectPeer,
   createDirectTransferManager,
   createRateMeter,
@@ -22,6 +23,16 @@ const {
   buildDirectDiagnosticsReport,
 } = require('../shared/direct-file.mjs');
 const { createDirectCache } = require('../shared/direct-cache.mjs');
+const {
+  SWARM_PIECE_BYTES,
+  createOriginSigner,
+  createProgressiveOriginHasher,
+  createOriginVerifier,
+  encodeBitfield,
+  decodeBitfield,
+  validOriginPublicKey,
+} = require('../shared/direct-integrity.mjs');
+const { createDirectSwarmManager } = require('../shared/direct-swarm.mjs');
 
 test('direct file reads stay within one UbuPlayer block and the selected file', () => {
   const block = 1024 * 1024;
@@ -1012,6 +1023,512 @@ test('direct peer bounds slow ICE gathering, rejects relayed selected pairs via 
   const emptyDiag = await collectDirectPeerDiagnostics(null, { peerLabel: 'Offline', status: 'failed' });
   assert.equal(emptyDiag.statsAvailable, false);
   assert.equal(emptyDiag.isDirect, null);
+});
+
+test('direct swarm integrity: room-scoped SHA-256 and ECDSA hash pages reject tampering, forgeries, and cross-room replay', async () => {
+  const payload = new Uint8Array(SWARM_PIECE_BYTES * 3 + 12345);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + (i >> 18) * 7 + 17) & 0xff;
+  const blob = new Blob([payload]);
+
+  const signer = await createOriginSigner();
+  assert.equal(validOriginPublicKey(signer.originKey), true);
+  assert.equal(validOriginPublicKey('not-a-valid-key'), false);
+
+  const hasher = createProgressiveOriginHasher({ file: blob, shareId: 'share-room-a', signer });
+  const page0 = await hasher.getHashPage(0);
+  assert.ok(page0 && page0.p === 0 && page0.sp === 0 && page0.n === 4);
+
+  const verifier = createOriginVerifier({
+    shareId: 'share-room-a',
+    fileSize: payload.byteLength,
+    originKey: signer.originKey,
+  });
+  const ingestOk = await verifier.ingestHashPage(page0);
+  assert.equal(ingestOk.ok, true);
+
+  // Genuine piece verifies cleanly.
+  const piece1 = payload.slice(SWARM_PIECE_BYTES, SWARM_PIECE_BYTES * 2);
+  assert.equal((await verifier.verifyPiece(1, piece1)).ok, true);
+
+  // Single flipped bit is rejected.
+  const tampered = piece1.slice();
+  tampered[100] ^= 0x01;
+  assert.deepEqual(await verifier.verifyPiece(1, tampered), { ok: false, reason: 'hash-mismatch' });
+
+  // Wrong piece index (piece-swap attack) is rejected.
+  assert.deepEqual(await verifier.verifyPiece(2, piece1), { ok: false, reason: 'hash-mismatch' });
+
+  // Cross-room replay with same originKey but different shareId is rejected.
+  const otherRoomVerifier = createOriginVerifier({
+    shareId: 'share-room-b',
+    fileSize: payload.byteLength,
+    originKey: signer.originKey,
+  });
+  assert.deepEqual(await otherRoomVerifier.ingestHashPage(page0), { ok: false, reason: 'invalid-signature' });
+
+  // Forged page signed by an attacker keypair is rejected.
+  const attackerSigner = await createOriginSigner();
+  const attackerHasher = createProgressiveOriginHasher({ file: blob, shareId: 'share-room-a', signer: attackerSigner });
+  const forgedPage = await attackerHasher.getHashPage(0);
+  const freshVerifier = createOriginVerifier({
+    shareId: 'share-room-a',
+    fileSize: payload.byteLength,
+    originKey: signer.originKey,
+  });
+  assert.deepEqual(await freshVerifier.ingestHashPage(forgedPage), { ok: false, reason: 'invalid-signature' });
+
+  // Forwarded valid signed page from another peer verifies cleanly after origin stops.
+  hasher.stop();
+  const forwardedPage = verifier.getHashPage(0);
+  assert.ok(forwardedPage);
+  assert.equal((await freshVerifier.ingestHashPage(forwardedPage)).ok, true);
+  assert.equal((await freshVerifier.verifyPiece(1, piece1)).ok, true);
+
+  // Compact bitfield round-trip and malformed input rejection.
+  const bits = new Uint8Array([1, 0, 1, 1, 0, 0, 0, 1, 1, 0]);
+  const b64 = encodeBitfield(bits);
+  assert.deepEqual(decodeBitfield(b64, 10), bits);
+  assert.equal(decodeBitfield(b64, 24), null);
+});
+
+test('direct swarm reduces origin upload across 4 peers, survives origin departure, rejects corrupt peers, and honors consent and eviction', async () => {
+  // In-memory bidirectional DataChannel pair driving real createDirectPeer({ role: 'peer' }) instances.
+  const validSdp =
+    'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 127.0.0.1 9999 typ host\r\n';
+  function createConnectedPeerPair({
+    onControlA,
+    onControlB,
+    uploadLimiterA = null,
+    uploadLimiterB = null,
+    tamperB = null,
+  }) {
+    let chA;
+    let chB;
+    const makeChannel = onSend => ({
+      readyState: 'connecting',
+      binaryType: 'arraybuffer',
+      bufferedAmount: 0,
+      bufferedAmountLowThreshold: 0,
+      onopen: null,
+      onclose: null,
+      onerror: null,
+      onmessage: null,
+      onbufferedamountlow: null,
+      send(data) {
+        if (this.readyState !== 'open') return;
+        onSend(data);
+      },
+      close() {
+        this.readyState = 'closed';
+      },
+    });
+    const deliver = (targetCh, data, tamperFn) => {
+      queueMicrotask(() => {
+        if (!targetCh || targetCh.readyState !== 'open') return;
+        let out = data;
+        if (data instanceof Uint8Array) {
+          const copy = data.slice();
+          if (tamperFn) tamperFn(copy);
+          out = copy.buffer;
+        }
+        targetCh.onmessage?.({ data: out });
+      });
+    };
+    chA = makeChannel(d => deliver(chB, d, null));
+    chB = makeChannel(d => deliver(chA, d, tamperB));
+
+    const makePcClass = ch =>
+      class {
+        constructor() {
+          this.iceGatheringState = 'complete';
+          this.connectionState = 'connected';
+          this.iceConnectionState = 'connected';
+          this.localDescription = { sdp: validSdp };
+        }
+        createDataChannel() {
+          return ch;
+        }
+        async createOffer() {
+          return { type: 'offer', sdp: validSdp };
+        }
+        async createAnswer() {
+          return { type: 'answer', sdp: validSdp };
+        }
+        async setLocalDescription(desc) {
+          this.localDescription = desc;
+        }
+        async setRemoteDescription() {}
+        async getStats() {
+          return new Map();
+        }
+        close() {
+          ch.close();
+        }
+      };
+
+    let peerA;
+    let peerB;
+    peerA = createDirectPeer({
+      role: 'peer',
+      initiator: true,
+      signal: sdp => void peerB.accept(sdp),
+      onControl: msg => onControlA?.(msg),
+      onFailure: () => {},
+      uploadLimiter: uploadLimiterA,
+      RTCPeerConnectionImpl: makePcClass(chA),
+    });
+    peerB = createDirectPeer({
+      role: 'peer',
+      initiator: false,
+      signal: sdp => void peerA.accept(sdp),
+      onControl: msg => onControlB?.(msg),
+      onFailure: () => {},
+      uploadLimiter: uploadLimiterB,
+      RTCPeerConnectionImpl: makePcClass(chB),
+    });
+    chA.readyState = 'open';
+    chB.readyState = 'open';
+    chA.onopen?.();
+    chB.onopen?.();
+    return { peerA, peerB };
+  }
+
+  async function waitUntil(cond, timeoutMs = 6000) {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (cond()) return;
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.ok(cond(), 'Timed out waiting for swarm condition');
+  }
+
+  // Deterministic 16-piece (4 MiB) movie payload.
+  const pieceCount = 16;
+  const payload = new Uint8Array(SWARM_PIECE_BYTES * pieceCount);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 131 + (i >> 8)) & 0xff;
+  const movieBlob = new Blob([payload]);
+  const signer = await createOriginSigner();
+
+  // --- A. 1 origin + 4 contributing peers: significant origin upload reduction ---
+  const originMgr = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: 8 * 1024 * 1024 }),
+    roomId: 'room-1',
+    localPeerId: 'origin',
+    contributeEnabled: true,
+  });
+  originMgr.registerOriginShare({
+    fileId: 'movie-1',
+    shareId: 'share-1',
+    file: movieBlob,
+    signer,
+    originPeerId: 'origin',
+    originName: 'Origin',
+  });
+
+  const guestIds = ['g1', 'g2', 'g3', 'g4'];
+  const guests = guestIds.map(id => {
+    const cache = createDirectCache({ diskStore: null, maxMemoryBytes: 8 * 1024 * 1024 });
+    const mgr = createDirectSwarmManager({
+      cache,
+      roomId: 'room-1',
+      localPeerId: id,
+      contributeEnabled: true,
+    });
+    mgr.setRoomPeers({ localPeerId: id, contributorIds: guestIds });
+    mgr.setActiveFile('movie-1');
+    mgr.registerShare({
+      fileId: 'movie-1',
+      shareId: 'share-1',
+      originPeerId: 'origin',
+      originName: 'Origin',
+      originKey: signer.originKey,
+      originOnline: true,
+      size: payload.byteLength,
+    });
+    return { id, cache, mgr };
+  });
+
+  const allPeers = [];
+  // Wire full peer-to-peer mesh among guests first, then connect origin to each guest.
+  for (let i = 0; i < guests.length; i++) {
+    for (let j = i + 1; j < guests.length; j++) {
+      const a = guests[i];
+      const b = guests[j];
+      const { peerA, peerB } = createConnectedPeerPair({
+        onControlA: msg => a.mgr.handlePeerControl(b.id, msg),
+        onControlB: msg => b.mgr.handlePeerControl(a.id, msg),
+      });
+      allPeers.push(peerA, peerB);
+      a.mgr.attachPeer(b.id, peerA);
+      b.mgr.attachPeer(a.id, peerB);
+    }
+  }
+  const originLinks = [];
+  for (const g of guests) {
+    const { peerA, peerB } = createConnectedPeerPair({
+      onControlA: msg => originMgr.handlePeerControl(g.id, msg),
+      onControlB: msg => g.mgr.handlePeerControl('origin', msg),
+    });
+    allPeers.push(peerA, peerB);
+    originLinks.push(peerA);
+    originMgr.attachPeer(g.id, peerA);
+    g.mgr.attachPeer('origin', peerB);
+  }
+
+  await waitUntil(() => guests.every(g => g.mgr.hasCompleteCache('movie-1')));
+
+  let totalOriginBytesSent = 0;
+  for (const link of originLinks) totalOriginBytesSent += link.getStats().bytesSent;
+  const totalDelivered = payload.byteLength * guests.length;
+  // With 4 guests and deterministic striding, origin upload should be dramatically below 4x!
+  assert.ok(
+    totalOriginBytesSent < payload.byteLength * 2.0,
+    `Expected origin upload < 2.0x (${payload.byteLength * 2}), got ${(totalOriginBytesSent / payload.byteLength).toFixed(2)}x`,
+  );
+  assert.ok(totalOriginBytesSent < totalDelivered * 0.5);
+
+  for (const g of guests) {
+    const st = g.mgr.getFileStats('movie-1');
+    assert.equal(st.complete, true);
+    assert.equal(st.verifiedPieces, pieceCount);
+    assert.equal(st.corruptPiecesRejected, 0);
+    assert.ok(st.peerBytesReceived > 0, `Guest ${g.id} should receive verified pieces from sibling peers`);
+    const readBack = await g.mgr.getReader('movie-1').read(0, 64);
+    assert.deepEqual(readBack, payload.subarray(0, 64));
+  }
+
+  for (const p of allPeers) p.close();
+  await originMgr.close();
+  for (const g of guests) await g.mgr.close();
+
+  // --- B. Origin departure with collective completeness (neither guest has 100% alone) ---
+  const smallCount = 8;
+  const smallPayload = payload.subarray(0, SWARM_PIECE_BYTES * smallCount);
+  const smallBlob = new Blob([smallPayload]);
+  const signerB = await createOriginSigner();
+
+  const origB = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: 4 * 1024 * 1024 }),
+    roomId: 'room-2',
+    localPeerId: 'origin',
+    contributeEnabled: true,
+  });
+  origB.registerOriginShare({
+    fileId: 'film-b',
+    shareId: 'share-b',
+    file: smallBlob,
+    signer: signerB,
+    originPeerId: 'origin',
+  });
+
+  const peerX = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: 4 * 1024 * 1024 }),
+    roomId: 'room-2',
+    localPeerId: 'peer-x',
+    contributeEnabled: true,
+  });
+  const peerY = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: 4 * 1024 * 1024 }),
+    roomId: 'room-2',
+    localPeerId: 'peer-y',
+    contributeEnabled: true,
+  });
+  for (const [id, mgr] of [
+    ['peer-x', peerX],
+    ['peer-y', peerY],
+  ]) {
+    mgr.setRoomPeers({ localPeerId: id, contributorIds: ['peer-x', 'peer-y'] });
+    mgr.registerShare({
+      fileId: 'film-b',
+      shareId: 'share-b',
+      originPeerId: 'origin',
+      originKey: signerB.originKey,
+      originOnline: true,
+      size: smallPayload.byteLength,
+    });
+  }
+  // Connect X and Y to origin ONLY (not yet to each other) and let X fetch first half, Y fetch second half.
+  const ox = createConnectedPeerPair({
+    onControlA: m => origB.handlePeerControl('peer-x', m),
+    onControlB: m => peerX.handlePeerControl('origin', m),
+  });
+  const oy = createConnectedPeerPair({
+    onControlA: m => origB.handlePeerControl('peer-y', m),
+    onControlB: m => peerY.handlePeerControl('origin', m),
+  });
+  origB.attachPeer('peer-x', ox.peerA);
+  peerX.attachPeer('origin', ox.peerB);
+  origB.attachPeer('peer-y', oy.peerA);
+  peerY.attachPeer('origin', oy.peerB);
+
+  // Demand-read disjoint halves on X [0..3] and Y [4..7].
+  await peerX.getReader('film-b').read(0, SWARM_PIECE_BYTES * 4);
+  await peerY.getReader('film-b').read(SWARM_PIECE_BYTES * 4, SWARM_PIECE_BYTES * 8);
+
+  // Origin departs completely BEFORE X and Y have 100%!
+  ox.peerA.close();
+  ox.peerB.close();
+  oy.peerA.close();
+  oy.peerB.close();
+  peerX.registerShare({
+    fileId: 'film-b',
+    shareId: 'share-b',
+    originPeerId: '',
+    originKey: signerB.originKey,
+    originOnline: false,
+    size: smallPayload.byteLength,
+  });
+  peerY.registerShare({
+    fileId: 'film-b',
+    shareId: 'share-b',
+    originPeerId: '',
+    originKey: signerB.originKey,
+    originOnline: false,
+    size: smallPayload.byteLength,
+  });
+  peerX.detachPeer('origin');
+  peerY.detachPeer('origin');
+
+  // While disconnected from each other and origin, X truthfully reports waiting-missing.
+  assert.equal(peerX.hasCompleteCache('film-b'), false);
+  assert.equal(peerX.getFileStats('film-b').status, 'waiting-missing');
+  assert.equal(peerX.getFileStats('film-b').missingPieceCount, 4);
+
+  // Connect X <-> Y: neither had 100%, collectively 100% -> both finish without origin!
+  peerX.setActiveFile('film-b');
+  peerY.setActiveFile('film-b');
+  const xy = createConnectedPeerPair({
+    onControlA: m => peerX.handlePeerControl('peer-y', m),
+    onControlB: m => peerY.handlePeerControl('peer-x', m),
+  });
+  peerX.attachPeer('peer-y', xy.peerA);
+  peerY.attachPeer('peer-x', xy.peerB);
+
+  await waitUntil(() => peerX.hasCompleteCache('film-b') && peerY.hasCompleteCache('film-b'));
+  assert.deepEqual(
+    await peerX.getReader('film-b').read(SWARM_PIECE_BYTES * 7, SWARM_PIECE_BYTES * 7 + 64),
+    smallPayload.subarray(SWARM_PIECE_BYTES * 7, SWARM_PIECE_BYTES * 7 + 64),
+  );
+
+  // --- C. Disable contribution mid-session + cache eviction broadcasts dont-have ---
+  peerY.setContributeEnabled(false);
+  const peerZ = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: 512 * 1024 }), // only holds 2 blocks -> forces eviction!
+    roomId: 'room-2',
+    localPeerId: 'peer-z',
+    contributeEnabled: true,
+  });
+  peerZ.registerShare({
+    fileId: 'film-b',
+    shareId: 'share-b',
+    originPeerId: '',
+    originKey: signerB.originKey,
+    originOnline: false,
+    size: smallPayload.byteLength,
+  });
+  const yz = createConnectedPeerPair({
+    onControlA: m => peerY.handlePeerControl('peer-z', m),
+    onControlB: m => peerZ.handlePeerControl('peer-y', m),
+  });
+  peerY.attachPeer('peer-z', yz.peerA);
+  peerZ.attachPeer('peer-y', yz.peerB);
+  await new Promise(r => setTimeout(r, 30));
+  // Because peerY disabled contribution, peerZ cannot download from peerY (choked / up=false).
+  assert.equal(peerZ.getFileStats('film-b').connectedSourceCount, 0);
+
+  // Connect peerX (contributing) to peerZ, read 4 blocks so Z's 512 KiB RAM cache evicts older blocks and sends `dh`.
+  const seenDh = [];
+  const xz = createConnectedPeerPair({
+    onControlA: m => {
+      if (m.t === 'dh') seenDh.push(...m.list);
+      peerX.handlePeerControl('peer-z', m);
+    },
+    onControlB: m => peerZ.handlePeerControl('peer-x', m),
+  });
+  peerX.attachPeer('peer-z', xz.peerA);
+  peerZ.attachPeer('peer-x', xz.peerB);
+  // Read 6 blocks (exceeds 4-block RAM budget of 1 MiB) so earlier blocks evict and broadcast `dh`.
+  for (const b of [2, 3, 4, 5, 6, 7]) {
+    await peerZ.getReader('film-b').read(SWARM_PIECE_BYTES * b, SWARM_PIECE_BYTES * (b + 1));
+  }
+  await waitUntil(() => seenDh.length > 0);
+  assert.ok(seenDh.length >= 2, 'Cache eviction must broadcast dont-have to peers');
+
+  // --- D. Corrupted piece rejection & recovery from healthy peer ---
+  const peerVictim = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: 4 * 1024 * 1024 }),
+    roomId: 'room-2',
+    localPeerId: 'victim',
+    contributeEnabled: true,
+  });
+  peerVictim.registerShare({
+    fileId: 'film-b',
+    shareId: 'share-b',
+    originPeerId: '',
+    originKey: signerB.originKey,
+    originOnline: false,
+    size: smallPayload.byteLength,
+  });
+  // Connect a tampering peer (flips byte 0 of binary frames) first so it is tried first, then healthy peerX.
+  const badLink = createConnectedPeerPair({
+    onControlA: m => peerVictim.handlePeerControl('bad-peer', m),
+    onControlB: m => peerX.handlePeerControl('victim-bad', m),
+    tamperB: chunk => {
+      chunk[0] ^= 0xff;
+    },
+  });
+  const goodLink = createConnectedPeerPair({
+    onControlA: m => peerVictim.handlePeerControl('peer-x', m),
+    onControlB: m => peerX.handlePeerControl('victim-good', m),
+  });
+  peerX.attachPeer('victim-bad', badLink.peerB);
+  peerVictim.attachPeer('bad-peer', badLink.peerA);
+  await new Promise(r => setTimeout(r, 25));
+  // First attempt against only the tampering peer must fail verification and record corrupt rejection!
+  await assert.rejects(peerVictim.getReader('film-b').read(0, SWARM_PIECE_BYTES));
+  assert.ok(peerVictim.getFileStats('film-b').corruptPiecesRejected >= 2, 'Bad peer gets 2 strikes and is banned');
+  assert.equal(peerVictim.getFileStats('film-b').cachedBytes, 0, 'Corrupt piece is never cached');
+
+  // Attach healthy peerX -> banned bad-peer is skipped, valid piece verifies and completes cleanly!
+  peerX.attachPeer('victim-good', goodLink.peerB);
+  peerVictim.attachPeer('peer-x', goodLink.peerA);
+  await new Promise(r => setTimeout(r, 25));
+  const verifiedBytes = await peerVictim.getReader('film-b').read(0, SWARM_PIECE_BYTES);
+  assert.deepEqual(verifiedBytes, smallPayload.subarray(0, SWARM_PIECE_BYTES));
+  assert.equal(peerVictim.getFileStats('film-b').cachedBytes, SWARM_PIECE_BYTES);
+
+  // Verify explicit revokeShare deletes cache and refuses further reads.
+  await peerX.revokeShare('film-b', 'share-b');
+  assert.equal(peerX.getFileStats('film-b'), null);
+
+  for (const link of [xy, yz, xz, badLink, goodLink]) {
+    link.peerA.close();
+    link.peerB.close();
+  }
+  await origB.close();
+  await peerX.close();
+  await peerY.close();
+  await peerZ.close();
+  await peerVictim.close();
+});
+
+test('createBandwidthLimiter paces real peer upload throughput and releases immediately when uncapped', async () => {
+  const limiter = createBandwidthLimiter(256 * 1024); // 256 KiB/s
+  assert.equal(limiter.limit, 256 * 1024);
+  const t0 = performance.now();
+  // Consume 6 x 16 KiB = 96 KiB (burst ~25.6 KiB -> remaining ~70.4 KiB -> >= ~240 ms)
+  for (let i = 0; i < 6; i++) {
+    await limiter.consume(16 * 1024);
+  }
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed >= 200, `Expected throttled duration >= 200ms, got ${elapsed.toFixed(1)}ms`);
+
+  // Removing the cap immediately releases any waiting send.
+  const t1 = performance.now();
+  const pending = limiter.consume(512 * 1024);
+  setTimeout(() => limiter.setLimit(0), 25);
+  await pending;
+  assert.ok(performance.now() - t1 < 250, 'Uncapping limiter should wake pending waiters promptly');
 });
 
 // Bit-writer + Annex B emulation-prevention byte injector for building exact HEVC NAL 62 RPU payloads.

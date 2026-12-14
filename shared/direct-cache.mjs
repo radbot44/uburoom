@@ -435,11 +435,17 @@ export function createDirectCache(options = {}) {
       get uniqueBytes() {
         return entry.uniqueBytes;
       },
+      get presentCount() {
+        return entry.presentCount;
+      },
       get complete() {
         return entry.size > 0 && entry.uniqueBytes === entry.size;
       },
       get percent() {
         return entry.size > 0 ? Math.min(100, (entry.uniqueBytes / entry.size) * 100) : 0;
+      },
+      exportPresence() {
+        return entry.present.slice();
       },
       hasBlock(blockIdx) {
         return blockIdx >= 0 && blockIdx < entry.blockCount && entry.present[blockIdx] === 1;
