@@ -4,11 +4,11 @@ For maintainer releases, see the [release runbook](releases.md#release-runbook) 
 
 Use a local checkout, Node 22.13.0+ and the committed lockfile. Ordinary development needs no frontend build step.
 
-## Direct file prototype
+## Direct file transport
 
-[The direct file transport](../shared/direct-file.mjs) supplies an in-memory UbuPlayer range reader over an ordered WebRTC data channel. WatchNight exercises it first. The self-hosted app has no signaling route or UI for it. Importing the module starts no connections.
+[The direct file transport](../shared/direct-file.mjs) and [bounded block cache](../shared/direct-cache.mjs) supply a multiplexed, cached UbuPlayer range reader over an ordered, host-candidate-only WebRTC data channel. WatchNight exercises them first. The self-hosted app has no signaling route or UI for them. Importing the modules starts no connections.
 
-The embedding app must obtain explicit consent, authorize both live sockets for one room and media version, forward only the targeted offer and answer, and close each pair on revocation, disconnect or title change. Peers use host candidates only. Each receiver can read the entire selected file. Treat the network address and file access as disclosed to that peer. UbuPlayer requests up to 1 MiB at a time, with one outstanding range per connection.
+The embedding app must obtain explicit consent per file, authorize both live sockets for the room, forward only targeted host-candidate offers and answers, and revoke shares immediately when sharing stops or viewers leave. Each peer connection can carry multiple authorized files from the same sender: playback demand reads preempt active lookahead and bounded 1-at-a-time queue preloading. Received 256 KiB blocks are kept in bounded RAM and origin-private IndexedDB (never Downloads), tracked by exact unique bytes, scoped to the room session and file identity, and purged on revocation, removal or room leave. Treat network addresses and authorized file access as disclosed to connected peers.
 
 ## Local setup
 

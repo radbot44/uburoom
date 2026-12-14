@@ -928,6 +928,10 @@ export class UbuPlayer {
           if (!this.destroyed) this.updateBufferedObject();
         };
       }
+    } else if ('onEvict' in reader && !reader.onEvict) {
+      reader.onEvict = () => {
+        if (!this.destroyed) this.updateBufferedObject();
+      };
     }
     return reader;
   }

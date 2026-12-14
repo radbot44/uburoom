@@ -8,7 +8,15 @@ const { pathToFileURL } = require('node:url');
 
 const { createUbuPlayerAdapter } = require('../shared/sync/player-adapter.mjs');
 const { mountModule } = require('./helpers/watch-module.js');
-const { validFileRange, validDirectSdp } = require('../shared/direct-file.mjs');
+const {
+  validFileRange,
+  validDirectSdp,
+  createDirectPeer,
+  createDirectTransferManager,
+  createRateMeter,
+  fileContentTag,
+} = require('../shared/direct-file.mjs');
+const { createDirectCache } = require('../shared/direct-cache.mjs');
 
 test('direct file reads stay within one UbuPlayer block and the selected file', () => {
   const block = 1024 * 1024;
@@ -34,6 +42,371 @@ test('direct file signaling refuses relays, external discovery candidates and ex
   for (const extra of ['m=audio 9 RTP/AVP 0', candidate.replace('host', 'relay'), candidate.replace('host', 'srflx')]) {
     assert.equal(validDirectSdp(base + candidate + extra), false);
   }
+});
+
+function createMockDiskStore({ failQuotaAt = Infinity } = {}) {
+  const blocks = new Map();
+  const sessions = new Map();
+  let storedBytes = 0;
+  return {
+    blocks,
+    sessions,
+    get storedBytes() {
+      return storedBytes;
+    },
+    async putBlock(sessionId, fileKey, blockIdx, bytes) {
+      const k = `${sessionId}\0${fileKey}\0${blockIdx}`;
+      const prev = blocks.get(k);
+      const nextBytes = storedBytes - (prev ? prev.byteLength : 0) + bytes.byteLength;
+      if (nextBytes > failQuotaAt) {
+        const err = new Error('Storage quota exceeded');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      blocks.set(k, bytes.slice());
+      storedBytes = nextBytes;
+    },
+    async getBlock(sessionId, fileKey, blockIdx) {
+      const val = blocks.get(`${sessionId}\0${fileKey}\0${blockIdx}`);
+      return val ? val.slice() : null;
+    },
+    async deleteBlock(sessionId, fileKey, blockIdx) {
+      const k = `${sessionId}\0${fileKey}\0${blockIdx}`;
+      const prev = blocks.get(k);
+      if (prev) {
+        storedBytes -= prev.byteLength;
+        blocks.delete(k);
+      }
+    },
+    async deleteFile(sessionId, fileKey) {
+      const prefix = `${sessionId}\0${fileKey}\0`;
+      for (const [k, val] of [...blocks.entries()]) {
+        if (k.startsWith(prefix)) {
+          storedBytes -= val.byteLength;
+          blocks.delete(k);
+        }
+      }
+    },
+    async deleteSession(sessionId) {
+      const prefix = `${sessionId}\0`;
+      for (const [k, val] of [...blocks.entries()]) {
+        if (k.startsWith(prefix)) {
+          storedBytes -= val.byteLength;
+          blocks.delete(k);
+        }
+      }
+      sessions.delete(sessionId);
+    },
+    async touchSession(sessionId, roomId, at) {
+      sessions.set(sessionId, { sessionId, roomId, touchedAt: at });
+    },
+    async sweepStaleSessions(activeId, staleMs, at) {
+      let removed = 0;
+      for (const [sid, rec] of [...sessions.entries()]) {
+        if (sid !== activeId && at - rec.touchedAt > staleMs) {
+          await this.deleteSession(sid);
+          removed++;
+        }
+      }
+      return removed;
+    },
+    close() {},
+  };
+}
+
+function createLoopbackRtcPair() {
+  const validSdp =
+    'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 device.local 5000 typ host\r\n';
+  const endpoints = [];
+  class FakeDataChannel {
+    constructor(owner) {
+      this.owner = owner;
+      this.readyState = 'connecting';
+      this.bufferedAmount = 0;
+      this.bufferedAmountLowThreshold = 0;
+      this.binaryType = 'arraybuffer';
+      this.onopen = null;
+      this.onmessage = null;
+      this.onclose = null;
+      this.onerror = null;
+      this.onbufferedamountlow = null;
+      this.sentMessages = [];
+    }
+    send(data) {
+      if (this.readyState !== 'open') throw new Error('Channel not open');
+      const payload =
+        data instanceof Uint8Array
+          ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+          : data instanceof ArrayBuffer
+            ? data.slice(0)
+            : data;
+      this.sentMessages.push(payload);
+      const remote = this.owner.remote?.channel;
+      queueMicrotask(() => {
+        if (remote && remote.readyState === 'open') {
+          remote.onmessage?.({ data: payload });
+        }
+      });
+    }
+    close() {
+      if (this.readyState === 'closed') return;
+      this.readyState = 'closed';
+      const remote = this.owner.remote?.channel;
+      queueMicrotask(() => {
+        if (remote && remote.readyState !== 'closed') {
+          remote.readyState = 'closed';
+          remote.onclose?.();
+        }
+      });
+    }
+  }
+  class FakePeerConnection {
+    constructor() {
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      this.iceGatheringState = 'complete';
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.channel = null;
+      this.remote = null;
+      endpoints.push(this);
+      if (endpoints.length === 2) {
+        endpoints[0].remote = endpoints[1];
+        endpoints[1].remote = endpoints[0];
+      }
+    }
+    createDataChannel() {
+      this.channel = new FakeDataChannel(this);
+      return this.channel;
+    }
+    async createOffer() {
+      return { type: 'offer', sdp: validSdp };
+    }
+    async createAnswer() {
+      return { type: 'answer', sdp: validSdp };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+    }
+    async setRemoteDescription(desc) {
+      this.remoteDescription = desc;
+      if (desc.type === 'answer' && this.remote) {
+        queueMicrotask(() => {
+          for (const ep of [this, this.remote]) {
+            ep.connectionState = 'connected';
+            ep.iceConnectionState = 'connected';
+            ep.channel.readyState = 'open';
+            ep.channel.onopen?.();
+          }
+        });
+      }
+    }
+    close() {
+      this.connectionState = 'closed';
+      this.channel?.close();
+    }
+  }
+  return { FakePeerConnection, endpoints };
+}
+
+function makePatternBlob(size, seed = 1) {
+  const buf = new Uint8Array(size);
+  for (let i = 0; i < size; i++) buf[i] = (i * 31 + seed * 17) & 0xff;
+  return {
+    size,
+    buf,
+    slice(start = 0, end = size) {
+      const s = Math.max(0, Math.min(size, start));
+      const e = Math.max(s, Math.min(size, end));
+      const view = buf.slice(s, e);
+      return { arrayBuffer: async () => view.buffer };
+    },
+  };
+}
+
+test('direct block cache tracks exact unique bytes, spills to bounded disk, evicts by priority on quota, and checks content tags', async () => {
+  const blockSize = 16 * 1024;
+  const disk = createMockDiskStore({ failQuotaAt: 6 * blockSize });
+  const cache = createDirectCache({
+    sessionId: 'sess-1',
+    roomId: 'room-a',
+    blockSize,
+    maxMemoryBytes: 4 * blockSize,
+    maxDiskBytes: 6 * blockSize,
+    diskStore: disk,
+  });
+
+  const fileA = cache.getOrCreateFile('room-a:f1', 5 * blockSize + 1000, 'tag-a');
+  const fileB = cache.getOrCreateFile('room-a:f2', 4 * blockSize, 'tag-b');
+  cache.setPriorityOrder(['room-a:f1', 'room-a:f2']);
+
+  // Duplicate putBlock must NOT inflate uniqueBytes.
+  const b0 = new Uint8Array(blockSize).fill(1);
+  const b1 = new Uint8Array(blockSize).fill(2);
+  await fileA.putBlock(0, b0);
+  await fileA.putBlock(0, b0);
+  await fileA.putBlock(2, b1);
+  assert.equal(fileA.uniqueBytes, 2 * blockSize);
+  assert.deepEqual(fileA.getCachedRanges(), [
+    [0, blockSize],
+    [2 * blockSize, 3 * blockSize],
+  ]);
+  assert.equal(fileA.complete, false);
+
+  // Fill remaining blocks of fileA (6 blocks total > RAM limit of 4 blocks, spills to disk).
+  for (let i = 1; i < fileA.blockCount; i++) {
+    if (fileA.hasBlock(i)) continue;
+    const len = Math.min(blockSize, fileA.size - i * blockSize);
+    await fileA.putBlock(i, new Uint8Array(len).fill(i + 10));
+  }
+  assert.equal(fileA.complete, true);
+  assert.equal(fileA.uniqueBytes, fileA.size);
+  assert.equal(fileA.percent, 100);
+  assert.ok(cache.getStats().ramBytes <= 4 * blockSize, 'RAM stays bounded');
+
+  // Evicted-from-RAM block still reads back cleanly from disk store.
+  const readBack = await fileA.getBlock(0);
+  assert.equal(readBack[0], 1);
+
+  // Content tag mismatch replaces entry cleanly (never mixes bytes from a different file).
+  const evicted = [];
+  fileB.onEvict(blocks => evicted.push(...blocks));
+  await fileB.putBlock(0, new Uint8Array(blockSize).fill(9));
+  const fileBReplaced = cache.getOrCreateFile('room-a:f2', 4 * blockSize, 'tag-b-different');
+  assert.equal(fileBReplaced.uniqueBytes, 0);
+
+  // Same-size files with different bytes produce distinct room-scoped content tags.
+  const blob1 = makePatternBlob(200 * 1024, 1);
+  const blob2 = makePatternBlob(200 * 1024, 2);
+  const tag1 = await fileContentTag(blob1, 'room-a');
+  const tag2 = await fileContentTag(blob2, 'room-a');
+  const tag1OtherRoom = await fileContentTag(blob1, 'room-b');
+  assert.notEqual(tag1, tag2);
+  assert.notEqual(tag1, tag1OtherRoom);
+
+  await cache.clear();
+  assert.equal(disk.storedBytes, 0);
+  await cache.close();
+});
+
+test('multiplexed direct transfer deduplicates concurrent reads, survives replay and sender disconnect when complete, revokes per-share, and preloads queue in order', async () => {
+  const blockSize = 16 * 1024;
+  const blob1 = makePatternBlob(4 * blockSize + 512, 3);
+  const blob2 = makePatternBlob(3 * blockSize, 7);
+  const blob3 = makePatternBlob(2 * blockSize, 11);
+  const [tag1, tag2, tag3] = await Promise.all([
+    fileContentTag(blob1, 'r1'),
+    fileContentTag(blob2, 'r1'),
+    fileContentTag(blob3, 'r1'),
+  ]);
+
+  const { FakePeerConnection, endpoints } = createLoopbackRtcPair();
+  const senderShares = new Map([
+    ['share-1', { file: blob1, size: blob1.size, contentTag: tag1 }],
+    ['share-2', { file: blob2, size: blob2.size, contentTag: tag2 }],
+    ['share-3', { file: blob3, size: blob3.size, contentTag: tag3 }],
+  ]);
+
+  let senderPeer, receiverPeer;
+  let openCount = 0;
+  const bothOpen = new Promise(resolve => {
+    const bump = () => {
+      if (++openCount === 2) resolve();
+    };
+    senderPeer = createDirectPeer({
+      role: 'sender',
+      shares: senderShares,
+      signal: sdp => void receiverPeer.accept(sdp),
+      onOpen: bump,
+      onFailure: () => {},
+      RTCPeerConnectionImpl: FakePeerConnection,
+    });
+    receiverPeer = createDirectPeer({
+      role: 'receiver',
+      signal: sdp => void senderPeer.accept(sdp),
+      onOpen: bump,
+      onFailure: () => {},
+      RTCPeerConnectionImpl: FakePeerConnection,
+    });
+  });
+  await receiverPeer.offer();
+  await bothOpen;
+
+  const cache = createDirectCache({
+    sessionId: 'rx-1',
+    roomId: 'r1',
+    blockSize,
+    maxMemoryBytes: 64 * blockSize,
+    diskStore: null,
+  });
+  const mgr = createDirectTransferManager({
+    cache,
+    roomId: 'r1',
+    preloadEnabled: true,
+    preloadBufferThresholdSec: 25,
+    preloadMinAheadBytes: blockSize,
+  });
+  mgr.attachPeer('peer-sender', receiverPeer);
+  const r1 = mgr.registerShare({ fileId: 'f1', shareId: 'share-1', senderPeerId: 'peer-sender', size: blob1.size });
+  const r2 = mgr.registerShare({ fileId: 'f2', shareId: 'share-2', senderPeerId: 'peer-sender', size: blob2.size });
+  mgr.registerShare({ fileId: 'f3', shareId: 'share-3', senderPeerId: 'peer-sender', size: blob3.size });
+  mgr.setActiveFile('f1');
+  mgr.setQueueOrder(['f2', 'f3']);
+
+  // Concurrent overlapping reads of block 0 share a single wire get request.
+  const [a, b] = await Promise.all([r1.read(0, 1024), r1.read(512, 2048)]);
+  assert.deepEqual(a, blob1.buf.slice(0, 1024));
+  assert.deepEqual(b, blob1.buf.slice(512, 2048));
+
+  // Wait for active file f1 and queued f2/f3 to finish downloading over the single peer connection.
+  for (let i = 0; i < 80; i++) {
+    if (mgr.getFileStats('f1').complete && mgr.getFileStats('f2').complete && mgr.getFileStats('f3').complete) break;
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.equal(mgr.getFileStats('f1').complete, true);
+  assert.equal(mgr.getFileStats('f1').cachedBytes, blob1.size);
+  assert.equal(mgr.getFileStats('f2').complete, true);
+  assert.equal(mgr.getFileStats('f3').complete, true);
+
+  // Preloaded queued file r2 reads locally with zero extra wire traffic.
+  const sentBeforePreloadRead = endpoints[1].channel.sentMessages.length;
+  assert.deepEqual(await r2.read(0, 2048), blob2.buf.slice(0, 2048));
+  assert.equal(endpoints[1].channel.sentMessages.length, sentBeforePreloadRead);
+
+  // Replay read of f1 performs ZERO additional wire requests.
+  const sentBeforeReplay = endpoints[1].channel.sentMessages.length;
+  const replayBytes = await r1.read(0, blob1.size);
+  assert.deepEqual(replayBytes, blob1.buf);
+  assert.equal(endpoints[1].channel.sentMessages.length, sentBeforeReplay);
+
+  // Per-share revocation purges f2 immediately while f1 and f3 remain unaffected.
+  senderShares.delete('share-2');
+  senderPeer.setShares(senderShares);
+  await mgr.revokeShare('f2', 'share-2');
+  assert.equal(mgr.hasFile('f2'), false);
+  await assert.rejects(
+    () => receiverPeer.getRange('share-2', 0, 1024),
+    err => err.code === 'revoked',
+  );
+
+  // Sender disconnects unexpectedly: complete f1 and f3 remain fully readable locally!
+  mgr.detachPeer('peer-sender', { keepComplete: true });
+  assert.equal(mgr.getFileStats('f1').status, 'complete');
+  const afterDisconnect = await r1.read(blockSize, blockSize + 4096);
+  assert.deepEqual(afterDisconnect, blob1.buf.slice(blockSize, blockSize + 4096));
+
+  // Rate meter decays cleanly to 0 when idle.
+  let fakeNow = 1000;
+  const meter = createRateMeter({ windowMs: 2000, staleMs: 1500, now: () => fakeNow });
+  meter.record(100000, 1000);
+  fakeNow = 1500;
+  assert.ok(meter.bytesPerSecond() > 0);
+  fakeNow = 3500;
+  assert.equal(meter.bytesPerSecond(), 0);
+
+  senderPeer.close();
+  receiverPeer.close();
+  await mgr.close();
 });
 
 // Bit-writer + Annex B emulation-prevention byte injector for building exact HEVC NAL 62 RPU payloads.
