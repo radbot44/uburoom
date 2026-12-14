@@ -460,7 +460,7 @@ export function createDirectSwarmManager({
         verifier: null,
         size: cleanSize,
         pieceCount,
-        contentTag: String(shareId || ''),
+        contentTag: originKey ? String(shareId || '') : '',
         metaVerified: false,
         metaPromise: null,
         cacheHandle: null,
@@ -686,9 +686,11 @@ export function createDirectSwarmManager({
           });
         }
         notify();
+        schedulePump();
         return meta;
       } finally {
         entry.metaPromise = null;
+        schedulePump();
       }
     })();
     return entry.metaPromise;
@@ -1682,7 +1684,7 @@ export function createDirectSwarmManager({
       entry.cacheHandle = null;
       entry.unsubEvict?.();
       entry.unsubEvict = null;
-      entry.contentTag = String(shareId || '');
+      entry.contentTag = originKey ? String(shareId || '') : '';
     }
 
     entry.shareId = String(shareId || entry.shareId);
