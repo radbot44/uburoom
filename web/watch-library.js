@@ -1022,12 +1022,13 @@ function mount(
   }
   function renderShelves() {
     scroll.preserveVisible(landing.querySelectorAll('.library-shelf, .library-home-card'), () => {
-      librariesTitle.hidden = !shelves.render([
+      const hasRows = shelves.render([
         // What this room started and left unfinished, before each viewer's own Plex progress.
         { title: 'Continue in this room', items: roomData?.roomItems, shape: 'landscape' },
         { title: 'Continue watching', items: shelfData?.continueWatching, shape: 'landscape' },
         { title: 'Recently added', items: shelfData?.recentlyAdded, shape: 'poster' },
       ]);
+      librariesTitle.hidden = !hasRows && landing.lastElementChild !== shelfHost;
     });
     setBusy(busy);
   }
@@ -2371,7 +2372,7 @@ function mount(
         testVideo = !!data.testVideo;
         firstHome();
       } catch (error) {
-        if (version !== generation || error.name === 'AbortError') return;
+        if (version !== generation || catalogController.signal.aborted) return;
         revealHome();
         signalError(error.message, () => void start());
         // Saved films need no library, least of all when there is no connection to read one.

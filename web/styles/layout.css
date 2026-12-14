@@ -59,7 +59,7 @@
   }
   /* An entering room has no authoritative roster or queue yet. Keep their
      space without showing the lobby's empty state or temporary controls. */
-  body[data-entering-room] :is(#options-content, #queue-content, #empty-stage, .room-header-actions) {
+  body[data-entering-room] :is(#options-content, #queue-panel, #empty-stage, .room-header-actions) {
     visibility: hidden;
   }
   body[data-entering-room] #options-content {
@@ -544,6 +544,9 @@
   }
   body[data-layout='phone'] main > .account {
     margin-inline: var(--space-12);
+  }
+  html:has(#watch-body:not(.immersive, .activity-pip)) {
+    scrollbar-gutter: stable;
   }
   html:has(body[data-layout='phone']:not(.immersive)) {
     overflow-y: scroll;
