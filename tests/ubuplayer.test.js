@@ -11,10 +11,15 @@ const { mountModule } = require('./helpers/watch-module.js');
 const {
   validFileRange,
   validDirectSdp,
+  validateDirectIceConfig,
+  sanitizeDirectIceServers,
+  createDirectRetryController,
   createDirectPeer,
   createDirectTransferManager,
   createRateMeter,
   fileContentTag,
+  collectDirectPeerDiagnostics,
+  buildDirectDiagnosticsReport,
 } = require('../shared/direct-file.mjs');
 const { createDirectCache } = require('../shared/direct-cache.mjs');
 
@@ -539,6 +544,474 @@ test('queue preloading shares peer slots once active title is buffered instead o
   assert.equal(inflight.filter(r => r.shareId === 'share-active').length, 2);
 
   await mgr.close();
+});
+
+test('registerShare preserves terminal failed status across ordinary room snapshots and resets only on explicit retry or new session', async () => {
+  const blockSize = 16 * 1024;
+  const cache = createDirectCache({
+    sessionId: 'rx-retry-guard',
+    roomId: 'r-retry',
+    blockSize,
+    maxMemoryBytes: 16 * blockSize,
+    diskStore: null,
+  });
+  const mgr = createDirectTransferManager({ cache, roomId: 'r-retry' });
+
+  // Register active file and seed one partial cached block to ensure partial data survives failure & retry.
+  mgr.registerShare({
+    fileId: 'f1',
+    shareId: 'sh-1',
+    senderPeerId: 'peer-a',
+    senderName: 'Alice',
+    size: 4 * blockSize,
+  });
+  const fh = cache.getFile('r-retry:f1');
+  await fh.putBlock(0, new Uint8Array(blockSize).fill(42));
+  assert.equal(mgr.getFileStats('f1').cachedBytes, blockSize);
+
+  // Mark peer-a terminally failed.
+  mgr.detachPeer('peer-a', {
+    reason: 'No direct network path.',
+    code: 'no-direct-path',
+    stage: 'ice-gathering',
+    retryable: false,
+    keepComplete: true,
+    failed: true,
+  });
+  assert.equal(mgr.getFileStats('f1').status, 'failed');
+  assert.equal(mgr.getFileStats('f1').failureCode, 'no-direct-path');
+  assert.equal(mgr.getFileStats('f1').cachedBytes, blockSize, 'partial cache preserved on failure');
+
+  // Repeated ordinary room snapshots with the SAME (shareId, senderPeerId) must NOT reset failed -> waiting.
+  let notifyCount = 0;
+  const mgr2 = createDirectTransferManager({
+    cache: createDirectCache({
+      sessionId: 'rx-retry-guard-2',
+      roomId: 'r-retry2',
+      blockSize,
+      maxMemoryBytes: 8 * blockSize,
+      diskStore: null,
+    }),
+    roomId: 'r-retry2',
+    onStats: () => {
+      notifyCount++;
+    },
+  });
+  mgr2.registerShare({ fileId: 'f1', shareId: 'sh-1', senderPeerId: 'peer-a', size: 2 * blockSize });
+  mgr2.detachPeer('peer-a', { reason: 'ICE failed', code: 'ice-failed', stage: 'ice-checking', failed: true });
+  const notifyBeforeSnapshots = notifyCount;
+  for (let i = 0; i < 5; i++) {
+    mgr2.registerShare({
+      fileId: 'f1',
+      shareId: 'sh-1',
+      senderPeerId: 'peer-a',
+      senderName: 'Alice',
+      size: 2 * blockSize,
+    });
+  }
+  assert.equal(mgr2.getFileStats('f1').status, 'failed');
+  assert.equal(mgr2.getFileStats('f1').error, 'ICE failed');
+  assert.equal(
+    notifyCount,
+    notifyBeforeSnapshots,
+    'unchanged failed share snapshot does not churn stats notifications',
+  );
+
+  // Explicit resetFailure: true (user clicked Retry) resets failed -> waiting while preserving partial cache.
+  mgr.registerShare({ fileId: 'f1', shareId: 'sh-1', senderPeerId: 'peer-a', size: 4 * blockSize, resetFailure: true });
+  assert.equal(mgr.getFileStats('f1').status, 'waiting');
+  assert.equal(mgr.getFileStats('f1').error, '');
+  assert.equal(mgr.getFileStats('f1').cachedBytes, blockSize);
+
+  // Mark failed again, then simulate a genuinely new sender peerId (sender reconnected) -> resets cleanly.
+  mgr.detachPeer('peer-a', { reason: 'ICE failed', code: 'ice-failed', stage: 'ice-checking', failed: true });
+  assert.equal(mgr.getFileStats('f1').status, 'failed');
+  mgr.registerShare({ fileId: 'f1', shareId: 'sh-2', senderPeerId: 'peer-a-reconnected', size: 4 * blockSize });
+  assert.equal(mgr.getFileStats('f1').status, 'waiting');
+  assert.equal(mgr.getFileStats('f1').cachedBytes, blockSize);
+
+  // Mark failed again, then simulate same peerId starting a brand-new shareId -> resets cleanly.
+  mgr.detachPeer('peer-a-reconnected', {
+    reason: 'ICE failed',
+    code: 'ice-failed',
+    stage: 'ice-checking',
+    failed: true,
+  });
+  assert.equal(mgr.getFileStats('f1').status, 'failed');
+  mgr.registerShare({ fileId: 'f1', shareId: 'sh-3', senderPeerId: 'peer-a-reconnected', size: 4 * blockSize });
+  assert.equal(mgr.getFileStats('f1').status, 'waiting');
+
+  await mgr.close();
+  await mgr2.close();
+});
+
+test('createDirectRetryController separates terminal vs transient failures, applies bounded backoff, and isolates peers', () => {
+  const timers = [];
+  let nowMs = 1000;
+  const ctrl = createDirectRetryController({
+    maxRetries: 2,
+    baseDelayMs: 500,
+    maxDelayMs: 4000,
+    jitterMs: 0,
+    now: () => nowMs,
+    setTimer(fn, ms) {
+      const entry = { fn, ms, cancelled: false };
+      timers.push(entry);
+      return entry;
+    },
+    clearTimer(entry) {
+      if (entry) entry.cancelled = true;
+    },
+  });
+
+  // 1. Terminal failure on peer-a blocks auto-connect immediately with zero timers.
+  const term = ctrl.recordFailure('peer-a', {
+    failure: { code: 'ice-failed', stage: 'ice-checking', reason: 'Blocked', retryable: false },
+    activeShareIds: ['sh-1'],
+    onRetryReady: () => assert.fail('Terminal failure must not schedule auto-retry'),
+  });
+  assert.equal(term.terminal, true);
+  assert.equal(timers.length, 0);
+  assert.equal(ctrl.canAutoConnect('peer-a', ['sh-1']).allowed, false);
+  // Adding a second queued share on the SAME failed peer must NOT defeat the failed-peer guard.
+  assert.equal(ctrl.canAutoConnect('peer-a', ['sh-1', 'sh-2']).allowed, false);
+  // Another eligible peer-b is completely unaffected by peer-a's failure.
+  assert.equal(ctrl.canAutoConnect('peer-b', ['sh-b1']).allowed, true);
+  // When sh-1 is stopped/gone and a genuinely new sh-3 appears, peer-a may make a fresh attempt.
+  assert.equal(ctrl.canAutoConnect('peer-a', ['sh-3']).allowed, true);
+
+  // 2. Transient failure on peer-b schedules bounded exponential backoff (500ms, then 1000ms), then turns terminal.
+  const retryCalls = [];
+  const t1 = ctrl.recordFailure('peer-b', {
+    failure: { code: 'connection-lost', stage: 'connected', reason: 'Drop', retryable: true },
+    activeShareIds: ['sh-b1'],
+    onRetryReady: (pid, info) => retryCalls.push({ pid, ...info }),
+  });
+  assert.equal(t1.terminal, false);
+  assert.equal(t1.attempt, 1);
+  assert.equal(t1.delayMs, 500);
+  assert.equal(ctrl.canAutoConnect('peer-b', ['sh-b1']).allowed, false);
+  assert.equal(ctrl.canAutoConnect('peer-b', ['sh-b1']).state, 'backoff');
+
+  // Fire timer 1 -> triggers retry 1.
+  timers[0].fn();
+  assert.equal(retryCalls.length, 1);
+  assert.equal(retryCalls[0].attempt, 1);
+
+  // Second transient failure -> 1000ms backoff.
+  const t2 = ctrl.recordFailure('peer-b', {
+    failure: { code: 'connection-lost', stage: 'connected', reason: 'Drop 2', retryable: true },
+    activeShareIds: ['sh-b1'],
+    onRetryReady: (pid, info) => retryCalls.push({ pid, ...info }),
+  });
+  assert.equal(t2.terminal, false);
+  assert.equal(t2.attempt, 2);
+  assert.equal(t2.delayMs, 1000);
+  timers[1].fn();
+  assert.equal(retryCalls.length, 2);
+
+  // Third failure exhausts maxRetries=2 -> terminal, zero additional timers.
+  const t3 = ctrl.recordFailure('peer-b', {
+    failure: { code: 'connection-lost', stage: 'connected', reason: 'Drop 3', retryable: true },
+    activeShareIds: ['sh-b1'],
+    onRetryReady: () => assert.fail('Exhausted retries must not schedule another timer'),
+  });
+  assert.equal(t3.terminal, true);
+  assert.equal(timers.length, 2);
+  assert.equal(ctrl.canAutoConnect('peer-b', ['sh-b1']).allowed, false);
+
+  // Explicit resetPeer (user clicks Retry) unlocks immediately.
+  ctrl.resetPeer('peer-b');
+  assert.equal(ctrl.canAutoConnect('peer-b', ['sh-b1']).allowed, true);
+
+  // 3. Flapping connection (opens and immediately drops before stableAfterMs) still exhausts retries;
+  // once stableAfterMs elapses, attempts reset cleanly.
+  const flapTimers = [];
+  const flapCtrl = createDirectRetryController({
+    maxRetries: 1,
+    baseDelayMs: 50,
+    jitterMs: 0,
+    stableAfterMs: 5000,
+    setTimer(fn, ms) {
+      const entry = { fn, ms, cancelled: false };
+      flapTimers.push(entry);
+      return entry;
+    },
+    clearTimer(entry) {
+      if (entry) entry.cancelled = true;
+    },
+  });
+  const f1 = flapCtrl.recordFailure('peer-c', {
+    failure: { code: 'connection-lost', stage: 'connected', reason: 'Flap 1', retryable: true },
+    activeShareIds: ['sh-c'],
+    onRetryReady: () => {},
+  });
+  assert.equal(f1.terminal, false);
+  flapTimers[0].fn();
+  // Peer opens briefly, then drops BEFORE stability timer fires -> exhausts maxRetries=1!
+  flapCtrl.recordOpen('peer-c');
+  const stableTimer = flapTimers[1];
+  assert.equal(stableTimer.ms, 5000);
+  const f2 = flapCtrl.recordFailure('peer-c', {
+    failure: { code: 'connection-lost', stage: 'connected', reason: 'Flap 2', retryable: true },
+    activeShareIds: ['sh-c'],
+    onRetryReady: () => assert.fail('Flapping peer must not loop past maxRetries'),
+  });
+  assert.equal(f2.terminal, true);
+  assert.equal(stableTimer.cancelled, true);
+
+  // Reset, fail once, reopen and let stability timer elapse -> attempts reset back to 0!
+  flapCtrl.resetPeer('peer-c');
+  flapCtrl.recordFailure('peer-c', {
+    failure: { code: 'connection-lost', stage: 'connected', reason: 'Transient', retryable: true },
+    activeShareIds: ['sh-c'],
+    onRetryReady: () => {},
+  });
+  flapTimers[flapTimers.length - 1].fn();
+  flapCtrl.recordOpen('peer-c');
+  flapTimers[flapTimers.length - 1].fn(); // stability timer fires
+  assert.equal(flapCtrl.getPeerState('peer-c'), null);
+
+  ctrl.clearAll();
+  flapCtrl.clearAll();
+});
+
+test('direct ICE config and SDP validation enforce host-only default, optional STUN direct-only mode, and strict relay rejection', () => {
+  // Default / empty config -> host-only []
+  assert.deepEqual(validateDirectIceConfig(undefined), { ok: true, iceServers: [] });
+  assert.deepEqual(validateDirectIceConfig(''), { ok: true, iceServers: [] });
+  assert.deepEqual(sanitizeDirectIceServers(null), []);
+
+  // Valid STUN URLs (deduped, IPv4, hostname, IPv6)
+  const valid = validateDirectIceConfig([
+    'stun:stun.example.org:3478',
+    'stuns:[2001:db8::1]:5349',
+    'stun:stun.example.org:3478',
+  ]);
+  assert.equal(valid.ok, true);
+  assert.deepEqual(valid.iceServers, [{ urls: 'stun:stun.example.org:3478' }, { urls: 'stuns:[2001:db8::1]:5349' }]);
+
+  // Reject TURN, TURNS, credentials, invalid schemes, and >4 servers
+  for (const bad of [
+    ['turn:relay.example.org:3478'],
+    ['turns:relay.example.org:5349'],
+    [{ urls: 'stun:stun.example.org:3478', username: 'u', credential: 'p' }],
+    ['https://example.org'],
+    ['stun:a.invalid', 'stun:b.invalid', 'stun:c.invalid', 'stun:d.invalid', 'stun:e.invalid'],
+  ]) {
+    assert.equal(validateDirectIceConfig(bad).ok, false);
+    assert.deepEqual(sanitizeDirectIceServers(bad), []);
+  }
+
+  // createDirectPeer refuses to instantiate with a TURN server
+  assert.throws(
+    () =>
+      createDirectPeer({
+        role: 'receiver',
+        iceServers: ['turn:relay.example.org:3478'],
+        signal: () => {},
+        onFailure: () => {},
+      }),
+    err => err.code === 'relay-rejected',
+  );
+
+  // SDP validation: host-only default vs allowServerReflexive=true
+  const base = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  const host = 'a=candidate:1 1 udp 2122260223 device.local 48820 typ host\r\n';
+  const srflx = 'a=candidate:2 1 udp 1686052607 198.51.100.12 52110 typ srflx raddr 0.0.0.0 rport 0\r\n';
+  const prflx = 'a=candidate:3 1 udp 1853824767 203.0.113.5 52111 typ prflx raddr 0.0.0.0 rport 0\r\n';
+  const relay = 'a=candidate:4 1 udp 41885439 192.0.2.9 60000 typ relay raddr 198.51.100.12 rport 52110\r\n';
+
+  assert.equal(validDirectSdp(base + host), true);
+  assert.equal(validDirectSdp(base + host + srflx), false, 'default host-only mode rejects srflx');
+  assert.equal(validDirectSdp(base + host + prflx), false, 'default host-only mode rejects prflx');
+  assert.equal(validDirectSdp(base + host + srflx, { allowServerReflexive: true }), true);
+  assert.equal(validDirectSdp(base + host + srflx + prflx, { allowServerReflexive: true }), true);
+  assert.equal(
+    validDirectSdp(base + host + srflx + relay, { allowServerReflexive: true }),
+    false,
+    'STUN mode still strictly rejects relay',
+  );
+});
+
+test('direct peer bounds slow ICE gathering, rejects relayed selected pairs via getStats, and redacts raw IPs from diagnostics', async () => {
+  const validHostSdp =
+    'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:1 1 udp 1 device.local 5000 typ host\r\n';
+  let signaledSdp = '';
+  let relayFailure = null;
+
+  class SlowGatherAndStatsPC {
+    constructor(cfg) {
+      this.cfg = cfg;
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      this.iceGatheringState = 'gathering'; // Never fires complete on its own
+      this.localDescription = null;
+      this.channel = {
+        readyState: 'connecting',
+        bufferedAmount: 0,
+        bufferedAmountLowThreshold: 0,
+        binaryType: 'arraybuffer',
+        send() {},
+        close() {
+          this.readyState = 'closed';
+        },
+      };
+    }
+    createDataChannel() {
+      return this.channel;
+    }
+    async createOffer() {
+      return { type: 'offer', sdp: validHostSdp };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+    }
+    async getStats() {
+      return new Map([
+        [
+          'lc1',
+          {
+            id: 'lc1',
+            type: 'local-candidate',
+            candidateType: 'srflx',
+            protocol: 'udp',
+            address: '198.51.100.42',
+            port: 54321,
+            networkType: 'wifi',
+          },
+        ],
+        [
+          'rc1',
+          {
+            id: 'rc1',
+            type: 'remote-candidate',
+            candidateType: 'host',
+            protocol: 'udp',
+            address: '2001:db8::9',
+            port: 44444,
+          },
+        ],
+        [
+          'cp1',
+          {
+            id: 'cp1',
+            type: 'candidate-pair',
+            selected: true,
+            state: 'succeeded',
+            localCandidateId: 'lc1',
+            remoteCandidateId: 'rc1',
+            currentRoundTripTime: 0.0245,
+            bytesSent: 4096,
+            bytesReceived: 8192,
+            requestsSent: 5,
+            responsesReceived: 5,
+          },
+        ],
+        [
+          'dc1',
+          {
+            id: 'dc1',
+            type: 'data-channel',
+            label: 'uburoom-file',
+            state: 'open',
+            bytesSent: 2048,
+            bytesReceived: 4096,
+            messagesSent: 4,
+            messagesReceived: 8,
+          },
+        ],
+      ]);
+    }
+    close() {
+      this.connectionState = 'closed';
+    }
+  }
+
+  // 1. Bounded iceGatherTimeoutMs completes SDP signaling even if iceGatheringState stays 'gathering'.
+  const peer = createDirectPeer({
+    role: 'receiver',
+    iceServers: ['stun:127.0.0.1:3478'],
+    iceGatherTimeoutMs: 30,
+    connectTimeoutMs: 5000,
+    peerLabel: 'Alice',
+    signal: sdp => {
+      signaledSdp = sdp;
+    },
+    onFailure: () => {},
+    RTCPeerConnectionImpl: SlowGatherAndStatsPC,
+  });
+  await peer.offer();
+  assert.equal(signaledSdp, validHostSdp, 'bounded gather timeout still emits already-gathered direct SDP');
+
+  // 2. Diagnostics report exposes rich stats without leaking any raw IP address, port, or SDP.
+  const diag = await peer.getDiagnostics();
+  const report = buildDirectDiagnosticsReport({ iceMode: 'stun', stunConfigured: true, peers: [diag] });
+  const serialized = JSON.stringify(report);
+  assert.equal(diag.isDirect, true);
+  assert.equal(diag.selectedCandidate.localType, 'srflx');
+  assert.equal(diag.selectedCandidate.remoteType, 'host');
+  assert.equal(diag.selectedCandidate.localIpFamily, 'ipv4');
+  assert.equal(diag.selectedCandidate.remoteIpFamily, 'ipv6');
+  assert.equal(diag.transportProtocol, 'udp');
+  assert.equal(diag.rttMs, 24.5);
+  assert.equal(serialized.includes('198.51.100.42'), false, 'raw IPv4 must never appear in diagnostics');
+  assert.equal(serialized.includes('2001:db8::9'), false, 'raw IPv6 must never appear in diagnostics');
+  assert.equal(serialized.includes('54321'), false, 'raw port must never appear in diagnostics');
+  assert.equal(serialized.includes('webrtc-datachannel'), false, 'raw SDP must never appear in diagnostics');
+  peer.close();
+
+  // 3. Post-open getStats() defense-in-depth rejects any connection that unexpectedly selects a relay pair.
+  class RelayStatsPC extends SlowGatherAndStatsPC {
+    constructor(cfg) {
+      super(cfg);
+      this.iceGatheringState = 'complete';
+    }
+    async getStats() {
+      return new Map([
+        ['lc1', { id: 'lc1', type: 'local-candidate', candidateType: 'relay', protocol: 'udp', address: '192.0.2.1' }],
+        [
+          'rc1',
+          { id: 'rc1', type: 'remote-candidate', candidateType: 'host', protocol: 'udp', address: '198.51.100.2' },
+        ],
+        [
+          'cp1',
+          {
+            id: 'cp1',
+            type: 'candidate-pair',
+            selected: true,
+            state: 'succeeded',
+            localCandidateId: 'lc1',
+            remoteCandidateId: 'rc1',
+          },
+        ],
+      ]);
+    }
+  }
+  let relayPcInstance = null;
+  const relayPeer = createDirectPeer({
+    role: 'receiver',
+    signal: () => {},
+    onFailure: (msg, detail) => {
+      relayFailure = { msg, detail };
+    },
+    RTCPeerConnectionImpl: class extends RelayStatsPC {
+      constructor(cfg) {
+        super(cfg);
+        relayPcInstance = this;
+      }
+    },
+  });
+  relayPcInstance.channel.readyState = 'open';
+  relayPcInstance.channel.onopen();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(relayPeer.isClosed, true);
+  assert.equal(relayFailure?.detail?.code, 'relay-rejected');
+
+  // Verify standalone collectDirectPeerDiagnostics handles missing/null PC cleanly.
+  const emptyDiag = await collectDirectPeerDiagnostics(null, { peerLabel: 'Offline', status: 'failed' });
+  assert.equal(emptyDiag.statsAvailable, false);
+  assert.equal(emptyDiag.isDirect, null);
 });
 
 // Bit-writer + Annex B emulation-prevention byte injector for building exact HEVC NAL 62 RPU payloads.

@@ -1,8 +1,12 @@
 // Direct, ordered byte ranges and multiplexed multi-file transfer for UbuPlayer.
 // The embedding room owns consent, authenticated signaling and the lifetime of each pair.
-// Strictly private host-candidate-only WebRTC DataChannels: no STUN, TURN, trackers or relays.
+// Strictly private direct WebRTC DataChannels: host-only by default, optional STUN-only
+// candidate discovery when explicitly configured; never TURN, trackers, DHT, or relays.
 
 import { DIRECT_BLOCK_BYTES } from './direct-cache.mjs';
+import { buildDirectDiagnosticsReport, collectDirectPeerDiagnostics } from './direct-diagnostics.mjs';
+
+export { buildDirectDiagnosticsReport, collectDirectPeerDiagnostics };
 
 const MAX_RANGE_BYTES = 1024 * 1024;
 const FRAME_BYTES = 16 * 1024;
@@ -10,12 +14,15 @@ const MAX_SENDER_PENDING = 8;
 const MAX_RECEIVER_INFLIGHT = 2;
 const HIGH_WATER_MARK = 512 * 1024;
 const LOW_WATER_MARK = 128 * 1024;
+const ICE_GATHER_TIMEOUT_MS = 3500;
 const CONNECT_TIMEOUT_MS = 15000;
 const REQUEST_TIMEOUT_MS = 25000;
-const DISCONNECT_GRACE_MS = 2500;
+const DISCONNECT_GRACE_MS = 5000;
 const HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const PRELOAD_DEFAULT_BUFFER_SEC = 25;
 const PRELOAD_DEFAULT_AHEAD_BYTES = 8 * 1024 * 1024;
+const MAX_STUN_SERVERS = 4;
+const STUN_URL_RE = /^stuns?:(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/i;
 
 export function validFileRange(start, end, size) {
   return (
@@ -28,19 +35,326 @@ export function validFileRange(start, end, size) {
   );
 }
 
-// Only accept a single, data-only session with host candidates. Both ends
-// gather completely before signaling; there is no later trickle channel.
-export function validDirectSdp(sdp) {
-  if (typeof sdp !== 'string' || sdp.length > 16384 || !sdp.startsWith('v=0')) return false;
+/**
+ * Validate and normalize an optional STUN-only ICE server list.
+ * Strictly forbids turn:/turns: URLs and credentials so direct mode can never
+ * silently fall back to relayed media transfers.
+ *
+ * Accepts:
+ * - undefined / null / '' / [] -> { ok: true, iceServers: [] } (host-only default)
+ * - string (comma/whitespace-separated stun: URLs)
+ * - Array<string | { urls: string | string[] }>
+ *
+ * @param {unknown} raw
+ * @returns {{ ok: boolean, iceServers: Array<{ urls: string }>, error?: string }}
+ */
+export function validateDirectIceConfig(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, iceServers: [] };
+  }
+  const items =
+    typeof raw === 'string'
+      ? raw
+          .split(/[\s,]+/)
+          .map(s => s.trim())
+          .filter(Boolean)
+      : Array.isArray(raw)
+        ? raw
+        : null;
+  if (!items) {
+    return { ok: false, iceServers: [], error: 'ICE server configuration must be a list of STUN URLs.' };
+  }
+  const urls = [];
+  const seen = new Set();
+  for (const entry of items) {
+    let rawUrls;
+    if (typeof entry === 'string') {
+      rawUrls = [entry];
+    } else if (entry && typeof entry === 'object') {
+      if ('username' in entry || 'credential' in entry || 'credentialType' in entry) {
+        return { ok: false, iceServers: [], error: 'Direct ICE configuration does not allow credentials or TURN.' };
+      }
+      rawUrls = Array.isArray(entry.urls) ? entry.urls : typeof entry.urls === 'string' ? [entry.urls] : null;
+      if (!rawUrls) {
+        return { ok: false, iceServers: [], error: 'ICE server entry is missing a valid urls field.' };
+      }
+    } else {
+      return { ok: false, iceServers: [], error: 'Invalid ICE server entry.' };
+    }
+    for (const u of rawUrls) {
+      if (typeof u !== 'string') {
+        return { ok: false, iceServers: [], error: 'ICE server URL must be a string.' };
+      }
+      const trimmed = u.trim();
+      if (!trimmed) continue;
+      if (/^turns?:/i.test(trimmed)) {
+        return { ok: false, iceServers: [], error: 'TURN relay servers are not permitted for direct transfers.' };
+      }
+      const match = STUN_URL_RE.exec(trimmed);
+      if (!match) {
+        return { ok: false, iceServers: [], error: `Unsupported STUN server URL: ${trimmed}` };
+      }
+      const port = match[2] ? Number(match[2]) : null;
+      if (port !== null && (port < 1 || port > 65535)) {
+        return { ok: false, iceServers: [], error: `Invalid STUN server port: ${trimmed}` };
+      }
+      const normalized = trimmed.toLowerCase();
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        urls.push(trimmed);
+      }
+    }
+  }
+  if (urls.length > MAX_STUN_SERVERS) {
+    return { ok: false, iceServers: [], error: `At most ${MAX_STUN_SERVERS} STUN servers may be configured.` };
+  }
+  return { ok: true, iceServers: urls.map(u => ({ urls: u })) };
+}
+
+/**
+ * Convenience helper that returns only validated STUN-only RTCIceServer entries
+ * (or [] if unset/invalid). Never returns TURN/relay servers.
+ * @param {unknown} raw
+ * @returns {Array<{ urls: string }>}
+ */
+export function sanitizeDirectIceServers(raw) {
+  const checked = validateDirectIceConfig(raw);
+  return checked.ok ? checked.iceServers : [];
+}
+
+// Only accept a single, data-only session with direct candidates.
+// By default (`allowServerReflexive: false`), strictly requires `typ host` only.
+// When `allowServerReflexive: true` (optional STUN mode), accepts direct `host`,
+// `srflx`, and `prflx` candidates while strictly rejecting `typ relay` and unknown types.
+export function validDirectSdp(sdp, { allowServerReflexive = false } = {}) {
+  const maxLen = allowServerReflexive ? 32768 : 16384;
+  const maxCandidates = allowServerReflexive ? 96 : 64;
+  if (typeof sdp !== 'string' || sdp.length > maxLen || !sdp.startsWith('v=0')) return false;
   const sections = sdp.match(/^m=.*/gm) || [];
   const candidates = sdp.match(/^a=candidate:.*/gim) || [];
-  return (
-    sections.length === 1 &&
-    /^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel$/i.test(sections[0]) &&
-    candidates.length > 0 &&
-    candidates.length <= 48 &&
-    candidates.every(line => / typ host(?: |$)/i.test(line) && !/ typ (?:relay|srflx|prflx)/i.test(line))
-  );
+  if (
+    sections.length !== 1 ||
+    !/^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel$/i.test(sections[0]) ||
+    candidates.length === 0 ||
+    candidates.length > maxCandidates
+  ) {
+    return false;
+  }
+  if (allowServerReflexive) {
+    return candidates.every(line => / typ (?:host|srflx|prflx)(?: |$)/i.test(line) && !/ typ relay(?: |$)/i.test(line));
+  }
+  return candidates.every(line => / typ host(?: |$)/i.test(line) && !/ typ (?:relay|srflx|prflx)(?: |$)/i.test(line));
+}
+
+/**
+ * Reusable per-peer connection retry & backoff controller.
+ *
+ * Separates transient connection drops (bounded exponential backoff retries) from
+ * terminal failures (e.g. NAT/firewall blocking direct paths or unsupported browser),
+ * prevents ordinary room state snapshots and queue updates from resetting terminal
+ * failures, isolates failures per peer, and supports fresh attempts on explicit retry
+ * or genuinely new sharing sessions.
+ *
+ * @param {{
+ *   maxRetries?: number,
+ *   baseDelayMs?: number,
+ *   maxDelayMs?: number,
+ *   jitterMs?: number,
+ *   now?: () => number,
+ *   setTimer?: (fn: () => void, ms: number) => any,
+ *   clearTimer?: (id: any) => void,
+ * }} [options]
+ */
+export function createDirectRetryController({
+  maxRetries = 2,
+  baseDelayMs = 1000,
+  maxDelayMs = 6000,
+  jitterMs = 250,
+  stableAfterMs = 10000,
+  now = () => Date.now(),
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = id => clearTimeout(id),
+} = {}) {
+  /** @type {Map<string, { state: 'idle' | 'open' | 'backoff' | 'failed', attempts: number, timer: any, stableTimer: any, nextRetryAt: number, failedShareIds: Set<string>, lastFailure: any }>} */
+  const peers = new Map();
+
+  function cancelTimers(rec) {
+    if (rec?.timer != null) {
+      clearTimer(rec.timer);
+      rec.timer = null;
+    }
+    if (rec?.stableTimer != null) {
+      clearTimer(rec.stableTimer);
+      rec.stableTimer = null;
+    }
+  }
+
+  function clearPeer(peerId) {
+    const rec = peers.get(peerId);
+    if (!rec) return;
+    cancelTimers(rec);
+    peers.delete(peerId);
+  }
+
+  function canAutoConnect(peerId, activeShareIds = []) {
+    const rec = peers.get(peerId);
+    if (!rec) return { allowed: true, state: 'idle' };
+    if (rec.state === 'backoff') {
+      return {
+        allowed: false,
+        state: 'backoff',
+        attempt: rec.attempts,
+        maxRetries,
+        nextRetryAt: rec.nextRetryAt,
+        failure: rec.lastFailure,
+      };
+    }
+    if (rec.state === 'failed') {
+      const activeSet = new Set(activeShareIds.filter(Boolean));
+      // If any previously failed shareId is still active on this peer, stay terminally failed.
+      // Ordinary room snapshots, play/pause, readiness, and adding unrelated queued shares
+      // will NOT defeat the failed-peer guard.
+      // If ALL previously failed shareIds are gone (e.g. explicit stop + fresh re-share) and
+      // there is a genuinely new shareId, allow a fresh attempt.
+      let anyFailedStillActive = false;
+      for (const sid of rec.failedShareIds) {
+        if (activeSet.has(sid)) {
+          anyFailedStillActive = true;
+          break;
+        }
+      }
+      if (!anyFailedStillActive && activeSet.size > 0) {
+        clearPeer(peerId);
+        return { allowed: true, state: 'idle', reason: 'new-session' };
+      }
+      return {
+        allowed: false,
+        state: 'failed',
+        attempt: rec.attempts,
+        maxRetries,
+        failure: rec.lastFailure,
+      };
+    }
+    return { allowed: true, state: 'idle' };
+  }
+
+  function recordOpen(peerId) {
+    const rec = peers.get(peerId);
+    if (!rec) return;
+    cancelTimers(rec);
+    if (rec.attempts <= 0 || stableAfterMs <= 0) {
+      peers.delete(peerId);
+      return;
+    }
+    // Keep retry counter alive across rapid open->drop flapping until the link stays up
+    // for stableAfterMs, preventing infinite reconnect storms on flaky paths.
+    rec.state = 'open';
+    rec.nextRetryAt = 0;
+    rec.failedShareIds.clear();
+    rec.stableTimer = setTimer(() => {
+      if (peers.get(peerId) === rec && rec.state === 'open') {
+        peers.delete(peerId);
+      }
+    }, stableAfterMs);
+  }
+
+  function recordFailure(peerId, { failure = null, activeShareIds = [], onRetryReady } = {}) {
+    const prev = peers.get(peerId);
+    cancelTimers(prev);
+    const prevAttempts = prev?.attempts || 0;
+    const retryable = Boolean(failure?.retryable);
+    const activeIds = activeShareIds.filter(Boolean);
+
+    if (retryable && prevAttempts < maxRetries && activeIds.length > 0 && typeof onRetryReady === 'function') {
+      const attempt = prevAttempts + 1;
+      const base = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1));
+      const jitter = jitterMs > 0 ? Math.floor(Math.random() * jitterMs) : 0;
+      const delayMs = Math.max(0, Math.round(base + jitter));
+      const nextRetryAt = now() + delayMs;
+      const rec = {
+        state: 'backoff',
+        attempts: attempt,
+        timer: null,
+        stableTimer: null,
+        nextRetryAt,
+        failedShareIds: new Set(prev?.failedShareIds || []),
+        lastFailure: failure,
+      };
+      peers.set(peerId, rec);
+      rec.timer = setTimer(() => {
+        if (peers.get(peerId) !== rec) return;
+        rec.timer = null;
+        rec.state = 'idle';
+        rec.nextRetryAt = 0;
+        onRetryReady(peerId, { attempt, maxRetries });
+      }, delayMs);
+      return {
+        terminal: false,
+        state: 'backoff',
+        attempt,
+        maxRetries,
+        delayMs,
+        nextRetryAt,
+        failure,
+      };
+    }
+
+    const failedIds = new Set(prev?.failedShareIds || []);
+    for (const sid of activeIds) failedIds.add(sid);
+    const rec = {
+      state: 'failed',
+      attempts: prevAttempts,
+      timer: null,
+      stableTimer: null,
+      nextRetryAt: 0,
+      failedShareIds: failedIds,
+      lastFailure: failure,
+    };
+    peers.set(peerId, rec);
+    return {
+      terminal: true,
+      state: 'failed',
+      attempt: prevAttempts,
+      maxRetries,
+      delayMs: 0,
+      nextRetryAt: 0,
+      failure,
+    };
+  }
+
+  function prunePeers(livePeerIds) {
+    const live = livePeerIds instanceof Set ? livePeerIds : new Set(livePeerIds || []);
+    for (const peerId of [...peers.keys()]) {
+      if (!live.has(peerId)) clearPeer(peerId);
+    }
+  }
+
+  function getPeerState(peerId) {
+    const rec = peers.get(peerId);
+    if (!rec) return null;
+    return {
+      state: rec.state,
+      attempts: rec.attempts,
+      maxRetries,
+      nextRetryAt: rec.nextRetryAt,
+      failedShareIds: [...rec.failedShareIds],
+      lastFailure: rec.lastFailure,
+    };
+  }
+
+  function clearAll() {
+    for (const peerId of [...peers.keys()]) clearPeer(peerId);
+  }
+
+  return {
+    canAutoConnect,
+    recordOpen,
+    recordFailure,
+    resetPeer: clearPeer,
+    prunePeers,
+    getPeerState,
+    clearAll,
+  };
 }
 
 /**
@@ -131,7 +445,8 @@ function makeTypedError(message, code) {
 
 /**
  * Multiplexed WebRTC DataChannel peer supporting multiple authorized files over a
- * single host-candidate-only RTCPeerConnection.
+ * single direct RTCPeerConnection (host-only by default, optional STUN-only when
+ * explicitly configured; never TURN or relayed transfers).
  *
  * - role === 'sender': answers offers, serves validated block requests for shares in
  *   its live authorized share map (`setShares`), supports mid-block cancellation and
@@ -145,8 +460,14 @@ function makeTypedError(message, code) {
  *   signal: (sdp: string) => void,
  *   onOpen?: () => void,
  *   onClose?: () => void,
- *   onFailure: (message: string) => void,
+ *   onFailure: (message: string, detail?: { stage: string, code: string, reason: string, retryable: boolean, at: number }) => void,
  *   onActivity?: () => void,
+ *   iceServers?: Array<string | { urls: string | string[] }> | string,
+ *   allowServerReflexive?: boolean,
+ *   iceGatherTimeoutMs?: number,
+ *   connectTimeoutMs?: number,
+ *   disconnectGraceMs?: number,
+ *   peerLabel?: string,
  *   RTCPeerConnectionImpl?: typeof RTCPeerConnection,
  * }} options
  */
@@ -158,10 +479,25 @@ export function createDirectPeer({
   onClose,
   onFailure,
   onActivity,
+  iceServers: rawIceServers,
+  allowServerReflexive = false,
+  iceGatherTimeoutMs = ICE_GATHER_TIMEOUT_MS,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
+  disconnectGraceMs = DISCONNECT_GRACE_MS,
+  peerLabel = '',
   RTCPeerConnectionImpl = globalThis.RTCPeerConnection,
 }) {
+  const checkedIce = validateDirectIceConfig(rawIceServers);
+  if (!checkedIce.ok) {
+    throw makeTypedError(checkedIce.error || 'Invalid direct ICE server configuration.', 'relay-rejected');
+  }
+  const iceServers = checkedIce.iceServers;
+  const effectiveAllowSrflx = Boolean(allowServerReflexive || iceServers.length > 0);
+  const iceMode = effectiveAllowSrflx ? 'stun' : 'host-only';
+
   const isSender = role === 'sender';
-  const pc = new RTCPeerConnectionImpl({ iceServers: [] });
+  const createdAt = performance.now();
+  const pc = new RTCPeerConnectionImpl({ iceServers });
   const channel = pc.createDataChannel('uburoom-file', { negotiated: true, id: 0, ordered: true });
   channel.binaryType = 'arraybuffer';
   channel.bufferedAmountLowThreshold = LOW_WATER_MARK;
@@ -171,9 +507,22 @@ export function createDirectPeer({
   let opened = false;
   let accepted = false;
   let gathered;
+  let gatherTimer = null;
+  let gatherStartAt = null;
+  let gatherDoneAt = null;
+  let openedAt = null;
   let resumeSend;
   let disconnectTimer = null;
-  let connectTimer = setTimeout(() => fail('Direct connection timed out. Try your own copy.'), CONNECT_TIMEOUT_MS);
+  let lastFailure = null;
+  let appBytesSent = 0;
+  let appBytesReceived = 0;
+  let connectTimer = setTimeout(() => {
+    fail('Direct connection timed out. Try your own copy.', {
+      code: accepted ? 'connect-timeout' : 'signal-timeout',
+      stage: accepted ? 'ice-checking' : 'signaling',
+      retryable: !accepted,
+    });
+  }, connectTimeoutMs);
 
   const uploadMeter = createRateMeter();
   const downloadMeter = createRateMeter();
@@ -206,6 +555,8 @@ export function createDirectPeer({
     connectTimer = null;
     clearTimeout(disconnectTimer);
     disconnectTimer = null;
+    clearTimeout(gatherTimer);
+    gatherTimer = null;
   }
 
   function close() {
@@ -231,10 +582,18 @@ export function createDirectPeer({
     onClose?.();
   }
 
-  function fail(message = 'Direct connection lost.') {
+  function fail(message = 'Direct connection lost.', detail = {}) {
     if (closed) return;
+    const failure = {
+      stage: String(detail.stage || (opened ? 'connected' : accepted ? 'ice-checking' : 'signaling')),
+      code: String(detail.code || (opened ? 'connection-lost' : 'connect-failed')),
+      reason: String(message || 'Direct connection lost.'),
+      retryable: detail.retryable !== undefined ? Boolean(detail.retryable) : opened,
+      at: Date.now(),
+    };
+    lastFailure = failure;
     close();
-    onFailure?.(message);
+    onFailure?.(failure.reason, failure);
   }
 
   function handleConnectionState() {
@@ -242,16 +601,24 @@ export function createDirectPeer({
     const state = pc.connectionState;
     const ice = pc.iceConnectionState;
     if (state === 'failed' || state === 'closed' || ice === 'failed') {
-      fail('Direct connection lost.');
+      fail('Direct connection lost.', {
+        code: opened ? 'connection-lost' : 'ice-failed',
+        stage: opened ? 'connected' : 'ice-checking',
+        retryable: opened,
+      });
       return;
     }
     if (state === 'disconnected' || ice === 'disconnected') {
       if (!disconnectTimer) {
         disconnectTimer = setTimeout(() => {
           if (!closed && (pc.connectionState !== 'connected' || channel.readyState !== 'open')) {
-            fail('Direct connection lost.');
+            fail('Direct connection lost.', {
+              code: 'disconnected',
+              stage: opened ? 'connected' : 'ice-checking',
+              retryable: opened,
+            });
           }
-        }, DISCONNECT_GRACE_MS);
+        }, disconnectGraceMs);
       }
       return;
     }
@@ -263,8 +630,18 @@ export function createDirectPeer({
 
   pc.onconnectionstatechange = handleConnectionState;
   pc.oniceconnectionstatechange = handleConnectionState;
-  channel.onclose = () => fail('Direct connection closed.');
-  channel.onerror = () => fail('Direct connection error.');
+  channel.onclose = () =>
+    fail('Direct connection closed.', {
+      code: opened ? 'channel-closed' : 'channel-failed',
+      stage: opened ? 'data-channel' : 'ice-checking',
+      retryable: opened,
+    });
+  channel.onerror = () =>
+    fail('Direct connection error.', {
+      code: opened ? 'channel-error' : 'channel-failed',
+      stage: opened ? 'data-channel' : 'ice-checking',
+      retryable: opened,
+    });
   channel.onbufferedamountlow = () => {
     const fn = resumeSend;
     resumeSend = null;
@@ -272,18 +649,44 @@ export function createDirectPeer({
   };
 
   async function describe(description) {
+    gatherStartAt = performance.now();
     await pc.setLocalDescription(description);
     if (!closed && pc.iceGatheringState !== 'complete') {
       await new Promise(resolve => {
-        gathered = resolve;
-        pc.onicegatheringstatechange = () => {
-          if (pc.iceGatheringState === 'complete') resolve();
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(gatherTimer);
+          gatherTimer = null;
+          pc.onicegatheringstatechange = null;
+          pc.onicecandidate = null;
+          resolve();
         };
+        gathered = finish;
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === 'complete') finish();
+        };
+        pc.onicecandidate = ev => {
+          if (ev && ev.candidate === null) finish();
+        };
+        if (iceGatherTimeoutMs > 0) {
+          // Bound non-trickle ICE gathering so an unreachable virtual adapter or STUN
+          // server cannot stall SDP exchange until connectTimeoutMs expires.
+          gatherTimer = setTimeout(finish, iceGatherTimeoutMs);
+        }
       });
     }
     if (closed) return;
+    gatherDoneAt = performance.now();
     const sdp = pc.localDescription?.sdp || '';
-    if (!validDirectSdp(sdp)) return fail('No direct network path. Try your own copy.');
+    if (!validDirectSdp(sdp, { allowServerReflexive: effectiveAllowSrflx })) {
+      return fail('No direct network path. Try your own copy.', {
+        code: 'no-direct-path',
+        stage: 'ice-gathering',
+        retryable: false,
+      });
+    }
     signal(sdp);
   }
 
@@ -364,6 +767,7 @@ export function createDirectPeer({
             }
             const chunk = bytes.subarray(offset, offset + FRAME_BYTES);
             channel.send(chunk);
+            appBytesSent += chunk.byteLength;
             uploadMeter.record(chunk.byteLength);
             meterFor(shareUploadMeters, req.s).record(chunk.byteLength);
             onActivity?.();
@@ -372,21 +776,25 @@ export function createDirectPeer({
         }
       }
     } catch {
-      fail('Direct transfer failed.');
+      fail('Direct transfer failed.', { code: 'transfer-failed', stage: 'transfer', retryable: true });
     } finally {
       senderActive = false;
     }
   }
 
   function handleSenderMessage(raw) {
-    if (typeof raw !== 'string' || raw.length > 256) return fail('Malformed peer request.');
+    if (typeof raw !== 'string' || raw.length > 256) {
+      return fail('Malformed peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
     let msg;
     try {
       msg = JSON.parse(raw);
     } catch {
-      return fail('Malformed peer request.');
+      return fail('Malformed peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
-    if (!msg || typeof msg !== 'object') return fail('Malformed peer request.');
+    if (!msg || typeof msg !== 'object') {
+      return fail('Malformed peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
     if (msg.t === 'cancel') {
       if (!Number.isSafeInteger(msg.id) || msg.id <= 0) return;
       const queuedIdx = senderQueue.findIndex(r => r.id === msg.id);
@@ -401,9 +809,11 @@ export function createDirectPeer({
       }
       return;
     }
-    if (msg.t !== 'meta' && msg.t !== 'get') return fail('Unsupported peer request.');
+    if (msg.t !== 'meta' && msg.t !== 'get') {
+      return fail('Unsupported peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
     if (!Number.isSafeInteger(msg.id) || msg.id <= 0 || typeof msg.s !== 'string' || msg.s.length > 64) {
-      return fail('Invalid peer request.');
+      return fail('Invalid peer request.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
     if (senderQueue.length >= MAX_SENDER_PENDING) {
       sendJson({ t: 'err', id: msg.id, code: 'busy' });
@@ -426,9 +836,11 @@ export function createDirectPeer({
     try {
       msg = JSON.parse(raw);
     } catch {
-      return fail('Malformed peer response.');
+      return fail('Malformed peer response.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
-    if (!msg || typeof msg !== 'object' || !Number.isSafeInteger(msg.id)) return fail('Malformed peer response.');
+    if (!msg || typeof msg !== 'object' || !Number.isSafeInteger(msg.id)) {
+      return fail('Malformed peer response.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
     if (msg.t === 'aborted') {
       if (activeBinary?.id === msg.id) activeBinary = null;
       finishPending(msg.id, req => req.reject(makeAbortError('Transfer cancelled.')));
@@ -444,7 +856,7 @@ export function createDirectPeer({
     }
     if (msg.t === 'meta') {
       if (!Number.isSafeInteger(msg.size) || msg.size <= 0) {
-        return fail('Invalid file size from peer.');
+        return fail('Invalid file size from peer.', { code: 'protocol-error', stage: 'protocol', retryable: false });
       }
       finishPending(msg.id, req =>
         req.resolve({
@@ -455,7 +867,13 @@ export function createDirectPeer({
       return;
     }
     if (msg.t === 'ok') {
-      if (activeBinary) return fail('Unexpected overlapping transfer frame.');
+      if (activeBinary) {
+        return fail('Unexpected overlapping transfer frame.', {
+          code: 'protocol-error',
+          stage: 'protocol',
+          retryable: false,
+        });
+      }
       const req = pending.get(msg.id);
       if (!req || req.type !== 'get' || msg.n !== req.expected) {
         // Might have been cancelled locally; accept and discard or fail if unexpected size.
@@ -463,7 +881,7 @@ export function createDirectPeer({
           activeBinary = { id: msg.id, shareId: String(msg.s || ''), expected: msg.n, bytes: null, offset: 0 };
           return;
         }
-        return fail('Unexpected transfer length.');
+        return fail('Unexpected transfer length.', { code: 'protocol-error', stage: 'protocol', retryable: false });
       }
       activeBinary = {
         id: msg.id,
@@ -474,19 +892,22 @@ export function createDirectPeer({
       };
       return;
     }
-    fail('Unsupported peer message.');
+    fail('Unsupported peer message.', { code: 'protocol-error', stage: 'protocol', retryable: false });
   }
 
   function handleReceiverBinary(buf) {
-    if (!activeBinary) return fail('Unexpected binary frame.');
+    if (!activeBinary) {
+      return fail('Unexpected binary frame.', { code: 'protocol-error', stage: 'protocol', retryable: false });
+    }
     const len = buf.byteLength;
     if (!len || len > FRAME_BYTES || activeBinary.offset + len > activeBinary.expected) {
-      return fail('Invalid binary frame size.');
+      return fail('Invalid binary frame size.', { code: 'protocol-error', stage: 'protocol', retryable: false });
     }
     if (activeBinary.bytes) {
       activeBinary.bytes.set(new Uint8Array(buf), activeBinary.offset);
     }
     activeBinary.offset += len;
+    appBytesReceived += len;
     downloadMeter.record(len);
     if (activeBinary.shareId) meterFor(shareDownloadMeters, activeBinary.shareId).record(len);
     onActivity?.();
@@ -499,11 +920,44 @@ export function createDirectPeer({
     }
   }
 
+  function getDiagnostics(extraMeta = {}) {
+    const connectMs = openedAt !== null ? Math.max(0, Math.round(openedAt - createdAt)) : null;
+    const iceGatherMs =
+      gatherStartAt !== null && gatherDoneAt !== null ? Math.max(0, Math.round(gatherDoneAt - gatherStartAt)) : null;
+    return collectDirectPeerDiagnostics(pc, {
+      peerLabel: extraMeta.peerLabel || peerLabel || role,
+      role,
+      iceMode,
+      status: extraMeta.status || (closed ? (lastFailure ? 'failed' : 'closed') : opened ? 'connected' : 'connecting'),
+      channelState: channel.readyState,
+      iceGatherMs,
+      connectMs,
+      openedAt,
+      uploadBps: uploadMeter.bytesPerSecond(),
+      downloadBps: downloadMeter.bytesPerSecond(),
+      appBytesSent,
+      appBytesReceived,
+      retryAttempts: extraMeta.retryAttempts || 0,
+      failure: extraMeta.failure || lastFailure,
+    });
+  }
+
   channel.onopen = () => {
     if (closed) return;
     opened = true;
+    openedAt = performance.now();
     clearTimeout(connectTimer);
     connectTimer = null;
+    // Defense in depth: verify the selected ICE candidate pair is direct and never relayed.
+    void getDiagnostics().then(diag => {
+      if (!closed && diag.isDirect === false) {
+        fail('Relayed connection blocked.', {
+          code: 'relay-rejected',
+          stage: 'connected',
+          retryable: false,
+        });
+      }
+    });
     onOpen?.();
   };
 
@@ -528,7 +982,7 @@ export function createDirectPeer({
       });
       return;
     }
-    fail('Unsupported peer payload.');
+    fail('Unsupported peer payload.', { code: 'protocol-error', stage: 'protocol', retryable: false });
   };
 
   function cancelRequest(id) {
@@ -559,7 +1013,7 @@ export function createDirectPeer({
       const timer = setTimeout(() => {
         cleanup();
         cancelRequest(id);
-        fail('File transfer stalled.');
+        fail('File transfer stalled.', { code: 'transfer-stalled', stage: 'transfer', retryable: true });
       }, REQUEST_TIMEOUT_MS);
       pending.set(id, {
         id,
@@ -596,6 +1050,12 @@ export function createDirectPeer({
     get isClosed() {
       return closed;
     },
+    get hasOpened() {
+      return opened;
+    },
+    get iceMode() {
+      return iceMode;
+    },
     get inflightCount() {
       return pending.size;
     },
@@ -627,28 +1087,47 @@ export function createDirectPeer({
         if (bps > 0) shareRates.set(sid, { ...cur, downloadBps: bps });
       }
       return {
-        status: closed ? 'closed' : opened ? 'connected' : 'connecting',
+        status: closed ? (lastFailure ? 'failed' : 'closed') : opened ? 'connected' : 'connecting',
+        iceMode,
         uploadBps: uploadMeter.bytesPerSecond(),
         downloadBps: downloadMeter.bytesPerSecond(),
+        bytesSent: appBytesSent,
+        bytesReceived: appBytesReceived,
         shareRates,
       };
     },
+    getDiagnostics,
+    getFailure: () => lastFailure,
     close,
     async offer() {
       try {
         await describe(await pc.createOffer());
       } catch {
-        fail('Could not create direct connection offer.');
+        fail('Could not create direct connection offer.', {
+          code: 'offer-failed',
+          stage: 'offer',
+          retryable: false,
+        });
       }
     },
     async accept(sdp) {
-      if (closed || accepted || !validDirectSdp(sdp)) return fail('Invalid direct connection description.');
+      if (closed || accepted || !validDirectSdp(sdp, { allowServerReflexive: effectiveAllowSrflx })) {
+        return fail('Invalid direct connection description.', {
+          code: 'invalid-sdp',
+          stage: 'signaling',
+          retryable: false,
+        });
+      }
       accepted = true;
       try {
         await pc.setRemoteDescription({ type: isSender ? 'offer' : 'answer', sdp });
         if (isSender && !closed) await describe(await pc.createAnswer());
       } catch {
-        fail('Could not accept direct connection description.');
+        fail('Could not accept direct connection description.', {
+          code: 'accept-failed',
+          stage: 'signaling',
+          retryable: false,
+        });
       }
     },
   };
@@ -723,6 +1202,12 @@ export function createDirectTransferManager({
         cacheHandle: null,
         status: 'idle',
         error: '',
+        failureCode: '',
+        failureStage: '',
+        retryable: false,
+        retryAttempt: 0,
+        maxRetries: 0,
+        nextRetryAt: 0,
         rateMeter,
         // Demand requests: blockIdx -> { promise, waiters: Set<AbortSignal>, controller, priority: 0|1|2 }
         inflightBlocks: new Map(),
@@ -908,6 +1393,10 @@ export function createDirectTransferManager({
     if (!active) return true;
     if (hasPendingDemand(activeFileId)) return false;
     if (active.cacheHandle?.complete) return true;
+    // If the active file's peer failed or is unavailable, do not starve eligible queued files on other healthy peers.
+    if (active.status === 'failed' || active.status === 'sender-unavailable' || active.status === 'revoked') {
+      return true;
+    }
     if (!active.cacheHandle) return false;
     const aheadBytes = active.cacheHandle.cachedAheadBytes(active.anchorBlock);
     return activeBufferedAheadSec >= preloadBufferThresholdSec && aheadBytes >= preloadMinAheadBytes;
@@ -1174,8 +1663,13 @@ export function createDirectTransferManager({
     const downloadBps = complete ? 0 : Math.max(peerShareRate, entry.rateMeter.bytesPerSecond());
     let status = entry.status;
     if (complete) status = 'complete';
-    else if (status === 'revoked' || status === 'failed' || status === 'sender-unavailable') {
-      // preserve terminal/waiting status
+    else if (
+      status === 'revoked' ||
+      status === 'failed' ||
+      status === 'reconnecting' ||
+      status === 'sender-unavailable'
+    ) {
+      // preserve terminal, backoff-reconnecting, or waiting status
     } else if (!peer || peer.isClosed) {
       status = entry.shareId ? 'waiting' : 'sender-unavailable';
     } else if (!peer.isOpen) {
@@ -1201,22 +1695,89 @@ export function createDirectTransferManager({
       status,
       complete,
       error: entry.error || '',
+      failureCode: entry.failureCode || '',
+      failureStage: entry.failureStage || '',
+      retryable: Boolean(entry.retryable),
+      retryAttempt: entry.retryAttempt || 0,
+      maxRetries: entry.maxRetries || 0,
+      nextRetryAt: entry.nextRetryAt || 0,
     };
   }
 
-  function registerShare({ fileId, shareId, senderPeerId, senderName = '', size = 0 }) {
+  function registerShare({ fileId, shareId, senderPeerId, senderName = '', size = 0, resetFailure = false }) {
     if (!fileId) return null;
+    const prev = entries.get(fileId);
+    const prevShareId = prev?.shareId || '';
+    const prevSenderPeerId = prev?.senderPeerId || '';
+    const sessionChanged =
+      !prev ||
+      (Boolean(shareId) && shareId !== prevShareId) ||
+      (Boolean(senderPeerId) && senderPeerId !== prevSenderPeerId);
     const entry = ensureEntry({ fileId, shareId, senderPeerId, senderName, size });
     entry.shareId = shareId;
     entry.senderPeerId = senderPeerId;
     if (senderName) entry.senderName = senderName;
-    if (entry.status === 'sender-unavailable' || entry.status === 'failed' || entry.status === 'revoked') {
-      entry.status = entry.cacheHandle?.complete ? 'complete' : 'waiting';
+
+    let changed = sessionChanged;
+    if (entry.cacheHandle?.complete) {
+      if (entry.status !== 'complete' || entry.error) {
+        entry.status = 'complete';
+        entry.error = '';
+        entry.failureCode = '';
+        entry.failureStage = '';
+        entry.retryable = false;
+        entry.retryAttempt = 0;
+        entry.maxRetries = 0;
+        entry.nextRetryAt = 0;
+        changed = true;
+      }
+    } else if (entry.status === 'failed' || entry.status === 'revoked') {
+      // Ordinary room snapshots with the same (shareId, senderPeerId) must NEVER
+      // clear a terminal failure. Only an explicit retry (`resetFailure: true`) or
+      // a genuinely new sharing session / sender connection resets it.
+      if (resetFailure || sessionChanged) {
+        entry.status = 'waiting';
+        entry.error = '';
+        entry.failureCode = '';
+        entry.failureStage = '';
+        entry.retryable = false;
+        entry.retryAttempt = 0;
+        entry.maxRetries = 0;
+        entry.nextRetryAt = 0;
+        entry.metaVerified = false;
+        changed = true;
+      }
+    } else if (entry.status === 'reconnecting') {
+      if (resetFailure || sessionChanged) {
+        entry.status = 'waiting';
+        entry.error = '';
+        entry.failureCode = '';
+        entry.failureStage = '';
+        entry.retryable = false;
+        entry.retryAttempt = 0;
+        entry.maxRetries = 0;
+        entry.nextRetryAt = 0;
+        if (sessionChanged) entry.metaVerified = false;
+        changed = true;
+      }
+    } else if (entry.status === 'sender-unavailable') {
+      // Share is now present again in live room state (e.g. room WS reconnected or sender returned).
+      entry.status = 'waiting';
       entry.error = '';
-      entry.metaVerified = false;
+      entry.failureCode = '';
+      entry.failureStage = '';
+      entry.retryable = false;
+      entry.retryAttempt = 0;
+      entry.maxRetries = 0;
+      entry.nextRetryAt = 0;
+      if (sessionChanged) entry.metaVerified = false;
+      changed = true;
     }
-    schedulePump();
-    notify();
+
+    if (entry.status !== 'failed' && entry.status !== 'revoked' && entry.status !== 'reconnecting') {
+      schedulePump();
+    }
+    if (changed) notify();
     return createReader(fileId);
   }
 
@@ -1225,6 +1786,12 @@ export function createDirectTransferManager({
     for (const entry of entries.values()) {
       if (entry.senderPeerId === senderPeerId && !entry.cacheHandle?.complete) {
         entry.error = '';
+        entry.failureCode = '';
+        entry.failureStage = '';
+        entry.retryable = false;
+        entry.retryAttempt = 0;
+        entry.maxRetries = 0;
+        entry.nextRetryAt = 0;
         entry.status = peer.isOpen ? (entry.fileId === activeFileId ? 'downloading' : 'waiting') : 'connecting';
       }
     }
@@ -1232,7 +1799,21 @@ export function createDirectTransferManager({
     notify();
   }
 
-  function detachPeer(senderPeerId, { reason = '', keepComplete = true, failed = false } = {}) {
+  function detachPeer(
+    senderPeerId,
+    {
+      reason = '',
+      code = '',
+      stage = '',
+      retryable = false,
+      retrying = false,
+      attempt = 0,
+      maxRetries = 0,
+      nextRetryAt = 0,
+      keepComplete = true,
+      failed = false,
+    } = {},
+  ) {
     peers.delete(senderPeerId);
     for (const entry of entries.values()) {
       if (entry.senderPeerId !== senderPeerId) continue;
@@ -1244,11 +1825,24 @@ export function createDirectTransferManager({
       if (keepComplete && entry.cacheHandle?.complete) {
         entry.status = 'complete';
         entry.error = '';
+        entry.failureCode = '';
+        entry.failureStage = '';
+        entry.retryable = false;
+        entry.retryAttempt = 0;
+        entry.maxRetries = 0;
+        entry.nextRetryAt = 0;
       } else {
-        entry.status = failed ? 'failed' : 'sender-unavailable';
+        entry.status = failed ? 'failed' : retrying ? 'reconnecting' : 'sender-unavailable';
         entry.error = reason || '';
+        entry.failureCode = code || '';
+        entry.failureStage = stage || '';
+        entry.retryable = Boolean(retryable);
+        entry.retryAttempt = retrying ? attempt : 0;
+        entry.maxRetries = retrying ? maxRetries : 0;
+        entry.nextRetryAt = retrying ? nextRetryAt : 0;
       }
     }
+    schedulePump();
     notify();
   }
 
