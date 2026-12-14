@@ -2018,6 +2018,15 @@ export function createDirectSwarmManager({
     }
   }
 
+  async function clearAll() {
+    for (const fileId of [...entries.keys()]) {
+      const entry = entries.get(fileId);
+      if (entry && !entry.isOrigin) {
+        await removeFile(fileId);
+      }
+    }
+  }
+
   async function close() {
     if (closed) return;
     closed = true;
@@ -2072,12 +2081,21 @@ export function createDirectSwarmManager({
         schedulePump();
       }
     },
+    setActiveBufferedAhead(seconds) {
+      const next = Math.max(0, Number(seconds) || 0);
+      const prev = activeBufferedAheadSec;
+      activeBufferedAheadSec = next;
+      if (prev < preloadBufferThresholdSec && next >= preloadBufferThresholdSec) {
+        schedulePump();
+      }
+    },
     registerOriginShare,
     unregisterOriginShare,
     registerShare,
     attachPeer,
     detachPeer,
     handlePeerControl,
+    hasFile: fileId => entries.has(fileId),
     getReader: fileId => createReader(fileId),
     hasCompleteCache: fileId => Boolean(entries.get(fileId)?.cacheHandle?.complete),
     getFileStats,
@@ -2105,6 +2123,7 @@ export function createDirectSwarmManager({
     clearCache,
     removeFile,
     pruneFiles,
+    clearAll,
     close,
   };
 }
