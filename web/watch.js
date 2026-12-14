@@ -569,6 +569,8 @@ downloads.subscribe(() => library.refreshDownloads?.());
 if (store.identity.pageBootstrap?.me?.status === 200 && store.identity.pageBootstrap.library?.status === 200) {
   deps.keepCatalog(store.identity.pageBootstrap.me.value);
   offlineCatalog.seed('library.browse', {}, store.identity.pageBootstrap.library.value);
+  if (store.identity.pageBootstrap.shelves)
+    offlineCatalog.seed('library.shelves', {}, store.identity.pageBootstrap.shelves);
 }
 // Errors go to the menu's error line. In fullscreen they never take over the screen:
 // they show as a toast with a way to the fix (the menu by default). The Discord

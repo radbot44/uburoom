@@ -353,6 +353,37 @@ test('nobody can create rooms when creation is set to nobody, not even in Admin 
   assert.equal((await owner.post('/api/watch/rooms', {})).status, 201);
 });
 
+test('only admitted pages include shelves and an unresponsive shelf cannot stall entry', async t => {
+  const f = await fixture(t);
+  const browser = f.browser();
+  const page = async () => {
+    const { body } = await browser.request('/');
+    return JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(body)[1]);
+  };
+  const item = { id: '1', title: 'Fixture film' };
+  let reads = 0;
+  f.app.watch.providers.shelves = async () => {
+    reads++;
+    return { continueWatching: [item], recentlyAdded: [] };
+  };
+  assert.equal((await page()).shelves, undefined);
+  assert.equal(reads, 0);
+  await browser.discord('host');
+  assert.deepEqual((await page()).shelves?.continueWatching, [item]);
+  const slow = Promise.withResolvers();
+  const rows = { continueWatching: [], recentlyAdded: [] };
+  const deadline = setTimeout(() => slow.resolve(rows), 2000);
+  f.app.watch.providers.shelves = () => slow.promise;
+  try {
+    const boot = await page();
+    assert.equal(boot.library.status, 200);
+    assert.equal(boot.shelves, undefined);
+  } finally {
+    clearTimeout(deadline);
+    slow.resolve(rows);
+  }
+});
+
 test('arriving lands in the default room unless people are watching elsewhere, and the server decides first', async t => {
   const f = await fixture(t, { defaultRoom: true, roomCreators: 'members' });
   const id = f.app.watch.roomState.defaultId,
