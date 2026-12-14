@@ -57,6 +57,17 @@
   .auth-pending .library-panel {
     min-height: 260px;
   }
+  /* An entering room has no authoritative roster or queue yet. Keep their
+     space without showing the lobby's empty state or temporary controls. */
+  body[data-entering-room] :is(#options-content, #queue-content, #empty-stage, .room-header-actions) {
+    visibility: hidden;
+  }
+  body[data-entering-room] #options-content {
+    min-height: 96px;
+  }
+  body[data-entering-room] #queue-panel {
+    min-height: 240px;
+  }
   .app {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);

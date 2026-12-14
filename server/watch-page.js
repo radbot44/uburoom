@@ -229,6 +229,16 @@ function watchPage(source, initial, scrollbarStyleNonce) {
   if (scrollbarStyleNonce) page.set('src', '/watch.js', { 'data-os-style-nonce': scrollbarStyleNonce });
   if (initial.me?.status === 200 && initial.rooms?.status === 200) {
     const me = initial.me.value;
+    page.set('id', 'library-content', { 'aria-busy': 'true' });
+    if (initial.lobby || initial.targetRoom) {
+      // The authenticated page starts on Nights or Room on narrow screens.
+      const panel = initial.lobby ? 'nights-panel' : 'options-panel';
+      page
+        .set('id', panel, { class: 'options-panel ' + (initial.lobby ? 'nights-panel ' : '') + 'below-video card' })
+        .set('id', 'library-panel', { class: 'library-panel below-video card section-tab-inactive' })
+        .set('id', 'section-tab-room', { 'aria-selected': 'true', tabindex: '0' })
+        .set('id', 'section-tab-media', { 'aria-selected': 'false', tabindex: '-1' });
+    }
     page.set('id', 'queue-empty-browse', { disabled: false });
     if (me.name) {
       const label = escapeText(me.name + (initial.config?.demo ? ' · local demo' : ''));
@@ -330,6 +340,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
       const roomName = escapeText(initial.targetRoom.name);
       const media = initial.targetRoom.media;
       page
+        .set('id', 'watch-body', { 'data-entering-room': 'true' })
         .set('id', 'auth-overlay', { hidden: true })
         .content('id', 'options-title', roomName)
         .set('id', 'current-room', { hidden: false })

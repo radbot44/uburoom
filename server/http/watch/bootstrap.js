@@ -90,16 +90,25 @@ function pageBootstrap({
       };
       initial.me = await operations.call(ctx, 'me');
       if (initial.me.status === 200) {
+        // Give shelves the same head start as sections. A slow source must not
+        // hold up the lobby or room. The browser retries a missed deadline.
+        const catalog = !initial.me.value.guestRoomId;
+        const signal = AbortSignal.timeout(1500);
+        const shelves = catalog
+          ? operations.call({ ...ctx, signal }, 'library.shelves').catch(() => undefined)
+          : undefined;
         const [rooms, events, library] = await Promise.all([
           operations.call(ctx, 'rooms.list'),
           operations.call(ctx, 'events.list'),
-          !initial.me.value.guestRoomId
-            ? operations.call({ ...ctx, signal: AbortSignal.timeout(1500) }, 'library.browse')
-            : undefined,
+          catalog ? operations.call({ ...ctx, signal }, 'library.browse') : undefined,
         ]);
         initial.rooms = rooms;
         if (events?.status === 200) initial.events = events;
-        if (library?.status === 200) initial.library = library;
+        if (library?.status === 200) {
+          initial.library = library;
+          const rows = await Promise.race([shelves, new Promise(resolve => setTimeout(resolve, 80))]);
+          if (rows?.status === 200) initial.shelves = rows.value;
+        }
         initial.admission = {
           identity: true,
           activityOnly: false,

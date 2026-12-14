@@ -118,7 +118,7 @@ export function pictureLoader({ doc, serverFor, fetchArt }) {
         .then(url => {
           if (url && img.isConnected) img.src = url;
         })
-        .catch(() => {})
+        .catch(() => img.dispatchEvent(new Event('error')))
         .finally(() => {
           // A reset already zeroed the count for the room this load belonged to.
           if (owner === controller) {
@@ -148,14 +148,17 @@ export function pictureLoader({ doc, serverFor, fetchArt }) {
     img.dataset.item = item.id;
     img.dataset.kind = kind;
     img.dataset.type = item.type;
+    img.onerror = () => img.parentElement?.classList.remove('art-pending');
     img.onload = () => {
       const currentBox = img.parentElement;
       if (!currentBox) return;
+      currentBox.classList.remove('art-pending');
       currentBox.classList.add('loaded');
       syncPosterFill(currentBox, img, {
         enabled: img.dataset.kind === 'poster' && !currentBox.classList.contains('landscape'),
       });
     };
+    if (!PRIORITY_ART.includes(kind) && !img.src) box.classList.add('art-pending');
     if (img.src) {
       box.classList.toggle('loaded', img.complete && img.naturalWidth > 0);
       syncPosterFill(box, img, { enabled: kind === 'poster' && !box.classList.contains('landscape') });
@@ -185,5 +188,30 @@ export function pictureLoader({ doc, serverFor, fetchArt }) {
   function endReuse() {
     reusable = undefined;
   }
-  return { reset, load, prefetch, picture, reuse, endReuse };
+  function prepareVisible(root) {
+    const visible = [...root.querySelectorAll('.library-art.art-pending img')].filter(img => {
+      const rect = img.getBoundingClientRect();
+      const strip = img.closest('.library-shelf-row')?.getBoundingClientRect();
+      return (
+        rect.width &&
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.left < (strip?.right ?? window.innerWidth) &&
+        rect.right > (strip?.left ?? 0)
+      );
+    });
+    const waiting = visible.map(img => {
+      if (img.src) return img.decode().catch(() => {});
+      observer.unobserve(img);
+      return new Promise(resolve => {
+        img.addEventListener('load', () => resolve(img.decode().catch(() => {})), { once: true });
+        img.addEventListener('error', () => resolve(), { once: true });
+      });
+    });
+    const priority = visible.filter(img => !img.src);
+    queue = [...priority, ...queue.filter(img => !priority.includes(img))];
+    pump();
+    return Promise.all(waiting);
+  }
+  return { reset, load, prefetch, picture, prepareVisible, reuse, endReuse };
 }

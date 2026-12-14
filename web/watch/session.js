@@ -526,6 +526,7 @@ export function mount(host, deps) {
     async function enterDirectRoom() {
       const targetRoom = store.identity.pageBootstrap?.targetRoom;
       const finishDirectEntry = () => {
+        delete document.body.dataset.enteringRoom;
         store.identity.directRoomEntry = false;
         store.identity.pageBootstrap = undefined;
       };

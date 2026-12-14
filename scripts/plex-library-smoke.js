@@ -307,6 +307,16 @@ async function main(name) {
     await evaluate(context, act.selectSection('media'));
     await until(
       context,
+      'getComputedStyle(document.querySelector(".library-home-card")).visibility === "visible"',
+      'Media Home becomes usable after the first catalog read',
+    );
+    assert.equal(
+      await evaluate(context, 'document.querySelectorAll(".library-shelf-row.poster .library-tile").length'),
+      20,
+      'Home reveals the library cards with the available shelves already above them',
+    );
+    await until(
+      context,
       'document.querySelectorAll(".library-shelf-row.poster .library-tile").length===20',
       'Recently added',
     );

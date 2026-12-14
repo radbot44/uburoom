@@ -1,5 +1,41 @@
 /* Media library: browse, details and landing. Owned by web/watch-library.js. */
 @layer components {
+  .library-content[aria-busy='true'] {
+    position: relative;
+    min-height: var(--home-height, clamp(260px, 48vh, 560px));
+  }
+  .library-content[aria-busy='true'] > *,
+  .library-art.art-pending .library-art-fallback {
+    visibility: hidden;
+  }
+  .library-content[aria-busy='true']::after {
+    content: '';
+    position: absolute;
+    top: var(--space-24);
+    left: calc(50% - 9px);
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--muted);
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: library-wait 900ms linear 350ms infinite;
+    opacity: 0;
+  }
+  @keyframes library-wait {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 1;
+      transform: rotate(1turn);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .library-content[aria-busy='true']::after {
+      animation: none;
+      opacity: 1;
+    }
+  }
   .library-panel > .library-header {
     background: var(--card);
     border-radius: 0;

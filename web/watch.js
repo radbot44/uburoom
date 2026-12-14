@@ -481,6 +481,7 @@ const library = uburoomLibrary.mount($('library-content'), {
   initialLibrary:
     store.identity.pageBootstrap?.library?.status === 200 ? store.identity.pageBootstrap.library.value : undefined,
   initialAccount: store.identity.pageBootstrap?.me?.value?.account?.id,
+  initialShelves: store.identity.pageBootstrap?.shelves,
   syncRoomLocation: () => syncRoomUrl(store.room.selected),
   // Staging a closed room's lineup, Play puts the video first and Add queues it; playback waits for the room.
   load: (item, options) =>
