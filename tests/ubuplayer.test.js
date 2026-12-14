@@ -8,6 +8,33 @@ const { pathToFileURL } = require('node:url');
 
 const { createUbuPlayerAdapter } = require('../shared/sync/player-adapter.mjs');
 const { mountModule } = require('./helpers/watch-module.js');
+const { validFileRange, validDirectSdp } = require('../shared/direct-file.mjs');
+
+test('direct file reads stay within one UbuPlayer block and the selected file', () => {
+  const block = 1024 * 1024;
+  assert.ok(validFileRange(0, block, block + 1));
+  assert.ok(validFileRange(block, block + 1, block + 1));
+  for (const [start, end] of [
+    [0, block + 1],
+    [-1, 10],
+    [3.5, 10],
+    [4, 4],
+    [block, block + 2],
+    [0, '4'],
+  ]) {
+    assert.equal(validFileRange(start, end, block + 1), false);
+  }
+});
+
+test('direct file signaling refuses relays, external discovery candidates and extra media sections', () => {
+  const base = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  const candidate = 'a=candidate:1 1 udp 2122260223 device.local 48820 typ host\r\n';
+  assert.ok(validDirectSdp(base + candidate));
+  assert.equal(validDirectSdp(base), false);
+  for (const extra of ['m=audio 9 RTP/AVP 0', candidate.replace('host', 'relay'), candidate.replace('host', 'srflx')]) {
+    assert.equal(validDirectSdp(base + candidate + extra), false);
+  }
+});
 
 // Bit-writer + Annex B emulation-prevention byte injector for building exact HEVC NAL 62 RPU payloads.
 class BitBuilder {

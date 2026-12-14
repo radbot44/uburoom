@@ -4,6 +4,12 @@ For maintainer releases, see the [release runbook](releases.md#release-runbook) 
 
 Use a local checkout, Node 22.13.0+ and the committed lockfile. Ordinary development needs no frontend build step.
 
+## Direct file prototype
+
+[The direct file transport](../shared/direct-file.mjs) supplies an in-memory UbuPlayer range reader over an ordered WebRTC data channel. WatchNight exercises it first. The self-hosted app has no signaling route or UI for it. Importing the module starts no connections.
+
+The embedding app must obtain explicit consent, authorize both live sockets for one room and media version, forward only the targeted offer and answer, and close each pair on revocation, disconnect or title change. Peers use host candidates only. Each receiver can read the entire selected file. Treat the network address and file access as disclosed to that peer. UbuPlayer requests up to 1 MiB at a time, with one outstanding range per connection.
+
 ## Local setup
 
 ```sh
