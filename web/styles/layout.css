@@ -62,6 +62,9 @@
   body[data-entering-room] :is(#options-content, #queue-panel, #empty-stage, .room-header-actions) {
     visibility: hidden;
   }
+  body[data-startup~='queue'] #queue-panel {
+    visibility: hidden;
+  }
   body[data-entering-room] #options-content {
     min-height: 96px;
   }

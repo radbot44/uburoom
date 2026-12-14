@@ -26,7 +26,6 @@ export function mount(host, deps) {
     deps.renderEnding(isEnding ? state : { ending: null });
   }
   function renderVisibility() {
-    if (store.room.state || !store.identity.directRoomEntry) delete document.body.dataset.enteringRoom;
     renderStageMode();
     $('empty-hint').hidden = !store.identity.me;
     const inRoom = Boolean(store.room.state || store.identity.directRoomEntry);

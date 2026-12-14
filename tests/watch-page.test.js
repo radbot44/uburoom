@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { watchPage } = require('../server/watch-page');
+const { createStartup } = require('../web/watch-startup.js');
 const { lobbyFeature } = require('../shared/lobby-feature.mjs');
 const template = fs.readFileSync(path.join(__dirname, '../web/watch.html'), 'utf8');
 
@@ -16,6 +17,80 @@ const attr = (html, id, name) => {
   const match = open && new RegExp('\\s' + name + '(?:="([^"]*)")?(?=[\\s/>])').exec(open);
   return match ? (match[1] ?? true) : undefined;
 };
+
+test('startup publishes independent regions and follows new work across replacement', async () => {
+  const startup = createStartup();
+  const media = startup.begin('media');
+  const room = startup.begin('room');
+  const snapshot = room.hold('snapshot');
+  room.ready();
+  media.wait('room', room.finished);
+  const finishOld = media.hold('shelves');
+  const finishNew = media.hold('shelves');
+  media.ready();
+  const settled = startup.whenReady();
+  const queue = startup.begin('queue');
+  const older = queue.hold('pages');
+  queue.ready();
+  const next = startup.begin('queue');
+  older();
+  snapshot();
+  finishOld();
+  assert.equal(await room.finished, 'ready');
+  assert.equal(await queue.finished, 'cancelled');
+  assert.equal(startup.current('queue'), next);
+  assert.equal(startup.current('media'), media);
+  finishNew();
+  assert.equal(await media.finished, 'ready');
+  // The barrier includes a queue started after it was requested.
+  const order = [];
+  settled.then(() => order.push('settled'));
+  await new Promise(resolve => setImmediate(resolve));
+  order.push('queue');
+  next.ready();
+  await settled;
+  assert.deepEqual(order, ['queue', 'settled']);
+});
+
+test('startup bounds optional work only after essential content and ignores late completion', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const startup = createStartup();
+  const first = startup.begin('media');
+  const late = [];
+  const finish = first.hold('slow');
+  first.wait('failed', Promise.reject(new Error('offline')));
+  t.mock.timers.tick(5000);
+  assert.equal(startup.current('media'), first);
+  first.ready({ waitMs: 100, onLate: keys => late.push(...keys) });
+  await Promise.resolve();
+  t.mock.timers.tick(100);
+  assert.equal(await first.finished, 'deadline');
+  assert.deepEqual(late, ['slow']);
+  const next = startup.begin('media');
+  finish();
+  assert.equal(startup.current('media'), next);
+  next.ready({ prepare: () => new Promise(() => {}), prepareMs: 30 });
+  t.mock.timers.tick(30);
+  assert.equal(await next.finished, 'ready');
+});
+
+test('new inputs invalidate an in-flight preparation without extending the startup deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const startup = createStartup();
+  const media = startup.begin('media');
+  const attempts = [];
+  media.ready({ waitMs: 100, prepare: () => new Promise(resolve => attempts.push(resolve)) });
+  await Promise.resolve();
+  t.mock.timers.tick(90);
+  const progress = media.hold('progress');
+  attempts[0]();
+  progress();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts.length, 2);
+  assert.equal(startup.current('media'), media);
+  t.mock.timers.tick(10);
+  assert.equal(await media.finished, 'deadline');
+});
 
 test('watchPage renders authenticated and unauthenticated bootstrap data safely with CSP nonce and template guard', () => {
   const name = '</script><img src=x onerror="attack()"> & room';

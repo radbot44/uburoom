@@ -19,6 +19,7 @@ function mount(
   host,
   {
     request,
+    startup,
     getState,
     getMe,
     canCreateRooms,
@@ -1965,7 +1966,9 @@ function mount(
     if (!panel) return;
     const visible = !state || !!state?.durable;
     const roomId = state?.durable ? state.id : null;
-    if (roomId !== lastFetchedRoomId) {
+    const opening = roomId !== lastFetchedRoomId;
+    if (opening) {
+      startup.cancel('queue');
       queueSelection++;
       failedRevision = null;
       fetchErrorMessage = '';
@@ -2020,7 +2023,8 @@ function mount(
     renderHeaderBadge(queueSummary);
     if (queueSummary) {
       if (queueSummary.queueRevision > lastFetchedRevision || state.id !== lastFetchedRoomId) {
-        void fetchData();
+        const pages = fetchData();
+        if (opening && (queueSummary.pendingCount || queueSummary.historyCount)) startup.queueRead(host, pages);
       }
     }
   }

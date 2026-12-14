@@ -6,6 +6,7 @@ import * as uburoomSyncQuality from '../shared/sync/quality.mjs';
 import * as uburoomEvents from './watch-events.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomLibrary from './watch-library.js';
+import { pageStartup } from './watch-startup.js';
 import * as uburoomLobbyEvents from './watch-lobby-events.js';
 import * as uburoomQueueUI from './watch-queue-ui.js';
 import * as uburoomRoomUploads from './watch-room-uploads.js';
@@ -59,6 +60,7 @@ const time = createTime();
 // The recorder behind this viewer's sync-quality reports (shared/sync/quality.mjs).
 const syncQuality = uburoomSyncQuality.create();
 const deps = {
+  startup: pageStartup(document),
   fail,
   fetchArtwork,
   glyph,
@@ -116,6 +118,7 @@ store.identity.directRoomEntry = Boolean(
   store.identity.pageBootstrap?.me?.value?.guestRoomId,
 );
 
+if (store.identity.directRoomEntry && store.identity.me) deps.startup.expectRoom();
 store.player.theater = document.body.classList.contains('theater');
 const supportsDocPiP = typeof window !== 'undefined' && 'documentPictureInPicture' in window;
 deps.supportsDocPiP = supportsDocPiP;
@@ -430,6 +433,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
 });
 deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
+  startup: deps.startup,
   every: deps.every,
   request: (...args) => deps.call(...args),
   getState: () => store.room.state,
@@ -471,6 +475,7 @@ deps.keepCatalog = me => {
   }
 };
 const library = uburoomLibrary.mount($('library-content'), {
+  startup: deps.startup,
   request: (op, args, signal) => {
     const state = store.room.state;
     if (state?.managedRoomUploads && state.durable && state.id === store.room.selected && !offlineCatalog.state.offline)
@@ -642,7 +647,8 @@ void downloads.init();
 deps.initializeSync();
 deps.renderVisibility();
 deps.renderTransport();
-deps.start().catch(error => {
+const entry = deps.start().catch(error => {
+  deps.startup.cancelEntry();
   if (!$('auth-loading').hidden) {
     $('auth-title').hidden = false;
     $('auth-title').textContent = 'Couldn’t load uburoom';
@@ -650,7 +656,9 @@ deps.start().catch(error => {
     $('auth-retry').hidden = false;
   } else fail(error.message);
 });
+deps.startup.shell.wait('session', entry);
 Object.assign(deps, account.mount($('account-dialog'), deps));
+deps.startup.shell.ready();
 
 // Names the browser runners in scripts/ read or set through page.evaluate. The page used to be one
 // classic script, so these were its globals; now only this list is reachable, as accessors.

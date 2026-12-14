@@ -68,7 +68,14 @@ export function mount(host, deps) {
       if (deps.journal?.roomId !== id) deps.journal?.clear?.();
       store.lobby.outside = undefined;
       deps.toasts.dismiss('room-removed');
-      deps.applyState(next);
+      const entry = deps.startup.enterRoom();
+      try {
+        deps.applyState(next);
+        entry.rendered();
+      } catch (error) {
+        entry.cancel();
+        throw error;
+      }
       deps.placeRoomBar();
       deps.fail(store.player.playbackError);
       void deps.reportReadiness();

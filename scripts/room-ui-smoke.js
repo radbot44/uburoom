@@ -1299,11 +1299,18 @@ async function queueRefreshRecovery(browser, page, run, until) {
     queueProbe.delayed=new Promise((resolve,reject)=>{queueProbe.reject=reject});
     queueProbe.snapshot(queueProbe.base+4)`);
   await until('queueProbe.reads.length === 2', 'Old room queue request pending');
-  await run(
-    'queueProbe.mode="coherent";queueProbe.snapshot(queueProbe.base+5,"queue-fixture-room-b");queueProbe.reject(new Error("Old room read failed"))',
+  const queueVisible = 'getComputedStyle(document.getElementById("queue-panel")).visibility === "visible"';
+  assert.equal(await run(queueVisible), true, 'Background refresh keeps the current queue visible');
+  assert.equal(
+    await run(
+      'queueProbe.mode="coherent";queueProbe.snapshot(queueProbe.base+5,"queue-fixture-room-b");' + queueVisible,
+    ),
+    false,
+    'A new room with entries does not flash an empty queue while its first read is pending',
   );
+  await run('queueProbe.reject(new Error("Old room read failed"))');
   await until(
-    'document.querySelector("[data-entry-id=refresh-item-13]")?.dataset.stale === "false"',
+    queueVisible + ' && document.querySelector("[data-entry-id=refresh-item-13]")?.dataset.stale === "false"',
     'New room queue loads after old room error',
   );
   assert.deepEqual(

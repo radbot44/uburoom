@@ -25,6 +25,7 @@ function mount(
     suggestMedia,
     agreeSuggestion,
     initialLibrary,
+    startup,
     initialShelves,
     initialAccount,
     syncRoomLocation,
@@ -975,50 +976,26 @@ function mount(
     }
   }
   const shelves = libraryShelves({ host: shelfHost, node, button, tile, patchProgress: patchShelfProgress });
-  // Only the first Home waits for independent rows. Keep the live view usable
-  // throughout later refreshes, including while a viewer is typing or scrolling.
-  let homeDeadline,
-    homeReady = false,
-    preparingArt = false;
-  function revealHome() {
-    clearTimeout(homeDeadline);
-    homeReady = false;
-    host.removeAttribute('aria-busy');
-    if (screen?.kind !== 'home' || screen.q || landing.hidden) return;
-    const height = host.offsetHeight;
-    if (height) {
-      try {
-        sessionStorage.setItem('uburoom.homeSize', JSON.stringify([window.innerWidth, height]));
-      } catch {}
-    }
-  }
-  function settleHome() {
-    if (!homeReady || preparingArt || shelfRead || roomRead || (doc.body.dataset.enteringRoom && !room)) return;
-    preparingArt = true;
-    const version = generation;
-    // Give already-visible covers a short head start, never wait for the
-    // entire strip or for slow artwork before enabling the library.
-    Promise.race([pictures.prepareVisible(landing), new Promise(resolve => setTimeout(resolve, 160))]).then(() => {
-      if (version !== generation) return;
-      preparingArt = false;
-      if (homeReady && !roomRead) revealHome();
-    });
-  }
+  // The page owns first-paint timing. Reads started after Home is visible
+  // update it in place, without reopening the startup region.
+  let openingHome;
   function firstHome() {
     resetStatus();
     renderResults();
     saveVisit();
-    homeReady = true;
-    homeDeadline = setTimeout(() => {
-      // An unusually slow provider must not push an already usable grid
-      // away from the pointer. Put late rows after it until the next visit.
-      if (!shelfHost.childElementCount && (shelfRead || roomRead)) {
-        landing.append(shelfHost);
-        librariesTitle.hidden = false;
-      }
-      revealHome();
-    }, 1200);
-    settleHome();
+    if (!openingHome) return;
+    startup.homeReady(
+      openingHome,
+      () => pictures.prepareVisible(landing),
+      pending => {
+        // When no rows are available at the deadline, keep the usable cards
+        // under the pointer. Late rows follow them until the next Home visit.
+        if (!shelfHost.childElementCount && pending.some(key => key === 'shelves' || key === 'progress')) {
+          landing.append(shelfHost);
+          librariesTitle.hidden = false;
+        }
+      },
+    );
   }
   function renderShelves() {
     scroll.preserveVisible(landing.querySelectorAll('.library-shelf, .library-home-card'), () => {
@@ -1051,12 +1028,10 @@ function mount(
       })
       .catch(() => {})
       .finally(() => {
-        if (shelfRead === read) {
-          shelfRead = undefined;
-          settleHome();
-        }
+        if (shelfRead === read) shelfRead = undefined;
       });
     shelfRead = read;
+    openingHome?.wait('shelves', read);
   }
   function showRoomMedia(data) {
     roomData = data;
@@ -1087,6 +1062,8 @@ function mount(
     }
     if (!pending.size && !includeContinue) return;
     const read = (roomRead = new AbortController());
+    const progressReady = openingHome?.hold('progress');
+    if (progressReady) read.signal.addEventListener('abort', progressReady, { once: true });
     const wanted = room;
     const entries = [...pending];
     const encode = new TextEncoder();
@@ -1127,8 +1104,8 @@ function mount(
       if (roomRead === read) {
         roomRead = undefined;
         if (applied) void refreshRoomMedia();
-        settleHome();
       }
+      progressReady?.();
     }
   }
   let roomCatalog = false;
@@ -1161,7 +1138,7 @@ function mount(
         renderResults();
         if (screen.dirty) void loadPage(false, { uploadRefresh: true });
         else if (screen.detail && !screen.detailsLoaded) void getDetails(screen.detail, screen);
-        void request('library.browse', {}, catalogController.signal).then(
+        const managedSections = request('library.browse', {}, catalogController.signal).then(
           data => {
             if (room !== id || roomCatalog !== managed || !catalog) return;
             const before = JSON.stringify(sections);
@@ -1171,12 +1148,13 @@ function mount(
           },
           () => {},
         );
+        openingHome?.wait('managed sections', managedSections);
       }
       void refreshRoomMedia();
       if (fetchUploadIntake && catalog) {
         const roomId = id;
         const hadUploads = canUseUploadsSection();
-        void fetchUploadIntake(roomId).then(intake => {
+        const roomControls = fetchUploadIntake(roomId).then(intake => {
           if (room !== roomId || !catalog) return;
           uploadIntake = intake || null;
           syncHomeUploadButtons();
@@ -1185,6 +1163,7 @@ function mount(
             setBusy(busy);
           }
         });
+        openingHome?.wait('room controls', roomControls);
       }
     }
   }
@@ -1497,7 +1476,7 @@ function mount(
     return { item, open };
   }
   function renderResults(reuseImages = false) {
-    if (homeReady && (screen.kind !== 'home' || screen.q)) revealHome();
+    if (screen.kind !== 'home' || screen.q) openingHome?.cancel();
     if (reuseImages) pictures.reuse(host.querySelectorAll('.library-art img, .library-detail-backdrop img'));
     renderTools();
     clearResults();
@@ -2267,10 +2246,17 @@ function mount(
   let initialData = initialLibrary;
   async function setCatalog(account, guestRoom) {
     if (catalog?.account === account && catalog?.guestRoom === guestRoom) return;
-    clearTimeout(homeDeadline);
-    homeReady = preparingArt = false;
-    if (account) host.setAttribute('aria-busy', 'true');
-    else host.removeAttribute('aria-busy');
+    openingHome?.cancel();
+    openingHome = account ? startup.beginMedia(host) : undefined;
+    if (openingHome) {
+      const opening = openingHome;
+      opening.finished.then(reason => {
+        if (openingHome !== opening) return;
+        openingHome = undefined;
+        if (reason !== 'cancelled' && screen?.kind === 'home' && !screen.q && !landing.hidden)
+          startup.rememberHome(host);
+      });
+    }
     cancelAvailability();
     catalog = account ? { account, guestRoom } : undefined;
     room = undefined;
@@ -2349,7 +2335,7 @@ function mount(
       uploadIntake = null;
       return;
     }
-    void refreshUploadTargets();
+    openingHome.wait('upload controls', refreshUploadTargets());
     if (!guestRoom && account === initialAccount && bootstrap) {
       if (rows) {
         shelfData = rows;
@@ -2373,7 +2359,7 @@ function mount(
         firstHome();
       } catch (error) {
         if (version !== generation || catalogController.signal.aborted) return;
-        revealHome();
+        openingHome?.cancel();
         signalError(error.message, () => void start());
         // Saved films need no library, least of all when there is no connection to read one.
         syncDownloadsCard();

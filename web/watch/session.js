@@ -510,7 +510,10 @@ export function mount(host, deps) {
       store.identity.pageBootstrap?.rooms?.status === 200 ? store.identity.pageBootstrap.rooms.value.rooms : undefined;
     let initialEvents = store.identity.pageBootstrap?.events?.status === 200;
     store.identity.directRoomEntry = (!deps.activity && !!initialRoom) || !!store.identity.me?.guestRoomId;
-    if (store.identity.directRoomEntry) void ensureHls().catch(() => {});
+    if (store.identity.directRoomEntry) {
+      deps.startup.expectRoom();
+      void ensureHls().catch(() => {});
+    }
     if (initialRooms) {
       if (store.identity.directRoomEntry) {
         store.lobby.knownRooms = initialRooms;
@@ -526,7 +529,7 @@ export function mount(host, deps) {
     async function enterDirectRoom() {
       const targetRoom = store.identity.pageBootstrap?.targetRoom;
       const finishDirectEntry = () => {
-        delete document.body.dataset.enteringRoom;
+        deps.startup.cancelEntry();
         store.identity.directRoomEntry = false;
         store.identity.pageBootstrap = undefined;
       };
