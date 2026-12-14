@@ -389,6 +389,16 @@ test('multiplexed direct transfer deduplicates concurrent reads, survives replay
     err => err.code === 'revoked',
   );
 
+  // Revoking and immediately re-registering the same fileId must not clobber the new share.
+  senderShares.set('share-2b', { file: blob2, size: blob2.size, contentTag: tag2 });
+  senderPeer.setShares(senderShares);
+  mgr.registerShare({ fileId: 'f2', shareId: 'share-2', senderPeerId: 'peer-sender', size: blob2.size });
+  const revokePending = mgr.revokeShare('f2', 'share-2');
+  mgr.registerShare({ fileId: 'f2', shareId: 'share-2b', senderPeerId: 'peer-sender', size: blob2.size });
+  await revokePending;
+  assert.equal(mgr.hasFile('f2'), true);
+  assert.equal(mgr.getFileStats('f2').shareId, 'share-2b');
+
   // Sender disconnects unexpectedly: complete f1 and f3 remain fully readable locally!
   mgr.detachPeer('peer-sender', { keepComplete: true });
   assert.equal(mgr.getFileStats('f1').status, 'complete');
@@ -406,6 +416,128 @@ test('multiplexed direct transfer deduplicates concurrent reads, survives replay
 
   senderPeer.close();
   receiverPeer.close();
+  await mgr.close();
+});
+
+test('queue preloading shares peer slots once active title is buffered instead of starving until active finishes', async () => {
+  const blockSize = 16 * 1024;
+  const activeSize = 12 * blockSize;
+  const nextSize = 4 * blockSize;
+  const inflight = [];
+  const requestedShares = [];
+
+  // Deterministic controllable peer so we can inspect exact slot allocation per tick.
+  const peer = {
+    isOpen: true,
+    isClosed: false,
+    get inflightCount() {
+      return inflight.length;
+    },
+    getStats: () => ({ status: 'connected', uploadBps: 0, downloadBps: 0, shareRates: new Map() }),
+    async getMeta(shareId) {
+      return {
+        size: shareId === 'share-active' ? activeSize : nextSize,
+        contentTag: `tag-${shareId}`,
+      };
+    },
+    getRange(shareId, start, end, { signal } = {}) {
+      requestedShares.push({ shareId, start, end });
+      return new Promise((resolve, reject) => {
+        const req = {
+          shareId,
+          start,
+          end,
+          aborted: false,
+          complete() {
+            const idx = inflight.indexOf(req);
+            if (idx >= 0) inflight.splice(idx, 1);
+            resolve(new Uint8Array(end - start).fill(shareId === 'share-active' ? 1 : 2));
+          },
+        };
+        const onAbort = () => {
+          req.aborted = true;
+          const idx = inflight.indexOf(req);
+          if (idx >= 0) inflight.splice(idx, 1);
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        inflight.push(req);
+      });
+    },
+  };
+
+  const cache = createDirectCache({
+    sessionId: 'rx-preload-slot',
+    roomId: 'r-slot',
+    blockSize,
+    maxMemoryBytes: 32 * blockSize,
+    diskStore: null,
+  });
+  const mgr = createDirectTransferManager({
+    cache,
+    roomId: 'r-slot',
+    preloadEnabled: true,
+    preloadBufferThresholdSec: 25,
+    preloadMinAheadBytes: 2 * blockSize,
+  });
+
+  mgr.attachPeer('sender-1', peer);
+  mgr.registerShare({ fileId: 'f-active', shareId: 'share-active', senderPeerId: 'sender-1', size: activeSize });
+  mgr.registerShare({ fileId: 'f-next', shareId: 'share-next', senderPeerId: 'sender-1', size: nextSize });
+  mgr.setActiveFile('f-active');
+  mgr.setQueueOrder(['f-next']);
+
+  const flush = async (turns = 6) => {
+    for (let i = 0; i < turns; i++) await new Promise(r => setTimeout(r, 0));
+  };
+
+  // Phase 1: activeBufferedAheadSec = 0 (< 25s) -> active gets both slots, next gets 0.
+  await flush();
+  assert.equal(inflight.length, 2);
+  assert.ok(inflight.every(r => r.shareId === 'share-active'));
+
+  // Complete first 2 active blocks so cachedAheadBytes === 2 * blockSize (meeting preloadMinAheadBytes).
+  inflight[0].complete();
+  inflight[0].complete();
+  await flush();
+  assert.equal(mgr.getFileStats('f-active').cachedBytes, 2 * blockSize);
+  assert.equal(mgr.getFileStats('f-active').complete, false);
+  // Still below 25s playback buffer -> still no preload requests.
+  assert.equal(
+    requestedShares.filter(r => r.shareId === 'share-next').length,
+    0,
+    'preload must wait until active buffered seconds meet threshold',
+  );
+  assert.equal(inflight.length, 2);
+  assert.ok(inflight.every(r => r.shareId === 'share-active'));
+
+  // Phase 2: active playback buffer reaches 30s -> next title MUST begin preloading while active is still incomplete!
+  mgr.setActiveBufferedAhead(30);
+  await flush();
+  // Release one of the two already-inflight active blocks; the freed slot must go to share-next, not active!
+  inflight[0].complete();
+  await flush();
+  assert.equal(mgr.getFileStats('f-active').complete, false, 'active file is still incomplete');
+  const activeInflight = inflight.filter(r => r.shareId === 'share-active');
+  const nextInflight = inflight.filter(r => r.shareId === 'share-next');
+  assert.equal(activeInflight.length, 1, 'active keeps 1 lookahead slot');
+  assert.equal(nextInflight.length, 1, 'upcoming queue item receives 1 preload slot without starvation');
+
+  // Complete the preload block and verify cachedBytes advances for f-next while f-active is still < 50%.
+  nextInflight[0].complete();
+  await flush();
+  assert.equal(mgr.getFileStats('f-next').cachedBytes, blockSize);
+  assert.ok(mgr.getFileStats('f-active').percent < 50);
+  assert.equal(inflight.filter(r => r.shareId === 'share-next').length, 1);
+
+  // Phase 3: if active buffer drops below threshold (e.g. stall/seek), preload is preempted and active reclaims both slots.
+  mgr.setActiveBufferedAhead(5);
+  await flush();
+  assert.equal(inflight.filter(r => r.shareId === 'share-next').length, 0);
+  assert.equal(inflight.filter(r => r.shareId === 'share-active').length, 2);
+
   await mgr.close();
 });
 

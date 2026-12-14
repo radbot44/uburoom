@@ -922,8 +922,36 @@ export function createDirectTransferManager({
     });
   }
 
+  function selectPreloadTarget() {
+    if (!canPreloadUpcoming()) return null;
+    for (const id of queueOrder) {
+      if (!id || id === activeFileId) continue;
+      const entry = entries.get(id);
+      if (!entry || !entry.shareId || !entry.senderPeerId) continue;
+      if (entry.cacheHandle?.complete) {
+        entry.status = 'complete';
+        continue;
+      }
+      const peer = peers.get(entry.senderPeerId);
+      if (!peer?.isOpen) continue;
+      return entry;
+    }
+    return null;
+  }
+
+  function preloadTargetNeedsPeerSlot(entry) {
+    if (!entry || entry.cacheHandle?.complete) return false;
+    if (!entry.metaVerified) return true;
+    return Boolean(
+      entry.cacheHandle?.canAcceptMoreBackgroundBytes(blockSize) && findNextUnscheduledBlock(entry, 0, false) >= 0,
+    );
+  }
+
   function pumpBackground() {
     if (closed) return;
+
+    const preloadAllowed = canPreloadUpcoming();
+    const targetPreload = preloadAllowed ? selectPreloadTarget() : null;
 
     // 1. Active file opportunistic lookahead (Priority 1)
     if (activeFileId) {
@@ -940,7 +968,17 @@ export function createDirectTransferManager({
             return;
           }
           if (active.cacheHandle && active.cacheHandle.canAcceptMoreBackgroundBytes(blockSize)) {
-            while (peer.inflightCount < MAX_RECEIVER_INFLIGHT) {
+            // Once active playback is comfortably buffered ahead and an upcoming title on the
+            // same sender is eligible to preload, keep one slot for active lookahead and reserve
+            // one slot so background queue preloading is not starved until active hits 100%.
+            const shareSlotWithPreload =
+              Boolean(targetPreload) &&
+              targetPreload.senderPeerId === active.senderPeerId &&
+              preloadTargetNeedsPeerSlot(targetPreload);
+            const activeSlotLimit = shareSlotWithPreload
+              ? Math.max(1, MAX_RECEIVER_INFLIGHT - 1)
+              : MAX_RECEIVER_INFLIGHT;
+            while (active.inflightBlocks.size < activeSlotLimit && peer.inflightCount < MAX_RECEIVER_INFLIGHT) {
               const nextBlock = findNextUnscheduledBlock(active, active.anchorBlock, true);
               if (nextBlock < 0) break;
               active.status = 'downloading';
@@ -952,8 +990,9 @@ export function createDirectTransferManager({
     }
 
     // 2. Bounded 1-at-a-time background queue preloading (Priority 2)
-    if (!canPreloadUpcoming()) {
-      // Pause any active preload if current playback needs priority.
+    if (!preloadAllowed) {
+      // Pause and preempt any active preload if current playback needs priority.
+      cancelNonDemandInflight('', 2);
       for (const id of queueOrder) {
         if (id === activeFileId) continue;
         const entry = entries.get(id);
@@ -962,22 +1001,6 @@ export function createDirectTransferManager({
         }
       }
       return;
-    }
-
-    // Find the first upcoming queued shared file that isn't complete yet.
-    let targetPreload = null;
-    for (const id of queueOrder) {
-      if (!id || id === activeFileId) continue;
-      const entry = entries.get(id);
-      if (!entry || !entry.shareId || !entry.senderPeerId) continue;
-      if (entry.cacheHandle?.complete) {
-        entry.status = 'complete';
-        continue;
-      }
-      const peer = peers.get(entry.senderPeerId);
-      if (!peer?.isOpen) continue;
-      targetPreload = entry;
-      break;
     }
 
     // Cancel any preload running for a lower-priority queued file (e.g. after queue reorder).
@@ -1010,7 +1033,7 @@ export function createDirectTransferManager({
 
     if (targetPreload.cacheHandle && targetPreload.cacheHandle.canAcceptMoreBackgroundBytes(blockSize)) {
       // Strictly 1 inflight block for background preload so active playback always has instant headroom.
-      if (peer.inflightCount < 1) {
+      if (targetPreload.inflightBlocks.size < 1 && peer.inflightCount < MAX_RECEIVER_INFLIGHT) {
         const nextBlock = findNextUnscheduledBlock(targetPreload, 0, false);
         if (nextBlock >= 0) {
           targetPreload.status = 'preloading';
