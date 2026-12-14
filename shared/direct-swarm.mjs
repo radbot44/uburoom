@@ -690,7 +690,6 @@ export function createDirectSwarmManager({
         return meta;
       } finally {
         entry.metaPromise = null;
-        schedulePump();
       }
     })();
     return entry.metaPromise;
@@ -2002,6 +2001,9 @@ export function createDirectSwarmManager({
     entry.inflightBlocks.clear();
     entry.hashPagePromises.clear();
     entries.delete(fileId);
+    if (!entry.isOrigin && oldShareId && entry.swarmEnabled && entry.status !== 'revoked') {
+      broadcastControl({ t: 'bf', s: oldShareId, empty: true, n: entry.pieceCount, up: false });
+    }
     syncOutgoingShares();
     for (const peerRec of peers.values()) {
       peerRec.peer.cancelQueuedUploads?.(oldShareId);
