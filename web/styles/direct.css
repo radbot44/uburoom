@@ -134,7 +134,7 @@
   }
   .direct-rates {
     display: grid;
-    grid-template-columns: repeat(2, 12ch);
+    grid-template-columns: repeat(2, 10.5ch);
     flex: none;
     gap: var(--space-6);
     margin-left: auto;
@@ -159,9 +159,9 @@
   .direct-rates > .direct-check:not([hidden]) {
     justify-content: flex-end;
   }
-  @container direct-person (max-width: 390px) {
+  @container direct-person (max-width: 345px) {
     .direct-rates {
-      grid-template-columns: 12ch;
+      grid-template-columns: 10.5ch;
       grid-template-rows: repeat(2, 1fr);
       gap: 0;
     }
@@ -192,6 +192,25 @@
     .direct-rates > .direct-check:not([hidden]) {
       grid-column: 2;
       grid-row: 1;
+    }
+  }
+  /* The ordinary mobile empty stage reserves space for transport controls.
+     A peer waiting for a copy has no transport yet. */
+  body:not(.outside-room) #stage:has(:is(#peer-copy, #file-copy):not([hidden])) .empty-stage,
+  body:not(.outside-room) #stage.direct-unsupported .empty-stage {
+    position: relative;
+    inset: auto;
+    max-height: 100%;
+    padding: var(--space-12);
+    overflow: auto;
+    box-sizing: border-box;
+  }
+  #stage:has(:is(#peer-copy, #file-copy):not([hidden])) .player-chrome {
+    display: none;
+  }
+  @container (max-width: 500px) {
+    #stage:has(:is(#peer-copy, #file-copy):not([hidden])) .empty-symbol {
+      display: none;
     }
   }
   .stage:not(.direct-unsupported) .direct-warning,

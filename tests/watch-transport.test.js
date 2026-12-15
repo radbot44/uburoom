@@ -80,6 +80,7 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
     globalThis.WebSocket = originalWebSocket;
   });
   let applied = Promise.withResolvers();
+  const lost = t.mock.fn();
   const mounted = mountModule(
     {
       mount(host, deps) {
@@ -97,6 +98,7 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
       params: new URLSearchParams(),
       Hls: {},
       diagnostics: { record() {} },
+      direct: { lost, heartbeat() {} },
       roomUI: { render() {} },
       library: { refreshShelves() {}, refreshAdmin() {}, refreshDownloads() {} },
       offlineCatalog: { state: { offline: false }, reachable() {}, forget: async () => {} },
@@ -114,6 +116,7 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
   transport.socket.pushViewer(8, lanes.viewer);
   assert.equal(mounted.view.roomLanes.viewer.version, 8);
   transport.socket.close(1006);
+  assert.equal(lost.mock.callCount(), 1, 'the direct transfer client sees socket loss');
   roomVersion++;
   lanes = item('second', 30);
   applied = Promise.withResolvers();

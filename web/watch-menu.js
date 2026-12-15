@@ -1,3 +1,34 @@
+import { content } from './watch-controls.js';
+
+let menuId = 0;
+export function panelFor(trigger, label, menu = false) {
+  const panel = trigger.ownerDocument.createElement('div');
+  panel.className = 'room-tools-menu';
+  panel.id = 'watch-menu-' + ++menuId;
+  panel.popover = 'auto';
+  panel.setAttribute('role', menu ? 'menu' : 'dialog');
+  panel.setAttribute('aria-label', label);
+  trigger.type = 'button';
+  trigger.setAttribute('aria-haspopup', menu ? 'menu' : 'dialog');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.setAttribute('aria-controls', panel.id);
+  trigger.setAttribute('popovertarget', panel.id);
+  trigger.after(panel);
+  attach(trigger, panel, { menu, align: menu ? 'end' : 'start' });
+  return panel;
+}
+
+export function appendAction(panel, label, symbol, run) {
+  const button = panel.ownerDocument.createElement('button');
+  button.className = 'room-tools-item';
+  button.type = 'button';
+  button.role = 'menuitem';
+  content(button, { label, icon: symbol, responsive: false });
+  button.onclick = run;
+  panel.append(button);
+  return button;
+}
+
 /* Native popovers placed beside the button that opens them: action menus and the header's Watch nights list. */
 
 /**
@@ -10,7 +41,9 @@
 export function attach(button, popover, { menu = false, align = 'start' } = {}) {
   const view = popover.ownerDocument.defaultView;
   const isOpen = () => popover.matches(':popover-open');
-  const items = () => [...popover.querySelectorAll('button:not([hidden])')];
+  const items = () => [
+    ...popover.querySelectorAll('button:not([hidden],:disabled), input[role=menuitemcheckbox]:enabled'),
+  ];
   function place() {
     const anchor = button.getBoundingClientRect(),
       width = popover.offsetWidth || parseFloat(view.getComputedStyle(popover).width) || 220,

@@ -634,12 +634,12 @@ function mount(
   }
 
   const isPeerFile = item => item?.serverId?.startsWith('peer:');
-  const isRoomUpload = item =>
+  const isRoomFile = item =>
     typeof item?.serverId === 'string' && (item.serverId.startsWith('room-upload:') || isPeerFile(item));
 
   // Opens a queued video's page in Media.
   function openInMedia(item) {
-    if (isRoomUpload(item)) return;
+    if (isRoomFile(item)) return;
     openLibraryItem({
       id: item.mediaId || item.id,
       type: item.type || 'movie',
@@ -654,13 +654,13 @@ function mount(
     const box = node('div', parent, undefined, 'queue-art');
     box.addEventListener('click', () => {
       const item = getItem();
-      if (item && openLibraryItem && !isRoomUpload(item) && (item.mediaId || item.id)) openInMedia(item);
+      if (item && openLibraryItem && !isRoomFile(item) && (item.mediaId || item.id)) openInMedia(item);
     });
     return { backdrop, box, artKey: '', img: null };
   }
 
   function patchArt(refs, item) {
-    const roomFile = isRoomUpload(item);
+    const roomFile = isRoomFile(item);
     const canLink = Boolean(openLibraryItem && !roomFile && (item.mediaId || item.id));
     refs.box.classList.toggle('queue-art-link', canLink);
     if (canLink) {
@@ -718,7 +718,7 @@ function mount(
 
   function patchTitle(refs, item) {
     const targetId = item.mediaId || item.id;
-    const wantLink = Boolean(openLibraryItem && targetId && !isRoomUpload(item));
+    const wantLink = Boolean(openLibraryItem && targetId && !isRoomFile(item));
     if (!refs.target || refs.isLink !== wantLink) {
       const nextTarget = doc.createElement(wantLink ? 'button' : 'strong');
       nextTarget.className = 'queue-title-link ' + refs.className;

@@ -2,7 +2,7 @@
 import { formatBytes, formatSpeed, formatUploadLimit, UPLOAD_LIMIT_PRESETS } from '../shared/direct-room.mjs';
 import { icon } from './icons.js';
 import { content } from './watch-controls.js';
-import { attach } from './watch-menu.js';
+import { panelFor, appendAction } from './watch-menu.js';
 
 function node(tag, className, text) {
   const el = document.createElement(tag);
@@ -15,23 +15,6 @@ function text(el, value) {
   if (el.textContent !== value) el.textContent = value;
 }
 
-let menuId = 0;
-function panelFor(trigger, label, menu = false) {
-  const panel = node('div', 'room-tools-menu direct-menu');
-  panel.id = 'direct-menu-' + ++menuId;
-  panel.popover = 'auto';
-  panel.setAttribute('role', menu ? 'menu' : 'dialog');
-  panel.setAttribute('aria-label', label);
-  trigger.type = 'button';
-  trigger.setAttribute('aria-haspopup', menu ? 'menu' : 'dialog');
-  trigger.setAttribute('aria-expanded', 'false');
-  trigger.setAttribute('aria-controls', panel.id);
-  trigger.setAttribute('popovertarget', panel.id);
-  trigger.after(panel);
-  attach(trigger, panel, { menu, align: menu ? 'end' : 'start' });
-  return panel;
-}
-
 export function mountUploads(direct, button, stop, onHelp) {
   button.classList.add('quiet', 'room-tools-btn');
   content(button, { label: 'Uploads', icon: 'upload' });
@@ -39,7 +22,7 @@ export function mountUploads(direct, button, stop, onHelp) {
   arrow.classList.add('room-tools-chevron');
   button.append(arrow);
   const panel = panelFor(button, 'Upload settings');
-  panel.classList.add('direct-settings');
+  panel.classList.add('direct-menu', 'direct-settings');
   const control = (label, input) => {
     const row = node('label', 'direct-setting');
     row.append(node('span', '', label), input);
@@ -163,14 +146,7 @@ function statusFor(info, copy, current, preload) {
 function fileOptions(panel, { direct, fileId, copy, choose, canShare, extraActions }) {
   const info = direct.getFileTransferInfo(fileId);
   panel.replaceChildren();
-  function add(label, symbol, run) {
-    const button = node('button', 'room-tools-item');
-    button.type = 'button';
-    button.role = 'menuitem';
-    content(button, { label, icon: symbol, responsive: false });
-    button.onclick = run;
-    panel.append(button);
-  }
+  const add = (label, symbol, run) => appendAction(panel, label, symbol, run);
   if (info?.role === 'sender') add('Stop sharing', 'x', () => direct.stopSharingFile(fileId));
   else if (copy && canShare && !info?.shareAvailable) add('Share file', 'share', () => direct.shareFile(fileId, copy));
   if (info?.role === 'offered' && !copy) add('Watch directly', 'download', () => direct.watchFromSender(fileId));
@@ -207,7 +183,7 @@ export function renderFileStatus(row, options) {
     more.append(icon(document, 'dots'));
     strip.append(status, action, more);
     actions.prepend(strip);
-    panelFor(more, 'File options', true);
+    panelFor(more, 'File options', true).classList.add('direct-menu');
   }
   const [status, action, , panel] = strip.children;
   panel.onbeforetoggle = e => {
