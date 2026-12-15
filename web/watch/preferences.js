@@ -10,6 +10,26 @@ import { store } from './store.js';
 const SUBTITLE_OFFSETS_KEY = 'uburoom.subtitleOffsets';
 const MAX_SUBTITLE_OFFSETS = 100;
 
+export function subtitleRestoreArgs(next, preferences) {
+  // Peer tracks come from the browser's file probe. The server has no tracks to select.
+  if (next.peerRoom?.media) return {};
+  const saved = preferences.subtitles,
+    tracks = next.tracks,
+    args = {};
+  const matches = tracks.subtitles.filter(row => row.available && row.language === saved?.language);
+  const match = matches.find(row => row.id === tracks.subtitleId) || matches[0];
+  const choice = saved?.choice === 'language' ? match?.id : saved?.choice;
+  if (
+    choice &&
+    choice !== tracks.subtitleChoice &&
+    !(choice !== 'off' && choice !== 'auto' && choice === tracks.subtitleId)
+  )
+    args.subtitleId = choice;
+  const mode = preferences.subtitleMode;
+  if (['auto', 'burn'].includes(mode) && mode !== tracks.subtitleMode) args.subtitleMode = mode;
+  return args;
+}
+
 export function subtitleOffsetKey(mediaId, track) {
   const trackId = typeof track === 'string' || typeof track === 'number' ? String(track) : track?.id;
   if (!mediaId || !trackId || trackId === 'off' || trackId === 'auto') return '';
@@ -227,20 +247,7 @@ export function mount(host, deps) {
       !deps.time.clock.read().valid
     )
       return;
-    const saved = store.preferences.playerPreferences.subtitles,
-      tracks = next.tracks,
-      args = {};
-    const matches = tracks.subtitles.filter(row => row.available && row.language === saved?.language);
-    const match = matches.find(row => row.id === tracks.subtitleId) || matches[0];
-    const choice = saved?.choice === 'language' ? match?.id : saved?.choice;
-    if (
-      choice &&
-      choice !== tracks.subtitleChoice &&
-      !(choice !== 'off' && choice !== 'auto' && choice === tracks.subtitleId)
-    )
-      args.subtitleId = choice;
-    const mode = store.preferences.playerPreferences.subtitleMode;
-    if (['auto', 'burn'].includes(mode) && mode !== tracks.subtitleMode) args.subtitleMode = mode;
+    const args = subtitleRestoreArgs(next, store.preferences.playerPreferences);
     if (!Object.keys(args).length) {
       restoredPlayerSubtitles = key;
       return;

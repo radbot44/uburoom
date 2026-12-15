@@ -1014,7 +1014,9 @@ export function mount(host, deps) {
     $('viewers').textContent = next.viewers + (next.viewers === 1 ? ' viewer' : ' viewers');
     $('viewers').title = (next.roomName ? next.roomName + ' · ' : '') + 'Live controller: ' + next.hostName;
     $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch…';
-    $('empty-hint').textContent = next.peerRoom?.media ? '' : "...or he'll be watching you.";
+    // The peer transfer renderer owns the progress hint between room updates.
+    if (!next.peerRoom?.media) $('empty-hint').textContent = "...or he'll be watching you.";
+    else if (mediaChanged) $('empty-hint').textContent = '';
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
     if ($('empty-share')) {
       $('empty-share').hidden = !isIdle || !(next.invite || next.serverLink);

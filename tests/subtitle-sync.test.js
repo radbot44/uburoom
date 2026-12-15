@@ -3,8 +3,24 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { uburoomSubtitles } = require('../web/watch-subtitles.js');
 const { subtitleRenderers } = require('../web/subtitle-renderers.js');
-const { createSubtitleOffsetStore, subtitleOffsetKey } = require('../web/watch/preferences.js');
+const { createSubtitleOffsetStore, subtitleOffsetKey, subtitleRestoreArgs } = require('../web/watch/preferences.js');
 const { pgs } = require('../scripts/lib/subtitle-fixtures.js');
+
+test('saved subtitles never send server track changes for browser-only peer files', () => {
+  const tracks = {
+    subtitles: [{ id: 'local-s-1', language: 'en', available: true }],
+    subtitleChoice: 'auto',
+    subtitleMode: 'auto',
+  };
+  const view = { format: 'local', tracks, peerRoom: { media: { fileId: 'movie' } } };
+  const preferences = { subtitles: { choice: 'off' }, subtitleMode: 'burn' };
+  assert.deepEqual(subtitleRestoreArgs(view, preferences), {});
+  assert.deepEqual(subtitleRestoreArgs(view, { subtitles: { choice: 'language', language: 'en' } }), {});
+  assert.deepEqual(subtitleRestoreArgs({ ...view, peerRoom: { media: null } }, preferences), {
+    subtitleId: 'off',
+    subtitleMode: 'burn',
+  });
+});
 
 function memoryStorage(initial = {}) {
   const data = new Map(Object.entries(initial));

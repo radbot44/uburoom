@@ -223,6 +223,22 @@ test('local VP8/VP9 preparation enforces allowed formats, Plex policy and subtit
   }
 });
 
+test('peer updates clear on source loss once and attach when the reader arrives', () => {
+  const waiting = { mediaVersion: 'a', format: 'local', peerRoom: { media: { fileId: 'file' } } };
+  const playing = { ...waiting, mediaUrl: 'local-file:reader' };
+  const stream = { mediaVersion: 'a', mediaSource: playing.mediaUrl };
+  assert.equal(Playback.streamChange(stream, playing, waiting, false).mediaChanged, true);
+  stream.mediaSource = undefined;
+  assert.deepEqual(Playback.streamChange(stream, waiting, { ...waiting }, false), {
+    mediaChanged: false,
+    changed: false,
+    seamless: false,
+  });
+  assert.equal(Playback.streamChange(stream, waiting, playing, false).changed, true);
+  assert.equal(Playback.streamChange(stream, waiting, { ...waiting, mediaVersion: 'b' }, false).changed, true);
+  assert.equal(Playback.streamChange(stream, waiting, { ...waiting, peerRoom: null }, false).changed, true);
+});
+
 test('a local quality refresh keeps the decoder only for the same live title and tracks', () => {
   const previous = { mediaVersion: 'a', format: 'av1', mediaUrl: 'first', tracks: { audioId: 'en' } };
   const next = { ...previous, mediaUrl: 'second' };
