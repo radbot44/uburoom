@@ -16,6 +16,7 @@ function formatRemaining(expiresAt) {
 const targetKey = target => `${target.serverId}::${target.libraryId}`;
 
 function mount({
+  direct,
   getState,
   getToken,
   getCsrf,
@@ -66,7 +67,7 @@ function mount({
   destWrap.id = 'room-upload-dest';
   destWrap.hidden = true;
   const destLabel = node('label', destWrap, undefined, 'room-upload-field');
-  node('span', destLabel, 'Save to');
+  node('span', destLabel, 'Add as');
   const destSelect = node('select', destLabel);
   destSelect.id = 'room-upload-dest-select';
 
@@ -251,19 +252,27 @@ function mount({
     return hasUrlDraft() && urlClassified?.result?.kind === 'web';
   }
 
+  function browserFile() {
+    return selectedDestination === 'direct' || selectedDestination === 'copies';
+  }
+
   function isLibraryMode() {
-    return mode === 'library' || selectedDestination !== 'room';
+    return mode === 'library' || (selectedDestination !== 'room' && !browserFile());
   }
 
   function isGenericUploadsName(name) {
     return !name || name.trim().toLowerCase() === 'uploads';
   }
 
+  function canShare() {
+    return Boolean(mode === 'room' && direct?.capable && getState()?.canShareDirect);
+  }
+
   function canAcceptFiles() {
     if (mode === 'library') {
       return Boolean(fixedTarget || intakeSnapshot?.files?.library);
     }
-    return Boolean(canTempRoom || libraryTargets.length > 0);
+    return Boolean(canShare() || canTempRoom || libraryTargets.length > 0);
   }
 
   function setError(message) {
@@ -305,10 +314,10 @@ function mount({
         options.push({ value: `${intakeSnapshot.serverId}::saved`, label: intakeSnapshot.name || 'Uploads' });
       }
     } else {
-      if (canTempRoom) {
-        const hours = snapshot.limits?.expireHours;
-        const suffix = hours ? ` (${hours}h)` : '';
-        options.push({ value: 'room', label: 'This room only — temporary' + suffix });
+      if (canTempRoom) options.push({ value: 'room', label: 'Upload to server' });
+      if (canShare()) {
+        options.push({ value: 'direct', label: 'Share directly' });
+        options.push({ value: 'copies', label: 'Everyone has a copy' });
       }
       for (const target of libraryTargets) {
         const label = target.sourceName ? `${target.name} (${target.sourceName})` : target.name;
@@ -355,6 +364,15 @@ function mount({
       return;
     }
     limitsEl.hidden = false;
+    if (canShare() && browserFile() && !isWebDraft()) {
+      const copies = selectedDestination === 'copies';
+      limitsEl.textContent = copies
+        ? 'Each viewer picks their own file. Use the same cut.'
+        : 'Room members can download this file and see your IP address. Keep this tab open.';
+      chooseLabel.textContent = copies ? 'Choose my copy' : 'Choose a file to share';
+      quotaEl.textContent = '';
+      return;
+    }
     if (isWebDraft() && intakeSnapshot?.webLinks) {
       const wl = intakeSnapshot.webLinks;
       const scopeText = selectedDestination === 'room' ? 'Only in this room' : 'Visible to everyone on this server';
@@ -410,7 +428,7 @@ function mount({
     // Another file can always join the line behind the uploads already in it.
     dropzone.hidden = !filesAvail || ytDraft || webDraft || Boolean(stagedFile);
     renderJobs();
-    filesSection.hidden = mode === 'library' || !canTempRoom || ytDraft;
+    filesSection.hidden = mode === 'library' || browserFile() || !canTempRoom || ytDraft;
     closeBtn.disabled = actionBusy;
     notifyTransferState();
   }
@@ -1159,6 +1177,12 @@ function mount({
     if (!show) return;
     stagedNameEl.textContent = stagedFile.name || 'video';
     stagedMetaEl.textContent = formatBytes(stagedFile.size || 0);
+    stagedSubmitBtn.textContent =
+      selectedDestination === 'copies'
+        ? 'Add to queue'
+        : selectedDestination === 'direct'
+          ? 'Share directly'
+          : 'Upload';
     stagedSubmitBtn.disabled = Boolean(actionBusy);
     stagedClearBtn.disabled = Boolean(actionBusy);
   }
@@ -1395,6 +1419,8 @@ function mount({
   /** An upload finished or failed: the room's list now has it, or the library does. */
   async function settled(transfer) {
     const { destination } = transfer;
+    if (transfer.state === 'done' && transfer.item && transfer.peerEntry)
+      void direct.uploaded(transfer.peerEntry, transfer.item);
     if (destination.kind === 'library') {
       if (transfer.state !== 'done') return;
       const { target } = destination;
@@ -1421,6 +1447,29 @@ function mount({
   function queueFiles(files) {
     const list = [...files].filter(Boolean);
     if (!list.length) return;
+    if (mode === 'room' && !isLibraryMode()) {
+      try {
+        localStorage.setItem('uburoom.fileMode', selectedDestination);
+      } catch {}
+    }
+    if (mode === 'room' && browserFile()) {
+      if (!canShare() || actionBusy || openRoomId !== getState()?.id) return;
+      const id = openRoomId;
+      actionBusy = true;
+      renderList();
+      void direct
+        .add(id, list, selectedDestination === 'copies')
+        .then(() => {
+          if (openRoomId === id) dialog.close();
+        })
+        .catch(err => setError(err.message))
+        .finally(() => {
+          actionBusy = false;
+          clearStaged();
+          renderList();
+        });
+      return;
+    }
     const target = currentTarget();
     if (!target && (mode !== 'room' || !openRoomId)) return;
     const destination = target ? { kind: 'library', target } : { kind: 'room', roomId: openRoomId };
@@ -1572,7 +1621,8 @@ function mount({
     }
   }
 
-  const hasRoomIntake = state => Boolean(state?.canUploadFiles || state?.canAddYouTube);
+  const hasRoomIntake = state =>
+    Boolean(state?.canUploadFiles || state?.canAddYouTube || (direct?.capable && state?.canShareDirect));
 
   async function open(trigger, preferredTarget, draft) {
     const state = getState?.();
@@ -1581,16 +1631,23 @@ function mount({
     fixedTarget = null;
     openRoomId = state.id;
     canTempRoom = Boolean(state.canUploadRoomFiles ?? state.canUploadFiles);
-    // Privacy-safe default inside a room: always start on "This room only (temporary)" when available.
+    let remembered;
+    try {
+      remembered = localStorage.getItem('uburoom.fileMode');
+    } catch {}
     if (preferredTarget && !libraryTargets.some(target => targetKey(target) === targetKey(preferredTarget)))
       libraryTargets = [...libraryTargets, preferredTarget];
     selectedDestination = preferredTarget
       ? targetKey(preferredTarget)
-      : canTempRoom
-        ? 'room'
-        : libraryTargets[0]
-          ? targetKey(libraryTargets[0])
-          : 'room';
+      : canShare() && ['direct', 'copies'].includes(remembered)
+        ? remembered
+        : canTempRoom
+          ? 'room'
+          : canShare()
+            ? 'direct'
+            : libraryTargets[0]
+              ? targetKey(libraryTargets[0])
+              : 'room';
     titleInput.value = '';
     setupDraft(draft);
     loadGeneration++;
@@ -1674,6 +1731,20 @@ function mount({
     fetchTargets,
     deleteLibraryItem,
     promoteRoomUpload,
+    uploadPeer(file, entry) {
+      const view = getState();
+      if (!view?.canUploadRoomFiles || view.id !== entry.roomId) return;
+      const transfer = transfers.add(file, { kind: 'room', roomId: entry.roomId });
+      transfer.peerEntry = entry;
+      transfer.queued = true;
+    },
+    async savePeer(file, trigger) {
+      const roomId = getState()?.id;
+      const targets = await fetchTargets();
+      if (roomId !== getState()?.id) return;
+      if (!targets.length) throw new Error('No writable library available.');
+      return openLibrary(targets[0], trigger, { file });
+    },
     syncRoomState,
     /** The File this tab uploaded as a video, to play it here without streaming it back. */
     localFile: (serverId, mediaId) => transfers.localFile(serverId, mediaId),

@@ -64,6 +64,7 @@ export function mount(host, deps) {
       store.player.trackContext = undefined;
       deps.clearPlayer('room-select');
       store.room.selected = id;
+      deps.direct?.leave();
       store.room.state = undefined;
       if (deps.journal?.roomId !== id) deps.journal?.clear?.();
       store.lobby.outside = undefined;

@@ -27,6 +27,8 @@ const CLIENT_TYPES = Object.freeze([
 ]);
 /** What the server sends. */
 const SERVER_TYPES = Object.freeze([
+  'file.signal',
+  'file.revoked',
   'welcome',
   'room',
   'viewer',
@@ -74,6 +76,7 @@ const CALLS = Object.freeze({
   'room.events.command': { room: true, write: true },
   'room.share': { room: true },
   'room.share.command': { room: true, write: true },
+  'room.direct': { room: true, write: true },
   'room.queue': { room: true },
   'room.queue.command': { room: true, write: true },
   'room.history': { room: true },
@@ -248,6 +251,9 @@ function serverMessageError(message) {
       return Number.isSafeInteger(m.protocol) && Number.isSafeInteger(m.connectionId)
         ? undefined
         : 'welcome is incomplete';
+    case 'file.signal':
+    case 'file.revoked':
+      return uuid(m.shareId) ? undefined : 'Invalid file share';
     case 'room':
     case 'viewer':
       return uuid(m.roomId) && uuid(m.viewerId) && Number.isSafeInteger(m.version) && object(m.state)

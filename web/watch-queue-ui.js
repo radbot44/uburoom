@@ -778,7 +778,9 @@ function mount(
       );
     timeline.hidden = noEntries;
     autoplayLabel.hidden = !state;
-    const canUpload = Boolean(openRoomUploads && state?.durable && (state?.canUploadFiles || state?.canAddYouTube));
+    const canUpload = Boolean(
+      openRoomUploads && state?.durable && (state?.canUploadFiles || state?.canAddYouTube || state?.canShareDirect),
+    );
     uploadOpen.hidden = emptyUpload.hidden = !canUpload;
     emptyScreen.hidden = !noEntries;
     host.classList.toggle('queue-is-empty', noEntries);
@@ -2034,7 +2036,7 @@ function mount(
     return Boolean(
       openRoomUploadsDraft &&
       state?.durable &&
-      (state.canUploadRoomFiles || state.canUploadLibraryFiles) &&
+      (state.canUploadRoomFiles || state.canUploadLibraryFiles || state.canShareDirect) &&
       event?.dataTransfer?.types?.includes('Files'),
     );
   }

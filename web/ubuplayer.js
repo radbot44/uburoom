@@ -620,7 +620,7 @@ async function ensureWorkletModule(audioContext) {
  * When `keepPrepared` is true, returns a bounded one-shot `prepared` handle that
  * `UbuPlayer` can promote directly into playback without re-initializing LibAV demux.
  * @param {Blob} file
- * @param {{ubuplayerEnabled?: boolean, keepPrepared?: boolean, probeTimeoutMs?: number, preparedTimeoutMs?: number, signal?: AbortSignal}} [options]
+ * @param {{reader?: Pick<BlobRangeReader, "probe" | "read">, ubuplayerEnabled?: boolean, keepPrepared?: boolean, probeTimeoutMs?: number, preparedTimeoutMs?: number, signal?: AbortSignal}} [options]
  */
 export async function probeLocalFile(file, options = {}) {
   if (options?.ubuplayerEnabled === false) {
@@ -628,7 +628,7 @@ export async function probeLocalFile(file, options = {}) {
   }
   const signal = options?.signal;
   if (signal?.aborted) throw createAbortError();
-  const reader = new BlobRangeReader(file);
+  const reader = options.reader || new BlobRangeReader(file);
   const { fileSize, initialBytes } = await reader.probe();
   if (signal?.aborted) throw createAbortError();
   const keepPrepared = Boolean(options?.keepPrepared);

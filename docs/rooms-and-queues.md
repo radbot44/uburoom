@@ -4,6 +4,14 @@ A room has its own invite link, queue, and place in the video. Leave when you're
 
 Use **Share room** to copy the current invite. For network addresses, **Show QR code** offers the same link. After rerolling an invite, reopen Share room for the new link. The viewer list shows who joined. Confirm picture and sound on the viewing device.
 
+## Share a file directly
+
+In a saved room, **Add a file** remembers your last choice on this device. **Everyone has a copy** syncs playback without sharing bytes. **Share directly** lets viewers receive the video from the room. Keep your tab open. **Upload to server** uses the server's temporary storage when enabled.
+
+Open the **···** menu on a browser file to share it, pick a copy, or upload it. The room keeps playing during the upload, then reloads the same queue entry at its current position. **Save to library** saves a separate copy if you have permission. **Upload settings** controls preloading, upload speed, and whether you help share pieces. After refreshing you may need to select the file again.
+
+Direct connections can reveal your IP address to other viewers. They need UbuPlayer and a secure connection. By default browsers try local addresses only. For other networks, operators can set `rooms.direct_stun` to a list of STUN URLs. There is no relay. If the connection fails, use your own copy or a server upload. Set `rooms.direct_sharing: false` to turn this off.
+
 ## Room lifecycle
 
 | Action | What happens |

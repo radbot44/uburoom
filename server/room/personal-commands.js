@@ -49,7 +49,9 @@ module.exports = {
     if (declared.handler === 'stream') return this.refreshStream(room, viewer, args, actor, ticket);
     if (declared.handler === 'delivery') return this.changeDelivery(room, viewer, args, actor, ticket);
     if (declared.handler === 'quality') {
-      const hasActiveMedia = Boolean(room.media && room.media.kind !== 'demo' && room.media.format !== 'youtube-embed');
+      const hasActiveMedia = Boolean(
+        room.media && room.media.kind !== 'demo' && room.media.kind !== 'peer' && room.media.format !== 'youtube-embed',
+      );
       if (hasActiveMedia && (viewer.preparing || viewer.change))
         return { status: 'unavailable', message: 'Wait for your stream to finish loading.' };
       const allowUbu = this.ubuplayerEnabled();

@@ -214,7 +214,14 @@ module.exports = {
    */
   preloadNext(room, countdown, next, actor) {
     this.dropPreload(room);
-    if (this.shuttingDown || room.closed || !next?.mediaId || next.mediaId === 'demo') return;
+    if (
+      this.shuttingDown ||
+      room.closed ||
+      !next?.mediaId ||
+      next.mediaId === 'demo' ||
+      next.serverId?.startsWith('peer:')
+    )
+      return;
     const fromMediaVersion = room.mediaVersion;
     const preload = (room.preload = /** @type {Preload} */ ({
       countdown: countdown.id,
@@ -359,6 +366,7 @@ module.exports = {
       case 'viewer-removed': {
         const viewer = removed.get(effect.viewerId);
         this.onViewerRemoved?.(effect.viewerId);
+        if (viewer) require('./direct').removed(room, viewer);
         if (!viewer) return;
         viewer.preparing?.abort();
         clearTimeout(viewer.streamRetry);
@@ -376,6 +384,8 @@ module.exports = {
       case 'reporting-ended':
         return void this.reporting?.endViewer(room, effect.viewerId, effect.reason);
       case 'kicked':
+        for (const id of effect.viewerIds)
+          if (removed.has(id)) require('./direct').removed(room, removed.get(id), true);
         for (const socket of new Set(effect.viewerIds.map(id => removed.get(id)?.watchSocket).filter(Boolean)))
           socket.watchKick?.(room.roomId);
         return;

@@ -352,7 +352,8 @@ module.exports = {
       }
       if (available === true && viewer.media?.unavailable) viewer.media = undefined;
     }
-    const wantLocal = wantsLocalDelivery(viewer, version, this.ubuplayerEnabled());
+    const browserFile = source?.kind === 'peer';
+    const wantLocal = browserFile || wantsLocalDelivery(viewer, version, this.ubuplayerEnabled());
     if (!wantLocal && viewer.delivery !== 'stream') viewer.delivery = 'stream';
     if (!room.media) return;
     if (wantLocal) {
@@ -379,7 +380,7 @@ module.exports = {
         if (
           room.mediaVersion !== version ||
           room.viewers.get(viewerId) !== viewer ||
-          !wantsLocalDelivery(viewer, version, this.ubuplayerEnabled())
+          (!browserFile && !wantsLocalDelivery(viewer, version, this.ubuplayerEnabled()))
         ) {
           if (preparedLocal && typeof preparedLocal.provider?.stop === 'function')
             void this.providers.stop(preparedLocal);

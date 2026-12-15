@@ -419,7 +419,20 @@ module.exports = {
   /** Adopts a committed queue transition's result on the live room, inside its mailbox. */
   adoptQueueMedia(
     room,
-    { removing, advance, prepared, args, record, old, preload, preloaded, actor, initialAdd, forcePlay },
+    {
+      removing,
+      advance,
+      prepared,
+      args,
+      record,
+      old,
+      preload,
+      preloaded,
+      actor,
+      initialAdd,
+      forcePlay,
+      preservePause = false,
+    },
   ) {
     const id = room.roomId,
       queue = this.roomState.queue;
@@ -448,14 +461,18 @@ module.exports = {
       room.readinessVersion = undefined;
       prepared.shareKey ||= [room.roomId, room.mediaVersion];
       // Whole-file checks wait for a file that is still arriving to be complete.
-      if (!this.providers.owner(prepared?.provider)?.direct?.enabled && !prepared.ingest?.live)
+      if (
+        prepared.kind !== 'peer' &&
+        !this.providers.owner(prepared?.provider)?.direct?.enabled &&
+        !prepared.ingest?.live
+      )
         this.mediaChecks.start(prepared);
       room.position = record ? queue.current(id).position : startPosition;
       if (room.position > playable) room.position = 0;
       room.changedAt = this.clock.now();
       if (room.recovery) this.roomState.finishRecovery(room);
       room.state.paused = true;
-      room.manualPaused = forcePlay ? false : initialAdd && !this.roomState.store.get(id).autoplay;
+      room.manualPaused = preservePause || (!forcePlay && initialAdd && !this.roomState.store.get(id).autoplay);
       room.initialGate = true;
       this.beginReadiness(room);
       room.initialViewers = new Set(room.viewers.keys());
@@ -633,7 +650,17 @@ module.exports = {
           Number.isFinite(Number(args.position)) && Number(args.position) > 0
             ? Math.min(Number(args.position), prepared.duration)
             : 0;
-        if (skipUpload)
+        if (options.replacePeer) {
+          if (!this.hub.authorize(actor, room, 'chooseMedia').ok || !options.uploadReady())
+            return { status: 'unavailable', message: 'Upload or permissions changed.' };
+          saving = queue.attachUpload(
+            id,
+            actor.userId,
+            options.replacePeer,
+            this.queueItem(prepared, prepared.roomServerId),
+            position,
+          );
+        } else if (skipUpload)
           saving = queue.playEntry(id, actor.userId, target.id, {
             skipPrevious: true,
             currentPosition: position,
@@ -709,6 +736,7 @@ module.exports = {
             actor,
             initialAdd,
             forcePlay,
+            preservePause: !!options.replacePeer && (room.manualPaused || (room.state.paused && !room.initialGate)),
           });
           adopted = !!prepared && !(removing && !advance);
           return true;

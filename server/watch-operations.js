@@ -385,6 +385,11 @@ function watchOperations({
       stamp = watch.viewerStamp(room, viewer);
     /** @type {Record<string, any>} */
     const state = watch.view(room, auth.actor, viewerId);
+    const direct = require('./room/direct').snapshot(watch, room, viewer);
+    if (direct) {
+      state.peerRoom = direct;
+      state.canShareDirect = direct.you.canChooseMedia;
+    }
     if (wantViewer) {
       const fallbackMedia = watch.fallbackFor(room, viewer),
         fallbackGrant = fallbackMedia && mediaGrant(room, auth, context, viewerId, true, renew);
@@ -1176,6 +1181,17 @@ function watchOperations({
         ),
       );
     },
+    'room.direct': ({ context, roomId, args }) =>
+      inRoom(context, roomId, async (auth, room, current) => {
+        const viewer = await ownViewer(room, auth, args.viewerId);
+        if (!viewer || !context.controlSocket || viewer.watchSocket !== context.controlSocket)
+          return result(403, { error: 'Join the room first.' });
+        if (!throttle('direct:' + auth.actor.userId, 180)) return result(429, { error: 'Too many requests' });
+        return result(
+          200,
+          await require('./room/direct').request(watch, room, viewer, context.controlSocket, args, current),
+        );
+      }),
     'room.queue': input => queued('queue', false, input),
     'room.queue.command': input => queued('queue', true, input),
     'room.history': input => queued('history', false, input),
@@ -1258,11 +1274,14 @@ function watchOperations({
   function call(context, op, { roomId, args = {} } = {}) {
     const spec = op === 'library.art' ? {} : Object.hasOwn(CALLS, op) ? CALLS[op] : undefined;
     if (!spec) return Promise.resolve(result(404, { error: 'Unknown request' }));
-    if (spec.write && Buffer.byteLength(JSON.stringify(args)) > 4096)
+    if (
+      spec.write &&
+      Buffer.byteLength(JSON.stringify(args)) > (op === 'room.direct' && args.action === 'file.signal' ? 34000 : 4096)
+    )
       return Promise.resolve(result(400, { error: 'Invalid command data' }));
     if (spec.room && !UUID.test(roomId || '')) return Promise.resolve(result(404, { error: 'Room unavailable' }));
     // The room's own calls sign in through inRoom.
-    if (op === 'room.check' || op === 'room.delivery' || op === 'room.sync')
+    if (op === 'room.direct' || op === 'room.check' || op === 'room.delivery' || op === 'room.sync')
       return calls[op]({ context, roomId, args });
     return asked(context, !!spec.write, (auth, current) => {
       return calls[op]({ context, auth, current, roomId, args });

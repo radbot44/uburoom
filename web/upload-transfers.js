@@ -124,7 +124,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
             : 'This video is already in this room.';
       transfer.duplicate = duplicate;
       // The same file is already there: this tab can play it from its own copy too.
-      if (duplicate.item) files.set(identity(duplicate.item.serverId, duplicate.item.id), file);
+      if (duplicate.item && !file.readChunk) files.set(identity(duplicate.item.serverId, duplicate.item.id), file);
       changed();
     } catch {
       /* The start request checks again; a failed check does not hold the file back. */
@@ -150,7 +150,8 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
           transfer.uploadId = started.uploadId;
           transfer.serverId = started.serverId || null;
           if (started.title) transfer.title = started.title;
-          if (started.serverId) files.set(identity(started.serverId, started.mediaId || started.uploadId), file);
+          if (started.serverId && !file.readChunk)
+            files.set(identity(started.serverId, started.mediaId || started.uploadId), file);
           if (transfer.queueWanted) void queue(transfer).catch(() => {});
           changed();
         },
@@ -176,7 +177,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
         },
       });
       transfer.item = completed.item || transfer.item;
-      if (transfer.item) files.set(identity(transfer.item.serverId, transfer.item.id), file);
+      if (transfer.item && !file.readChunk) files.set(identity(transfer.item.serverId, transfer.item.id), file);
       transfer.state = 'done';
       transfer.limits = completed.limits;
     } catch (error) {
@@ -185,7 +186,7 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
         transfer.item = published.item;
         transfer.limits = published.limits;
         transfer.state = 'done';
-        files.set(identity(transfer.item.serverId, transfer.item.id), file);
+        if (!file.readChunk) files.set(identity(transfer.item.serverId, transfer.item.id), file);
       } else {
         if (transfer.serverId) files.delete(identity(transfer.serverId, transfer.uploadId));
         fail(transfer, error);

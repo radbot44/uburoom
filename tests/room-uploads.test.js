@@ -319,6 +319,63 @@ test('managed room uploads are tier-gated, room-scoped and promoted without chan
   assert.equal((await read()).value.items[0]?.id, id);
 });
 
+test('direct files stay in their room and only the joined socket can publish them', async t => {
+  const fx = await createFixture(t);
+  const host = await fx.login('host');
+  const ws = await fx.connectWs(host);
+  const other = await fx.connectWs(host);
+  const {
+    value: { id: roomId },
+  } = await ws.call('rooms.create', { args: { name: 'Direct', visibility: 'public' } });
+  const viewerId = randomUUID();
+  const joined = await ws.join(roomId, viewerId);
+  const { epoch, peerRoom } = joined.value.room.state;
+  const { originKey } = await require('../shared/direct-integrity.mjs').createOriginSigner();
+  const args = {
+    viewerId,
+    epoch,
+    peerId: peerRoom.you.peerId,
+    expiresAt: Date.now() + 5000,
+    action: 'file.add',
+    title: 'Movie',
+    size: sampleMp4Bytes().length,
+    duration: 2,
+    originKey,
+  };
+  assert.equal((await other.call('room.direct', { roomId, args })).status, 403);
+  const added = await ws.call('room.direct', { roomId, args });
+  assert.equal(added.type, 'ack', JSON.stringify(added));
+  const room = fx.app.watch.rooms.get(roomId);
+  assert.equal(room.media.id, added.value.fileId);
+  assert.equal(room.media.kind, 'peer');
+  assert.equal(await fx.app.watch.providers.find('peer:' + roomId, { roomId: randomUUID() }), undefined);
+  const stopped = await ws.call('room.direct', {
+    roomId,
+    args: { ...args, epoch: room.epoch, action: 'file.stop', shareId: added.value.shareId },
+  });
+  assert.equal(stopped.type, 'ack');
+  const { complete } = await fx.uploadWholeFile(roomId, host, cachedSamplePath);
+  assert.equal(complete.status, 200);
+  const queue = fx.app.watch.roomState.queue;
+  const entryId = queue.current(roomId).id;
+  const attached = await ws.call('room.direct', {
+    roomId,
+    args: {
+      ...args,
+      epoch: room.epoch,
+      expiresAt: Date.now() + 5000,
+      action: 'file.uploaded',
+      entryId,
+      fileId: added.value.fileId,
+      mediaId: complete.json.item.id,
+    },
+  });
+  assert.equal(attached.type, 'ack', JSON.stringify(attached));
+  assert.equal(queue.current(roomId).id, entryId);
+  assert.equal(room.media.id, complete.json.item.id);
+  assert.equal(queue.lastHistory(roomId), null);
+});
+
 for (const outcome of ['ready', 'failed', 'skipped']) {
   test(`managed queue waits for the accepted upload and handles ${outcome} in place`, async t => {
     const fx = await createFixture(t, { managed: {} });

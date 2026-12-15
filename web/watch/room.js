@@ -435,6 +435,9 @@ export function mount(host, deps) {
         attached = await deps.attachLocalCopy(uploaded, version, { origin: 'upload' });
         if (attached && wanted()) announce('Playing the file you uploaded');
       }
+      const personal = deps.direct?.localForEntry(next.queueSummary?.current?.id);
+      if (!attached && wanted() && personal)
+        attached = await deps.attachLocalCopy(personal, version, { origin: 'picked' });
       if (!attached && wanted() && typeof deps.downloads?.readyFor === 'function') {
         await deps.downloads.init?.();
         const rec = wanted() && deps.downloads.readyFor(serverId, next.mediaId);
@@ -582,10 +585,12 @@ export function mount(host, deps) {
     }
     if (store.room.state && store.room.state.epoch !== next.epoch) deps.dropVolume();
     store.room.state = next;
+    if (!local) deps.direct?.update(next);
     store.room.receivedAt = deps.time.mono();
     if (
       !local &&
       !next.offlineLocal &&
+      !next.peerRoom?.media &&
       next.mediaId &&
       next.mediaVersion &&
       next.format !== 'youtube-embed' &&
@@ -618,7 +623,7 @@ export function mount(host, deps) {
           const wantHdr = uburoomPlayback.supportsHdrDisplay(undefined, hdrMode());
           return {
             prepared,
-            input: { file: localFile.file, prepared },
+            input: { file: localFile.file, reader: localFile.reader, prepared },
             onError: message => {
               store.player.playbackError = message;
               deps.toasts.show('local-file-error', {
@@ -1008,8 +1013,8 @@ export function mount(host, deps) {
     $('details').textContent = isIdle ? '' : next.subtitle;
     $('viewers').textContent = next.viewers + (next.viewers === 1 ? ' viewer' : ' viewers');
     $('viewers').title = (next.roomName ? next.roomName + ' · ' : '') + 'Live controller: ' + next.hostName;
-    $('empty-title').textContent = 'Choose something to watch…';
-    $('empty-hint').textContent = "...or he'll be watching you.";
+    $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch…';
+    $('empty-hint').textContent = next.peerRoom?.media ? '' : "...or he'll be watching you.";
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
     if ($('empty-share')) {
       $('empty-share').hidden = !isIdle || !(next.invite || next.serverLink);

@@ -641,6 +641,7 @@ export function mount(host, deps) {
           }
         })()),
       onClose: details => {
+        deps.direct?.lost();
         deps.connectionLost(details);
         if (details.code === 4029) deps.fail('Server full; try again when someone leaves');
         if (store.identity.token && details.code === 4003) {
@@ -651,6 +652,7 @@ export function mount(host, deps) {
       },
       beginClock: () => ({ exchange: deps.time.clock.begin(), sent: deps.time.mono() }),
       onClock: (message, sample) => {
+        deps.direct?.heartbeat();
         deps.time.clock.add(sample.exchange, message.timing);
         if (store.room.state) {
           const revision = deps.time.observation.update(
@@ -666,7 +668,9 @@ export function mount(host, deps) {
         }
       },
       onMessage: message => {
+        if (message.type === 'file.signal' || message.type === 'file.revoked') return deps.direct?.receive(message);
         if (message.type === 'error' && message.code === 'removed' && message.roomId === store.room.selected) {
+          deps.direct?.leave();
           store.room.selected = store.connection.roomLanes = undefined;
           store.identity.viewerId = crypto.randomUUID();
           void presence.clear();

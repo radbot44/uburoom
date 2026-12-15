@@ -6,7 +6,7 @@ Use a local checkout, Node 22.13.0+ and the committed lockfile. Ordinary develop
 
 ## Direct file transport
 
-[The direct file transport](../shared/direct-file.mjs) and [bounded block cache](../shared/direct-cache.mjs) supply a multiplexed, cached UbuPlayer range reader over an ordered, host-candidate-only WebRTC data channel. WatchNight exercises them first. The self-hosted app has no signaling route or UI for them. Importing the modules starts no connections.
+uburoom and WatchNight share [the room coordinator](../shared/direct-room.mjs), [WebRTC transport](../shared/direct-file.mjs) and [temporary block cache](../shared/direct-cache.mjs). In uburoom, live room sockets carry signaling. Only the browsers exchange file bytes.
 
 The embedding app must obtain explicit consent per file, authorize both live sockets for the room, forward only targeted host-candidate offers and answers, and revoke shares immediately when sharing stops or viewers leave. Each peer connection can carry multiple authorized files from the same sender: playback demand reads preempt active lookahead and bounded 1-at-a-time queue preloading. Received 256 KiB blocks are kept in bounded RAM and origin-private IndexedDB (never Downloads), tracked by exact unique bytes, scoped to the room session and file identity, and purged on revocation, removal or room leave. Treat network addresses and authorized file access as disclosed to connected peers.
 

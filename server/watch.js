@@ -109,6 +109,7 @@ class Watch extends WatchParts {
       },
     });
     this.roomState = new WatchRooms(this, registry);
+    this.providers.directRoom = id => require('./room/direct').provider(this, id);
     this.publications = new (require('./discord-publications').DiscordPublications)(this, registry);
     this.events = new (require('./room-events').RoomEvents)(this, registry);
     this.autoplayDelayMs = 10000;

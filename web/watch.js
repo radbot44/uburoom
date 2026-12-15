@@ -9,6 +9,7 @@ import * as uburoomLibrary from './watch-library.js';
 import { pageStartup } from './watch-startup.js';
 import * as uburoomLobbyEvents from './watch-lobby-events.js';
 import * as uburoomQueueUI from './watch-queue-ui.js';
+import { mountPeerFiles } from './watch/peer-files.js';
 import * as uburoomRoomUploads from './watch-room-uploads.js';
 import * as uburoomRoomUI from './watch-rooms-ui.js';
 import * as uburoomShare from './watch-share.js';
@@ -405,7 +406,9 @@ async function fetchArtwork(path, signal) {
   if (!response.ok) throw new Error('Artwork unavailable');
   return response.blob();
 }
+deps.direct = mountPeerFiles(store, deps);
 const roomUploadsUI = uburoomRoomUploads.mount({
+  direct: deps.direct,
   getState: () => store.room.state,
   getToken: () => store.identity.token,
   getCsrf: () => store.identity.me?.csrf,

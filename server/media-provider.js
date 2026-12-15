@@ -167,6 +167,6 @@
  */
 
 /** Media a provider prepared or recorded, as opposed to the built-in demo. */
-const fromProvider = media => !!media && media.kind !== 'demo';
+const fromProvider = media => !!media && media.kind !== 'demo' && media.kind !== 'peer';
 
 module.exports = { fromProvider };

@@ -136,6 +136,7 @@ export function mount(host, deps) {
     },
     leave: (id, options) => {
       if (id && id === store.room.selected) deps.clearRichPresence?.();
+      if (id === store.room.selected) deps.direct?.leave();
       return tracked('other', () => connected().leave(id, store.identity.viewerId, options));
     },
     command: (id, envelope, options) => tracked('command', () => connected().command(id, envelope, options)),

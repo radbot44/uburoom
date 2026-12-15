@@ -50,6 +50,8 @@ const KEYS = [
   'rooms.default_room',
   'rooms.creators',
   'rooms.pause_on_buffering',
+  'rooms.direct_sharing',
+  'rooms.direct_stun',
   'rooms.default_room_leader',
   'guests.enabled',
   'guests.default_allow',
@@ -366,6 +368,10 @@ function normalizeConfig(
       'rooms.default_room cannot be off while rooms.creators is nobody: there would be no room to watch in',
     );
   config.pauseOnBuffering = boolean('rooms.pause_on_buffering', false);
+  config.directSharing = boolean('rooms.direct_sharing', true);
+  config.directStun = list('rooms.direct_stun') || [];
+  if (!require('../shared/direct-file.mjs').validateDirectIceConfig(config.directStun).ok)
+    throw new Error('rooms.direct_stun must contain only STUN URLs');
   config.directory = {
     discord: boolean('directory.expose_discord_members', true),
   };

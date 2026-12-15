@@ -189,6 +189,42 @@ class RoomQueue {
     repositories(this.db).rooms.updateRoomsSetQueueRevisionUpdatedAtLastAccessedAtById(at, at, roomId);
   }
 
+  // Keep the entry, rank and history intact when a browser file finishes uploading.
+  async attachUpload(roomId, userId, original, item, position = 0) {
+    const room = this.room(roomId);
+    this.assertAllowed(room, userId, 'chooseMedia');
+    const entry = this.getEntry(original.id);
+    if (
+      !entry ||
+      entry.roomId !== roomId ||
+      entry.state !== original.state ||
+      !['current', 'pending'].includes(entry.state) ||
+      entry.serverId !== 'peer:' + roomId ||
+      entry.mediaId !== original.mediaId ||
+      Math.abs(entry.duration - item.duration) > 1
+    )
+      throw error('File or queue changed.', 409);
+    const at = this.now();
+    position = Math.min(position, item.duration);
+    this.registry.transaction(() => {
+      this.db
+        .prepare('UPDATE watch_queue_entries SET serverId=?,mediaId=?,duration=?,position=?,updatedAt=? WHERE id=?')
+        .run(item.serverId, item.mediaId, item.duration, position, at, entry.id);
+      if (entry.state === 'current') {
+        const bookmark = {
+          serverId: item.serverId,
+          mediaId: item.mediaId,
+          title: entry.title,
+          type: entry.type,
+          duration: item.duration,
+          position,
+        };
+        repositories(this.db).rooms.saveQueueBookmark(JSON.stringify(bookmark), at, roomId);
+      } else this.bumpQueueRevision(roomId, at);
+    });
+    await this.store.commit();
+  }
+
   getEntry(entryId) {
     this.healthy();
     if (!UUID.test(entryId)) return null;

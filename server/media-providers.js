@@ -211,6 +211,10 @@ class MediaProviders {
    * error, refused rather than guessed between: their media would be one server's twice.
    */
   async find(serverId, options = {}) {
+    if (typeof serverId === 'string' && serverId.startsWith('peer:')) {
+      if (!options.roomId || serverId !== 'peer:' + options.roomId) return undefined;
+      return this.directRoom?.(options.roomId);
+    }
     const uploadRoom = roomUploadRoomId(serverId);
     if (uploadRoom) {
       if (!this.roomUploads?.enabled) return undefined;
@@ -306,6 +310,7 @@ class MediaProviders {
    */
   async identify(media, options = {}) {
     if (media?.id === 'demo' || media?.mediaId === 'demo') return DEMO_SERVER;
+    if (media?.provider?.kind === 'peer') return media.provider.principal;
     if (media?.provider?.kind === 'room-upload') return media.provider.principal;
     const rawServer = media?.roomServerId ?? media?.serverId;
     if (roomUploadRoomId(rawServer)) {

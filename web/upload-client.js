@@ -157,7 +157,7 @@ export function createUploadClient({ getToken, getCsrf }) {
     while (span && span.start < span.end) {
       const offset = span.start;
       const end = Math.min(span.end, offset + size);
-      const chunk = file.slice(offset, end);
+      const chunk = file.readChunk ? await file.readChunk(offset, end) : file.slice(offset, end);
       const began = performance.now();
       const chunkResult = await sendChunk(chunkUrl(uploadId, offset), chunk, {
         signal,

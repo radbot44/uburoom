@@ -465,6 +465,8 @@
                   </section>
                 </div>
                 <div id="empty-actions" class="empty-actions">
+                  <button id="peer-watch" class="primary" type="button" hidden>Watch directly</button>
+                  <button id="peer-copy" class="quiet" type="button" hidden>Choose my copy</button>
                   <button id="empty-browse" class="empty-browse primary" type="button" hidden>
                     <svg
                       viewBox="0 0 24 24"
@@ -1695,6 +1697,10 @@
                 </section>
               </div>
 
+              <div id="peer-controls" hidden>
+                <button id="peer-settings" class="quiet" type="button">Upload settings</button>
+                <button id="peer-stop" class="quiet" type="button" hidden>Stop sharing</button>
+              </div>
               <p id="room-save-error" class="room-save-error" role="alert"></p>
               <div
                 class="current-room-bar below-video room-bar watch-control-group"
@@ -3162,6 +3168,22 @@
           <button id="download-options-cancel" class="quiet" type="button">Cancel</button>
           <button id="download-options-submit" class="primary" type="submit">Download</button>
         </div>
+      </form>
+    </dialog>
+    <dialog id="peer-dialog" class="watch-dialog dialog-small" aria-labelledby="peer-heading">
+      <form method="dialog">
+        <h2 id="peer-heading">File sharing</h2>
+        <div id="peer-preferences">
+          <p class="hint">Direct connections can reveal your IP address to other viewers.</p>
+          <label><input type="checkbox" id="peer-receive" /> Receive shared files in this room</label>
+          <label><input type="checkbox" id="peer-help" /> Help share downloaded pieces</label>
+          <label
+            >Upload limit
+            <select id="peer-limit"></select
+          ></label>
+          <label><input type="checkbox" id="peer-preload" /> Preload upcoming files</label>
+        </div>
+        <button class="primary">Done</button>
       </form>
     </dialog>
     <script type="module" src="/watch.js"></script>
