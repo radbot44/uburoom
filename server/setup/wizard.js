@@ -249,6 +249,7 @@ function createWizard({
     password: false,
     accounts: true,
     guests: true,
+    directSharing: true,
     discord: false,
     excludedGuildIds: [],
   });
@@ -278,6 +279,8 @@ function createWizard({
       return { discordSetup: discord.summary(draft.discord, publicUrl()) };
     },
     set(data) {
+      if (data.directSharing !== undefined && typeof data.directSharing !== 'boolean')
+        throw fail('Choose whether to allow direct file sharing');
       const ids = new Set(memberSources().map(source => source.id));
       if (!Array.isArray(data.sourceMembers) || data.sourceMembers.some(id => typeof id !== 'string' || !ids.has(id)))
         throw fail('Choose sources from the list');
@@ -286,6 +289,7 @@ function createWizard({
         password: undefined,
         accounts: data.accounts === true,
         guests: data.guests === true,
+        directSharing: data.directSharing ?? rules().directSharing,
         discord: data.discord === true,
         excludedGuildIds: [],
       };

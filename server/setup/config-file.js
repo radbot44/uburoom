@@ -66,6 +66,7 @@ function configText({ draft, rules, discordSettings }, { template, today = new D
   set(doc, ['access', 'accounts'], rules.accounts);
   set(doc, ['secrets', 'server_password'], rules.password || '');
   set(doc, ['guests', 'enabled'], rules.guests);
+  set(doc, ['rooms', 'direct_sharing'], rules.directSharing ?? true);
   if (discordSettings)
     for (const [key, value] of Object.entries(discordSettings.discord)) set(doc, ['discord', key], value);
   set(doc, ['server', 'host'], draft.network.host);

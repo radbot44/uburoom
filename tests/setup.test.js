@@ -348,9 +348,18 @@ test('finishing writes one valid private config and hands over, signed in, on th
   // 4. The operator's own way in is their Plex source.
   const access = (await f.browser.request('/setup/api/access')).body;
   assert.deepEqual(access.operator, { accounts: false, sources: ['living-room'] });
-  const rules = { sourceMembers: ['living-room'], password: null, accounts: true, guests: true, discord: false };
+  assert.equal(access.directSharing, true);
+  const rules = {
+    sourceMembers: ['living-room'],
+    password: null,
+    accounts: true,
+    guests: true,
+    discord: false,
+    directSharing: false,
+  };
   assert.match((await post('/setup/api/access', { ...rules, sourceMembers: [] })).body.error, /Plex sources/);
   assert.equal((await post('/setup/api/access', rules)).status, 200);
+  assert.equal((await f.browser.request('/setup/api/access')).body.directSharing, false);
   // 5. The port setup listens on now: the app takes it over.
   assert.equal((await post('/setup/api/network', { where: 'computer', port: f.port })).status, 200);
   // 6. Check, then finish.
@@ -376,6 +385,9 @@ test('finishing writes one valid private config and hands over, signed in, on th
   assert.deepEqual(config.accessPolicy.sourceMembers, ['living-room']);
   assert.equal(config.accessPolicy.discordServer, false);
   assert.equal(config.guests.enabled, true);
+  assert.equal(config.directSharing, false);
+  const editor = require('../server/config-editor').createConfigEditor(f.configFile);
+  assert.equal((await editor.readEditable()).settings['rooms.direct_sharing'], false);
   assert.equal(config.port, f.port);
   assert.equal(config.host, '127.0.0.1');
   const raw = YAML.parse(fs.readFileSync(f.configFile, 'utf8'));

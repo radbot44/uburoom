@@ -87,6 +87,8 @@ One checkbox per entry rule, with a one-line hint each:
 | Guests with a room invite | On |
 | Members of your Discord servers. Setup shows the OAuth2 redirect, bot credentials and joined servers. Uncheck a server to exclude it. Servers with more than 500 members show a warning. | Off |
 
+**Allow direct file sharing (P2P)** is on by default. You can change it later under **Server Settings → Rooms**.
+
 ### 5. Where will people watch?
 
 | Choice | Writes | Certificate |

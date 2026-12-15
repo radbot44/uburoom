@@ -1578,6 +1578,7 @@ async function loadAccess() {
     ? 'Your account gets in this way.'
     : 'Create them in Server settings.';
   $('rule-guests').checked = accessView.guests;
+  $('direct-sharing').checked = accessView.directSharing;
   $('rule-discord').checked = accessView.discord || !$('rule-discord-setup').hidden;
   $('discord-redirect').textContent = accessView.redirectUrl;
   excludedDiscord = new Set(accessView.excludedGuildIds);
@@ -1614,6 +1615,7 @@ $('access-next').addEventListener('click', () =>
       keepPassword: $('rule-password').checked && !password,
       accounts: $('rule-accounts').checked,
       guests: $('rule-guests').checked,
+      directSharing: $('direct-sharing').checked,
       discord: $('rule-discord').checked,
       excludedGuildIds: [...excludedDiscord],
     });
