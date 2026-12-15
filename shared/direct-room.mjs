@@ -1682,6 +1682,8 @@ export function mountDirect({
       if (ps) {
         // If we are receiving bytes FROM them -> they are uploading (↑).
         // If we are sending bytes TO them -> they are downloading (↓).
+        if (ps.downloadBps >= 1024 && ps.uploadBps >= 1024)
+          return { dir: 'both', upBps: ps.downloadBps, downBps: ps.uploadBps };
         if ((ps.downloadBps || 0) >= 1024) return { dir: 'up', bps: ps.downloadBps };
         if ((ps.uploadBps || 0) >= 1024) return { dir: 'down', bps: ps.uploadBps };
       }

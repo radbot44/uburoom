@@ -138,6 +138,7 @@ function snapshot(watch, room, viewer) {
     directShares: [...grants.values()].map(({ owner, ...s }) => ({ ...s, originOnline: !!s.source })),
     viewers: [...peers.values()].map(({ peer, viewer: v }) => ({
       peerId: peer.id,
+      personId: v.userId,
       name: v.name,
       contributing: peer.contributing,
     })),

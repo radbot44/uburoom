@@ -1,0 +1,226 @@
+@layer components {
+  .direct-toolbar:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+    margin-top: var(--space-12);
+  }
+  .direct-toolbar:has(#upload-settings[hidden]) {
+    display: none;
+  }
+  #room-participants.direct-roster:not(:has(> :nth-child(6))) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @container (max-width: 460px) {
+    #room-bar:has(#peer-stop:not([hidden])) #room-tools-btn .room-tools-chevron {
+      display: none;
+    }
+    #room-bar:has(#peer-stop:not([hidden])) #room-tools-btn {
+      width: var(--watch-control-height);
+      padding: 0;
+    }
+  }
+  @container (max-width: 405px) {
+    #room-bar:has(#peer-stop:not([hidden])) #upload-settings .watch-control-label {
+      display: none;
+    }
+  }
+  @container (max-width: 540px) {
+    #room-bar:has(#upload-settings:not([hidden]))
+      :is(#room-activity-btn, #close-room, #room-tools-btn)
+      .watch-control-label {
+      display: none;
+    }
+    #room-bar:has(#upload-settings:not([hidden])) :is(#room-activity-btn, #close-room) {
+      width: var(--watch-control-height);
+      padding: 0;
+    }
+  }
+  .direct-toolbar > button,
+  #room-bar > #upload-settings {
+    flex: none;
+    width: auto;
+  }
+  .direct-menu {
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .room-tools-menu.direct-settings {
+    width: 322px;
+    padding: var(--space-12) var(--space-16);
+    gap: var(--space-6);
+  }
+  .direct-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    min-height: var(--watch-control-height);
+    font-size: var(--font-size-14);
+    cursor: pointer;
+  }
+  .direct-setting:has(:disabled) {
+    color: var(--muted);
+    cursor: default;
+  }
+  .direct-setting input {
+    flex: none;
+  }
+  .direct-setting select {
+    width: auto;
+    min-height: 32px;
+    font-size: inherit;
+  }
+  .direct-settings .hint {
+    margin: 0 0 var(--space-4);
+    line-height: 1.4;
+    text-align: left;
+    color: var(--muted);
+    font-size: var(--font-size-12);
+  }
+  .queue-entry-actions:has(.direct-transfer) .queue-entry-caption {
+    display: none;
+  }
+  .direct-transfer,
+  .direct-status:not([hidden]) {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: var(--space-4);
+  }
+  .direct-transfer {
+    flex: 1;
+    color: var(--muted);
+    font-size: var(--font-size-12);
+    font-variant-numeric: tabular-nums;
+  }
+  .direct-transfer .direct-status > span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .direct-status[data-symbol='check'],
+  .direct-check {
+    color: var(--success);
+  }
+  .queue-content .queue-entry-actions .direct-status svg,
+  .direct-rates svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .direct-transfer .direct-action {
+    width: auto;
+    padding-inline: 0;
+    color: var(--accent-text);
+    font-size: inherit;
+  }
+  .direct-transfer .direct-action[hidden] {
+    display: none;
+  }
+  .direct-transfer .direct-more {
+    margin-left: auto;
+    flex: none;
+  }
+  .direct-transfer .room-tools-menu .room-tools-item {
+    height: auto;
+    padding-inline: var(--space-10);
+    color: var(--text);
+    font-size: var(--font-size-14);
+  }
+  #room-participants.direct-roster .room-person {
+    container: direct-person / inline-size;
+  }
+  .direct-rates {
+    display: grid;
+    grid-template-columns: repeat(2, 12ch);
+    flex: none;
+    gap: var(--space-6);
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+    line-height: 1.2;
+  }
+  .direct-rates > span:not([hidden]) {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    grid-row: 1;
+  }
+  .direct-down {
+    grid-column: 1;
+  }
+  .direct-up,
+  .direct-check {
+    grid-column: 2;
+  }
+  .direct-rates > .direct-check:not([hidden]) {
+    justify-content: flex-end;
+  }
+  @container direct-person (max-width: 390px) {
+    .direct-rates {
+      grid-template-columns: 12ch;
+      grid-template-rows: repeat(2, 1fr);
+      gap: 0;
+    }
+    .direct-rates > .direct-up:not([hidden]) {
+      grid-column: 1;
+      grid-row: 2;
+    }
+    .direct-rates > .direct-check:not([hidden]) {
+      grid-column: 1;
+      grid-row: 1 / 3;
+    }
+  }
+  @container direct-person (max-width: 245px) {
+    .direct-roster .room-roster-name-cell {
+      align-self: start;
+      margin-top: 1px;
+    }
+    .direct-rates {
+      position: absolute;
+      bottom: 1px;
+      inset-inline: 0;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: auto;
+      gap: 4px;
+      font-size: 11px;
+    }
+    .direct-rates > .direct-up:not([hidden]),
+    .direct-rates > .direct-check:not([hidden]) {
+      grid-column: 2;
+      grid-row: 1;
+    }
+  }
+  .stage:not(.direct-unsupported) .direct-warning,
+  .stage.direct-unsupported :is(.empty-symbol, .player-chrome, #empty-browse, #empty-share) {
+    display: none;
+  }
+  .direct-warning {
+    color: var(--warning);
+    width: 32px;
+    height: 32px;
+    margin-bottom: var(--space-8);
+  }
+  .direct-unsupported .empty-hint {
+    max-width: 44ch;
+    margin-inline: auto;
+  }
+  @container (max-width: 480px) {
+    .direct-unsupported .direct-warning {
+      display: none;
+    }
+    .stage.direct-unsupported .empty-stage {
+      padding: var(--space-8);
+    }
+    .stage.direct-unsupported .empty-stage h1 {
+      font-size: var(--font-size-16);
+    }
+    .stage.direct-unsupported .empty-hint {
+      margin-block: var(--space-6);
+      font-size: var(--font-size-12);
+    }
+  }
+}

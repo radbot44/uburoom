@@ -633,7 +633,9 @@ function mount(
     }
   }
 
-  const isRoomUpload = item => typeof item?.serverId === 'string' && item.serverId.startsWith('room-upload:');
+  const isPeerFile = item => item?.serverId?.startsWith('peer:');
+  const isRoomUpload = item =>
+    typeof item?.serverId === 'string' && (item.serverId.startsWith('room-upload:') || isPeerFile(item));
 
   // Opens a queued video's page in Media.
   function openInMedia(item) {
@@ -686,6 +688,7 @@ function mount(
     refs.box.replaceChildren(uburoomIcons.icon(doc, item.type === 'episode' ? 'tv' : 'film'));
     if (
       !artwork ||
+      isPeerFile(item) ||
       item.thumb === 'none' ||
       !/^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(item.mediaId || item.id || '')
     )

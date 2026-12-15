@@ -1,37 +1,5 @@
 /* Room panel: current room bar, header actions and personal sync. Owned by web/watch/room.js. */
 @layer components {
-  #peer-controls:not([hidden]) {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-8);
-    margin-top: var(--space-8);
-  }
-  #peer-dialog form,
-  #peer-preferences:not([hidden]),
-  #peer-dialog label {
-    display: flex;
-    gap: var(--space-10);
-  }
-  #peer-preferences:not([hidden]),
-  #peer-dialog form {
-    flex-direction: column;
-  }
-  #peer-dialog label {
-    align-items: center;
-  }
-  #peer-dialog select {
-    margin-left: auto;
-  }
-  .queue-entry-actions:has(.peer-status) .queue-entry-caption {
-    display: none;
-  }
-  .queue-entry-actions button.peer-status {
-    display: block;
-    width: auto;
-    margin-right: auto;
-    font-size: var(--font-size-12);
-    color: var(--accent-text);
-  }
   .room-bar {
     display: flex;
     align-items: center;

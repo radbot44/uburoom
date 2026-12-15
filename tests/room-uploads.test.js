@@ -330,6 +330,8 @@ test('direct files stay in their room and only the joined socket can publish the
   const viewerId = randomUUID();
   const joined = await ws.join(roomId, viewerId);
   const { epoch, peerRoom } = joined.value.room.state;
+  const self = peerRoom.viewers.find(peer => peer.peerId === peerRoom.you.peerId);
+  assert.ok(joined.value.room.state.participants.some(person => person.id === self.personId));
   const { originKey } = await require('../shared/direct-integrity.mjs').createOriginSigner();
   const args = {
     viewerId,

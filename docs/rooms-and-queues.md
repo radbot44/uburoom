@@ -8,7 +8,7 @@ Use **Share room** to copy the current invite. For network addresses, **Show QR 
 
 In a saved room, **Add a file** remembers your last choice on this device. **Everyone has a copy** syncs playback without sharing bytes. **Share directly** lets viewers receive the video from the room. Keep your tab open. **Upload to server** uses the server's temporary storage when enabled.
 
-Open the **···** menu on a browser file to share it, pick a copy, or upload it. The room keeps playing during the upload, then reloads the same queue entry at its current position. **Save to library** saves a separate copy if you have permission. **Upload settings** controls preloading, upload speed, and whether you help share pieces. After refreshing you may need to select the file again.
+Open the **···** menu on a browser file to share it, pick a copy, or upload it. The room keeps playing during the upload, then reloads the same queue entry at its current position. **Save to library** saves a separate copy if you have permission. **Uploads** in the Room panel controls receiving, preloading, upload speed, and whether you help share pieces. Choosing **Watch directly** allows receiving shared files for this room visit. After refreshing you may need to select the file again.
 
 Direct sharing requires UbuPlayer and a secure connection. Browsers use Cloudflare STUN by default to help viewers on different networks connect. Cloudflare sees your public IP address during discovery. Video travels directly between viewers, who can also see each other's IP addresses. If a network blocks direct connections, use your own copy or a server upload.
 

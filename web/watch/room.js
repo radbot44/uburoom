@@ -624,7 +624,9 @@ export function mount(host, deps) {
           return {
             prepared,
             input: { file: localFile.file, reader: localFile.reader, prepared },
-            onError: message => {
+            onError: (message, error) => {
+              if (view.peerRoom?.media && error?.kind === 'codec-unsupported')
+                return deps.direct.unsupported(localFile, message);
               store.player.playbackError = message;
               deps.toasts.show('local-file-error', {
                 type: 'error',
@@ -1013,7 +1015,8 @@ export function mount(host, deps) {
     $('details').textContent = isIdle ? '' : next.subtitle;
     $('viewers').textContent = next.viewers + (next.viewers === 1 ? ' viewer' : ' viewers');
     $('viewers').title = (next.roomName ? next.roomName + ' · ' : '') + 'Live controller: ' + next.hostName;
-    $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch…';
+    if (!next.peerRoom?.media || mediaChanged || !$('stage').classList.contains('direct-unsupported'))
+      $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch…';
     // The peer transfer renderer owns the progress hint between room updates.
     if (!next.peerRoom?.media) $('empty-hint').textContent = "...or he'll be watching you.";
     else if (mediaChanged) $('empty-hint').textContent = '';
