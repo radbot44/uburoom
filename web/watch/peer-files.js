@@ -1,4 +1,4 @@
-import { mountDirect, UPLOAD_LIMIT_PRESETS } from '../../shared/direct-room.mjs';
+import { formatBytes, formatSpeed, mountDirect, UPLOAD_LIMIT_PRESETS } from '../../shared/direct-room.mjs';
 import { probeLocalFile } from '../ubuplayer.js';
 
 export function mountPeerFiles(store, deps) {
@@ -81,7 +81,13 @@ export function mountPeerFiles(store, deps) {
       failure = '';
       deps.applyState({ ...current() }, true);
     } catch (err) {
-      if (pending === token) failure = err.message;
+      if (pending === token) {
+        const status = source.reader && direct.getFileTransferInfo(view.peerRoom.media.fileId)?.status;
+        const sourceWait =
+          ['missing-pieces', 'sender-unavailable', 'closed'].includes(err?.code) ||
+          ['waiting-missing', 'waiting-source', 'sender-unavailable', 'reconnecting'].includes(status);
+        failure = sourceWait ? '' : err.message;
+      }
     } finally {
       if (pending === token) pending = null;
       schedule();
@@ -161,27 +167,56 @@ export function mountPeerFiles(store, deps) {
     const hasFiles = !!(id || state.upcoming.length || state.directShares.length);
     $('peer-controls').hidden = !hasFiles || !support;
 
+    const hasSource = Boolean(info?.originOnline || info?.connectedSourceCount > 0);
+    const waiting =
+      ['waiting-missing', 'waiting-source', 'sender-unavailable'].includes(info?.status) ||
+      (info?.role === 'receiver' && !info.complete && !hasSource);
+    const canRetry =
+      info?.role === 'receiver' &&
+      hasSource &&
+      (info.status === 'failed' || (Boolean(failure) && !waiting && info.status !== 'reconnecting'));
     $('peer-stop').hidden = info?.role !== 'sender';
     $('peer-copy').hidden = !support || !id || !!local() || !!pending;
     const choose = id && !local() && !pending && info && info.role !== 'sender';
-    $('peer-watch').hidden = !support || !choose || (info.role === 'receiver' && !failure && info.status !== 'failed');
+    $('peer-watch').hidden = !support || !choose || (info.role === 'receiver' && !canRetry);
     $('peer-watch').textContent = info?.role === 'receiver' ? 'Retry' : 'Watch directly';
     if (id && !local()) {
-      $('empty-hint').textContent =
-        failure ||
-        (!support
-          ? 'Direct playback requires WebCodecs and a secure connection.'
-          : !info || info.status === 'waiting-missing'
-            ? 'Choose your copy of the same cut.'
-            : info.role === 'offered'
-              ? 'Receive from this room. Viewers may see your IP address.'
-              : 'Connecting…');
+      $('empty-hint').textContent = !support
+        ? 'Direct playback requires WebCodecs and a secure connection.'
+        : !info
+          ? failure || 'Choose your copy of the same cut.'
+          : info.role === 'offered'
+            ? failure || 'Receive from this room. Viewers may see your IP address.'
+            : receiverHint(info, waiting);
     }
     if (id) setStatus(document.querySelector('.queue-now-playing'), id);
     else document.querySelector('.queue-now-playing .peer-status')?.remove();
     for (const item of state.upcoming) {
       setStatus(document.querySelector('.queue-entry[data-entry-id="' + CSS.escape(item.id) + '"]'), item.fileId);
     }
+  }
+
+  function receiverHint(info, waiting) {
+    const sender = info.senderName || 'sender';
+    if (waiting) {
+      const cached = info.cachedBytes > 0 ? ` (${formatBytes(info.cachedBytes)} cached)` : '';
+      if (info.status === 'waiting-missing' || (info.cachedBytes > 0 && !info.originOnline))
+        return 'Waiting for missing pieces…' + cached;
+      return (info.originOnline ? `Waiting for ${sender}…` : 'Waiting for a source…') + cached;
+    }
+    if (info.status === 'failed') return info.error || failure || `Couldn’t connect to ${sender}.`;
+    if (failure && info.status !== 'reconnecting') return failure;
+    if (info.status === 'reconnecting')
+      return info.retryAttempt > 0 && info.maxRetries > 0
+        ? `Reconnecting to ${sender} (${info.retryAttempt}/${info.maxRetries})…`
+        : `Reconnecting to ${sender}…`;
+    const sources = info.activeSourceCount || info.connectedSourceCount || 0;
+    const from = sources >= 2 ? `${sources} viewers` : !info.originOnline && sources === 1 ? '1 viewer' : sender;
+    if (info.cachedBytes > 0) {
+      const speed = formatSpeed(info.downloadBps);
+      return `Loading from ${from}… ↓ ${Math.floor(info.percent || 0)}%${speed ? ' · ' + speed : ''}`;
+    }
+    return `Connecting to ${from}…`;
   }
 
   function setStatus(row, id) {
@@ -195,6 +230,8 @@ export function mountPeerFiles(store, deps) {
       badge.className = 'peer-status';
       actions.prepend(badge);
     }
+    const noSource =
+      info?.role === 'receiver' && !info.complete && !info.originOnline && !(info.connectedSourceCount > 0);
     const label =
       info?.role === 'sender'
         ? '↑ Sharing'
@@ -202,15 +239,21 @@ export function mountPeerFiles(store, deps) {
           ? 'Local copy'
           : info?.complete
             ? '✓ Ready'
-            : info?.status === 'failed'
-              ? 'Retry'
-              : info?.cachedBytes
-                ? '↓ ' + Math.floor(info.percent) + '%'
-                : info
-                  ? 'Shared file'
-                  : id === state.media?.fileId
-                    ? 'Choose my copy'
-                    : 'Own copies';
+            : info?.status === 'waiting-missing' || (noSource && info?.cachedBytes > 0)
+              ? 'Waiting for pieces'
+              : ['waiting-source', 'sender-unavailable'].includes(info?.status) || noSource
+                ? 'Waiting for source'
+                : info?.status === 'failed'
+                  ? 'Retry'
+                  : info?.status === 'reconnecting'
+                    ? 'Reconnecting…'
+                    : info?.cachedBytes
+                      ? '↓ ' + Math.floor(info.percent) + '%'
+                      : info
+                        ? 'Shared file'
+                        : id === state.media?.fileId
+                          ? 'Choose my copy'
+                          : 'Own copies';
     const text = label + '  ···';
     if (badge.textContent !== text) badge.textContent = text;
     badge.title = 'File options';
@@ -278,7 +321,8 @@ export function mountPeerFiles(store, deps) {
     else if (copies.has(id) && state.you.canChooseMedia && !state.directShares.some(s => s.fileId === id && s.source))
       action('Share directly', () => direct.shareFile(id, copy));
     else if (info?.role === 'receiver') {
-      if (info.status === 'failed') action('Retry', () => direct.retryFile(id));
+      if (info.status === 'failed' && (info.originOnline || info.connectedSourceCount > 0))
+        action('Retry', () => direct.retryFile(id));
       action(info.complete ? 'Clear cached copy' : 'Disconnect', () => direct.disconnectFile(id));
     } else if (info?.role === 'offered') action('Receive file', () => direct.watchFromSender(id));
     if (id && file && item && current().canUploadRoomFiles && current().capabilities?.chooseMedia) {
@@ -306,8 +350,10 @@ export function mountPeerFiles(store, deps) {
   $('peer-watch').onclick = () => {
     failure = '';
     const id = state.media.fileId;
-    if (direct.getFileTransferInfo(id)?.role === 'receiver') direct.retryFile(id);
-    else direct.watchFromSender(id);
+    if (direct.getFileTransferInfo(id)?.role === 'receiver') {
+      direct.retryFile(id);
+      direct.resume();
+    } else direct.watchFromSender(id);
   };
   $('peer-copy').onclick = () => $('local-file-choose').click();
 
