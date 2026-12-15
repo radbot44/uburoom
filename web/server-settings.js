@@ -1274,6 +1274,9 @@ function mount({ request, trigger, getCsrf }) {
       input.setAttribute('aria-describedby', hint.id);
     }
   }
+  const sharing = settingsPanel(panels.rooms, 'Direct file sharing');
+  switchRow(sharing, 'rooms.direct_sharing', 'Allow direct file sharing');
+  node('p', sharing, 'Viewers can share files directly between browsers. Requires UbuPlayer.', 'hint');
   const uploads = settingsPanel(panels.rooms, 'Temporary room uploads');
   switchRow(uploads, 'uploads.enabled', 'Allow room uploads');
   node('p', uploads, 'Private to each room; deleted automatically on expiry or close.', 'hint');

@@ -25,6 +25,7 @@ const EDITABLE = new Set([
   'directory.expose_discord_members',
   'rooms.default_room',
   'rooms.creators',
+  'rooms.direct_sharing',
   'rooms.max_saved',
   'rooms.max_open',
   'rooms.max_members',
@@ -107,6 +108,7 @@ function editableSettings(config) {
     'directory.expose_discord_members': config.directory.discord,
     'rooms.default_room': !!config.defaultRoom,
     'rooms.creators': config.roomCreators || 'members',
+    'rooms.direct_sharing': config.directSharing !== false,
     'rooms.host_permissions': Object.keys(config.roomPermissions.host).filter(key => config.roomPermissions.host[key]),
     'rooms.viewer_permissions': Object.keys(config.roomPermissions.viewer).filter(
       key => config.roomPermissions.viewer[key],

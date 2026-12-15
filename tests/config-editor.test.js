@@ -139,6 +139,17 @@ test('YAML editor preserves comments/private settings, protects backup/replaceme
   }
 });
 
+test('direct sharing defaults on and can be disabled and re-enabled from room settings', async t => {
+  const { editor } = await editingFixture(t);
+  let saved = await editor.readEditable();
+  assert.equal(saved.settings['rooms.direct_sharing'], true);
+  for (const enabled of [false, true]) {
+    await editor.save({ revision: saved.revision, changes: { 'rooms.direct_sharing': enabled } });
+    saved = await editor.readEditable();
+    assert.equal(saved.settings['rooms.direct_sharing'], enabled);
+  }
+});
+
 test('YAML editor saves the default room settings and refuses a server with no way to have a room', async t => {
   const { editor, file } = await editingFixture(t);
   let { revision, settings } = await editor.readEditable();

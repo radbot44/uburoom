@@ -12,7 +12,7 @@ Open the **···** menu on a browser file to share it, pick a copy, or upload i
 
 Direct sharing requires UbuPlayer and a secure connection. Browsers use Cloudflare STUN by default to help viewers on different networks connect. Cloudflare sees your public IP address during discovery. Video travels directly between viewers, who can also see each other's IP addresses. If a network blocks direct connections, use your own copy or a server upload.
 
-Operators can set `rooms.direct_stun` to a custom list of STUN URLs or `[]` to disable STUN. Set `rooms.direct_sharing: false` to disable direct sharing.
+Use **Server Settings → Rooms → Allow direct file sharing** to turn sharing on or off. Save and restart the server to apply the change. Operators can set `rooms.direct_stun` to a custom list of STUN URLs or `[]` to disable STUN.
 
 ## Room lifecycle
 
