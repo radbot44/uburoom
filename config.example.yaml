@@ -231,9 +231,9 @@ diagnostics:
 
 # Rooms and permissions
 rooms:
-  # Browser-to-browser file sharing. No relay or external discovery by default.
+  # Cloudflare STUN helps browsers connect across networks. Files travel directly between viewers.
   direct_sharing: true
-  direct_stun: [] # Optional list of quoted stun:host:port URLs
+  direct_stun: ["stun:stun.cloudflare.com:3478"] # Set to [] to disable STUN.
   max_saved: 50
   max_open: 5
   min_retained: 10 # Inactivity deletion stops here; empty disposable rooms can still be deleted.

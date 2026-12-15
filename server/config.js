@@ -369,7 +369,7 @@ function normalizeConfig(
     );
   config.pauseOnBuffering = boolean('rooms.pause_on_buffering', false);
   config.directSharing = boolean('rooms.direct_sharing', true);
-  config.directStun = list('rooms.direct_stun') || [];
+  config.directStun = list('rooms.direct_stun') ?? ['stun:stun.cloudflare.com:3478'];
   if (!require('../shared/direct-file.mjs').validateDirectIceConfig(config.directStun).ok)
     throw new Error('rooms.direct_stun must contain only STUN URLs');
   config.directory = {

@@ -25,6 +25,9 @@ test('example YAML is usable, private inputs are absent and defaults preserve ex
   assert.deepEqual(config.channels, []);
   assert.deepEqual(config.roomPermissions, Policy.policy());
   assert.equal(config.pauseOnBuffering, false);
+  assert.deepEqual(config.directStun, ['stun:stun.cloudflare.com:3478']);
+  assert.deepEqual(normalizeConfig({}).directStun, config.directStun);
+  assert.deepEqual(normalizeConfig({ rooms: { direct_stun: [] } }).directStun, []);
   assert.deepEqual(config.roomAdministrators, { discord: [], plex: [], discordRoles: [], identities: [] });
   assert.deepEqual(config.serverOperator, { identities: [] });
   assert.deepEqual(
