@@ -1491,7 +1491,7 @@ export function createDirectSwarmManager({
       status = entry.fileId === activeFileId ? 'downloading' : 'preloading';
     } else if (anySourceHasNeeded) {
       status = entry.fileId === activeFileId ? 'downloading' : 'waiting';
-    } else if (status === 'failed' || status === 'reconnecting') {
+    } else if (status === 'failed' || (status === 'reconnecting' && entry.originOnline)) {
       // preserve terminal failure or active backoff when no healthy peer has needed pieces
     } else if (anyConnecting) {
       status = 'connecting';
@@ -1743,8 +1743,12 @@ export function createDirectSwarmManager({
         changed = true;
       }
     } else if (entry.status === 'reconnecting') {
-      if (resetFailure || sessionChanged) {
-        entry.status = 'waiting';
+      if (resetFailure || sessionChanged || !effOriginOnline) {
+        entry.status = !effOriginOnline
+          ? (entry.cacheHandle?.uniqueBytes || 0) > 0
+            ? 'waiting-missing'
+            : 'waiting-source'
+          : 'waiting';
         entry.error = '';
         entry.failureCode = '';
         entry.failureStage = '';
@@ -2029,6 +2033,7 @@ export function createDirectSwarmManager({
         await removeFile(fileId);
       }
     }
+    await cache.clear();
   }
 
   async function close() {
@@ -2048,6 +2053,8 @@ export function createDirectSwarmManager({
     }
     entries.clear();
     peers.clear();
+    await cache.clear();
+    await cache.close();
   }
 
   return {
