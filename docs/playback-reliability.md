@@ -131,7 +131,11 @@ Some films start their audio well after their video, so opening HLS segments dec
 
 ## Quality swaps
 
-A quality change that needs a new stream type plays out the current buffer while the new stream loads in a hidden element, which fills a memory cache the real player then reads. The swap happens once that stream reaches the room position, or before the buffer runs out if it is too slow. Phones and Activity keep the plain swap. Seeking, pausing or changing the video ends the wait at once.
+A quality change that needs a new stream type plays out the current buffer while the new stream loads in a hidden element, which fills a memory cache the real player then reads. The swap happens once that stream has about 2.5 seconds ready at the room position, or before the buffer runs out if it is too slow. The wait covers server preparation, however long it takes. Phones and Activity keep the plain swap. Seeking, pausing or changing the video ends the wait at once.
+
+If the waiting stream fails, or has nothing playable after the full 20-second wait, the viewer returns to their previous quality with a notice; other formats are not tried first. The server has already released that stream by then, so it prepares it again while the buffer plays. An Original is the exception: it swaps in, and UbuPlayer or automatic fallback handles it. Switches that cannot wait, such as those from a native Original, have no return.
+
+Leaving a local file keeps it playing until the room's stream replaces it. If that stream cannot be prepared, the command fails and the file stays. A personal track, delivery or refresh change does not block the room's play, pause and seek. Other switches still replace the player, so a short gap with the last frame held remains; switching is not gapless.
 
 ## Direct Plex delivery (HLS and direct file)
 

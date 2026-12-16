@@ -99,6 +99,7 @@ export function mount(host, deps) {
       version = store.room.state.mediaVersion;
     store.stream.fallbackPending = true;
     deps.diagnosticSample('fallback');
+    deps.holdLastFrame?.();
     store.stream.av1?.destroy();
     store.stream.av1 = undefined;
     deps.surface.detachUbuPlayer();
@@ -206,9 +207,13 @@ export function mount(host, deps) {
   }
   // A quality change keeps the current stream playing from its buffer while the new one
   // loads out of sight, and swaps only once it reaches the room's position. A new stream
-  // that is too slow or fails falls back to the plain swap before the buffer runs out.
+  // that is too slow falls back to the plain swap before the buffer runs out; one that fails
+  // returns the viewer to the stream they had.
   const HOLD_LIMIT_MS = 20000,
-    HOLD_RESERVE = 1.5;
+    HOLD_RESERVE = 1.5,
+    HOLD_PREPARE = 5,
+    HOLD_READY = 2.5,
+    HOLD_ATTEMPTS = 3;
   store.stream.lastQualityRequest = 0;
   const fallbackPlayback = uburoomFallback.create({
     supported: format =>
@@ -244,7 +249,8 @@ export function mount(host, deps) {
     )
       return false;
     if (
-      deps.time.mono() - store.stream.lastQualityRequest > 10000 ||
+      (store.stream.qualityPending?.action !== 'media.quality.set' &&
+        deps.time.mono() - store.stream.lastQualityRequest > 10000) ||
       active.readyState() < 3 ||
       active.bufferedAhead(active.currentTime()) <= HOLD_RESERVE + 1
     )
@@ -268,20 +274,67 @@ export function mount(host, deps) {
     ((store.identity.config.outputs || ['provider']).includes('provider') || store.identity.config.copyVideo) &&
     uburoomPlayback.needsAudioConversion(next, type => deps.video.canPlayType(type));
   function holdStream(next) {
-    const active = deps.activePlayer;
-    const hold = (store.stream.heldStream = { next, started: deps.time.mono() });
+    const { preferredQuality, quality, format, compatible } = store.room.state;
+    const hold = (store.stream.heldStream = {
+      next,
+      started: deps.time.mono(),
+      previous: { quality: preferredQuality || quality, format, compatible },
+    });
     deps.diagnostics.record('stream-hold', { format: next.format });
     store.stream.hls?.stopLoad();
     store.stream.av1?.hold();
     store.stream.ubuplayer?.hold();
-    const room = active.bufferedAhead(active.currentTime()) - HOLD_RESERVE;
-    hold.timer = deps.time.setTimeout(
-      () => {
-        if (store.stream.heldStream === hold) releaseStream('timeout');
-      },
-      Math.min(HOLD_LIMIT_MS, (room * 1000) / Math.max(active.playbackRate(), 1)),
-    );
+    armHoldDeadline(hold);
     prepareHeldStream(hold);
+  }
+  function armHoldDeadline(hold) {
+    const active = deps.activePlayer;
+    const room = active.bufferedAhead(active.currentTime()) - HOLD_RESERVE;
+    const wait = Math.max(0, Math.min(HOLD_LIMIT_MS, (room * 1000) / Math.max(active.playbackRate(), 1)));
+    deps.time.clearTimeout(hold.timer);
+    hold.timer = deps.time.setTimeout(() => {
+      if (store.stream.heldStream !== hold) return;
+      // A short deadline only means the old buffer ran low. Nothing at all after the full wait means it died.
+      if (wait === HOLD_LIMIT_MS && hold.preparation && !hold.preparation.ahead() && !store.stream.qualityPending)
+        void returnToPreviousStream(hold, 'timeout');
+      else releaseStream('timeout');
+    }, wait);
+  }
+  // The old stream keeps playing from its buffer while the server prepares it again.
+  async function returnToPreviousStream(hold, end) {
+    const { previous } = hold;
+    // A hidden <video> failing an Original proves nothing: UbuPlayer or the normal fallback may play it.
+    if (hold.returned || !previous?.quality || hold.next.format === 'file') return releaseStream(end);
+    hold.returned = true;
+    clearInterval(hold.prepareTimer);
+    hold.preparation?.close();
+    hold.preparation = undefined;
+    armHoldDeadline(hold);
+    const converted =
+      previous.format === 'hls'
+        ? previous.compatible
+          ? 'provider'
+          : undefined
+        : previous.compatible && previous.format;
+    try {
+      await deps.execute({
+        action: 'media.quality.set',
+        args: {
+          quality: previous.quality,
+          ...(converted ? { compatible: true, fallback: converted } : { reset: true }),
+        },
+      });
+      store.preferences.preferredQuality = previous.quality;
+      deps.savePlayerPreferences?.({ quality: previous.quality });
+      deps.diagnostics.record('stream-return', { holdEnd: end });
+      deps.toasts.show('switch-failed', {
+        title: "Couldn't switch. Staying on your previous quality.",
+        symbol: 'alert-triangle',
+        duration: 4000,
+      });
+    } catch {
+      if (store.stream.heldStream === hold) releaseStream(end);
+    }
   }
   function prepareHeldStream(hold) {
     const next = hold.next;
@@ -293,14 +346,20 @@ export function mount(host, deps) {
     try {
       const preparation = (hold.preparation = uburoomStreams.prepare(next, {
         target: deps.expected,
-        seconds: 3,
+        seconds: HOLD_PREPARE,
+        attempts: HOLD_ATTEMPTS,
         hlsConfig: deps.hlsClientConfig,
       }));
       hold.cache = preparation.cache;
       hold.prepareTimer = setInterval(() => {
         if (store.stream.heldStream !== hold) return;
-        if (preparation.failed) releaseStream('error');
-        else if (preparation.ahead() >= 1) releaseStream();
+        if (preparation.failed) {
+          // The change that started the hold may still be settling; going back must wait for it.
+          if (!store.stream.qualityPending) void returnToPreviousStream(hold, 'error');
+          return;
+        }
+        const left = (next.state?.duration ?? Infinity) - deps.expected() - 0.5;
+        if (preparation.ahead() >= Math.max(0.5, Math.min(HOLD_READY, left))) releaseStream();
       }, 100);
     } catch {
       releaseStream('error');

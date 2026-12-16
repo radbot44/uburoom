@@ -249,9 +249,8 @@ export function mount(host, deps) {
     }
     // Choosing a quality starts over, so a fallback or local file from earlier cannot pin this viewer.
     store.stream.localFallbackAttempts = new Set();
-    if (store.room.state?.format === 'local' || store.stream.localFile) deps.leaveLocalPlayback?.();
-    deps
-      .execute({
+    const change = () =>
+      deps.execute({
         action: 'media.quality.set',
         args: {
           quality: store.preferences.preferredQuality,
@@ -259,8 +258,11 @@ export function mount(host, deps) {
           gpuTonemap: deps.canGpuTonemap?.(),
           reset: true,
         },
-      })
-      .catch(error => deps.fail(error.message));
+      });
+    const local = store.room.state?.format === 'local' || store.stream.localFile;
+    (local && deps.leaveLocalPlayback ? deps.leaveLocalPlayback(change) : change()).catch(error =>
+      deps.fail(error.message),
+    );
   });
   /**
    * The stretches of a video still arriving that can play now, projected from the room's

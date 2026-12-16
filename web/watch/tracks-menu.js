@@ -329,7 +329,8 @@ export function mount(host, deps) {
     const statusEl = $('local-file-status');
     const mismatchBox = $('local-file-mismatch');
     if (chooseBtn) {
-      chooseBtn.disabled = !canUseLocal || !ubuAllowed || localProbePending || store.room.pending;
+      chooseBtn.disabled =
+        !canUseLocal || !ubuAllowed || localProbePending || store.room.pending || !!store.stream.qualityPending;
       chooseBtn.textContent =
         activeLocal?.origin === 'download'
           ? 'Choose another file…'
@@ -339,7 +340,7 @@ export function mount(host, deps) {
     }
     if (clearBtn) {
       clearBtn.hidden = !activeLocal || Boolean(state?.peerRoom?.media);
-      clearBtn.disabled = localProbePending || store.room.pending;
+      clearBtn.disabled = localProbePending || store.room.pending || !!store.stream.qualityPending;
     }
     renderLocalFileRecovery(state, canUseLocal && ubuAllowed && state.format !== 'local' && state.mediaUrl);
     if (
@@ -406,9 +407,17 @@ export function mount(host, deps) {
     else clearPendingLocalCandidate();
     localSourceError = null;
     if ($('local-file-mismatch')) $('local-file-mismatch').hidden = true;
+    const previous = store.stream.localFile;
+    const playing = previous?.mediaVersion === state.mediaVersion && state.format === 'local' ? previous : undefined;
+    const heard = playing
+      ? playing.probed.audioTracks?.find(a => a.id === playing.audioId)
+      : state.tracks?.audio?.find(a => a.id === state.tracks.audioId);
     const defaultAudio =
-      candidate.probed.audioTracks.find(a => a.default)?.id || candidate.probed.audioTracks[0]?.id || null;
-    clearStoredLocalFile();
+      uburoomPlayback.audioInLanguage(candidate.probed.audioTracks, heard?.language)?.id ||
+      candidate.probed.audioTracks.find(a => a.default)?.id ||
+      candidate.probed.audioTracks[0]?.id ||
+      null;
+    releaseStoredPreparedLocalFile();
     const entry = {
       key: 'local-file:' + crypto.randomUUID(),
       file: candidate.file,
@@ -423,6 +432,13 @@ export function mount(host, deps) {
       subtitleId: state.tracks?.subtitleId || null,
     };
     store.stream.localFile = entry;
+    const keepPrevious = () => {
+      entry.prepared?.dispose?.();
+      if (store.stream.localFile !== entry) return;
+      store.stream.localFile = playing;
+      // A room update may already have put the refused file in the player.
+      if (playing && store.stream.mediaSource === entry.key) deps.applyState({ ...store.room.state }, true);
+    };
     if (state.peerRoom?.media) {
       deps.direct.useCopy(state.peerRoom.media.fileId, entry);
       deps.applyState({ ...state }, true);
@@ -438,8 +454,7 @@ export function mount(host, deps) {
         args: { mode: 'local', mediaVersion: state.mediaVersion },
       });
       if (res?.status && res.status !== 'applied') {
-        entry.prepared?.dispose?.();
-        if (store.stream.localFile === entry) store.stream.localFile = undefined;
+        keepPrevious();
         localSourceError = {
           message: res.message || 'Could not switch to local file.',
           mediaVersion: state.mediaVersion,
@@ -454,34 +469,59 @@ export function mount(host, deps) {
         rememberLocalFile(scope);
       }
     } catch (err) {
-      entry.prepared?.dispose?.();
-      if (store.stream.localFile === entry) store.stream.localFile = undefined;
+      keepPrevious();
       deps.fail(err.message);
     } finally {
       renderLocalSourceControls();
       renderTracks();
     }
   }
-  function leaveLocalPlayback() {
-    const state = store.room.state;
+  /**
+   * Leaves a local file through `command`. The file keeps playing until the room's stream replaces it,
+   * and stays if the command fails.
+   * @param {() => Promise<any>} command
+   */
+  async function leaveLocalPlayback(command) {
+    const state = store.room.state,
+      entry = store.stream.localFile,
+      optedOut = store.stream.localState.optOutVersion,
+      remembered = localFileRecovery;
     if (state?.mediaVersion) store.stream.localState.optOutVersion = state.mediaVersion;
-    rememberLocalFile(undefined);
     abortPendingLocalProbe();
     clearPendingLocalCandidate();
     localSourceError = null;
     if ($('local-file-mismatch')) $('local-file-mismatch').hidden = true;
-    clearStoredLocalFile();
+    // A shared peer file has no room stream to replace it, so it goes at once.
+    if (state?.peerRoom?.media) clearStoredLocalFile();
+    else if (entry) entry.leaving = true;
+    // Forgotten now, so a file left on purpose is never reported as disconnected.
+    rememberLocalFile(undefined);
+    renderLocalSourceControls();
+    try {
+      await command();
+    } catch (error) {
+      if (entry) entry.leaving = false;
+      store.stream.localState.optOutVersion = optedOut;
+      rememberLocalFile(remembered);
+      throw error;
+    }
+    if (entry && store.stream.localFile === entry && store.room.state?.format !== 'local') clearStoredLocalFile();
     renderLocalSourceControls();
   }
   async function useRoomStream() {
     const state = store.room.state;
-    leaveLocalPlayback();
-    if (!state?.mediaVersion) return;
+    if (!state?.mediaVersion) {
+      rememberLocalFile(undefined);
+      clearStoredLocalFile();
+      return renderLocalSourceControls();
+    }
     try {
-      await deps.execute({
-        action: 'media.delivery.set',
-        args: { mode: 'auto', mediaVersion: state.mediaVersion },
-      });
+      await leaveLocalPlayback(() =>
+        deps.execute({
+          action: 'media.delivery.set',
+          args: { mode: 'auto', mediaVersion: state.mediaVersion },
+        }),
+      );
     } catch (err) {
       deps.fail(err.message);
     } finally {

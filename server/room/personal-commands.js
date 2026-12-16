@@ -287,6 +287,8 @@ module.exports = {
     return this.changeStream(viewer, async () => {
       const wantLocal = args.mode === 'local';
       const version = room.mediaVersion;
+      const before = { delivery: viewer.delivery, ready: viewer.ready };
+      const leavingLocal = !wantLocal && room.media.kind !== 'peer' && viewer.media?.format === 'local';
       const updated = await this.inRoom(
         room,
         () => {
@@ -317,6 +319,24 @@ module.exports = {
       }
       if (!updated) return expired();
       await this.prepareStream(room, actor, actor.watchViewerId);
+      if (leavingLocal && room.mediaVersion === version && viewer.media?.format === 'local') {
+        const failure = viewer.streamFailure,
+          reason = failure instanceof PlaybackError ? failure.message : undefined;
+        await this.inRoom(
+          room,
+          () => {
+            if (room.viewers.get(actor.watchViewerId) !== viewer || room.mediaVersion !== version) return;
+            clearTimeout(viewer.streamRetry);
+            Object.assign(viewer, before, { streamFailure: undefined });
+          },
+          false,
+        );
+        this.changed(room);
+        return {
+          status: 'failed',
+          message: reason || 'The room stream could not start. Still playing your local file.',
+        };
+      }
       this.changed(room);
       return {
         ...this.playerUpdated(room, viewer),

@@ -58,6 +58,9 @@ export function mount(host, deps) {
     if (!store.room.selected || !store.room.state || store.room.pending)
       throw new Error('Wait for an available viewing room');
     const qualityChange = command.action === 'media.quality.set',
+      // These change only this viewer's stream, so the room's controls keep working meanwhile.
+      streamChange =
+        qualityChange || ['media.tracks.set', 'media.delivery.set', 'media.stream.refresh'].includes(command.action),
       volumeChange = command.action === 'media.volume.set';
     if (volumeChange && store.player.volumePending) throw new Error('Wait for your volume update to finish.');
     if (
@@ -65,19 +68,20 @@ export function mount(host, deps) {
       [
         'media.quality.set',
         'media.tracks.set',
+        'media.delivery.set',
         'media.stream.refresh',
         'media.load',
         'media.next',
         'media.previous',
       ].includes(command.action)
     )
-      throw new Error('Wait for your quality change to finish.');
+      throw new Error('Wait for your stream to finish loading.');
     const request = captureCommand(store);
     const { viewerId, id, epoch } = request;
-    const qualityRequest = qualityChange ? request : undefined;
-    if (qualityChange) {
-      store.stream.qualityPending = qualityRequest;
-      store.stream.lastQualityRequest = deps.time.mono();
+    const streamRequest = streamChange ? { ...request, action: command.action } : undefined;
+    if (streamChange) {
+      store.stream.qualityPending = streamRequest;
+      if (qualityChange) store.stream.lastQualityRequest = deps.time.mono();
     } else if (volumeChange) store.player.volumePending = true;
     else {
       pendingRequest = request;
@@ -151,8 +155,8 @@ export function mount(host, deps) {
         await deps.refreshState();
       throw error;
     } finally {
-      if (qualityChange) {
-        if (store.stream.qualityPending === qualityRequest) store.stream.qualityPending = false;
+      if (streamChange) {
+        if (store.stream.qualityPending === streamRequest) store.stream.qualityPending = false;
       } else if (volumeChange) store.player.volumePending = false;
       else if (pendingRequest === request) {
         pendingRequest = undefined;

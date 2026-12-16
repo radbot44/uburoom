@@ -9,6 +9,7 @@ const { test } = require('node:test');
 const { planDelivery } = require('../server/delivery-plan');
 const { createStaticFiles } = require('../server/http/static');
 const personalCommands = require('../server/room/personal-commands');
+const { PlaybackError } = require('../server/errors');
 const viewerStreams = require('../server/room/viewer-streams');
 const Engine = require('../shared/engine.mjs');
 const PlaybackPolicy = require('../shared/playback-policy.mjs');
@@ -244,4 +245,59 @@ test('switching quality from local delivery atomically switches viewer.delivery 
   assert.equal(viewer.preferredQuality, '720p4');
   assert.equal(viewer.ubuplayer, true);
   assert.equal(viewer.delivery.mode, 'local');
+});
+
+test('leaving a local file keeps it when the room stream cannot be prepared', async () => {
+  const internal = new Error('connect ECONNREFUSED 10.0.0.5:32400');
+  for (const streamFailure of [new PlaybackError('Plex is unavailable.'), internal, undefined]) {
+    const viewerId = randomUUID();
+    const delivery = { mode: 'local', mediaVersion: 'mv-1', native: false };
+    const viewer = { delivery, ready: true, media: { format: 'local' } };
+    const room = {
+      mediaVersion: 'mv-1',
+      media: { kind: 'movie', format: 'file' },
+      viewers: new Map([[viewerId, viewer]]),
+    };
+    const ctx = {
+      ...personalCommands,
+      ubuplayerEnabled: () => true,
+      hub: { current: () => true },
+      inRoom: async (_room, fn) => fn(),
+      tracking: { end() {} },
+      changed() {},
+      playerUpdated: () => ({ status: 'applied' }),
+      async prepareStream() {
+        viewer.streamFailure = streamFailure;
+      },
+    };
+    const leave = () =>
+      ctx.changeDelivery(room, viewer, { mode: 'auto', mediaVersion: 'mv-1' }, { watchViewerId: viewerId }, {})();
+    const result = await leave();
+    assert.equal(result.status, 'failed');
+    if (streamFailure instanceof PlaybackError) assert.equal(result.message, streamFailure.message);
+    else assert.doesNotMatch(result.message, /ECONNREFUSED/);
+    assert.equal(viewer.delivery, delivery);
+    assert.equal(viewer.ready, true);
+    assert.equal(viewer.streamFailure, undefined);
+
+    ctx.prepareStream = async () => {
+      viewer.media = { format: 'file' };
+    };
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await leave()).status, 'applied');
+    assert.equal(viewer.delivery, 'stream');
+  }
+});
+
+test('a local file keeps the language being heard across code spellings', () => {
+  const { audioInLanguage } = require('../web/playback-policy');
+  const tracks = [
+    { id: 'en', language: 'eng', default: true },
+    { id: 'fr', language: 'fra' },
+    { id: 'de', language: 'ger' },
+  ];
+  for (const code of ['fra', 'fre', 'fr']) assert.equal(audioInLanguage(tracks, code).id, 'fr');
+  assert.equal(audioInLanguage(tracks, 'deu').id, 'de');
+  for (const code of [undefined, '', 'und', 'jpn', 'not a code'])
+    assert.equal(audioInLanguage(tracks, code), undefined);
 });

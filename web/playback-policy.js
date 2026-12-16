@@ -2,6 +2,23 @@
 export * from '../shared/playback-policy.mjs';
 import { localFormat } from '../shared/playback-policy.mjs';
 
+/** The track in the language being heard, however each side spells its code (fra, fre, fr). */
+export function audioInLanguage(tracks, language) {
+  const key = value => {
+    const code = String(value || '').toLowerCase();
+    if (!code || code === 'und') return '';
+    try {
+      return new Intl.Locale(code).language;
+    } catch {
+      return code;
+    }
+  };
+  const wanted = key(language);
+  if (!wanted) return undefined;
+  const same = (tracks || []).filter(track => key(track.language) === wanted);
+  return same.find(track => track.default) || same[0];
+}
+
 export function streamChange(stream, previous, next, grantRebuild) {
   // A peer file has no URL until this tab attaches a reader. Clear once on
   // entry or source loss, then leave the waiting player alone across updates.

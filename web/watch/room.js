@@ -293,6 +293,10 @@ export function mount(host, deps) {
     lastSpreadDiagnostic = { at: deps.time.wall(), samples: spread.samples };
   }
   function enrichLocalView(view) {
+    if (store.stream.localFile?.leaving && view.format !== 'local' && view.mediaUrl) {
+      store.stream.localFile.prepared?.dispose?.();
+      store.stream.localFile = undefined;
+    }
     if (store.stream.localFile && store.stream.localFile.mediaVersion !== view.mediaVersion) {
       store.stream.localFile.prepared?.dispose?.();
       store.stream.localFile = undefined;
@@ -572,6 +576,7 @@ export function mount(host, deps) {
     }
     const previousTarget = store.room.state ? deps.expected() : undefined,
       previousRevision = store.room.state?.revision,
+      previousMediaVersion = store.room.state?.mediaVersion,
       previousReadinessVersion = store.room.state?.readinessVersion;
     if (store.player.trackContext && store.player.trackContext.mediaVersion !== next.mediaVersion) {
       store.player.playerUI.reset();
@@ -792,6 +797,7 @@ export function mount(host, deps) {
         deps.restartFrameWatch();
       } else {
         if (!mediaChanged) deps.holdLastFrame();
+        else if (previousMediaVersion !== next.mediaVersion) deps.releaseLastFrame?.();
         deps.clearPlayer('state-change', !mediaChanged, preserveChoppiness);
         store.stream.mediaVersion = next.mediaVersion;
         store.stream.mediaSource = next.mediaUrl;

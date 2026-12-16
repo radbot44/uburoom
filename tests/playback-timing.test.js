@@ -643,3 +643,60 @@ test('a local unlock cannot retarget a click or renew its deadline', () => {
     target[key] = original;
   }
 });
+
+test('a personal stream change leaves pause and seek available while it prepares', async t => {
+  const waiting = Promise.withResolvers(),
+    sent = [];
+  const context = mountModule(commands, {
+    selected: 'room',
+    viewerId: 'viewer',
+    state: { epoch: 'one', mediaVersion: 'video', mediaUrl: '/stream', state: { paused: false } },
+    transport: { ready: true, socket: {} },
+    time: { clock: { read: () => ({ valid: true, serverTime: 1000 }) } },
+    roomLink: {
+      command(_id, { command }) {
+        sent.push(command.action);
+        return command.action === 'media.tracks.set' ? waiting.promise : Promise.resolve({ status: 'applied' });
+      },
+    },
+    fail() {},
+    renderTransport() {},
+    renderLibrary() {},
+    renderVisibility() {},
+    pumpVolume() {},
+    diagnosticSample() {},
+    choppyDetector: { interrupt() {} },
+    diagnostics: { record() {} },
+  });
+  t.after(context.restore);
+  const track = context.api.execute({ action: 'media.tracks.set', args: { audioId: '2' } });
+  await context.api.execute({ action: 'media.pause' });
+  await context.api.execute({ action: 'media.seek.absolute', args: { seconds: 40 } });
+  await assert.rejects(context.api.execute({ action: 'media.delivery.set', args: { mode: 'auto' } }), /finish loading/);
+  assert.deepEqual(sent, ['media.tracks.set', 'media.pause', 'media.seek.absolute']);
+  waiting.resolve({ status: 'applied' });
+  await track;
+  assert.equal(context.view.qualityPending, false);
+});
+
+test('a quality change can hold the old stream however long the server takes to prepare it', t => {
+  const context = mountModule(require('../web/watch/delivery.js'), {
+    selected: 'room',
+    state: { format: 'av1', mediaUrl: '/old' },
+    config: {},
+    playerPreferences: {},
+    time: { mono: () => 60000 },
+    activePlayer: { readyState: () => 4, currentTime: () => 10, bufferedAhead: () => 30 },
+    activity: false,
+    hlsClientConfig() {},
+  });
+  t.after(context.restore);
+  // Mounting resets the click time, so it is now far more than ten seconds old.
+  context.view.av1 = {};
+  const next = { format: 'av1' };
+  assert.equal(context.api.canHoldStream(next), false, 'an unrelated later update is not held');
+  context.view.qualityPending = { action: 'media.tracks.set' };
+  assert.equal(context.api.canHoldStream(next), false, 'a track change is not held as a quality change');
+  context.view.qualityPending = { action: 'media.quality.set' };
+  assert.equal(context.api.canHoldStream(next), true);
+});

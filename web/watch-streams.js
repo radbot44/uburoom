@@ -2,7 +2,7 @@
 import { uburoomAV1 } from './watch-av1.js';
 import * as uburoomPlayback from './playback-policy.js';
 
-function prepare(next, { target, seconds = 1, hlsConfig }) {
+function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig }) {
   if (next?.format === 'youtube-embed') {
     return {
       cache: { recording: false, bytes: 0, segments: new Map(), windows: new Map() },
@@ -30,7 +30,11 @@ function prepare(next, { target, seconds = 1, hlsConfig }) {
   element.addEventListener('loadedmetadata', seek);
   element.addEventListener('error', failure);
   if (uburoomPlayback.localFormat(next.format))
-    client = new uburoomAV1(element, next.mediaUrl, target, failure, 1, { cache, ahead: seconds, background: true });
+    client = new uburoomAV1(element, next.mediaUrl, target, failure, attempts, {
+      cache,
+      ahead: seconds,
+      background: true,
+    });
   else if (next.format === 'hls' && typeof Hls !== 'undefined' && Hls.isSupported()) {
     client = new Hls({
       ...hlsConfig(next, cache),

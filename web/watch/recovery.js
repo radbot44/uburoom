@@ -6,29 +6,47 @@ import { store } from './store.js';
 export function mount(host, deps) {
   // The picture stays on the last frame through the gap the swap cannot avoid. The first
   // frame of a new stream is the anchor, so wait for the real one at the room's position.
-  let frameHold, frameHoldTimer, frameHoldShown;
+  let frameHold, frameHoldTimer, frameHoldShown, frameHoldWait;
   function holdLastFrame() {
     const surface = deps.surface;
-    if (surface.readyState() < 2 || !surface.width()) return;
+    // A second change cancels the first one's frame callback, so the held picture waits again.
+    if (frameHold && !frameHold.hidden) return awaitNewFrame();
+    const canvas = surface.canvasElement();
+    // UbuPlayer draws at the size of its canvas, which keeps the last picture after the player stops.
+    const picture = canvas && (surface.isUbuPlayer() || !canvas.hidden) ? canvas : undefined;
+    const stopped = picture && !surface.isUbuPlayer();
+    if (!stopped && (surface.readyState() < 2 || !surface.width())) return;
     if (!frameHold) {
       frameHold = document.createElement('canvas');
       frameHold.id = 'frame-hold';
       frameHold.classList.add('frame-hold');
       frameHold.hidden = true;
-      (surface.canvasElement() || deps.video).after(frameHold);
+      (canvas || deps.video).after(frameHold);
     }
-    const activeEl = surface.activeElement();
-    frameHold.width = surface.width();
-    frameHold.height = surface.height();
+    const activeEl = picture || surface.activeElement();
+    frameHold.width = picture?.width || surface.width();
+    frameHold.height = picture?.height || surface.height();
     frameHold.style.scale = activeEl?.style?.scale || '';
     frameHold.style.translate = activeEl?.style?.translate || '';
-    if (!surface.drawCurrentFrameTo(frameHold.getContext('2d'))) return;
+    const context = frameHold.getContext('2d');
+    if (stopped) {
+      try {
+        context.drawImage(picture, 0, 0);
+      } catch {
+        return;
+      }
+    } else if (!surface.drawCurrentFrameTo(context)) return;
     frameHold.hidden = false;
     frameHoldShown = deps.time.mono();
+    awaitNewFrame();
+  }
+  function awaitNewFrame() {
+    const surface = deps.surface,
+      wait = (frameHoldWait = {});
     deps.time.clearTimeout(frameHoldTimer);
     frameHoldTimer = deps.time.setTimeout(releaseLastFrame, 8000);
     const shown = () => {
-      if (frameHold.hidden) return;
+      if (frameHold.hidden || wait !== frameHoldWait) return;
       if (store.player.sync.timelinePending || surface.seeking() || surface.readyState() < 2)
         return void surface.requestFrame(shown);
       releaseLastFrame();
@@ -37,7 +55,7 @@ export function mount(host, deps) {
     else {
       const oncePlaying = () => {
         surface.removeEventListener('playing', oncePlaying);
-        releaseLastFrame();
+        if (wait === frameHoldWait) releaseLastFrame();
       };
       surface.addEventListener('playing', oncePlaying);
     }
@@ -517,6 +535,7 @@ export function mount(host, deps) {
     grantFrame,
     hideDisconnectToast,
     holdLastFrame,
+    releaseLastFrame,
     refreshHlsSession,
     rebuildExpiredGrant,
     recoverGrant,
