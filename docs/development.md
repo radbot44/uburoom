@@ -71,6 +71,7 @@ Follow the [lean testing rules](../AGENTS.md#testing). Extend existing meaningfu
 | Node suite | `npm test` |
 | Full pass/fail/skip output | `npm run test:full` |
 | Decoded video/audio baseline | `npm run test:playback` |
+| Playback switching, opt-in (about 5 minutes a browser; fails cases above the gapless bar, which ordinary reload switches do not yet meet) | `npm run test:playback -- --switching=on` (set `CHROMIUM_BINARY` and `FIREFOX_BINARY` to copies to avoid applying a pending browser update) |
 | Download a movie, reopen offline, seek and reconnect in Chrome and Firefox | `node scripts/room-upload-smoke.js --offline` |
 | Two-viewer seek during upload and again after verification | `npm run smoke:uploads -- --arriving-seek` (append `--firefox` for Firefox) |
 | Drop upload speed after seek release and check coordinated recovery | `npm run smoke:uploads -- --rate-drop` (append `--firefox` for Firefox) |

@@ -8,9 +8,11 @@ const { fileStream } = require('../server/file-stream');
 const { createApp } = require('../server/app');
 const { AV1, CHUNK } = require('../server/av1');
 const { segments } = require('../server/media-tools');
-const { buildPlaybackFixtures, execute: executeTool } = require('./build-playback-fixtures');
+const { buildPlaybackFixtures, buildSwitchFixtures, execute: executeTool } = require('./build-playback-fixtures');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
 const { checkBuffering } = require('./lib/playback-buffering');
+const { openPage } = require('./lib/ui-fixture');
+const { accountFixture } = require('./account-fixture');
 const root = path.resolve(__dirname, '..');
 
 function fixturePlex(directory, manifest, control = {}) {
@@ -399,9 +401,9 @@ function summarize(data, source) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.some(arg => !/^--(out|media|ffmpeg|ffprobe|browsers|acceleration|cases|buffering)=.+/.test(arg)))
+  if (args.some(arg => !/^--(out|media|ffmpeg|ffprobe|browsers|acceleration|cases|buffering|switching)=.+/.test(arg)))
     throw new Error(
-      'Use --out=new-directory [--media=generated-corpus --browsers=firefox,chrome,edge --acceleration=software|default --cases=id,... --buffering=on --ffmpeg=path --ffprobe=path]',
+      'Use --out=new-directory [--media=generated-corpus --browsers=firefox,chrome,edge --acceleration=software|default --cases=id,... --buffering=on --switching=on --ffmpeg=path --ffprobe=path]',
     );
   const option = (name, fallback) =>
     args.find(arg => arg.startsWith('--' + name + '='))?.slice(name.length + 3) || fallback;
@@ -411,6 +413,23 @@ async function main() {
   const ffmpeg = option('ffmpeg', 'ffmpeg'),
     ffprobe = option('ffprobe', 'ffprobe');
   const directory = path.resolve(option('media', path.join(output, 'media')));
+  const switching = option('switching', 'off');
+  if (!['on', 'off'].includes(switching)) throw new Error('Use --switching=on|off');
+  if (switching === 'on') {
+    if (!args.some(arg => arg.startsWith('--media='))) buildSwitchFixtures({ output: directory, ffmpeg, ffprobe });
+    const chosen = option('browsers', 'chrome,firefox').split(',');
+    if (chosen.some(name => !['chrome', 'firefox', 'edge'].includes(name))) throw new Error('Unknown browser');
+    const rows = await require('./lib/switch-check').checkSwitching({
+      output,
+      media: directory,
+      browsers: chosen,
+      selected: option('cases', '').split(',').filter(Boolean),
+      plexFetch: fixturePlex,
+    });
+    console.log('[Switching] Report:', path.join(output, 'report.md'));
+    if (rows.some(row => row.status !== 'passed')) process.exitCode = 1;
+    return;
+  }
   const manifest = args.some(arg => arg.startsWith('--media='))
     ? JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'))
     : buildPlaybackFixtures({ output: directory, ffmpeg, ffprobe });
@@ -502,11 +521,16 @@ async function main() {
         '\n',
     );
   };
+  const accounts = accountFixture();
   const config = {
     cert: fs.readFileSync(path.join(root, 'certs/server-cert.pem')),
     key: fs.readFileSync(path.join(root, 'certs/server-key.pem')),
     publicUrl: 'https://localhost',
-    ownerId: 'demo-host',
+    ownerId: accounts.subjects.host,
+    demoSubjects: accounts.subjects,
+    unifiedAccounts: true,
+    ffmpegPath: ffmpeg,
+    ffprobePath: ffprobe,
     guildId: 'synthetic-guild',
     channels: ['synthetic-commands'],
     demo: true,
@@ -517,9 +541,8 @@ async function main() {
   const mediaControl = { requests: [], blocked: false };
   const app = createApp(config, {
     plexFetch: fixturePlex(directory, manifest, mediaControl),
-    oauthFetch: async () => {
-      throw new Error('Live OAuth is disabled in the baseline');
-    },
+    oauthFetch: accounts.discordFetch,
+    plexDemo: accounts,
   });
   // Substitute the encoder only in this fixture's instance. Production policy stays intact.
   const originalAV1 = app.watch.pipeline.av1;
@@ -575,18 +598,14 @@ async function main() {
       let browser;
       try {
         browser = await playbackBrowser(name, { acceleration });
-        const page = await browser.page(config.publicUrl + '/watch?demo=host');
-        await browser.until(page, 'typeof me !== "undefined" && !!me', 'Synthetic login');
+        const page = await openPage(browser, config.publicUrl + '/?demo=host');
+        await browser.until(page, 'typeof me !== "undefined" && !!me && !!transport?.ready', 'Synthetic login');
         await browser.evaluate(
           page,
-          'preferredQuality="direct"; document.getElementById("create").click();document.getElementById("room-create").click(); true',
+          '(async()=>{const {store}=await import("/watch/store.js");store.preferences.preferredQuality="direct";document.getElementById("create").click();document.getElementById("room-create").click();return true;})()',
         );
-        await browser.until(page, '!!state', 'Room creation');
+        await browser.until(page, '!!state && playbackClock.read().valid', 'Room creation');
         await browser.evaluate(page, '(' + installMeter.toString() + ')()');
-        await browser.evaluate(
-          page,
-          'globalThis.codecFailures=[];const originalFallback=compatibleFallback;compatibleFallback=(reason,...args)=>{codecFailures.push({reason,format:state?.format});return originalFallback(reason,...args);};true',
-        );
         await browser.evaluate(page, 'playbackMeter.resumeAudio()');
         for (const entry of cases) {
           const source = manifest.sources.find(s => s.id === entry.sourceId);
@@ -675,7 +694,7 @@ async function main() {
               await browser
                 .evaluate(
                   page,
-                  'JSON.stringify({error:playbackError,format:state?.format,position:video.currentTime,ready:video.readyState,codecFailures,paused:video.paused,frames:decodedFrames(),buffered:Array.from({length:video.buffered.length},(_,i)=>[video.buffered.start(i),video.buffered.end(i)])})',
+                  'JSON.stringify({error:playbackError,format:state?.format,position:video.currentTime,ready:video.readyState,codecFailures:diagnostics.entries().filter(e=>/fallback|failure/.test(e.event)).slice(-10),paused:video.paused,frames:decodedFrames(),buffered:Array.from({length:video.buffered.length},(_,i)=>[video.buffered.start(i),video.buffered.end(i)])})',
                 )
                 .catch(() => 'null'),
             );

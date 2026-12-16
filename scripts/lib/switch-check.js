@@ -1,0 +1,172 @@
+/* The opt-in switching check behind `npm run test:playback -- --switching=on`.
+ * A representative case per boundary; it is not a deploy gate and not an exhaustive matrix. */
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { BAR } = require('./switch-meter');
+const { runCase } = require('./switch-lab');
+
+const QUALITY = '360p2';
+const LOWER = '360p1';
+const UBUROOM = { outputs: ['av1'] };
+
+async function original({ viewer }, id = '201') {
+  await viewer.load(id);
+  await viewer.playing();
+}
+async function plex(context, id = '201') {
+  await original(context, id);
+  await context.viewer.pickQuality(QUALITY);
+  await context.viewer.playing({ format: 'hls', quality: QUALITY });
+}
+async function local(context) {
+  await original(context);
+  await context.viewer.readyLocalFile('switch-native.mp4');
+  await context.viewer.chooseLocalFile();
+  await context.viewer.playing({ format: 'local' });
+}
+
+/** Mutes the picture or sound on purpose, so a run proves that the meter can see a fault. */
+function fault(code) {
+  return ({ viewer }) => viewer.run(`(()=>{${code};return true})()`);
+}
+
+const PLANTED = [
+  {
+    id: 'meter-sees-freeze-and-black',
+    setup: original,
+    act: fault(
+      `const c=document.createElement('canvas');c.className='frame-hold';c.id='planted';c.width=640;c.height=360;` +
+        `c.style.zIndex='1';c.getContext('2d').fillRect(0,0,640,360);video.after(c);setTimeout(()=>c.remove(),400)`,
+    ),
+    expect: { format: 'file' },
+    plants: ['freezeMs', 'blackMs'],
+  },
+  {
+    id: 'meter-sees-silence',
+    setup: original,
+    act: fault('video.muted=true;setTimeout(()=>{video.muted=false},120)'),
+    expect: { format: 'file' },
+    plants: ['silenceMs'],
+  },
+  {
+    id: 'meter-sees-a-wrong-position',
+    setup: original,
+    act: fault('video.currentTime+=3'),
+    expect: { format: 'file' },
+    plants: ['skipS'],
+  },
+];
+
+const CASES = [
+  { id: 'steady', setup: original, act: async () => {}, expect: { format: 'file' } },
+  {
+    id: 'original-to-plex',
+    setup: original,
+    act: ({ viewer }) => viewer.pickQuality(QUALITY),
+    expect: { format: 'hls', quality: QUALITY },
+  },
+  {
+    id: 'plex-to-plex',
+    setup: plex,
+    act: ({ viewer }) => viewer.pickQuality(LOWER),
+    expect: { format: 'hls', quality: LOWER },
+  },
+  {
+    id: 'plex-to-original',
+    setup: plex,
+    act: ({ viewer }) => viewer.pickQuality('direct'),
+    expect: { format: 'file', quality: 'direct' },
+  },
+  {
+    id: 'uburoom-to-uburoom',
+    options: UBUROOM,
+    setup: async context => {
+      await original(context);
+      await context.viewer.pickQuality(QUALITY);
+      await context.viewer.playing({ format: 'av1', quality: QUALITY });
+    },
+    act: ({ viewer }) => viewer.pickQuality(LOWER),
+    expect: { format: 'av1', quality: LOWER },
+  },
+  {
+    id: 'original-to-uburoom',
+    options: UBUROOM,
+    setup: original,
+    act: ({ viewer }) => viewer.pickQuality(QUALITY),
+    expect: { format: 'av1', quality: QUALITY },
+  },
+  {
+    id: 'original-to-local',
+    setup: async context => {
+      await original(context);
+      await context.viewer.readyLocalFile('switch-native.mp4');
+    },
+    act: ({ viewer }) => viewer.chooseLocalFile(),
+    expect: { format: 'local' },
+  },
+  {
+    id: 'local-to-original',
+    setup: local,
+    act: ({ viewer }) => viewer.useRoomStream(),
+    expect: { format: 'file' },
+  },
+  {
+    id: 'plex-audio-track',
+    setup: context => plex(context, '203'),
+    act: ({ viewer }) => viewer.pickAudio('fr'),
+    expect: { format: 'hls', language: 880, applied: true },
+  },
+  {
+    id: 'new-stream-dies',
+    setup: plex,
+    watchMs: 26000,
+    act: async ({ viewer, faults }) => {
+      faults.failNewStreams = true;
+      await viewer.pickQuality(LOWER);
+    },
+    // The owner's rule: a failed switch stays on the old stream.
+    expect: { unchanged: true },
+  },
+];
+
+function reportText(rows) {
+  const value = (row, key) => row.metrics?.[key] ?? '-';
+  const lines = rows.map(
+    row =>
+      `| ${row.browser} | ${row.id} | ${row.status} | ${value(row, 'freezeMs')} | ${value(row, 'silenceMs')} | ` +
+      `${value(row, 'blackMs')} | ${[...row.failed, ...(row.invalid || [])].join(', ') || row.error?.split('\n')[0] || ''} |`,
+  );
+  return (
+    '# Playback switching\n\n' +
+    'Real server and watch page, coded media, fake Plex, loopback network, headless browsers. Decoded output, not speakers or screens.\n' +
+    `The bar: freeze ${BAR.freezeMs} ms, silence ${BAR.silenceMs} ms, never black, never the wrong place or track.\n\n` +
+    '| Browser | Case | Result | Freeze ms | Silence ms | Black ms | Why |\n| --- | --- | --- | --- | --- | --- | --- |\n' +
+    lines.join('\n') +
+    '\n'
+  );
+}
+
+async function checkSwitching({ output, media, browsers, selected, plexFetch }) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(media, 'manifest.json'), 'utf8'));
+  if (manifest.kind !== 'uburoom-switching') throw new Error('Use generated switching media');
+  const all = [...PLANTED, ...CASES];
+  if (selected.some(id => !all.some(test => test.id === id))) throw new Error('Unknown switching case');
+  const rows = [];
+  for (const browser of browsers)
+    for (const test of all.filter(item => !selected.length || selected.includes(item.id))) {
+      const row = await runCase(test, { browser, media, manifest, plexFetch: () => plexFetch(media, manifest) });
+      if (test.plants && row.status !== 'error') {
+        const missed = test.plants.filter(name => !row.failed.includes(name));
+        row.status = row.invalid.length ? 'invalid' : missed.length ? 'failed' : 'passed';
+        row.failed = missed.map(name => 'missed ' + name);
+      }
+      rows.push(row);
+      console.log('[Switching]', browser, test.id, row.status, row.failed.join(', '), row.error?.split('\n')[0] || '');
+      fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(rows, null, 2) + '\n');
+      fs.writeFileSync(path.join(output, 'report.md'), reportText(rows));
+    }
+  return rows;
+}
+
+module.exports = { checkSwitching };

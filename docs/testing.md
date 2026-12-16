@@ -250,6 +250,7 @@ The public `v0.8.0` EXE (commit `e8a236b`, SHA-256 `e257b9aed0afedfcdb94090ebed2
 | Installation diagnostics / doctor | `npm run doctor` (`node scripts/doctor.js`) |
 | Clock and drift-controller simulation | `npm run sync:bench` (`node scripts/sync-bench.js`) |
 | Decoded video/audio baseline | `npm run test:playback` (`node scripts/playback-baseline.js`) |
+| Playback switching, opt-in | `npm run test:playback -- --switching=on` (not a deploy gate; see [development](development.md)) |
 | UI smoke before a deploy (both runners below, Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
 | Room lifecycle / permissions and queue controls | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
 | Library browsing | `node scripts/plex-library-smoke.js` (Chrome and Firefox; `--browsers=` to choose) |

@@ -273,6 +273,106 @@ function buildPlaybackFixtures({ output, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe',
   return manifest;
 }
 
+/* Coded media for the switching checks (scripts/lib/switch-meter.js reads the codes). */
+function buildSwitchFixtures({ output, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', duration = 150 }) {
+  const { FPS, BITS, CELLS, SWEEP } = require('./lib/switch-meter');
+  if (!Number.isInteger(duration) || duration < 60 || duration * FPS >= 2 ** BITS)
+    throw new Error('Switching media must be 60 to 170 whole seconds.');
+  output = path.resolve(output);
+  if (fs.existsSync(output)) throw new Error('Use a new fixture directory; existing media is never overwritten.');
+  const version = execute(ffmpeg, ['-version']).split(/\r?\n/)[0];
+  fs.mkdirSync(output, { recursive: true });
+  const encode = args =>
+    execute(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-n', ...args], { cwd: output });
+
+  const size = 640 / CELLS;
+  const box = (cell, enable) =>
+    `drawbox=x=${cell * size}:y=0:w=${size}:h=${size}:color=white:t=fill` + (enable ? `:enable='${enable}'` : '');
+  const bit = k => `mod(floor(n/${2 ** k}),2)`;
+  const bits = Array.from({ length: BITS }, (_, k) => k);
+  const code = [
+    `drawbox=x=0:y=0:w=640:h=${size + 4}:color=black:t=fill`,
+    box(0),
+    ...bits.map(k => box(k + 2, bit(k))),
+    box(BITS + 2, `mod(${bits.map(bit).join('+')},2)`),
+    box(CELLS - 1),
+  ].join(',');
+  const cycle = `mod(t,${SWEEP.seconds})`;
+  const sweep = `0.2*sin(2*PI*(${SWEEP.from}*${cycle}+${SWEEP.perSecond / 2}*${cycle}*${cycle}))`;
+  const sound = hz => ['-f', 'lavfi', '-i', `aevalsrc='0.2*sin(2*PI*${hz}*t)|${sweep}':s=48000:c=stereo`];
+  const english = ['-metadata:s:a:0', 'language=eng', '-disposition:a:0', 'default'];
+  const french = ['-metadata:s:a:1', 'language=fra', '-disposition:a:1', '0'];
+  // Constant 3 Mbps, so every quality the checks use is below the source and is offered.
+  const h264 = [
+    ...['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', String(FPS * 2)],
+    ...['-b:v', '3000k', '-minrate', '3000k', '-maxrate', '3000k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr'],
+  ];
+  encode([
+    ...['-f', 'lavfi', '-i', `testsrc2=size=640x360:rate=${FPS}`],
+    ...sound(440),
+    ...sound(880),
+    ...['-t', String(duration), '-map', '0:v', '-map', '1:a', '-map', '2:a', '-vf', code],
+    ...h264,
+    ...['-c:a', 'aac', '-b:a', '192k', ...english, ...french, '-movflags', '+faststart', 'switch-tracks.mp4'],
+  ]);
+
+  const sources = [];
+  const record = (id, file) => {
+    const info = JSON.parse(
+      execute(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file], { cwd: output }),
+    );
+    sources.push({
+      id,
+      file,
+      expectedFps: FPS,
+      expectedAudioHz: 440,
+      duration: Number(info.format.duration),
+      probe: info,
+    });
+  };
+  const from = ['-i', 'switch-tracks.mp4', '-map', '0:v'];
+  // One track: native playback. The others are for UbuPlayer, or for converting only the audio.
+  encode([...from, '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart', 'switch-native.mp4']);
+  record('201', 'switch-native.mp4');
+  encode([...from, '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart', 'switch-next.mp4']);
+  record('202', 'switch-next.mp4');
+  record('203', 'switch-tracks.mp4');
+  encode([
+    ...from,
+    ...['-map', '0:a:0', '-map', '0:a:1', '-c:v', 'copy'],
+    ...['-c:a', 'ac3', '-b:a', '384k', ...english, ...french, 'switch-ubuplayer.mkv'],
+  ]);
+  record('204', 'switch-ubuplayer.mkv');
+  encode([
+    ...from,
+    ...['-map', '0:a:0', '-c:v', 'copy', '-c:a', 'ac3', '-b:a', '384k', ...english],
+    ...['-movflags', '+faststart', 'switch-audio-copy.mp4'],
+  ]);
+  record('205', 'switch-audio-copy.mp4');
+
+  const cue = '00:00:01,000 --> 00:02:20,000\nSwitching fixture caption\n';
+  fs.writeFileSync(path.join(output, 'captions.srt'), '1\n' + cue);
+  fs.writeFileSync(path.join(output, 'captions.vtt'), 'WEBVTT\n\n' + cue.replaceAll(',000', '.000'));
+  for (const [name, track, burn] of [
+    ['hls', 0],
+    ['hls-french', 1],
+    ['hls-srt', 0, true],
+    ['hls-srt-french', 1, true],
+  ]) {
+    fs.mkdirSync(path.join(output, name));
+    encode([
+      ...from,
+      ...['-map', '0:a:' + track],
+      ...(burn ? ['-vf', 'subtitles=captions.srt', ...h264] : ['-c:v', 'copy']),
+      ...['-c:a', 'aac', '-b:a', '192k', '-hls_time', '2', '-hls_playlist_type', 'vod'],
+      ...['-hls_segment_filename', name + '/segment-%03d.ts', name + '/start.m3u8'],
+    ]);
+  }
+  const manifest = { schema: 1, kind: 'uburoom-switching', generator: version, duration, fps: FPS, sources };
+  fs.writeFileSync(path.join(output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
+}
+
 if (require.main === module) {
   try {
     const args = process.argv.slice(2);
@@ -295,4 +395,4 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = { buildPlaybackFixtures, execute };
+module.exports = { buildPlaybackFixtures, buildSwitchFixtures, execute };

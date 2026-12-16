@@ -80,4 +80,10 @@ export default [
       },
     },
   },
+  {
+    files: ['scripts/lib/switch-meter.js'],
+    languageOptions: {
+      globals: { ...globals.browser, ...watchPageBindings(['expected', 'state', 'surface']) },
+    },
+  },
 ];
