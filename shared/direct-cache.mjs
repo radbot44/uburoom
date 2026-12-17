@@ -311,6 +311,19 @@ export function createDirectCache(options = {}) {
     }
   }
 
+  /** Counts a block just written to disk once, or takes it back if its file was dropped meanwhile. */
+  async function countStored(store, entry, blockIdx) {
+    if (closed) return;
+    if (files.get(entry.key) !== entry) {
+      // A file registered again under this key may have stored its own copy.
+      if (!files.has(entry.key)) await store.deleteBlock(sessionId, entry.key, blockIdx).catch(() => {});
+      return;
+    }
+    if (entry.diskPresent[blockIdx] === 1) return;
+    entry.diskPresent[blockIdx] = 1;
+    diskBytes += blockLength(entry.size, blockIdx);
+  }
+
   function removePresentBit(entry, blockIdx) {
     if (entry.present[blockIdx] !== 1) return;
     entry.present[blockIdx] = 0;
@@ -545,20 +558,14 @@ export function createDirectCache(options = {}) {
             if (diskBytes + expected <= maxDiskBytes) {
               try {
                 await store.putBlock(sessionId, entry.key, blockIdx, copy);
-                if (!closed && files.get(entry.key) === entry) {
-                  entry.diskPresent[blockIdx] = 1;
-                  diskBytes += expected;
-                }
+                await countStored(store, entry, blockIdx);
               } catch (err) {
                 if (isQuotaError(err)) {
                   const freed = await evictDiskBytes(Math.max(expected * 8, 8 * 1024 * 1024), entry.key, blockIdx);
                   if (freed >= expected) {
                     try {
                       await store.putBlock(sessionId, entry.key, blockIdx, copy);
-                      if (!closed && files.get(entry.key) === entry) {
-                        entry.diskPresent[blockIdx] = 1;
-                        diskBytes += expected;
-                      }
+                      await countStored(store, entry, blockIdx);
                     } catch {
                       // Shrink effective disk cap so we stop thrashing quota.
                       maxDiskBytes = Math.max(0, diskBytes);
@@ -594,6 +601,11 @@ export function createDirectCache(options = {}) {
         if (entry.diskPresent[blockIdx] === 1 && diskStore && !diskDisabled) {
           try {
             const diskHit = await diskStore.getBlock(sessionId, entry.key, blockIdx);
+            // The file may have been dropped, or this block read, replaced or evicted, during that wait.
+            if (closed || files.get(entry.key) !== entry) return null;
+            const inRam = ramLru.get(rk);
+            if (inRam) return inRam.bytes;
+            if (entry.diskPresent[blockIdx] !== 1) return diskHit || null;
             if (diskHit && diskHit.byteLength === blockLength(entry.size, blockIdx)) {
               ramLru.set(rk, { fileKey: entry.key, blockIdx, bytes: diskHit });
               ramBytes += diskHit.byteLength;
@@ -602,9 +614,14 @@ export function createDirectCache(options = {}) {
               return diskHit;
             }
           } catch {}
+          if (closed || files.get(entry.key) !== entry) return null;
           // Missing/corrupt disk block -> truthfully clear presence so transport refetches it.
-          entry.diskPresent[blockIdx] = 0;
-          diskBytes = Math.max(0, diskBytes - blockLength(entry.size, blockIdx));
+          if (entry.diskPresent[blockIdx] === 1) {
+            entry.diskPresent[blockIdx] = 0;
+            diskBytes = Math.max(0, diskBytes - blockLength(entry.size, blockIdx));
+          }
+          const inRam = ramLru.get(rk);
+          if (inRam) return inRam.bytes;
         }
 
         removePresentBit(entry, blockIdx);

@@ -15,6 +15,7 @@ const BROWSER_AUDIO = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
  * A provider implements `source(id, previous, choices)`, returning the prepared
  * media and whatever private detail its own transcode needs, and optionally
  * `startTranscode(media, detail, request)`.
+ * A failure that carries `error.media` leaves stopping it to the caller; after any other, nothing is held.
  * @param {any} provider - The scope this viewer watches through; it becomes `media.provider`.
  */
 async function prepareStream(provider, id, quality, compatible = false, source, fallback, choices = {}) {
@@ -22,7 +23,17 @@ async function prepareStream(provider, id, quality, compatible = false, source, 
   quality = qualityId(quality);
   if (!choices.sourceOnly && !pipeline.qualityOptions.some(q => q.id === quality))
     throw new PlaybackError('This quality is not offered by the server.');
-  const { media, detail } = await provider.source(id, source, choices);
+  const prepared = await provider.source(id, source, choices);
+  try {
+    return await deliver(provider, id, quality, compatible, source, fallback, choices, prepared);
+  } catch (error) {
+    if (!error?.media) await provider.stop?.(prepared.media);
+    throw error;
+  }
+}
+
+async function deliver(provider, id, quality, compatible, source, fallback, choices, { media, detail }) {
+  const pipeline = provider.pipeline;
   media.lifecycleAbort ||= new AbortController();
   media.subtitleAbort ||= new AbortController();
   media.quality = quality;

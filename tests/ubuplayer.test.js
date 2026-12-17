@@ -3244,7 +3244,9 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
   // In-place swap: a seek during the new file's probe must not go to the old source.
   posted.length = 0;
   releaseProbe = undefined;
+  Object.assign(player, { audioSwitchGen: 1, audioSwitchTargetTime: 0 });
   const swap = player.setSource({ reader: reader() }, {});
+  assert.equal(player.audioSwitchGen, 0, 'a track switch in the old source cannot start the new one');
   await until(() => releaseProbe);
   player.seek(7);
   player.handleWorkerMessage({ type: 'read', id: 1, start: 0, end: 8 });
@@ -3774,4 +3776,63 @@ test('UbuPlayer.createWorkletNode preserves active play state across async init 
     }
     globalThis.AudioWorkletNode = prevAudioWorkletNode;
   }
+});
+
+test('direct block cache counts each block once and keeps nothing of a file dropped mid-read or mid-write', async () => {
+  const blockSize = 16 * 1024;
+  const blocks = new Map();
+  let gate;
+  const key = (session, file, block) => [session, file, block].join('|');
+  const disk = {
+    putBlock: async (session, file, block, bytes) => {
+      await gate;
+      blocks.set(key(session, file, block), bytes);
+    },
+    getBlock: async (session, file, block) => {
+      await gate;
+      return blocks.get(key(session, file, block))?.slice();
+    },
+    deleteBlock: async (...id) => void blocks.delete(key(...id)),
+    deleteFile: async (session, file) => {
+      for (const id of [...blocks.keys()]) if (id.startsWith(session + '|' + file + '|')) blocks.delete(id);
+    },
+    deleteSession: async () => {},
+    close() {},
+  };
+  const cache = createDirectCache({
+    blockSize,
+    maxMemoryBytes: 4 * blockSize,
+    maxDiskBytes: 64 * blockSize,
+    diskStore: disk,
+  });
+  const hold = () => {
+    const held = Promise.withResolvers();
+    gate = held.promise;
+    return () => ((gate = undefined), held.resolve());
+  };
+  const bytes = new Uint8Array(blockSize).fill(7);
+  const file = cache.getOrCreateFile('f', 8 * blockSize, 'tag');
+
+  let release = hold();
+  const writes = [file.putBlock(0, bytes), file.putBlock(0, bytes)];
+  release();
+  await Promise.all(writes);
+  assert.equal(cache.getStats().diskBytes, blockSize);
+
+  // Push block 0 out of memory, then read it twice at once.
+  for (let i = 1; i < 6; i++) await file.putBlock(i, bytes);
+  release = hold();
+  const reads = [file.getBlock(0), file.getBlock(0)];
+  release();
+  for (const read of await Promise.all(reads)) assert.deepEqual(read, bytes);
+  assert.ok(cache.getStats().ramBytes <= 4 * blockSize);
+
+  release = hold();
+  const late = [file.getBlock(1), file.putBlock(7, bytes)];
+  const dropped = cache.deleteFile('f');
+  release();
+  assert.equal((await late[0]) ?? null, null);
+  await Promise.all([late[1], dropped]);
+  assert.deepEqual([cache.getStats().ramBytes, cache.getStats().diskBytes, blocks.size], [0, 0, 0]);
+  await cache.close();
 });

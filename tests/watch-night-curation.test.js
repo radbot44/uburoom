@@ -230,6 +230,15 @@ test('a night’s Mystery applies to the live room opened for it, and only its o
   const card = actor => events.projection(actor).events.find(event => event.key === saturday);
   assert.equal(card(f.viewer).art, 'mystery');
   assert.equal(card(f.host).art?.item, '101');
+  // The open room keeps its night: another one cannot take its place until this one is over.
+  const sunday = randomUUID();
+  f.registry.transaction(() => events.write(night(sunday, { mystery: false })));
+  await assert.rejects(
+    f.watch.roomState.reopen(f.roomId, f.host, async () => true, { eventKey: sunday }),
+    /already open for another watch night/,
+  );
+  assert.equal(room.night, saturday);
+  assert.equal(events.get(sunday).state, 'scheduled');
   // Canceling the night leaves the room preference alone and stops hiding.
   f.registry.transaction(() => events.write(night(saturday, { state: 'canceling' })));
   assert.equal(f.view(f.viewer).title, 'Movie 101');

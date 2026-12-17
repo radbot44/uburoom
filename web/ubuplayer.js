@@ -1009,6 +1009,7 @@ export class UbuPlayer {
     this.subGen++;
     // Until the new source reaches the worker, seeks only move the start position (see seek()).
     this._sourcePending = true;
+    this.cancelAudioSwitch();
 
     const prevReader = this.reader;
     this.reader = this.createReader(input);
@@ -1923,6 +1924,14 @@ export class UbuPlayer {
     this.emit('pause');
   }
 
+  /** Forgets a track switch in progress: a seek or a new source starts its own sound. */
+  cancelAudioSwitch() {
+    clearTimeout(this.audioSwitchPlayTimer);
+    this.audioSwitchPlayTimer = null;
+    this.audioSwitchGen = 0;
+    this.audioSwitchTargetTime = null;
+  }
+
   seek(seconds) {
     if (this.destroyed || this.held || !Number.isFinite(seconds)) return;
     const clamped = this.clampTime(seconds);
@@ -1932,12 +1941,7 @@ export class UbuPlayer {
     this.seekFrameReady = false;
     this.workletBufferedSeconds = 0;
     this.underrunWaiting = false;
-    if (this.audioSwitchPlayTimer) {
-      clearTimeout(this.audioSwitchPlayTimer);
-      this.audioSwitchPlayTimer = null;
-    }
-    this.audioSwitchGen = 0;
-    this.audioSwitchTargetTime = null;
+    this.cancelAudioSwitch();
     this.anchorMediaTime = clamped;
     this._lastMonotonicMediaTime = null;
     this.anchorPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();

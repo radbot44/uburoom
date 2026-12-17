@@ -18,6 +18,12 @@ const { PROTOCOL_VERSION, RESYNC_MS, CALLS, clientMessageError, lanesAgree } = r
 const MESSAGES_PER_SECOND = 40;
 /** ...and this many at once: a page rejoining a room and its first actions arrive together. */
 const MESSAGE_BURST = 80;
+/** The largest message a client may send... */
+const MESSAGE_BYTES = 8192;
+/** ...except a direct file sharing offer or answer, whose session description alone may be 32 KiB. */
+const SIGNAL_BYTES = 40960;
+const isSignal = message =>
+  message?.type === 'call' && message.op === 'room.direct' && message.args?.action === 'file.signal';
 
 /**
  * One connection's message allowance: a token bucket that refills at MESSAGES_PER_SECOND
@@ -59,7 +65,7 @@ function watchSockets({
   idleMs = 10000,
   livenessMs = 1000,
 }) {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: SIGNAL_BYTES, perMessageDeflate: false });
   server.once('listening', () => watch.roomState.startRecovery());
   const clockEpoch = routes.clockEpoch,
     operations = routes.operations,
@@ -755,6 +761,8 @@ function watchSockets({
         void (async () => {
           if (!allowed(watch.clock.now())) return ws.close(4008, 'Rate limit');
           const message = JSON.parse(raw.toString());
+          if (/** @type {Buffer} */ (raw).length > MESSAGE_BYTES && !(client.authenticated && isSignal(message)))
+            return ws.close(1009, 'Message too large');
           if (!client.authenticated || message?.type === 'hello') return hello(client, message || {}, timer);
           const invalid = clientMessageError(message);
           if (invalid) {

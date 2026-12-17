@@ -295,7 +295,10 @@ export function areInitialViewersReady(room) {
   if (!room.initialGate || room.manualPaused || (room.bufferingViewerId ? room.waitingForHost : room.readinessTimedOut))
     return false;
   const viewers = [...room.initialViewers].map(id => room.viewers.get(id)).filter(Boolean);
-  if (!viewers.length) return !!room.bufferingViewerId && room.viewers.size > 0;
+  // Everyone the pause waited for has gone: whoever is still here carries on, but a room nobody is
+  // connected to stays where it is until someone returns.
+  if (!viewers.length)
+    return !!room.bufferingViewerId && [...room.viewers.values()].some(viewer => viewer.connected !== false);
   return viewers.every(v => v.ready && v.version === room.mediaVersion);
 }
 
@@ -1014,6 +1017,8 @@ function join(room, event, ctx) {
     promoteGroupReadinessLead(room, now);
     if (room.initialGate && !room.bufferingViewerId) room.initialViewers.add(viewerId);
   }
+  // Back in a room whose buffering pause outlived its viewers: it waits for this tab to be ready.
+  if (room.initialGate && room.bufferingViewerId && !room.initialViewers.size) room.initialViewers.add(viewerId);
   ctx.emit('viewer-admitted', { viewerId, event });
   return viewerId;
 }
@@ -1025,7 +1030,8 @@ function leave(room, event, ctx) {
     ctx.emit('reporting-ended', { viewerId, reason });
     room.disconnectedViewers.delete(viewerId);
     removedSaved = true;
-    if (room.frozen && viewerId === room.hostViewerId) {
+    // A frozen room is kept only for those who may still come back; the last to give up ends it.
+    if (room.frozen && !room.viewers.size && !room.disconnectedViewers.size) {
       close(room, ctx);
       return;
     }

@@ -1617,6 +1617,16 @@ test('folder uploads are retired while an attributed file keeps its original med
       ),
       { status: 403 },
     );
+    // Windows refuses to delete an open file: it stays listed, and can be deleted once it is free.
+    const busy = t.mock.method(fs.promises, 'rm', async () => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    });
+    await assert.rejects(provider.root.uploads.deleteItem(id, { userId: host.userId }, 'operator'), {
+      status: 409,
+    });
+    busy.mock.restore();
+    assert.equal(provider.root.uploads.canDelete(id, { userId: host.userId }, 'operator'), true);
+    assert.equal((await provider.root.details(id)).title, 'Existing attribution');
     assert.equal(
       await provider.root.uploads.deleteItem(id, { userId: host.userId }, 'operator').then(result => result.removed),
       true,
@@ -2149,4 +2159,25 @@ test('a lost completion reply reconciles the published room upload by ID', async
   const result = await finished.promise;
   assert.equal(result.state, 'done');
   assert.equal(result.item, item);
+});
+
+test('a failed preparation stops its media unless the failure hands it to the caller', async () => {
+  const { prepareStream } = require('../server/media-delivery');
+  const { PlaybackError } = require('../server/errors');
+  for (const handedOver of [false, true]) {
+    const stopped = [];
+    const media = { tracks: { audio: [] }, selection: {}, hdrKind: 'sdr' };
+    const provider = {
+      pipeline: {
+        qualityOptions: [{ id: '720p4' }],
+        usableOutputs: async () => {
+          throw Object.assign(new PlaybackError('No conversion'), handedOver ? { media } : {});
+        },
+      },
+      source: async () => ({ media, detail: {} }),
+      stop: async value => stopped.push(value),
+    };
+    await assert.rejects(prepareStream(provider, '1', '720p4'), /No conversion/);
+    assert.deepEqual(stopped, handedOver ? [] : [media]);
+  }
 });

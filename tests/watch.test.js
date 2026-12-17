@@ -1489,3 +1489,36 @@ test('learnDuration requires host or viewer consensus, skips global provider cac
   assert.equal(watch.roomState.store.get(room.roomId).bookmark.duration, 215.6);
   assert.equal(watch.roomState.queue.current(room.roomId).duration, 215.6);
 });
+
+test('a host who loses hosting with Admin mode hands the room over, and other rooms are left alone', async () => {
+  const hub = new Hub({ ownerId: 'owner' }, []);
+  hub.access = { refresh: async () => true, isMember: () => true, options: () => ({ available: true }) };
+  const { watch, registry, actor, open } = liveWatch(hub, { stop: async () => {} });
+  try {
+    const creator = actor('creator'),
+      admin = actor('admin');
+    const room = await open(creator),
+      creatorTab = randomUUID(),
+      adminTab = randomUUID();
+    watch.join(room, creator, creatorTab);
+    watch.join(room, admin, adminTab);
+    const { epoch } = room;
+    watch.identityChanged();
+    await watch.coordinator.dispatch(room, { type: 'review' });
+    assert.equal(room.epoch, epoch, 'a room whose host still may host keeps its controls');
+
+    Object.assign(room, { hostId: admin.userId, hostViewerId: adminTab });
+    const { authorize } = hub;
+    hub.authorize = function (who, target, action) {
+      if (who.userId === admin.userId && ['room.host', 'continueWithoutHost'].includes(action)) return { ok: false };
+      return authorize.call(this, who, target, action);
+    };
+    watch.identityChanged();
+    await watch.coordinator.dispatch(room, { type: 'review' });
+    assert.equal(room.hostId, creator.userId);
+  } finally {
+    await watch.close();
+    hub.close();
+    await registry.close();
+  }
+});

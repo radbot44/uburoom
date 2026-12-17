@@ -864,3 +864,54 @@ test('room-authority preserves viewer.connected across commits and rebinds multi
   assert.equal(room.state.paused, false);
   assert.equal(Boolean(room.frozen), false);
 });
+
+test('a buffering pause outlives its last connected viewer, and a frozen room lasts while anyone may return', () => {
+  const { pauseForBuffering } = require('../shared/sync/room-authority.mjs');
+  const now = 1_000_000,
+    monoNow = 50_000;
+  let ids = 0;
+  const createId = () => 'id-' + ++ids;
+  const host = { userId: 'host', name: 'Host' },
+    guest = { userId: 'guest', name: 'Guest' };
+  const open = () => {
+    const room = Sync.createRoomState({ roomId: 'room-1', creatorId: 'host', creatorName: 'Host', now, createId });
+    room.media = { id: 'm', duration: 600 };
+    const apply = event => {
+      const result = Sync.reduceRoom(room, event, { now, monoNow, createId, authorize: Sync.policyAuthorize });
+      Sync.commitRoomState(room, result.state);
+      return result;
+    };
+    apply({ type: 'join', actor: host, viewerId: 'tab-host' });
+    return { room, apply };
+  };
+
+  const solo = open();
+  Object.assign(solo.room, { initialGate: false, manualPaused: false });
+  solo.room.state.paused = false;
+  assert.equal(pauseForBuffering(solo.room, 'tab-host', ['tab-host'], now, monoNow), true);
+  solo.apply({ type: 'disconnect', viewerId: 'tab-host', planned: false });
+  assert.equal(solo.room.state.paused, true, 'nobody is connected, so nothing plays');
+  solo.apply({ type: 'join', actor: host, viewerId: 'tab-host' });
+  solo.apply({ type: 'review' });
+  assert.equal(solo.room.state.paused, true, 'the returning tab is waited for');
+  solo.apply({
+    type: 'ready',
+    actor: host,
+    viewerId: 'tab-host',
+    mediaVersion: solo.room.mediaVersion,
+    ready: true,
+    readinessVersion: solo.room.readinessVersion,
+  });
+  assert.equal(solo.room.state.paused, false);
+
+  const { room, apply } = open();
+  apply({ type: 'join', actor: guest, viewerId: 'tab-guest' });
+  for (const viewer of room.viewers.values()) viewer.at = now - Sync.PRESENCE_TIMEOUT_MS - 1;
+  apply({ type: 'timer' });
+  assert.equal(room.frozen, true);
+  assert.equal(room.disconnectedViewers.size, 2);
+  apply({ type: 'leave', actor: host, viewerId: 'tab-host' });
+  assert.equal(Boolean(room.closed), false, 'the guest may still come back');
+  apply({ type: 'leave', actor: guest, viewerId: 'tab-guest' });
+  assert.equal(room.closed, true, 'nobody is left to come back');
+});

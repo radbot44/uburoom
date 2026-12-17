@@ -508,7 +508,8 @@ function createWizard({
     const discordSettings = draft.access.discord
       ? discord.settings(draft.discord, draft.access.excludedGuildIds)
       : undefined;
-    return { draft, list, rules: rules(), discordSettings };
+    // A copy: a step still waiting on a provider may yet answer into the draft.
+    return { draft: structuredClone(draft), list, rules: rules(), discordSettings };
   }
 
   return {

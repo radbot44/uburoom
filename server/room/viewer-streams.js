@@ -122,7 +122,10 @@ module.exports = {
           viewer.fallback,
           authorized,
           { shareKey: [room.roomId, 'next', preload.countdown] },
-        );
+        ).catch(async error => {
+          await this.discardFailed(error);
+          throw error;
+        });
         if (!current() || work.signal.aborted) {
           await this.stopMedia(room, media);
           return;
@@ -133,6 +136,13 @@ module.exports = {
       },
       { signal: preload.work?.signal },
     ).promise;
+  },
+  /** Stops what a failed preparation left behind, when nobody keeps it to recover from. */
+  async discardFailed(error) {
+    const media = error?.media;
+    if (!media) return;
+    error.media = undefined;
+    await this.providers.stop(media);
   },
   async prepareQuality(room, viewer, provider, source, requested, compatible, fallback, authorized, extraOptions) {
     const opts =
@@ -174,15 +184,22 @@ module.exports = {
       media = await prepare(quality);
     } catch (error) {
       if (!error.conversionCapacity) throw error;
-      for (const option of options.slice(1)) {
-        try {
-          media = await prepare(option.id, true);
-          break;
-        } catch (next) {
-          if (!next.conversionCapacity) throw next;
+      try {
+        for (const option of options.slice(1)) {
+          try {
+            media = await prepare(option.id, true);
+            break;
+          } catch (next) {
+            if (!next.conversionCapacity) throw next;
+            await this.discardFailed(next);
+          }
         }
+      } catch (next) {
+        await this.discardFailed(error);
+        throw next;
       }
       if (!media) throw error;
+      await this.discardFailed(error);
     }
     const playing = choices.find(q => q.id === media.quality)?.label || media.quality;
     media.qualityNotice = aboveCeiling
@@ -594,7 +611,10 @@ module.exports = {
           };
         } else {
           const failure = /** @type {InstanceType<typeof PlaybackError> & {media?: any}} */ (error);
-          if (!retainUnavailable || !(failure instanceof PlaybackError) || !failure.media) throw error;
+          if (!retainUnavailable || !(failure instanceof PlaybackError) || !failure.media) {
+            await this.discardFailed(failure);
+            throw error;
+          }
           // Preserve the catalog so Off/another subtitle can recover a failed burn.
           media = failure.media;
           media.format = 'unavailable';

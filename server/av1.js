@@ -1377,6 +1377,8 @@ class AV1 {
   }
   // A group moves to a run with its pending chunks from there on. A run left with nobody stops.
   join(run, member) {
+    // This run already has its slot, so one its new member waited for goes back.
+    if (run.slotAt) this.takeSlots([member])?.();
     const old = this.liveRun(member.group);
     member.group.run = run;
     if (!run.members.some(other => other.group === member.group)) run.members.push(member);
@@ -1391,6 +1393,17 @@ class AV1 {
       run.pending.get(index).set(member.group, entry);
     }
     this.checkRun(old);
+  }
+  /** The slot these members already hold, if any: a run is one process, so it keeps one and returns the rest. */
+  takeSlots(members) {
+    let kept;
+    for (const { group } of members) {
+      const held = group.conversionRelease;
+      group.conversionRelease = undefined;
+      if (kept) held?.();
+      else kept = held;
+    }
+    return kept;
   }
   checkRun(run) {
     if (this.alive(run) && !this.members(run).length)
@@ -1484,11 +1497,11 @@ class AV1 {
       first = run.members[0],
       codec = first.group.codec;
     await this.conversionPolicy?.video('uburoom', codec, first.source.provider);
-    let releaseConversion = first.group.conversionRelease;
-    if (releaseConversion) {
-      first.group.conversionRelease = undefined;
-    } else {
+    let releaseConversion = this.takeSlots(run.members);
+    if (!releaseConversion) {
       releaseConversion = await this.conversionPolicy?.wait({ signal, background: run.priority.background });
+      // Members that joined during the wait may have brought their own.
+      this.takeSlots(run.members)?.();
     }
     // From here the run holds a conversion slot; waiting before this is waiting for a slot.
     run.slotAt = Date.now();

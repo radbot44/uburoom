@@ -300,7 +300,22 @@ test('each step is checked by the server', async t => {
 });
 
 test('finishing writes one valid private config and hands over, signed in, on the same port', async t => {
-  const f = await setupFixture(t);
+  let checking, proceed;
+  const f = await setupFixture(t, {
+    makePlex: () => {
+      const plex = plexFake();
+      return {
+        ...plex,
+        plexFetch: async (...args) => {
+          if (checking) {
+            checking();
+            await proceed;
+          }
+          return plex.plexFetch(...args);
+        },
+      };
+    },
+  });
   await signIn(f);
   const { post } = f.browser;
   // 2. Plex sign-in: waiting until plex.tv approves the PIN.
@@ -374,7 +389,17 @@ test('finishing writes one valid private config and hands over, signed in, on th
       ['key', 'pass'],
     ],
   );
-  const finished = await post('/setup/api/finish', {});
+  // Another tab cannot change the answers while they are checked and written.
+  const gate = Promise.withResolvers(),
+    reached = Promise.withResolvers();
+  proceed = gate.promise;
+  checking = reached.resolve;
+  const finishing = post('/setup/api/finish', {});
+  await reached.promise;
+  assert.equal((await post('/setup/api/account/clear', {})).status, 409);
+  checking = undefined;
+  gate.resolve();
+  const finished = await finishing;
   assert.equal(finished.status, 200, finished.text);
   const { app } = await f.started;
   for (const text of f.browser.seen) assert.doesNotMatch(text, SECRETS);

@@ -1459,3 +1459,24 @@ test('idle timeout during memoryWait does not fail waiting chunks and resumes on
     await manager.close();
   }
 });
+
+test('a shared run keeps one of the slots its qualities waited for and returns the rest', async () => {
+  const runs = fakeRuns({ duration: 12 });
+  const manager = manage({}, fakeTools(SHARED), runs);
+  const source = { id: '1', partId: '5', principal: 'alice', duration: 12, start: 'http://fixture' };
+  let held = 2;
+  const slot = () => ({ conversionRelease: () => held-- });
+  const a = manager.acquire(source, '1080p8', false, 'av1', slot()),
+    b = manager.acquire(source, '720p4', false, 'av1', slot()),
+    signal = new AbortController().signal;
+  try {
+    await Promise.all([a, b].map(lease => manager.chunk(lease, 1, signal)));
+    assert.equal(runs.started.length, 1);
+    await tick();
+    assert.equal(held, 0, 'both slots are free once the run ends, though both viewers still watch');
+  } finally {
+    for (const lease of [a, b]) manager.release(lease);
+    await manager.close();
+  }
+  assert.equal(held, 0, 'no slot is returned twice');
+});

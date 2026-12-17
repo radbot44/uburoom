@@ -470,6 +470,8 @@ async function startSetup({
       const action = api[req.method + ' ' + route];
       if (!action) return json(res, 404, { error: 'Not found' });
       const data = req.method === 'POST' ? await body(req) : {};
+      // Answers are settled once setup is finishing: they are being checked and written.
+      if (finishing && req.method === 'POST') throw fail('Setup is already finishing', 409);
       json(res, 200, (await action(data, req)) || {});
     } catch (error) {
       if (res.headersSent) return res.end();

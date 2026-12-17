@@ -96,6 +96,11 @@ export function mount(host, deps) {
     if (!transport?.ready) return undefined;
     return transport.socket ?? transport;
   }
+  /** The newest lanes as one view, or the join's own pair while a newer video's other lane is on its way. */
+  function agreedView(lanes, joined) {
+    const { room, viewer } = uburoomWire.lanesAgree(lanes.room.state, lanes.viewer.state) ? lanes : joined;
+    return uburoomWire.mergeView(room.state, viewer.state);
+  }
   // This tab's own room messages. Each resolves with the server's answer or rejects with its refusal.
   const roomLink = {
     /** Joins (or renews this tab's place in) a room and takes both lanes of its view. */
@@ -115,7 +120,7 @@ export function mount(host, deps) {
             existing?.socket === generation && existing.roomId === id && existing.viewerId === joined.viewerId
               ? existing
               : { room: joined.room, viewer: joined.viewer };
-          return { ...uburoomWire.mergeView(current.room.state, current.viewer.state), timing: joined.timing };
+          return { ...agreedView(current, joined), timing: joined.timing };
         }
         const sameSocket =
           existing?.socket === generation && existing.roomId === id && existing.viewerId === joined.viewerId;
@@ -131,7 +136,7 @@ export function mount(host, deps) {
           viewer,
         };
         if (joined.journal) deps.receiveJournal(joined.journal);
-        return { ...uburoomWire.mergeView(room.state, viewer.state), timing: joined.timing };
+        return { ...agreedView({ room, viewer }, joined), timing: joined.timing };
       });
     },
     leave: (id, options) => {

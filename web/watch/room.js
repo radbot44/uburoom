@@ -68,11 +68,13 @@ export function mount(host, deps) {
         $('room-schedule').setAttribute('aria-label', 'Schedule event');
         $('room-schedule').title = 'Schedule event';
       }
-      const viewersCount = store.room.state.viewers + '/' + (store.room.state.maxMembers || 20);
+      // A downloaded video playing offline has no room, so nobody to count.
+      const offline = !!store.room.state.offlineLocal;
+      const viewersCount = offline ? '' : store.room.state.viewers + '/' + (store.room.state.maxMembers || 20);
       if ($('room-people-open')) {
         $('room-people-open').textContent = viewersCount;
-        $('room-people-open').hidden = false;
-        $('room-people-open').setAttribute('aria-label', 'Viewers (' + viewersCount + ')');
+        $('room-people-open').hidden = offline;
+        $('room-people-open').setAttribute('aria-label', offline ? 'Viewers' : 'Viewers (' + viewersCount + ')');
         $('room-people-open').title = store.room.state.durable ? 'Room settings: Viewers' : '';
       }
     } else if ($('room-people-open')) {

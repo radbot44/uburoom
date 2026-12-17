@@ -232,8 +232,8 @@ export function mount(host, deps) {
     deps.lobbyEvents?.render();
     $('status').textContent = '';
     $('create').hidden = !!store.room.selected;
-    // A page still entering a room keeps the screen the server painted.
-    if (!store.room.selected && !store.identity.directRoomEntry) {
+    // A page still entering a room keeps the screen the server painted, and an offline video keeps its own.
+    if (!store.room.selected && !store.identity.directRoomEntry && !store.room.state?.offlineLocal) {
       $('viewers').textContent = '';
       $('close-room').hidden = true;
       $('empty-browse').hidden = true;

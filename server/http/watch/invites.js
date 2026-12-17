@@ -40,9 +40,10 @@ function roomInvites({
       return json(res, 429, { error: 'Too many tries; wait a minute and try again' });
     const data = await body(req);
     if (!['preview', 'join'].includes(data.action)) return json(res, 400, { error: 'Unsupported invite action' });
-    const record = watch.roomState.store.byInvite(data.code);
-    if (!record)
-      return json(res, 404, { error: 'No room has that invite code. Check it, or ask for the current link.' });
+    let record = watch.roomState.store.byInvite(data.code);
+    const unknown = () =>
+      json(res, 404, { error: 'No room has that invite code. Check it, or ask for the current link.' });
+    if (!record) return unknown();
     const room = { id: record.id, name: record.name, slug: record.slug };
     const identity = await rawLogin(req);
     const signedIn = !!identity && !registry.isGuest(identity.userId);
@@ -52,12 +53,17 @@ function roomInvites({
       ...(identity ? ['user:' + identity.userId] : []),
       ...(deviceHash ? ['device:' + deviceHash] : []),
     ];
-    if (watch.roomState.store.blocked(record.id, subjects))
-      return json(res, 403, { error: 'You were removed from this room. Ask a host for a new invite.' });
+    const blocked = () => watch.roomState.store.blocked(record.id, subjects),
+      removed = () => json(res, 403, { error: 'You were removed from this room. Ask a host for a new invite.' });
+    if (blocked()) return removed();
     // Already in this room as a guest: nothing more to do.
     if (identity?.guestRoom === record.id && (identity.guestUntil ?? Infinity) > Date.now())
       return json(res, 200, { room, guest: true });
     const member = !!identity && !identity.guestRoom && !!(await login(req));
+    // Checking the sign-in can wait on a provider, and a host may have changed the room meanwhile.
+    record = watch.roomState.store.byInvite(data.code);
+    if (record?.id !== room.id) return unknown();
+    if (blocked()) return removed();
     const guestsAllowed = !!hub.guestsEnabled() && record.allowGuests;
     const signInRequired = !!config.guests?.requireSignIn;
     if (data.action === 'preview') {
@@ -87,11 +93,12 @@ function roomInvites({
       return json(res, 200, { room });
     }
     if (identity?.activity) return json(res, 403, { error: 'Your Discord account can’t join this server.' });
-    if (!guestsAllowed)
-      return json(res, 403, {
+    const noGuests = () =>
+      json(res, 403, {
         error:
           'This room isn’t taking guests right now. Sign in with an account that can join this server, or ask a host to allow guests.',
       });
+    if (!guestsAllowed) return noGuests();
     if (!signedIn && signInRequired)
       return json(res, 403, { error: 'Sign in with Discord or Plex to join as a guest.' });
     const guests = hub.guestMembers(record.id);
@@ -133,6 +140,10 @@ function roomInvites({
         await hub.endGuestSessions(login.guestRoom, [login.userId], new Set([session]));
       if (!login || logins.get(session) !== login || login.userId !== identity.userId)
         return json(res, 409, { error: 'Your sign-in changed; open the invite again' });
+      record = watch.roomState.store.byInvite(data.code);
+      if (record?.id !== room.id) return unknown();
+      if (blocked()) return removed();
+      if (!record.allowGuests) return noGuests();
       login.guestRoom = record.id;
       login.guestUntil = until;
       login.device = browser;

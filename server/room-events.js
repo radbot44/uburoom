@@ -1120,14 +1120,18 @@ class RoomEvents {
         throw fail(this.safeError(error), error.status || 503);
       });
   }
+  /** An open room stays with the night it was opened for until that night is over. */
+  assertNoOtherNight(roomId, eventKey) {
+    const live = this.watch.rooms.get(roomId);
+    if (!live?.night || live.closed || live.frozen || live.night === eventKey) return;
+    const existing = this.get(live.night);
+    if (existing && ['scheduled', 'active'].includes(existing.state))
+      throw fail('This room is already open for another watch night.', 409);
+  }
   async startInOpenRoom(id, event, expectedVersion, actor, current) {
     const live = this.watch.rooms.get(id);
     if (!live || live.closed || live.frozen) throw fail('Open the room before attaching a watch night.', 409);
-    if (live.night && live.night !== event.id) {
-      const existing = this.get(live.night);
-      if (existing && ['scheduled', 'active'].includes(existing.state))
-        throw fail('This room is already open for another watch night.', 409);
-    }
+    this.assertNoOtherNight(id, event.id);
     if (version(event) !== expectedVersion) throw fail('The event changed. Refresh before starting it.', 409);
     const now = Date.now();
     if (!['scheduled', 'active'].includes(event.state))
@@ -1152,6 +1156,7 @@ class RoomEvents {
     const now = Date.now();
     if (!this.withinShowtimeWindow(event, now))
       throw fail('You can start a watch night up to 60 minutes before its scheduled start.', 409);
+    this.assertNoOtherNight(roomId, eventKey);
     const updated = event.state === 'active' ? event : { ...event, state: 'active', updatedAt: now };
     if (updated !== event) await this.save(updated);
     return updated;

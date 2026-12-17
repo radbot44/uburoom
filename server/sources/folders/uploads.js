@@ -77,7 +77,15 @@ class FolderUploads {
       actor,
       title: row.title,
     });
-    await fs.rm(file, { force: true, maxRetries: 5, retryDelay: 50 });
+    try {
+      await fs.rm(file, { force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      // Still on disk (Windows refuses while anything has it open): list it again, so it can be retried.
+      this.records.set(id, row);
+      await this.index.refresh(true).catch(() => {});
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+      throw failure('This file is in use, so it was not deleted. Try again in a moment.', 409);
+    }
     this.repo.deleteByPath(this.sourceId, row.libraryId, row.relativePath);
     await this.registry?.flush?.();
     return { removed: true };

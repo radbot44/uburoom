@@ -1051,6 +1051,35 @@ test('a signed-in guest entering another room leaves the first, where a removal 
   assert.equal((await enter(second)).status, 403);
 });
 
+test('an invite is checked again after the sign-in check, so a host’s change meanwhile counts', async t => {
+  const f = await fixture(t, { guests: { enabled: true, requireSignIn: true, maxPerRoom: 10, sessionHours: 1 } });
+  const host = f.browser(),
+    visitor = f.browser();
+  await host.discord();
+  await visitor.discord('guest');
+  const visitorId = (await visitor.request('/api/watch/me')).body.account.id;
+  const id = (await host.post('/api/watch/rooms', { name: 'Changing' })).body.id;
+  const store = f.app.watch.roomState.store;
+  const edit = change => store.edit(id, store.get(id).creatorId, store.get(id).revision, change);
+  const during = [
+    [() => edit({ action: 'guests.allow', enabled: false }), 403],
+    [() => edit({ action: 'invite.reroll' }), 404],
+    [() => store.block(id, ['user:' + visitorId]), 403],
+  ];
+  for (const [change, status] of during) {
+    await edit({ action: 'guests.allow', enabled: true });
+    const code = store.get(id).inviteCode;
+    const admit = t.mock.method(f.app.entryPolicy, 'admit', async () => {
+      await change();
+      return false;
+    });
+    const joined = await visitor.request('/api/watch/invite', { action: 'join', code });
+    admit.mock.restore();
+    assert.equal(joined.status, status, JSON.stringify(joined.body));
+    assert.equal(f.app.hub.guestMembers(id).size, 0);
+  }
+});
+
 test('same-account Activity handoff replaces a browser room-pass cookie with full admission', async t => {
   const f = await fixture(t, { guests: { enabled: true, requireSignIn: true, maxPerRoom: 10, sessionHours: 1 } });
   const host = f.browser(),

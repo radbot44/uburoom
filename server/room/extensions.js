@@ -176,7 +176,14 @@ module.exports = {
   },
   /** Rechecks every room after a change to who someone is or what they may do (Admin mode). */
   identityChanged() {
-    for (const room of [...this.rooms.values()]) this.review(room);
+    for (const room of [...this.rooms.values()]) {
+      const host = room.viewers.get(room.hostViewerId);
+      const mayHost =
+        !host || ['room.host', 'continueWithoutHost'].some(action => this.hub.authorize(host.actor, room, action).ok);
+      // A host who hosted only through Admin mode hands the room over; nobody else's room is disturbed.
+      if (mayHost) this.review(room);
+      else void this.coordinator.dispatch(room, { type: 'roles', invalidate: false });
+    }
   },
   /** A person's display name changed. */
   renamed(userId, name) {

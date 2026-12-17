@@ -143,6 +143,14 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
   });
   assert.equal((await renewing).state.position, 125);
 
+  // A new video's room lane overtaking a join is never paired with the previous video's stream.
+  const overtaken = mounted.deps.roomLink.join(roomId);
+  const upcoming = item('upcoming', 30);
+  transport.socket.receive({ type: 'room', roomId, viewerId, version: ++roomVersion, state: upcoming.room });
+  const settled = await overtaken;
+  assert.deepEqual([settled.mediaId, settled.mediaUrl], ['second', '/second']);
+  assert.equal(mounted.view.roomLanes.room.state.mediaId, 'upcoming', 'the newer lane waits for its other half');
+
   // An old-generation join completing after a new socket is installed cannot overwrite roomLanes.
   const staleJoin = Promise.withResolvers();
   const oldSocket = transport.socket;

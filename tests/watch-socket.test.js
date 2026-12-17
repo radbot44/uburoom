@@ -1329,3 +1329,17 @@ test(
     for (const client of [host, waiting, browsing]) client.ws.close();
   },
 );
+
+test('a direct sharing signal may exceed the ordinary message size; nothing else may', tls, async t => {
+  const f = await fixture(t);
+  const host = await f.connect(await f.login('host'));
+  t.after(() => host.ws.terminate());
+  const roomId = (await host.call('/api/watch/rooms', { visibility: 'public' })).value.id;
+  const call = (op, args) => host.send({ type: 'call', op, roomId, args });
+  const answer = await call('room.direct', { action: 'file.signal', sdp: 'a'.repeat(12000) });
+  assert.ok(['ack', 'error'].includes(answer.type));
+  assert.equal(host.ws.readyState, 1, 'the connection survives a large offer');
+  const closed = once(host.ws, 'close');
+  void call('room.direct', { action: 'file.share', name: 'a'.repeat(12000) });
+  assert.equal((await closed)[0], 1009);
+});
