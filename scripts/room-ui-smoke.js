@@ -32,6 +32,8 @@ const settingsSection = key => press('#room-settings-nav [data-section=' + key +
 const pausedAt = clock =>
   attr('#player-play', 'aria-label') + '==="Play" && ' + text('#time') + '.startsWith(' + JSON.stringify(clock) + ')';
 const seekTo = seconds => choose('timeline', String(seconds));
+// The page takes one room control at a time: the next waits until the pause is applied and answered.
+const pauseSettled = attr('#player-play', 'aria-label') + '==="Play" && ' + enabled('#player-play');
 
 async function main() {
   const browsers = (process.argv.find(arg => arg.startsWith('--browsers='))?.slice(11) || 'chrome,firefox').split(',');
@@ -326,7 +328,7 @@ async function main() {
         'Admin mode off hides the sync test video',
       );
       await run(pressId('player-play'));
-      await until(attr('#player-play', 'aria-label') + '==="Play"', 'Paused');
+      await until(pauseSettled, 'Paused');
       await run(seekTo(17));
       await until(pausedAt('0:17'), 'Saved paused position');
       assert.ok(enginePosition(id).paused && Math.abs(enginePosition(id).position - 17) < 0.1, 'server holds 0:17');
@@ -534,6 +536,7 @@ async function main() {
       await until(text('#title') + '==="uburoom synchronization test"', 'History restart loaded demo');
       await until(attr('#player-play', 'aria-label') + '==="Pause"', 'History restart playing');
       await run(pressId('player-play'));
+      await until(pauseSettled, 'History restart paused');
       await run(seekTo(17));
       await until(pausedAt('0:17'), 'Saved position restored to 17');
       await run(byId('queue-layout') + '.scrollTo({top:0,behavior:"instant"})');
