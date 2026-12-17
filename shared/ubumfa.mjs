@@ -14,8 +14,24 @@ const DIALECT_SPECS = [
     c: { B: 6, M: 6, P: 5, L: 5, W: 4, N: 4, H: 3, F: 2, D: 1, R: 1 },
     vvBoost: new Set(['oo', 'ou', 'uu', 'oa', 'uo', 'ao', 'au']),
     ccBoost: new Set([
-      'bb', 'mm', 'pp', 'll', 'nn', 'ff', 'mb', 'mp', 'lm', 'mn',
-      'bl', 'pl', 'fl', 'lp', 'lb', 'nd', 'ld', 'rm',
+      'bb',
+      'mm',
+      'pp',
+      'll',
+      'nn',
+      'ff',
+      'mb',
+      'mp',
+      'lm',
+      'mn',
+      'bl',
+      'pl',
+      'fl',
+      'lp',
+      'lb',
+      'nd',
+      'ld',
+      'rm',
     ]),
     ccBanFirst: new Set(['h', 'w']),
     ccBanSecond: new Set(['h', 'w']),
@@ -28,8 +44,29 @@ const DIALECT_SPECS = [
     c: { K: 6, G: 6, R: 6, D: 5, T: 5, Z: 4, B: 3, V: 3, N: 3, M: 2, S: 2, C: 1 },
     vvBoost: new Set(['aa', 'au', 'oa', 'oo', 'ou', 'ua', 'ao']),
     ccBoost: new Set([
-      'kr', 'gr', 'dr', 'tr', 'br', 'rk', 'rg', 'rd', 'rt', 'kt',
-      'gd', 'dk', 'nk', 'ng', 'nd', 'sk', 'st', 'zd', 'zv', 'kk', 'rr', 'gg', 'tt',
+      'kr',
+      'gr',
+      'dr',
+      'tr',
+      'br',
+      'rk',
+      'rg',
+      'rd',
+      'rt',
+      'kt',
+      'gd',
+      'dk',
+      'nk',
+      'ng',
+      'nd',
+      'sk',
+      'st',
+      'zd',
+      'zv',
+      'kk',
+      'rr',
+      'gg',
+      'tt',
     ]),
     ccBanFirst: new Set(['v', 'z']),
     ccBanSecond: new Set(['c']),
@@ -42,8 +79,29 @@ const DIALECT_SPECS = [
     c: { L: 6, S: 6, N: 5, R: 5, V: 4, F: 4, M: 3, C: 2, H: 2, T: 2, Y: 2 },
     vvBoost: new Set(['ei', 'ia', 'ie', 'ae', 'ea', 'ai', 'ee']),
     ccBoost: new Set([
-      'll', 'ss', 'nn', 'rr', 'sl', 'ls', 'ln', 'lv', 'rl', 'rn',
-      'ns', 'sr', 'fl', 'fr', 'sh', 'th', 'ch', 'sm', 'sn', 'lm', 'vr', 'st', 'nt',
+      'll',
+      'ss',
+      'nn',
+      'rr',
+      'sl',
+      'ls',
+      'ln',
+      'lv',
+      'rl',
+      'rn',
+      'ns',
+      'sr',
+      'fl',
+      'fr',
+      'sh',
+      'th',
+      'ch',
+      'sm',
+      'sn',
+      'lm',
+      'vr',
+      'st',
+      'nt',
     ]),
     ccBanFirst: new Set(['h', 'y', 'v']),
     ccBanSecond: new Set(['y', 'h']),
@@ -56,8 +114,27 @@ const DIALECT_SPECS = [
     c: { Z: 6, K: 6, T: 5, P: 5, X: 5, J: 4, C: 4, V: 3, S: 3, Q: 2, N: 1, R: 1 },
     vvBoost: new Set(['io', 'oi', 'ei', 'ie', 'ii', 'ui']),
     ccBoost: new Set([
-      'tz', 'ck', 'kt', 'pt', 'ks', 'kz', 'xp', 'xt', 'zt', 'zc',
-      'sp', 'sk', 'st', 'px', 'zz', 'kk', 'tt', 'pp', 'nz', 'nk', 'nt',
+      'tz',
+      'ck',
+      'kt',
+      'pt',
+      'ks',
+      'kz',
+      'xp',
+      'xt',
+      'zt',
+      'zc',
+      'sp',
+      'sk',
+      'st',
+      'px',
+      'zz',
+      'kk',
+      'tt',
+      'pp',
+      'nz',
+      'nk',
+      'nt',
     ]),
     ccBanFirst: new Set(['q', 'j', 'v']),
     ccBanSecond: new Set(['q', 'j']),
@@ -139,7 +216,8 @@ function buildDialectTables(spec) {
 
   const VV_LO = [...V].flatMap(a =>
     [...V].flatMap(b => {
-      const wa = vW(a), wb = vW(b);
+      const wa = vW(a),
+        wb = vW(b);
       if (!wa || !wb) return [];
       const pair = (a + b).toLowerCase();
       const mult = spec.vvBoost.has(pair) ? 3 : 0.25;
@@ -151,10 +229,12 @@ function buildDialectTables(spec) {
   const makeCC = starters =>
     [...starters].flatMap(a =>
       [...C].flatMap(b => {
-        const wa = cW(a), wb = cW(b);
+        const wa = cW(a),
+          wb = cW(b);
         if (!wa || !wb) return [];
         if (b === 'X' && !BEFORE_X.includes(a)) return [];
-        const al = a.toLowerCase(), bl = b.toLowerCase();
+        const al = a.toLowerCase(),
+          bl = b.toLowerCase();
         const pair = al + bl;
         const boosted = spec.ccBoost.has(pair);
         if (!boosted && (spec.ccBanFirst.has(al) || spec.ccBanSecond.has(bl))) return [];
@@ -184,9 +264,22 @@ function buildDialectTables(spec) {
   const WORD_2 = CAP_CV.concat(CAP_VC);
 
   return {
-    C0_UP, C0_LO, C0_END_LO, C1_LO, C1_END_LO,
-    V5_LO, VY_UP, VY_LO, VV_LO, CC0_LO, CC1_LO,
-    CAP_CV, LOW_CV, CAP_VC, LOW_VC, WORD_2,
+    C0_UP,
+    C0_LO,
+    C0_END_LO,
+    C1_LO,
+    C1_END_LO,
+    V5_LO,
+    VY_UP,
+    VY_LO,
+    VV_LO,
+    CC0_LO,
+    CC1_LO,
+    CAP_CV,
+    LOW_CV,
+    CAP_VC,
+    LOW_VC,
+    WORD_2,
   };
 }
 
@@ -251,17 +344,49 @@ function word6(random, weights = DEFAULT_WEIGHTS) {
     case 0:
       return drawChunk(random, w, 'CAP_CV') + drawChunk(random, w, 'LOW_CV') + drawChunk(random, w, 'LOW_CV');
     case 1:
-      return drawChunk(random, w, 'CAP_CV') + drawChunk(random, w, 'C0_LO') + drawChunk(random, w, 'VV_LO') + drawChunk(random, w, 'C1_END_LO');
+      return (
+        drawChunk(random, w, 'CAP_CV') +
+        drawChunk(random, w, 'C0_LO') +
+        drawChunk(random, w, 'VV_LO') +
+        drawChunk(random, w, 'C1_END_LO')
+      );
     case 2:
-      return drawChunk(random, w, 'C0_UP') + drawChunk(random, w, 'VV_LO') + drawChunk(random, w, 'CC1_LO') + drawChunk(random, w, 'VY_LO');
+      return (
+        drawChunk(random, w, 'C0_UP') +
+        drawChunk(random, w, 'VV_LO') +
+        drawChunk(random, w, 'CC1_LO') +
+        drawChunk(random, w, 'VY_LO')
+      );
     case 3:
-      return drawChunk(random, w, 'C0_UP') + drawChunk(random, w, 'VV_LO') + drawChunk(random, w, 'C1_LO') + drawChunk(random, w, 'VY_LO') + drawChunk(random, w, 'C0_END_LO');
+      return (
+        drawChunk(random, w, 'C0_UP') +
+        drawChunk(random, w, 'VV_LO') +
+        drawChunk(random, w, 'C1_LO') +
+        drawChunk(random, w, 'VY_LO') +
+        drawChunk(random, w, 'C0_END_LO')
+      );
     case 4:
-      return drawChunk(random, w, 'VY_UP') + drawChunk(random, w, 'CC0_LO') + drawChunk(random, w, 'V5_LO') + drawChunk(random, w, 'C0_LO') + drawChunk(random, w, 'VY_LO');
+      return (
+        drawChunk(random, w, 'VY_UP') +
+        drawChunk(random, w, 'CC0_LO') +
+        drawChunk(random, w, 'V5_LO') +
+        drawChunk(random, w, 'C0_LO') +
+        drawChunk(random, w, 'VY_LO')
+      );
     case 5:
-      return drawChunk(random, w, 'VY_UP') + drawChunk(random, w, 'CC0_LO') + drawChunk(random, w, 'VV_LO') + drawChunk(random, w, 'C1_END_LO');
+      return (
+        drawChunk(random, w, 'VY_UP') +
+        drawChunk(random, w, 'CC0_LO') +
+        drawChunk(random, w, 'VV_LO') +
+        drawChunk(random, w, 'C1_END_LO')
+      );
     case 6:
-      return drawChunk(random, w, 'CAP_VC') + drawChunk(random, w, 'V5_LO') + drawChunk(random, w, 'CC0_LO') + drawChunk(random, w, 'VY_LO');
+      return (
+        drawChunk(random, w, 'CAP_VC') +
+        drawChunk(random, w, 'V5_LO') +
+        drawChunk(random, w, 'CC0_LO') +
+        drawChunk(random, w, 'VY_LO')
+      );
     default:
       return drawChunk(random, w, 'CAP_VC') + drawChunk(random, w, 'LOW_VC') + drawChunk(random, w, 'LOW_VC');
   }
@@ -381,7 +506,7 @@ function roomSlug(name, ubumfaWord) {
 const seededUbunym = (seed, dialect) => {
   const hasObj = typeof seed === 'object' && seed !== null;
   const resolvedSeed = hasObj && 'seed' in seed ? seed.seed : seed;
-  const resolvedDialect = dialect !== undefined ? dialect : (hasObj ? seed.dialect : undefined);
+  const resolvedDialect = dialect !== undefined ? dialect : hasObj ? seed.dialect : undefined;
   const state = resolvedSeed !== undefined ? seedToBigInt(resolvedSeed) : randomState();
   return ubunym(state, resolvedDialect);
 };
