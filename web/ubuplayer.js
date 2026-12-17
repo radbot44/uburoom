@@ -1605,6 +1605,8 @@ export class UbuPlayer {
   handleWorkerMessage(msg) {
     if (!msg || this.destroyed) return;
     if (msg.type === 'read') {
+      // Still reading the old source, which the new reader does not hold: setSource fails these reads.
+      if (this._sourcePending) return;
       const sourceGen = this.sourceGen;
       const runRead = reader =>
         reader

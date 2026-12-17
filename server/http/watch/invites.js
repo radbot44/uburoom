@@ -126,8 +126,12 @@ function roomInvites({
       cookiesOut.push(cookie(COOKIES.device, token, 31536000));
     }
     if (signedIn) {
-      const login = logins.get(hash(cookies(req)[COOKIES.session] || ''));
-      if (!login || login.userId !== identity.userId)
+      const session = hash(cookies(req)[COOKIES.session] || ''),
+        login = logins.get(session);
+      // A guest is in one room at a time: entering this one ends their place in the last.
+      if (login?.guestRoom && login.guestRoom !== record.id)
+        await hub.endGuestSessions(login.guestRoom, [login.userId], new Set([session]));
+      if (!login || logins.get(session) !== login || login.userId !== identity.userId)
         return json(res, 409, { error: 'Your sign-in changed; open the invite again' });
       login.guestRoom = record.id;
       login.guestUntil = until;

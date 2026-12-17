@@ -127,6 +127,32 @@ describe('browser download runner and storage', () => {
     assert.deepEqual(writer2.bytes(), v2);
   });
 
+  it('resumes from what was saved, not what was recorded, when an interrupted write was lost', async () => {
+    const { runDownload } = await import('../web/download-runner.js');
+    const full = randomBytes(4096);
+    for (const saved of [0, 700]) {
+      const writer = createMemoryWriter(full.subarray(0, saved));
+      await runDownload({
+        statusUrl: '/api/downloads/abc',
+        fileUrl: '/api/downloads/abc/file',
+        kind: 'original',
+        offset: 1500,
+        etag: '"o-v1"',
+        writer,
+        fetchFn: async (url, init = {}) => {
+          if (url.endsWith('/abc')) return makeResponse(200, { status: 'ready', size: full.length, etag: '"o-v1"' });
+          const start = Number(/bytes=(\d+)-/.exec(init.headers?.Range || '')?.[1] || 0);
+          return makeResponse(start ? 206 : 200, full.subarray(start), {
+            etag: '"o-v1"',
+            'content-length': full.length - start,
+            ...(start ? { 'content-range': `bytes ${start}-${full.length - 1}/${full.length}` } : {}),
+          });
+        },
+      });
+      assert.deepEqual(writer.bytes(), full);
+    }
+  });
+
   it('follows a growing converted copy, rewrites mutablePrefix on finish, and verifies SHA-256', async () => {
     const { runDownload } = await import('../web/download-runner.js');
     // Finalized MKV has a rewritten 128-byte header + Cues prefix, while bytes 128..4095 are immutable.

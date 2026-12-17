@@ -2,6 +2,14 @@
 const { randomBytes, randomUUID } = require('node:crypto');
 const { isAllowedBrowserOrigin } = require('../../origins');
 
+/**
+ * Whether a login is still the one this actor was read from. A guest pass is good for one room,
+ * so a login that now holds another room's pass (or none) is not.
+ * @param {any} login @param {any} actor
+ */
+const sameLogin = (login, actor) =>
+  !!login && login.userId === actor.userId && (login.guestRoom || undefined) === (actor.guestRoomId || undefined);
+
 /** Browser and bearer identities of the watch API: who a request is and whether the server admits them. */
 function watchIdentity({ config, hub, user, webActor, entryPolicy, validIdentity }) {
   const identities = new Map();
@@ -67,4 +75,4 @@ function watchIdentity({ config, hub, user, webActor, entryPolicy, validIdentity
   }
   return { identities, issue, rawLogin, login, authorized, allowedOrigin, activityOrigin };
 }
-module.exports = { watchIdentity };
+module.exports = { watchIdentity, sameLogin };

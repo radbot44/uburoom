@@ -13,42 +13,53 @@ const { localFormat } = require('../shared/playback-policy.mjs');
 const { ObservationError } = require('./playback-tracking');
 const { clientAddress } = require('./client-address');
 const { COOKIES } = require('./http/sessions');
+const { sameLogin } = require('./http/watch/identity');
 const { invitePresentation } = require('./room/invite-presentation');
 const { REJOIN } = require('./watch');
 const { waitFor } = require('./operation');
 const { CALLS, splitView } = require('../shared/wire-protocol.mjs');
 const { roomSyncHistory } = require('./room/sync-history');
+const { journalAudience } = require('./room/journal-audience');
 const { wantsLocalDelivery } = require('./room/common');
 const { libraryProgress } = require('../shared/library-progress.mjs');
 
-function roomProgress(watch, roomId, items = null) {
+/** A room's progress as this person may see it: a Mystery title still hidden from them shows none. */
+function roomProgress(watch, roomId, actor, items = null) {
   const liveRoom = watch.rooms.get(roomId);
+  const hidden = watch.roomState.mystery.hiddenFor(roomId, actor, { room: liveRoom });
+  const currentHidden = hidden && watch.roomState.mystery.currentUnrevealed(roomId);
   const bookmark = watch.roomState.store.get(roomId)?.bookmark;
   let history = [];
   try {
     const queue = repositories(watch.roomState.store.db).queue;
-    history = items ? (items.length ? queue.libraryProgress(roomId, items) : []) : queue.listProgress(roomId);
+    history = items
+      ? items.length
+        ? queue.libraryProgress(roomId, items, hidden)
+        : []
+      : queue.listProgress(roomId, hidden);
   } catch {}
   return {
-    current: liveRoom?.media && {
-      mediaId: liveRoom.media.id,
-      serverId: liveRoom.media.roomServerId || liveRoom.media.serverId,
-      duration: liveRoom.media.duration,
-      position: watch.position(liveRoom),
-    },
-    bookmark: bookmark && {
-      mediaId: bookmark.mediaId,
-      serverId: bookmark.serverId,
-      duration: bookmark.duration,
-      position: bookmark.position,
-    },
+    current: !currentHidden &&
+      liveRoom?.media && {
+        mediaId: liveRoom.media.id,
+        serverId: liveRoom.media.roomServerId || liveRoom.media.serverId,
+        duration: liveRoom.media.duration,
+        position: watch.position(liveRoom),
+      },
+    bookmark: !currentHidden &&
+      bookmark && {
+        mediaId: bookmark.mediaId,
+        serverId: bookmark.serverId,
+        duration: bookmark.duration,
+        position: bookmark.position,
+      },
     history,
   };
 }
 
-function applyRoomProgress(watch, roomId, items = []) {
+function applyRoomProgress(watch, roomId, actor, items = []) {
   if (!roomId || !items.length) return;
-  const progress = libraryProgress(roomProgress(watch, roomId));
+  const progress = libraryProgress(roomProgress(watch, roomId, actor));
   for (const item of items) {
     if (!item) continue;
     const position = progress(item);
@@ -57,11 +68,12 @@ function applyRoomProgress(watch, roomId, items = []) {
   }
 }
 
-function roomLibraryContinue(watch, roomId, scopeFor) {
+function roomLibraryContinue(watch, roomId, actor, scopeFor) {
   if (!roomId) return [];
   let history = [];
   try {
-    history = repositories(watch.roomState.store.db).queue.libraryContinue(roomId);
+    const hidden = watch.roomState.mystery.hiddenFor(roomId, actor, { room: watch.rooms.get(roomId) });
+    history = repositories(watch.roomState.store.db).queue.libraryContinue(roomId, hidden);
   } catch {
     /* A room without saved history has nothing to continue. */
   }
@@ -200,7 +212,7 @@ function watchOperations({
       const current = async () =>
         !context.signal?.aborted &&
         (!context.controlSocket || context.controlSocket.readyState === 1) &&
-        (await login(context))?.userId === auth.actor.userId;
+        sameLogin(await login(context), auth.actor);
       return await work(auth, current);
     } catch (error) {
       return refusal(error);
@@ -357,7 +369,7 @@ function watchOperations({
   const signedIn = (context, auth) => {
     const headers = { cookie: context.headers.cookie, authorization: context.headers.authorization };
     const authenticated = async () =>
-      (await login({ headers: context.controlSocket?.watchHeaders || headers }))?.userId === auth.actor.userId;
+      sameLogin(await login({ headers: context.controlSocket?.watchHeaders || headers }), auth.actor);
     const alive = async () =>
       (!context.controlSocket || context.controlSocket.readyState === 1) && (await authenticated());
     return { authenticated, alive };
@@ -501,12 +513,7 @@ function watchOperations({
       const journal = watch.journal(room);
       if (journal) {
         const visible = entry => !entry.audience || hub.authorize(auth.actor, room, entry.audience).ok;
-        const hidden = watch.roomState.mystery.hiddenFor(room.roomId, auth.actor, { room });
-        const audienceKey = [
-          hub.authorize(auth.actor, room, 'kickParticipants').ok ? 1 : 0,
-          hub.authorize(auth.actor, room, 'roomSettings').ok ? 1 : 0,
-          hidden ? 1 : 0,
-        ].join(':');
+        const { key: audienceKey, hidden } = journalAudience(watch, hub, room, auth.actor);
         const reset =
           wantJournal.full || wantJournal.journalId !== journal.journalId || wantJournal.audienceKey !== audienceKey;
         const delta = journal.changesSince(reset ? undefined : wantJournal.sinceSeq || 0);
@@ -780,7 +787,7 @@ function watchOperations({
     const eligible = async () =>
       !context.signal?.aborted &&
       (lobbyScope || (room && watch.rooms.get(room.roomId) === room && (await watch.canView(room, auth.actor)))) &&
-      (await login(context))?.userId === auth.actor.userId;
+      sameLogin(await login(context), auth.actor);
     if (!(await eligible())) return result(403, { error: 'Library access requires room access' });
     if (op === 'library.room') {
       if (!room || !args.room) return result(400, { error: 'Select a room' });
@@ -800,10 +807,10 @@ function watchOperations({
         )
       )
         return result(400, { error: 'Select up to 32 media items' });
-      const progress = roomProgress(watch, targetRoomId, items);
+      const progress = roomProgress(watch, targetRoomId, auth.actor, items);
       const roomItems =
         args.includeContinue === true
-          ? await roomLibraryContinue(watch, targetRoomId, serverId => scopedMedia(auth.actor, serverId))
+          ? await roomLibraryContinue(watch, targetRoomId, auth.actor, serverId => scopedMedia(auth.actor, serverId))
           : undefined;
       if (!(await eligible())) return result(403, { error: 'Library access was revoked' });
       return result(200, { progress, roomItems });
@@ -888,7 +895,7 @@ function watchOperations({
           );
           if (data.item.canPromote) data.item.promoteRoomId = room.roomId;
         }
-        applyRoomProgress(watch, args.room, [data.item]);
+        applyRoomProgress(watch, args.room, auth.actor, [data.item]);
       }
     } else if (op === 'library.filters') data = await provider.filters(text(args.section));
     else if (op === 'library.resolve') {
@@ -899,12 +906,12 @@ function watchOperations({
       data = await provider.resolveUrl(url);
       const items = [data?.item, ...(data?.items || [])].filter(Boolean);
       await stamp(items);
-      if (items.length) applyRoomProgress(watch, args.room, items);
+      if (items.length) applyRoomProgress(watch, args.room, auth.actor, items);
     } else if (op === 'library.shelves') {
       data = await watch.providers.shelves(auth.actor, scopedMedia);
       // Recently added shows the room's progress as other library tiles do; Continue watching stays the viewer's own.
-      if (data.recentlyAdded.length) applyRoomProgress(watch, args.room, data.recentlyAdded);
-      data.roomContinue = await roomLibraryContinue(watch, text(args.room), serverId =>
+      if (data.recentlyAdded.length) applyRoomProgress(watch, args.room, auth.actor, data.recentlyAdded);
+      data.roomContinue = await roomLibraryContinue(watch, text(args.room), auth.actor, serverId =>
         scopedMedia(auth.actor, serverId),
       );
     } else {
@@ -923,7 +930,7 @@ function watchOperations({
         await stamp(data.items);
       }
       data.testVideo = !!watch.demoMedia;
-      if (data.items?.length) applyRoomProgress(watch, args.room, data.items);
+      if (data.items?.length) applyRoomProgress(watch, args.room, auth.actor, data.items);
     }
     if (data.items?.some(item => item.uploadScope === 'room')) {
       const checked = await Promise.all(

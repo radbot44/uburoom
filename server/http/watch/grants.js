@@ -1,6 +1,7 @@
 'use strict';
 const { randomBytes } = require('node:crypto');
 const { COOKIES } = require('../sessions');
+const { sameLogin } = require('./identity');
 
 /** Short-lived media grants: a viewer's right to read one media selection of one room. */
 function mediaGrants({ watch, cookies, login }) {
@@ -105,7 +106,7 @@ function mediaGrants({ watch, cookies, login }) {
       abort: new AbortController(),
       alive: async () => {
         const liveHeaders = room.viewers.get(viewerId)?.watchSocket?.watchHeaders || grant.headers;
-        return (await login({ headers: liveHeaders }))?.userId === auth.actor.userId;
+        return sameLogin(await login({ headers: liveHeaders }), auth.actor);
       },
     };
     grants.set(id, grant);

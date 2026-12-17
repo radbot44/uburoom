@@ -1106,6 +1106,48 @@ function describeWasmSuite() {
   });
 
   test(
+    'a source swap never waits on a read of the old source, and only the newest source opens',
+    { timeout: 30000 },
+    async t => {
+      const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
+      const presented = [];
+      let eng,
+        swapped = false;
+      await new Promise((resolve, reject) => {
+        eng = createWorkerEngine(msg => {
+          if (msg.type === 'read') {
+            if (!swapped) {
+              // The page drops replies for a source it has left: this read is never answered.
+              swapped = true;
+              setImmediate(() => {
+                for (const gen of [2, 3])
+                  eng.onMessage({
+                    type: 'setSource',
+                    fileSize: buf.length,
+                    aheadSeconds: 5,
+                    seekGen: gen,
+                    audioGen: gen,
+                    subGen: gen,
+                  });
+              });
+              return;
+            }
+            const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
+            setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+          } else if (msg.type === 'framePresented') {
+            presented.push(msg.seekGen);
+            resolve();
+          } else if (msg.type === 'error')
+            reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
+        }, createMockWebCodecs());
+        t.after(() => eng.cleanup());
+        eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
+      });
+      assert.deepEqual(presented, [3]);
+    },
+  );
+
+  test(
     'a seek during slow read-ahead runs promptly instead of waiting for the buffer to fill',
     { timeout: 60000 },
     async t => {

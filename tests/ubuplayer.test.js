@@ -1505,6 +1505,84 @@ test('direct swarm reduces origin upload across 4 peers, survives origin departu
     link.peerA.close();
     link.peerB.close();
   }
+
+  // --- E. A queued file larger than the cache: preloading starts by itself, fills the cache and stops ---
+  const bigOrigin = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null }),
+    roomId: 'room-3',
+    localPeerId: 'origin',
+  });
+  bigOrigin.registerOriginShare({
+    fileId: 'big',
+    shareId: 'share-big',
+    file: movieBlob,
+    signer,
+    originPeerId: 'origin',
+  });
+  const small = createDirectSwarmManager({
+    cache: createDirectCache({ diskStore: null, maxMemoryBytes: SWARM_PIECE_BYTES * 8 }),
+    roomId: 'room-3',
+    localPeerId: 'small',
+    contributeEnabled: true,
+  });
+  small.registerShare({
+    fileId: 'big',
+    shareId: 'share-big',
+    originPeerId: 'origin',
+    originKey: signer.originKey,
+    originOnline: true,
+    size: payload.byteLength,
+  });
+  small.setQueueOrder(['big']);
+  const bigLink = createConnectedPeerPair({
+    onControlA: m => bigOrigin.handlePeerControl('small', m),
+    onControlB: m => small.handlePeerControl('origin', m),
+  });
+  bigOrigin.attachPeer('small', bigLink.peerA);
+  small.attachPeer('origin', bigLink.peerB);
+  await waitUntil(() => small.getFileStats('big').cachedBytes >= SWARM_PIECE_BYTES * 5);
+  await new Promise(r => setTimeout(r, 200));
+  assert.ok(
+    bigLink.peerA.getStats().bytesSent <= SWARM_PIECE_BYTES * 8,
+    'nothing already cached is evicted to preload more',
+  );
+  // As the active file it still plays through to the end, displacing what is behind.
+  small.setActiveFile('big');
+  for (let b = 0; b < pieceCount; b++)
+    assert.deepEqual(
+      await small.getReader('big').read(SWARM_PIECE_BYTES * b, SWARM_PIECE_BYTES * (b + 1)),
+      payload.subarray(SWARM_PIECE_BYTES * b, SWARM_PIECE_BYTES * (b + 1)),
+    );
+  await new Promise(r => setTimeout(r, 200));
+  assert.ok(bigLink.peerA.getStats().bytesSent <= payload.byteLength * 2, 'playback does not refetch in a loop');
+
+  // --- F. Stopping uploads answers every queued request, so none waits for its timeout ---
+  let releaseRead;
+  const gate = new Promise(resolve => (releaseRead = resolve));
+  const queueLink = createConnectedPeerPair({});
+  const slowShare = {
+    size: payload.byteLength,
+    readRange: async (a, b) => (await gate, payload.slice(a, b)),
+    getHashPage: async () => null,
+  };
+  queueLink.peerA.setShares(new Map([['slow', slowShare]]));
+  const first = queueLink.peerB.getRange('slow', 0, SWARM_PIECE_BYTES).catch(error => error);
+  const queued = [
+    queueLink.peerB.getRange('slow', 0, SWARM_PIECE_BYTES),
+    queueLink.peerB.getHashPage('slow', 0),
+    queueLink.peerB.getMeta('slow'),
+  ].map(request => request.then(() => 'answered').catch(error => error.code));
+  await new Promise(r => setTimeout(r, 25));
+  queueLink.peerA.cancelQueuedUploads('slow');
+  assert.deepEqual(await Promise.all(queued), ['revoked', 'revoked', 'revoked']);
+  releaseRead();
+  await first;
+  for (const link of [bigLink, queueLink]) {
+    link.peerA.close();
+    link.peerB.close();
+  }
+  await bigOrigin.close();
+  await small.close();
   await origB.close();
   await peerX.close();
   await peerY.close();
@@ -3169,8 +3247,14 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
   const swap = player.setSource({ reader: reader() }, {});
   await until(() => releaseProbe);
   player.seek(7);
+  player.handleWorkerMessage({ type: 'read', id: 1, start: 0, end: 8 });
   releaseProbe();
   await swap;
+  assert.equal(
+    posted.some(m => m.type === 'readResult'),
+    false,
+    'the new file never answers a read of the old one',
+  );
   const next = posted.find(m => m.type === 'setSource');
   assert.equal(posted.filter(m => m.type === 'seek').length, 0, 'the old source is not seeked');
   assert.equal(next.seekGen, player.seekGen);

@@ -459,6 +459,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   const rafDeltas = [];
   let displayFrameSec = 1 / 60;
   let opChain = Promise.resolve();
+  // Source changes received but not yet started: each waits in opChain behind work on the old source.
+  let pendingSwitches = 0;
   const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
   const VideoDecoderCtor = runtimeOptions.VideoDecoder ?? globalThis.VideoDecoder;
@@ -477,6 +479,14 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   // Operations queued behind the one running; the read-ahead loop gives way to them (see pumpLoop).
   let waitingOps = 0;
+  /** Work on the old source is abandoned: its reads fail at once and its errors are not the player's. */
+  const abandoned = () => closed || pendingSwitches > 0;
+
+  function rejectPendingReads(message) {
+    for (const pending of pendingReads.values()) pending.reject(new Error(message));
+    pendingReads.clear();
+  }
+
   function enqueue(fn) {
     waitingOps++;
     const run = () => {
@@ -509,6 +519,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   function requestBlock(blockIndex) {
     if (closed) return Promise.reject(new Error('Worker closed'));
+    if (pendingSwitches > 0) return Promise.reject(new Error('Source changed'));
     if (inflightBlocks.has(blockIndex)) return inflightBlocks.get(blockIndex);
     const start = blockIndex * BLOCK_SIZE;
     const end = Math.min(fileSize, start + BLOCK_SIZE);
@@ -2067,7 +2078,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           await new Promise(resolve => setTimeout(resolve, 0));
         }
       } catch (err) {
-        if (!closed) {
+        if (!abandoned()) {
           postMessageFn({
             type: 'error',
             kind: err?.kind || 'demux-failed',
@@ -2090,8 +2101,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     blockReadHandlers.delete(vDevName);
     blockReadHandlers.delete(aDevName);
     blockReadHandlers.delete(sDevName);
-    for (const pending of pendingReads.values()) pending.reject(new Error('Source changed'));
-    pendingReads.clear();
+    rejectPendingReads('Source changed');
     inflightBlocks.clear();
     blockCache.clear();
     seenAssEvents.clear();
@@ -2110,6 +2120,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     audioEof = false;
     subEof = false;
     vStream = null;
+    // Dolby Vision metadata carries over between frames, never between sources.
+    latestRpu = null;
+    doviRpuCtx = createDoviRpuContext();
     activeAudioStream = null;
     activeSubStream = null;
     audioStreams = [];
@@ -2143,8 +2156,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   async function closeEngine() {
     closed = true;
     // Wake Asyncify before waiting for the owner of the native contexts to unwind.
-    for (const pending of pendingReads.values()) pending.reject(new Error('Worker closed'));
-    pendingReads.clear();
+    rejectPendingReads('Worker closed');
     await opChain.catch(() => {});
     await resetMediaSource();
     renderer?.destroy?.();
@@ -2258,7 +2270,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         try {
           await init(msg);
         } catch (err) {
-          if (!closed) {
+          if (!abandoned()) {
             postMessageFn({
               type: 'error',
               kind: err?.kind || 'init-failed',
@@ -2276,12 +2288,21 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       // Frame counts are per source: stale counts would hide a new source that decodes no video.
       totalVideoFrames = 0;
       droppedVideoFrames = 0;
+      // The page no longer answers reads for the old source, so whatever waits on one must fail now
+      // or the change would wait behind it forever.
+      pendingSwitches++;
+      rejectPendingReads('Source changed');
       void enqueue(async () => {
         try {
-          await resetMediaSource();
-          if (!closed) await init(msg);
+          try {
+            await resetMediaSource();
+          } finally {
+            pendingSwitches--;
+          }
+          // A newer change already waiting opens its own source instead.
+          if (!abandoned()) await init(msg);
         } catch (err) {
-          if (!closed) {
+          if (!abandoned()) {
             postMessageFn({
               type: 'error',
               seekGen: msg.seekGen,
@@ -2300,7 +2321,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         try {
           await activate(msg);
         } catch (err) {
-          if (!closed) {
+          if (!abandoned()) {
             postMessageFn({
               type: 'error',
               kind: err?.kind || 'init-failed',
@@ -2333,7 +2354,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           await performSeek(msg.time, msg.seekGen);
           postMessageFn({ type: 'seeked', seekGen: msg.seekGen, time: Math.max(0, Number(msg.time) || 0) });
         } catch (err) {
-          if (!closed) postMessageFn({ type: 'error', message: err?.message || 'Media seek failed.' });
+          if (!abandoned()) postMessageFn({ type: 'error', message: err?.message || 'Media seek failed.' });
         }
       }).then(() => pumpLoop());
       return;
@@ -2371,7 +2392,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             outputLayout: activeOutputLayout(),
           });
         } catch (err) {
-          if (!closed) postMessageFn({ type: 'error', message: err?.message || 'Audio track switch failed.' });
+          if (!abandoned()) postMessageFn({ type: 'error', message: err?.message || 'Audio track switch failed.' });
         }
       }).then(() => pumpLoop());
       return;
@@ -2434,7 +2455,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             outputLayout: activeOutputLayout(),
           });
         } catch (err) {
-          if (!closed) postMessageFn({ type: 'error', message: err?.message || 'Audio mode update failed.' });
+          if (!abandoned()) postMessageFn({ type: 'error', message: err?.message || 'Audio mode update failed.' });
         }
       }).then(() => pumpLoop());
       return;
@@ -2488,7 +2509,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       }).then(
         () => pumpLoop(),
         err => {
-          if (!closed)
+          if (!abandoned())
             postMessageFn({
               type: 'error',
               kind: 'subtitle-switch',

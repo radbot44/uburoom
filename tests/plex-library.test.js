@@ -33,6 +33,7 @@ const roomStateStub = {
   people: { enter() {} },
   claimHosts: async () => {},
   store: { get: () => undefined, db: { prepare: () => ({ all: () => [] }) } },
+  mystery: { hiddenFor: () => false },
 };
 
 test('library pagination and native search/sort/filter queries cover titles beyond the former 200-item cutoff', async t => {

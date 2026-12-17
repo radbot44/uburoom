@@ -1006,6 +1006,51 @@ test('room guests cannot authorize native clients, escape to former rooms or bro
   }
 });
 
+test('a signed-in guest entering another room leaves the first, where a removal still keeps them out', async t => {
+  const f = await fixture(t, { guests: { enabled: true, requireSignIn: true, maxPerRoom: 10, sessionHours: 1 } });
+  const host = f.browser(),
+    visitor = f.browser();
+  await host.discord();
+  await visitor.discord('guest');
+  const visitorId = (await visitor.request('/api/watch/me')).body.account.id;
+  const store = f.app.watch.roomState.store;
+  const rooms = [];
+  for (const name of ['First', 'Second']) {
+    const id = (await host.post('/api/watch/rooms', { name })).body.id;
+    const record = store.get(id);
+    rooms.push(await store.edit(id, record.creatorId, record.revision, { action: 'guests.allow', enabled: true }));
+    // The host stays in both, so neither closes when its guest leaves.
+    assert.equal((await host.request('/api/watch/rooms/' + id + '?viewer=' + randomUUID())).status, 200);
+  }
+  f.members.delete(f.provider.subjects.guest);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 301000);
+  const [first, second] = rooms;
+  const enter = room => visitor.request('/api/watch/invite', { action: 'join', code: room.inviteCode });
+  const visit = room => visitor.request('/api/watch/rooms/' + room.id + '?viewer=' + randomUUID());
+  const present = room =>
+    [...f.app.watch.rooms.get(room.id).viewers.values()].some(viewer => viewer.userId === visitorId);
+
+  assert.equal((await enter(first)).body.guest, true);
+  assert.equal((await visit(first)).status, 200);
+  assert.equal(present(first), true);
+  assert.equal((await enter(second)).body.guest, true);
+  assert.equal(present(first), false, 'their place in the first room ends');
+  assert.equal((await visit(first)).status, 403);
+  assert.equal((await visit(second)).status, 200);
+
+  // Removed from the second: the pass ends and the invite no longer works.
+  const hostActor = { userId: store.get(second.id).creatorId, name: 'Host' };
+  const removed = await f.app.hub.dispatch(hostActor, {
+    roomId: second.id,
+    action: 'room.kick',
+    args: { userId: visitorId },
+  });
+  assert.equal(removed.message, 'Guest removed.');
+  await visitor.discord('guest');
+  assert.equal((await enter(second)).status, 403);
+});
+
 test('same-account Activity handoff replaces a browser room-pass cookie with full admission', async t => {
   const f = await fixture(t, { guests: { enabled: true, requireSignIn: true, maxPerRoom: 10, sessionHours: 1 } });
   const host = f.browser(),

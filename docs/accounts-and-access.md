@@ -182,6 +182,7 @@ Every room has exactly one active invite code: two six-letter ubumfa words separ
 - Someone the server already admits who uses the invite enters the room. If the room is private, they are added to its invited list (`watch_room_invites`) and retain access until revoked. A reroll revokes nobody.
 - **Allow guests** is configured per room, defaulting on for new rooms when `guests.default_allow` is true (default true). Turning it on or off requires `guests.enabled`, the `guests.issuers` tier, and hosting the room (Admin mode always counts). While enabled, the invite admits people the server would not otherwise admit: unverified guests with a typed name, or signed-in visitors from outside, up to `guests.max_per_room`. Guest access lasts `guests.session_hours` and is bound to the browser session (`login.guestRoom`), never to a room role. Turning it off prevents new guests; current guests remain.
 - **Explicit revocations and blocks:**
+  - A browser holds one room's guest pass at a time. Entering another room as a guest ends the first pass and disconnects its viewers.
   - Kicking a guest terminates their guest session immediately (`endGuestSessions`) and blocks both their account and browser marker (`__Host-uburoom_device`) from the invite via `watch_room_invite_blocks`.
   - Kicking an invited member of a private room revokes their invite (`DELETE FROM watch_room_invites`) and blocks their account in `watch_room_invite_blocks`.
   - Revoking via Room settings → Viewers applies the same revocation and block for an offline user.

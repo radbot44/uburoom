@@ -97,6 +97,16 @@ class RoomMystery {
       ]),
     };
   }
+  /** Whether the room's current occurrence, playing or saved, has yet to start. */
+  currentUnrevealed(roomId) {
+    const current = this.rooms.queue.current(roomId);
+    return !!current && !current.revealedAt;
+  }
+  /** Changes whenever a reveal changes what someone who sees the lineup hidden may read. */
+  revealStamp(roomId) {
+    const current = this.rooms.queue.current(roomId);
+    return current ? `${current.id}/${current.revealedAt ? 1 : 0}` : 'none';
+  }
   /** Whether the live room's video is the queue's current occurrence, still hidden. */
   currentHidden(room) {
     const current = this.rooms.queue.current(room.roomId);
@@ -126,17 +136,22 @@ class RoomMystery {
     }
     if (view.ending) {
       const { completed, next } = view.ending;
-      // A continuation offer is not part of the lineup; the queue's next title is.
+      const completedHidden = !!completed && !this.revealedEntry(room.roomId, completed.entryId);
+      // A continuation offer is not part of the lineup; the queue's next title is. But the next
+      // episode of a title still hidden names its show, so that offer waits for the reveal.
+      const offerHidden = completedHidden && next?.source === 'offer';
       masked.ending = {
         ...view.ending,
-        completed:
-          completed && !this.revealedEntry(room.roomId, completed.entryId)
-            ? { hidden: true, title: MYSTERY_TITLE, subtitle: '', outcome: completed.outcome }
-            : completed,
+        ...(offerHidden ? { state: 'finished' } : {}),
+        completed: completedHidden
+          ? { hidden: true, title: MYSTERY_TITLE, subtitle: '', outcome: completed.outcome }
+          : completed,
         next:
           next?.source === 'queue'
             ? { hidden: true, source: 'queue', title: MYSTERY_TITLE, subtitle: '', uploadState: next.uploadState }
-            : next,
+            : offerHidden
+              ? null
+              : next,
       };
     }
     if (view.autoplay?.countdown)
@@ -177,6 +192,11 @@ class RoomMystery {
   lobbyTitle(room, actor, title) {
     if (!title || !this.hiddenFor(room.roomId, actor, { room })) return title;
     return this.currentHidden(room) ? MYSTERY_TITLE : title;
+  }
+  /** The title a lobby card shows for a room that is not open, from its saved place. */
+  savedTitle(record, actor) {
+    const title = record.bookmark?.title || '';
+    return title && this.currentUnrevealed(record.id) && this.hiddenFor(record.id, actor) ? MYSTERY_TITLE : title;
   }
   /**
    * After every room change: once the current occurrence's accepted start has passed, it is

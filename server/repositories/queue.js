@@ -138,14 +138,14 @@ class QueueRepo {
       "SELECT roomId FROM watch_queue_entries WHERE state='history' GROUP BY roomId HAVING COUNT(*)>?",
     );
     this.statements.listProgress = db.prepare(
-      "SELECT serverId, mediaId, position, duration, outcome FROM watch_queue_entries WHERE roomId = ? AND state IN ('current', 'history') ORDER BY updatedAt ASC",
+      "SELECT serverId, mediaId, position, duration, outcome FROM watch_queue_entries WHERE roomId = ? AND (? = 0 OR revealedAt IS NOT NULL) AND state IN ('current', 'history') ORDER BY updatedAt ASC",
     );
     this.statements.libraryProgress = db.prepare(`
       SELECT serverId, mediaId, position, duration, outcome FROM (
         SELECT serverId, mediaId, position, duration, outcome,
                row_number() OVER (PARTITION BY serverId, mediaId ORDER BY updatedAt DESC, rowid DESC) AS latest
         FROM watch_queue_entries
-        WHERE roomId = ? AND state IN ('current', 'history') AND (serverId, mediaId) IN
+        WHERE roomId = ? AND (? = 0 OR revealedAt IS NOT NULL) AND state IN ('current', 'history') AND (serverId, mediaId) IN
           (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
       ) WHERE latest = 1
     `);
@@ -153,7 +153,7 @@ class QueueRepo {
       SELECT serverId, mediaId, position, duration, outcome FROM (
         SELECT serverId, mediaId, position, duration, outcome, endedAt, rowid AS occurrence,
                row_number() OVER (PARTITION BY serverId, mediaId ORDER BY endedAt DESC, rowid DESC) AS latest
-        FROM watch_queue_entries WHERE roomId = ? AND state = 'history'
+        FROM watch_queue_entries WHERE roomId = ? AND (? = 0 OR revealedAt IS NOT NULL) AND state = 'history'
       ) WHERE latest = 1 AND outcome IS NOT 'completed' AND position >= 10
         AND (duration = 0 OR position <= duration * 0.92)
       ORDER BY endedAt DESC, occurrence DESC LIMIT 10
@@ -279,14 +279,15 @@ class QueueRepo {
   listOverHistoryLimit(...values) {
     return this.statements.listOverHistoryLimit.all(...values);
   }
-  listProgress(...values) {
-    return this.statements.listProgress.all(...values);
+  // `revealedOnly` leaves out occurrences a Mystery lineup still hides from the asker.
+  listProgress(roomId, revealedOnly = false) {
+    return this.statements.listProgress.all(roomId, Number(revealedOnly));
   }
-  libraryProgress(roomId, items) {
-    return this.statements.libraryProgress.all(roomId, JSON.stringify(items));
+  libraryProgress(roomId, items, revealedOnly = false) {
+    return this.statements.libraryProgress.all(roomId, Number(revealedOnly), JSON.stringify(items));
   }
-  libraryContinue(roomId) {
-    return this.statements.libraryContinue.all(roomId);
+  libraryContinue(roomId, revealedOnly = false) {
+    return this.statements.libraryContinue.all(roomId, Number(revealedOnly));
   }
 }
 module.exports = { QueueRepo };

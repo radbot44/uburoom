@@ -1302,7 +1302,7 @@ export function createDirectPeer({
         const queued = senderQueue[i];
         if (!shareId || queued.s === shareId) {
           senderQueue.splice(i, 1);
-          if (queued.t === 'get') sendJson({ t: 'err', id: queued.id, code: shareId ? 'revoked' : 'choked' });
+          sendJson({ t: 'err', id: queued.id, code: shareId ? 'revoked' : 'choked' });
         }
       }
       uploadLimiter?.wakeAll?.();

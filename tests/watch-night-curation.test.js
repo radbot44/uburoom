@@ -150,6 +150,47 @@ test('a Mystery lineup hides titles from everyone but its curators until each oc
   assert.equal(f.view(f.viewer).queueSummary.next.title, 'Movie 103');
 });
 
+test('hidden titles stay out of library progress, saved-room cards and continuation offers until their reveal', async t => {
+  const f = await fixture(t);
+  const { mystery, queue, store } = f.watch.roomState;
+  const { repositories } = require('../server/repositories');
+  const { journalAudience } = require('../server/room/journal-audience');
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  await f.setRoomMystery(true);
+  const current = queue.current(f.roomId);
+  const progress = repositories(store.db).queue;
+  const pair = [[current.serverId, '101']];
+  assert.equal(progress.libraryProgress(f.roomId, pair, true).length, 0);
+  assert.equal(progress.listProgress(f.roomId, true).length, 0);
+  assert.equal(progress.libraryProgress(f.roomId, pair).length, 1, 'curators read it as usual');
+
+  const saved = { ...store.get(f.roomId), bookmark: { title: 'Movie 101', mediaId: '101' } };
+  assert.equal(mystery.savedTitle(saved, f.viewer), MYSTERY_TITLE);
+  assert.equal(mystery.savedTitle(saved, f.host), 'Movie 101');
+
+  // The next episode of a title nobody has seen start would name its show.
+  const room = f.watch.rooms.get(f.roomId);
+  const ending = {
+    state: 'offer',
+    completed: { entryId: current.id, title: 'Movie 101' },
+    next: { source: 'offer', mediaId: '102', title: 'Movie 102' },
+  };
+  const masked = () => mystery.view(room, { ending }).ending;
+  assert.equal(masked().next, null);
+  assert.equal(masked().state, 'finished');
+
+  // The reveal opens all of it, and gives the viewer a fresh copy of the journal.
+  const audience = actor => journalAudience(f.watch, f.hub, room, actor).key;
+  const before = [audience(f.viewer), audience(f.host)];
+  mystery.repo.reveal(current.id, f.clock.now());
+  assert.notEqual(audience(f.viewer), before[0]);
+  assert.equal(audience(f.host), before[1]);
+  assert.equal(progress.libraryProgress(f.roomId, pair, true).length, 1);
+  assert.equal(mystery.savedTitle(saved, f.viewer), 'Movie 101');
+  assert.equal(masked().next.title, 'Movie 102');
+  assert.equal(masked().state, 'offer');
+});
+
 test('a night’s Mystery applies to the live room opened for it, and only its own context', async t => {
   const f = await fixture(t);
   const { mystery, store } = f.watch.roomState;

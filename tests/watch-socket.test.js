@@ -1144,6 +1144,22 @@ test('joining returns existing activity as the initial journal lane', tls, async
   assert.equal(joined.value.journal.roomId, roomId);
   assert.equal(joined.value.journal.full, true);
   assert.ok(joined.value.journal.entries.some(entry => entry.data?.text === 'Already in the journal'));
+
+  // After that, room changes send only what is new in the journal.
+  const journals = () => guest.events.filter(message => message.type === 'journal');
+  const live = f.app.watch.rooms.get(roomId);
+  for (let i = 0; i < 2; i++) {
+    const rooms = guest.events.filter(message => message.type === 'room').length;
+    live.revision++;
+    f.app.watch.changed(live);
+    while (guest.events.filter(message => message.type === 'room').length === rooms)
+      await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(
+    journals().filter(message => message.full),
+    [],
+    'an unchanged audience never gets the whole journal again',
+  );
 });
 
 test('a socket switching rooms or viewer IDs detaches its superseded viewer immediately', tls, async t => {

@@ -7,6 +7,8 @@
 export const DIRECT_BLOCK_BYTES = 256 * 1024;
 const DEFAULT_MAX_MEMORY_BYTES = 48 * 1024 * 1024;
 const DEFAULT_MAX_DISK_BYTES = 512 * 1024 * 1024;
+// Blocks this close to the playhead are the last evicted.
+const PROTECTED_WINDOW_BYTES = 4 * 1024 * 1024;
 const MIN_DISK_BYTES = 64 * 1024 * 1024;
 const MAX_AUTO_DISK_BYTES = 1536 * 1024 * 1024;
 const DEFAULT_STALE_MS = 10 * 60 * 1000;
@@ -273,7 +275,7 @@ export function createDirectCache(options = {}) {
     const headerBlocks = Math.ceil((1024 * 1024) / blockSize);
     if (blockIdx < headerBlocks) return true;
     if (entry.anchorBlock >= 0) {
-      const windowBlocks = Math.ceil((4 * 1024 * 1024) / blockSize);
+      const windowBlocks = Math.ceil(PROTECTED_WINDOW_BYTES / blockSize);
       if (Math.abs(blockIdx - entry.anchorBlock) <= windowBlocks) return true;
     }
     return false;
@@ -615,6 +617,15 @@ export function createDirectCache(options = {}) {
         }
         // In RAM-only mode, leave headroom for active playback demand reads.
         return ramBytes + extraBytes <= Math.floor(maxMemoryBytes * 0.8);
+      },
+      /**
+       * Whether fetching this block early may displace cached blocks: only just ahead of the playhead,
+       * where eviction protects it, and only when the cache holds that window several times over.
+       */
+      canDisplaceFor(blockIdx) {
+        if (closed || blockIdx < entry.anchorBlock || !isProtectedBlock(entry, blockIdx)) return false;
+        const budget = !diskDisabled && maxDiskBytes > 0 ? maxDiskBytes : maxMemoryBytes;
+        return budget >= PROTECTED_WINDOW_BYTES * 4;
       },
     };
   }

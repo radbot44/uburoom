@@ -206,7 +206,13 @@ export async function runDownload(opts) {
   async function resetToZero() {
     offset = 0;
     await writer.truncate(0);
+    // Saved now, so an interruption cannot bring the old copy's bytes back under the new one.
+    if (writer.flush) await writer.flush();
+    emit({ bytesDownloaded: 0 });
   }
+
+  // A folder write is only saved when its file closes, so a closed tab can leave less than was recorded.
+  if (offset > 0) offset = Math.min(offset, await writer.size());
 
   /** Stream a fetch response body into `writer` starting at `startPos`. */
   async function streamBody(response, startPos, progressBase) {

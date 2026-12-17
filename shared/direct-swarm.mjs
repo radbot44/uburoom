@@ -1111,14 +1111,15 @@ export function createDirectSwarmManager({
     return false;
   }
 
-  function pickPieceForContributor(entry, peerRec, contributorList) {
+  function pickPieceForContributor(entry, peerRec, contributorList, fits) {
     const ps = peerRec.remoteShares.get(entry.shareId);
     if (!ps || ps.banned || !ps.uploading) return -1;
     const total = entry.pieceCount;
     const anchor = Math.max(0, Math.min(total - 1, entry.anchorBlock));
     const nearEnd = Math.min(total - 1, anchor + PLAYHEAD_NEAR_BLOCKS);
     const hasPiece = idx => ps.all || ps.bitfield.has(idx);
-    const eligible = idx => !entry.verifiedBits.has(idx) && !entry.inflightBlocks.has(idx) && hasPiece(idx);
+    const eligible = idx =>
+      !entry.verifiedBits.has(idx) && !entry.inflightBlocks.has(idx) && hasPiece(idx) && fits(idx);
 
     // 1. Header [0..3]
     const headerEnd = Math.min(total - 1, 3);
@@ -1151,14 +1152,17 @@ export function createDirectSwarmManager({
     return bestIdx;
   }
 
-  function pickPieceForOrigin(entry, contributorList) {
+  function pickPieceForOrigin(entry, contributorList, fits) {
     const total = entry.pieceCount;
     const anchor = Math.max(0, Math.min(total - 1, entry.anchorBlock));
     const urgentEnd = Math.min(total - 1, anchor + PLAYHEAD_URGENT_BLOCKS);
     const nearEnd = Math.min(total - 1, anchor + PLAYHEAD_NEAR_BLOCKS);
     const { myRank, stride } = computeContributorStride(entry);
     const isOriginOnly = b =>
-      !entry.verifiedBits.has(b) && !entry.inflightBlocks.has(b) && !hasAnyContributorPiece(entry, contributorList, b);
+      !entry.verifiedBits.has(b) &&
+      !entry.inflightBlocks.has(b) &&
+      !hasAnyContributorPiece(entry, contributorList, b) &&
+      fits(b);
 
     // 1. Header [0..3]: if stride === 1 or no contributors, grab sequentially;
     //    if multiple contributors exist, grab own stride slot first for instant diversity.
@@ -1228,9 +1232,17 @@ export function createDirectSwarmManager({
 
     if (!entry.metaVerified && !entry.metaPromise) {
       void ensureMeta(entry).catch(() => {});
-      return true;
+      // A verified swarm share is ready at once; any other pumps again when its metadata arrives.
+      if (!entry.metaVerified) return true;
     }
     if (!entry.cacheHandle || entry.pieceCount <= 0) return false;
+
+    // Reading ahead fills the cache but never churns it: evicting one block to fetch another would
+    // go round forever on a file larger than the cache. Only the active file's next few may displace.
+    const fitsNow = () => {
+      const spare = entry.cacheHandle.canAcceptMoreBackgroundBytes((totalEntryInflight(entry) + 1) * pieceSize);
+      return b => spare || (priority === 1 && entry.cacheHandle.canDisplaceFor(b));
+    };
 
     const now = performance.now();
     const contributorList = sources.filter(s => !s.isOrigin);
@@ -1245,7 +1257,7 @@ export function createDirectSwarmManager({
         c.peerRec.inflight < MAX_INFLIGHT_PER_PEER &&
         c.ps.backoffUntil <= now
       ) {
-        const pieceIdx = pickPieceForContributor(entry, c.peerRec, contributorList);
+        const pieceIdx = pickPieceForContributor(entry, c.peerRec, contributorList, fitsNow());
         if (pieceIdx < 0) break;
         const task = fetchPieceFromPeer(entry, pieceIdx, c.peerRec, priority);
         task.promise.catch(() => {});
@@ -1257,7 +1269,7 @@ export function createDirectSwarmManager({
     if (originSource && (!originSource.ps || originSource.ps.backoffUntil <= now)) {
       const originMaxInflight = contributorList.length >= 2 ? 1 : MAX_INFLIGHT_PER_PEER;
       while (totalEntryInflight(entry) < MAX_ENTRY_INFLIGHT && originSource.peerRec.inflight < originMaxInflight) {
-        const pieceIdx = pickPieceForOrigin(entry, contributorList);
+        const pieceIdx = pickPieceForOrigin(entry, contributorList, fitsNow());
         if (pieceIdx < 0) break;
         const task = fetchPieceFromPeer(entry, pieceIdx, originSource.peerRec, priority);
         task.promise.catch(() => {});

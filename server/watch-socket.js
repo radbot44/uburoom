@@ -11,6 +11,7 @@ const {
   sampleSyncSpread,
   createSubscriptionBroker,
 } = require('../shared/sync');
+const { journalAudience } = require('./room/journal-audience');
 const { PROTOCOL_VERSION, RESYNC_MS, CALLS, clientMessageError, lanesAgree } = require('../shared/wire-protocol.mjs');
 
 /** A client may send this many messages a second on average... */
@@ -272,12 +273,7 @@ function watchSockets({
       stamp = viewer ? watch.viewerStamp(room, viewer) : undefined;
     const journal = room && watch.journal ? watch.journal(room) : undefined;
     const audienceKey =
-      room && viewer && hub?.authorize
-        ? [
-            hub.authorize(viewer.actor, room, 'kickParticipants').ok ? 1 : 0,
-            hub.authorize(viewer.actor, room, 'roomSettings').ok ? 1 : 0,
-          ].join(':')
-        : undefined;
+      journal && viewer && hub?.authorize ? journalAudience(watch, hub, room, viewer.actor).key : undefined;
     const journalRefresh = subscription.journalRefresh || 0;
     const journalReset =
       !!journal &&
