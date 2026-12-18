@@ -538,15 +538,15 @@ class LocalMedia {
     return url;
   }
   // The file a resource names, found through the index: `/file/<token>` is the video,
-  // `/sub/<token>/<n>/<part>` one part of its n-th sidecar subtitle.
+  // `/sub/<token>/<track>/<part>` one part of the selected sidecar subtitle.
   async locate(resource) {
     const parts = this.url(resource).pathname.split('/').slice(1);
     const entry = this.index.get(parts[1]) || (await this.index.refresh(), this.index.get(parts[1]));
     if (!entry) throw failure('Local media unavailable', 404);
     if (parts[0] === 'file' && parts.length === 2)
       return { file: entry.path, type: TYPES[path.extname(entry.path).toLowerCase()] };
-    if (parts[0] === 'sub' && parts.length === 4 && /^\d{1,2}$/.test(parts[2])) {
-      const sidecar = (await this.index.sidecars(entry))[Number(parts[2])];
+    if (parts[0] === 'sub' && parts.length === 4) {
+      const sidecar = (await this.index.sidecars(entry)).find(track => track.id === parts[2]);
       const file =
         parts[3] === 'index' ? sidecar?.index : ['data', 'text'].includes(parts[3]) ? sidecar?.file : undefined;
       if (file) return { file, text: parts[3] === 'text', type: 'application/octet-stream' };
@@ -628,11 +628,11 @@ class LocalMedia {
         channels: stream.channels,
       });
     }
-    for (const [number, sidecar] of (await this.index.sidecars(entry)).entries()) {
-      const base = `${ORIGIN}/sub/${entry.token}/${number}/`;
+    for (const sidecar of await this.index.sidecars(entry)) {
+      const base = `${ORIGIN}/sub/${entry.token}/${sidecar.id}/`;
       sources.push({
         kind: 'subtitles',
-        id: 'x' + number,
+        id: sidecar.id,
         codec: sidecar.codec,
         language: sidecar.language,
         label: [sidecar.language?.toUpperCase(), sidecar.forced && 'Forced', sidecar.sdh && 'SDH', 'External']

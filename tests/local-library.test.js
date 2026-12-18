@@ -84,6 +84,45 @@ test('a folder that cannot be read leaves the library its other folders', async 
   );
 });
 
+test('a selected sidecar and its resources follow the same file across folder rescans', async t => {
+  const films = folder(t, ['Film.mkv', 'Film.fr.srt']);
+  const english = path.join(films, 'Film.en.srt');
+  const german = path.join(films, 'Film.de.srt');
+  fs.writeFileSync(english, 'Hello');
+  const { LocalMedia } = require('../server/sources/folders/provider');
+  const local = new LocalMedia([{ id: 'film', name: 'Film', paths: [films] }], { pipeline: { av1: {} } });
+  t.after(() => local.close());
+  t.mock.method(local, 'probe', async () => ({ video: {}, streams: [], duration: 60 }));
+  const id = token('film', 'Film.mkv');
+  const source = async subtitleId =>
+    (await local.source(id, undefined, { subtitleId, subtitleIntent: { language: 'en' } })).media;
+  const selected = (await source()).selection.subtitle;
+  const { text, data } = selected.resources;
+  assert.equal(await (await local.request(text)).text(), 'Hello');
+
+  fs.writeFileSync(german, 'Hallo');
+  await local.index.refresh(true);
+  assert.equal(await (await local.request(text)).text(), 'Hello');
+  const afterInsert = await source(selected.id);
+  assert.equal(afterInsert.selection.subtitle.language, 'en');
+  assert.deepEqual(afterInsert.selection.subtitle.resources, selected.resources);
+  const added = afterInsert.tracks.subtitles.find(track => track.language === 'de');
+  assert.equal(await (await local.request(added.resources.text)).text(), 'Hallo');
+
+  fs.unlinkSync(german);
+  await local.index.refresh(true);
+  assert.equal((await source(selected.id)).selection.subtitle.language, 'en');
+  assert.equal(await (await local.request(data)).text(), 'Hello');
+  await assert.rejects(local.request(added.resources.text), { status: 404 });
+
+  // French is still available, but cannot take the place of the missing English file.
+  fs.unlinkSync(english);
+  await local.index.refresh(true);
+  await assert.rejects(local.request(text), { status: 404 });
+  await assert.rejects(local.request(data), { status: 404 });
+  await assert.rejects(source(selected.id), /track does not belong/);
+});
+
 test('Media Home lists folder libraries before scanning their files', async t => {
   const films = folder(t, ['Alien.1979.mkv']);
   const provider = localProvider({

@@ -432,6 +432,8 @@ class LocalIndex {
       const flags = new Set(tags.filter(tag => ['forced', 'sdh', 'cc', 'hi', 'default'].includes(tag)));
       const language = tags.find(tag => !flags.has(tag) && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/.test(tag));
       found.push({
+        // Bind the choice to this video's exact file names, including the VobSub pair, across rescans.
+        id: token(entry.token, JSON.stringify([name, index]), 'x'),
         codec,
         language,
         forced: flags.has('forced'),
