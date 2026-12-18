@@ -1681,9 +1681,9 @@ class BitBuilder {
 }
 
 test('native rate corrections round off a phase jump while preserving continuous channels and timing', async () => {
-  const { NativeRateJoin } = await import('../web/native-audio-worklet.js');
+  const { NativeAudioJoin } = await import('../web/native-audio-worklet.js');
   for (const sampleRate of [44100, 48000, 96000]) {
-    const join = new NativeRateJoin(sampleRate);
+    const join = new NativeAudioJoin(sampleRate);
     const frames = 4096;
     const edge = 1024;
     const channels = [440, 9000, 550, 0, 220, 440];
@@ -1697,7 +1697,7 @@ test('native rate corrections round off a phase jump while preserving continuous
     );
     const output = channels.map(() => new Float32Array(frames));
     for (let start = 0; start < frames; start += 128) {
-      if (start === edge) join.rateChange();
+      if (start === edge) join.arm();
       const block = a => a.subarray(start, start + 128);
       join.process(input.map(block), output.map(block));
     }
@@ -1727,22 +1727,48 @@ test('native rate corrections round off a phase jump while preserving continuous
   }
 });
 
+test('native audio smooths abrupt volume changes while preserving the levels on both sides', async () => {
+  const { NativeAudioJoin } = await import('../web/native-audio-worklet.js');
+  for (const [from, to] of [
+    [0.3, 0.67],
+    [0.67, 0.3],
+  ]) {
+    const join = new NativeAudioJoin(48000);
+    const edge = 1024;
+    const input = Float32Array.from(
+      { length: 2048 },
+      (_, i) => (i < edge ? from : to) * 0.125 * Math.cos((2 * Math.PI * 440 * (i - edge)) / 48000),
+    );
+    const output = new Float32Array(input.length);
+    for (let i = 0; i < input.length; i += 128) {
+      if (i === edge) join.arm();
+      join.process([input.subarray(i, i + 128)], [output.subarray(i, i + 128)]);
+    }
+    const aligned = output.subarray(join.delay);
+    assert.ok(Math.abs(input[edge] - input[edge - 1]) > 0.04);
+    for (let i = 2; i < aligned.length; i++)
+      assert.ok(Math.abs(aligned[i] - 2 * aligned[i - 1] + aligned[i - 2]) < 0.005);
+    assert.deepEqual(aligned.subarray(0, edge - 96), input.subarray(0, edge - 96));
+    assert.deepEqual(aligned.subarray(edge + 96), input.subarray(edge + 96, aligned.length));
+  }
+});
+
 test('native audio passes sharp edits unchanged outside the correction window', async () => {
-  const { NativeRateJoin } = await import('../web/native-audio-worklet.js');
-  const join = new NativeRateJoin(48000);
+  const { NativeAudioJoin } = await import('../web/native-audio-worklet.js');
+  const join = new NativeAudioJoin(48000);
   const samples = new Float32Array(6000);
   samples.fill(0.3, 128, 511);
   samples.fill(-0.8, 5200, 5201);
   const output = new Float32Array(samples.length);
   join.process([samples.subarray(0, 768)], [output.subarray(0, 768)]);
-  join.rateChange();
+  join.arm();
   join.process([samples.subarray(768)], [output.subarray(768)]);
   assert.deepEqual(output.subarray(join.delay), samples.subarray(0, -join.delay));
 });
 
 test('native audio drains once and forgets removed channels when the layout changes', async () => {
-  const { NativeRateJoin } = await import('../web/native-audio-worklet.js');
-  const join = new NativeRateJoin(48000);
+  const { NativeAudioJoin } = await import('../web/native-audio-worklet.js');
+  const join = new NativeAudioJoin(48000);
   const render = (input, channels) => {
     const output = Array.from({ length: channels }, () => new Float32Array(128));
     join.process(input, output);

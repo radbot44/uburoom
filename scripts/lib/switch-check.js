@@ -241,6 +241,42 @@ const CASES = [
     expect: { format: 'hls', quality: QUALITY, language: 880, check: checkAudioMenu },
   },
   {
+    id: 'plex-volume-step',
+    setup: plex,
+    watchMs: 2300,
+    async act({ viewer }) {
+      await viewer.run(`(() => {
+        const slider = document.getElementById('player-volume');
+        if (state.state.volume !== 30 || video.muted || slider.disabled) throw Error('Expected unmuted 30% volume');
+        slider.value = 67;
+        slider.dispatchEvent(new Event('input'));
+        return true;
+      })()`);
+      await viewer.until(
+        'state.state.volume === 67 && !video.muted && Math.abs(video.volume - 0.67) < 0.001',
+        'volume step',
+      );
+    },
+    expect: {
+      format: 'hls',
+      quality: QUALITY,
+      language: 440,
+      check({ row }, run) {
+        const { blocks } = audioTimeline(run.audio);
+        const level = end => {
+          const samples = blocks.filter(b => b.t > end - 500 && b.t < end);
+          return samples.reduce((sum, b) => sum + b.level, 0) / samples.length;
+        };
+        // An unchanged, click-free signal must not pass by ignoring the slider.
+        const ratio = level(run.end) / level(run.mark);
+        row.volumeRatio = ratio;
+        const failed = ratio > 2 && ratio < 2.5 ? [] : ['volume-level'];
+        if (row.metrics.rateClicks > BAR.clicks) failed.push('rateClicks');
+        return failed;
+      },
+    },
+  },
+  {
     id: 'plex-command-feedback',
     async setup(context) {
       await plex(context);

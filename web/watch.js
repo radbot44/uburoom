@@ -201,10 +201,25 @@ deps.activePlayer = {
   playbackRate: () => currentAdapter().playbackRate(),
   setPlaybackRate(rate) {
     const adapter = currentAdapter();
-    if (adapter === videoAdapter && rate !== adapter.playbackRate()) deps.nativeRateChange?.();
+    if (adapter === videoAdapter && rate !== adapter.playbackRate()) deps.armNativeAudioJoin?.();
     adapter.setPlaybackRate(rate);
   },
-  setAudio: (volumeUnit, muted) => currentAdapter().setAudio(volumeUnit, muted),
+  setAudio(volumeUnit, muted) {
+    const adapter = currentAdapter();
+    const video = deps.video;
+    // Room updates reapply the same volume. Only a real, audible change needs
+    // the worklet's short smoothing window. Leave mute and unmute immediate.
+    if (
+      adapter === videoAdapter &&
+      !video.paused &&
+      !video.muted &&
+      !muted &&
+      Number.isFinite(volumeUnit) &&
+      Math.abs(video.volume - volumeUnit) > 0.0001
+    )
+      deps.armNativeAudioJoin?.();
+    adapter.setAudio(volumeUnit, muted);
+  },
   play: () => currentAdapter().play(),
   pause: () => currentAdapter().pause(),
   measureStart: () => currentAdapter().measureStart?.(),

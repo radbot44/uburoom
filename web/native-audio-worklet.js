@@ -1,6 +1,6 @@
 // @ts-check
-// Native pitch preservation can join two unrelated waveform phases when
-// entering or leaving a speed correction. Keep a little PCM on both sides
+// Native rate and volume changes can introduce abrupt phase or level
+// discontinuities. Keep a little PCM on both sides
 // so a single sharp join can be rounded without muting or retiming a track.
 const MASK = 511;
 
@@ -19,7 +19,7 @@ function isolatedJoin(samples, i) {
   return true;
 }
 
-export class NativeRateJoin {
+export class NativeAudioJoin {
   constructor(sampleRate) {
     this.rate = sampleRate;
     // A 1 ms Hann kernel. Blend back to the original samples on each side.
@@ -35,8 +35,8 @@ export class NativeRateJoin {
     this.tail = 0;
   }
 
-  rateChange() {
-    // Allow for queued audio between the rate write and the decoder splice.
+  arm() {
+    // Allow for queued audio between the element change and the audible splice.
     this.remaining = Math.ceil(this.rate * 0.075);
   }
 
@@ -83,12 +83,12 @@ export class NativeRateJoin {
 }
 
 if (typeof globalThis.registerProcessor === 'function') {
-  class NativeRateProcessor extends globalThis.AudioWorkletProcessor {
+  class NativeAudioProcessor extends globalThis.AudioWorkletProcessor {
     constructor() {
       super();
-      this.join = new NativeRateJoin(globalThis.sampleRate);
+      this.join = new NativeAudioJoin(globalThis.sampleRate);
       this.port.onmessage = ({ data }) => {
-        if (data === 'rate') this.join.rateChange();
+        if (data === 'arm') this.join.arm();
       };
     }
     process(inputs, outputs) {
@@ -96,5 +96,5 @@ if (typeof globalThis.registerProcessor === 'function') {
       return true;
     }
   }
-  globalThis.registerProcessor('native-rate-join', NativeRateProcessor);
+  globalThis.registerProcessor('native-audio-join', NativeAudioProcessor);
 }
