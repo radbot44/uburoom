@@ -257,7 +257,7 @@ class RoomQueue {
    * @param {string} roomId
    * @param {string} userId
    * @param {any} rawItem
-   * @param {{expectedRevision?:number, within?: () => void, upload?: boolean | 'uploading' | 'fetching'}} [options] within runs inside the write's transaction
+   * @param {{expectedRevision?:number, within?: () => void, upload?: boolean | 'uploading' | 'fetching' | 'arriving'}} [options] within runs inside the write's transaction
    */
   async add(roomId, userId, rawItem, { expectedRevision, within, upload } = {}) {
     this.healthy();
@@ -297,8 +297,8 @@ class RoomQueue {
       );
       this.bumpQueueRevision(roomId, at);
       if (upload) {
-        const initialState = upload === 'fetching' ? 'fetching' : 'uploading';
-        const initialProgress = initialState === 'fetching' ? null : 0;
+        const initialState = upload === 'fetching' || upload === 'arriving' ? upload : 'uploading';
+        const initialProgress = initialState === 'uploading' ? 0 : null;
         this.db
           .prepare('UPDATE watch_queue_entries SET uploadState=?, uploadProgress=? WHERE id=?')
           .run(initialState, initialProgress, id);

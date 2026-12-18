@@ -27,6 +27,7 @@ import { formatBytes } from './upload-client.js';
  *   item: any,
  *   queueWanted: boolean,
  *   queueRoomId?: string|null,
+ *   queueEntryId?: string,
  *   queueing?: boolean,
  *   queueError?: string,
  *   queued: boolean,
@@ -234,16 +235,20 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
     changed();
     try {
       const { destination } = transfer;
-      await client.requestJson(base(destination) + '/' + encodeURIComponent(transfer.uploadId) + '/queue', {
-        method: 'POST',
-        body: destination.kind === 'library' ? { roomId: transfer.queueRoomId } : {},
-      });
+      const result = await client.requestJson(
+        base(destination) + '/' + encodeURIComponent(transfer.uploadId) + '/queue',
+        {
+          method: 'POST',
+          body: destination.kind === 'library' ? { roomId: transfer.queueRoomId } : {},
+        },
+      );
+      transfer.queueEntryId = result.queueEntryId;
       transfer.queued = true;
     } catch (error) {
-      transfer.queueWanted = false;
       transfer.queueError = error?.message || 'Could not add to queue.';
       throw error;
     } finally {
+      transfer.queueWanted = false;
       transfer.queueing = false;
       changed();
     }

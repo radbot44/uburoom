@@ -82,6 +82,18 @@ function uploadIntakeRoutes({
           delivery: null,
         };
     const jobs = !guest && managed?.webIngest ? managed.webIngest.jobsForUser(actor.userId) : [];
+    const activeUploads = [];
+    if (room && !guest) {
+      for (const job of watch.providers.roomUploads.inProgress.values()) {
+        if (job.userId !== actor.userId) continue;
+        if (job.roomId !== room.roomId && !job.libraryId) continue;
+        activeUploads.push({ uploadId: job.id, queueEntryId: uploadQueue.liveEntryId(job, room.roomId) || null });
+      }
+      for (const job of jobs) {
+        const active = managed.webIngest.inProgress.get(job.jobId);
+        if (active) job.queueEntryId = uploadQueue.liveEntryId(active, room.roomId);
+      }
+    }
     return {
       managed: Boolean(managed),
       sourceId: managed?.id || null,
@@ -104,6 +116,7 @@ function uploadIntakeRoutes({
       webLinks,
       youtube,
       jobs,
+      activeUploads,
     };
   }
 

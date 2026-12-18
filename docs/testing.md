@@ -4,6 +4,16 @@
 
 ---
 
+### Source switches, subtitle selection, upload queue and entry, December 18, 2026
+
+**B, isolated Windows fixtures.** Chrome 159 and Firefox 162 switched away from a slow MKV before its probe returned 503. Both retained the new decoder and advanced from at least five frames to at least 84. A second test delayed two failures and preserved the worker, selected French audio and visible subtitles. A current probe failure still surfaced once. In the folder provider, adding German subtitles kept the original English resource on “Hello”. Removing the English file made its resource return 404.
+
+In both browsers, an empty password on first enable kept setup on the access step and focused the password field. A saved password survived Back and Next. Disabling the rule cleared it. In a simulated Discord Activity, a shared invite opened the requested room and a fresh socket rejoined with two viewers. Missing and malformed IDs used channel resolution. Rerolled or revoked invites stayed in the lobby with an error. The Discord client and live providers remain untested here.
+
+Two viewers removed and re-added an arriving upload in Chrome and Firefox. The uploader's draft and focus survived removal. Re-adding created one fresh entry that finished in place. A separate check kept an explicitly removed entry out of the queue on completion. A second upload with the browser's normal fingerprint received 409. Two concurrent uploads without fingerprints can still both finish with identical content.
+
+The combined changes passed `node --test --test-reporter=spec tests/*.test.js` (912 passed, zero skips), `npm run typecheck`, `npm run lint` and `npm run format:check`. Both runners in `node scripts/smoke.js` passed in Chrome and Firefox. The isolated copy recorded no deployment stamp.
+
 ### Upgrade IDs, episode navigation and storage, December 18, 2026
 
 **B, isolated Windows fixtures.** A populated upgrade kept quoted and unquoted Discord server IDs exact through preparation and a second plan. Plex and Jellyfin both prepared the selected episode with its series list returning 404. Missing media and cancellation still stopped preparation. These checks used local provider responses.

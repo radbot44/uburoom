@@ -1369,18 +1369,19 @@ test('pending managed queue: autoplay disable clears wait, reorder preserves, re
   // Remove pending entry e2 BEFORE complete -> late complete does NOT resurrect it
   const rm = await command('queue.remove', { entryId: e2.id });
   assert.equal(rm.type, 'ack', JSON.stringify(rm));
-  await fx.httpRequest('PUT', `/api/watch/rooms/${roomId}/uploads/${s2.uploadId}/chunk?offset=0`, {
+  const sent = await fx.httpRequest('PUT', `/api/watch/rooms/${roomId}/uploads/${s2.uploadId}/chunk?offset=0`, {
     headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
     body: b2,
   });
-  await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/${s2.uploadId}/complete`, {
+  assert.equal(sent.status, 200);
+  const completed = await fx.httpRequest('POST', `/api/watch/rooms/${roomId}/uploads/${s2.uploadId}/complete`, {
     headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
     body: '{}',
   });
-  const afterRemovedComplete = queue.pending(roomId);
-  assert.equal(
-    afterRemovedComplete.some(e => e.id === e2.id),
-    false,
+  assert.equal(completed.status, 200);
+  assert.deepEqual(
+    queue.pending(roomId).map(e => e.id),
+    [e1.id],
     'late complete must not re-add removed pending entry',
   );
 
@@ -2020,9 +2021,34 @@ for (const [format, ending] of [
       [[job.uploadId, 'arriving']],
     );
 
+    if (format === 'faststart' && ending === 'complete') {
+      const original = job.queueEntryId;
+      const attach = () => post('/' + job.uploadId + '/queue', {});
+      const active = async () =>
+        (await fx.httpRequest('GET', '/api/watch/uploads/intake?roomId=' + roomId, { headers: fx.authHeaders(host) }))
+          .json.activeUploads;
+      assert.equal((await command('queue.remove', { entryId: original })).type, 'ack');
+      assert.deepEqual(queue.pending(roomId), []);
+      assert.deepEqual(await active(), [{ uploadId: job.uploadId, queueEntryId: null }]);
+      const [first, second] = await Promise.all([attach(), attach()]);
+      assert.equal(first.status, 200, JSON.stringify(first.json));
+      assert.equal(second.status, 200, JSON.stringify(second.json));
+      job.queueEntryId = first.json.queueEntryId;
+      assert.notEqual(job.queueEntryId, original);
+      assert.equal(second.json.queueEntryId, job.queueEntryId);
+      assert.deepEqual(await active(), [{ uploadId: job.uploadId, queueEntryId: job.queueEntryId }]);
+      assert.deepEqual(
+        queue.pending(roomId).map(entry => [entry.id, entry.mediaId, entry.uploadState]),
+        [[job.queueEntryId, job.uploadId, 'arriving']],
+      );
+    }
     assert.equal((await command('media.play')).type, 'ack');
     await until(() => room.media?.id === job.uploadId, 'the arriving upload did not load');
     assert.equal(queue.current(roomId).uploadState, 'arriving');
+    const repeated = await post('/' + job.uploadId + '/queue', {});
+    assert.equal(repeated.json.alreadyQueued, true);
+    assert.equal(repeated.json.queueEntryId, job.queueEntryId);
+    assert.deepEqual(queue.pending(roomId), []);
     assert.ok(room.media.ingest.live);
     const horizon = room.media.ingest.playableDuration();
     assert.ok(horizon > 2 && horizon < 40, `horizon ${horizon}`);
@@ -2078,6 +2104,7 @@ for (const [format, ending] of [
       const completed = await post('/' + job.uploadId + '/complete', {});
       assert.equal(completed.status, 200, JSON.stringify(completed.json));
       await until(() => room.ingestAnchor === undefined, 'the finished upload still reports a horizon');
+      assert.equal(queue.current(roomId).id, job.queueEntryId);
       assert.equal(queue.current(roomId).uploadState, undefined);
       assert.equal(room.media.id, job.uploadId);
       assert.equal(JSON.parse(room.media.sourceKey).length, 2);

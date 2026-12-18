@@ -36,7 +36,7 @@ function mount({
   const client = createUploadClient({ getToken, getCsrf });
   const transfers = createUploadTransfers({
     client,
-    onChange: () => renderList(),
+    onChange: renderTransfers,
     onSettled: transfer => void settled(transfer),
   });
 
@@ -191,6 +191,7 @@ function mount({
   let intakeSnapshot = null;
   let actionBusy = false;
   let listPollTimer = null;
+  let queueCheck;
   let stagedFile = null;
   let urlClassifyTimer = null;
   let urlClassifyController = null;
@@ -751,6 +752,23 @@ function mount({
     });
   }
 
+  function renderTransfers() {
+    // The summary names only the current and next entries. Check the rest once per revision.
+    if (dialog.open && openRoomId) {
+      const summary = getState()?.queueSummary;
+      const id = queuedTransfer(openRoomId)?.queueEntryId;
+      if (id && summary && id !== summary.current?.id && id !== summary.next?.id) {
+        const revision = summary.queueRevision;
+        const retry = queueCheck?.id === id && queueCheck.revision === revision;
+        if (!retry || Date.now() >= queueCheck.retryAt) {
+          queueCheck = { id, revision, retry, retryAt: Infinity };
+          void fetchIntake(loadGeneration, queueCheck);
+        }
+      }
+    }
+    renderList();
+  }
+
   function renderList() {
     renderActive();
     const saves = saveRows();
@@ -819,7 +837,7 @@ function mount({
     clearJobPoll();
     if (!dialog.open) return;
     const hasActive = (jobs || []).some(
-      j => j.status === 'queued' || j.status === 'fetching' || j.status === 'probing',
+      j => j.status === 'queued' || j.status === 'fetching' || j.status === 'probing' || j.status === 'arriving',
     );
     if (!hasActive) return;
     jobPollTimer = setTimeout(() => {
@@ -854,20 +872,41 @@ function mount({
     }
   }
 
-  async function fetchIntakeSnapshot(roomId = openRoomId) {
+  // This tab sends one file at a time. Waiting files and peer replacements have no queue binding.
+  function queuedTransfer(roomId) {
+    return transfers.list.find(
+      t => t.queueRoomId === roomId && t.queueEntryId && (t.state === 'uploading' || t.state === 'checking'),
+    );
+  }
+
+  async function fetchIntakeSnapshot(roomId = openRoomId, check) {
+    const transfer = queuedTransfer(roomId);
+    const entryId = transfer?.queueEntryId;
     try {
       const query = roomId ? '?roomId=' + encodeURIComponent(roomId) : '';
       const data = await client.requestJson('/api/watch/uploads/intake' + query);
+      // A completed file leaves activeUploads, and an older response may predate a re-add.
+      if (
+        entryId &&
+        transfer.queueEntryId === entryId &&
+        data.activeUploads?.some(item => item.uploadId === transfer.uploadId && item.queueEntryId === null)
+      ) {
+        transfer.queued = false;
+        transfer.queueEntryId = undefined;
+        transfer.queueRoomId = null;
+      }
       if (roomId === openRoomId || !openRoomId) intakeSnapshot = data;
       return data;
     } catch {
+      // A later progress update can retry a missed removal once, without polling.
+      if (check && !check.retry) check.retryAt = Date.now() + 1000;
       return intakeSnapshot;
     }
   }
 
-  async function fetchIntake(ticket = loadGeneration) {
+  async function fetchIntake(ticket = loadGeneration, check) {
     const roomId = openRoomId;
-    const data = await fetchIntakeSnapshot(roomId);
+    const data = await fetchIntakeSnapshot(roomId, check);
     if (!data || ticket !== loadGeneration || openRoomId !== roomId) return intakeSnapshot;
     intakeSnapshot = data;
     handleIntakeJobs(data);
@@ -1719,7 +1758,7 @@ function mount({
       return;
     }
     canTempRoom = Boolean(state.canUploadRoomFiles ?? state.canUploadFiles);
-    renderList();
+    renderTransfers();
   }
 
   return {

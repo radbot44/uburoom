@@ -8,9 +8,58 @@ function uploadQueueIntake({ watch, hub, authorized }) {
   const starts = new Map();
   let nextSweep = 0;
 
+  // Removal deletes the entry, but an arriving video already in history still needs its terminal update.
+  function liveEntryId(job, roomId) {
+    if (!job.queueBindings) return;
+    let id;
+    job.queueBindings = job.queueBindings.filter(binding => {
+      const entry = watch.roomState.queue.getEntry(binding.entryId);
+      if (
+        !entry ||
+        entry.roomId !== binding.room.roomId ||
+        entry.mediaId !== job.id ||
+        entry.serverId !== job.queueServerId
+      )
+        return false;
+      if (entry.roomId === roomId && (entry.state === 'pending' || entry.state === 'current')) id = entry.id;
+      return true;
+    });
+    return id;
+  }
+
+  function publishUpdates(job) {
+    job.queueBindings = [];
+    let lastUpdate = Date.now();
+    let terminal = false;
+    job.publishQueue = async (state, details) => {
+      if (terminal || ((state === 'uploading' || state === 'fetching') && Date.now() - lastUpdate < 750)) return;
+      lastUpdate = Date.now();
+      if (state === 'ready' || state === 'failed') terminal = true;
+      // Verification may finish while queue.add is still awaiting authorization or persistence.
+      if (job.attaching) await job.attaching.catch(() => {});
+      await Promise.all(
+        job.queueBindings.map(async binding => {
+          const refused = state === 'ready' && !hub.authorize(binding.actor, binding.room, 'queue.add').ok;
+          return watch.uploadQueueUpdate(binding, refused ? 'failed' : state, details);
+        }),
+      );
+    };
+  }
+
   async function accept(req, actor, roomId, started, job, serverId) {
+    if (!job) throw failure('Upload session not found.', 404);
+    if (!job.publishQueue) publishUpdates(job);
+    job.attaching = addEntry(req, actor, roomId, started, job, serverId);
+    try {
+      return await job.attaching;
+    } finally {
+      delete job.attaching;
+    }
+  }
+
+  async function addEntry(req, actor, roomId, started, job, serverId) {
     const room = watch.rooms.get(roomId);
-    if (!room || !job) throw failure('The selected room is unavailable.', 409);
+    if (!room) throw failure('The selected room is unavailable.', 409);
     const epoch = room.epoch;
     const current = async () => {
       const fresh = await authorized(req, true);
@@ -41,20 +90,11 @@ function uploadQueueIntake({ watch, hub, authorized }) {
     );
     if (result.status !== 'applied' || !result.added?.id)
       throw failure(result.message || 'Unable to add an entry to this room.', result.httpStatus || 403);
-    const binding = { room, epoch, entryId: result.added.id };
+    const binding = { room, epoch, actor, entryId: result.added.id };
     job.queueServerId = serverId;
     job.queueEntryId = binding.entryId;
-    job.queueRoomId = roomId;
-    let lastUpdate = Date.now();
-    let terminal = false;
-    job.publishQueue = async (state, details) => {
-      if (terminal || ((state === 'uploading' || state === 'fetching') && Date.now() - lastUpdate < 750)) return;
-      lastUpdate = Date.now();
-      if (state === 'ready' || state === 'failed') terminal = true;
-      if (state === 'ready' && !hub.authorize(actor, room, 'queue.add').ok) state = 'failed';
-      await watch.uploadQueueUpdate(binding, state, details);
-    };
-    if (job.canceled) await job.publishQueue('failed');
+    job.queueBindings.push(binding);
+    if (job.canceled) await watch.uploadQueueUpdate(binding, 'failed');
     return { ...started, queueEntryId: binding.entryId };
   }
 
@@ -108,9 +148,10 @@ function uploadQueueIntake({ watch, hub, authorized }) {
     const job = store?.inProgress?.get(uploadId);
     if (!job || job.canceled) throw failure('Upload session not found.', 404);
     if (job.userId !== actor.userId) throw failure('Only the uploader can queue this upload.', 403);
-    if (job.queueEntryId && job.queueRoomId === roomId) {
-      return { uploadId, queueEntryId: job.queueEntryId, alreadyQueued: true };
-    }
+    if (job.attaching) await job.attaching;
+    const queueEntryId = liveEntryId(job, roomId);
+    if (queueEntryId) return { uploadId, queueEntryId, alreadyQueued: true };
+    if (job.canceled || store.inProgress.get(uploadId) !== job) throw failure('Upload session not found.', 404);
     const state = job.playable ? 'arriving' : initialState;
     const duration = Number(job.liveEntry?.duration) || Number(job.info?.duration) || 1;
     return accept(
@@ -123,7 +164,7 @@ function uploadQueueIntake({ watch, hub, authorized }) {
     );
   }
 
-  return { start, attach };
+  return { start, attach, liveEntryId };
 }
 
 module.exports = { uploadQueueIntake };

@@ -1170,7 +1170,7 @@ test(
     // Queue the in-progress web link AFTER starting (before it is playable)
     const queuedAfterStart = await host.post(`/api/watch/uploads/web/${jobId}/queue`, { roomId: room.id });
     assert.equal(queuedAfterStart.status, 200, JSON.stringify(queuedAfterStart.body));
-    const entryId = queuedAfterStart.body.queueEntryId;
+    let entryId = queuedAfterStart.body.queueEntryId;
     assert.ok(entryId, 'post-start queue attach should return queueEntryId');
     // Re-attaching is idempotent
     const queuedAgain = await host.post(`/api/watch/uploads/web/${jobId}/queue`, { roomId: room.id });
@@ -1185,6 +1185,20 @@ test(
     });
     assert.ok(arrivingRow, 'web link should promote to arriving while still downloading');
     assert.equal(arrivingRow.title, 'Progressive Direct MP4');
+
+    const removed = await fx.app.hub.dispatch(hostActor, {
+      roomId: room.id,
+      action: 'queue.remove',
+      args: { entryId },
+    });
+    assert.equal(removed.status, 'applied', JSON.stringify(removed));
+    const intake = await host.request('/api/watch/uploads/intake?roomId=' + room.id);
+    assert.equal(intake.body.jobs.find(job => job.jobId === jobId).queueEntryId, undefined);
+    const readded = await host.post(`/api/watch/uploads/web/${jobId}/queue`, { roomId: room.id });
+    assert.equal(readded.status, 200, readded.text);
+    assert.notEqual(readded.body.queueEntryId, entryId);
+    entryId = readded.body.queueEntryId;
+    assert.equal(fx.app.watch.roomState.queue.getEntry(entryId).uploadState, 'arriving');
 
     // Load the arriving entry into the room via queue.playEntry
     const uploadSrc = fx.app.watch.providers.list.find(s => s.kind === 'uploads');
