@@ -798,7 +798,8 @@ function elect(room, ctx, exclude = new Set()) {
   if (current && now - current.at < PRESENCE_TIMEOUT_MS && (hostish(current) || (!hostCandidate && continues(current))))
     return;
   if (room.waitingForHost && !candidates.some(([, viewer]) => hostish(viewer) || continues(viewer))) return;
-  const wasPlaying = !room.state.paused;
+  // A break or Pause already accepted can still be waiting for its shared pause deadline.
+  const wasPlaying = !room.state.paused && !room.manualPaused;
   freeze(room, ctx, now, { keepStart: true });
   invalidateControls(room, ctx);
   for (const [viewerId, viewer] of candidates) {

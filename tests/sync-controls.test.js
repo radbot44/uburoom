@@ -7,7 +7,7 @@ const { Hub } = require('../server/core');
 const { liveWatch } = require('./helpers/live-room');
 const { target, alarm, startDelay } = require('../shared/sync/timing.mjs');
 
-async function fixture(t) {
+async function fixture(t, options) {
   let now = 100000,
     mono = 1000;
   t.mock.method(Date, 'now', () => now);
@@ -22,7 +22,7 @@ async function fixture(t) {
   t.after(() => watch.close());
   const host = actor('Host'),
     guest = actor('Guest');
-  const room = await open(host),
+  const room = await open(host, options),
     h = randomUUID(),
     g = randomUUID();
   watch.join(room, host, h);
@@ -82,16 +82,28 @@ test('a durable room holds an ended player until verified advancement, while an 
   assert.equal(plays, 1);
 });
 
-test('a delayed Play survives Seek but cannot undo Pause', async t => {
-  const f = await fixture(t);
+async function playingRoom(t) {
+  const f = await fixture(t, { permissionPreset: 'queue' });
   await f.load();
   await f.ready(f.h);
   await f.ready(f.g);
   f.advance(2000);
+  assert.equal(f.room.state.paused, false);
+  return f;
+}
+
+const breakArgs = { minutes: 5, autoResume: false };
+
+test('a delayed Play survives Seek but cannot undo Pause or a break', async t => {
+  const f = await playingRoom(t);
   await f.dispatch('media.pause');
   f.advance(1000);
   f.room.media.kind = 'provider';
-  for (const pause of [true, false]) {
+  for (const [action, args] of [
+    ['media.pause'],
+    ['break.start', breakArgs],
+    ['media.seek.absolute', { seconds: 20 }],
+  ]) {
     const started = Promise.withResolvers(),
       resume = Promise.withResolvers();
     const provider = {
@@ -104,19 +116,106 @@ test('a delayed Play survives Seek but cannot undo Pause', async t => {
     };
     f.watch.streamScope = async () => provider;
     const version = f.room.mediaVersion;
-    const play = f.dispatch('media.play');
+    const play = f.dispatch('media.play', undefined, f.guest);
     await started.promise;
-    const later = await (pause ? f.dispatch('media.pause') : f.dispatch('media.seek.absolute', { seconds: 20 }));
+    const later = await f.dispatch(action, args);
     assert.equal(later.status, 'applied');
     resume.resolve();
     const reply = await play;
+    const seek = action === 'media.seek.absolute';
     assert.equal(
       reply.status,
-      pause ? 'unavailable' : 'applied',
-      JSON.stringify({ reply, version, after: f.room.mediaVersion }),
+      seek ? 'applied' : 'unavailable',
+      JSON.stringify({ action, reply, version, after: f.room.mediaVersion }),
     );
-    if (pause) assert.equal(f.room.state.paused, true);
+    assert.equal(f.room.state.paused, !seek);
+    if (action === 'break.start') assert.equal(f.room.activities.get('check')?.breakEndsAt, f.now() + 300000);
+    if (seek) assert.equal(f.room.activities.has('check'), false, 'a fresh Play can end the break');
   }
+});
+
+for (const action of ['break.start', 'media.pause', undefined]) {
+  test(`host handoff respects ${action || 'continued playback'} during the new host check`, async t => {
+    const f = await playingRoom(t);
+    const eligible = Promise.withResolvers();
+    f.room.viewers.get(f.g).alive = () => eligible.promise;
+    const confirm = t.mock.method(f.watch, 'confirmHost');
+    await f.watch.leave(f.room, f.host, f.h);
+    assert.equal(f.room.hostViewerId, f.g);
+    assert.equal(f.room.state.paused, true);
+    const position = f.watch.position(f.room);
+    if (action) {
+      const result = await f.dispatch(action, action === 'break.start' ? breakArgs : undefined, f.guest);
+      assert.equal(result.status, 'applied');
+    }
+    eligible.resolve(true);
+    await confirm.mock.calls[0].result;
+    f.advance(1000);
+    assert.equal(f.room.state.paused, !!action);
+    assert.equal(f.watch.position(f.room), position + (action ? 0 : 1));
+    if (action === 'break.start') assert.equal(f.room.activities.get('check')?.mode, 'break');
+  });
+}
+
+test('a break supersedes the new host’s Play while it waits for the mailbox', async t => {
+  const f = await playingRoom(t);
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers();
+  const confirm = t.mock.method(f.watch, 'confirmHost');
+  const execute = f.room.execute;
+  f.room.execute = async (command, actor, ticket) => {
+    if (command.action === 'media.play') {
+      entered.resolve();
+      await resume.promise;
+    }
+    return execute(command, actor, ticket);
+  };
+  await f.watch.leave(f.room, f.host, f.h);
+  await entered.promise;
+  assert.equal((await f.dispatch('break.start', breakArgs, f.guest)).status, 'applied');
+  resume.resolve();
+  await confirm.mock.calls[0].result;
+  assert.equal(f.room.state.paused, true);
+  assert.equal(f.room.activities.get('check')?.mode, 'break');
+});
+
+test('a Toggle waiting for admission cannot end a newer break, but a fresh Toggle can', async t => {
+  const f = await playingRoom(t);
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers();
+  t.mock.method(
+    f.watch.hub,
+    'admit',
+    () => {
+      entered.resolve();
+      return resume.promise;
+    },
+    { times: 1 },
+  );
+  const pending = f.dispatch('media.toggle', undefined, f.guest);
+  await entered.promise;
+  assert.equal((await f.dispatch('break.start', breakArgs)).status, 'applied');
+  f.advance(1000);
+  resume.resolve(true);
+  assert.equal((await pending).status, 'unavailable');
+  assert.equal(f.room.state.paused, true);
+  assert.equal(f.room.activities.get('check')?.mode, 'break');
+  assert.equal((await f.dispatch('media.toggle', undefined, f.guest)).status, 'applied');
+  assert.equal(f.room.state.paused, false);
+  assert.equal(f.room.activities.has('check'), false);
+});
+
+test('a host leaving before a break’s scheduled pause cannot restart playback', async t => {
+  const f = await playingRoom(t);
+  f.watch.join(f.room, f.guest, randomUUID());
+  assert.equal((await f.dispatch('break.start', breakArgs)).status, 'applied');
+  assert.ok(f.room.pauseAt > f.now());
+  const confirm = t.mock.method(f.watch, 'confirmHost');
+  await f.watch.leave(f.room, f.host, f.h);
+  await confirm.mock.calls[0].result;
+  f.advance(1000);
+  assert.equal(f.room.state.paused, true);
+  assert.equal(f.room.activities.get('check')?.mode, 'break');
 });
 
 test('a command cannot cross an epoch change during admission', async t => {

@@ -15,6 +15,10 @@ const { clearPlaybackEnd } = require('../playback-end');
 const { RoomAuthority, applyReadinessDecision, applyTimelineCommand } = require('../../shared/sync');
 const { expired, later } = require('./common');
 
+function supersedePlay(room) {
+  room.playPauseGeneration = (room.playPauseGeneration ?? 0) + 1;
+}
+
 /**
  * Room commands: admission in the room's mailbox, application and acknowledgement.
  * Methods of Watch (server/watch.js), which composes these modules onto its prototype.
@@ -119,6 +123,12 @@ module.exports = {
   admit(room, command, declared, actor, ticket) {
     const { action, args } = command;
     if (!this.hub.current(ticket)) return expired();
+    // A newer pause or break may have arrived during admission, before Play could reserve its own generation.
+    if (
+      ticket.expectedPlayPauseGeneration !== undefined &&
+      ticket.expectedPlayPauseGeneration !== (room.playPauseGeneration ?? 0)
+    )
+      return expired();
     if (room.frozen && !action.startsWith('queue.'))
       return { status: 'unavailable', message: 'Rejoin the room before controlling playback.' };
     // Owner decision 4: while a durable transition is committing, commands are answered, not queued.
@@ -278,8 +288,7 @@ module.exports = {
         return this.acknowledge(room, declared, reply);
       };
     // A seek also cancels autoplay, but does not supersede Play.
-    if (['media.play', 'media.toggle', 'media.pause'].includes(action))
-      room.playPauseGeneration = (room.playPauseGeneration || 0) + 1;
+    if (['media.play', 'media.toggle', 'media.pause'].includes(action)) supersedePlay(room);
     const generation = room.playPauseGeneration;
     if (
       ['media.play', 'media.toggle'].includes(action) &&
@@ -331,6 +340,8 @@ module.exports = {
       const outcome = RoomAuthority.applyActivityCommand(room, command, actor, {
         now,
         onBreakPause: (liveRoom, at) => {
+          // Even an already-paused room can have a Play waiting on its provider.
+          supersedePlay(liveRoom);
           if (liveRoom.media && (!liveRoom.state?.paused || !liveRoom.manualPaused)) {
             applyTimelineCommand(liveRoom, { action: 'media.pause', args: {} }, { now: at });
           }

@@ -407,6 +407,7 @@ module.exports = {
   async confirmHost(room, viewerId, replay) {
     const viewer = room.viewers.get(viewerId);
     if (!viewer) return;
+    const { epoch, mediaVersion, playPauseGeneration } = room;
     const usable = (!viewer.alive || (await viewer.alive())) && (await this.canView(room, viewer.actor));
     if (this.rooms.get(room.roomId) !== room || room.hostViewerId !== viewerId || room.viewers.get(viewerId) !== viewer)
       return;
@@ -416,10 +417,11 @@ module.exports = {
       return;
     }
     room.passedOverHosts = undefined;
-    if (replay)
+    if (replay && room.playPauseGeneration === playPauseGeneration)
       await this.hub.dispatch(
         { ...viewer.actor, watchViewerId: viewerId },
         { roomId: room.roomId, action: 'media.play' },
+        { room, epoch, mediaVersion },
       );
   },
   // Server maintenance, not room lifecycle: provider transcodes nothing holds are ended once a minute.

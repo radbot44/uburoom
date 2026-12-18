@@ -9,7 +9,8 @@
  * command is dequeued and again before its result is applied. `room` names a live
  * room's command, `saved` a closed room's queue, `service` a Discord service.
  * @typedef {{kind: 'room'|'saved'|'service', roomId: string, actor: Actor, action: string,
- *   deadline: number, adminEpoch: number, room?: any, epoch?: string, mediaVersion?: string}} Ticket
+ *   deadline: number, adminEpoch: number, room?: any, epoch?: string, mediaVersion?: string,
+ *   expectedPlayPauseGeneration?: number}} Ticket
  */
 
 const { createHash } = require('node:crypto');
@@ -305,6 +306,8 @@ class Hub {
     // Capture before the first await, including for server-initiated controls.
     const target = mediaControl(input.action) ? (origin?.room ?? this.rooms.get(input.roomId)) : undefined;
     const mediaVersion = origin?.mediaVersion ?? target?.mediaVersion;
+    const expectedPlayPauseGeneration =
+      input.action === 'media.play' || input.action === 'media.toggle' ? (target?.playPauseGeneration ?? 0) : undefined;
     actor = this.accountActor(actor);
     await this.refreshAdmin(actor);
     if (!this.isOwner(actor) || this.rooms.size) {
@@ -439,6 +442,7 @@ class Hub {
         room: s,
         epoch: s.epoch,
         mediaVersion,
+        expectedPlayPauseGeneration,
       };
       try {
         return await s.execute(command, actor, ticket);
