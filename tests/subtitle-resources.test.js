@@ -221,6 +221,8 @@ test('window retrieves bounded subtitle intervals, counts cues, and caches resul
       ffprobe: 'ffprobe',
       input: async (source, signal, fn) => fn('http://127.0.0.1:12345/source'),
       run: async (binary, args, signal, timeout, maxOutput, diagnostic, options) => {
+        if (binary === 'ffprobe' && args.includes('compact=nokey=1'))
+          return Buffer.from('packet|4|10.000000|10\nstream|4|hdmv_pgs_subtitle\n');
         if (binary === 'ffprobe')
           return Buffer.from(
             JSON.stringify({
@@ -656,15 +658,7 @@ test('shared window jobs isolate caller cancellation, reject obsolete selection,
       input: async (source, signal, action) => action('http://fixture.invalid/cap'),
       run: async (binary, args, signal, timeout, limit, diagnostic, options) => {
         if (binary === 'ffprobe')
-          return Buffer.from(
-            JSON.stringify({
-              streams: [{ index: 1, codec_name: 'hdmv_pgs_subtitle' }],
-              packets: [
-                { stream_index: 1, pts_time: '1', size: '195' },
-                { stream_index: 1, pts_time: '5', size: '17' },
-              ],
-            }),
-          );
+          return Buffer.from('packet|1|1.000000|195\npacket|1|5.000000|17\nstream|1|hdmv_pgs_subtitle\n');
         runs++;
         jobSignal = signal;
         return new Promise((resolve, reject) => {
@@ -736,13 +730,7 @@ test('shared window jobs isolate caller cancellation, reject obsolete selection,
     };
     await assert.rejects(SubtitleResources.window(plex.av1, media, { atMs: 300000 }), /failed/);
     assert.equal(media.windowJobs.size, 0);
-    plex.av1.run = async () =>
-      Buffer.from(
-        JSON.stringify({
-          streams: [{ index: 1, codec_name: 'hdmv_pgs_subtitle' }],
-          packets: [{ stream_index: 0, pts_time: '0', size: '100' }],
-        }),
-      );
+    plex.av1.run = async () => Buffer.from('packet|0|0.000000|100\nstream|1|hdmv_pgs_subtitle\n');
     assert.equal((await SubtitleResources.window(plex.av1, media, { atMs: 300000 })).cues, 0);
     assert.equal(media.windowJobs.size, 0);
   } finally {
@@ -873,17 +861,13 @@ line ${seconds}
         if (binary === 'ffprobe') {
           probes.push(args[args.indexOf('-read_intervals') + 1]);
           return Buffer.from(
-            JSON.stringify({
-              streams: [
-                { index: 0, codec_name: 'hevc' },
-                { index: 1, codec_name: 'subrip' },
-              ],
-              packets: [
-                { stream_index: 0, pts_time: '2', size: '900000' },
-                ...captions.map(at => ({ stream_index: 1, pts_time: String(at), size: '20' })),
-                { stream_index: 0, pts_time: '29.9', size: '900000' },
-              ],
-            }),
+            [
+              'packet|0|2.000000|900000',
+              ...captions.map(at => 'packet|1|' + at + '.000000|20'),
+              'packet|0|29.900000|900000',
+              'stream|0|hevc',
+              'stream|1|subrip',
+            ].join('\r\n'),
           );
         }
         ffmpegRuns.push(args);
@@ -1253,12 +1237,7 @@ test('SubtitleResourceManager rotates upstream av1.input source on subscriber di
         releaseWin = resolve;
         signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
-      return Buffer.from(
-        JSON.stringify({
-          streams: [{ index: 1, codec_name: 'subrip' }],
-          packets: [{ stream_index: 0, pts_time: '1', size: '100' }],
-        }),
-      );
+      return Buffer.from('packet|0|1.000000|100\nstream|1|subrip\n');
     }
     const buf = Buffer.from('WEBVTT\n\n');
     options?.outputComplete?.(buf);

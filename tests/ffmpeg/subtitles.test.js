@@ -214,3 +214,56 @@ test(
     }
   },
 );
+
+test('dense audio packet metadata stays within the PGS inspection budget', { timeout: 60000 }, async t => {
+  const available = spawnSync('ffmpeg', ['-version'], { windowsHide: true });
+  if (available.error) return t.skip('Operator-supplied FFmpeg is unavailable');
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-pgs-dense-'));
+  const file = path.join(directory, 'dense.mkv');
+  const subtitle = path.join(directory, 'generated.sup');
+  const media = windowMedia();
+  media.sourceKey = 'dense';
+  media.selection.subtitle.index = 2;
+  const av1 = new AV1({ ffmpegPath: 'ffmpeg' });
+  av1.input = (_source, _signal, action) => action(file);
+  try {
+    await fsp.writeFile(subtitle, Buffer.concat([pgsAt(), pgsAt(80)]));
+    // Two tracks at the packet cadence of 48 kHz TrueHD without needing its experimental encoder.
+    const result = spawnSync(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-copyts',
+        '-f',
+        'lavfi',
+        '-i',
+        'anullsrc=r=48000:cl=mono:d=124,asetnsamples=n=40',
+        '-i',
+        subtitle,
+        '-map',
+        '0:a',
+        '-map',
+        '0:a',
+        '-map',
+        '1:s',
+        '-c:a',
+        'pcm_u8',
+        '-c:s',
+        'copy',
+        file,
+      ],
+      { windowsHide: true, timeout: 20000 },
+    );
+    assert.equal(result.status, 0, result.stderr?.toString());
+    const first = await SubtitleResources.window(av1, media);
+    assert.deepEqual(first.data, pgsAt());
+    const recovery = await SubtitleResources.window(av1, media, { atMs: 60000, beforeMs: 60000 });
+    assert.deepEqual(recovery.data, Buffer.concat([pgsAt(), pgsAt(80)]));
+  } finally {
+    SubtitleResources.clear(media);
+    await av1.close();
+    for (const name of await fsp.readdir(directory)) await fsp.unlink(path.join(directory, name));
+    await fsp.rmdir(directory);
+  }
+});

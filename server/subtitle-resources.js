@@ -298,41 +298,39 @@ class SubtitleResourceManager {
       if (!info.streams?.some(stream => stream.index === index && (!codec || stream.codec_name === codec)))
         throw new PlaybackError('The selected subtitle stream could not be verified. Try burn-in.');
     };
-    const inspect = async (interval, timeout, limit, entries) =>
-      JSON.parse(
-        (
-          await av1.run(
-            probe,
-            [
-              '-v',
-              'error',
-              '-analyzeduration',
-              '1000000',
-              '-probesize',
-              '1048576',
-              '-read_intervals',
-              interval,
-              '-show_packets',
-              '-show_entries',
-              entries,
-              '-of',
-              'json',
-              url,
-            ],
-            signal,
-            timeout,
-            limit,
-          )
-        ).toString(),
+    const inspect = (interval, timeout, limit, entries, format) =>
+      av1.run(
+        probe,
+        [
+          '-v',
+          'error',
+          '-analyzeduration',
+          '1000000',
+          '-probesize',
+          '1048576',
+          '-read_intervals',
+          interval,
+          '-show_packets',
+          '-show_entries',
+          entries,
+          '-of',
+          format,
+          url,
+        ],
+        signal,
+        timeout,
+        limit,
       );
     let origin = Number.isFinite(facts?.originSeconds) ? facts.originSeconds : media.subtitleOrigin;
     if (!Number.isFinite(origin)) {
-      const info = await inspect(
+      const raw = await inspect(
         '%+0.1',
         10000,
         1024 * 1024,
         'format=start_time:stream=index,codec_name:packet=pts_time',
+        'json',
       );
+      const info = JSON.parse(raw.toString());
       verify(info);
       origin = Number(info.format?.start_time ?? info.packets?.[0]?.pts_time);
       if (!Number.isFinite(origin))
@@ -342,16 +340,33 @@ class SubtitleResourceManager {
     } else if (facts?.streams?.length) {
       verify(facts);
     }
+    // FFprobe must see every stream to stop in quiet intervals. TrueHD can
+    // add 1,200 packets/s per track, so use compact records and retain only
+    // the selected packets instead of a JSON object for every audio frame.
     const metadata = await inspect(
       String(origin + startSeconds) + '%' + String(origin + endSeconds),
       25000,
       16 * 1024 * 1024,
       'packet=stream_index,pts_time,size:stream=index,codec_name',
+      'compact=nokey=1',
     );
-    verify(metadata);
-    if (!Array.isArray(metadata.packets) || !metadata.packets.length)
-      throw new PlaybackError('No media packets could be verified for the subtitle window. Try burn-in.');
-    return { origin, packets: metadata.packets.filter(packet => packet.stream_index === index) };
+    const streams = [],
+      packets = [];
+    let observed = false;
+    for (const [line] of metadata.toString().matchAll(/[^\r\n]+/g)) {
+      if (line.startsWith('stream|')) {
+        const [, id, codec_name] = line.split('|', 3);
+        streams.push({ index: Number(id), codec_name });
+      } else if (line.startsWith('packet|')) {
+        const fields = /^packet\|(\d+)\|(-?\d+(?:\.\d+)?|N\/A)\|(\d+)(?:\||$)/.exec(line);
+        if (!fields) throw new PlaybackError('Invalid subtitle window inspection. Try burn-in.');
+        observed = true;
+        if (Number(fields[1]) === index) packets.push({ pts_time: Number(fields[2]), size: Number(fields[3]) });
+      }
+    }
+    verify({ streams });
+    if (!observed) throw new PlaybackError('No media packets could be verified for the subtitle window. Try burn-in.');
+    return { origin, packets };
   }
 
   async extract(av1, activeSources, fallbackMedia, track, signal, facts) {
