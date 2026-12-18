@@ -36,6 +36,7 @@ const { createHash } = require('node:crypto');
  * @property {string} [reason]
  * @property {number} attempt
  * @property {string[]} holders
+ * @property {Record<string, string>} [grantHashes] - Last grant per holder, for release only after expiry or restart.
  * @property {number} created
  * @property {number} lastUsed
  * @property {number} [finished]
@@ -190,15 +191,47 @@ class PreparedStore extends EventEmitter {
   heldBy(userId) {
     return [...this.copies.values()].filter(copy => ACTIVE.has(copy.status) && copy.holders.includes(userId));
   }
-  async hold(copy, userId) {
+  async hold(copy, userId, grantId) {
     copy.lastUsed = this.now();
-    if (!copy.holders.includes(userId)) copy.holders.push(userId);
-    await this.save(copy);
+    const held = copy.holders.includes(userId);
+    const previous = copy.grantHashes?.[userId];
+    if (!held) copy.holders.push(userId);
+    if (grantId) (copy.grantHashes ??= {})[userId] = PreparedStore.id(grantId);
+    try {
+      await this.save(copy);
+    } catch (error) {
+      if (!held) copy.holders = copy.holders.filter(holder => holder !== userId);
+      if (previous) copy.grantHashes[userId] = previous;
+      else if (copy.grantHashes) delete copy.grantHashes[userId];
+      throw error;
+    }
+  }
+  /** An old DELETE must never release a later grant or another person's hold on the same copy. */
+  heldForRelease(userId, grantId, etag) {
+    const hash = PreparedStore.id(grantId);
+    let legacy;
+    for (const copy of this.copies.values()) {
+      if (!copy.holders.includes(userId)) continue;
+      const expected = copy.grantHashes?.[userId];
+      if (expected === hash) return copy;
+      // Older manifests only have the holder and the copy identified by the download's ETag.
+      if (!expected && etag?.replace(/^W\//, '') === `"c-${copy.id}-${copy.attempt}"`) legacy = copy;
+    }
+    return legacy;
   }
   /** Lets go of a person's hold; resolves whether anyone still holds the copy. */
   async release(copy, userId) {
+    const hash = copy.grantHashes?.[userId];
     copy.holders = copy.holders.filter(holder => holder !== userId);
-    await this.save(copy);
+    if (copy.grantHashes) delete copy.grantHashes[userId];
+    try {
+      await this.save(copy);
+    } catch (error) {
+      // A retry must still find this hold if the manifest write failed.
+      if (!copy.holders.includes(userId)) copy.holders.push(userId);
+      if (hash) copy.grantHashes[userId] ??= hash;
+      throw error;
+    }
     return copy.holders.length > 0;
   }
   async set(copy, patch) {

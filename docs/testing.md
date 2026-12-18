@@ -4,6 +4,16 @@
 
 ---
 
+### Upgrade IDs, episode navigation and storage, December 18, 2026
+
+**B, isolated Windows fixtures.** A populated upgrade kept quoted and unquoted Discord server IDs exact through preparation and a second plan. Plex and Jellyfin both prepared the selected episode with its series list returning 404. Missing media and cancellation still stopped preparation. These checks used local provider responses.
+
+At a one-copy limit, Chrome 159 and Firefox 162 each saved an 8,000-byte prepared original in browser storage. A second request returned 429. Removing the first download freed its slot immediately. Deleting the second through the offline Downloads dialog removed the file and saved one pending release. After 13 simulated hours, reopening the signed-in app cleared the hold and allowed the next download. Separate server tests covered manifest reload, a failed manifest write and another viewer still reading the same copy.
+
+A simulated disk-full error during YouTube metadata publication left no media behind after restart. Two simultaneous link saves against a 4 GiB limit reserved 4 GiB in total. One received 507 with no staging directory left behind. The fixture held the transfer before any media bytes were written.
+
+The combined changes passed `node --test --test-reporter=spec tests/*.test.js` (907 passed, zero skips), `npm run typecheck`, `npm run lint` and `npm run format:check`. During a concurrent full suite run, the Chrome room smoke check timed out waiting for both players. Running `node scripts/smoke.js` separately passed both runners in Chrome and Firefox with the same timeouts. The isolated copy recorded no deployment stamp.
+
 ### Upload interruption, room controls and permissions, December 18, 2026
 
 **B, isolated Windows fixtures.** Chrome 159 and Firefox 162 each ran two viewers. Canceling a Play now upload during a held seek to 33 seconds with about 16 seconds available kept both viewers in the room and showed the interruption reason. The upload left the current queue and appeared once in history. Queue-bound cancellation, autoplay to the next title and successful completion also passed.

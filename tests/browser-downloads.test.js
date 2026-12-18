@@ -439,6 +439,64 @@ describe('browser download runner and storage', () => {
     );
   });
 
+  it('retries a removed download only as its owner, including after an offline reload', async t => {
+    const { createDownloadStore, memoryBackend } = await import('../web/download-store.js');
+    const { createDownloadManager } = await import('../web/watch/downloads.js');
+    const backend = memoryBackend();
+    const dir = downloadFolder('OPFS', { 'Film.mp4': 'saved' });
+    const openStore = () => createDownloadStore({ backend, getOpfsRoot: async () => dir });
+    const store = openStore();
+    const etag = '"c-' + '1'.repeat(32) + '-1"';
+    const serverDownloadId = '2'.repeat(32);
+    let accountId = 'owner',
+      connected = false;
+    const deps = { getAccountId: () => accountId, getCsrf: () => accountId + '-csrf' };
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers, files: dir.entries.size });
+      if (!connected) throw new TypeError('Offline');
+      return makeResponse(200, { ok: true });
+    });
+    await store.useAccount(accountId);
+    await store.put({
+      localId: 'one',
+      accountId,
+      serverDownloadId,
+      etag,
+      kind: 'original',
+      attempt: 1,
+      storage: 'opfs',
+      fileName: 'Film.mp4',
+      status: 'ready',
+    });
+    const manager = createDownloadManager({ ...deps, store });
+    await manager.init();
+    dir.busy = true;
+    await assert.rejects(manager.cancel('one'), { name: 'NoModificationAllowedError' });
+    assert.equal(manager.list().length, 1);
+    assert.equal(calls.length, 0);
+    dir.busy = false;
+    await manager.remove('one');
+    assert.equal(manager.list().length, 0);
+    const expected = {
+      url: '/api/downloads/' + serverDownloadId,
+      method: 'DELETE',
+      headers: { 'X-Download-ETag': etag, 'X-CSRF-Token': 'owner-csrf' },
+      files: 0,
+    };
+    assert.deepEqual(calls, [expected]);
+    connected = true;
+    accountId = 'other';
+    const reopened = createDownloadManager({ ...deps, store: openStore() });
+    await reopened.init();
+    assert.deepEqual(reopened.list(), []);
+    assert.equal(calls.length, 1);
+    accountId = 'owner';
+    await reopened.useAccount(accountId);
+    assert.deepEqual(calls, [expected, expected]);
+    assert.deepEqual(await backend.listRecords(), []);
+  });
+
   it('refuses to read, resume or delete a same-size replacement or an unbound legacy download', async () => {
     const { createDownloadStore, memoryBackend, fileStamp } = await import('../web/download-store.js');
     const { createDownloadManager } = await import('../web/watch/downloads.js');

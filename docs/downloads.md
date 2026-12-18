@@ -39,13 +39,15 @@ All routes need a signed-in, admitted person; writes need the usual CSRF token. 
 | `POST /api/downloads` | `{server, media, kind: 'original'|'converted', quality?, audio?: [ids], subtitles?: [ids], keepAudio?}` → the download's status (201). `429` with `limit: 'copies'` past `max_copies_per_person`. |
 | `GET /api/downloads` | This person's downloads and how many copies they hold. |
 | `GET /api/downloads/:id` | One download's status. |
-| `DELETE /api/downloads/:id` | Stop it. A copy someone else waits for keeps going; a finished copy stays for reuse until it expires. |
+| `DELETE /api/downloads/:id` | Stop it and release this person's hold, even after grant expiry or restart. Other viewers keep their holds. A finished copy stays available for reuse until eviction or expiry. |
 | `GET`/`HEAD /api/downloads/:id/file` | The bytes. |
 
 Status is truthful: `queued` (waiting for a conversion job), `preparing` (being written: `written` bytes on disk, `estimatedTotal`, `bytesPerSecond`, `encodeSpeed`, `progress`), `ready` (`size`, `etag`, `sha256`), `failed` (`reason`).
 
 ## Client protocol
 
+- After **local removal** of a prepared copy, the browser sends `DELETE` for the grant. Offline, it saves the pending release in place of the download record and retries as the same account on reconnect, reload or before another request. Signing out, switching accounts or clearing site data discards pending releases. In that case the server may count the copy until it expires.
+- The server stores a hash of each holder's latest grant ID in the prepared-file manifest. The hash permits release only. For older manifests, the browser includes the copy's ETag in `X-Download-ETag`. Tabs or devices using the same account can share a grant. Releasing that grant can stop another transfer using it. Other accounts have independent holds.
 - **Originals**: `ETag` is derived from the source's version. Resume with `Range` and `If-Range: <etag>`; a changed file answers `200` with the whole new file. `If-Match` refuses a changed file with `412` instead.
 - **A copy while it is written**: `Range` reads bytes already written (`206`, `Content-Range: bytes a-b/*`); a range past them is `416` with `Retry-After`. A `GET` with no `Range` follows the file as it grows and ends when it is finished (or the connection is cut if the encode fails). The ETag is weak (`W/"c-<id>-<attempt>"`) while written and strong with the same value once ready, so a resume across the finish still matches. A restart or retry is a new attempt with a new ETag: start over.
 - **Finishing**: when a copy is ready, its status gives `mutablePrefix`: the bytes before the first Cluster, which FFmpeg rewrites when it finishes (header, durations, Cues). Fetch `0..mutablePrefix-1` again, then check the whole file against `size` and `sha256`. Everything after it is written once.

@@ -375,7 +375,6 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
         title: item.title,
         ...(item.subtitle ? { subtitle: item.subtitle } : {}),
       });
-      await store.hold(copy, auth.actor.userId);
       const grant = grants.issue({
         actor: auth.actor,
         kind,
@@ -384,6 +383,14 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
         mediaId: item.mediaId,
         copyId: copy.id,
       });
+      try {
+        await store.hold(copy, auth.actor.userId, grant.id);
+      } catch (error) {
+        // issue() can return a grant another tab is already using. Only revoke a new one.
+        if (!store.heldForRelease(auth.actor.userId, grant.id)) grants.revoke(grant.id);
+        if (copy.status === 'queued' && !copy.holders.length) await store.remove(copy);
+        throw error;
+      }
       if (copy.status === 'queued') start(copy);
       return status(grant, auth);
     });
@@ -924,12 +931,21 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
         methods: ['GET', 'DELETE'],
         path: /^\/api\/downloads\/([a-f0-9]{32})$/,
         handle: guarded(async ({ req, res, auth }, matched) => {
-          const grant = await owned(auth, matched[1]);
           if (req.method === 'DELETE') {
-            await cancel(grant);
+            const id = matched[1],
+              userId = auth.actor.userId;
+            await serial(userId, async () => {
+              const grant = await grants.check(id, auth);
+              if (grant) return cancel(grant);
+              // Grant expiry or restart ends read access, but the prepared-file hold survives.
+              const copy = store.heldForRelease(userId, id, req.headers['x-download-etag']);
+              if (!copy || auth.actor.guestRoomId || auth.identity.guestRoom || grants.grants.has(id))
+                throw refusal('This download is not available', 404);
+              await letGo(copy, userId);
+            });
             return json(res, 200, { ok: true });
           }
-          json(res, 200, await status(grant, auth));
+          json(res, 200, await status(await owned(auth, matched[1]), auth));
         }),
       },
       {

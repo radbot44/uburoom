@@ -360,7 +360,8 @@ test('prepared store: a restart starts an unfinished copy again as a new attempt
     settings: {},
   };
   const { copy } = await store.ensure(fields);
-  await store.hold(copy, 'u1');
+  await store.hold(copy, 'u1', 'first-grant');
+  await store.hold(copy, 'legacy');
   await store.set(copy, { status: 'preparing' });
   fs.writeFileSync(store.file(copy), 'partial');
   const unheld = (await store.ensure({ ...fields, key: 'nobody' })).copy;
@@ -377,6 +378,9 @@ test('prepared store: a restart starts an unfinished copy again as a new attempt
     [copy.id],
   );
   const again = reopened.get(copy.id);
+  assert.equal(reopened.heldForRelease('u1', 'first-grant'), again, 'the hold can still be released after restart');
+  assert.equal(reopened.heldForRelease('u2', 'first-grant'), undefined);
+  assert.equal(reopened.heldForRelease('legacy', 'unknown', `W/"c-${again.id}-2"`), again);
   assert.equal(again.status, 'queued');
   assert.equal(again.attempt, 2, 'a new attempt, so its ETag differs from the bytes a client may hold');
   assert.equal(fs.existsSync(path.join(directory, `${copy.id}.1.mkv`)), false, 'the partial file is gone');
@@ -471,6 +475,67 @@ test('a source that must be fetched first (YouTube) is served from the store and
   assert.equal(tail.status, 206);
   assert.ok(tail.body.equals(original.subarray(-100)));
 });
+
+test(
+  'a prepared download can be released after expiry without touching another viewer or a newer hold',
+  tls,
+  async t => {
+    let now = Date.now();
+    const app = await downloadApp(t, {
+      now: () => now,
+      downloads: { max_copies_per_person: 1 },
+      files: { [FILM]: randomBytes(4096), 'Other.mkv': randomBytes(4096) },
+    });
+    const own = app.scope.download.bind(app.scope);
+    t.mock.method(app.scope, 'download', async id => ({ ...(await own(id)), fetch: true }));
+    const host = await app.person('host');
+    const guest = await app.person('guest');
+    const first = await app.mediaId(FILM),
+      second = await app.mediaId('Other.mkv');
+    const ask = (person, media) => person.post('/api/downloads', { server: app.serverId, media, kind: 'original' });
+    const { downloads } = app.f.app;
+    const { body } = await ask(host, first);
+    const route = '/api/downloads/' + body.id;
+    await until(async () => (await host.get(route)).body.status === 'ready', 'prepared original');
+    const saved = await host.bytes(body.file);
+    // Re-requesting the same copy can reuse a live grant. A failed manifest write
+    // must preserve that grant and leave no hold for a new requester.
+    const unavailable = t.mock.method(downloads.store, 'save', async () => {
+      throw new Error('disk full');
+    });
+    assert.equal((await ask(host, first)).status, 500);
+    assert.equal((await ask(guest, first)).status, 500);
+    unavailable.mock.restore();
+    assert.equal((await host.get(route)).status, 200);
+    assert.equal((await guest.get('/api/downloads')).body.copies.held, 0);
+    now += 13 * 3600000;
+    downloads.sweep();
+    assert.equal((await host.get(route)).status, 404);
+    assert.equal((await ask(host, second)).status, 429);
+    const shared = await ask(guest, first);
+    assert.equal((await guest.remove(route)).status, 404);
+    const broken = t.mock.method(downloads.store, 'save', async () => {
+      throw new Error('disk full');
+    });
+    assert.equal((await host.remove(route)).status, 500);
+    broken.mock.restore();
+    assert.equal((await host.remove(route)).status, 200);
+    assert.deepEqual((await guest.bytes(shared.body.file)).body, saved.body);
+    assert.equal((await guest.get('/api/downloads')).body.copies.held, 1);
+    assert.equal((await host.get('/api/downloads')).body.copies.held, 0);
+
+    // A delayed duplicate DELETE with the same ETag cannot drop a newly issued hold, even after grant loss.
+    const next = await ask(host, first);
+    downloads.grants.close();
+    const headers = { 'X-CSRF-Token': host.me.csrf, 'X-Download-ETag': saved.headers.etag };
+    assert.equal((await host.bytes(route, headers, { method: 'DELETE' })).status, 404);
+    assert.equal((await ask(host, second)).status, 429);
+    assert.equal((await host.remove('/api/downloads/' + next.body.id)).status, 200);
+    const other = await ask(host, second);
+    assert.equal(other.status, 201);
+    await until(async () => (await host.get('/api/downloads/' + other.body.id)).body.status === 'ready', 'other copy');
+  },
+);
 
 test('a failed encode is marked failed with its reason, frees its place, and starts again when asked', tls, async t => {
   const app = await downloadApp(t, {

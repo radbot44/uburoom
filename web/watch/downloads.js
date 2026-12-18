@@ -72,6 +72,8 @@ export function createDownloadManager(deps) {
       }
     }
     await refreshCache();
+    globalThis.addEventListener?.('online', releaseRemoved);
+    await releaseRemoved();
   }
 
   function ensureWorker() {
@@ -190,6 +192,38 @@ export function createDownloadManager(deps) {
     return data;
   }
 
+  // Offline deletion leaves no local file or visible record. Retry only as the account that removed it.
+  let releasing, releaseAccount;
+  async function releaseRemoved() {
+    const accountId = deps.getAccountId?.();
+    if (!accountId || !deps.getCsrf?.() || deps.isActivity?.() || deps.getConfig?.()?.downloads?.enabled === false)
+      return;
+    releaseAccount = accountId;
+    return (releasing ??= sendReleases().finally(() => {
+      releasing = undefined;
+    }));
+  }
+
+  async function sendReleases() {
+    const signal = AbortSignal.timeout(5000);
+    for (const { localId, accountId, serverDownloadId, etag } of downloadStore.pendingReleases()) {
+      if (signal.aborted) break;
+      if (accountId !== deps.getAccountId?.()) continue;
+      if (cachedList.some(rec => rec.serverDownloadId === serverDownloadId)) continue;
+      try {
+        await apiJson(`/api/downloads/${serverDownloadId}`, {
+          method: 'DELETE',
+          headers: etag ? { 'X-Download-ETag': etag } : {},
+          signal,
+        });
+      } catch (error) {
+        // A retry after the server already released or evicted this copy can return 404.
+        if (error.status !== 404) continue;
+      }
+      await downloadStore.finishRelease(localId).catch(() => {});
+    }
+  }
+
   /** Whether the server allows downloads for the current signed-in user. */
   function serverEnabled() {
     if (deps.isActivity?.()) return false;
@@ -259,6 +293,7 @@ export function createDownloadManager(deps) {
           }
         : {}),
     };
+    await releaseRemoved();
     const created = await apiJson('/api/downloads', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -376,6 +411,7 @@ export function createDownloadManager(deps) {
             }
           : {}),
       };
+      await releaseRemoved();
       status = await apiJson('/api/downloads', { method: 'POST', body: JSON.stringify(body) });
       serverDownloadId = status.id;
     }
@@ -392,16 +428,6 @@ export function createDownloadManager(deps) {
     launchWorker(updated, rec.kind === 'converted' || status.status !== 'ready');
   }
 
-  async function cancel(localId) {
-    const rec = await downloadStore.get(localId);
-    if (!rec) return;
-    if (rec.serverDownloadId) {
-      void apiJson(`/api/downloads/${rec.serverDownloadId}`, { method: 'DELETE' }).catch(() => {});
-    }
-    await stopWorker(localId);
-    await remove(localId);
-  }
-
   async function markChanged(rec, error) {
     if (!error?.fileChanged && error?.name !== 'NotFoundError') return;
     await updateRecord(rec.localId, {
@@ -412,12 +438,11 @@ export function createDownloadManager(deps) {
   }
 
   async function remove(localId, { deleteFile = true } = {}) {
+    await stopWorker(localId);
     const rec = await downloadStore.get(localId);
     if (!rec) return;
-    if (activeWorkers.has(localId)) {
-      await cancel(localId);
-      return;
-    }
+    const accountId = deps.getAccountId?.();
+    if (accountId && rec.accountId && rec.accountId !== accountId) return;
     if (deleteFile) {
       try {
         await downloadStore.deleteFile(rec);
@@ -428,6 +453,7 @@ export function createDownloadManager(deps) {
     }
     await downloadStore.removeRecord(localId);
     await refreshCache();
+    await releaseRemoved();
   }
 
   /** Synchronous lookup of a ready download for a media item (for UI badges & offline Play). */
@@ -488,11 +514,13 @@ export function createDownloadManager(deps) {
     }
     await downloadStore.useAccount(accountId);
     await refreshCache();
+    if (releaseAccount !== accountId) await releaseRemoved();
   }
 
   async function forget() {
     await Promise.all([...activeWorkers.keys()].map(stopWorker));
     await downloadStore.forget();
+    releaseAccount = undefined;
     await refreshCache();
   }
 
@@ -518,7 +546,7 @@ export function createDownloadManager(deps) {
     start,
     pause,
     resume,
-    cancel,
+    cancel: remove,
     remove,
     readyFor,
     latestFor,

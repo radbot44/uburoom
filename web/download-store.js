@@ -131,6 +131,8 @@ function reserveInOrder(run) {
  *   updatedAt: number,
  *   completedAt?: number,
  * }} DownloadRecord
+ *
+ * @typedef {Pick<DownloadRecord, 'localId'|'accountId'|'serverDownloadId'|'etag'> & {removed: true}} PendingRelease
  */
 
 /**
@@ -210,7 +212,7 @@ function indexedDbBackend() {
 export function memoryBackend() {
   /** @type {StorageConfig|undefined} */
   let config;
-  /** @type {Map<string, DownloadRecord>} */
+  /** @type {Map<string, DownloadRecord | PendingRelease>} */
   const records = new Map();
   return {
     async getConfig() {
@@ -248,7 +250,7 @@ export function memoryBackend() {
  * }} [options]
  */
 export function createDownloadStore(options = {}) {
-  const backend = options.backend || indexedDbBackend();
+  let backend = options.backend || indexedDbBackend();
   const pickDirectory =
     options.pickDirectory ||
     (async () => {
@@ -283,6 +285,8 @@ export function createDownloadStore(options = {}) {
   let config = { id: 'storage', mode: null };
   /** @type {Map<string, DownloadRecord>} */
   const records = new Map();
+  /** @type {Map<string, PendingRelease>} */
+  const releases = new Map();
   let loaded = false;
   let loadPromise;
 
@@ -296,9 +300,10 @@ export function createDownloadStore(options = {}) {
           config = { id: 'storage', mode: 'opfs', persisted: false };
         }
         const list = await backend.listRecords();
-        for (const rec of list) records.set(rec.localId, rec);
+        for (const rec of list) (rec.removed ? releases : records).set(rec.localId, rec);
       } catch {
         /* IndexedDB unavailable in private/restricted context; stay in memory. */
+        backend = memoryBackend();
       }
       loaded = true;
     })());
@@ -384,10 +389,24 @@ export function createDownloadStore(options = {}) {
 
   async function removeRecord(localId) {
     await ensureLoaded();
+    const rec = records.get(localId);
+    if (!rec) return;
+    const { accountId, serverDownloadId, etag } = rec;
+    const direct = rec.status === 'ready' && rec.kind === 'original' && rec.attempt === undefined;
+    const shared = [...records.values()].some(other => other !== rec && other.serverDownloadId === serverDownloadId);
+    if (accountId && serverDownloadId && !direct && !shared) {
+      // One IndexedDB write replaces the file record with just enough to retry DELETE after a reload.
+      /** @type {PendingRelease} */
+      const release = { localId, accountId, serverDownloadId, etag, removed: true };
+      await backend.putRecord(release);
+      releases.set(localId, release);
+    } else await backend.deleteRecord(localId);
     records.delete(localId);
-    try {
-      await backend.deleteRecord(localId);
-    } catch {}
+  }
+
+  async function finishRelease(localId) {
+    await backend.deleteRecord(localId);
+    releases.delete(localId);
   }
 
   /** Find a ready local download matching a room's media identity. */
@@ -467,6 +486,7 @@ export function createDownloadStore(options = {}) {
       }
     } catch {}
     records.clear();
+    releases.clear();
     try {
       await backend.clearRecords();
     } catch {}
@@ -523,6 +543,8 @@ export function createDownloadStore(options = {}) {
     get,
     put,
     removeRecord,
+    pendingReleases: () => releases.values(),
+    finishRelease,
     findReady,
     openFile,
     readRange,
