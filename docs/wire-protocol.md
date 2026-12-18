@@ -52,7 +52,7 @@ For cross-library `library.browse` searches, send the returned `continuation` wi
 
 `viewerId` is a UUID the client makes for its tab and keeps across reconnects. `join` is the only way into a room: it admits the tab, or renews the tab that is already in. After a reconnect a client joins again with the same `viewerId`.
 
-Each connection holds one joined room/viewer pair. A successful join to another room or viewer ID releases its preceding viewer. Failed or canceled joins remove their provisional viewer, preparation retries and readiness participation; an older abandoned join cannot detach a newer successful attachment of the same viewer. Successfully joined viewers retain the ordinary reconnect grace after an unexpected connection loss.
+Each connection holds one joined room/viewer pair. A successful join to another room or viewer ID releases its preceding viewer. Failed or canceled joins remove their provisional viewer, preparation retries and readiness participation; an older abandoned join cannot detach a newer successful attachment of the same viewer. Successfully joined viewers retain the ordinary reconnect grace after an unexpected connection loss. This includes a client heartbeat timeout (4000) or a service restart (1012). The same authenticated tab can rejoin within the 10-second presence deadline and keep its stream. An intentional exit, authorization or protocol closure, server shutdown or backpressure disconnect still releases the viewer immediately.
 
 `preferences` (all optional): `quality`, `delivery` (`auto` or `local`), `clientRemux` (boolean), `subtitles` (`browser`), `codecs`, `volume`, `muted`, `plexReporting`, `plexWatchState`, `subtitlePreference`, `subtitleMode`, `audioPreference`.
 

@@ -4,6 +4,14 @@
 
 ---
 
+### Late playback unloads and 4K Plex subtitles, December 18, 2026
+
+**B, isolated Windows fixtures starting at `7f32ef1`.** In a two-viewer room a single HLS segment returned 404. A retry restored the entire buffer to the end of a 150-second movie. When the buffer later fell below 15 seconds, a deferred refresh still unloaded the movie for 754 ms in Chrome and 1,167 ms in Firefox before sustained playback resumed. With `c9ada05` both players retained their original stream through 140 seconds. The second viewer kept playing throughout. A separate two-socket test advanced the room clock by 6,996 seconds, then withheld application messages for the normal 30-second heartbeat timeout. After `86b4f17` a fast rejoin retained the viewer, stream version and grant. Normal closure and sign-in expiry still released the stream. Neither test identifies the cause of the historical two-hour incident.
+
+With one or two TrueHD tracks in generated 3840×2160 HEVC files, FFprobe could exceed its 16 MiB limit even for less than 6 KiB of PGS. Compact records in `0cd328f` reduced the largest tested response from 34,737,056 to 6,813,822 bytes. Keyframe preroll also displaced the last caption on a seek. With `d5a0764` all six ranged extraction cases returned the exact expected timestamps. A separate check with zero, 120-second and fractional origins matched 12 of 12 inspected intervals. Selecting PGS through the local Plex fixture on the two-TrueHD file and seeking to 78.25 then 13.25 seconds returned all three subtitle windows in both browsers. Chrome used Original and Firefox the fixture HLS rendition. The original Plex title still needs a live retest.
+
+Dense 3840×2160 PGS display sets exposed a browser cache failure. A 2.57 MB window and a 3.21 MB prefetch each fit separately, yet replaying both together exhausted all three attempts. With `b838e31` the first parser retained a cue across the overlap, and three requests covered 140 seconds of scripted caption positions in both browsers. The bitmap was visible after the first window ended. The 16 MiB combined encoded-data budget is unchanged.
+
 ### Playback follow-up, December 18, 2026
 
 **B, local Windows fixtures starting at `8cae4e4`.** Chrome 159 hosted a room with a Firefox 162 guest. The guest's socket had variable delays in both directions. With one viewer on HLS and one on Original, the player clocks agreed within a median 3 ms while their coded pictures differed by 83 ms. Keeping the measured HLS video origin reduced the late mixed window to a median 0 ms and p95 42 ms, previously 125 ms. All 960 picture samples paired within 20 ms, including repeated frames. The guest's median round trip was 102 ms. After reconnecting, both viewers on HLS reached 21 and 149.5 seconds on paused seeks in a 150-second film. This run does not establish physical display sync.
