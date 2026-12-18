@@ -72,8 +72,13 @@ export function mount(host, deps) {
     // A fired timer can still be waiting for an authorized snapshot.
     store.stream.hlsRecoveryTimer = undefined;
   }
+  function cancelDeferredHlsRefresh(client) {
+    if (!client) return;
+    deps.time.clearTimeout(client.refreshRetryTimer);
+    client.refreshRetryTimer = client.refreshRetryFragment = undefined;
+  }
   function resetHlsRecovery() {
-    deps.time.clearTimeout(store.stream.hls?.refreshRetryTimer);
+    cancelDeferredHlsRefresh(store.stream.hls);
     cancelHlsRetry();
     deps.time.clearTimeout(store.stream.hlsNativeErrorTimer);
     store.stream.hlsNativeErrorTimer = undefined;
@@ -99,6 +104,7 @@ export function mount(host, deps) {
       return;
     // A new authorized room seek supersedes the old segment's retry timer.
     // stopLoad keeps MediaSource and its cached ranges attached.
+    if (store.stream.hls.refreshRetryFragment) cancelDeferredHlsRefresh(store.stream.hls);
     cancelHlsRetry();
     store.stream.hlsNetworkRetries = 0;
     if (store.player.playbackError === store.stream.hlsNetworkFailure) store.player.playbackError = '';
@@ -107,7 +113,7 @@ export function mount(host, deps) {
     store.stream.hls.stopLoad();
     store.stream.hls.startLoad(target);
   }
-  async function refreshHlsSession(client) {
+  async function refreshHlsSession(client, fragment) {
     if (
       store.stream.hls !== client ||
       store.room.state?.format !== 'hls' ||
@@ -119,7 +125,9 @@ export function mount(host, deps) {
     // replacing it discards that media, so keep playing what is already here.
     const buffered = uburoomPlayback.bufferedAhead(deps.video.buffered, deps.video.currentTime) >= 15;
     if (store.room.pending || store.stream.qualityPending || buffered) {
-      if (client.refreshRetryTimer) return;
+      // A second expiry supersedes the failed fragment, even if a timer is already running.
+      client.refreshRetryFragment = fragment;
+      if (client.refreshRetryTimer !== undefined) return;
       const room = store.room.selected,
         version = store.room.state.mediaVersion,
         stream = store.room.state.streamVersion;
@@ -132,12 +140,13 @@ export function mount(host, deps) {
             store.room.state?.mediaVersion === version &&
             store.room.state?.streamVersion === stream
           )
-            void refreshHlsSession(client);
+            void refreshHlsSession(client, client.refreshRetryFragment);
         },
         buffered ? 2000 : 200,
       );
       return;
     }
+    cancelDeferredHlsRefresh(client);
     if (store.stream.hlsRefreshVersion !== store.room.state.mediaVersion) {
       store.stream.hlsRefreshVersion = store.room.state.mediaVersion;
       store.stream.hlsRefreshTimes = [];
@@ -162,7 +171,7 @@ export function mount(host, deps) {
       store.stream.hlsRefreshPending = false;
     }
   }
-  function handleHlsFragmentBuffered(client) {
+  function handleHlsFragmentBuffered(client, fragment) {
     if (
       store.stream.hls !== client ||
       !store.room.state?.state ||
@@ -188,6 +197,17 @@ export function mount(host, deps) {
       ahead = uburoomPlayback.bufferedAhead(deps.video.buffered, hlsTarget(client, target));
     if (ahead <= 0.05 || ahead + 0.05 < Math.min(0.5, Math.max(0, store.room.state.state.duration - target))) return;
     if (store.room.state.waitingForReady || store.room.state.readiness) void deps.reportReadiness();
+    // A single 404/410 can recover in hls.js. Do not replace a healthy stream
+    // when its buffer later falls below 15 seconds, including at the movie's end.
+    const failed = client.refreshRetryFragment;
+    if (
+      Number.isInteger(failed?.sn) &&
+      fragment?.sn === failed.sn &&
+      fragment.type === failed.type &&
+      fragment.level === failed.level &&
+      fragment.cc === failed.cc
+    )
+      cancelDeferredHlsRefresh(client);
     cancelHlsRetry();
     const resume = !!store.stream.hlsNetworkFailure && store.player.playbackError === store.stream.hlsNetworkFailure;
     store.stream.hlsNetworkRetries = 0;
@@ -232,7 +252,7 @@ export function mount(host, deps) {
       store.stream.hlsNetworkInterrupted = true;
       // A vanished Plex conversion can be reported as a nonfatal fragment
       // error while hls.js is still spending its own retry budget.
-      if ([404, 410].includes(data.response?.code)) void refreshHlsSession(client);
+      if ([404, 410].includes(data.response?.code)) void refreshHlsSession(client, data.frag);
     }
     if (data.fatal && data.type === Hls.ErrorTypes.NETWORK_ERROR) return scheduleHlsRetry(client);
     const codecIncompatible = [
@@ -553,6 +573,7 @@ export function mount(host, deps) {
     deps.fail('Disconnected. Reconnecting…');
   }
   return {
+    cancelDeferredHlsRefresh,
     clearGrantRecovery,
     connectionLost,
     fullPlayerClear,

@@ -675,6 +675,88 @@ test('expired or dead HLS session bounds personal refresh rate, replaces stream 
   assert.equal(commands.length, 5, 'a low buffer replaces the dead session');
 });
 
+test('a retried HLS fragment cannot refresh the recovered stream as the last buffer drains', async () => {
+  const timers = new Map();
+  const commands = [];
+  let end = 140;
+  const client = {};
+  const context = {
+    hls: client,
+    Hls: { ErrorTypes: { NETWORK_ERROR: 'network' } },
+    state: {
+      format: 'hls',
+      mediaUrl: '/current',
+      mediaVersion: 'media',
+      streamVersion: 'stream',
+      state: { duration: 150 },
+    },
+    mediaSource: '/current',
+    selected: 'room',
+    pending: false,
+    hlsRefreshPending: false,
+    hlsRefreshTimes: [],
+    video: { currentTime: 120, buffered: { length: 1, start: () => 118, end: () => end } },
+    expected: () => context.video.currentTime,
+    execute: command => commands.push(command),
+    clearTimeout: id => timers.delete(id),
+    setTimeout: (run, delay) => {
+      timers.set(run, delay);
+      return run;
+    },
+  };
+  await load(context);
+  const missing = (frag, code = 404) =>
+    context.handleHlsError(client, {
+      fatal: false,
+      type: 'network',
+      details: 'fragLoadError',
+      response: { code },
+      frag,
+    });
+  const first = { sn: 70, type: 'main', level: 0 };
+  const second = { ...first, sn: 71 };
+  missing(first);
+  assert.deepEqual([...timers.values()], [2000]);
+  missing(second, 410);
+  context.handleHlsFragmentBuffered(client, first);
+  context.handleHlsFragmentBuffered({}, second);
+  context.handleHlsFragmentBuffered(client, { ...second, type: 'audio' });
+  context.handleHlsFragmentBuffered(client, { ...second, level: 1 });
+  assert.deepEqual([...timers.values()], [2000], 'unrelated appends cannot cancel the newer expiry');
+  end = 150;
+  context.handleHlsFragmentBuffered(client, second);
+  context.video.currentTime = 138;
+  for (const run of [...timers.keys()]) run();
+  assert.deepEqual(commands, [], 'a fully buffered ending should not be unloaded');
+  assert.equal(timers.size, 0);
+
+  context.video.currentTime = 120;
+  missing(first);
+  assert.deepEqual([...timers.values()], [2000], 'the next expiry can still schedule recovery');
+  context.resetHlsRecovery();
+  assert.equal(timers.size, 0);
+  missing(first);
+  assert.deepEqual([...timers.values()], [2000], 'reset also releases the canceled timer handle');
+  const starts = [];
+  client.stopLoad = () => {};
+  client.startLoad = target => starts.push(target);
+  context.restartHlsForSeek(122);
+  assert.equal(timers.size, 1, 'a cached seek still needs the original refill');
+  context.restartHlsForSeek(36);
+  assert.deepEqual(starts, [36]);
+  assert.equal(timers.size, 0, 'an uncached seek supersedes the old request');
+
+  missing(second, 410);
+  context.video.currentTime = 138;
+  context.handleHlsFragmentBuffered(client, first);
+  for (const run of [...timers.keys()]) run();
+  assert.deepEqual(
+    commands.map(command => command.action),
+    ['media.stream.refresh'],
+    'an unresolved 410 still recovers',
+  );
+});
+
 test('HLS media recovery refills after quiet period and reaches compatible fallback on repeats', async () => {
   let now = 0;
   const recovered = [],

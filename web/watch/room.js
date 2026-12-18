@@ -976,7 +976,7 @@ export function mount(host, deps) {
               client.on(Hls.Events.FRAG_LOADED, () => {
                 if (store.stream.hls === client && store.player.sync.timelinePending) client.pauseBuffering();
               });
-              client.on(Hls.Events.FRAG_BUFFERED, () => deps.handleHlsFragmentBuffered(client));
+              client.on(Hls.Events.FRAG_BUFFERED, (_, data) => deps.handleHlsFragmentBuffered(client, data.frag));
               client.on(Hls.Events.BUFFER_FLUSHING, (_, data) => {
                 if (store.stream.hls === client)
                   deps.diagnosticSample('hls-buffer-flushing', { target: data.startOffset, position: data.endOffset });
@@ -1055,6 +1055,7 @@ export function mount(host, deps) {
         store.stream.hls &&
         (store.player.sync.preparationUntil || uburoomPlayback.bufferedAhead(deps.video.buffered, position) <= 0.05)
       ) {
+        if (store.stream.hls.refreshRetryFragment) deps.cancelDeferredHlsRefresh(store.stream.hls);
         store.stream.hls.startLoad(position);
       } else {
         deps.restartHlsForSeek(position);
