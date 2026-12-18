@@ -307,15 +307,22 @@ test('HLS retries stream with capped backoff, checks online/timeline state, reta
     loads = [],
     client = {
       loads: 0,
+      stopLoad() {},
       startLoad(t) {
         this.loads++;
         if (t !== undefined) loads.push(t);
       },
     };
   let now = 0,
-    target = 12;
+    target = 12,
+    refreshes = 0;
   const context = {
     hls: client,
+    viewerId: 'one',
+    refreshState: async () => {
+      refreshes++;
+      return { ok: false };
+    },
     Hls: { ErrorTypes: { NETWORK_ERROR: 'network' } },
     state: { mediaUrl: '/current', mediaVersion: 'media', streamVersion: 'stream', state: { duration: 60 } },
     mediaSource: '/current',
@@ -324,7 +331,7 @@ test('HLS retries stream with capped backoff, checks online/timeline state, reta
     performance: { now: () => now },
     receivedAt: 0,
     expected: () => target,
-    video: { readyState: 4, currentTime: 12 },
+    video: { readyState: 4, currentTime: 12, buffered: { length: 0 } },
     hlsNetworkRetries: 0,
     hlsRecoveryTimer: undefined,
     hlsNetworkFailure: undefined,
@@ -345,6 +352,8 @@ test('HLS retries stream with capped backoff, checks online/timeline state, reta
   assert.equal(context.hls, client, 'good MSE data stays attached after exhausted speculation');
   assert.match(context.hlsNetworkFailure, /connection/);
   timers[0].action();
+  assert.equal(client.loads, 0, 'a superseded timer cannot restart the same stream');
+  timers[3].action();
   assert.equal(client.loads, 1);
   context.hls = undefined;
   timers[1].action();
@@ -361,26 +370,98 @@ test('HLS retries stream with capped backoff, checks online/timeline state, reta
   context.navigator.onLine = false;
   timers[fatalIndex].action();
   assert.deepEqual(loads, [], 'offline cannot load');
+  assert.equal(refreshes, 0);
   context.navigator.onLine = true;
   now = 4000;
-  timers[fatalIndex + 1].action();
+  await timers[fatalIndex + 1].action();
+  assert.equal(refreshes, 1, 'request a fresh snapshot rather than waiting for the next push');
   assert.deepEqual(loads, [], 'stale authorization cannot load');
-  context.receivedAt = now;
+  assert.equal(timers[fatalIndex + 2].delay, 30000);
+  now += 30000;
+  context.refreshState = async () => {
+    refreshes++;
+    context.receivedAt = now;
+    return { ok: true };
+  };
   target = 24;
-  timers[fatalIndex + 2].action();
+  await timers[fatalIndex + 2].action();
+  assert.equal(refreshes, 2, 'a single failed resync cannot strand a retry between pushes');
   assert.deepEqual(loads, [24], 'fresh authorization uses current position');
   assert.equal(context.video.currentTime, 24);
 
   // Backoff capping at 60s
-  fatal();
-  assert.equal(timers.at(-1).delay, 30000);
-  timers.at(-1).action();
   fatal();
   assert.equal(timers.at(-1).delay, 60000);
   timers.at(-1).action();
   const count = timers.length;
   for (let i = 0; i < 10; i++) fatal();
   assert.equal(timers.length, count, 'persistent outage does not schedule unlimited attempts');
+
+  context.resetHlsRecovery();
+  context.refreshState = async () => ({ ok: false });
+  fatal();
+  for (const delay of [1000, 2000, 4000, 15000, 30000, 60000]) {
+    assert.equal(timers.at(-1).delay, delay);
+    now += 4000 + delay;
+    await timers.at(-1).action();
+  }
+  assert.equal(context.hlsRecoveryTimer, undefined);
+  assert.match(context.hlsNetworkFailure, /connection/);
+  assert.equal(timers.length, count + 6, 'failed snapshot requests use the normal retry budget');
+
+  // A quiet room's next push can be many seconds away. Once authorized,
+  // restart in the same turn at the latest target, without another backoff.
+  const pendingRefresh = () => {
+    const reply = Promise.withResolvers();
+    context.refreshState = () => reply.promise;
+    now += 4000;
+    fatal();
+    const pending = timers.at(-1).action();
+    return async () => {
+      context.receivedAt = now;
+      reply.resolve({ ok: true });
+      await pending;
+    };
+  };
+  context.resetHlsRecovery();
+  loads.length = 0;
+  const finish = pendingRefresh();
+  const scheduled = timers.length;
+  assert.deepEqual(loads, []);
+  target = 30;
+  await finish();
+  assert.deepEqual(loads, [30]);
+  assert.equal(timers.length, scheduled);
+
+  const superseded = pendingRefresh();
+  fatal();
+  await superseded();
+  assert.deepEqual(loads, [30], 'an earlier resync must not clear or start a newer retry');
+  timers.at(-1).action();
+  assert.deepEqual(loads, [30, 30]);
+  const preSeek = pendingRefresh();
+  context.restartHlsForSeek(45);
+  await preSeek();
+  assert.deepEqual(loads, [30, 30, 45], 'a late snapshot cannot undo a seek on the same client');
+  const changedViewer = pendingRefresh();
+  context.viewerId = 'two';
+  await changedViewer();
+  assert.deepEqual(loads, [30, 30, 45], 'the original viewer no longer owns this retry');
+  const sharedSeek = pendingRefresh();
+  context.state.readinessVersion = 'new-seek';
+  await sharedSeek();
+  assert.deepEqual(loads, [30, 30, 45], 'a new readiness generation supersedes the pending retry');
+  const disconnected = pendingRefresh();
+  context.navigator.onLine = false;
+  await disconnected();
+  assert.deepEqual(loads, [30, 30, 45], 'connection lost during refresh');
+  context.navigator.onLine = true;
+  target = undefined;
+  await timers.at(-1).action();
+  assert.equal(timers.at(-1).delay, 15000, 'fresh snapshot with no clock schedules another bounded attempt');
+  target = 48;
+  await timers.at(-1).action();
+  assert.deepEqual(loads, [30, 30, 45, 48], 'refill uses the recovered clock');
 });
 
 test('HLS delivery failure plays cached buffer, overrides backoff for outside-cache seeks, and clears error on fresh media', async () => {

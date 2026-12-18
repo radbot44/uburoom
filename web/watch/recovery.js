@@ -67,9 +67,14 @@ export function mount(host, deps) {
       deps.diagnostics.record('frame-hold-end', { elapsedMs: deps.time.mono() - frameHoldShown });
     if (frameHold) frameHold.hidden = true;
   }
+  function cancelHlsRetry() {
+    deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
+    // A fired timer can still be waiting for an authorized snapshot.
+    store.stream.hlsRecoveryTimer = undefined;
+  }
   function resetHlsRecovery() {
     deps.time.clearTimeout(store.stream.hls?.refreshRetryTimer);
-    deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
+    cancelHlsRetry();
     deps.time.clearTimeout(store.stream.hlsNativeErrorTimer);
     store.stream.hlsNativeErrorTimer = undefined;
     store.stream.hlsNetworkRetries = 0;
@@ -94,7 +99,7 @@ export function mount(host, deps) {
       return;
     // A new authorized room seek supersedes the old segment's retry timer.
     // stopLoad keeps MediaSource and its cached ranges attached.
-    deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
+    cancelHlsRetry();
     store.stream.hlsNetworkRetries = 0;
     if (store.player.playbackError === store.stream.hlsNetworkFailure) store.player.playbackError = '';
     store.stream.hlsNetworkFailure = undefined;
@@ -183,7 +188,7 @@ export function mount(host, deps) {
       ahead = uburoomPlayback.bufferedAhead(deps.video.buffered, hlsTarget(client, target));
     if (ahead <= 0.05 || ahead + 0.05 < Math.min(0.5, Math.max(0, store.room.state.state.duration - target))) return;
     if (store.room.state.waitingForReady || store.room.state.readiness) void deps.reportReadiness();
-    deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
+    cancelHlsRetry();
     const resume = !!store.stream.hlsNetworkFailure && store.player.playbackError === store.stream.hlsNetworkFailure;
     store.stream.hlsNetworkRetries = 0;
     store.stream.hlsNetworkFailure = undefined;
@@ -229,54 +234,7 @@ export function mount(host, deps) {
       // error while hls.js is still spending its own retry budget.
       if ([404, 410].includes(data.response?.code)) void refreshHlsSession(client);
     }
-    if (data.fatal && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-      // Keep already buffered media attached while retrying the current stream.
-      // Authorization and grant renewal still run through the normal room poll.
-      deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
-      if (store.stream.hlsNetworkRetries >= 3)
-        store.stream.hlsNetworkFailure = 'The video stream could not load. Check the connection and try again.';
-      // Three quick retries, then at most three low-frequency recovery attempts.
-      // Keep the private stream, tracks and shared timeline; never replay commands.
-      if (store.stream.hlsNetworkRetries < 6) {
-        const attempt = store.stream.hlsNetworkRetries++,
-          delay = attempt < 3 ? 1000 * 2 ** attempt : 15000 * 2 ** (attempt - 3);
-        deps.diagnostics.record('retry-scheduled', { attempt: attempt + 1, delayMs: delay });
-        const source = store.stream.mediaSource,
-          version = store.room.state?.mediaVersion,
-          stream = store.room.state?.streamVersion,
-          room = store.room.selected;
-        const retry = () => {
-          if (
-            store.stream.hls !== client ||
-            !store.room.state?.state ||
-            store.room.selected !== room ||
-            store.stream.mediaSource !== source ||
-            store.room.state.mediaUrl !== source ||
-            store.room.state.mediaVersion !== version ||
-            store.room.state.streamVersion !== stream
-          )
-            return;
-          // Wait for online state and a recent authorized poll before loading.
-          if (navigator.onLine === false || deps.time.mono() - store.room.receivedAt > 3000) {
-            deps.diagnostics.record('retry-deferred', { attempt: attempt + 1, delayMs: delay });
-            store.stream.hlsRecoveryTimer = deps.time.setTimeout(retry, delay);
-            return;
-          }
-          const target = store.player.sync.timelinePending ? 0 : deps.expected();
-          if (!Number.isFinite(target) || target < 0 || target >= store.room.state.state.duration) return;
-          // Once the delivery error pauses local playback, normal synchronization
-          // is suspended. Retarget MSE too, or hls.js can refill the old position.
-          const position = store.player.sync.timelinePending ? 0 : hlsTarget(client, target);
-          if (deps.video.readyState >= 1 && Math.abs(deps.video.currentTime - position) > 0.65)
-            deps.video.currentTime = position;
-          deps.diagnosticSample('retry-start', { attempt: attempt + 1 });
-          store.stream.hlsRecoveryTimer = undefined;
-          client.startLoad(position);
-        };
-        store.stream.hlsRecoveryTimer = deps.time.setTimeout(retry, delay);
-      }
-      return;
-    }
+    if (data.fatal && data.type === Hls.ErrorTypes.NETWORK_ERROR) return scheduleHlsRetry(client);
     const codecIncompatible = [
       Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR,
       Hls.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR,
@@ -327,6 +285,66 @@ export function mount(host, deps) {
           '). Try enabling hardware acceleration or use the website.'
         : 'The video stream could not load (' + data.details + '). Check the connection and try again.';
     deps.fail(store.player.playbackError);
+  }
+  // Three quick attempts, then three low-frequency attempts. Keep the
+  // private stream and its buffered media attached throughout recovery.
+  function scheduleHlsRetry(client) {
+    cancelHlsRetry();
+    if (store.stream.hlsNetworkRetries >= 3)
+      store.stream.hlsNetworkFailure = 'The video stream could not load. Check the connection and try again.';
+    if (store.stream.hlsNetworkRetries >= 6) return;
+    const attempt = store.stream.hlsNetworkRetries++,
+      delay = attempt < 3 ? 1000 * 2 ** attempt : 15000 * 2 ** (attempt - 3);
+    deps.diagnostics.record('retry-scheduled', { attempt: attempt + 1, delayMs: delay });
+    const source = store.stream.mediaSource,
+      version = store.room.state?.mediaVersion,
+      stream = store.room.state?.streamVersion,
+      room = store.room.selected,
+      epoch = store.room.state?.epoch,
+      viewer = store.identity.viewerId;
+    let timer;
+    const current = () =>
+      store.stream.hlsRecoveryTimer === timer &&
+      store.stream.hls === client &&
+      store.room.state?.state &&
+      store.room.selected === room &&
+      store.room.state.epoch === epoch &&
+      store.identity.viewerId === viewer &&
+      store.stream.mediaSource === source &&
+      store.room.state.mediaUrl === source &&
+      store.room.state.mediaVersion === version &&
+      store.room.state.streamVersion === stream;
+    const online = () => navigator.onLine !== false && !store.connection.reconnecting;
+    const recent = () => deps.time.mono() - store.room.receivedAt <= 3000;
+    async function retry() {
+      if (!current()) return;
+      // Quiet rooms can go 20 seconds without a push. Ask for an authorized
+      // snapshot now. An unsuccessful request spends this attempt's budget.
+      if (online() && !recent()) {
+        const readiness = store.room.state.readinessVersion;
+        const result = await deps.refreshState();
+        if (!current() || store.room.state.readinessVersion !== readiness) return;
+        if (online() && (!result.ok || !recent())) return scheduleHlsRetry(client);
+      }
+      if (!online()) {
+        deps.diagnostics.record('retry-deferred', { attempt: attempt + 1, delayMs: delay });
+        timer = store.stream.hlsRecoveryTimer = deps.time.setTimeout(retry, delay);
+        return;
+      }
+      const target = store.player.sync.timelinePending ? 0 : deps.expected();
+      // A rejoin can restore the snapshot before clock confidence returns.
+      if (!Number.isFinite(target)) return scheduleHlsRetry(client);
+      if (target < 0 || target >= store.room.state.state.duration) return;
+      // Once the delivery error pauses local playback, normal synchronization
+      // is suspended. Retarget MSE too, or hls.js can refill the old position.
+      const position = store.player.sync.timelinePending ? 0 : hlsTarget(client, target);
+      if (deps.video.readyState >= 1 && Math.abs(deps.video.currentTime - position) > 0.65)
+        deps.video.currentTime = position;
+      deps.diagnosticSample('retry-start', { attempt: attempt + 1 });
+      store.stream.hlsRecoveryTimer = undefined;
+      client.startLoad(position);
+    }
+    timer = store.stream.hlsRecoveryTimer = deps.time.setTimeout(retry, delay);
   }
   // One in-place recovery per quiet minute: failures this close together are one
   // problem, but an unrelated failure much later must not force a conversion.
