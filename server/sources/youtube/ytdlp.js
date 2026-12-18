@@ -198,6 +198,18 @@ function cleanYtDlpError(stderr) {
   return lines.length ? lines[lines.length - 1].slice(0, 240) : '';
 }
 
+function mediaDownloadError({ code, stderr }) {
+  // --ignore-errors lets yt-dlp finish the video when subtitles fail. A later
+  // subtitle diagnostic must never mask an earlier download or merge error.
+  const lines = String(stderr || '')
+    .split(/\r?\n/)
+    .map(line => line.trim());
+  const subtitle = /^(?:WARNING|ERROR):\s+(?:Unable|Failed) to (?:download|write) (?:video )?subtitles?\b/i;
+  const failure = lines.find(line => line.startsWith('ERROR:') && !subtitle.test(line));
+  if (!failure && (code === 0 || (code === 1 && lines.some(line => subtitle.test(line))))) return '';
+  return cleanYtDlpError(failure || stderr) || 'yt-dlp failed to download this video';
+}
+
 function yearFromUploadDate(raw) {
   if (typeof raw === 'string' && raw.length >= 4 && /^\d{4}/.test(raw)) return Number(raw.slice(0, 4));
   return undefined;
@@ -834,8 +846,7 @@ class YouTubeCache {
     }
   }
 
-  async probeMedia(mediaFile) {
-    const ffprobe = this.resolveFfprobe();
+  async probeMedia(mediaFile, ffprobe = this.resolveFfprobe()) {
     if (!ffprobe) return {};
     try {
       const probe = () =>
@@ -965,23 +976,23 @@ class YouTubeCache {
       );
       if (this.closed) throw Object.assign(new Error('YouTube cache closed during download'), { status: 503 });
 
-      const stageFiles = await fsp.readdir(stage, { withFileTypes: true });
-      const mediaEntry = stageFiles.find(e => e.isFile() && MEDIA_EXTS.has(path.extname(e.name).toLowerCase()));
-      if (res.code !== 0) {
-        const msg = cleanYtDlpError(res.stderr) || 'yt-dlp failed to download this video';
-        if (!mediaEntry) {
-          this.logger?.warn?.(
-            'YouTube',
-            `Download failed for ${videoId} (exit ${res.code}, yt-dlp ${this.ytdlpVersion || 'unknown'}): ${msg}`,
-          );
-          throw Object.assign(new Error(msg), { status: 502 });
-        }
+      const msg = mediaDownloadError(res);
+      if (msg) {
         this.logger?.warn?.(
           'YouTube',
-          `Subtitle or metadata warning for ${videoId} (exit ${res.code}, yt-dlp ${this.ytdlpVersion || 'unknown'}): ${msg}`,
+          `Download failed for ${videoId} (exit ${res.code}, yt-dlp ${this.ytdlpVersion || 'unknown'}): ${msg}`,
         );
+        throw Object.assign(new Error(msg), { status: 502 });
       }
-      if (!mediaEntry) throw Object.assign(new Error('yt-dlp did not produce a video file'), { status: 502 });
+
+      // Match the -o template exactly. Files like ID.f137.mp4 are merge inputs.
+      const outputs = (await fsp.readdir(stage)).filter(name => {
+        const ext = path.extname(name);
+        return name === videoId + ext && MEDIA_EXTS.has(ext.toLowerCase());
+      });
+      const output = outputs.length === 1 && (await safeCacheFile(stage, outputs[0]));
+      if (!output || !output.stat.size)
+        throw Object.assign(new Error('yt-dlp did not produce a complete video file'), { status: 502 });
 
       const infoFile = path.join(stage, `${videoId}.info.json`);
       let rawInfo = {};
@@ -994,7 +1005,22 @@ class YouTubeCache {
       if (meta.isLive)
         throw Object.assign(new Error('Live streams and upcoming premieres are not supported'), { status: 400 });
 
-      return await this.publishMedia(videoId, meta, stage, mediaEntry.name, await this.stageSubtitles(stage, videoId));
+      const ffprobe = this.resolveFfprobe();
+      const probed = await this.probeMedia(output.file, ffprobe);
+      if (ffprobe || res.code !== 0) {
+        // A selected picture+audio pair must contain both tracks. On a subtitle
+        // error, accept a silent video only when the source identifies it as such.
+        const pair = rawInfo?.requested_formats?.length > 1;
+        const needsAudio = pair || (rawInfo?.acodec ? rawInfo.acodec !== 'none' : res.code !== 0);
+        if (!probed.videoCodec || (needsAudio && !probed.audioCodec))
+          throw Object.assign(new Error('Could not verify the required streams in the YouTube download.'), {
+            status: 502,
+          });
+      }
+      if (res.code !== 0)
+        this.logger?.warn?.('YouTube', `Subtitle warning for ${videoId}: ${cleanYtDlpError(res.stderr)}`);
+      const captions = await this.stageSubtitles(stage, videoId);
+      return await this.publishMedia(videoId, meta, stage, outputs[0], captions, { probed });
     } finally {
       releaseJob?.();
       if (staged) await fsp.rm(stage, { recursive: true, force: true }).catch(() => {});
@@ -1196,7 +1222,7 @@ class YouTubeCache {
     }
   }
 
-  async publishMedia(videoId, meta, stage, filename, captions, { copyCaptions = false } = {}) {
+  async publishMedia(videoId, meta, stage, filename, captions, { copyCaptions = false, probed } = {}) {
     const ext = path.extname(filename).toLowerCase();
     const destFilename = `${videoId}${ext}`;
     const destMedia = path.join(this.cacheDirectory, destFilename);
@@ -1212,7 +1238,7 @@ class YouTubeCache {
       subtitles.push({ ...sub, file: subFilename });
     }
 
-    const probed = await this.probeMedia(destMedia);
+    probed ??= await this.probeMedia(destMedia);
     const stat = await fsp.stat(destMedia);
     const ts = this.nextTick();
     const record = {

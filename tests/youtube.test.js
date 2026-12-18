@@ -1237,7 +1237,64 @@ test('auto delivery falls back to IFrame embed, learns keyless oEmbed duration o
   assert.ok(Math.abs(curTime - 10.6) < 0.05);
 });
 
-test('YouTubeCache omits production mock binary fallback, ignores non-fatal subtitle errors, and keyless availability omits uncached IDs', async t => {
+test('YouTubeCache retries failed merges and publishes only the final file, even when captions fail', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-merge-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const id = 'fixtureID01';
+  const conversion = 'ERROR: Postprocessing: Conversion failed!';
+  const captions = 'ERROR: Unable to download video subtitles';
+  const video = { index: 0, codec_type: 'video', codec_name: 'h264' };
+  const audio = { index: 1, codec_type: 'audio', codec_name: 'aac' };
+  let downloads = 0;
+  // Reopen the cache each time so that accidental publication survives into the next attempt.
+  async function prepare({ stderr, final = true, streams = [video], info = {} }) {
+    const cache = new YouTubeCache({
+      cacheDirectory: dir,
+      ytDlpPath: process.execPath,
+      ffmpegPath: process.execPath,
+      ffprobePath: process.execPath,
+      runCommand: async (_bin, args, { cwd }) => {
+        if (args.includes('--version')) return { code: 0, stdout: '2026.02.01' };
+        if (args.includes('-J')) return { code: 1 };
+        if (args.includes('-show_streams'))
+          return { code: 0, stdout: JSON.stringify({ format: { duration: '30' }, streams }) };
+        assert.ok(args.includes('-o') && args.includes('--ignore-errors'));
+        downloads++;
+        await fsp.writeFile(path.join(cwd, id + '.info.json'), JSON.stringify({ id, duration: 30, ...info }));
+        await fsp.writeFile(path.join(cwd, id + '.f137.mp4'), 'unmerged');
+        if (final) await fsp.writeFile(path.join(cwd, id + '.mp4'), VIDEO_BYTES);
+        return { code: stderr ? 1 : 0, stderr };
+      },
+    });
+    try {
+      return await cache.prepare(id);
+    } finally {
+      await cache.close();
+    }
+  }
+
+  await assert.rejects(prepare({ stderr: conversion, final: false }), { status: 502 });
+  await assert.rejects(prepare({ final: false }), { status: 502 });
+  await assert.rejects(prepare({ stderr: conversion + '\n' + captions, streams: [video, audio] }), {
+    status: 502,
+    message: /Conversion failed/,
+  });
+  await assert.rejects(prepare({ stderr: captions }), { status: 502 });
+  const pair = { requested_formats: [{ acodec: 'none' }, { acodec: 'aac' }] };
+  await assert.rejects(prepare({ info: pair }), { status: 502 });
+  assert.equal(fs.existsSync(path.join(dir, id + '.mp4')), false);
+  assert.equal(fs.existsSync(path.join(dir, id + '.meta.json')), false);
+
+  const downloaded = await prepare({ stderr: captions, streams: [video, audio] });
+  assert.equal(downloaded.audioCodec, 'aac');
+  assert.deepEqual(downloaded.subtitles, []);
+  assert.deepEqual(await fsp.readFile(path.join(dir, downloaded.filename)), VIDEO_BYTES);
+  const beforeRestart = downloads;
+  assert.equal((await prepare({})).filename, downloaded.filename);
+  assert.equal(downloads, beforeRestart);
+});
+
+test('YouTubeCache omits production mock binary fallback, accepts silent videos, and keyless availability omits uncached IDs', async t => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-edge-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
 
@@ -1250,10 +1307,11 @@ test('YouTubeCache omits production mock binary fallback, ignores non-fatal subt
   t.after(() => noBin.close());
   assert.equal(noBin.resolveYtDlp(), '');
 
-  // With a binary present and --ignore-errors passed, a downloaded media file succeeds even if subtitle fetch returned exit code 1.
+  // A silent original can also lose an optional caption without losing the video.
   await stubYtDlp(t);
   const subErr = new YouTubeCache({
     cacheDirectory: dir,
+    ffprobePath: process.execPath,
     runCommand: async (bin, args, opts = {}) => {
       if (args.includes('--version')) return { code: 0, stdout: '2026.02.01\n', stderr: '' };
       if (args.includes('-o')) {
@@ -1261,16 +1319,19 @@ test('YouTubeCache omits production mock binary fallback, ignores non-fatal subt
         await fsp.writeFile(path.join(opts.cwd, 'SUBFAIL0001.mp4'), VIDEO_BYTES);
         await fsp.writeFile(
           path.join(opts.cwd, 'SUBFAIL0001.info.json'),
-          JSON.stringify({ id: 'SUBFAIL0001', duration: 30 }),
+          JSON.stringify({ id: 'SUBFAIL0001', duration: 30, acodec: 'none' }),
         );
         return { code: 1, stdout: '', stderr: 'WARNING: Unable to download video subtitles: HTTP Error 429\n' };
       }
-      return { code: 0, stdout: JSON.stringify({ format: { duration: '30' }, streams: [] }), stderr: '' };
+      const streams = [{ index: 0, codec_type: 'video', codec_name: 'h264' }];
+      return { code: 0, stdout: JSON.stringify({ format: { duration: '30' }, streams }), stderr: '' };
     },
   });
   t.after(() => subErr.close());
   const downloaded = await subErr.prepare('SUBFAIL0001');
   assert.equal(downloaded.filename, 'SUBFAIL0001.mp4');
+  assert.equal(downloaded.videoCodec, 'h264');
+  assert.equal(downloaded.audioCodec, undefined);
 
   // Keyless availability only reports cached items and omits uncached unknown IDs instead of assuming true.
   const provider = new YouTubeMedia({
