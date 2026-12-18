@@ -409,6 +409,81 @@ export function mount(host, deps) {
     // DynamicsCompressorNode in WebAudio introduces a fixed 6.0 ms lookahead delay when connected.
     return { audioContext, destination: speechFilterNode, downstreamAudioLatencySec: 0.006 };
   }
+  let retireVideo, videoGain;
+  function endVideoFade() {
+    retireVideo?.();
+  }
+  // Decode the new stream through the viewer's existing mix at zero gain.
+  // The old element may still be using native output, so fade it at the
+  // element without rerouting or restarting a live audio source.
+  function prepareVideoAudio(video) {
+    if (!ensureAudioProcessingInput()) return;
+    resumeAudioContext();
+    const source = audioContext.createMediaElementSource(video);
+    const gain = audioContext.createGain();
+    gain.gain.value = 0;
+    source.connect(gain);
+    gain.connect(speechFilterNode);
+    return {
+      running: () => audioContext.state === 'running',
+      cancel() {
+        source.disconnect();
+        gain.disconnect();
+      },
+      promote(previous) {
+        endVideoFade();
+        const previousSource = audioSourceNode;
+        const previousGain = videoGain;
+        audioSourceNode = source;
+        videoGain = gain;
+        const volume = previous.volume;
+        let step = 0;
+        const steps = 128;
+        const events = ['pause', 'seeking', 'volumechange', 'error', 'ended'];
+        const finish = () => {
+          clearInterval(timer);
+          clearTimeout(deadline);
+          retireVideo = undefined;
+          for (const event of events) video.removeEventListener(event, stop);
+          document.removeEventListener('visibilitychange', stop);
+          previousSource?.disconnect();
+          previousGain?.disconnect();
+          previous.pause();
+          previous.removeAttribute('src');
+          previous.load();
+          previous.remove();
+          gain.gain.cancelScheduledValues(audioContext.currentTime);
+          gain.gain.setValueAtTime(1, audioContext.currentTime);
+        };
+        const stop = () => {
+          if (
+            video.paused ||
+            video.muted ||
+            video.seeking ||
+            video.error ||
+            video.ended ||
+            !video.volume ||
+            document.hidden
+          )
+            finish();
+        };
+        // Keep each native gain change small enough to avoid an audible step.
+        // Bound the overlap even if the browser throttles interval callbacks.
+        const deadline = setTimeout(finish, 800);
+        gain.gain.setValueAtTime(0, audioContext.currentTime);
+        const timer = setInterval(() => {
+          const ratio = ++step / steps;
+          previous.volume = (1 - ratio) * Math.min(volume, video.volume);
+          gain.gain.linearRampToValueAtTime(ratio, audioContext.currentTime + 0.004);
+          if (step === steps) finish();
+        }, 4);
+        retireVideo = finish;
+        for (const event of events) video.addEventListener(event, stop);
+        document.addEventListener('visibilitychange', stop);
+        stop();
+      },
+    };
+  }
   function resumeAudioContext() {
     if (store.room.state?.format === 'youtube-embed') return;
     if (audioContext && audioContext.state === 'suspended') {
@@ -714,6 +789,8 @@ export function mount(host, deps) {
     canGpuTonemap,
     canUseUbuPlayer,
     ensureAudioProcessingInput,
+    endVideoFade,
+    prepareVideoAudio,
     getSubtitleOffset,
     loadSyncPreference,
     operatorAllowsUbuPlayer,

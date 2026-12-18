@@ -14,10 +14,12 @@ function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig }) {
   const element = document.createElement('video'),
     cache = { recording: true, bytes: 0, segments: new Map(), windows: new Map() };
   element.muted = true;
+  element.playsInline = true;
   element.preload = 'auto';
   if (next?.directDelivery || next?.directHls) element.crossOrigin = 'anonymous';
   else element.removeAttribute('crossorigin');
   let client,
+    promote,
     failed = false,
     closed = false,
     anchored = false;
@@ -36,31 +38,55 @@ function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig }) {
       background: true,
     });
   else if (next.format === 'hls' && typeof Hls !== 'undefined' && Hls.isSupported()) {
+    const config = hlsConfig(next, cache);
     client = new Hls({
-      ...hlsConfig(next, cache),
+      ...config,
       maxBufferLength: seconds,
       maxMaxBufferLength: Math.max(30, seconds),
     });
-    client.on(Hls.Events.ERROR, (_, data) => {
+    const onError = (_, data) => {
       if (data.fatal) failure();
-    });
-    client.on(Hls.Events.FRAG_LOADED, () => {
+    };
+    const onLoaded = () => {
       if (!anchored) client.pauseBuffering();
-    });
-    client.on(Hls.Events.FRAG_BUFFERED, () => {
+    };
+    const onBuffered = () => {
       if (!anchored) {
         anchored = true;
         seek();
         client.resumeBuffering?.();
         client.startLoad(target());
       }
-    });
+    };
+    client.on(Hls.Events.ERROR, onError);
+    client.on(Hls.Events.FRAG_LOADED, onLoaded);
+    client.on(Hls.Events.FRAG_BUFFERED, onBuffered);
+    // Keep the running decoder and its timestamp origin. Only the owner of
+    // the visible player should react to further seeks, errors and fragments.
+    promote = () => {
+      if (closed || failed || !anchored || element.seeking || element.paused || element.readyState < 3) return;
+      closed = true;
+      client.off(Hls.Events.ERROR, onError);
+      client.off(Hls.Events.FRAG_LOADED, onLoaded);
+      client.off(Hls.Events.FRAG_BUFFERED, onBuffered);
+      element.removeEventListener('error', failure);
+      element.removeEventListener('loadedmetadata', seek);
+      client.config.maxBufferLength = config.maxBufferLength;
+      client.config.maxMaxBufferLength = config.maxMaxBufferLength;
+      cache.recording = false;
+      cache.segments.clear();
+      cache.windows.clear();
+      cache.bytes = 0;
+      return client;
+    };
     client.loadSource(next.mediaUrl);
     client.attachMedia(element);
   } else if (next.format === 'file') element.src = next.mediaUrl;
   else failed = true;
   return {
     cache,
+    element,
+    promote,
     get hlsDetails() {
       return next.format === 'hls' ? client?.latestLevelDetails : undefined;
     },

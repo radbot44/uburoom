@@ -5,6 +5,34 @@ import { canHandoff, splicePoint } from './hls-handoff.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
+// Only the same moving room timeline can be carried across native decoders.
+export function canPromoteFile(previous, next) {
+  return (
+    previous?.format === 'file' &&
+    next?.format === 'hls' &&
+    !!previous.mediaUrl &&
+    !!next.mediaUrl &&
+    previous.mediaUrl !== next.mediaUrl &&
+    !!previous.id &&
+    previous.id === next.id &&
+    !!previous.epoch &&
+    previous.epoch === next.epoch &&
+    previous.readinessVersion === next.readinessVersion &&
+    !!previous.mediaVersion &&
+    previous.mediaVersion === next.mediaVersion &&
+    previous.mediaServerId === next.mediaServerId &&
+    !!previous.mediaId &&
+    previous.mediaId === next.mediaId &&
+    !previous.fallbackActive &&
+    !next.fallbackActive &&
+    !previous.state?.paused &&
+    !next.state?.paused &&
+    !previous.waitingForReady &&
+    !next.waitingForReady &&
+    previous.tracks?.audioId === next.tracks?.audioId
+  );
+}
+
 /* Delivery and fallback: the compatible-stream fallback, direct files and their proxy, and holding the current stream while a quality change prepares the next one. */
 export function mount(host, deps) {
   async function compatibleFallback(reason, preferHLS = false, errorKind = undefined) {
@@ -244,14 +272,14 @@ export function mount(host, deps) {
       store.room.state?.format === 'youtube-embed' ||
       next?.format === 'local' ||
       store.room.state?.format === 'local' ||
-      !(store.stream.hls || store.stream.av1 || store.stream.ubuplayer) ||
+      !(store.stream.hls || store.stream.av1 || store.stream.ubuplayer || canPromoteFile(store.room.state, next)) ||
       !store.room.state?.mediaUrl ||
       store.player.playbackError
     )
       return false;
     if (
       (store.stream.qualityPending?.action !== 'media.quality.set' &&
-        deps.time.mono() - store.stream.lastQualityRequest > 10000) ||
+        (!store.stream.lastQualityRequest || deps.time.mono() - store.stream.lastQualityRequest > 10000)) ||
       active.readyState() < 3 ||
       active.bufferedAhead(active.currentTime()) <= HOLD_RESERVE + 1
     )
@@ -309,6 +337,8 @@ export function mount(host, deps) {
     if (hold.returned || !previous?.quality || hold.next.format === 'file') return releaseStream(end);
     hold.returned = true;
     clearInterval(hold.prepareTimer);
+    hold.audio?.cancel();
+    hold.audio = undefined;
     hold.preparation?.close();
     hold.preparation = undefined;
     armHoldDeadline(hold);
@@ -341,6 +371,8 @@ export function mount(host, deps) {
   function prepareHeldStream(hold) {
     const next = hold.next;
     clearInterval(hold.prepareTimer);
+    hold.audio?.cancel();
+    hold.audio = undefined;
     hold.preparation?.close();
     hold.request?.abort();
     hold.cache = undefined;
@@ -372,10 +404,88 @@ export function mount(host, deps) {
           if (point)
             required = Math.max(required, Math.max(point.boundary, point.audioBoundary) - deps.expected() + 0.25);
         }
-        if (preparation.ahead() >= Math.max(0.5, Math.min(required, HOLD_PREPARE, left))) releaseStream();
+        if (preparation.ahead() >= Math.max(0.5, Math.min(required, HOLD_PREPARE, left))) {
+          if (!store.stream.ubuplayer && canPromoteFile(hold.original, hold.next)) startFileHandoff(hold);
+          else releaseStream();
+        }
       }, 100);
     } catch {
       releaseStream('error');
+    }
+  }
+  // A native file has no MediaSource to transfer. Run the prepared HLS
+  // decoder silently, align it to the moving room, then promote it in place.
+  function startFileHandoff(hold) {
+    const { preparation } = hold;
+    const previous = deps.video;
+    const video = preparation.element;
+    const usable = () =>
+      canPromoteFile(hold.original, hold.next) &&
+      deps.video === previous &&
+      !store.player.playbackError &&
+      !previous.paused &&
+      !previous.seeking &&
+      !document.hidden &&
+      !document.pictureInPictureElement &&
+      document.fullscreenElement !== previous &&
+      !previous.webkitDisplayingFullscreen &&
+      !store.player.pipWindow &&
+      !store.player.sync.timelinePending &&
+      !store.connection.reconnecting &&
+      store.room.seekPendingValue === undefined &&
+      Number.isFinite(deps.expected());
+    if (
+      !usable() ||
+      uburoomPlayback.needsVideoConversion(
+        hold.next,
+        type => previous.canPlayType(type),
+        undefined,
+        store.preferences.playerPreferences?.hdrMode,
+      )
+    )
+      return releaseStream();
+    clearInterval(hold.prepareTimer);
+    const started = deps.time.mono();
+    try {
+      hold.audio = deps.prepareVideoAudio(video);
+      if (!hold.audio) return releaseStream();
+      video.volume = previous.volume;
+      video.muted = previous.muted;
+      // The first HLS picture can follow the segment origin by a few frames.
+      // Compensate only the measured lead, bounded to avoid trusting a bad PTS.
+      const first = preparation.hlsDetails?.fragments?.[0];
+      const lead = Math.max(0, Math.min(0.08, first?.elementaryStreams?.video?.startPTS || 0));
+      const start = deps.expected() + lead + 0.08;
+      video.currentTime = start;
+      video.play().catch(() => {
+        if (store.stream.heldStream === hold && hold.preparation === preparation) releaseStream();
+      });
+      hold.prepareTimer = setInterval(() => {
+        if (store.stream.heldStream !== hold || hold.preparation !== preparation) return;
+        if (preparation.failed) return void returnToPreviousStream(hold, 'error');
+        if (!usable() || deps.time.mono() - started > 2000) return releaseStream();
+        if (video.readyState < 3 || video.seeking || video.currentTime < start + 0.1 || !hold.audio.running()) return;
+        const delta = video.currentTime - deps.expected() - lead;
+        const rate = delta > 0.02 ? 0.8 : delta < -0.02 ? 1.2 : 1;
+        if (video.playbackRate !== rate) {
+          video.playbackRate = rate;
+          return;
+        }
+        if (rate !== 1) return;
+        const client = preparation.promote();
+        if (!client) return releaseStream();
+        video.volume = previous.volume;
+        video.muted = previous.muted;
+        deps.promoteVideo(video);
+        hold.audio.promote(previous);
+        hold.audio = undefined;
+        store.player.playerWaiting = false;
+        store.player.observationBreak++;
+        deps.restartFrameWatch();
+        releaseStream('ready', client);
+      }, 30);
+    } catch {
+      releaseStream();
     }
   }
   // Plex copies H.264 and converts only the audio, so skip the file the browser cannot play.
@@ -406,6 +516,7 @@ export function mount(host, deps) {
     deps.time.clearTimeout(hold.timer);
     hold.request?.abort();
     clearInterval(hold.prepareTimer);
+    hold.audio?.cancel();
     hold.preparation?.close(adopt);
     const client = hold.client;
     hold.client = undefined;
@@ -429,13 +540,19 @@ export function mount(host, deps) {
     });
     return hold;
   }
-  function releaseStream(end = 'ready') {
+  function releaseStream(end = 'ready', promoted = undefined) {
     const prepared = end === 'ready' && store.stream.heldStream?.preparation?.hlsDetails;
     const hold = finishHeldStream(end);
     if (!hold) return;
     if (hold.cache) {
       hold.cache.recording = false;
-      store.stream.preparedStream = { url: hold.next.mediaUrl, cache: hold.cache, prepared, original: hold.original };
+      store.stream.preparedStream = {
+        url: hold.next.mediaUrl,
+        cache: hold.cache,
+        prepared,
+        original: hold.original,
+        promoted,
+      };
     }
     deps.applyState(hold.next, true);
   }

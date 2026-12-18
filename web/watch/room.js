@@ -512,6 +512,7 @@ export function mount(host, deps) {
     const hold = store.stream.heldStream;
     const rollback = hold?.returned && next.mediaUrl !== hold.next.mediaUrl;
     const ready = local && store.stream.preparedStream?.url === next.mediaUrl && store.stream.preparedStream;
+    const promoted = changed && !mediaChanged && ready?.promoted;
     const handoff =
       changed &&
       !mediaChanged &&
@@ -594,7 +595,7 @@ export function mount(host, deps) {
       store.room.state.id === next.id &&
       store.room.state.mediaVersion === next.mediaVersion &&
       !!next.mediaUrl;
-    if (qualityContextChanged && (!changed || handoff)) {
+    if (qualityContextChanged && (!changed || handoff || promoted)) {
       deps.resetSyncQuality();
       deps.choppyDetector.interrupt();
       store.player.capabilityProbeVersion++;
@@ -829,7 +830,7 @@ export function mount(host, deps) {
         void swap.catch(err => activeUbu.fail(err, sourceGen));
         deps.restartFrameWatch();
       } else {
-        if (handoff) {
+        if (handoff || promoted) {
           deps.resetHlsRecovery();
         } else {
           if (!mediaChanged) deps.holdLastFrame();
@@ -944,13 +945,11 @@ export function mount(host, deps) {
                 })
                 .catch(error => deps.fail(error.message));
             } else if (next.format === 'hls' && Hls.isSupported()) {
-              if (!handoff) store.player.sync.prepare({ timeline: true });
-              const config = deps.hlsClientConfig(
-                next,
-                store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined,
-              );
+              if (!handoff && !promoted) store.player.sync.prepare({ timeline: true });
+              const cache =
+                store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined;
               store.stream.preparedStream = undefined;
-              const client = (store.stream.hls = new Hls(config));
+              const client = (store.stream.hls = promoted || new Hls(deps.hlsClientConfig(next, cache)));
               client.on(Hls.Events.ERROR, (_, data) => deps.handleHlsError(client, data));
               client.on(Hls.Events.LEVEL_LOADED, (_, data) => {
                 if (store.stream.hls !== client) return;
@@ -995,7 +994,7 @@ export function mount(host, deps) {
                     applyState(store.room.state, true);
                   });
                 });
-              } else {
+              } else if (!promoted) {
                 client.loadSource(next.mediaUrl);
                 client.attachMedia(deps.video);
               }

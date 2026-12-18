@@ -137,11 +137,15 @@ const bufferingViewers = new Map(),
 deps.bufferingViewers = bufferingViewers;
 deps.suppressedBuffering = suppressedBuffering;
 
-const video = $('video');
-deps.video = video;
-const surface = createMediaSurface({ video, stage: $('stage'), canvas: $('ubuplayer-canvas') });
+deps.video = $('video');
+const surface = createMediaSurface({ video: deps.video, stage: $('stage'), canvas: $('ubuplayer-canvas') });
 deps.surface = surface;
-const videoAdapter = createVideoElementAdapter(video, { bufferedAhead: uburoomPlayback.bufferedAhead });
+let videoAdapter = createVideoElementAdapter(deps.video, { bufferedAhead: uburoomPlayback.bufferedAhead });
+deps.promoteVideo = video => {
+  deps.video = video;
+  videoAdapter = createVideoElementAdapter(video, { bufferedAhead: uburoomPlayback.bufferedAhead });
+  surface.replaceVideo(video);
+};
 let cachedUbuInstance, cachedUbuAdapter;
 function getUbuPlayerAdapter() {
   const inst = surface.ubuplayer() || store.stream.ubuplayer;

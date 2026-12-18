@@ -73,6 +73,14 @@ const CASES = [
     expect: { format: 'hls', quality: LOWER },
   },
   {
+    id: 'original-to-plex-two-viewers',
+    viewers: 2,
+    setup: original,
+    act: ({ viewer }) => viewer.pickQuality(QUALITY),
+    watchMs: 10000,
+    expect: { format: 'hls', quality: QUALITY, language: 440, pairFrom: 'direct' },
+  },
+  {
     id: 'plex-to-plex-two-viewers',
     viewers: 2,
     setup: async context => {

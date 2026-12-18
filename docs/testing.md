@@ -4,6 +4,25 @@
 
 ---
 
+### Original to HLS, December 18, 2026
+
+**B, Windows loopback with coded media and a Plex fixture.** At `4b6493f`, `original-to-plex` measured 313/256 ms of freeze/silence in Chrome and 311/299 ms in Firefox. In the final run, Chrome measured 3 ms of silence in its single-viewer Original case. All other cases measured zero. No case had black frames or switch clicks. The limits remain 100 ms for freeze and 20 ms for silence.
+
+| Longest freeze, ms | Chrome 159 | Firefox 162 |
+| --- | ---: | ---: |
+| Original → HLS | 86 | 73 |
+| HLS → HLS | 89 | 69 |
+| Original → HLS, switching viewer / guest | 92 / 54 | 63 / 54 |
+| HLS → HLS, switching viewer / guest | 70 / 71 | 50 / 55 |
+
+Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=original-to-plex,plex-to-plex,original-to-plex-two-viewers,plex-to-plex-two-viewers`. All eight cases passed. The new cases apply the continuity limits to both viewers. They also compare coded pictures in simultaneous half-second windows before the command, two seconds after the new picture advances and again at 7.5 seconds. More than three frames of median separation invalidates the starting control or fails a later window.
+
+On Original, playback continued while HLS started. In the paired cases the new picture advanced 675 ms after the choice in Chrome and 715 ms in Firefox. The difference between viewers at +2 seconds fell from 333–458 ms to 42 ms in Chrome and from 167 ms to zero in Firefox. At +7.5 seconds it was 83 ms in each browser. HLS to HLS measured 83 ms in Chrome and 42 ms in Firefox before and after the change.
+
+In a separate early switch the new media clock led the guest by 65 ms at +2 seconds in each browser while the pictures were within one frame. A smaller initial timestamp adjustment repeated a frame for 116 ms in Chrome, so the player keeps up to 80 ms of measured video lead. During development some Chrome runs exceeded 100 ms, including one with a 239 ms freeze on the untouched guest. These misses are not explained by the final passing run.
+
+With delayed segments, the guest paused during preparation and the host sought to 21 seconds. Both players reached 21 seconds paused, then resumed within 9 ms of one another in both browsers. Each stage had one video element. These checks cover decoded media on loopback. The audible blend on speakers, real providers, mobile devices and Discord remain unverified.
+
 ### HLS quality changes, December 18, 2026
 
 **B, isolated Windows loopback, Chrome 159 and Firefox 162.** The `plex-to-plex` switching case changed 360p2 to 360p1. At `4b6493f`, freeze/silence measured 245/416 ms in Chrome and 208/224 ms in Firefox. After the change they measured 85/3 ms and 58/0 ms. Both passed with zero switch clicks or black frames. The limits remain 100 ms for a frozen picture and 20 ms for silence.

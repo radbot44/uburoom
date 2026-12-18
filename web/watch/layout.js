@@ -348,10 +348,10 @@ export function mount(host, deps) {
   $('pip-return').addEventListener('click', () => {
     togglePictureInPicture().catch(error => deps.fail(error.message));
   });
-  deps.video.addEventListener('enterpictureinpicture', () => {
+  deps.surface.addEventListener('enterpictureinpicture', () => {
     deps.renderTransport();
   });
-  deps.video.addEventListener('leavepictureinpicture', () => {
+  deps.surface.addEventListener('leavepictureinpicture', () => {
     deps.renderTransport();
   });
   $('drawer-open').addEventListener('click', () => {
@@ -389,7 +389,7 @@ export function mount(host, deps) {
       deps.fail(error.message),
     );
   });
-  deps.video.addEventListener('webkitbeginfullscreen', () => {
+  deps.surface.addEventListener('webkitbeginfullscreen', () => {
     if (deps.captions.nativeFullscreen(true))
       deps.toasts.show('native-fullscreen-subtitles', {
         title: 'Subtitles need burn-in here',
@@ -397,7 +397,7 @@ export function mount(host, deps) {
         symbol: 'subtitles',
       });
   });
-  deps.video.addEventListener('webkitendfullscreen', () => {
+  deps.surface.addEventListener('webkitendfullscreen', () => {
     deps.captions.nativeFullscreen(false);
   });
   document.addEventListener('fullscreenchange', () => {

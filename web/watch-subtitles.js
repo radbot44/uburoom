@@ -549,7 +549,6 @@ function formatSubtitleOffset(value) {
 class uburoomSubtitles {
   constructor(target, status, resolveMediaTime) {
     this.surface = asMediaSurface(target);
-    this.video = this.surface.videoElement;
     this.status = status;
     this.resolveMediaTime = resolveMediaTime;
     this.cues = [];
@@ -561,8 +560,14 @@ class uburoomSubtitles {
     /** @type {Uint8Array[]} Embedded subtitle packets received while the local renderer loads. */
     this.pendingLocalData = [];
     this.localRendererLoading = false;
-    this.track = this.video.addTextTrack('subtitles', 'uburoom subtitles');
-    this.track.mode = 'disabled';
+    this.bindVideo();
+    this.onVideoChange = () => {
+      const mode = this.track.mode;
+      this.bindVideo();
+      this.setTrackMode(mode);
+      this.rebuild();
+    };
+    this.surface.addEventListener('videochange', this.onVideoChange);
     this.cueSnapshot = null;
     this.cueValidFrom = Infinity;
     this.cueValidUntil = -Infinity;
@@ -581,16 +586,10 @@ class uburoomSubtitles {
       top.className = 'subtitle-text-lines top';
       layer.append(top, bottom);
       stageEl.append(layer);
-      this.track.addEventListener?.('cuechange', () => {
-        if (!this.surface.isUbuPlayer()) this.paint();
-      });
       new ResizeObserver(() => this.place()).observe(stageEl);
       this.onPlace = () => this.place();
       for (const event of ['loadedmetadata', 'resize']) this.surface.addEventListener(event, this.onPlace);
     }
-    this.video.textTracks?.addEventListener?.('addtrack', event => {
-      if (event.track !== this.track) event.track.mode = 'disabled';
-    });
     this.onTimeChange = () => {
       const now = this.mediaTime();
       this.windowScheduler?.check(now - (this.offset || 0));
@@ -599,6 +598,17 @@ class uburoomSubtitles {
       this.syncStatus();
     };
     for (const event of ['seeking', 'seeked', 'timeupdate']) this.surface.addEventListener(event, this.onTimeChange);
+  }
+  bindVideo() {
+    const video = this.surface.videoElement;
+    this.track = video.addTextTrack('subtitles', 'uburoom subtitles');
+    this.track.mode = 'disabled';
+    this.track.addEventListener?.('cuechange', () => {
+      if (!this.surface.isUbuPlayer()) this.paint();
+    });
+    video.textTracks?.addEventListener?.('addtrack', event => {
+      if (event.track !== this.track) event.track.mode = 'disabled';
+    });
   }
   mediaTime() {
     const raw = this.surface.currentTime();
@@ -1251,6 +1261,7 @@ class uburoomSubtitles {
   }
   destroy() {
     for (const event of ['seeking', 'seeked', 'timeupdate']) this.surface.removeEventListener(event, this.onTimeChange);
+    this.surface.removeEventListener('videochange', this.onVideoChange);
     if (this.onPlace) {
       for (const event of ['loadedmetadata', 'resize']) this.surface.removeEventListener(event, this.onPlace);
     }

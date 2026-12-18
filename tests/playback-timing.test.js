@@ -679,6 +679,39 @@ test('a personal stream change leaves pause and seek available while it prepares
   assert.equal(context.view.qualityPending, false);
 });
 
+test('a playing Original can only promote HLS for the same room timeline and selected audio', () => {
+  const { canPromoteFile } = require('../web/watch/delivery.js');
+  const original = {
+    id: 'room',
+    epoch: 'session',
+    mediaServerId: 'library',
+    mediaVersion: 'video',
+    mediaId: 'episode',
+    mediaUrl: '/original',
+    readinessVersion: 4,
+    format: 'file',
+    quality: 'direct',
+    state: { paused: false },
+    tracks: { audioId: 'en' },
+  };
+  const next = { ...original, format: 'hls', quality: '360p2', mediaUrl: '/replacement' };
+  assert.equal(canPromoteFile(original, next), true);
+  for (const change of [
+    { id: 'elsewhere' },
+    { epoch: 'reopened' },
+    { mediaServerId: 'another' },
+    { mediaVersion: 'restart' },
+    { mediaId: 'credits' },
+    { readinessVersion: 5 },
+    { waitingForReady: true },
+    { format: 'file' },
+    { fallbackActive: true },
+    { tracks: { audioId: 'fr' } },
+    { state: { paused: true } },
+  ])
+    assert.equal(canPromoteFile(original, { ...next, ...change }), false, JSON.stringify(change));
+});
+
 test('a quality change can hold the old stream however long the server takes to prepare it', t => {
   const context = mountModule(require('../web/watch/delivery.js'), {
     selected: 'room',

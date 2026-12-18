@@ -15,7 +15,7 @@ export function mount(host, deps) {
       store.stream.directStartupBegan = undefined;
     }
   }
-  deps.video.addEventListener('waiting', () => {
+  deps.surface.addEventListener('waiting', () => {
     deps.time.clearTimeout(store.stream.directStallTimer);
     if (!store.room.state?.directDelivery || deps.surface.isUbuPlayer()) return;
     const stream = store.room.state.streamVersion,
@@ -38,7 +38,7 @@ export function mount(host, deps) {
   for (const evt of ['pause', 'seeked']) {
     deps.surface.addEventListener(evt, () => clearDirectTimers(false));
   }
-  deps.video.addEventListener('progress', () => {
+  deps.surface.addEventListener('progress', () => {
     if (
       !store.stream.directStartupTimer ||
       !store.room.state?.directDelivery ||
@@ -341,6 +341,8 @@ export function mount(host, deps) {
     watchFrames();
   }
   function clearPlayer(reason, preserveSubtitles = false, preserveChoppiness = false) {
+    if (store.stream.heldStream?.original?.format === 'file') deps.dropHeldStream();
+    deps.endVideoFade?.();
     if (reason === 'leave' || reason === 'logout') deps.forgetLocalFileRecovery?.();
     if (reason !== 'state-change') {
       deps.fallbackPlayback.reset();
@@ -589,7 +591,7 @@ export function mount(host, deps) {
     void store.player.sync.synchronize();
     if (store.room.state?.waitingForReady || store.room.state?.readiness) void deps.reportReadiness();
   });
-  deps.video.addEventListener('error', () => {
+  deps.surface.addEventListener('error', () => {
     if (
       deps.surface.isUbuPlayer() ||
       !deps.video.getAttribute('src') ||

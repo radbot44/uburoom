@@ -25,6 +25,11 @@ const FORWARDED_EVENTS = [
   'timeupdate',
   'resize',
   'volumechange',
+  'progress',
+  'enterpictureinpicture',
+  'leavepictureinpicture',
+  'webkitbeginfullscreen',
+  'webkitendfullscreen',
 ];
 
 /**
@@ -44,7 +49,7 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
   let activeUbuPlayer = null;
   let ubuUnsubscribe = null;
   let nextFrameHandle = 1;
-  /** @type {Map<number, {kind: 'ubu' | 'video', rawId: number}>} */
+  /** @type {Map<number, {kind: 'ubu' | 'video', rawId: number, callback?: VideoFrameRequestCallback}>} */
   const frameHandles = new Map();
   /** @type {Map<string, Set<(event?: any) => void>>} */
   const listeners = new Map();
@@ -59,11 +64,37 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
     }
   }
 
-  for (const type of FORWARDED_EVENTS) {
-    video?.addEventListener?.(type, event => {
-      if (activeUbuPlayer && !activeUbuPlayer.destroyed) return;
-      dispatch(type, event);
+  function bindVideo(element) {
+    const handlers = FORWARDED_EVENTS.map(type => {
+      const forward = event => {
+        if (element === video && !isUbuPlayer()) dispatch(type, event);
+      };
+      element?.addEventListener?.(type, forward);
+      return () => element?.removeEventListener?.(type, forward);
     });
+    return () => handlers.forEach(remove => remove());
+  }
+  let unbindVideo = bindVideo(video);
+
+  /** Promote a running native decoder without detaching its MediaSource. */
+  function replaceVideo(next) {
+    // Subtitle renderers also own frame loops. Keep their public handles live.
+    for (const entry of frameHandles.values()) {
+      if (entry.kind !== 'video' || !entry.callback) continue;
+      video.cancelVideoFrameCallback(entry.rawId);
+      entry.rawId = next.requestVideoFrameCallback(entry.callback);
+    }
+    unbindVideo();
+    next.className = video.className;
+    next.style.cssText = video.style.cssText;
+    next.id = video.id;
+    video.removeAttribute('id');
+    video.hidden = true;
+    video.before(next);
+    video = next;
+    unbindVideo = bindVideo(video);
+    dispatch('videochange');
+    dispatch('resize');
   }
 
   function createFreshCanvas() {
@@ -160,7 +191,10 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
 
   return {
     isMediaSurface: true,
-    videoElement: video,
+    get videoElement() {
+      return video;
+    },
+    replaceVideo,
     stageElement: () => hostStage || video?.parentElement || null,
     canvasElement: () => currentCanvas,
     activeElement: () => (isUbuPlayer() && currentCanvas ? currentCanvas : video),
@@ -199,11 +233,12 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
       }
       if (typeof video?.requestVideoFrameCallback === 'function') {
         const handle = nextFrameHandle++;
-        const rawId = video.requestVideoFrameCallback((now, meta) => {
+        const frame = (now, meta) => {
           frameHandles.delete(handle);
           callback(now, meta);
-        });
-        frameHandles.set(handle, { kind: 'video', rawId });
+        };
+        const rawId = video.requestVideoFrameCallback(frame);
+        frameHandles.set(handle, { kind: 'video', rawId, callback: frame });
         return handle;
       }
       return undefined;
