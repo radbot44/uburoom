@@ -1149,7 +1149,6 @@ function mount({
     renderPeople($('room-participants'), state?.participants || [], state || {});
     if (dialog.open && details && !details.draft && details.id === state?.id) renderSettingsPeople(details, state);
     roomSync.render(state);
-    updateRosterSize();
   }
   let openedFromSaved = false,
     draftRecord;

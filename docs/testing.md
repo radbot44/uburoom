@@ -4,6 +4,24 @@
 
 ---
 
+### Command feedback during playback, December 18, 2026
+
+**B, Windows loopback with coded media.** We measured the largest interval between animation callbacks during the first second after a volume command, refused quality change or no action. Half the refusals had a 500 ms delay. Each browser ran half the trials with the playback meter and half without. All 32 trials at `06edf8d` and all 32 final trials were valid.
+
+| Peak callback gap per trial, median in ms | Chrome 159 before → after | Firefox 162 before → after |
+| --- | ---: | ---: |
+| Steady, four trials | 21.1 → 8.4 | 13.5 → 6.5 |
+| Volume, four trials | 51.0 → 23.1 | 14.5 → 6.5 |
+| Refused quality, eight trials | 57.1 → 26.9 | 16.0 → 8.5 |
+
+Steady playback also varied between runs. Chrome still had a 50.9 ms callback gap during one volume change. These measurements do not establish an equally long frozen picture. Chrome tracing showed repeated style and layout work when successive room updates rendered the same controls. In a separate check of the first animation callback showing the recovered quality and error, the median time after the refusal fell from 94 to 35 ms in Chrome and 39 to 21 ms in Firefox. The volume slider and media element reflected the requested setting after a median 45 ms in Chrome and 17.5 ms in Firefox, previously 87.5 and 28 ms.
+
+Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=plex-command-feedback`. One keyboard step changes the volume. A delayed provider refusal follows, then a room refresh. Before the fix the message disappeared, the play icon was replaced and the page measured caption geometry up to eight times between frames in Chrome and six in Firefox. The Chrome control was unsteady at 105 ms, so its timing was invalid. Both browsers now keep focus, the play icon and the refusal through the refresh, with at most one caption measurement per frame. Picture gaps were 94 and 68 ms respectively. Both passed with zero silence and clicks.
+
+A separate check with no quality change jumped from 30% to 67% in one input event. Both browsers exceeded the 0.005 waveform limit once, 28 ms after the command. Changing 67% to 68% produced no spike in either browser. A large-step spike also occurred in Chrome before the UI changes. This remains open. Neither decoded measurements nor callback timing establish what someone heard or saw on physical hardware.
+
+`npm run check` passed with 934 tests. `node scripts/room-ui-smoke.js --browsers=chrome,firefox` passed in both browsers. With `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=original-to-plex,plex-to-plex,plex-audio-track,new-stream-dies`, Firefox passed all four cases and Chrome passed HLS to HLS. Chrome exceeded the unchanged 100 ms picture limit on Original to HLS (321 ms) and rollback (192 ms). A 103 ms gap before the audio command invalidated that run. A timestamped repeat of those three Chrome cases passed at 86, 70 and 85 ms respectively. The first gaps remain unexplained. All of these switching runs measured zero silence and zero clicks.
+
 ### HLS preparation timing, December 18, 2026
 
 **B, Windows loopback with coded media.** Four quality changes per browser alternated between 360p1 and 360p2. The fourth delayed each segment by 35 ms. We measured from the first observation that continuously met the current buffer and splice requirements until the hidden client was released. At `06edf8d`, that wait was 70 / 28 / 30 / 15 ms in Chrome 159 and 18 / 39 / 105 / 84 ms in Firefox 162. Checking after fragment buffering reduced it to 0 / 0 / 0 / 0 ms and 0 / 2 / 0 / 2 ms respectively, rounded to milliseconds. This measures the last part of preparation. The full wait still took 85–262 ms. All eight changes kept playing with at least 3.22 s buffered at release and zero measured silence.

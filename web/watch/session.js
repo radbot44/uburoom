@@ -718,7 +718,7 @@ export function mount(host, deps) {
           if (next) {
             deps.applyState(next);
             void presence.sync();
-            deps.fail(store.player.playbackError);
+            deps.refreshPlaybackError();
             void deps.reportReadiness();
           }
         } else if (message.type === 'journal') {

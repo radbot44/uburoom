@@ -114,10 +114,20 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     const transport = stage.querySelector('.transport');
     captions.layout(getComputedStyle(transport).pointerEvents !== 'none' ? transport.offsetHeight : 0);
   }
+  // A command can update both room lanes and the controls before the next paint.
+  // Read the final bar geometry once, after those writes.
+  let captionFrame;
+  function scheduleCaptionLayout() {
+    if (captionFrame !== undefined) return;
+    captionFrame = boundWin.requestAnimationFrame(() => {
+      captionFrame = undefined;
+      layoutCaptions();
+    });
+  }
   const captionLayoutObserver = new ResizeObserver(layoutCaptions);
   captionLayoutObserver.observe(stage.querySelector('.transport'));
   for (const event of ['pointerenter', 'pointerleave', 'focusin', 'focusout'])
-    stage.addEventListener(event, () => requestAnimationFrame(layoutCaptions));
+    stage.addEventListener(event, scheduleCaptionLayout);
   function button(parent, label) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -497,7 +507,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
       renderChoices();
       placeMenu();
     }
-    layoutCaptions();
+    scheduleCaptionLayout();
   }
   $('captions-toggle').onclick = () => {
     const state = getState(),
@@ -592,6 +602,10 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
       boundDoc.removeEventListener?.('keydown', onHostKeyDownCapture, true);
       boundDoc.removeEventListener?.('keydown', onHostKeyDownBubble);
       boundDoc.removeEventListener?.('fullscreenchange', onHostFullscreenChange);
+    }
+    if (captionFrame !== undefined) {
+      boundWin.cancelAnimationFrame(captionFrame);
+      captionFrame = undefined;
     }
     if (boundWin) boundWin.removeEventListener?.('resize', onHostResize);
     boundDoc = doc;

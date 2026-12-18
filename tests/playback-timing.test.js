@@ -644,9 +644,11 @@ test('a local unlock cannot retarget a click or renew its deadline', () => {
   }
 });
 
-test('a personal stream change leaves pause and seek available while it prepares', async t => {
+test('personal stream and volume updates leave pause and seek available without redrawing the room', async t => {
   const waiting = Promise.withResolvers(),
     sent = [];
+  const roomRefresh = t.mock.fn();
+  const libraryRefresh = t.mock.fn();
   const context = mountModule(commands, {
     selected: 'room',
     viewerId: 'viewer',
@@ -656,13 +658,15 @@ test('a personal stream change leaves pause and seek available while it prepares
     roomLink: {
       command(_id, { command }) {
         sent.push(command.action);
-        return command.action === 'media.tracks.set' ? waiting.promise : Promise.resolve({ status: 'applied' });
+        if (command.action === 'media.tracks.set' || command.action === 'media.volume.set') return waiting.promise;
+        return Promise.resolve({ status: 'applied' });
       },
     },
     fail() {},
     renderTransport() {},
-    renderLibrary() {},
-    renderVisibility() {},
+    renderLibrary: libraryRefresh,
+    renderVisibility: roomRefresh,
+    savePlayerPreferences() {},
     pumpVolume() {},
     diagnosticSample() {},
     choppyDetector: { interrupt() {} },
@@ -670,13 +674,18 @@ test('a personal stream change leaves pause and seek available while it prepares
   });
   t.after(context.restore);
   const track = context.api.execute({ action: 'media.tracks.set', args: { audioId: '2' } });
+  const volume = context.api.execute({ action: 'media.volume.set', args: { percent: 65 } });
   await context.api.execute({ action: 'media.pause' });
   await context.api.execute({ action: 'media.seek.absolute', args: { seconds: 40 } });
   await assert.rejects(context.api.execute({ action: 'media.delivery.set', args: { mode: 'auto' } }), /finish loading/);
-  assert.deepEqual(sent, ['media.tracks.set', 'media.pause', 'media.seek.absolute']);
+  assert.deepEqual(sent, ['media.tracks.set', 'media.volume.set', 'media.pause', 'media.seek.absolute']);
+  const refreshes = () => [roomRefresh.mock.callCount(), libraryRefresh.mock.callCount()];
+  assert.deepEqual(refreshes(), [2, 2], 'pause and seek both release the shared controls');
   waiting.resolve({ status: 'applied' });
-  await track;
+  await Promise.all([track, volume]);
   assert.equal(context.view.qualityPending, false);
+  assert.equal(context.view.volumePending, false);
+  assert.deepEqual(refreshes(), [2, 2], 'personal acknowledgements leave those controls alone');
 });
 
 test('a playing Original can only promote HLS for the same room timeline and selected audio', () => {

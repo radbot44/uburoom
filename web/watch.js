@@ -63,6 +63,8 @@ const syncQuality = uburoomSyncQuality.create();
 const deps = {
   startup: pageStartup(document),
   fail,
+  qualityFailed,
+  refreshPlaybackError,
   fetchArtwork,
   glyph,
   renderScheduleButton,
@@ -193,7 +195,8 @@ store.player.subtitleLayout = () => {};
 // Button artwork first: modules append their own parts (badges, spinners) to some of these buttons.
 function glyph(id, symbol) {
   const target = $(id);
-  if (target) target.replaceChildren(uburoomIcons.icon(target.ownerDocument || document, symbol));
+  if (!target || target.firstElementChild?.dataset.ubuIcon === uburoomIcons.resolveName(symbol)) return;
+  target.replaceChildren(uburoomIcons.icon(target.ownerDocument || document, symbol));
 }
 for (const pair of [
   ['refresh', 'refresh'],
@@ -590,7 +593,32 @@ if (store.identity.pageBootstrap?.me?.status === 200 && store.identity.pageBoots
 // Errors go to the menu's error line. In fullscreen they never take over the screen:
 // they show as a toast with a way to the fix (the menu by default). The Discord
 // Activity has no fullscreen of its own, so it still opens the menu.
+// A healthy room update can arrive between a refused quality change and
+// the next paint. Only keep that notice while this viewer is on the same stream.
+let refusedStream;
+function samePlayback(view) {
+  const current = store.room.state;
+  return (
+    view &&
+    current &&
+    current.id === view.id &&
+    current.epoch === view.epoch &&
+    current.mediaVersion === view.mediaVersion &&
+    current.streamVersion === view.streamVersion
+  );
+}
+function qualityFailed(message, request) {
+  if (store.player.playbackError || !samePlayback(request)) return;
+  fail(message);
+  const { id, epoch, mediaVersion, streamVersion } = request;
+  refusedStream = { id, epoch, mediaVersion, streamVersion };
+}
+function refreshPlaybackError() {
+  if (!store.player.playbackError && samePlayback(refusedStream)) return;
+  fail(store.player.playbackError);
+}
 function fail(message, action) {
+  refusedStream = undefined;
   const changed = $('error').textContent !== message;
   $('error').textContent = message;
   // The error line clears whenever a command starts; a toast stays its full time so it can be read.

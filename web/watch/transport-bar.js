@@ -240,6 +240,7 @@ export function mount(host, deps) {
     } else $('player-play').click();
   });
   $('quality').addEventListener('change', () => {
+    const request = store.room.state;
     store.preferences.preferredQuality = $('quality').value;
     deps.savePlayerPreferences({ quality: store.preferences.preferredQuality });
     deps.choppyDetector.triggerCooldown(10000, deps.time.mono());
@@ -261,7 +262,7 @@ export function mount(host, deps) {
       });
     const local = store.room.state?.format === 'local' || store.stream.localFile;
     (local && deps.leaveLocalPlayback ? deps.leaveLocalPlayback(change) : change()).catch(error =>
-      deps.fail(error.message),
+      deps.qualityFailed(error.message, request),
     );
   });
   /**

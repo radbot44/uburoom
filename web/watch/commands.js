@@ -109,8 +109,10 @@ export function mount(host, deps) {
           return { status: 'unavailable' };
       }
       deps.fail('');
-      deps.renderTransport();
-      deps.renderHumanCheckPrompt?.();
+      // Volume only gates the next slider write. A personal stream change
+      // disables track/quality controls but leaves room actions available.
+      if (!volumeChange) deps.renderTransport();
+      if (!volumeChange && !streamChange) deps.renderHumanCheckPrompt?.();
       if (
         command.action.startsWith('media.seek') ||
         [
@@ -183,9 +185,13 @@ export function mount(host, deps) {
       }
       if (qualityChange && store.room.selected === id && store.room.state?.mediaUrl)
         $('quality').value = uburoom.qualityId(store.room.state.quality);
-      deps.renderLibrary();
-      deps.renderVisibility();
-      deps.renderTransport();
+      // Every pushed room view still renders in applyState. Here only the
+      // controls affected by this request's pending flag need to refresh.
+      if (!volumeChange && !streamChange) {
+        deps.renderLibrary();
+        deps.renderVisibility();
+      }
+      if (!volumeChange) deps.renderTransport();
       deps.pumpVolume();
     }
   }

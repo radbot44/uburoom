@@ -214,6 +214,70 @@ const CASES = [
     expect: { format: 'hls', quality: QUALITY, language: 880, check: checkAudioMenu },
   },
   {
+    id: 'plex-command-feedback',
+    async setup(context) {
+      await plex(context);
+      await context.viewer.run("document.getElementById('player-volume').focus()");
+    },
+    async act({ viewer, faults, row }) {
+      // Two real command paths publish several updates before a paint. Count
+      // repeated layout reads independently of how fast the test machine is.
+      const initial = await viewer.run(`(() => {
+        const slider = document.getElementById('player-volume');
+        const play = document.getElementById('player-play');
+        const icon = play.firstElementChild;
+        const layout = captions.layout;
+        let reads = 0, peak = 0, frame;
+        captions.layout = function (...args) {
+          if (!reads) frame = requestAnimationFrame(() => { reads = 0; });
+          peak = Math.max(peak, ++reads);
+          return layout.apply(this, args);
+        };
+        window.endFeedback = () => {
+          delete window.endFeedback;
+          captions.layout = layout;
+          cancelAnimationFrame(frame);
+          return { peak, stable: !!icon && icon === play.firstElementChild,
+            focused: document.activeElement === slider, volume: Number(slider.value),
+            error: document.getElementById('error').textContent, quality: document.getElementById('quality').value };
+        };
+        return Number(slider.value);
+      })()`);
+      // One keyboard step exercises the real slider and its input/change events.
+      const volume = initial < 100 ? initial + 1 : initial - 1;
+      await viewer.browser.key(viewer.page, volume > initial ? 'ArrowRight' : 'ArrowLeft');
+      await viewer.until(
+        `state.state.volume === ${volume} && !video.muted && Math.abs(video.volume * 100 - ${volume}) < 0.1`,
+        'personal volume applied',
+      );
+      faults.failReplacement('201', LOWER);
+      faults.prepareDelayMs = 500;
+      await viewer.pickQuality(LOWER);
+      await viewer.until(
+        "document.getElementById('error').textContent && !document.getElementById('quality').disabled",
+        'quality refusal feedback',
+      );
+      // A routine update used to erase the refusal before the next paint.
+      const message = await viewer.run("document.getElementById('error').textContent");
+      if (!(await viewer.run('refreshState().then(r => r.ok)'))) row.invalid.push('room resync failed');
+      row.feedback = { requested: volume, message, ...(await viewer.json('endFeedback()')) };
+    },
+    expect: {
+      rollback: LOWER,
+      language: 440,
+      check({ row, faults }) {
+        const { peak, stable, focused, volume, requested } = row.feedback;
+        if (!peak || faults.prepareDelayMs) row.invalid.push('command refresh not observed');
+        const failed = [];
+        if (!stable || !focused || volume !== requested) failed.push('transport-refresh');
+        if (!row.feedback.message || row.feedback.message !== row.feedback.error || row.feedback.quality !== QUALITY)
+          failed.push('refusal-feedback');
+        if (peak > 1) failed.push('repeated-caption-layout');
+        return failed;
+      },
+    },
+  },
+  {
     id: 'plex-rate-correction',
     async setup(context) {
       await plex(context);
