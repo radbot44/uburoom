@@ -1,8 +1,9 @@
 /* One bounded preparation path for quality changes, fallback and return probes. */
 import { uburoomAV1 } from './watch-av1.js';
 import * as uburoomPlayback from './playback-policy.js';
+import { hlsTarget } from './watch/hls-handoff.js';
 
-function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig, onFragmentBuffered }) {
+function prepare(next, { target: roomTarget, seconds = 1, attempts = 1, hlsConfig, onFragmentBuffered }) {
   if (next?.format === 'youtube-embed') {
     return {
       cache: { recording: false, bytes: 0, segments: new Map(), windows: new Map() },
@@ -23,6 +24,7 @@ function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig, onFragmen
     failed = false,
     closed = false,
     anchored = false;
+  const target = () => (next.format === 'hls' ? hlsTarget(client, roomTarget()) : roomTarget());
   const failure = () => {
     failed = true;
   };
@@ -88,6 +90,7 @@ function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig, onFragmen
     cache,
     element,
     promote,
+    target,
     get hlsDetails() {
       return next.format === 'hls' ? client?.latestLevelDetails : undefined;
     },

@@ -1,4 +1,5 @@
 import * as uburoomPlayback from '../playback-policy.js';
+import { hlsTarget } from './hls-handoff.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -171,7 +172,7 @@ export function mount(host, deps) {
       const target = deps.expected();
       store.player.sync.anchor(target);
       if (target > 0.65) {
-        client.startLoad(target);
+        client.startLoad(hlsTarget(client, target));
       }
       client.resumeBuffering();
       void store.player.sync.synchronize();
@@ -179,7 +180,7 @@ export function mount(host, deps) {
     // A buffered fragment from an obsolete seek does not establish that the
     // shared playback position can advance again.
     const target = deps.expected(),
-      ahead = uburoomPlayback.bufferedAhead(deps.video.buffered, target);
+      ahead = uburoomPlayback.bufferedAhead(deps.video.buffered, hlsTarget(client, target));
     if (ahead <= 0.05 || ahead + 0.05 < Math.min(0.5, Math.max(0, store.room.state.state.duration - target))) return;
     if (store.room.state.waitingForReady || store.room.state.readiness) void deps.reportReadiness();
     deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
@@ -265,11 +266,12 @@ export function mount(host, deps) {
           if (!Number.isFinite(target) || target < 0 || target >= store.room.state.state.duration) return;
           // Once the delivery error pauses local playback, normal synchronization
           // is suspended. Retarget MSE too, or hls.js can refill the old position.
-          if (deps.video.readyState >= 1 && Math.abs(deps.video.currentTime - target) > 0.65)
-            deps.video.currentTime = target;
+          const position = store.player.sync.timelinePending ? 0 : hlsTarget(client, target);
+          if (deps.video.readyState >= 1 && Math.abs(deps.video.currentTime - position) > 0.65)
+            deps.video.currentTime = position;
           deps.diagnosticSample('retry-start', { attempt: attempt + 1 });
           store.stream.hlsRecoveryTimer = undefined;
-          client.startLoad(target);
+          client.startLoad(position);
         };
         store.stream.hlsRecoveryTimer = deps.time.setTimeout(retry, delay);
       }
@@ -284,7 +286,7 @@ export function mount(host, deps) {
     if (data.details === Hls.ErrorDetails.MEDIA_SOURCE_REQUIRES_RESET && !data.fatal) {
       if (spendHlsRecovery()) {
         store.player.sync.prepare?.({ timeline: true });
-        client.startLoad(store.player.sync.timelinePending ? 0 : deps.expected());
+        client.startLoad(store.player.sync.timelinePending ? 0 : hlsTarget(client, deps.expected()));
         return;
       }
     } else if (!data.fatal && !codecIncompatible) return;
@@ -294,7 +296,7 @@ export function mount(host, deps) {
         if (store.stream.hls === client && store.room.state?.mediaUrl === store.stream.mediaSource) {
           store.player.sync.prepare?.({ timeline: true });
           client.recoverMediaError();
-          client.startLoad(store.player.sync.timelinePending ? 0 : deps.expected());
+          client.startLoad(store.player.sync.timelinePending ? 0 : hlsTarget(client, deps.expected()));
         }
       }, 0);
       return;

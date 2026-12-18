@@ -1,7 +1,7 @@
 import * as uburoomFallback from '../watch-fallback.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomStreams from '../watch-streams.js';
-import { canHandoff, splicePoint } from './hls-handoff.js';
+import { canHandoff, hlsTarget, splicePoint } from './hls-handoff.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -426,7 +426,7 @@ export function mount(host, deps) {
           const end = position + uburoomPlayback.bufferedAhead(deps.video.buffered, position);
           const point = splicePoint(store.stream.hls.latestLevelDetails, position, end);
           if (point)
-            required = Math.max(required, Math.max(point.boundary, point.audioBoundary) - deps.expected() + 0.25);
+            required = Math.max(required, Math.max(point.boundary, point.audioBoundary) - preparation.target() + 0.25);
         }
         if (preparation.ahead() >= Math.max(0.5, Math.min(required, HOLD_PREPARE, left))) {
           if (!store.stream.ubuplayer && canPromoteFile(hold.original, hold.next)) startFileHandoff(hold);
@@ -475,11 +475,7 @@ export function mount(host, deps) {
       if (!hold.audio) return releaseStream();
       video.volume = previous.volume;
       video.muted = previous.muted;
-      // The first HLS picture can follow the segment origin by a few frames.
-      // Compensate only the measured lead, bounded to avoid trusting a bad PTS.
-      const first = preparation.hlsDetails?.fragments?.[0];
-      const lead = Math.max(0, Math.min(0.08, first?.elementaryStreams?.video?.startPTS || 0));
-      const start = deps.expected() + lead + 0.08;
+      const start = preparation.target() + 0.08;
       video.currentTime = start;
       video.play().catch(() => {
         if (store.stream.heldStream === hold && hold.preparation === preparation) releaseStream();
@@ -489,7 +485,7 @@ export function mount(host, deps) {
         if (preparation.failed) return void returnToPreviousStream(hold, 'error');
         if (!usable() || deps.time.mono() - started > 2000) return releaseStream();
         if (video.readyState < 3 || video.seeking || video.currentTime < start + 0.1 || !hold.audio.running()) return;
-        const delta = video.currentTime - deps.expected() - lead;
+        const delta = video.currentTime - preparation.target();
         const rate = delta > 0.02 ? 0.8 : delta < -0.02 ? 1.2 : 1;
         if (video.playbackRate !== rate) {
           video.playbackRate = rate;
@@ -550,7 +546,7 @@ export function mount(host, deps) {
     // adopted stream) must fetch and seek again.
     store.stream.av1?.hold(false);
     store.stream.ubuplayer?.hold(false);
-    if (!adopt) store.stream.hls?.startLoad(deps.expected());
+    if (!adopt) store.stream.hls?.startLoad(hlsTarget(store.stream.hls, deps.expected()));
     return hold;
   }
   function finishHeldStream(end) {

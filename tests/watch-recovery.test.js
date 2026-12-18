@@ -628,6 +628,40 @@ test('HLS media recovery refills after quiet period and reaches compatible fallb
   assert.equal(fallbacks.length, 1, 'repeat failure inside window triggers fallback');
 });
 
+test('HLS sync retains the measured first video timestamp per client after the anchor is evicted', () => {
+  const { hlsOrigin, hlsTarget } = require('../web/watch/hls-handoff');
+  const first = {
+    sn: 0,
+    start: 0,
+    elementaryStreams: { video: { startPTS: 2 / 24 }, audio: { startPTS: -0.002 } },
+  };
+  const client = { latestLevelDetails: { live: false, fragments: [first] } };
+  const origin = hlsOrigin(client);
+  assert.equal(origin, 0.08);
+  assert.ok(Math.abs(hlsTarget(client, 21) - (21 + 2 / 24)) < 0.005);
+  assert.equal(hlsTarget(client, undefined), undefined);
+  first.elementaryStreams = {};
+  assert.equal(hlsOrigin(client), origin);
+  assert.equal(hlsOrigin({ ...client }), 0, 'a replacement with no anchor inherits nothing');
+  assert.equal(hlsOrigin(undefined), 0);
+  first.elementaryStreams.video = { startPTS: 0.04 };
+  assert.equal(hlsOrigin({ ...client }), 0.04);
+  assert.equal(hlsOrigin(client), origin);
+});
+
+test('only a usable VOD origin can shift the playback clock', () => {
+  const { hlsOrigin } = require('../web/watch/hls-handoff');
+  const origin = (video, change, live = false) =>
+    hlsOrigin({
+      latestLevelDetails: { live, fragments: [{ sn: 0, start: 0, elementaryStreams: { video }, ...change }] },
+    });
+  const video = { startPTS: 0.075 };
+  assert.equal(origin(video, {}, true), 0);
+  for (const change of [{ sn: 5 }, { start: 30 }, { gap: true }]) assert.equal(origin(video, change), 0);
+  for (const startPTS of [undefined, NaN, Infinity, -0.2, 7]) assert.equal(origin({ startPTS }), 0);
+  assert.equal(origin({ ...video, partial: true }), 0);
+});
+
 test('HLS audio handoff keeps the player only for a playing same-title, same-quality track change', () => {
   const { canHandoff } = require('../web/watch/hls-handoff');
   const previous = {

@@ -37,9 +37,10 @@ const FORWARDED_EVENTS = [
  *   video: HTMLVideoElement | any,
  *   stage?: HTMLElement | any,
  *   canvas?: HTMLCanvasElement | any,
+ *   videoOrigin?: () => number,
  * }} options
  */
-export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
+export function createMediaSurface({ video, stage, canvas: initialCanvas, videoOrigin = () => 0 }) {
   const hostStage = stage || video?.parentElement || null;
   let currentCanvas =
     initialCanvas ||
@@ -204,7 +205,8 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
     detachUbuPlayer,
     width: () => (isUbuPlayer() ? activeUbuPlayer.videoWidth || 0 : video?.videoWidth || 0),
     height: () => (isUbuPlayer() ? activeUbuPlayer.videoHeight || 0 : video?.videoHeight || 0),
-    currentTime: () => (isUbuPlayer() ? activeUbuPlayer.currentTime : video?.currentTime || 0),
+    currentTime: () =>
+      isUbuPlayer() ? activeUbuPlayer.currentTime : Math.max(0, (video?.currentTime || 0) - videoOrigin()),
     readyState: () => (isUbuPlayer() ? activeUbuPlayer.readyState : video?.readyState || 0),
     paused: () => (isUbuPlayer() ? activeUbuPlayer.paused : Boolean(video?.paused ?? true)),
     ended: () => (isUbuPlayer() ? activeUbuPlayer.ended : Boolean(video?.ended)),
@@ -212,8 +214,18 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
     playbackRate: () => (isUbuPlayer() ? activeUbuPlayer.playbackRate : (video?.playbackRate ?? 1)),
     networkState: () => (isUbuPlayer() ? (activeUbuPlayer.readyState >= 1 ? 2 : 1) : (video?.networkState ?? 0)),
     errorCode: () => (isUbuPlayer() ? activeUbuPlayer.errorCode || undefined : video?.error?.code),
-    buffered: () =>
-      isUbuPlayer() ? activeUbuPlayer.buffered : video?.buffered || { length: 0, start: () => 0, end: () => 0 },
+    buffered() {
+      if (isUbuPlayer()) return activeUbuPlayer.buffered;
+      const ranges = video?.buffered || { length: 0, start: () => 0, end: () => 0 };
+      const origin = videoOrigin();
+      return origin
+        ? {
+            length: ranges.length,
+            start: i => Math.max(0, ranges.start(i) - origin),
+            end: i => Math.max(0, ranges.end(i) - origin),
+          }
+        : ranges;
+    },
     playbackQuality: () =>
       isUbuPlayer() ? activeUbuPlayer.getVideoPlaybackQuality() : video?.getVideoPlaybackQuality?.(),
     supportsFrameCallback: () =>
@@ -235,7 +247,8 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas }) {
         const handle = nextFrameHandle++;
         const frame = (now, meta) => {
           frameHandles.delete(handle);
-          callback(now, meta);
+          const origin = videoOrigin();
+          callback(now, origin ? { ...meta, mediaTime: Math.max(0, meta.mediaTime - origin) } : meta);
         };
         const rawId = video.requestVideoFrameCallback(frame);
         frameHandles.set(handle, { kind: 'video', rawId, callback: frame });

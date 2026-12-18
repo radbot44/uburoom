@@ -312,7 +312,7 @@ const CASES = [
       // Move just this playhead ahead before recording. Let real room sync set
       // the rate, then measure the transition back to normal speed.
       await viewer.until('video.currentTime > 4', 'HLS startup');
-      await viewer.run('video.currentTime = expected() + 0.16');
+      await viewer.run('video.currentTime += expected() + 0.16 - surface.currentTime()');
       await viewer.until(
         '!video.seeking && !video.paused && video.readyState >= 3 && video.playbackRate < 1',
         'slow correction',

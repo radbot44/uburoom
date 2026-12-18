@@ -1,5 +1,6 @@
 import { createUbuPlayerAdapter, createVideoElementAdapter } from '../shared/sync/player-adapter.mjs';
 import { createMediaSurface } from './media-surface.js';
+import { hlsOrigin } from './watch/hls-handoff.js';
 import * as uburoomPlayback from './playback-policy.js';
 import * as uburoomTiming from '../shared/sync/timing.mjs';
 import * as uburoomSyncQuality from '../shared/sync/quality.mjs';
@@ -140,12 +141,31 @@ deps.bufferingViewers = bufferingViewers;
 deps.suppressedBuffering = suppressedBuffering;
 
 deps.video = $('video');
-const surface = createMediaSurface({ video: deps.video, stage: $('stage'), canvas: $('ubuplayer-canvas') });
+const videoOrigin = () => hlsOrigin(store.stream.hls);
+const surface = createMediaSurface({
+  video: deps.video,
+  stage: $('stage'),
+  canvas: $('ubuplayer-canvas'),
+  videoOrigin,
+});
 deps.surface = surface;
-let videoAdapter = createVideoElementAdapter(deps.video, { bufferedAhead: uburoomPlayback.bufferedAhead });
+// Room commands, feedback and captions use source time. Keep HLS buffer
+// operations and video element seeks in the decoder's own coordinates.
+function nativeAdapter(video) {
+  const native = createVideoElementAdapter(video, { bufferedAhead: uburoomPlayback.bufferedAhead });
+  return {
+    ...native,
+    currentTime: surface.currentTime,
+    duration: () => Math.max(0, native.duration() - videoOrigin()),
+    seek: seconds => native.seek(seconds + videoOrigin()),
+    bufferedAhead: position => native.bufferedAhead(position + videoOrigin()),
+    isBufferedAt: (position, tolerance) => native.isBufferedAt(position + videoOrigin(), tolerance),
+  };
+}
+let videoAdapter = nativeAdapter(deps.video);
 deps.promoteVideo = video => {
   deps.video = video;
-  videoAdapter = createVideoElementAdapter(video, { bufferedAhead: uburoomPlayback.bufferedAhead });
+  videoAdapter = nativeAdapter(video);
   surface.replaceVideo(video);
 };
 let cachedUbuInstance, cachedUbuAdapter;

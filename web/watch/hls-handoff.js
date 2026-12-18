@@ -5,6 +5,40 @@
 // retires the outgoing language, independent of command acknowledgement.
 const pending = new WeakMap();
 
+// A VOD's first picture can follow the decoder's timestamp origin by a
+// couple of frames. hls.js discards the timestamps when segment zero is
+// evicted, so retain the measured offset for this client across seeks.
+const origins = new WeakMap();
+export function hlsOrigin(client) {
+  if (!client) return 0;
+  const cached = origins.get(client);
+  if (cached !== undefined) return cached;
+  const details = client.latestLevelDetails;
+  const first = details?.fragments?.[0];
+  const video = first?.elementaryStreams?.video;
+  const pts = video?.startPTS;
+  // Ignore substantial gaps (possibly authored), live playlists and
+  // estimated timestamps. Audio may start before the first picture.
+  if (
+    details?.live !== false ||
+    first?.sn !== 0 ||
+    first.start !== 0 ||
+    first.gap ||
+    video?.partial ||
+    !Number.isFinite(pts) ||
+    pts < 0 ||
+    pts > 0.25
+  )
+    return 0;
+  const origin = Math.min(0.08, pts);
+  origins.set(client, origin);
+  return origin;
+}
+
+export function hlsTarget(client, position) {
+  return Number.isFinite(position) ? position + hlsOrigin(client) : position;
+}
+
 export function handoffPending(client) {
   return pending.has(client);
 }

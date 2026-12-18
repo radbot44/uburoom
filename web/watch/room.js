@@ -1,6 +1,6 @@
 import * as uburoom from '../../shared/engine.mjs';
 import { authorityEpoch } from '../../shared/wire-protocol.mjs';
-import { planHlsHandoff, beginHlsHandoff, handoffPending } from './hls-handoff.js';
+import { planHlsHandoff, beginHlsHandoff, handoffPending, hlsTarget } from './hls-handoff.js';
 import { uburoomAV1 } from '../watch-av1.js';
 import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
@@ -1050,15 +1050,17 @@ export function mount(host, deps) {
     if (sharedSeekRequested) {
       deps.choppyDetector.interrupt();
       store.player.sync.sharedSeek();
-      if (store.stream.hls && uburoomPlayback.bufferedAhead(deps.video.buffered, nextTarget) <= 0.05) {
-        store.stream.hls.startLoad(nextTarget);
-      } else if (store.player.sync.preparationUntil && store.stream.hls) {
-        store.stream.hls.startLoad(deps.expected());
+      const position = hlsTarget(store.stream.hls, nextTarget);
+      if (
+        store.stream.hls &&
+        (store.player.sync.preparationUntil || uburoomPlayback.bufferedAhead(deps.video.buffered, position) <= 0.05)
+      ) {
+        store.stream.hls.startLoad(position);
       } else {
-        deps.restartHlsForSeek(deps.expected());
+        deps.restartHlsForSeek(position);
       }
     } else if (wasExtended && !changed && store.stream.hls) {
-      store.stream.hls.startLoad(deps.expected());
+      store.stream.hls.startLoad(hlsTarget(store.stream.hls, nextTarget));
     }
     if (!changed && store.stream.ubuplayer && next.tracks?.audioId) {
       store.stream.ubuplayer.selectAudio(next.tracks.audioId);
