@@ -4,6 +4,16 @@
 
 ---
 
+### Setup cancellation, ending controls, peer messages and Watch Nights, December 18, 2026
+
+**B, isolated Windows fixtures.** In Chrome 159 and Firefox 162, canceling a delayed Jellyfin check kept the new Uploads draft focused after success and failure. Browse media on the ending screen opened Media by click and Enter at 390×740, including the drawer in a simulated Discord Activity. The guest rejoined on a fresh socket and the room still had two viewers.
+
+A close signal between two viewers produced one targeted message and one acknowledgement. A lobby bystander received nothing. Changing contribution updated the room, and repeating the same setting produced only an acknowledgement. A room rename still updated the lobby.
+
+After a skip in Mystery, the viewer saw the revealed entry once and the host retained both entries. History totals agreed across the history page, room and settings. In both browsers, loading older history after the first 100 entries gave the viewer four more and the host twelve more. Both lists matched the expected entries without duplicates. A Watch Night with 73 one-minute titles reported 73 minutes to both viewers while the host preview stayed at 51 titles.
+
+The regular Node suite passed 915 tests with zero skips. Both browser smoke runners passed in Chrome and Firefox in a disposable archive. Live providers, Discord and mobile hardware remain untested here.
+
 ### Source switches, subtitle selection, upload queue and entry, December 18, 2026
 
 **B, isolated Windows fixtures.** Chrome 159 and Firefox 162 switched away from a slow MKV before its probe returned 503. Both retained the new decoder and advanced from at least five frames to at least 84. A second test delayed two failures and preserved the worker, selected French audio and visible subtitles. A current probe failure still surfaced once. In the folder provider, adding German subtitles kept the original English resource on “Hello”. Removing the English file made its resource return 404.

@@ -1089,6 +1089,17 @@ async function main() {
         'if(document.getElementById("player-play")?.getAttribute("aria-label")==="Play")' + pressId('player-play'),
       );
       await until(shown('#ending-stage') + ' && ' + hidden('#empty-stage'), 'Ending stage shown before leaving room');
+      await browser.viewport(host, 390, 844);
+      await until(shown('#section-tab-queue') + ' && ' + shown('#ending-browse'), 'Browse media on the ending stage');
+      await run(pressId('section-tab-queue'));
+      await until(attr('#section-tab-queue', 'aria-selected') + '==="true"', 'Queue selected before browsing');
+      await run(byId('ending-browse') + '.focus();true');
+      await browser.key(host, 'Enter');
+      await until(
+        attr('#section-tab-media', 'aria-selected') + '==="true" && ' + shown('#library-panel'),
+        'Browse media opens the media tab from the ending stage',
+      );
+      await browser.viewport(host, 1360, 1000);
       await run(pressId('close-room'));
       await until(
         'document.body.classList.contains("outside-room") && ' +

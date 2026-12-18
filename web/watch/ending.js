@@ -109,7 +109,8 @@ export function mount(host, deps) {
     browseBtn.className = 'quiet';
     browseBtn.type = 'button';
     browseBtn.append(uburoomIcons.icon(document, 'media'), document.createTextNode('Browse media'));
-    browseBtn.addEventListener('click', deps.browseMedia);
+    // The lobby supplies browseMedia after the ending stage mounts.
+    browseBtn.addEventListener('click', () => deps.browseMedia());
 
     actions.append(startNowBtn, skipUploadBtn, cancelBtn, watchAgainBtn, browseBtn);
     body.append(kicker, title, subtitle, summary, actions);
