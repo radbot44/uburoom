@@ -95,7 +95,7 @@ const PLANTED = [
   {
     id: 'meter-sees-silence',
     setup: original,
-    act: fault('video.muted=true;setTimeout(()=>{video.muted=false},120)'),
+    act: fault('switchMeter.plantSilence()'),
     expect: { format: 'file' },
     plants: ['silenceMs'],
   },

@@ -213,6 +213,18 @@ function installSwitchMeter({ workletUrl, fps, cells, bits }) {
       run.mark = performance.now();
       return true;
     },
+    plantSilence() {
+      // Sync reapplies the viewer's mute preference. Cut the decoded signal
+      // at the meter inputs instead, with both edges on the audio clock.
+      const active = contexts.filter(context => context.state === 'running');
+      if (!active.length) throw new Error('No active audio input for silence calibration');
+      for (const context of active) {
+        const gain = taps.get(context).gain;
+        const start = context.currentTime + 0.05;
+        gain.setValueAtTime(0, start);
+        gain.setValueAtTime(1, start + 0.12);
+      }
+    },
     end() {
       const result = run;
       run = undefined;
