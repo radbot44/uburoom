@@ -3217,8 +3217,7 @@ test('offline playback applies transport-bar relative seeks and tracks-menu trac
   assert.equal(context.view.state.tracks.subtitleChoice, 'off');
 });
 
-test('UbuPlayer seeks made before the worker has a source start there, on the generation the worker reports', async t => {
-  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+function capturePlayerMessages(t) {
   const posted = [];
   const prevWorker = globalThis.Worker;
   globalThis.Worker = class {
@@ -3231,6 +3230,69 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
     if (prevWorker === undefined) delete globalThis.Worker;
     else globalThis.Worker = prevWorker;
   });
+  return posted;
+}
+
+test('UbuPlayer ignores late startup and swap probe failures after another source takes over', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  capturePlayerMessages(t);
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const held = probe => ({ reader: { probe: () => probe.promise, abort() {} } });
+  const failures = [];
+  const player = new UbuPlayer(
+    null,
+    held(first),
+    () => 0,
+    message => failures.push(message),
+  );
+  t.after(() => player.destroy());
+  const swap = player.setSource(held(second));
+  await player.setSource({ file: new Blob(['third']) }, { audioId: 'local-a-0' }, message => failures.push(message));
+  const worker = player.worker;
+  player.selectAudio('local-a-1');
+  player.selectSubtitle('local-s-2');
+
+  first.reject(new Error('late startup 503'));
+  await new Promise(setImmediate);
+  second.reject(new Error('late swap 503'));
+  await swap;
+  assert.deepEqual(failures, []);
+  assert.equal(player.destroyed, false);
+  assert.equal(player.worker, worker);
+  assert.equal(player.selectedAudioId, 'local-a-1');
+  assert.equal(player.selectedSubtitleId, 'local-s-2');
+
+  const current = Promise.withResolvers();
+  const activeSwap = player.setSource(held(current));
+  const error = Object.assign(new Error('current file unavailable'), { kind: 'direct-failed' });
+  current.reject(error);
+  await assert.rejects(activeSwap, error);
+});
+
+test('UbuPlayer reports a current probe failure even after a seek', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  capturePlayerMessages(t);
+  const probe = Promise.withResolvers();
+  const failures = [];
+  const player = new UbuPlayer(
+    null,
+    { reader: { probe: () => probe.promise, abort() {} } },
+    () => 0,
+    (message, error) => failures.push(error),
+  );
+  t.after(() => player.destroy());
+  player.seek(12);
+  const error = Object.assign(new Error('expired'), { kind: 'grant-expired' });
+  probe.reject(error);
+  await new Promise(setImmediate);
+  assert.equal(player.destroyed, true);
+  assert.deepEqual(failures, [error]);
+});
+
+test('UbuPlayer seeks made before the worker has a source start there, on the generation the worker reports', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const posted = capturePlayerMessages(t);
   let releaseProbe;
   const reader = () => ({
     probe: () =>

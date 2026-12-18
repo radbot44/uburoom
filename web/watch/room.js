@@ -794,9 +794,11 @@ export function mount(host, deps) {
         const swapInput = inPlaceUbu.buildReader
           ? { ...inPlaceUbu.input, readerFactory: inPlaceUbu.buildReader }
           : inPlaceUbu.input;
-        void activeUbu
-          .setSource(swapInput, inPlaceUbu.options, (message, error) => inPlaceUbu.onError(message, error, activeUbu))
-          .catch(err => activeUbu.fail(err));
+        const swap = activeUbu.setSource(swapInput, inPlaceUbu.options, (message, error) =>
+          inPlaceUbu.onError(message, error, activeUbu),
+        );
+        const sourceGen = activeUbu.sourceGen;
+        void swap.catch(err => activeUbu.fail(err, sourceGen));
         deps.restartFrameWatch();
       } else {
         if (!mediaChanged) deps.holdLastFrame();

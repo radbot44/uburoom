@@ -914,7 +914,8 @@ export class UbuPlayer {
     this.reader = this.createReader(input);
     this._engineReady = null;
 
-    void this.start().catch(err => this.fail(err));
+    const gen = this.sourceGen;
+    void this.start().catch(err => this.fail(err, gen));
   }
 
   attachReaderEvict(reader) {
@@ -1036,7 +1037,13 @@ export class UbuPlayer {
     this.updateBufferedObject();
     this.workletNode?.port.postMessage({ type: 'pause' });
 
-    const probed = await this.reader.probe();
+    let probed;
+    try {
+      probed = await this.reader.probe();
+    } catch (error) {
+      if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen) return;
+      throw error;
+    }
     if (this.destroyed || this.abort.signal.aborted || this.sourceGen !== gen) return;
 
     const engine = await this.ensureEngine(null);
@@ -2154,8 +2161,9 @@ export class UbuPlayer {
     });
   }
 
-  fail(error) {
-    if (this.destroyed) return;
+  fail(error, sourceGen = this.sourceGen) {
+    // A probe may reject after this player and its error callback have moved on to a new source.
+    if (this.destroyed || this.sourceGen !== sourceGen) return;
     const message = error?.message || 'UbuPlayer playback failed.';
     this.destroy();
     this.failed?.(message, error);
