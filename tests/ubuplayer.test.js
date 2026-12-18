@@ -1680,6 +1680,86 @@ class BitBuilder {
   }
 }
 
+test('native rate corrections round off a phase jump while preserving continuous channels and timing', async () => {
+  const { NativeRateJoin } = await import('../web/native-audio-worklet.js');
+  for (const sampleRate of [44100, 48000, 96000]) {
+    const join = new NativeRateJoin(sampleRate);
+    const frames = 4096;
+    const edge = 1024;
+    const channels = [440, 9000, 550, 0, 220, 440];
+    const input = channels.map((hz, c) =>
+      Float32Array.from({ length: frames }, (_, i) => {
+        const phase = hz * (i - edge) * ((2 * Math.PI) / sampleRate);
+        // A rate join on a block boundary and one in the middle of a later block.
+        const jump = (c === 0 && i >= edge) || (c === 5 && i >= edge + 189);
+        return hz ? 0.2 * Math.cos(phase + (jump ? Math.PI : 0)) : 0;
+      }),
+    );
+    const output = channels.map(() => new Float32Array(frames));
+    for (let start = 0; start < frames; start += 128) {
+      if (start === edge) join.rateChange();
+      const block = a => a.subarray(start, start + 128);
+      join.process(input.map(block), output.map(block));
+    }
+    assert.ok(join.delay / sampleRate < 0.004);
+    for (const [c, samples] of output.entries()) {
+      const aligned = samples.subarray(join.delay);
+      const original = input[c].subarray(0, aligned.length);
+      if (c !== 0 && c !== 5) {
+        assert.deepEqual(aligned, original);
+        continue;
+      }
+      const at = c === 0 ? edge : edge + 189;
+      const bend = values => {
+        let peak = 0;
+        for (let i = 2; i < values.length; i++)
+          peak = Math.max(peak, Math.abs(values[i] - 2 * values[i - 1] + values[i - 2]));
+        return peak;
+      };
+      assert.ok(bend(original) > 0.005);
+      assert.ok(bend(aligned) < 0.005);
+      const margin = Math.ceil(sampleRate * 0.002);
+      assert.deepEqual(aligned.subarray(0, at - margin), original.subarray(0, at - margin));
+      assert.deepEqual(aligned.subarray(at + margin), original.subarray(at + margin));
+      const window = aligned.subarray(at - margin, at + margin);
+      assert.ok(Math.sqrt(window.reduce((sum, x) => sum + x * x, 0) / window.length) > 0.1);
+    }
+  }
+});
+
+test('native audio passes sharp edits unchanged outside the correction window', async () => {
+  const { NativeRateJoin } = await import('../web/native-audio-worklet.js');
+  const join = new NativeRateJoin(48000);
+  const samples = new Float32Array(6000);
+  samples.fill(0.3, 128, 511);
+  samples.fill(-0.8, 5200, 5201);
+  const output = new Float32Array(samples.length);
+  join.process([samples.subarray(0, 768)], [output.subarray(0, 768)]);
+  join.rateChange();
+  join.process([samples.subarray(768)], [output.subarray(768)]);
+  assert.deepEqual(output.subarray(join.delay), samples.subarray(0, -join.delay));
+});
+
+test('native audio drains once and forgets removed channels when the layout changes', async () => {
+  const { NativeRateJoin } = await import('../web/native-audio-worklet.js');
+  const join = new NativeRateJoin(48000);
+  const render = (input, channels) => {
+    const output = Array.from({ length: channels }, () => new Float32Array(128));
+    join.process(input, output);
+    return output;
+  };
+  const left = new Float32Array(128).fill(0.25);
+  const right = new Float32Array(128).fill(-0.5);
+  const silent = new Float32Array(128);
+  render([left, right], 2);
+  render([left], 1);
+  assert.deepEqual(render([left, silent], 2), [left, silent]);
+  assert.deepEqual(render([], 2), [left, silent]);
+  assert.deepEqual(render([], 2)[0].subarray(0, join.delay - 128), left.subarray(0, join.delay - 128));
+  assert.deepEqual(render([], 2), [silent, silent]);
+  assert.deepEqual(render([left, right], 2), [silent, silent]);
+});
+
 test('UbuPlayerAudioCore keeps 5.1 channels discrete through WSOLA stretching and limits them together', async () => {
   const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const sr = 48000;

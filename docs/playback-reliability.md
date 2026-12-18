@@ -72,6 +72,12 @@ Production HLS.js retains its 256MiB buffer-size target, 30-second forward minim
 
 HLS.js can recover a native quota exception internally before emitting an error event. Exported HLS errors therefore do not count every recovered append exception; zero exported quota errors is not proof of zero quota pressure. Explicit disposable browser experiments may instrument native appends to establish that distinction without changing production SourceBuffer behavior.
 
+## Native playback speed corrections
+
+The room controller still chooses the playback speed. When a native video uses the browser audio graph, the player tells an AudioWorklet just before changing speed. For the next 75 ms it looks for an isolated discontinuity that stands out from the waveform on both sides. It smooths a short region around that discontinuity on the affected channel. At 48 kHz the processor adds a fixed 3 ms delay and passes other samples through unchanged. The browser still preserves pitch.
+
+The player can attach a paused stereo source to a running audio context. It leaves existing external routing and native surround output alone. Playback can continue without the filter when the browser cannot load it, and a processor failure reconnects the ordinary audio path. UbuPlayer keeps its own audio processing.
+
 ## Audio and subtitle completeness
 
 | Area | Contract / remaining evidence |

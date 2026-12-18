@@ -214,6 +214,40 @@ const CASES = [
     expect: { format: 'hls', quality: QUALITY, language: 880, check: checkAudioMenu },
   },
   {
+    id: 'plex-rate-correction',
+    async setup(context) {
+      await plex(context);
+      const { viewer } = context;
+      // Move just this playhead ahead before recording. Let real room sync set
+      // the rate, then measure the transition back to normal speed.
+      await viewer.until('video.currentTime > 4', 'HLS startup');
+      await viewer.run('video.currentTime = expected() + 0.16');
+      await viewer.until(
+        '!video.seeking && !video.paused && video.readyState >= 3 && video.playbackRate < 1',
+        'slow correction',
+      );
+    },
+    act: async () => {},
+    watchMs: 14500,
+    expect: {
+      format: 'hls',
+      quality: QUALITY,
+      language: 440,
+      check({ row }, { picture, mark, end }) {
+        const back = picture.find(
+          (p, i) => i && picture[i - 1].rate < 1 && p.rate === 1 && p.t > mark + 120 && p.t < end - 120,
+        );
+        if (!back) row.invalid.push('no observed return to normal speed');
+        else row.returnToNormalMs = Math.round(back.t - mark);
+        const failures = [];
+        if (row.metrics.rateClicks > BAR.clicks) failures.push('rateClicks');
+        const drift = Math.abs(row.final.position - row.final.target);
+        if (!Number.isFinite(drift) || drift > 0.05) failures.push('residual-drift');
+        return failures;
+      },
+    },
+  },
+  {
     id: 'new-stream-dies',
     setup: plex,
     watchMs: 26000,

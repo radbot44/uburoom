@@ -101,14 +101,27 @@ function installSwitchMeter({ workletUrl, fps, cells, bits }) {
     });
     return input;
   }
+  const routed = new WeakSet();
   AudioNode.prototype.connect = function (to, ...rest) {
     const result = connect.call(this, to, ...rest);
+    if (this.mediaElement) routed.add(this.mediaElement);
     if (to === this.context.destination) connect.call(this, tap(this.context));
     return result;
   };
-  const audio = new AudioContext();
-  audio.createMediaElementSource(document.getElementById('video')).connect(audio.destination);
-  void audio.resume();
+  // The browser gives a media element to just one source node. Let the
+  // player wire its audio first. Its destination is already tapped above.
+  // Capture otherwise unprocessed native playback on its first play.
+  const video = document.getElementById('video');
+  video.addEventListener(
+    'playing',
+    () => {
+      if (routed.has(video)) return;
+      const audio = new AudioContext();
+      audio.createMediaElementSource(video).connect(audio.destination);
+      void audio.resume();
+    },
+    { once: true },
+  );
 
   const canvas = document.createElement('canvas');
   canvas.width = WIDTH;

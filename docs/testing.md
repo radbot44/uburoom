@@ -4,6 +4,31 @@
 
 ---
 
+### Native rate corrections, December 18, 2026
+
+**B, Windows loopback with synthetic media.** The new `plex-rate-correction` case moves the local player 160 ms ahead before recording. The real sync controller slows it down. The case requires an observed return to normal speed, no rate-related waveform spikes and at most 50 ms of remaining position error. The existing picture, sound and sync limits still apply. Before the change, each browser reported one rate spike at that return.
+
+A separate test played two copies of the coded MP4, changed one between normal speed and 1.01×, 1.015×, 1.02× or 1.04×, then exchanged roles. It measured the raw and processed branches of each source at the same time. Pitch preservation stayed enabled. An event counts if the waveform bend exceeds 0.005 within 120 ms of the change.
+
+| 16 changes per browser | Raw events | Processed events | Steady events | Peak bend after processing |
+| --- | ---: | ---: | ---: | ---: |
+| Chrome 159 | 16 | 0 | 0 | 0.00121 |
+| Firefox 162 | 15 | 0 | 0 | 0.00194 |
+
+The processed signal retained the 440 Hz tone without silent blocks. The standalone browser-only control still produced spikes because it bypasses the player. In a normal HLS room both browsers returned to 1× with no spike. A separate trace on the two-language title confirmed that the player processed the audio, switched to the 880 Hz tone and finished within 33 ms of room time. These are decoded measurements. Whether the change is audible on ordinary speech or music needs listening tests.
+
+The switching meter used to attach its own source before playback, preventing the player from routing that element through its audio graph. The meter now observes the output of an existing graph and attaches its own source only for otherwise unprocessed native playback. The detector and scoring limits are unchanged.
+
+Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=original-to-plex,plex-to-plex,plex-audio-track,plex-audio-menu,plex-rate-correction`. In the rate case, Chrome and Firefox returned to 1× after 5.45 and 6.48 seconds with 8 and 16 ms of remaining error. Both passed with zero silence and zero rate spikes. The longest frozen picture lasted 84 and 62 ms respectively. The rate case also passed with the previous meter.
+
+Firefox passed all five cases. Chrome passed three, including the original audio change. The menu showed both languages, retained focus and settled on French, but the longest picture gap was 105 ms. The HLS quality case was invalid with a 140 ms gap before the command. On one repeat the menu control was unsteady at 112 ms and the HLS quality change exceeded 100 ms with a 106 ms gap 7.1 seconds after the command. Neither browser showed any silence, switch clicks or rate spikes across these five cases with the player connected.
+
+Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=steady,meter-sees-freeze-and-black,meter-sees-silence,meter-sees-a-wrong-position`. Both steady controls passed. Both browsers detected the planted freeze, black picture and silence. Firefox detected the position jump. Chrome missed it once, then measured a 2.94 s skip on a repeat invalidated by a 107 ms gap before the jump.
+
+Repeating the four-phase language check with both fixes showed both languages on all eight pending selections. The correct tone arrived after 1.17–2.92 s without silence or rate spikes. One Chrome phase had a 108 ms picture gap. Another was invalid with a 150 ms gap before the choice and reported 1.76 s of wrong-position time afterward. Its coded picture was already 537 ms behind room time immediately before the choice. All four Firefox phases stayed within the limits.
+
+The rollback cross-check (`npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=new-stream-dies`) retained 360p2 and 440 Hz with zero silence in both browsers. Firefox passed at 55 ms. Chrome failed at 228 ms, then passed a timestamped repeat at 85 ms. The repeat did not explain the earlier gap. `npm run check` passed with 932 tests.
+
 ### Pending audio language, December 18, 2026
 
 **B, Windows loopback with coded media.** Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=plex-audio-menu,plex-audio-track`. The menu test selects French, reopens settings while English is still audible, checks both language names and verifies that the same row stays focused as playback reaches French. It requires decoded tones as well as the selected track ID. The menu assertions failed on `bd60ca2` in both browsers. The buffered case passed in Chrome 159 and Firefox 162 with 88/3 ms and 59/0 ms of freeze/silence. The original audio benchmark passed at 83/3 ms and 68/0 ms respectively. A Chrome run that reloaded the player lacked the buffered English interval and was invalid. The new setup waits for five seconds of buffered media before measuring.

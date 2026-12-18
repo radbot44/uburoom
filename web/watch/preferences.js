@@ -353,6 +353,7 @@ export function mount(host, deps) {
   }
   applySubtitleAppearance();
   let audioContext, audioSourceNode, speechFilterNode, compressorNode, makeupGainNode;
+  let nativeInput, joinModule, rateJoin;
   const audioModeHints = {
     normal: 'Original mix.',
     dialogue: 'Brings voices forward.',
@@ -381,6 +382,8 @@ export function mount(host, deps) {
       makeupGainNode = audioContext.createGain();
       makeupGainNode.gain.value = 1.0;
 
+      nativeInput = audioContext.createGain();
+      nativeInput.connect(speechFilterNode);
       speechFilterNode.connect(compressorNode);
       compressorNode.connect(makeupGainNode);
       makeupGainNode.connect(audioContext.destination);
@@ -390,18 +393,79 @@ export function mount(host, deps) {
       return false;
     }
   }
-  function initVideoAudioGraph() {
+  function initVideoAudioGraph(optional = false) {
     if (!ensureAudioChainNodes()) return false;
     if (audioSourceNode) return true;
     if (!deps.video || typeof audioContext.createMediaElementSource !== 'function') return false;
     try {
       audioSourceNode = audioContext.createMediaElementSource(deps.video);
-      audioSourceNode.connect(speechFilterNode);
+      audioSourceNode.connect(nativeInput);
       return true;
     } catch (error) {
-      deps.diagnostics?.record?.('failure', { category: 'media', detail: 'audio-enhancement', reason: error.message });
+      if (!optional)
+        deps.diagnostics?.record?.('failure', {
+          category: 'media',
+          detail: 'audio-enhancement',
+          reason: error.message,
+        });
       return false;
     }
+  }
+  // Keep UbuPlayer's own pitch-preserving output outside this native-only path.
+  // Never take a live element away from its current sink or into a suspended
+  // context. If it already belongs to another graph, leave that graph alone.
+  function prepareRateJoin() {
+    const video = deps.video;
+    const src = video?.src;
+    if (
+      !src ||
+      (!video.crossOrigin && new URL(src).origin !== location.origin) ||
+      deps.surface.isUbuPlayer() ||
+      (rateJoin && audioSourceNode) ||
+      typeof AudioWorkletNode !== 'function' ||
+      !ensureAudioChainNodes() ||
+      !audioContext.audioWorklet
+    )
+      return;
+    resumeAudioContext();
+    joinModule ??= audioContext.audioWorklet.addModule('/native-audio-worklet.js').then(
+      () => true,
+      () => false,
+    );
+    void joinModule.then(loaded => {
+      // Preparation may have promoted another element or replaced the source
+      // while the module was loading. Do not reroute audible playback.
+      if (!loaded || video !== deps.video || video.src !== src || deps.surface.isUbuPlayer()) return;
+      if (!rateJoin && (!audioSourceNode || video.paused)) {
+        try {
+          const join = new AudioWorkletNode(audioContext, 'native-rate-join');
+          join.connect(speechFilterNode);
+          join.onprocessorerror = () => {
+            if (rateJoin !== join) return;
+            nativeInput.disconnect();
+            nativeInput.connect(speechFilterNode);
+            join.disconnect();
+            rateJoin = undefined;
+            joinModule = Promise.resolve(false);
+          };
+          nativeInput.disconnect();
+          nativeInput.connect(join);
+          rateJoin = join;
+        } catch {
+          // The normal audio path works even without an AudioWorklet.
+          nativeInput.connect(speechFilterNode);
+          joinModule = Promise.resolve(false);
+        }
+      }
+      // The enhancement chain has a stereo compressor. Do not opt a native
+      // surround device into a downmix just to smooth speed corrections.
+      if (rateJoin && video.paused && audioContext.state === 'running' && audioContext.destination.maxChannelCount <= 2)
+        initVideoAudioGraph(true);
+    });
+  }
+  for (const event of ['loadstart', 'canplay', 'pause']) deps.surface.addEventListener(event, prepareRateJoin);
+  function nativeRateChange() {
+    rateJoin?.port.postMessage('rate');
   }
   function ensureAudioProcessingInput() {
     if (!ensureAudioChainNodes()) return undefined;
@@ -423,7 +487,7 @@ export function mount(host, deps) {
     const gain = audioContext.createGain();
     gain.gain.value = 0;
     source.connect(gain);
-    gain.connect(speechFilterNode);
+    gain.connect(nativeInput);
     return {
       running: () => audioContext.state === 'running',
       cancel() {
@@ -789,6 +853,7 @@ export function mount(host, deps) {
     canGpuTonemap,
     canUseUbuPlayer,
     ensureAudioProcessingInput,
+    nativeRateChange,
     endVideoFade,
     prepareVideoAudio,
     getSubtitleOffset,

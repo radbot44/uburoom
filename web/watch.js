@@ -177,7 +177,11 @@ deps.activePlayer = {
   ended: () => currentAdapter().ended(),
   seeking: () => currentAdapter().seeking(),
   playbackRate: () => currentAdapter().playbackRate(),
-  setPlaybackRate: rate => currentAdapter().setPlaybackRate(rate),
+  setPlaybackRate(rate) {
+    const adapter = currentAdapter();
+    if (adapter === videoAdapter && rate !== adapter.playbackRate()) deps.nativeRateChange?.();
+    adapter.setPlaybackRate(rate);
+  },
   setAudio: (volumeUnit, muted) => currentAdapter().setAudio(volumeUnit, muted),
   play: () => currentAdapter().play(),
   pause: () => currentAdapter().pause(),
