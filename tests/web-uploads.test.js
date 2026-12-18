@@ -21,7 +21,7 @@ const {
   isProxyTargetBlocked,
 } = require('../server/sources/uploads/web-policy');
 const { createJobProxy, runContainedProcess } = require('../server/sources/uploads/web-containment');
-const { buildYtDlpArgs, buildYtDlpProbeArgs } = require('../server/sources/uploads/web-ingest');
+const { buildYtDlpArgs, buildYtDlpProbeArgs, createWebIngest } = require('../server/sources/uploads/web-ingest');
 const { parseHlsMediaPlaylist, parseSidx } = require('../server/container-index');
 const { fixture } = require('./helpers/account-app');
 
@@ -65,6 +65,58 @@ function makeSyntheticMp4(dir, name = 'web.mp4', durationSec = 2, { gop } = {}) 
   );
   return file;
 }
+
+test('simultaneous link saves share one storage budget and release it on cancellation', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-web-quota-'));
+  const staging = path.join(directory, '_staging');
+  const budget = 4 * 1024 ** 3;
+  const manager = createWebIngest({
+    directory,
+    store: { inProgress: new Map(), usedBytes: () => manager.reservedBytes() },
+    source: {
+      maxTotalBytes: budget,
+      webLinks: { enabled: true, allow: 'members', maxItemBytes: budget, maxDurationMinutes: 60 },
+      library: { enabled: true, allow: 'members' },
+    },
+    pipeline: { av1: { ffprobe: 'fixture', ffmpeg: 'fixture' } },
+    webFetchRuntime: {
+      ytDlpPath: 'fixture',
+      runner: async (_bin, _args, { signal }) => {
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        return { code: 1, stdout: '', stderr: 'Cancelled' };
+      },
+    },
+  });
+  const start = userId =>
+    manager.startJob({ actor: { userId }, tier: 'members', url: `https://example.org/${userId}.mp4`, scope: 'saved' });
+  async function drained() {
+    const deadline = Date.now() + 3000;
+    while (fs.readdirSync(staging).length && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(fs.readdirSync(staging), []);
+    assert.equal(manager.reservedBytes(), 0);
+  }
+  t.after(async () => {
+    await manager.close();
+    try {
+      await drained();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  const results = await Promise.allSettled([start('alice'), start('bob')]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.find(result => result.status === 'rejected')?.reason.status, 507);
+  assert.equal(manager.reservedBytes(), budget);
+  const [job] = manager.inProgress.values();
+  assert.deepEqual(fs.readdirSync(staging), [job.id]);
+  await assert.rejects(start('carol'), { status: 507 });
+  await manager.cancelOrDismiss(job.id, { userId: job.userId });
+  await drained();
+  await start('carol');
+  assert.equal(manager.reservedBytes(), budget);
+});
 
 test('isPublicAddress rejects all private/special-use IPv4 and IPv6 addresses and transition prefixes', () => {
   for (const blocked of [

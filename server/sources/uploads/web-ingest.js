@@ -1334,6 +1334,19 @@ function createWebIngest({
     }
   }
 
+  function checkCapacity(userId, reserve) {
+    if (closed) throw failure('Server is shutting down.', 503);
+    if (activeCountForUser(userId) >= MAX_ACTIVE_PER_USER) {
+      throw failure('Finish or cancel one of your uploads before starting another.', 429);
+    }
+    if (inProgress.size >= MAX_CONCURRENT + MAX_BACKLOG) {
+      throw failure('Too many web fetches are already queued. Try again shortly.', 429);
+    }
+    if (store.usedBytes() + reserve > source.maxTotalBytes) {
+      throw failure('Uploads storage quota is full.', 507);
+    }
+  }
+
   async function startJob({ actor, tier, url, scope, roomId, title, verifyAuth }) {
     if (closed) throw failure('Server is shutting down.', 503);
     const chosenScope = scope === 'room' ? 'room' : 'saved';
@@ -1358,20 +1371,11 @@ function createWebIngest({
     const yt = resolveYtDlp();
     if (!yt.ok || !yt.path) throw failure('yt-dlp is not available on this server.', 503);
     if (!pipeline?.av1?.ffprobe) throw failure('FFprobe is required to verify fetched videos.', 503);
-    if (activeCountForUser(actor.userId) >= MAX_ACTIVE_PER_USER) {
-      throw failure('Finish or cancel one of your uploads before starting another.', 429);
-    }
-    if (inProgress.size >= MAX_CONCURRENT + MAX_BACKLOG) {
-      throw failure('Too many web fetches are already queued. Try again shortly.', 429);
-    }
     const reserve = source.webLinks.maxItemBytes;
-    if (store.usedBytes() + reserve > source.maxTotalBytes) {
-      throw failure('Uploads storage quota is full.', 507);
-    }
+    checkCapacity(actor.userId, reserve);
 
     const id = randomBytes(12).toString('hex');
     const stagingDir = path.join(directory, '_staging', id);
-    await createJobDirectory(stagingDir);
 
     const customTitle = typeof title === 'string' && title.trim() ? sanitizeJobTitle(title, '') : '';
     const job = {
@@ -1396,6 +1400,17 @@ function createWebIngest({
       _runUrl: classified.url,
     };
 
+    await createJobDirectory(stagingDir);
+    // Other uploads may have reserved space while staging. Keep this check and
+    // the insertion synchronous so the next caller sees our reservation.
+    try {
+      checkCapacity(job.userId, reserve);
+    } catch (error) {
+      await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {
+        logger?.warn?.('Uploads', `Could not remove rejected web upload ${id} from staging`);
+      });
+      throw error;
+    }
     inProgress.set(id, job);
     queue.push(job);
     pump();
