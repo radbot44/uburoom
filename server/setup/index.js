@@ -2,8 +2,8 @@
 // @ts-check
 /**
  * Setup mode (docs/first-run-setup.md): a small server that runs only when the config file does not
- * exist. It opens no database, media source or room code; it serves the setup page, its API and
- * /health, and ends by writing the first config and handing over, in this process, to the normal app.
+ * exist. It serves the setup page, its API and /health. Finish provisions the operator, writes the
+ * first config and hands over, in this process, to the normal app.
  *
  * - Plain HTTP when bound to loopback; HTTPS with a certificate made in memory when bound wider
  *   (`--setup-host`), because the setup code and session cookie then cross the network (D2).
@@ -20,7 +20,7 @@ const { randomBytes, createHash } = require('node:crypto');
 const { PlexTv } = require('../identity');
 const { createStaticFiles, WEB } = require('../http/static');
 const { service } = require('../http/health');
-const { createConfigFile } = require('../config-editor');
+const { provision } = require('./provision');
 const { createCertificate } = require('../local-tls');
 const { createSetupGuard } = require('./code');
 const { createWizard, homeAddress, DEFAULT_PORT } = require('./wizard');
@@ -239,10 +239,20 @@ async function startSetup({
     try {
       const { text, answers, checks, config } = await check();
       if (checks.some(row => row.status !== 'pass')) return json(res, 409, { checks });
-      await createConfigFile(configFile, Buffer.from(text, 'utf8'));
+      const { account } = answers.draft;
+      try {
+        await provision(config, account, text);
+      } catch (error) {
+        log.warn('Could not complete setup: ' + (error.code || error.message));
+        if (!needsSetup(configFile))
+          throw fail('A configuration now exists. Check the server console and restart uburoom.', 500);
+        throw fail(
+          'Couldn’t save the operator and settings. Check disk space and folder permissions, then retry.',
+          500,
+        );
+      }
       log.info('Wrote ' + configFile);
       const ticket = randomBytes(32).toString('base64url');
-      const { account } = answers.draft;
       const handoff = {
         ticket: createHash('sha256').update(ticket).digest('hex'),
         expires: Date.now() + TICKET_MS,
@@ -255,13 +265,7 @@ async function startSetup({
                 name: account.name,
                 credential: account.identity.credential,
               }
-            : {
-                provider: 'local',
-                subject: account.subject,
-                username: account.username,
-                name: account.name,
-                hashed: account.hashed,
-              },
+            : { provider: 'local', subject: account.subject },
       };
       guard.end();
       wizard.close();

@@ -12,6 +12,7 @@ const { startBot } = require('./discord');
 const { Logger } = require('./logger');
 const { configPath, loadConfig } = require('./config');
 const { startSetup, setupOptions, needsSetup } = require('./setup');
+const { publishOperator } = require('./setup/provision');
 const { pendingUpdate, clearPending, updateBuild } = require('./update-state');
 
 /** Listens, retrying briefly while the port is still being released (setup's listener just closed). */
@@ -87,6 +88,7 @@ async function startServer(
       }
     : undefined;
   let requestRestart;
+  publishOperator(config);
   const app = createApp(config, {
     ...appOptions,
     logger,

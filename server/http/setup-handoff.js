@@ -6,8 +6,7 @@
  * expires in two minutes. The setup page opens `/auth/setup#ticket=…`; the page posts the ticket
  * from this origin and is signed in through the same completion code a normal sign-in uses.
  *
- * A local account is created when the app starts, whether or not the ticket is used, so the
- * operator can always sign in with the password they chose.
+ * Finish already saved the local operator. Only its subject crosses the hand-off boundary.
  */
 const path = require('node:path');
 const { createHash, timingSafeEqual } = require('node:crypto');
@@ -18,16 +17,16 @@ const EXPIRED = 'This sign-in from setup has expired. Sign in to uburoom.';
 
 /**
  * @param {{handoff: any, config: any, registry: any, localAccounts: any, accountRoutes: () => any,
- *   sessions: any, files: any, logger: any}} services
+ *   sessions: any, files: any}} services
  */
-function setupHandoff({ handoff, config, registry, localAccounts, accountRoutes, sessions, files, logger }) {
+function setupHandoff({ handoff, config, registry, localAccounts, accountRoutes, sessions, files }) {
   const { json, body } = sessions;
   let pending = handoff ? { ...handoff } : undefined;
   /** @type {{userId: string} | {provider: string, subject: string, name: string, credential?: any} | undefined} */
   let who;
 
   return {
-    /** Makes the operator's local account (setup's choice), before the app answers anyone. */
+    /** Resolve the saved operator before the app answers anyone. */
     async prepare() {
       if (!pending || !pending.account) return;
       const account = pending.account;
@@ -40,19 +39,9 @@ function setupHandoff({ handoff, config, registry, localAccounts, accountRoutes,
         };
         return;
       }
-      try {
-        const created = await localAccounts.createFirst({
-          username: account.username,
-          name: account.name,
-          hashed: account.hashed,
-          subject: account.subject,
-        });
-        await registry.flush();
-        who = { userId: created.userId };
-      } catch (error) {
-        pending = undefined;
-        logger.error('Setup', 'The operator account was not created: ' + error.message);
-      }
+      const saved = localAccounts.account(account.subject);
+      if (!saved || !localAccounts.admits(saved.userId)) throw new Error('The setup operator account is unavailable');
+      who = { userId: saved.userId };
     },
     /** @type {import('./router').Route[]} */
     routes: [

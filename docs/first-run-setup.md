@@ -11,7 +11,7 @@ A person who has Plex but has never seen uburoom starts the server, opens one pa
 ## Principles
 
 - `config.yaml` stays the only configuration authority. Setup **writes a validated `config.yaml`** and keeps nothing else: no settings table, no second store.
-- Setup mode is a different, much smaller server. It opens no database, provider, room or media code, and serves only the setup page and its API.
+- Setup serves the wizard and its API. It creates a local operator database only when the owner chooses **Finish setup** and the checks pass.
 - Visiting the page grants nothing. Ownership needs a **setup code** (proves the person can see the server console or log) **and** a Plex sign-in (proves which account becomes the operator).
 - The Plex token never reaches the browser. The PIN exchange and server discovery happen on the server.
 - Defaults are the safe choice. Shared Plex fallback is **off** unless the owner turns it on in setup.
@@ -22,7 +22,7 @@ A person who has Plex but has never seen uburoom starts the server, opens one pa
 1. `server/index.js` resolves the config path as it does today (`--config`, otherwise the default).
 2. **If the file does not exist**, start setup mode (D1). If it exists but is invalid, fail with the current error, as today. A broken config must never fall back silently to an unauthenticated setup page.
 3. Setup mode generates a setup code, prints it with the setup URL to the console and the log, and listens.
-4. When the owner finishes, setup writes the config, closes the setup listener and **starts the normal app in the same process** on the same port (D6). This works the same under the Windows scheduled task, a double-clicked launcher and Docker's restart policy, because nothing depends on a supervisor restarting the process.
+4. When the owner finishes, setup saves the local operator if one was chosen, writes the config, closes the setup listener and **starts the normal app in the same process** on the same port (D6). This works the same under the Windows scheduled task, a double-clicked launcher and Docker's restart policy, because nothing depends on a supervisor restarting the process.
 5. With a config present, setup mode never starts and every `/setup` route returns 404. To redo setup, stop uburoom and move the config away (documented; there's no in-app reset).
 
 ## Where the config lives (D4)
@@ -106,6 +106,12 @@ A **Port** field defaults to the setup listener's port (normally 5756) and sets 
 - Show pass or fix for each. Finish is enabled only when all pass.
 - Write the config from `config.example.yaml` as the template, using the `yaml` library's document API so comments stay, and validate it with `normalizeConfig` before writing.
 
+#### If Finish is interrupted
+
+If the key folder is inaccessible or the first account cannot be saved, check free space and permissions, then retry **Finish setup**. The wizard stays open with your choices. If the server stopped before it wrote `config.yaml`, start it again and use the new setup code. Keep the original credential key.
+
+For a local operator, Finish saves and checks the account in a private `data/.uburoom-setup-<operator UUID>` folder before writing the config. If the server stops after writing the config, restart it normally. It uses that operator UUID to finish placing the database at `data/accounts.sqlite`. Keep the setup folder, config and key together until startup succeeds. Setup never replaces an existing account database.
+
 ### 7. Ready, already signed in
 
 "uburoom is ready. You're signed in." On Finish, setup creates a single-use ticket (about a minute) bound to the setup session. **Open uburoom** submits it by form POST to the new app, which hands the already-verified identity to the same sign-in completion code a normal sign-in uses, sets the normal session and opens the lobby. No second sign-in, and no setup-only account path.
@@ -176,7 +182,7 @@ Where the build differs from the text above, or decides something it left open. 
 
 - **Default config location (D4) unchanged.** The default stays `config.yaml` beside the code. `run-uburoom.bat` and Vigrid's scheduled task pass no `--config`, so moving the default would start setup mode on Vigrid after an update. The owner decided on 2026-11-21 to keep it there; D4's first bullet is withdrawn. Docker still uses `/config`.
 - **Setup's own certificate** (when bound beyond loopback) is made in memory each time setup starts and never written. The installation's certificate goes in `data/certs/` and its paths are written as `data/certs/server-cert.pem` and `data/certs/server-key.pem`.
-- **Hand-off link instead of a form POST.** Open uburoom goes to `<public_url>/auth/setup#ticket=…`; that page posts the ticket from the app's own origin. A form POST does not survive the browser's certificate warning for the new self-signed certificate, and the fragment never reaches a log. The ticket is single-use and lasts two minutes. A local account is created when the app starts, so it exists even if the link is never used.
+- **Hand-off link instead of a form POST.** Open uburoom goes to `<public_url>/auth/setup#ticket=…`; that page posts the ticket from the app's own origin. A form POST does not survive the browser's certificate warning for the new self-signed certificate, and the fragment never reaches a log. The ticket is single-use and lasts two minutes. The local operator can sign in with the chosen password even if the link is never used.
 - **The operator's own way in stays on (step 4).** Admission does not let the operator in by being the operator, so the rule that admits the operator's account cannot be turned off: "Local accounts you create" for a local account, or the Plex source when there is one (checkbox shown on and disabled, "Your account gets in this way."). With several Plex sources, at least one must stay on. A Plex operator with no Plex source is asked to add one or use a local account.
 - **Server password:** at least 8 characters.
 - **Discord (step 4):** setup verifies the pasted Application ID, client secret and bot token with Discord and records the application's owner or team's owner in `discord.owner_id`. The joined server list refreshes when the page regains focus. Servers that the operator unchecks go into `discord.excluded_guild_ids`. The redirect uses `/auth/callback`.

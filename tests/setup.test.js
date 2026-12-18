@@ -17,9 +17,11 @@ const YAML = require('yaml');
 const KEYS = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-setup-keys-'));
 process.env.LOCALAPPDATA = KEYS;
 process.env.XDG_DATA_HOME = KEYS;
+process.env.HOME = KEYS;
 test.after(() => fs.rmSync(KEYS, { recursive: true, force: true }));
 
-const { startWithSetup } = require('../server/start');
+const { startServer, startWithSetup } = require('../server/start');
+const { LocalAccountsRepo } = require('../server/repositories/local-accounts');
 const { needsSetup, allowedHost, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
 const { runTailscale, probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
@@ -36,7 +38,7 @@ const SECRETS =
 /** A logger that keeps what setup announces (the setup code). */
 function capture() {
   const lines = [];
-  const child = { ...silentLogger, info: message => lines.push(message) };
+  const child = { ...silentLogger, info: message => lines.push(message), warn: message => lines.push(message) };
   return { lines, logger: { ...silentLogger, child: tag => (tag === 'Setup' ? child : silentLogger) } };
 }
 const codeOf = lines =>
@@ -146,6 +148,140 @@ async function signIn(f) {
 }
 const step = (f, flow, name, data = {}) =>
   f.browser.post('/setup/api/sources/setup/step', { flow, step: name, ...data });
+
+const operator = { username: 'alex', password: 'setup password 1' };
+
+async function localDraft(f) {
+  await signIn(f);
+  const { post } = f.browser;
+  assert.equal((await post('/setup/api/account/create', operator)).status, 200);
+  const { flow } = (await post('/setup/api/sources/setup', { type: 'folders' })).body;
+  assert.equal((await step(f, flow, 'choose', { path: path.join(f.directory, 'Films'), type: 'movies' })).status, 200);
+  assert.equal((await post('/setup/api/sources', { action: 'add', flow, name: 'Films' })).status, 200);
+  const rules = { sourceMembers: [], password: null, accounts: true, guests: false, discord: false };
+  assert.equal((await post('/setup/api/access', rules)).status, 200);
+  assert.equal((await post('/setup/api/network', { where: 'computer', port: f.port })).status, 200);
+}
+
+async function restartAndSignIn(configFile) {
+  const config = loadConfig(configFile, []);
+  const normal = await startServer(config, {
+    configFile,
+    signals: false,
+    botStarter: async () => {},
+    logger: silentLogger,
+  });
+  try {
+    const accounts = normal.app.localAccounts.list();
+    assert.equal(accounts.length, 1);
+    assert.deepEqual(config.serverOperator.identities, [{ provider: 'local', subject: accounts[0].subject }]);
+    const web = client(config.publicUrl);
+    assert.equal((await web.post('/api/local-accounts/sign-in', operator)).status, 200);
+    const { body } = await web.request('/api/account');
+    assert.equal(body.serverOperator, true);
+    assert.equal(body.account.id, accounts[0].userId);
+    return body.account.id;
+  } finally {
+    await normal.stop();
+  }
+}
+
+test('blocked first key and failed operator insert leave setup retryable, then one operator survives restart', async t => {
+  const f = await setupFixture(t);
+  process.env.LOCALAPPDATA = process.env.XDG_DATA_HOME = process.env.HOME = f.directory;
+  t.after(() => {
+    process.env.LOCALAPPDATA = process.env.XDG_DATA_HOME = process.env.HOME = KEYS;
+  });
+  const keyParent =
+    process.platform === 'darwin' ? path.join(f.directory, 'Library', 'Application Support') : f.directory;
+  const keyDir = path.join(keyParent, 'uburoom');
+  const keyFile = path.join(keyDir, 'credentials.key');
+  const db = path.join(path.dirname(f.configFile), 'data', 'accounts.sqlite');
+  fs.mkdirSync(keyParent, { recursive: true });
+  fs.writeFileSync(keyDir, 'obstruction', { flag: 'wx' });
+  await localDraft(f);
+  const { post } = f.browser;
+  const checks = (await post('/setup/api/check', {})).body.checks;
+  assert.equal(checks.find(row => row.id === 'key').status, 'fail');
+  assert.equal((await post('/setup/api/finish', {})).status, 409);
+  assert.equal(needsSetup(f.configFile), true);
+  assert.equal(fs.existsSync(db), false);
+  assert.equal(fs.readFileSync(keyDir, 'utf8'), 'obstruction');
+  fs.unlinkSync(keyDir);
+
+  const insert = t.mock.method(
+    LocalAccountsRepo.prototype,
+    'insert',
+    () => {
+      throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+    },
+    { times: 1 },
+  );
+  const failed = await post('/setup/api/finish', {});
+  assert.equal(failed.status, 500);
+  assert.equal(insert.mock.callCount(), 1, f.lines.at(-1));
+  assert.match(failed.body.error, /retry/);
+  assert.equal(failed.body.url, undefined);
+  assert.equal(needsSetup(f.configFile), true);
+  assert.equal(fs.existsSync(db), false);
+  const key = fs.readFileSync(keyFile);
+  assert.equal(key.length, 32);
+
+  const finished = await post('/setup/api/finish', {});
+  assert.equal(finished.status, 200, finished.text);
+  const normal = await f.started;
+  const url = new URL(finished.body.url);
+  const ticket = new URLSearchParams(url.hash.slice(1)).get('ticket');
+  const web = client(url.origin);
+  assert.equal((await web.post('/api/setup-handoff', { ticket })).status, 200);
+  const { body } = await web.request('/api/account');
+  assert.equal(body.serverOperator, true);
+  await normal.stop();
+  assert.equal(await restartAndSignIn(f.configFile), body.account.id);
+  assert.deepEqual(fs.readFileSync(keyFile), key);
+  for (const text of f.browser.seen) assert.doesNotMatch(text, SECRETS);
+});
+
+test('a stop after config creation resumes the saved operator without replacing another database', async t => {
+  const f = await setupFixture(t);
+  await localDraft(f);
+  const db = path.join(path.dirname(f.configFile), 'data', 'accounts.sqlite');
+  const link = fs.linkSync;
+  const fault = t.mock.method(fs, 'linkSync', (file, destination) => {
+    if (destination === db) throw new Error('interrupted publication');
+    return link(file, destination);
+  });
+  assert.equal((await f.browser.post('/setup/api/finish', {})).status, 500);
+  assert.equal(needsSetup(f.configFile), false, f.lines.at(-1));
+  await assert.rejects(f.started, /interrupted publication/);
+  fault.mock.restore();
+  assert.equal(fs.existsSync(db), false);
+  const { credentialKeyFile } = loadConfig(f.configFile, []);
+  const key = fs.readFileSync(credentialKeyFile);
+  const config = fs.readFileSync(f.configFile);
+  fs.renameSync(credentialKeyFile, credentialKeyFile + '.held');
+  try {
+    await assert.rejects(restartAndSignIn(f.configFile), { code: 'ENOENT' });
+    assert.equal(fs.existsSync(credentialKeyFile), false);
+    assert.equal(fs.existsSync(db), false);
+  } finally {
+    fs.renameSync(credentialKeyFile + '.held', credentialKeyFile);
+  }
+  fs.writeFileSync(db, 'other database', { flag: 'wx' });
+  await assert.rejects(restartAndSignIn(f.configFile), /Existing account data/);
+  assert.equal(fs.readFileSync(db, 'utf8'), 'other database');
+  fs.unlinkSync(db);
+  const afterLink = t.mock.method(fs, 'linkSync', (file, destination) => {
+    link(file, destination);
+    if (destination === db) throw new Error('interrupted after link');
+  });
+  await assert.rejects(restartAndSignIn(f.configFile), /interrupted after link/);
+  afterLink.mock.restore();
+  const id = await restartAndSignIn(f.configFile);
+  assert.equal(await restartAndSignIn(f.configFile), id);
+  assert.deepEqual(fs.readFileSync(credentialKeyFile), key);
+  assert.deepEqual(fs.readFileSync(f.configFile), config);
+});
 
 test('setup starts only when the config file is missing', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-setup-start-'));

@@ -127,12 +127,27 @@ function storage(config, { newAccount = false } = {}) {
   return { id: 'storage', status: 'pass', title, detail };
 }
 
-/** The credential key: an existing one is kept, a new one is made when uburoom starts. */
+/** Preserve the original key or check where Finish will create the first one. */
 function key(config) {
   const title = 'Encryption key';
   const [check] = doctor.checkStorageAndKey(config).filter(item => item.name === 'Credential encryption key');
   if (check?.status === 'fail')
     return { id: 'key', status: 'fail', title, detail: String(check.message).slice(0, 300) };
+  try {
+    if (check?.status === 'warn') {
+      const directory = path.dirname(config.credentialKeyFile);
+      ensurePrivateDirectorySync(directory);
+      if (!fs.statSync(directory).isDirectory()) throw new Error('Invalid key directory');
+      fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
+    } else fs.accessSync(config.credentialKeyFile, fs.constants.R_OK);
+  } catch {
+    return {
+      id: 'key',
+      status: 'fail',
+      title,
+      detail: 'Check folder permissions for the encryption key at ' + config.credentialKeyFile,
+    };
+  }
   const inside = !path.relative(path.dirname(config.configFile), config.credentialKeyFile).startsWith('..');
   return {
     id: 'key',

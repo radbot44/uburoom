@@ -360,7 +360,7 @@ function createApp(config, options = {}) {
     });
     // The operator arriving from first-run setup, already signed in (server/setup/).
     const setupHttp = setupHandoff({
-      ...{ handoff: options.setupHandoff, config, registry, localAccounts, sessions, files, logger },
+      ...{ handoff: options.setupHandoff, config, registry, localAccounts, sessions, files },
       accountRoutes: () => accountRoutes,
     });
     downloads = createDownloads({
@@ -492,7 +492,7 @@ function createApp(config, options = {}) {
         downloads,
         ytdlp,
       },
-      // Before listening: creates the account first-run setup chose for the operator.
+      // Before listening: resolves the account first-run setup chose for the operator.
       completeSetup: setupHttp.prepare,
     };
   } catch (error) {
