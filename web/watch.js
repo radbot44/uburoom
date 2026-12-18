@@ -392,8 +392,7 @@ const roomUI = uburoomRoomUI.mount({
   draftChanged: options => {
     $('room-name').value = store.lobby.roomNameDraft = options.name;
     $('room-create-visibility').value = store.lobby.roomVisibilityDraft = options.visibility;
-    const preset = uburoomRoomUI.presetName(options.permissions);
-    $('room-create-preset').value = store.lobby.roomPresetDraft = preset === 'custom' ? '' : preset;
+    if (options.permissions) store.lobby.roomPermissionDraft = { permissions: options.permissions };
     deps.syncCreateFormHints?.();
   },
 });

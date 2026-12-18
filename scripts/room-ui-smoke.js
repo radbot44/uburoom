@@ -74,14 +74,10 @@ async function main() {
       await run(byId('room-name') + '.value="Friday room";' + pressId('room-create'));
       await until(text('#options-title') + '==="Friday room" && !' + isOpen('#room-dialog'), 'Named room');
       const id = roomIdByName('Friday room');
-      // A mix that Everyone and Hosts don't offer directly, as a room can set under Advanced.
-      await app.watch.roomState.edit(
-        id,
-        { userId: app.registry.identity('discord', subjects.host).userId, name: 'Demo host' },
-        app.watch.roomState.store.get(id).revision,
-        { action: 'permissions.preset', preset: 'play-pause' },
-        async () => true,
-      );
+      // Untouched creation keeps server defaults, including mixes that do not match either quick choice.
+      const defaults = JSON.parse(await run('JSON.stringify(me.roomPermissionDefaults)'));
+      assert.equal(defaults.viewer.playPause, true);
+      assert.deepEqual(app.watch.roomState.store.get(id).permissions, defaults);
       if (playbackOnly) {
         await checkPlaybackReconnect(app.watch, id, run, until);
         console.log(name + ': first decoded playback and same-tab reconnect passed');
@@ -1018,6 +1014,11 @@ async function main() {
       await until(text('#options-title') + '===' + JSON.stringify(suggestion), 'Suggested name saved');
       const suggestedRoom = roomByName(suggestion);
       assert.ok(suggestedRoom, 'room saved under the suggested name');
+      assert.deepEqual(
+        suggestedRoom.permissions,
+        defaults,
+        'a previous explicit preset does not become the new default',
+      );
       // Direct /room/<slug> entry with active media must clear bootstrap state on Leave and return to the lobby.
       await run('queueUI.add({id:"demo",title:"uburoom synchronization test",type:"movie"},{play:true})');
       await until(text('#title') + '==="uburoom synchronization test"', 'Direct-entry room loads media');

@@ -63,7 +63,7 @@
  *   arrived?: boolean,
  *   roomNameDraft: string | undefined,
  *   roomVisibilityDraft: string | undefined,
- *   roomPresetDraft: string | undefined,
+ *   roomPermissionDraft: {permissionPreset?: string, permissions?: object} | undefined,
  * }} LobbySlice
  */
 
@@ -238,7 +238,7 @@ export const store = {
     outside: undefined,
     roomNameDraft: undefined,
     roomVisibilityDraft: undefined,
-    roomPresetDraft: undefined,
+    roomPermissionDraft: undefined,
   },
   /**
    * The selected room and its last received view.

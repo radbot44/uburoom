@@ -9,7 +9,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { Accounts, credentialVault } = require('../server/accounts');
 const { RoomStore } = require('../server/room-store');
 const Policy = require('../server/room-policy');
-const { presetPolicy, presetName } = require('../web/watch-rooms-ui.js');
+const { newRoomPolicy, presetPolicy, presetName } = require('../web/watch-rooms-ui.js');
 
 function fixture(t, { disk = false, defaults, isAdmin } = {}) {
   const directory = disk ? fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-room-core-')) : undefined;
@@ -293,6 +293,31 @@ test('locked storage rejects room mutations without acknowledging partial state,
   const room = await f.store.create(f.creator, { name: 'Durable acknowledgement' });
   await f.restart();
   assert.equal(f.store.get(room.id).name, 'Durable acknowledgement');
+});
+
+test('New room previews configured permissions and keeps explicit choices separate from the defaults', async t => {
+  const { roomPermissions } = Policy.configuration({
+    host_permissions: ['playPause', 'seek', 'suggestMedia'],
+    viewer_permissions: ['playPause', 'suggestMedia'],
+  });
+  const f = fixture(t, { defaults: roomPermissions });
+  const advanced = newRoomPolicy(roomPermissions);
+  assert.equal(presetName(advanced), 'custom');
+  assert.equal(advanced.viewer.playPause, true);
+  assert.equal(advanced.host.editQueue, false);
+  advanced.viewer.seek = true;
+  assert.equal(roomPermissions.viewer.seek, false);
+  for (const draft of [
+    undefined,
+    { permissionPreset: 'host-control' },
+    { permissionPreset: 'queue' },
+    { permissions: advanced },
+  ]) {
+    const preview = newRoomPolicy(roomPermissions, draft);
+    const saved = await f.store.create(f.creator, draft);
+    assert.deepEqual(preview, saved.permissions);
+  }
+  assert.deepEqual(newRoomPolicy(roomPermissions), roomPermissions);
 });
 
 test('explicit room presets preserve defaults, reject unknown names and protect destructive powers', async t => {

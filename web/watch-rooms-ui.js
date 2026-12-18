@@ -5,7 +5,7 @@ import * as uburoomIcons from './icons.js';
 import * as uburoomMenu from './watch-menu.js';
 import * as uburoomPopover from './watch-popover.js';
 import { mountRoomSync } from './watch-room-sync.js';
-import { CAPABILITIES, PRESET_NAMES, preset } from '../shared/sync/policy.mjs';
+import { CAPABILITIES, PRESET_NAMES, policy, preset } from '../shared/sync/policy.mjs';
 import * as uburoomSyncQuality from '../shared/sync/quality.mjs';
 
 const labels = {
@@ -40,6 +40,11 @@ const descriptions = {
 };
 function presetPolicy(name) {
   return preset(PRESET_NAMES.includes(name) ? name : 'host-control');
+}
+// The chooser and Advanced preview the same policy. Only a deliberate edit
+// overrides the server's defaults. Keep Advanced edits off the account snapshot.
+function newRoomPolicy(defaults, draft = {}) {
+  return draft.permissionPreset ? preset(draft.permissionPreset) : policy(draft.permissions ?? defaults);
 }
 function presetName(permissions) {
   return (
@@ -1323,7 +1328,7 @@ function mount({
       maxMembers: draftRecord.maxMembers ?? null,
       name: draftRecord.name,
       visibility: draftRecord.visibility,
-      permissions: structuredClone(draftRecord.permissions),
+      ...(draftRecord.permissionsEdited ? { permissions: structuredClone(draftRecord.permissions) } : {}),
       autoplay: draftRecord.autoplay.enabled,
     };
   }
@@ -1345,7 +1350,7 @@ function mount({
       hasLiveRoom: false,
       hasBookmark: false,
       revision: 0,
-      permissions: presetPolicy(options.permissionPreset || 'host-control'),
+      permissions: newRoomPolicy(getMe().roomPermissionDefaults, options),
       autoplay: { enabled: true },
       queueSummary: { queueRevision: 0 },
       capabilities: Object.fromEntries(
@@ -1779,6 +1784,7 @@ function mount({
           if (change.role === 'viewer' && details.permissions.viewer[key]) details.permissions.host[key] = true;
         }
       }
+      if (['permissions', 'permissions.preset', 'allHosts'].includes(change.action)) details.permissionsEdited = true;
       draftRecord = details;
       draftChanged?.(draftOptions());
       renderSettings();
@@ -2199,7 +2205,10 @@ function mount({
       draftRecord = undefined;
     },
     updateDraftPreset(name) {
-      if (draftRecord) draftRecord.permissions = presetPolicy(name);
+      if (draftRecord) {
+        draftRecord.permissions = presetPolicy(name);
+        draftRecord.permissionsEdited = false;
+      }
     },
     playbackContext() {
       return dialog.open && details ? { ...details, durable: true } : getState();
@@ -2220,4 +2229,4 @@ function mount({
     },
   };
 }
-export { mount, presetPolicy, presetName, sortPeople };
+export { mount, newRoomPolicy, presetPolicy, presetName, sortPeople };

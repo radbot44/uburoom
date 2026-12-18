@@ -4,6 +4,16 @@
 
 ---
 
+### Upload interruption, room controls and permissions, December 18, 2026
+
+**B, isolated Windows fixtures.** Chrome 159 and Firefox 162 each ran two viewers. Canceling a Play now upload during a held seek to 33 seconds with about 16 seconds available kept both viewers in the room and showed the interruption reason. The upload left the current queue and appeared once in history. Queue-bound cancellation, autoplay to the next title and successful completion also passed.
+
+In both browsers, changing Mystery hid and restored the lineup without a queue edit. A response delayed across removal of a curator did not restore hidden rows. New room kept the server's custom host and viewer settings. Advanced edits and an explicit preset survived reopening the draft. The next creation used server defaults again, and the second viewer paused a playing video for both viewers.
+
+An accepted break survived a delayed Play in the two-viewer WebSocket fixture and an election in the host-transfer fixture. A simulated YouTube merge failure with real FFmpeg output left zero cached bytes across restart. A subtitle-only failure retained both picture and sound. No live providers were contacted.
+
+The combined changes passed `node --test --test-reporter=spec tests/*.test.js` (899 passed, zero skips), `npm run typecheck`, `npm run lint`, `npm run format:check` and both runners in `node scripts/smoke.js`. Smoke ran in an isolated copy without a deployment stamp.
+
 ### Playback controls and file ownership, December 18, 2026
 
 **B, isolated Windows fixtures.** Two WebSocket viewers loaded a two-hour film followed by a half-hour episode. A seek to 3,600 seconds succeeded during the film. The same command held across the switch returned 409 while still within its deadline. The episode stayed at zero and only the interrupted film appeared in history. The socket and sync tests also cover reloading the same title.

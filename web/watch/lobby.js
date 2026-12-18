@@ -2,6 +2,7 @@ import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
+import { newRoomPolicy, presetName } from '../watch-rooms-ui.js';
 import { landingRoom } from '../../shared/landing.mjs';
 import { $ } from './page.js';
 import { store } from './store.js';
@@ -420,7 +421,7 @@ export function mount(host, deps) {
   $('room-name').placeholder = uburoomUbumfa.roomName();
   store.lobby.roomNameDraft = '';
   store.lobby.roomVisibilityDraft = 'public';
-  store.lobby.roomPresetDraft = 'host-control';
+  store.lobby.roomPermissionDraft = undefined;
   $('room-create-visibility').addEventListener('change', event => {
     store.lobby.roomVisibilityDraft = event.target.value;
   });
@@ -463,7 +464,7 @@ export function mount(host, deps) {
     delete $('room-choices').dataset.roomList;
     $('room-name').value = store.lobby.roomNameDraft;
     $('room-create-visibility').value = store.lobby.roomVisibilityDraft;
-    $('room-create-preset').value = store.lobby.roomPresetDraft;
+    syncCreateFormHints();
     roomChooserSection(section);
     const closed = new Promise(resolve =>
       dialog.addEventListener(
@@ -488,7 +489,7 @@ export function mount(host, deps) {
       !$('room-create-form').hidden &&
       (!!$('room-name').value.trim() ||
         store.lobby.roomVisibilityDraft !== 'public' ||
-        store.lobby.roomPresetDraft !== 'host-control'),
+        !!store.lobby.roomPermissionDraft),
   });
   $('room-dialog-footer').addEventListener('submit', event => {
     event.preventDefault();
@@ -502,13 +503,11 @@ export function mount(host, deps) {
       const customTyped = $('room-name').value.trim();
       const created = await deps.call('rooms.create', {
         args: {
+          ...(store.identity.me?.durableRooms ? store.lobby.roomPermissionDraft : undefined),
           ...advanced,
           visibility: $('room-create-visibility').value,
           name: customTyped || $('room-name').placeholder,
           isCustom: Boolean(customTyped),
-          ...(store.identity.me?.durableRooms && $('room-create-preset').value
-            ? { permissionPreset: $('room-create-preset').value }
-            : {}),
         },
       });
       await selectRoom(created.id);
@@ -517,7 +516,7 @@ export function mount(host, deps) {
         opts = roomChoiceOptions;
       store.lobby.roomNameDraft = '';
       store.lobby.roomVisibilityDraft = 'public';
-      store.lobby.roomPresetDraft = 'host-control';
+      store.lobby.roomPermissionDraft = undefined;
       $('room-name').value = '';
       $('room-name').placeholder = uburoomUbumfa.roomName();
       $('room-dialog').close('created');
@@ -551,16 +550,19 @@ export function mount(host, deps) {
   };
   const PRESET_HINTS = {
     'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
+    'play-pause': 'Viewers can play, pause and suggest videos. Hosts control seeking and the queue.',
+    custom: 'This room uses custom permissions. See More options → Permissions → Advanced.',
     queue:
       'Everyone can play, pause, seek, choose videos and edit the queue. Removing people and changing settings stay with hosts.',
   };
   function syncCreateFormHints() {
+    const permissions = newRoomPolicy(store.identity.me?.roomPermissionDefaults, store.lobby.roomPermissionDraft);
+    const selected = permissions.allHosts ? 'custom' : presetName(permissions);
+    $('room-create-preset').value = selected;
     const visHint = $('room-create-visibility-hint');
     if (visHint) visHint.textContent = VISIBILITY_HINTS[$('room-create-visibility').value] || VISIBILITY_HINTS.public;
     const presetHint = $('room-create-preset-hint');
-    if (presetHint)
-      presetHint.textContent =
-        PRESET_HINTS[$('room-create-preset').value] || 'Custom permissions configured for this room.';
+    if (presetHint) presetHint.textContent = PRESET_HINTS[selected];
   }
   uburoomControls.content($('room-create-settings'), {
     icon: 'settings',
@@ -572,7 +574,7 @@ export function mount(host, deps) {
     deps.roomUI.openDraft({
       name: $('room-name').value,
       visibility: $('room-create-visibility').value,
-      permissionPreset: $('room-create-preset').value,
+      ...store.lobby.roomPermissionDraft,
     }),
   );
   $('room-create-visibility').addEventListener('change', () => {
@@ -580,8 +582,9 @@ export function mount(host, deps) {
     syncCreateFormHints();
   });
   $('room-create-preset').addEventListener('change', () => {
-    store.lobby.roomPresetDraft = $('room-create-preset').value;
-    deps.roomUI.updateDraftPreset(store.lobby.roomPresetDraft);
+    const permissionPreset = $('room-create-preset').value;
+    store.lobby.roomPermissionDraft = { permissionPreset };
+    deps.roomUI.updateDraftPreset(permissionPreset);
     syncCreateFormHints();
   });
   syncCreateFormHints();

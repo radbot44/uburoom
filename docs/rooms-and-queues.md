@@ -35,6 +35,8 @@ Enable **Keep room when empty** if you want to keep returning to it. A scheduled
 
 The room creator chooses who hosts and which controls viewers can use. By default viewers can play or pause. Hosts also get ordinary playback and queue controls. Guests always have viewer permissions, even in a room with **All hosts** enabled.
 
+**New room** starts with the server's configured permissions. Open **More options → Permissions → Advanced** to review the individual controls. Choosing **Everyone** or **Hosts** replaces the defaults for that room. After you create it, the next new room starts with the server defaults again.
+
 - **Add hosts** lets an assigned host appoint another host. It's off by default. The room’s creator or an active administrator can remove a host, and an assigned host can step down. Stepping down can cost you access to a closed or private room.
 - **All hosts** lets admitted members in the room use host controls. Only the room’s creator can switch it on or off. Turning it off restores the individual assignments. Assign a host explicitly if they need to reopen the room later.
 - **Admin mode** lets a server administrator manage a room while the mode is active. The creator still owns the room. The creator can transfer ownership to an assigned host, except on a single-room server.
