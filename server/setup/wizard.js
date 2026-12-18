@@ -297,7 +297,10 @@ function createWizard({
         if (typeof data.password !== 'string' || [...data.password].length < 8 || data.password.length > 1024)
           throw fail('Use a server password of at least 8 characters');
         chosen.password = data.password;
-      } else if (data.keepPassword === true && draft.access?.password) chosen.password = draft.access.password;
+      } else if (data.keepPassword === true) {
+        if (!draft.access?.password) throw fail('Enter a server password of at least 8 characters');
+        chosen.password = draft.access.password;
+      }
       if (chosen.discord) {
         if (!draft.discord) throw fail('Paste the Discord application’s details first');
         const ids = new Set([

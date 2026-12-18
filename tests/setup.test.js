@@ -163,6 +163,28 @@ async function localDraft(f) {
   assert.equal((await post('/setup/api/network', { where: 'computer', port: f.port })).status, 200);
 }
 
+test('setup can keep a saved server password only until the rule is cleared', async t => {
+  const f = await setupFixture(t);
+  await localDraft(f);
+  const save = changes =>
+    f.browser.post('/setup/api/access', { accounts: true, sourceMembers: [], password: null, ...changes });
+  const view = async () => (await f.browser.request('/setup/api/access')).body;
+  const empty = await save({ keepPassword: true });
+  assert.equal(empty.status, 400);
+  assert.match(empty.body.error, /server password/i);
+  assert.equal((await view()).password, false);
+
+  const enabled = await save({ password: 'one shared password' });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.password, true);
+  const kept = await save({ keepPassword: true, guests: true });
+  assert.equal(kept.body.password, true);
+  assert.equal((await view()).guests, true);
+  assert.equal((await save({ keepPassword: false })).body.password, false);
+  assert.equal((await save({ keepPassword: true })).status, 400);
+  assert.equal((await view()).password, false);
+});
+
 async function restartAndSignIn(configFile) {
   const config = loadConfig(configFile, []);
   const normal = await startServer(config, {

@@ -1570,7 +1570,7 @@ function toggles() {
 async function loadAccess() {
   accessView = await api('/setup/api/access');
   $('access-sources').replaceChildren(...accessView.sources.map(source => ruleRow(source, accessView)));
-  $('rule-password').checked = accessView.password || !$('rule-password-field').hidden;
+  $('rule-password').checked = accessView.password || (!$('rule-password-field').hidden && !!$('server-pass').value);
   $('server-pass').placeholder = accessView.password ? 'Saved; type to change' : 'Server password';
   $('rule-accounts').checked = accessView.accounts || accessView.operator.accounts;
   $('rule-accounts').disabled = accessView.operator.accounts;
@@ -1608,11 +1608,16 @@ window.addEventListener('focus', () => {
 });
 $('access-next').addEventListener('click', () =>
   run('access', $('access-next'), async () => {
+    const enabled = $('rule-password').checked;
     const password = $('server-pass').value;
+    if (enabled && !password && !accessView.password) {
+      $('server-pass').focus();
+      throw new Error('Enter a server password of at least 8 characters');
+    }
     await api('/setup/api/access', {
       sourceMembers: [...$('access-sources').querySelectorAll('input[data-source]:checked')].map(input => input.value),
-      password: $('rule-password').checked && password ? password : null,
-      keepPassword: $('rule-password').checked && !password,
+      password: enabled && password ? password : null,
+      keepPassword: enabled && !password,
       accounts: $('rule-accounts').checked,
       guests: $('rule-guests').checked,
       directSharing: $('direct-sharing').checked,
