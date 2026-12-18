@@ -1017,6 +1017,11 @@ class SubtitleResourceManager {
                   pgs = { data: Buffer.alloc(0), cues: 0 };
                   return pgs.data;
                 }
+                // Keyframe preroll can make FFmpeg copy an earlier packet than
+                // FFprobe inspected, displacing the last one under -frames:s.
+                // Trim only that extra preroll, then restore absolute timestamps
+                // for verification. The probe itself may start before the window.
+                const first = packets.reduce((min, packet) => Math.min(min, packet.pts_time), Infinity).toFixed(6);
                 const args = [
                   '-hide_banner',
                   '-loglevel',
@@ -1032,6 +1037,10 @@ class SubtitleResourceManager {
                   '1048576',
                   '-i',
                   url,
+                  '-ss',
+                  first,
+                  '-output_ts_offset',
+                  first,
                   '-map',
                   '0:' + index,
                   '-c:s',

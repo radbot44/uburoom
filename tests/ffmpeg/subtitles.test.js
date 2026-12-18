@@ -267,3 +267,77 @@ test('dense audio packet metadata stays within the PGS inspection budget', { tim
     await fsp.rmdir(directory);
   }
 });
+
+test('keyframe preroll cannot displace a PGS packet from a bounded seek', { timeout: 60000 }, async t => {
+  const available = spawnSync('ffmpeg', ['-version'], { windowsHide: true });
+  if (available.error) return t.skip('Operator-supplied FFmpeg is unavailable');
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-pgs-preroll-'));
+  const file = path.join(directory, 'offset.mkv');
+  const subtitle = path.join(directory, 'generated.sup');
+  const media = windowMedia();
+  media.sourceKey = 'preroll';
+  delete media.subtitleOrigin;
+  media.selection.subtitle.index = 2;
+  const av1 = new AV1({ ffmpegPath: 'ffmpeg' });
+  av1.input = (_source, _signal, action) => action(file);
+  try {
+    // With B-frames and keyframes every two seconds, FFmpeg can start
+    // copying at 28s while FFprobe's first packet is at 30.375s.
+    await fsp.writeFile(subtitle, Buffer.concat([pgsAt(), pgsAt(24), pgsAt(30.375), pgsAt(36.5)]));
+    const result = spawnSync(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=size=64x64:rate=24:duration=50',
+        '-f',
+        'lavfi',
+        '-i',
+        'anullsrc=r=8000:cl=mono',
+        '-i',
+        subtitle,
+        '-map',
+        '0:v',
+        '-map',
+        '1:a',
+        '-map',
+        '2:s',
+        '-t',
+        '50',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-bf',
+        '3',
+        '-g',
+        '48',
+        '-c:a',
+        'pcm_u8',
+        '-c:s',
+        'copy',
+        '-output_ts_offset',
+        '5.125',
+        file,
+      ],
+      { windowsHide: true, timeout: 20000 },
+    );
+    assert.equal(result.status, 0, result.stderr?.toString());
+    const { data } = await SubtitleResources.window(av1, media, { atMs: 45000 });
+    const pts = [];
+    for (let at = 0; at < data.length; at += 13 + data.readUInt16BE(at + 11))
+      if (data[at + 10] === 0x16) pts.push(data.readUInt32BE(at + 2) / 90);
+    assert.deepEqual(
+      pts.filter(ms => ms >= 30000),
+      [30375, 34375, 36500, 40500],
+    );
+  } finally {
+    SubtitleResources.clear(media);
+    await av1.close();
+    for (const name of await fsp.readdir(directory)) await fsp.unlink(path.join(directory, name));
+    await fsp.rmdir(directory);
+  }
+});
