@@ -102,7 +102,34 @@ const PLANTED = [
   {
     id: 'meter-sees-a-wrong-position',
     setup: original,
-    act: fault('video.currentTime+=3'),
+    // Room sync can correct a seek on the active player before the next sample.
+    // Show a second, independently decoded copy three seconds ahead instead.
+    async act({ viewer }) {
+      await viewer.run(`(() => {
+        const jump = document.createElement('video');
+        jump.id = 'planted';
+        jump.className = 'frame-hold';
+        jump.style.zIndex = '1';
+        jump.muted = true;
+        jump.hidden = true;
+        jump.src = video.currentSrc;
+        jump.currentTime = video.currentTime + 3;
+        video.after(jump);
+        void jump.play().catch(() => {});
+        return true;
+      })()`);
+      await viewer.until(
+        '((v) => !v.paused && !v.seeking && v.readyState >= 3 && v.currentTime > video.currentTime + 2)(document.getElementById("planted"))',
+        'independently decoded jump',
+        3000,
+      );
+      await viewer.run(`(() => {
+        const jump = document.getElementById('planted');
+        jump.hidden = false;
+        setTimeout(() => { jump.pause(); jump.remove(); }, 400);
+        return true;
+      })()`);
+    },
     expect: { format: 'file' },
     plants: ['skipS'],
   },

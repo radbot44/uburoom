@@ -790,6 +790,38 @@ test('the switching meter needs moving pictures and paired audio codes on both s
   assert.deepEqual(analyse({ audio: wrong }).failed, ['language']);
 });
 
+test('the switching meter dates the first picture gap from the first showing of the current frame', () => {
+  const { analyseSwitch, FPS } = require('../scripts/lib/switch-meter');
+  const measure = picture => analyseSwitch({ mark: 1980, end: 4000, picture, audio: [] });
+  const picture = Array.from({ length: 4 * FPS }, (_, frame) => ({ t: (frame * 1000) / FPS, frame }));
+  assert.equal(measure(picture).metrics.freezeMs, 42);
+  const delayed = picture.map(row => (row.frame === 48 ? { ...row, t: row.t + 25 } : row));
+  const result = measure(delayed.map(row => ({ ...row, started: row.t - (row.frame === 48 ? 25 : 3), readMs: 4 })));
+  assert.equal(result.metrics.freezeMs, 67);
+  assert.ok(!result.failed.includes('freezeMs'));
+  assert.deepEqual(result.metrics.gapTiming, {
+    startMs: -22,
+    samples: 1,
+    maxCallbackGapMs: 45,
+    maxCompositeMs: 25,
+    maxReadMs: 4,
+  });
+
+  // Repeated and unreadable samples spanning the command must not reset an actual freeze.
+  const frozen = [
+    ...picture.slice(0, 46),
+    { t: 1900, frame: 45 },
+    { t: 1960, frame: -1 },
+    { t: 1970, frame: 45 },
+    { t: 1985, frame: -1 },
+    ...picture.slice(48),
+  ];
+  assert.equal(measure(frozen).metrics.freezeMs, 125);
+  assert.ok(measure(frozen).failed.includes('freezeMs'));
+  frozen.splice(47, 0, { t: 1950, frame: 45, paused: true });
+  assert.equal(measure(frozen).metrics.freezeMs, 50, 'the pause before the command ends the earlier gap');
+});
+
 test('the two-viewer quality benchmark measures simultaneous moving codes on the intended streams', () => {
   const { checkQualityPair } = require('../scripts/lib/switch-lab');
   const { FPS } = require('../scripts/lib/switch-meter');

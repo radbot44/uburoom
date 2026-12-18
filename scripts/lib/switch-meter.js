@@ -180,10 +180,15 @@ function installSwitchMeter({ workletUrl, fps, cells, bits }) {
   }
   function sample() {
     if (run) {
+      const started = performance.now();
       const held = composite();
+      const t = performance.now();
+      const decoded = read();
       run.picture.push({
-        t: performance.now(),
-        ...read(),
+        started,
+        t,
+        readMs: performance.now() - t,
+        ...decoded,
         held,
         target: state ? expected() : null,
         paused: !!(state?.state?.paused || state?.waitingForReady),
@@ -265,39 +270,67 @@ function audioTimeline(batches) {
   return { blocks, tones };
 }
 
+// Each picture is dated after drawing and before reading the canvas. Attribute
+// sampling costs within the longest gap without subtracting them from the score.
+function gapTiming(rows, first, last, from) {
+  if (!Number.isFinite(rows[first]?.started)) return;
+  let callbackGap = 0;
+  let composite = 0;
+  let read = 0;
+  for (let i = first + 1; i <= last; i++) {
+    const row = rows[i];
+    callbackGap = Math.max(callbackGap, row.started - rows[i - 1].started);
+    composite = Math.max(composite, row.t - row.started);
+    read = Math.max(read, rows[i - 1].readMs);
+  }
+  return {
+    startMs: Math.round(rows[first].t - from),
+    samples: last - first,
+    maxCallbackGapMs: Math.round(callbackGap),
+    maxCompositeMs: Math.round(composite),
+    maxReadMs: Math.round(read),
+  };
+}
+
 function measurePicture(rows, from, to) {
   const picture = rows.filter(row => row.t >= from && row.t < to);
-  // The last frame on screen before the window dates a freeze that begins at its edge.
-  let shown = rows.findLast(row => row.t < from && row.frame >= 0) || null;
-  let changed = shown ? rows.findLast(row => row.t < from && row.frame >= 0 && row.frame !== shown.frame)?.t : null;
-  changed = changed ?? from;
+  // Carry the same frame history across the window edge. A repeated or unreadable
+  // sample cannot tell us when the last new frame first appeared.
+  let shown;
+  let changed;
+  let first, last;
   const moving = [];
   let freezeMs = 0;
   let backFrames = 0;
   let skipS = 0;
-  for (const row of picture) {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.t >= to) break;
     if (row.paused) {
       // Paused time is counted on its own, never as a freeze.
-      changed = row.t;
+      changed = i;
       if (row.frame >= 0) shown = row;
       continue;
     }
-    if (row.frame < 0 || (shown && row.frame === shown.frame)) {
-      freezeMs = Math.max(freezeMs, row.t - changed);
-      continue;
+    const elapsed = row.t - (rows[changed]?.t ?? from);
+    if (row.t >= from && (shown || row.frame < 0) && elapsed > freezeMs) {
+      freezeMs = elapsed;
+      first = changed;
+      last = i;
     }
-    if (shown) {
-      freezeMs = Math.max(freezeMs, row.t - changed);
+    if (row.frame < 0 || row.frame === shown?.frame) continue;
+    if (row.t >= from && shown) {
       backFrames = Math.max(backFrames, shown.frame - row.frame);
-      skipS = Math.max(skipS, (row.frame - shown.frame) / FPS - (row.t - changed) / 1000);
+      skipS = Math.max(skipS, (row.frame - shown.frame) / FPS - elapsed / 1000);
     }
     shown = row;
-    changed = row.t;
-    moving.push(row);
+    changed = i;
+    if (row.t >= from) moving.push(row);
   }
   return {
     moving,
     freezeMs,
+    gapTiming: gapTiming(rows, first, last, from),
     backFrames,
     skipS,
     blackMs: longest(picture, row => row.black && !row.paused, to),
@@ -390,6 +423,7 @@ function analyseSwitch(run, expected = {}) {
   const endPaused = !!picture.at(-1)?.paused;
   const metrics = {
     freezeMs: Math.round(after.freezeMs),
+    gapTiming: after.gapTiming,
     silenceMs: Math.round(after.silenceMs),
     blackMs: Math.round(after.blackMs),
     heldMs: Math.round(after.heldMs),
@@ -410,6 +444,7 @@ function analyseSwitch(run, expected = {}) {
   };
   const control = {
     freezeMs: Math.round(before.freezeMs),
+    gapTiming: before.gapTiming,
     silenceMs: Math.round(before.silenceMs),
     blackMs: Math.round(before.blackMs),
     clicks: before.clicks,
