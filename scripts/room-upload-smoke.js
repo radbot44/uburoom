@@ -28,6 +28,7 @@ const { createApp } = require('../server/app');
 const { findBundledTool, findOnPath, findSiblingTool } = require('../server/media-tools');
 const { validateSources } = require('../server/sources');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
+const { dom } = require('./lib/ui-fixture');
 const { EVIDENCE } = require('./lib/evidence');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -622,9 +623,11 @@ async function checkOffline(browser, app, config) {
   let page;
   const run = expression => browser.evaluate(page, expression);
   const until = (expression, label, timeout) => browser.until(page, expression, label, timeout);
+  const ready = selector =>
+    `${dom.shown(selector)} && ${dom.enabled(selector)} && !${dom.q(selector)}.closest("[inert]")`;
   const activate = async selector => {
-    const button = 'document.querySelector(' + JSON.stringify(selector) + ')';
-    await until(button + '?.getClientRects().length && !' + button + '.disabled', selector);
+    const button = dom.q(selector);
+    await until(ready(selector), selector + ' visible and enabled');
     await run(button + '.focus(); true');
     assert.equal(await run('document.activeElement === ' + button), true, selector + ' takes focus');
     await browser.key(page, 'Enter');
@@ -650,7 +653,21 @@ async function checkOffline(browser, app, config) {
     page = await browser.page(url);
     await browser.viewport(page, 1280, 900);
     await until('document.body.classList.contains("offline-shell")', 'Offline shell');
-    await activate('[data-downloads]');
+    const downloads = '[data-downloads]';
+    // Even fast startups must exercise the busy library's hidden but laid-out card.
+    await until(dom.q(downloads) + '?.getClientRects().length', 'Downloads card laid out');
+    assert.equal(
+      await run(`(() => {
+        const parent = ${dom.q(downloads)}.parentElement;
+        const visibility = parent.style.visibility;
+        parent.style.visibility = "hidden";
+        try { return ${ready(downloads)}; }
+        finally { parent.style.visibility = visibility; }
+      })()`),
+      false,
+      'A Downloads card hidden by its parent is not ready for keyboard activation',
+    );
+    await activate(downloads);
     await until(play + '?.getClientRects().length', 'Saved movie available');
     await run(play + '.focus(); true');
     await browser.key(page, 'Enter');
