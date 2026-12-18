@@ -509,9 +509,26 @@ export function mount(host, deps) {
       next,
       grantRebuild,
     );
+    const hold = store.stream.heldStream;
+    const rollback = hold?.returned && next.mediaUrl !== hold.next.mediaUrl;
+    const handoff =
+      changed &&
+      !mediaChanged &&
+      !grantRebuild &&
+      !local &&
+      !resumed &&
+      (!hold || rollback) &&
+      !store.player.playbackError &&
+      !store.player.sync.timelinePending &&
+      store.room.seekPendingValue === undefined &&
+      planHlsHandoff(store.stream.hls, deps.video, hold?.original || store.room.state, next, rollback);
     let released = false;
-    if (store.stream.heldStream) {
-      const held = store.stream.heldStream.next;
+    if (hold && handoff) {
+      // The returning stream can load its own anchor while the old buffer
+      // plays. A second hidden player would decode that same stream twice.
+      deps.finishHeldStream('rollback');
+    } else if (hold) {
+      const held = hold.next;
       if (
         next.id === held.id &&
         next.mediaVersion === held.mediaVersion &&
@@ -519,7 +536,7 @@ export function mount(host, deps) {
         next.state?.paused === store.room.state?.state?.paused
       ) {
         const replaced = next.mediaUrl !== held.mediaUrl;
-        store.stream.heldStream.next = next;
+        hold.next = next;
         if (store.room.state) {
           store.room.state = {
             ...next,
@@ -537,24 +554,13 @@ export function mount(host, deps) {
           };
           store.room.receivedAt = deps.time.mono();
         }
-        if (replaced) deps.prepareHeldStream(store.stream.heldStream);
+        if (replaced) deps.prepareHeldStream(hold);
         return;
       }
       // Someone seeked, paused or changed the video, so the new stream is needed now.
       deps.dropHeldStream();
       released = true;
     }
-    const handoff =
-      changed &&
-      !mediaChanged &&
-      !grantRebuild &&
-      !released &&
-      !local &&
-      !resumed &&
-      !store.player.playbackError &&
-      !store.player.sync.timelinePending &&
-      store.room.seekPendingValue === undefined &&
-      planHlsHandoff(store.stream.hls, deps.video, store.room.state, next);
     // Only a timeline nobody changed may keep the old stream playing; a pause or seek, or a
     // hold just released for one, applies to the player now.
     if (

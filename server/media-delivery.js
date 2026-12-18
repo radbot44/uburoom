@@ -132,6 +132,7 @@ async function deliver(provider, id, quality, compatible, source, fallback, choi
         choices.shareWaitMs,
         choices.sharedOnly,
         directHls,
+        choices.replacing,
       );
     } catch (error) {
       media.subtitleAbort?.abort();

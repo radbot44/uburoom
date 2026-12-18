@@ -62,6 +62,7 @@ module.exports = {
       if (typeof args.gpuTonemap === 'boolean') {
         viewer.gpuTonemap = Boolean(allowUbu && viewer.ubuplayer && args.gpuTonemap);
       }
+      let preferredQuality = viewer.preferredQuality;
       if (!args.compatible && !args.fallback && args.quality) {
         // A new choice this video cannot honor is refused. A saved preference the client
         // sends again still plays, as it does on joining: through what the server offers.
@@ -72,17 +73,17 @@ module.exports = {
           !candidates(this.providers.qualities(room.media), wanted, room.media).length
         )
           return { status: 'failed', message: 'That quality is not available for this video.' };
-        viewer.preferredQuality = wanted;
+        preferredQuality = wanted;
       }
       if (!hasActiveMedia) {
+        viewer.preferredQuality = preferredQuality;
         if (!args.compatible && !args.fallback && args.quality) viewer.delivery = 'stream';
         return { status: 'applied', message: 'Preferred quality updated for future videos.' };
       }
-      if (args.reset) {
-        viewer.fallback = undefined;
-        viewer.compatible = false;
-      }
-      const fallback = args.fallback || viewer.fallback;
+      // Commit preferences with the replacement. A refused output leaves the
+      // viewer on the same stream with the same choices for the next video.
+      const compatible = args.compatible === true || (!args.reset && !!viewer.compatible);
+      const fallback = args.fallback || (args.reset ? undefined : viewer.fallback);
       if (args.fallback)
         this.hub.logger.info(
           'Delivery',
@@ -101,9 +102,10 @@ module.exports = {
                 await this.streamScope(actor, room.media, room.roomId),
                 source,
                 args.quality,
-                args.compatible === true || !!viewer.compatible,
+                compatible,
                 fallback,
                 authorized,
+                { replacing: !!viewer.media && !viewer.media.playbackError && !viewer.media.unavailable },
               ),
             { ticket },
           );
@@ -112,7 +114,8 @@ module.exports = {
             return result;
           }
           viewer.quality = viewer.media.quality;
-          viewer.compatible = args.compatible === true || !!viewer.compatible;
+          viewer.preferredQuality = preferredQuality;
+          viewer.compatible = compatible;
           viewer.fallback = fallback;
           return this.playerUpdated(room, viewer);
         } catch (error) {
@@ -218,6 +221,7 @@ module.exports = {
                 gpuTonemap: canUbuPlayer && Boolean(viewer.gpuTonemap),
                 shareKey: [room.roomId, version],
                 authorized,
+                replacing: !current.playbackError && !current.unavailable,
               },
             ),
           { ticket },

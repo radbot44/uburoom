@@ -277,6 +277,7 @@ export function mount(host, deps) {
     const { preferredQuality, quality, format, compatible } = store.room.state;
     const hold = (store.stream.heldStream = {
       next,
+      original: store.room.state,
       started: deps.time.mono(),
       previous: { quality: preferredQuality || quality, format, compatible },
     });
@@ -404,16 +405,21 @@ export function mount(host, deps) {
     if (!adopt) store.stream.hls?.startLoad(deps.expected());
     return hold;
   }
-  function releaseStream(end = 'ready') {
+  function finishHeldStream(end) {
     const hold = dropHeldStream(true);
     if (!hold) return;
     store.stream.lastQualityRequest = 0;
     deps.diagnostics.record('stream-swap', {
       format: hold.next.format,
       holdEnd: end,
-      prepared: !!hold.cache,
+      prepared: end !== 'rollback' && !!hold.cache,
       elapsedMs: deps.time.mono() - hold.started,
     });
+    return hold;
+  }
+  function releaseStream(end = 'ready') {
+    const hold = finishHeldStream(end);
+    if (!hold) return;
     if (hold.cache) {
       hold.cache.recording = false;
       store.stream.preparedStream = { url: hold.next.mediaUrl, cache: hold.cache };
@@ -426,6 +432,7 @@ export function mount(host, deps) {
     compatibleFallback,
     dropHeldStream,
     fallbackPlayback,
+    finishHeldStream,
     holdStream,
     prepareHeldStream,
     proxyDirectFile,

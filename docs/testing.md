@@ -4,6 +4,21 @@
 
 ---
 
+### HLS audio changes and quality rollback, December 18, 2026
+
+**B, Windows loopback with coded media and a Plex fixture.** On `b585634` both cases failed in Chrome 159 and Firefox 162. The same switching benchmark passed all four cases on the final run with the original 100 ms freeze and 20 ms silence limits. Each audio change reached the French tone (880 Hz). Each rollback hit a 503 for 360p1, kept 360p2 and the original tone (440 Hz), and finished with no switch pending.
+
+| Browser | Case | Freeze, before → after | Silence, before → after |
+| --- | --- | ---: | ---: |
+| Chrome | `plex-audio-track` | 459 → 84 ms | 704 → 3 ms |
+| Chrome | `new-stream-dies` | 292 → 87 ms | 213 → 0 ms |
+| Firefox | `plex-audio-track` | 245 → 57 ms | 235 → 0 ms |
+| Firefox | `new-stream-dies` | 236 → 54 ms | 213 → 0 ms |
+
+No switch clicks, black frames or wrong-position time in the final run. The meter counts rate-correction clicks separately. Chrome exceeded the freeze limit in the preceding combined run (107 and 109 ms). The repeat ran without concurrent checks. Timing under load remains worth checking.
+
+In a separate test, segment zero succeeded and five later requests failed. Both browsers played through the 20-second wait and returned to 360p2. Chrome measured 84 ms of freeze and 3 ms of silence, Firefox 63 ms and 0 ms. Seeking behind the audio change kept French in both browsers, and switching back restored English. These checks measure decoded output. Live Plex, physical output and other browsers remain unverified.
+
 ### Offline keyboard playback and failed quality changes, December 18, 2026
 
 **B, isolated Windows fixtures.** Chrome 159 and Firefox 162 both tried to focus Downloads while its parent hid it. With the visibility check, both saved the movie, reopened it with the origin down, used the keyboard to play it, decoded frames after a seek to 0:08 and kept playing until the viewer chose Reconnect.
@@ -12,7 +27,7 @@ The switching benchmark now rejects runs with a suppressed quality change, missi
 
 During an actual quality change, the Plex fixture returned six HTTP 503 responses per browser for the requested 360p1 replacement. Both browsers returned to 360p2 and the original audio with no switch pending. The meter recorded 36 moving frames at the end in Chrome and 38 in Firefox. Both had 53 paired A/V samples in the final window.
 
-**The opt-in gapless limits still fail.** The failed replacement froze video for 253 ms in Chrome and 236 ms in Firefox. Silence lasted 224 ms and 192 ms respectively, with two clicks each. The separate French track selection reached the expected tone but also exceeded the freeze, silence and click limits. These measurements cover decoded output on loopback. Live Plex, physical output and Edge remain untested here.
+**Before the HLS fixes above**, the failed replacement froze video for 253 ms in Chrome and 236 ms in Firefox. Silence lasted 224 ms and 192 ms respectively, with two clicks each. The separate French track selection reached the expected tone but also exceeded the freeze, silence and click limits. These measurements cover decoded output on loopback. Live Plex, physical output and Edge remain untested here.
 
 ### Setup cancellation, ending controls, peer messages and Watch Nights, December 18, 2026
 

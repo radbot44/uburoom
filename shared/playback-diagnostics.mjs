@@ -67,7 +67,7 @@ const choices = {
   visibility: ['visible', 'hidden', 'prerender'],
   closeInitiator: ['none', 'manual-close', 'interrupt', 'auth-timeout', 'protocol-error', 'heartbeat-timeout'],
   roomListState: ['missing', 'locked'],
-  holdEnd: ['ready', 'timeout', 'error'],
+  holdEnd: ['ready', 'timeout', 'error', 'rollback'],
   pageErrorKind: ['error', 'rejection'],
   pageErrorName: [
     'Error',

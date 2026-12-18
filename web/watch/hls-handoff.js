@@ -1,5 +1,5 @@
 // @ts-check
-// Keep the playing MediaSource through an audio selection on the same HLS title.
+// Keep the playing MediaSource through an audio selection or a quality rollback.
 // A second selection before the splice completes uses the ordinary player reset.
 const pending = new WeakSet();
 
@@ -7,7 +7,7 @@ export function handoffPending(client) {
   return pending.has(client);
 }
 
-export function audioChange(previous, next) {
+export function canHandoff(previous, next, rollback = false) {
   return (
     previous?.format === 'hls' &&
     next?.format === 'hls' &&
@@ -37,7 +37,7 @@ export function audioChange(previous, next) {
     !next.waitingForReady &&
     !!previous.tracks?.audioId &&
     !!next.tracks?.audioId &&
-    previous.tracks.audioId !== next.tracks.audioId &&
+    (rollback ? previous.tracks.audioId === next.tracks.audioId : previous.tracks.audioId !== next.tracks.audioId) &&
     previous.tracks.subtitleDelivery !== 'burn' &&
     next.tracks.subtitleDelivery !== 'burn'
   );
@@ -80,9 +80,9 @@ export function anchorMatches(details, frag, position, { boundary, audioBoundary
   );
 }
 
-export function planHlsHandoff(client, video, previous, next) {
+export function planHlsHandoff(client, video, previous, next, rollback = false) {
   if (
-    !audioChange(previous, next) ||
+    !canHandoff(previous, next, rollback) ||
     !client?.transferMedia ||
     pending.has(client) ||
     client.media !== video ||
@@ -96,7 +96,7 @@ export function planHlsHandoff(client, video, previous, next) {
   for (let i = 0; i < buffered.length; i++) {
     if (buffered.start(i) > currentTime || currentTime >= buffered.end(i)) continue;
     const point = splicePoint(client.latestLevelDetails, currentTime, buffered.end(i));
-    if (point) return { client, video, ...point };
+    if (point) return { client, video, rollback, ...point };
   }
 }
 
@@ -167,6 +167,7 @@ export function beginHlsHandoff(plan, fresh, url, fallback) {
   }
   function appended(_, { frag }) {
     if (frag.type !== 'main' || frag.end <= cut + 0.2) return;
+    if (plan.rollback) return close();
     clearTimeout(deadline);
     fresh.off(events.FRAG_BUFFERED, appended);
     video.addEventListener('timeupdate', trim);

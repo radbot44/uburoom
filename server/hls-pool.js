@@ -177,7 +177,16 @@ class HLSPool {
     }
     if (group.media && !group.claimed) await this.stop(group.media);
   }
-  async acquire(key, create, authorized, exclude, warmMs = 1000, existingOnly = false, direct = false) {
+  async acquire(
+    key,
+    create,
+    authorized,
+    exclude,
+    warmMs = 1000,
+    existingOnly = false,
+    direct = false,
+    replacing = false,
+  ) {
     const unavailable = () => {
       throw Object.assign(new PlaybackError('No matching shared output is available.'), { conversionCapacity: true });
     };
@@ -222,8 +231,9 @@ class HLSPool {
             if (!direct)
               try {
                 group.anchor = await this.anchor(group.media, Math.min(8000, Math.max(1, warmMs)));
-              } catch {
+              } catch (error) {
                 currentSignal()?.throwIfAborted();
+                group.anchorRefused = error?.status >= 400;
                 // A slow first segment is ordinary for a cold conversion, and its
                 // output still works: never fail a lone viewer for it. When others
                 // wait, keep them on this one encoder for a bounded time rather than
@@ -232,8 +242,9 @@ class HLSPool {
                 if (group.users.size > 1)
                   try {
                     group.anchor = await this.anchor(group.media, this.warmLimitMs);
-                  } catch {
+                  } catch (retry) {
                     currentSignal()?.throwIfAborted();
+                    group.anchorRefused = retry?.status >= 400;
                     group.warmFailure = true;
                   }
               }
@@ -268,6 +279,10 @@ class HLSPool {
       if (this.closed || !live || group.disposed)
         throw new PlaybackError('Viewing access or stream selection expired.');
       if (!direct && !group.anchor) {
+        // A known HTTP refusal must not displace an existing stream. A cold
+        // start or a slow/uncacheable anchor can still use the private output.
+        if (replacing && group.anchorRefused)
+          throw new PlaybackError("Couldn't switch. Staying on your previous stream.");
         // No anchor cache means a future join could restart the encoder at zero.
         // Transfer the first private output once; other callers prepare their own.
         if (!group.claimed) {

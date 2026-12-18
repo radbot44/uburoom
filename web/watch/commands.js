@@ -135,7 +135,26 @@ export function mount(host, deps) {
         preparing ? { timeoutMs: 120000 } : {},
       );
       if (store.room.selected !== id) return { status: 'unavailable' };
-      if (result.status !== 'applied') throw new Error(result.message);
+      if (result.status !== 'applied') {
+        // The menu saves a quality optimistically. A refused replacement kept
+        // the old stream, so retain its preference on the next join too.
+        const state = store.room.state;
+        if (
+          qualityChange &&
+          result.status === 'failed' &&
+          store.stream.qualityPending === streamRequest &&
+          state?.epoch === epoch &&
+          state?.mediaVersion === request.mediaVersion &&
+          store.stream.mediaSource === request.source &&
+          state?.preferredQuality &&
+          store.preferences.preferredQuality === command.args?.quality
+        ) {
+          store.stream.lastQualityRequest = 0;
+          store.preferences.preferredQuality = state.preferredQuality;
+          deps.savePlayerPreferences({ quality: state.preferredQuality });
+        }
+        throw new Error(result.message);
+      }
       deps.diagnostics.record('command-ok', { action: command.action });
       if (command.action === 'media.volume.set')
         deps.savePlayerPreferences({ volume: command.args.percent, muted: false });

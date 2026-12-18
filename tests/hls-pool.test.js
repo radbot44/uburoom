@@ -14,6 +14,7 @@ function fixture() {
     starts: [],
     stops: [],
     requests: [],
+    rejectAnchor: false,
     denied: new Set(),
     invalid: new Set(),
     audio: new Map(),
@@ -118,6 +119,7 @@ function fixture() {
     if (match) {
       if (sessions.get(match[1]) !== token || options.headers['X-Plex-Client-Identifier'] !== match[1])
         return new Response(null, { status: 403 });
+      if (state.rejectAnchor && match[2] === '0.ts') return new Response(null, { status: 503 });
       return match[2] === 'list.m3u8'
         ? new Response('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1,\n0.ts\n#EXTINF:1,\n1.ts\n#EXT-X-ENDLIST\n')
         : new Response(bytes, { headers: { 'Content-Type': 'video/mp2t' } });
@@ -683,6 +685,38 @@ test('shared HTTP delivery retains viewer grants and own-scope access checks, an
       'alpha',
       'shared output uses its producer; source permission was checked with beta separately',
     );
+    await t.test('a refused replacement leaves both viewers on their authorized streams through a seek', async () => {
+      f.state.rejectAnchor = true;
+      const change = await command(b, bId, 'media.quality.set', { quality: '720p4', reset: true });
+      assert.equal(f.state.starts.length, 2);
+      const replacement = f.state.starts[1].id;
+      assert.ok(f.state.requests.some(r => r.path === '/streams/' + replacement + '/0.ts'));
+      assert.equal(change.body.status, 'failed');
+      assert.deepEqual(f.state.stops, [replacement]);
+      const tracks = await command(b, bId, 'media.tracks.set', {
+        mediaVersion: bState.mediaVersion,
+        streamVersion: bState.streamVersion,
+        audioId: '12',
+      });
+      f.state.rejectAnchor = false;
+      assert.equal(f.state.starts.length, 3);
+      assert.equal(tracks.body.status, 'failed');
+      assert.deepEqual(f.state.stops, [replacement, f.state.starts[2].id]);
+      assert.equal(root.pipeline.hlsPool.live.size, 1);
+      assert.equal((await command(a, aId, 'media.seek.absolute', { seconds: 1 })).body.status, 'applied');
+      for (const [token, viewer, before] of [
+        [a, aId, aState],
+        [b, bId, bState],
+      ]) {
+        const after = (await state(token, viewer)).body;
+        assert.equal(after.streamVersion, before.streamVersion);
+        assert.equal(after.quality, before.quality);
+        assert.equal(after.preferredQuality, before.preferredQuality);
+        assert.deepEqual(after.tracks, before.tracks);
+      }
+      assert.equal((await request(aAnchor, a)).status, 200);
+      assert.deepEqual((await request(bSegments[1], b)).body, f.bytes);
+    });
     f.state.denied.add('beta');
     scopes.get('demo-guest').allowedItems.clear();
     assert.equal((await request(bAnchor, b)).status, 403, 'revocation rejects cached bytes too');
@@ -690,7 +724,7 @@ test('shared HTTP delivery retains viewer grants and own-scope access checks, an
     f.state.denied.clear();
     await state(b, bId);
     assert.equal((await request('/api/watch/rooms/' + id + '/leave', a, { viewerId: aId })).status, 200);
-    assert.equal(f.state.stops.length, 0, 'departing producer viewer does not stop another viewer');
+    assert.ok(f.sessions.has(f.state.starts[0].id), 'departing producer viewer does not stop another viewer');
     assert.equal((await request(aAnchor, a)).status, 403);
     assert.equal((await request(bAnchor, b)).status, 200);
     f.state.invalid.add('alpha');
@@ -721,6 +755,22 @@ test('shared HTTP delivery retains viewer grants and own-scope access checks, an
   }
 });
 
+test('a refused first segment on initial load still hands the viewer a private stream to retry', async () => {
+  const f = fixture();
+  try {
+    f.state.rejectAnchor = true;
+    const startup = await f.prepare(f.a);
+    assert.equal(startup.format, 'hls');
+    assert.equal(startup.hlsLease, undefined);
+    assert.ok(f.sessions.has(startup.transcodeId));
+    assert.deepEqual(f.state.stops, []);
+    await f.plex.stop(startup);
+    assert.deepEqual(f.state.stops, [startup.transcodeId]);
+  } finally {
+    await f.plex.close();
+  }
+});
+
 test('a slow first segment keeps a lone viewer playing and never multiplies encoders for waiting viewers', async () => {
   let creates = 0,
     stops = 0;
@@ -747,6 +797,9 @@ test('a slow first segment keeps a lone viewer playing and never multiplies enco
     const solo = await pool.acquire('solo', create, async () => true, undefined, 40);
     assert.ok(solo.media, 'slow Plex startup is not a playback failure');
     assert.equal(creates, 1);
+    const change = await pool.acquire('change', create, async () => true, undefined, 40, false, false, true);
+    assert.ok(change.media, 'a warmup timeout alone does not mean a replacement was refused');
+    assert.equal(creates, 2);
     assert.equal(stops, 0);
     creates = 0;
     const results = await Promise.allSettled(

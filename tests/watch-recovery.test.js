@@ -629,7 +629,7 @@ test('HLS media recovery refills after quiet period and reaches compatible fallb
 });
 
 test('HLS audio handoff keeps the player only for a playing same-title, same-quality track change', () => {
-  const { audioChange } = require('../web/watch/hls-handoff');
+  const { canHandoff } = require('../web/watch/hls-handoff');
   const previous = {
     id: 'room',
     epoch: 'authority',
@@ -644,7 +644,7 @@ test('HLS audio handoff keeps the player only for a playing same-title, same-qua
     state: { paused: false },
   };
   const french = { ...previous, mediaUrl: '/french.m3u8', tracks: { ...previous.tracks, audioId: 'fr' } };
-  assert.equal(audioChange(previous, french), true);
+  assert.equal(canHandoff(previous, french), true);
   for (const change of [
     { id: 'other-room' },
     { epoch: 'new-host' },
@@ -666,11 +666,37 @@ test('HLS audio handoff keeps the player only for a playing same-title, same-qua
     { waitingForReady: true },
     { state: { paused: true } },
   ])
-    assert.equal(audioChange(previous, { ...french, ...change }), false, JSON.stringify(change));
-  assert.equal(audioChange({ ...previous, state: { paused: true } }, french), false);
-  assert.equal(audioChange({ ...previous, waitingForReady: true }, french), false);
+    assert.equal(canHandoff(previous, { ...french, ...change }), false, JSON.stringify(change));
+  assert.equal(canHandoff({ ...previous, state: { paused: true } }, french), false);
+  assert.equal(canHandoff({ ...previous, waitingForReady: true }, french), false);
   for (const key of ['id', 'epoch', 'mediaVersion', 'mediaId'])
-    assert.equal(audioChange({ ...previous, [key]: undefined }, { ...french, [key]: undefined }), false);
+    assert.equal(canHandoff({ ...previous, [key]: undefined }, { ...french, [key]: undefined }), false);
+});
+
+test('a ready HLS rollback can keep the original buffers only for the same quality, timeline and audio', () => {
+  const { canHandoff } = require('../web/watch/hls-handoff');
+  const original = {
+    id: 'room',
+    epoch: 'authority',
+    mediaVersion: 42,
+    mediaId: 'movie',
+    readinessVersion: 3,
+    format: 'hls',
+    mediaUrl: '/old.m3u8',
+    quality: '360p2',
+    tracks: { audioId: 'en' },
+    state: { paused: false },
+  };
+  const restored = { ...original, mediaUrl: '/restored.m3u8' };
+  assert.equal(canHandoff(original, restored), false, 'an ordinary grant refresh still resets the player');
+  assert.equal(canHandoff(original, restored, true), true);
+  for (const change of [
+    { quality: '360p1' },
+    { readinessVersion: 4 },
+    { tracks: { audioId: 'fr' } },
+    { state: { paused: true } },
+  ])
+    assert.equal(canHandoff(original, { ...restored, ...change }, true), false, JSON.stringify(change));
 });
 
 test('HLS audio handoff uses measured track timestamps within the buffered window, after the anchor', () => {
