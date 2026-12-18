@@ -1501,6 +1501,26 @@ test('direct swarm reduces origin upload across 4 peers, survives origin departu
   await peerX.revokeShare('film-b', 'share-b');
   assert.equal(peerX.getFileStats('film-b'), null);
 
+  // Y missed the revoke while disconnected. A surviving offline grant keeps
+  // its complete copy, but the next empty roster must retire even a held reader.
+  const heldReader = peerY.getReader('film-b');
+  const offlineGrant = new Map([['film-b', { id: 'share-b', source: '' }]]);
+  assert.deepEqual(peerY.reconcileIncomingShares(offlineGrant), []);
+  assert.equal(heldReader.complete, true);
+  assert.deepEqual(await heldReader.read(0, 32), smallPayload.subarray(0, 32));
+  assert.deepEqual(peerY.reconcileIncomingShares(new Map()), ['film-b']);
+  assert.equal(peerY.getFileStats('film-b'), null);
+  assert.equal(heldReader.complete, false);
+  await assert.rejects(heldReader.read(0, 32), /closed/);
+  assert.deepEqual(peerY.reconcileIncomingShares(new Map()), []);
+
+  // A new grant at the same file ID also retires the old transfer, even when
+  // incomplete. Sender-owned files are not receiver cache entries.
+  const replacement = new Map([['film-b', { id: 'share-new' }]]);
+  assert.deepEqual(peerVictim.reconcileIncomingShares(replacement), ['film-b']);
+  assert.equal(peerVictim.getFileStats('film-b'), null);
+  assert.deepEqual(origB.reconcileIncomingShares(new Map()), []);
+
   for (const link of [xy, yz, xz, badLink, goodLink]) {
     link.peerA.close();
     link.peerB.close();

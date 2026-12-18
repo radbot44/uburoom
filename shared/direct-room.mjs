@@ -938,6 +938,13 @@ export function mountDirect({
     return picked;
   }
 
+  function stopRevokedPlayback(fileId) {
+    if (playingDirectFileId !== fileId || player.getLocalFile() instanceof File) return;
+    // The reader may still be opening. Cancel pending playback as well.
+    playingDirectFileId = null;
+    onLostDirect?.('Sharing stopped.', { revoked: true });
+  }
+
   function syncSharesFromState(st, { allowAutoPlay = true } = {}) {
     if (!st || !capable) return;
     const mgr = ensureManager(getRoomId?.() || st.roomId);
@@ -1066,6 +1073,12 @@ export function mountDirect({
       }
     }
     lastShareMap = nextShareMap;
+
+    // Only an explicit list is a full snapshot. Legacy single-share views
+    // cannot tell us whether queued or previously played grants still exist.
+    if (mgr && Array.isArray(st.directShares)) {
+      for (const fileId of mgr.reconcileIncomingShares(nextShareMap)) stopRevokedPlayback(fileId);
+    }
 
     // 3. Reconcile incoming shares & peer topology when viewer opted into receiving
     const activeFileId = st.media?.fileId || null;
@@ -1259,6 +1272,8 @@ export function mountDirect({
       const revokedFileId = msg.fileId;
       const revokedShareId = msg.shareId;
       const revokedStats = manager?.getFileStats(revokedFileId);
+      const currentId = revokedStats?.shareId || lastShareMap.get(revokedFileId)?.id;
+      if (revokedShareId && currentId && currentId !== revokedShareId) return;
       lastShareMap.delete(revokedFileId);
       if (manager?.hasFile(revokedFileId)) {
         void manager.revokeShare(revokedFileId, revokedShareId);
@@ -1276,10 +1291,7 @@ export function mountDirect({
           lastFailuresByPeer.delete(revokedStats.senderPeerId);
         }
       }
-      if (playingDirectFileId === revokedFileId && player.getLocalFile()?.reader) {
-        playingDirectFileId = null;
-        onLostDirect?.('Sharing stopped.', { revoked: true });
-      }
+      stopRevokedPlayback(revokedFileId);
       notify();
       return;
     }

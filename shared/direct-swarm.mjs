@@ -1942,6 +1942,18 @@ export function createDirectSwarmManager({
     schedulePump();
   }
 
+  // A disconnected receiver can miss file.revoked. Match the grant, even when
+  // its origin is offline, and invalidate old readers before registering replacements.
+  function reconcileIncomingShares(grants) {
+    const revoked = [];
+    for (const [fileId, entry] of entries) {
+      if (entry.isOrigin || !entry.shareId || grants.get(fileId)?.id === entry.shareId) continue;
+      revoked.push(fileId);
+      void revokeShare(fileId, entry.shareId);
+    }
+    return revoked;
+  }
+
   async function revokeShare(fileId, shareId = '') {
     const entry = entries.get(fileId);
     if (!entry) return;
@@ -2142,6 +2154,7 @@ export function createDirectSwarmManager({
         bytesReceived: st.bytesReceived || 0,
       };
     },
+    reconcileIncomingShares,
     revokeShare,
     clearCache,
     removeFile,
