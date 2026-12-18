@@ -1405,6 +1405,69 @@ test(
   },
 );
 
+test('direct signals reach only the other peer and contribution changes stay in the room', tls, async t => {
+  const f = await fixture(t);
+  const host = await f.connect(await f.login('host')),
+    guest = await f.connect(await f.login('guest')),
+    browsing = await f.connect(await f.login('guest2'));
+  const tabs = [host, guest, browsing];
+  for (const tab of tabs) {
+    tab.stopClock();
+    t.after(() => tab.ws.terminate());
+  }
+  const roomId = (await host.call('/api/watch/rooms', { visibility: 'public' })).value.id;
+  const join = async tab => {
+    const viewerId = randomUUID();
+    const { epoch, peerRoom } = (await tab.send({ type: 'join', roomId, viewerId })).value.room.state;
+    return { viewerId, epoch, peerId: peerRoom.you.peerId };
+  };
+  const sender = await join(host),
+    receiver = await join(guest);
+  const direct = async (tab, peer, args) => {
+    const reply = await tab.send({
+      type: 'call',
+      op: 'room.direct',
+      roomId,
+      args: { ...peer, expiresAt: Date.now() + 5000, ...args },
+    });
+    assert.equal(reply.type, 'ack', JSON.stringify(reply));
+    return reply.value;
+  };
+  const { originKey } = await require('../shared/direct-integrity.mjs').createOriginSigner();
+  const { shareId } = await direct(host, sender, {
+    action: 'file.add',
+    title: 'Movie',
+    duration: 240,
+    size: 615000,
+    originKey,
+  });
+  await pushedWithin(
+    () =>
+      tabs.every(tab => tab.events.some(e => e.type === 'lobby' && e.rooms.some(r => r.title === 'Movie'))) &&
+      [host, guest].every(tab => tab.events.some(e => e.state?.peerRoom?.directShares.some(s => s.id === shareId))),
+    'adding a movie must update the lobby and show both peers the share',
+  );
+  const frames = () => tabs.map(tab => tab.events.splice(0).map(e => e.type));
+  frames();
+
+  const pair = randomUUID();
+  await direct(guest, receiver, { action: 'file.signal', kind: 'close', to: sender.peerId, shareId, pair });
+  await pushedWithin(() => host.events.some(e => e.pair === pair), 'missing close signal');
+  assert.equal(host.events.find(e => e.pair === pair).from, receiver.peerId);
+  assert.deepEqual(frames(), [['file.signal'], ['ack'], []]);
+
+  for (const enabled of [true, false]) {
+    const args = { action: 'file.contribute', enabled };
+    await direct(guest, receiver, args);
+    await pushedWithin(() => host.events.some(e => e.type === 'room'), 'missing contribution change');
+    const { viewers } = host.events.find(e => e.type === 'room').state.peerRoom;
+    assert.equal(viewers.find(peer => peer.peerId === receiver.peerId).contributing, enabled);
+    assert.deepEqual(frames(), [['room'], ['room', 'ack'], []]);
+    await direct(guest, receiver, args);
+    assert.deepEqual(frames(), [[], ['ack'], []], 'unchanged contribution publishes nothing');
+  }
+});
+
 test('a direct sharing signal may exceed the ordinary message size; nothing else may', tls, async t => {
   const f = await fixture(t);
   const host = await f.connect(await f.login('host'));

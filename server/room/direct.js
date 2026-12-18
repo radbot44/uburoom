@@ -222,7 +222,9 @@ async function request(watch, room, viewer, socket, args, current) {
     return {};
   }
   if (action === 'file.contribute') {
-    self.peer.contributing = args.enabled === true;
+    const contributing = args.enabled === true;
+    if (self.peer.contributing === contributing) return {};
+    self.peer.contributing = contributing;
   } else if (action === 'file.stop') {
     if (!grant || grant.owner !== actor.userId) fail('Only the sender can stop sharing.', 403);
     grants.delete(grant.fileId);

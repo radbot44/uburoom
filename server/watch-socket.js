@@ -572,8 +572,11 @@ function watchSockets({
     call: {
       run: (ctx, message) => operations.call(ctx, message.op, { roomId: message.roomId, args: message.args }),
       done(client, message, result) {
+        // Direct signals go to one peer. The room publishes contribution changes itself.
+        const peerUpdate =
+          isSignal(message) || (message.op === 'room.direct' && message.args?.action === 'file.contribute');
         // A management change can alter what the lobby lists and what the room's tabs see.
-        if (CALLS[message.op].write) {
+        if (CALLS[message.op].write && !peerUpdate) {
           watch.changed(watch.rooms.get(message.roomId), { lobby: true });
           if (message.roomId) watch.stagedChanged(message.roomId);
         }
@@ -617,7 +620,7 @@ function watchSockets({
         client.ws.readyState === 1 &&
         client.room?.roomId === message.roomId &&
         ((message.type === 'command' && result.value?.status === 'applied') ||
-          (message.type === 'call' && CALLS[message.op]?.write))
+          (message.type === 'call' && CALLS[message.op]?.write && !isSignal(message)))
       ) {
         const remainingMs = Math.max(publishTimeoutMs, timeout - (watch.clock.now() - startedAt));
         await client.lanes.room.request(false, remainingMs, signal);
