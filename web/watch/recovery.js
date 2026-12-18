@@ -323,8 +323,11 @@ export function mount(host, deps) {
       if (online() && !recent()) {
         const readiness = store.room.state.readinessVersion;
         const result = await deps.refreshState();
-        if (!current() || store.room.state.readinessVersion !== readiness) return;
-        if (online() && (!result.ok || !recent())) return scheduleHlsRetry(client);
+        if (!current()) return;
+        // A cached seek or buffering pause can change the readiness gate
+        // without restarting the loader. The next attempt owns that target.
+        if (online() && (!result.ok || !recent() || store.room.state.readinessVersion !== readiness))
+          return scheduleHlsRetry(client);
       }
       if (!online()) {
         deps.diagnostics.record('retry-deferred', { attempt: attempt + 1, delayMs: delay });
