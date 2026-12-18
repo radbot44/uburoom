@@ -217,7 +217,7 @@ test('client-sync drives a custom non-DOM PlayerAdapter on an abstract timeline 
     presentation: Sync.presentation(),
     startAlarm: makeTestAlarm(),
     pauseAlarm: makeTestAlarm(),
-    expected: () => Sync.target(currentRoom, receivedMono, monoNow, playbackClock),
+    expected: () => Sync.target(currentRoom, playbackClock.read().serverTime),
     decodedFrames: () => 120,
     unlockLocal: async () => {
       readyVersion = currentRoom.mediaVersion;
@@ -263,14 +263,14 @@ test('client-sync drives a custom non-DOM PlayerAdapter on an abstract timeline 
   monoNow += 2500;
   wallNow += 2500;
   feedClockSample();
-  customPlayerState.currentTime = Sync.target(currentRoom, receivedMono, monoNow, playbackClock);
+  customPlayerState.currentTime = Sync.target(currentRoom, playbackClock.read().serverTime);
   await sync.synchronize();
   assert.equal(customPlayerState.paused, false);
 
   for (let step = 0; step < 8; step++) {
     monoNow += 500;
     wallNow += 500;
-    const expectedPos = Sync.target(currentRoom, receivedMono, monoNow, playbackClock);
+    const expectedPos = Sync.target(currentRoom, playbackClock.read().serverTime);
     customPlayerState.currentTime = expectedPos - 0.18; // 180ms behind target
     await sync.synchronize();
   }
@@ -279,11 +279,23 @@ test('client-sync drives a custom non-DOM PlayerAdapter on an abstract timeline 
     'nudges rate smoothly on sustained lag',
   );
 
+  // The snapshot still describes a future start, but this player has already passed it.
+  const advancingPosition = customPlayerState.currentTime;
+  playbackClock.reset();
+  await sync.synchronize();
+  assert.equal(customPlayerState.paused, false, 'clock loss does not rewind a released start');
+  assert.equal(customPlayerState.currentTime, advancingPosition);
+  assert.equal(customPlayerState.playbackRate, 1);
+  currentRoom = { ...currentRoom, revision: 3, startAt: currentRoom.startAt + 10000 };
+  await sync.synchronize();
+  assert.equal(customPlayerState.paused, true, 'a different start must still wait for the clock');
+  for (let i = 0; i < 4; i++) feedClockSample();
+
   // 4. Reached `pauseAt` pauses playback and restores nominal rate.
   const pauseServerNow = playbackClock.read().serverTime;
   currentRoom = {
     ...currentRoom,
-    revision: 3,
+    revision: 4,
     startAt: undefined,
     serverNow: pauseServerNow,
     pauseAt: pauseServerNow - 10,

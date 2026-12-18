@@ -104,7 +104,7 @@ export function createSync(host) {
   // Per-page start-delay estimates by stream kind (see timing.mjs startDelay); never persisted.
   const startDelay = host.startDelay || (timingApi.startDelay || defaultTiming.startDelay)();
   const streamKind = snapshot => String(host.streamKind?.(snapshot) ?? 'default');
-  let scheduledStartKey;
+  let scheduledStartKey, releasedStartKey;
   let preparedStartKey,
     syncSeekPending = false,
     sharedSeekPending = false,
@@ -159,6 +159,7 @@ export function createSync(host) {
     const compMs = startDelay.compensationMs(streamKind(host.read()));
     const triggerAt = state.startAt - compMs;
     if (timing.valid && timing.serverTime >= triggerAt) {
+      releasedStartKey = startKey();
       // Measure this start only if it was prepared and the alarm was on time; late or unprepared starts say nothing
       // about the player's own delay.
       if (preparedStartKey === startKey() && timing.serverTime - triggerAt <= 150) scheduledStartKey = startKey();
@@ -228,7 +229,9 @@ export function createSync(host) {
     if (!Number.isFinite(target)) {
       // The room clock is unusable and the timeline moves: hold. A start that is still pending stays paused at
       // its position; running playback continues uncorrected until the clock is usable again.
-      if (state.startAt > state.serverNow) target = state.state.position;
+      // The last snapshot can predate a start we already released. Losing the
+      // clock after that deadline must not pause and rewind buffered playback.
+      if (state.startAt > state.serverNow && releasedStartKey !== startKey()) target = state.state.position;
       else {
         resetDriftCorrection();
         renderTransport();
@@ -494,7 +497,7 @@ export function createSync(host) {
     resetDriftCorrection(true);
     startAlarm.cancel();
     pauseAlarm.cancel();
-    preparedStartKey = scheduledStartKey = undefined;
+    preparedStartKey = scheduledStartKey = releasedStartKey = undefined;
     syncSeekPending = false;
     sharedSeekPending = false;
     correctionSuppressionUntil = 0;
