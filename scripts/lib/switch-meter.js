@@ -102,26 +102,43 @@ function installSwitchMeter({ workletUrl, fps, cells, bits }) {
     return input;
   }
   const routed = new WeakSet();
+  const fallbacks = new WeakMap();
   AudioNode.prototype.connect = function (to, ...rest) {
     const result = connect.call(this, to, ...rest);
-    if (this.mediaElement) routed.add(this.mediaElement);
+    const element = this.mediaElement;
+    if (element) {
+      routed.add(element);
+      // Firefox can attach the player after the meter has already captured
+      // this element. Retire only the meter's own duplicate output.
+      const fallback = fallbacks.get(element);
+      if (fallback && fallback !== this) {
+        fallbacks.delete(element);
+        fallback.disconnect();
+        void fallback.context.close();
+      }
+    }
     if (to === this.context.destination) connect.call(this, tap(this.context));
     return result;
   };
-  // The browser gives a media element to just one source node. Let the
-  // player wire its audio first. Its destination is already tapped above.
-  // Capture otherwise unprocessed native playback on its first play.
-  const video = document.getElementById('video');
-  video.addEventListener(
-    'playing',
-    () => {
-      if (routed.has(video)) return;
-      const audio = new AudioContext();
-      audio.createMediaElementSource(video).connect(audio.destination);
-      void audio.resume();
-    },
-    { once: true },
-  );
+  // Readiness can briefly play a probe before the player's audio graph
+  // exists. Wait for setup to settle and capture only the active native video.
+  function captureNative() {
+    const video = document.getElementById('video');
+    if (
+      !video?.isConnected ||
+      video.hidden ||
+      video.paused ||
+      video.ended ||
+      !video.getClientRects().length ||
+      routed.has(video) ||
+      fallbacks.has(video)
+    )
+      return;
+    const audio = new AudioContext();
+    const source = audio.createMediaElementSource(video);
+    source.connect(audio.destination);
+    fallbacks.set(video, source);
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = WIDTH;
@@ -205,6 +222,7 @@ function installSwitchMeter({ workletUrl, fps, cells, bits }) {
   globalThis.switchMeter = {
     fps,
     begin() {
+      captureNative();
       run = { picture: [], audio: [], mark: null };
       for (const context of contexts) if (context.state === 'suspended') void context.resume();
       return true;
