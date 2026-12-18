@@ -4,6 +4,14 @@
 
 ---
 
+### HLS quality changes, December 18, 2026
+
+**B, isolated Windows loopback, Chrome 159 and Firefox 162.** The `plex-to-plex` switching case changed 360p2 to 360p1. At `4b6493f`, freeze/silence measured 245/416 ms in Chrome and 208/224 ms in Firefox. After the change they measured 85/3 ms and 58/0 ms. Both passed with zero switch clicks or black frames. The limits remain 100 ms for a frozen picture and 20 ms for silence.
+
+In `plex-to-plex-two-viewers`, the room sought to 12 seconds before the change. The switching viewer and the guest on Original measured 72/57 ms of freeze in Chrome and 54/51 ms in Firefox. All four audio traces had zero measured silence. The median difference between coded pictures was two frames (83 ms) before the change, two seconds after it and 7.5 seconds after it. The test also checks which HLS client owns the current fragment because the fixture serves identical content at both qualities.
+
+In a separate check with a second full-length encode, the decoded width changed from 640 to 480 pixels and was still 480 after a backward seek to two seconds in each browser. Early runs included a Chrome freeze over 100 ms and an unsteady pre-command control. A truncated alternate encode stalled on seek and was replaced with a full-length fixture. These are local checks of decoded output. Live Plex and physical displays remain untested.
+
 ### HLS audio changes and quality rollback, December 18, 2026
 
 **B, Windows loopback with coded media and a Plex fixture.** On `b585634` both cases failed in Chrome 159 and Firefox 162. The same switching benchmark passed all four cases on the final run with the original 100 ms freeze and 20 ms silence limits. Each audio change reached the French tone (880 Hz). Each rollback hit a 503 for 360p1, kept 360p2 and the original tone (440 Hz), and finished with no switch pending.

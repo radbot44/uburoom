@@ -77,6 +77,74 @@ function checkRollback(row, faults, quality) {
   if (row.final.switchPending || row.final.error || row.final.paused) row.failed.push('rollback');
 }
 
+/** Compare frame numbers painted at the same instant in two independently opened profiles. */
+function checkQualityPair(row, [host, guest], expect) {
+  const before = host.picture.findLast(p => p.t < host.mark);
+  const original = guest.picture.findLast(p => p.t < guest.mark);
+  if (
+    before?.stream == null ||
+    before.quality !== expect.pairFrom ||
+    before.format !== (expect.pairFrom === 'direct' ? 'file' : 'hls') ||
+    original?.stream == null ||
+    original.format !== 'file' ||
+    original.quality !== 'direct'
+  ) {
+    row.invalid.push('missing starting streams for the two viewers');
+    return;
+  }
+  if (guest.picture.some(p => p.stream !== original.stream || p.format !== 'file' || p.quality !== 'direct'))
+    row.failed.push('other-stream-changed');
+  if (!guest.playing || !host.playing || row.final.switchPending) row.failed.push('unsettled-playback');
+
+  const readable = p => !p.held && !p.paused && !p.black && Number.isInteger(p.frame) && p.frame >= 0;
+  const last = host.picture.at(-1);
+  const changed = p =>
+    p.t >= host.mark && p.stream === last.stream && p.format === expect.format && p.quality === expect.quality;
+  if (last.stream == null || last.stream === before.stream || !changed(last)) {
+    row.failed.push('no-quality-change');
+    return;
+  }
+  const first = host.picture.find(p => changed(p) && readable(p));
+  const moving = first && host.picture.find(p => changed(p) && readable(p) && p.t > first.t && p.frame > first.frame);
+  if (!moving || !Number.isFinite(host.origin) || !Number.isFinite(guest.origin)) {
+    row.invalid.push('missing timed, advancing picture after the switch');
+    return;
+  }
+  row.pair = { movingMs: Math.round(moving.t - host.mark) };
+  for (const [name, center] of [
+    ['before', host.mark - 300],
+    ['at2s', moving.t + 2000],
+    ['at7s5', moving.t + 7500],
+  ]) {
+    const gaps = [];
+    const seen = new Set();
+    const otherSeen = new Set();
+    for (const p of host.picture) {
+      if (!readable(p) || Math.abs(p.t - center) > 250) continue;
+      if (name === 'before' ? p.stream !== before.stream : !changed(p)) continue;
+      const t = p.t + (host.origin - guest.origin);
+      const nearest = guest.picture.reduce((a, b) => (Math.abs(a.t - t) < Math.abs(b.t - t) ? a : b));
+      if (!readable(nearest) || Math.abs(nearest.t - t) > 20) continue;
+      seen.add(p.frame);
+      otherSeen.add(nearest.frame);
+      gaps.push(Math.abs(p.frame - nearest.frame));
+    }
+    // A 500 ms window contains about 12 distinct codes per viewer at 24 fps.
+    const frames = Math.min(seen.size, otherSeen.size);
+    if (frames < 8) {
+      row.invalid.push('too few paired moving pictures ' + name);
+      continue;
+    }
+    const median = gaps.sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+    row.pair[name] = { frames, medianSkewMs: Math.round((median * 1000) / FPS) };
+    // This fixture's HLS timestamps differ from Original by two frames. Allow one more for sampling.
+    if (median > 3) {
+      if (name === 'before') row.invalid.push('viewers already out of sync before the switch');
+      else row.failed.push('picture-skew-' + name);
+    }
+  }
+}
+
 /**
  * @param {{media: string, manifest: any, options?: any, plexFetch: typeof fetch}} setup
  * `options.outputs` orders conversions, `options.settings` extends the config, `options.sources` adds
@@ -334,19 +402,46 @@ async function runCase(test, { browser, media, manifest, plexFetch }) {
     Object.assign(row, analyseSwitch(runs[0], expect));
     for (const key of ['format', 'quality', 'engine'])
       if (expect[key] !== undefined && row.final[key] !== expect[key]) row.failed.push('final-' + key);
-    if (expect.rollback) {
+    if (expect.rollback || expect.pairFrom) {
       // The page keeps reporting the previous quality while a switch is still pending.
       row.final.switchPending = await viewer.run(
         'import("/watch/store.js").then(({store})=>!!(store.stream.heldStream || store.stream.qualityPending))',
       );
-      checkRollback(row, server.faults, expect.rollback);
+      if (expect.rollback) checkRollback(row, server.faults, expect.rollback);
     }
     if (expect.applied && row.final.result !== 'applied') row.failed.push('command');
     if (expect.check) row.failed.push(...(await expect.check(context)));
     if (runs[1]) {
-      row.other = analyseSwitch(runs[1], { seeks: expect.seeks, pauses: expect.pauses });
+      row.other = analyseSwitch(runs[1], {
+        seeks: expect.seeks,
+        pauses: expect.pauses,
+        language: expect.pairFrom ? 440 : undefined,
+      });
       row.invalid.push(...row.other.invalid.map(reason => 'other viewer: ' + reason));
       row.failed.push(...row.other.failed.map(name => 'other-' + name));
+    }
+    if (expect.pairFrom) {
+      // Both renditions carry the same codes. Check who owns the playing fragment too.
+      row.final.selectedHls = await viewer.run(`Promise.all([
+        import("/watch/store.js"), import("/watch/hls-handoff.js")
+      ]).then(([{store}, {handoffPending}]) => {
+        const { hls } = store.stream;
+        const video = document.getElementById("video");
+        return !!(video && hls?.media === video && !handoffPending(hls) &&
+          hls.url && state.mediaUrl && new URL(hls.url, location.href).href === new URL(state.mediaUrl, location.href).href &&
+          hls.latestLevelDetails?.fragments.some(f => f.start <= video.currentTime && video.currentTime < f.end &&
+            Number.isFinite(f.elementaryStreams?.video?.startPTS)));
+      })`);
+      if (!row.final.selectedHls) row.failed.push('selected-hls-not-playing');
+      for (const [i, person] of viewers.entries())
+        Object.assign(
+          runs[i],
+          await person.json(`{
+          origin: performance.timeOrigin,
+          playing: !playbackError && !surface.paused() && !surface.seeking() && surface.readyState() >= 3
+        }`),
+        );
+      checkQualityPair(row, runs, expect);
     }
     row.status = row.invalid.length ? 'invalid' : row.failed.length ? 'failed' : 'passed';
   } catch (error) {
@@ -360,4 +455,13 @@ async function runCase(test, { browser, media, manifest, plexFetch }) {
   return row;
 }
 
-module.exports = { MEDIA, PLEX_SERVER, checkRollback, openViewer, providerFaults, runCase, startRoomServer };
+module.exports = {
+  MEDIA,
+  PLEX_SERVER,
+  checkQualityPair,
+  checkRollback,
+  openViewer,
+  providerFaults,
+  runCase,
+  startRoomServer,
+};

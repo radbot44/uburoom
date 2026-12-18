@@ -73,6 +73,30 @@ const CASES = [
     expect: { format: 'hls', quality: LOWER },
   },
   {
+    id: 'plex-to-plex-two-viewers',
+    viewers: 2,
+    setup: async context => {
+      await plex(context);
+      const { viewer, other } = context;
+      await other.playing({ format: 'file', quality: 'direct' });
+      // Start both viewers together again, clear of the preceding Original → HLS transition.
+      const result = await viewer.run('execute({action:"media.seek.absolute",args:{seconds:12}}).then(r=>r.status)');
+      if (result !== 'applied') throw new Error('Shared setup seek was not applied');
+      await Promise.all(
+        [viewer, other].map(person =>
+          person.until(
+            'surface.currentTime()>=12 && !surface.paused() && !surface.seeking() && surface.readyState()>=3' +
+              ' && Math.abs(surface.currentTime()-expected())<0.05',
+            'steady playback after the shared setup seek',
+          ),
+        ),
+      );
+    },
+    act: ({ viewer }) => viewer.pickQuality(LOWER),
+    watchMs: 10000,
+    expect: { format: 'hls', quality: LOWER, language: 440, pairFrom: QUALITY },
+  },
+  {
     id: 'plex-to-original',
     setup: plex,
     act: ({ viewer }) => viewer.pickQuality('direct'),

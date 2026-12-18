@@ -61,6 +61,9 @@ function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig }) {
   else failed = true;
   return {
     cache,
+    get hlsDetails() {
+      return next.format === 'hls' ? client?.latestLevelDetails : undefined;
+    },
     get failed() {
       return failed;
     },

@@ -1,5 +1,5 @@
 // @ts-check
-// Keep the playing MediaSource through an audio selection or a quality rollback.
+// Keep the playing MediaSource through a compatible audio or quality change.
 // A second selection before the splice completes uses the ordinary player reset.
 const pending = new WeakSet();
 
@@ -7,7 +7,8 @@ export function handoffPending(client) {
   return pending.has(client);
 }
 
-export function canHandoff(previous, next, rollback = false) {
+/** @param {'audio'|'rollback'|'quality'} mode */
+export function canHandoff(previous, next, mode = 'audio') {
   return (
     previous?.format === 'hls' &&
     next?.format === 'hls' &&
@@ -26,7 +27,6 @@ export function canHandoff(previous, next, rollback = false) {
     previous.mediaId === next.mediaId &&
     !!previous.directHls === !!next.directHls &&
     !!previous.compatible === !!next.compatible &&
-    previous.quality === next.quality &&
     previous.videoCodec === next.videoCodec &&
     previous.audioCodec === next.audioCodec &&
     !previous.fallbackActive &&
@@ -37,17 +37,43 @@ export function canHandoff(previous, next, rollback = false) {
     !next.waitingForReady &&
     !!previous.tracks?.audioId &&
     !!next.tracks?.audioId &&
-    (rollback ? previous.tracks.audioId === next.tracks.audioId : previous.tracks.audioId !== next.tracks.audioId) &&
     previous.tracks.subtitleDelivery !== 'burn' &&
-    next.tracks.subtitleDelivery !== 'burn'
+    next.tracks.subtitleDelivery !== 'burn' &&
+    (mode === 'audio'
+      ? previous.tracks.audioId !== next.tracks.audioId
+      : previous.tracks.audioId === next.tracks.audioId) &&
+    (mode === 'quality'
+      ? !!previous.quality &&
+        !!next.quality &&
+        previous.quality !== next.quality &&
+        !!next.videoCodec &&
+        !!next.audioCodec &&
+        previous.tracks.subtitleDelivery === next.tracks.subtitleDelivery &&
+        previous.tracks.subtitleId === next.tracks.subtitleId
+      : previous.quality === next.quality)
+  );
+}
+
+// Even two VOD playlists with identical EXTINF durations may have different
+// keyframes or AAC offsets. Allow only sub-frame rounding in the measured PTS.
+function aligned(part, boundary, audioBoundary) {
+  const { video, audio } = part.elementaryStreams ?? {};
+  return (
+    !part.gap &&
+    Number.isFinite(video?.startPTS) &&
+    Number.isFinite(audio?.startPTS) &&
+    !video.partial &&
+    !audio.partial &&
+    Math.abs(video.startPTS - boundary) < 0.005 &&
+    Math.abs(audio.startPTS - audioBoundary) < 0.005
   );
 }
 
 // Only splice on an already buffered independent segment. A manifest duration
 // is an estimate. The two elementary streams can start at different PTS.
-export function splicePoint(details, position, bufferedEnd) {
+export function splicePoint(details, position, bufferedEnd, prepared) {
   const fragments = details?.fragments;
-  if (!fragments?.length || details.live || position < fragments[0].end + 0.5) return;
+  if (!fragments?.length || details.live || prepared?.live || position < fragments[0].end + 0.5) return;
   for (const frag of fragments) {
     if (frag.start > position + 5) break;
     if (frag.gap || frag.start < position + 0.8) continue;
@@ -60,14 +86,27 @@ export function splicePoint(details, position, bufferedEnd) {
       Math.abs(audioBoundary - boundary) < 0.25 &&
       Math.min(boundary, audioBoundary) >= position + 1 &&
       Math.max(boundary, audioBoundary) < bufferedEnd - 0.25
-    )
-      return { boundary, audioBoundary };
+    ) {
+      if (!prepared) return { boundary, audioBoundary };
+      const parts = prepared.fragments;
+      const part = parts?.length && parts[frag.sn - parts[0].sn];
+      if (
+        frag.cc === fragments[0].cc &&
+        !video.partial &&
+        !audio.partial &&
+        part &&
+        part.sn === frag.sn &&
+        part.cc === parts[0].cc &&
+        aligned(part, boundary, audioBoundary)
+      )
+        return { boundary, audioBoundary, sn: part.sn, cc: part.cc };
+    }
   }
 }
 
 // Before taking ownership of the playing buffers the new transmuxer must
 // have seen the first TS fragment, even if the playhead is minutes ahead.
-export function anchorMatches(details, frag, position, { boundary, audioBoundary }) {
+export function anchorMatches(details, frag, position, { boundary, audioBoundary, sn, cc }) {
   return (
     !!details?.fragments?.length &&
     !details.live &&
@@ -76,13 +115,20 @@ export function anchorMatches(details, frag, position, { boundary, audioBoundary
     Number.isFinite(frag.elementaryStreams?.audio?.startPTS) &&
     frag.end + 0.25 < position &&
     position + 0.4 < Math.min(boundary, audioBoundary) &&
-    details.fragments.some(part => !part.gap && Math.abs(part.start - boundary) < 0.25)
+    details.fragments.some(
+      part =>
+        !part.gap &&
+        (sn === undefined || (part.sn === sn && part.cc === cc && frag.cc === cc)) &&
+        Math.abs(part.start - boundary) < 0.25,
+    )
   );
 }
 
-export function planHlsHandoff(client, video, previous, next, rollback = false) {
+export function planHlsHandoff(client, video, previous, next, rollback = false, prepared) {
+  const mode = prepared ? 'quality' : rollback ? 'rollback' : 'audio';
   if (
-    !canHandoff(previous, next, rollback) ||
+    (rollback && prepared) ||
+    !canHandoff(previous, next, mode) ||
     !client?.transferMedia ||
     pending.has(client) ||
     client.media !== video ||
@@ -95,8 +141,8 @@ export function planHlsHandoff(client, video, previous, next, rollback = false) 
   const { currentTime, buffered } = video;
   for (let i = 0; i < buffered.length; i++) {
     if (buffered.start(i) > currentTime || currentTime >= buffered.end(i)) continue;
-    const point = splicePoint(client.latestLevelDetails, currentTime, buffered.end(i));
-    if (point) return { client, video, rollback, ...point };
+    const point = splicePoint(client.latestLevelDetails, currentTime, buffered.end(i), prepared);
+    if (point) return { client, video, mode, ...point };
   }
 }
 
@@ -118,6 +164,8 @@ export function beginHlsHandoff(plan, fresh, url, fallback) {
   const events = fresh.constructor.Events;
   const prefetch = fresh.config.startFragPrefetch;
   const cut = Math.min(boundary, audioBoundary);
+  let trimVideo = boundary;
+  let trimAudio = audioBoundary;
   const deadline = setTimeout(fail, Math.max(300, ((cut - video.currentTime) * 1000) / video.playbackRate - 200));
   let old = client;
   pending.add(fresh);
@@ -167,17 +215,25 @@ export function beginHlsHandoff(plan, fresh, url, fallback) {
   }
   function appended(_, { frag }) {
     if (frag.type !== 'main' || frag.end <= cut + 0.2) return;
-    if (plan.rollback) return close();
+    if (plan.mode === 'rollback') return close();
+    if (plan.mode === 'quality') {
+      if (frag.sn !== plan.sn || frag.cc !== plan.cc || !aligned(frag, boundary, audioBoundary)) return fail();
+      // Never trim into a slightly earlier new keyframe and remove its entire GOP.
+      trimVideo = Math.min(boundary, frag.elementaryStreams.video.startPTS);
+      trimAudio = Math.min(audioBoundary, frag.elementaryStreams.audio.startPTS);
+    }
     clearTimeout(deadline);
     fresh.off(events.FRAG_BUFFERED, appended);
     video.addEventListener('timeupdate', trim);
     trim();
   }
   function trim() {
-    if (video.currentTime < audioBoundary + 0.25) return;
-    // Seeking backwards must never replay a buffered copy of the old language.
+    if (video.currentTime < Math.max(boundary, audioBoundary) + 0.25) return;
+    // A backward seek should fetch the selected rendition or language.
     close();
-    fresh.trigger(events.BUFFER_FLUSHING, { type: 'audio', startOffset: 0, endOffset: audioBoundary - 0.001 });
+    fresh.trigger(events.BUFFER_FLUSHING, { type: 'audio', startOffset: 0, endOffset: trimAudio - 0.001 });
+    if (plan.mode === 'quality')
+      fresh.trigger(events.BUFFER_FLUSHING, { type: 'video', startOffset: 0, endOffset: trimVideo - 0.001 });
   }
   fresh.on(events.DESTROYING, close);
   fresh.on(events.FRAG_PARSED, anchored);

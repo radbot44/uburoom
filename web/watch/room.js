@@ -511,17 +511,25 @@ export function mount(host, deps) {
     );
     const hold = store.stream.heldStream;
     const rollback = hold?.returned && next.mediaUrl !== hold.next.mediaUrl;
+    const ready = local && store.stream.preparedStream?.url === next.mediaUrl && store.stream.preparedStream;
     const handoff =
       changed &&
       !mediaChanged &&
       !grantRebuild &&
-      !local &&
+      (!local || ready?.prepared) &&
       !resumed &&
       (!hold || rollback) &&
       !store.player.playbackError &&
       !store.player.sync.timelinePending &&
       store.room.seekPendingValue === undefined &&
-      planHlsHandoff(store.stream.hls, deps.video, hold?.original || store.room.state, next, rollback);
+      planHlsHandoff(
+        store.stream.hls,
+        deps.video,
+        ready?.original || hold?.original || store.room.state,
+        next,
+        rollback,
+        ready?.prepared,
+      );
     let released = false;
     if (hold && handoff) {
       // The returning stream can load its own anchor while the old buffer

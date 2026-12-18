@@ -1,6 +1,7 @@
 import * as uburoomFallback from '../watch-fallback.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomStreams from '../watch-streams.js';
+import { canHandoff, splicePoint } from './hls-handoff.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -352,6 +353,7 @@ export function mount(host, deps) {
         hlsConfig: deps.hlsClientConfig,
       }));
       hold.cache = preparation.cache;
+      const quality = canHandoff(hold.original, next, 'quality');
       hold.prepareTimer = setInterval(() => {
         if (store.stream.heldStream !== hold) return;
         if (preparation.failed) {
@@ -360,7 +362,17 @@ export function mount(host, deps) {
           return;
         }
         const left = (next.state?.duration ?? Infinity) - deps.expected() - 0.5;
-        if (preparation.ahead() >= Math.max(0.5, Math.min(HOLD_READY, left))) releaseStream();
+        let required = HOLD_READY;
+        if (quality && store.stream.hls) {
+          // A 2.5 s reserve can end just before the next usable keyframe.
+          // Wait for the preparation to cross it, within the existing cap and deadline.
+          const position = deps.video.currentTime;
+          const end = position + uburoomPlayback.bufferedAhead(deps.video.buffered, position);
+          const point = splicePoint(store.stream.hls.latestLevelDetails, position, end);
+          if (point)
+            required = Math.max(required, Math.max(point.boundary, point.audioBoundary) - deps.expected() + 0.25);
+        }
+        if (preparation.ahead() >= Math.max(0.5, Math.min(required, HOLD_PREPARE, left))) releaseStream();
       }, 100);
     } catch {
       releaseStream('error');
@@ -418,11 +430,12 @@ export function mount(host, deps) {
     return hold;
   }
   function releaseStream(end = 'ready') {
+    const prepared = end === 'ready' && store.stream.heldStream?.preparation?.hlsDetails;
     const hold = finishHeldStream(end);
     if (!hold) return;
     if (hold.cache) {
       hold.cache.recording = false;
-      store.stream.preparedStream = { url: hold.next.mediaUrl, cache: hold.cache };
+      store.stream.preparedStream = { url: hold.next.mediaUrl, cache: hold.cache, prepared, original: hold.original };
     }
     deps.applyState(hold.next, true);
   }

@@ -748,6 +748,53 @@ test('the switching meter needs moving pictures and paired audio codes on both s
   assert.deepEqual(analyse({ audio: wrong }).failed, ['language']);
 });
 
+test('the two-viewer quality benchmark measures simultaneous moving codes on the intended streams', () => {
+  const { checkQualityPair } = require('../scripts/lib/switch-lab');
+  const { FPS } = require('../scripts/lib/switch-meter');
+  const original = { stream: 1, format: 'file', quality: 'direct' };
+  const replacement = { stream: 2, format: 'hls', quality: '360p2' };
+  const expect = { pairFrom: 'direct', format: 'hls', quality: '360p2' };
+  const check = (alter = () => {}) => {
+    // The guest opened one second later. Comparing page-local timestamps would pair the wrong frames.
+    const guest = { origin: 1000, mark: 1000, playing: true, picture: [] };
+    const host = { origin: 0, mark: 2000, playing: true, picture: [] };
+    for (let frame = FPS; frame < 11 * FPS; frame++) {
+      const t = (frame * 1000) / FPS;
+      guest.picture.push({ t: t - 1000, frame, ...original });
+      host.picture.push(t < host.mark ? { t, frame, ...original } : { t, frame: frame - 2, ...replacement });
+    }
+    const row = { final: {}, failed: [], invalid: [] };
+    alter(host, guest, row);
+    checkQualityPair(row, [host, guest], expect);
+    return row;
+  };
+  const ok = check();
+  assert.deepEqual(ok.failed, []);
+  assert.deepEqual(ok.invalid, []);
+  assert.equal(ok.pair.before.medianSkewMs, 0);
+  assert.equal(ok.pair.at2s.medianSkewMs, 83);
+  assert.equal(ok.pair.at7s5.medianSkewMs, 83);
+  const skewedStart = check(host => {
+    for (const p of host.picture) if (p.t < host.mark) p.frame -= 4;
+  });
+  assert.deepEqual(skewedStart.invalid, ['viewers already out of sync before the switch']);
+  const lag = check(host => {
+    for (const p of host.picture) if (p.t > 3000 && p.t < 5000) p.frame -= 2;
+  });
+  assert.deepEqual(lag.failed, ['picture-skew-at2s']);
+  assert.deepEqual(check((host, guest) => (guest.picture.at(-2).stream = 3)).failed, ['other-stream-changed']);
+  assert.deepEqual(check(host => (host.picture.at(-1).stream = 1)).failed, ['no-quality-change']);
+  assert.deepEqual(check((host, guest) => (guest.playing = false)).failed, ['unsettled-playback']);
+  assert.ok(check(host => (host.origin = undefined)).invalid.length);
+  assert.ok(check((host, guest) => (guest.picture = [])).invalid.length);
+  for (const bad of [{ held: true }, { paused: true }, { frame: -1 }, { frame: 100 }]) {
+    const rejected = check((host, guest) => {
+      for (const p of guest.picture) if (p.t > 8000) Object.assign(p, bad);
+    });
+    assert.deepEqual(rejected.invalid, ['too few paired moving pictures at7s5']);
+  }
+});
+
 test('the rollback benchmark needs a real 503 for the selected replacement and a settled original stream', async () => {
   const { providerFaults, checkRollback } = require('../scripts/lib/switch-lab');
   const { faults, fetcher } = providerFaults(async () => new Response(null, { status: 200 }));

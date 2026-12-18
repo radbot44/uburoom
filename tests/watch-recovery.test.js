@@ -689,14 +689,52 @@ test('a ready HLS rollback can keep the original buffers only for the same quali
   };
   const restored = { ...original, mediaUrl: '/restored.m3u8' };
   assert.equal(canHandoff(original, restored), false, 'an ordinary grant refresh still resets the player');
-  assert.equal(canHandoff(original, restored, true), true);
+  assert.equal(canHandoff(original, restored, 'rollback'), true);
   for (const change of [
     { quality: '360p1' },
     { readinessVersion: 4 },
     { tracks: { audioId: 'fr' } },
     { state: { paused: true } },
   ])
-    assert.equal(canHandoff(original, { ...restored, ...change }, true), false, JSON.stringify(change));
+    assert.equal(canHandoff(original, { ...restored, ...change }, 'rollback'), false, JSON.stringify(change));
+});
+
+test('only a prepared HLS quality change can reuse the current tracks across different qualities', () => {
+  const { canHandoff } = require('../web/watch/hls-handoff');
+  const playing = {
+    id: 'room',
+    epoch: 'authority',
+    mediaVersion: 42,
+    mediaId: 'movie',
+    readinessVersion: 3,
+    format: 'hls',
+    mediaUrl: '/old.m3u8',
+    quality: '360p2',
+    videoCodec: 'h264',
+    audioCodec: 'aac',
+    tracks: { audioId: 'en', subtitleDelivery: 'text', subtitleId: 'captions' },
+    state: { paused: false },
+  };
+  const lower = { ...playing, mediaUrl: '/new.m3u8', quality: '360p1' };
+  assert.equal(canHandoff(playing, lower), false, 'still needs the usual preparation and rollback opportunity');
+  assert.equal(canHandoff(playing, lower, 'quality'), true);
+  for (const change of [
+    { quality: playing.quality },
+    { quality: undefined },
+    { mediaUrl: playing.mediaUrl },
+    { mediaVersion: 43 },
+    { readinessVersion: 4 },
+    { videoCodec: 'hevc' },
+    { audioCodec: 'ac3' },
+    { tracks: { ...lower.tracks, audioId: 'fr' } },
+    { tracks: { ...lower.tracks, subtitleId: 'other' } },
+    { tracks: { ...lower.tracks, subtitleDelivery: 'burn' } },
+    { state: { paused: true } },
+    { waitingForReady: true },
+    { directHls: true },
+    { fallbackActive: true },
+  ])
+    assert.equal(canHandoff(playing, { ...lower, ...change }, 'quality'), false, JSON.stringify(change));
 });
 
 test('HLS audio handoff uses measured track timestamps within the buffered window, after the anchor', () => {
@@ -713,6 +751,44 @@ test('HLS audio handoff uses measured track timestamps within the buffered windo
   assert.equal(splicePoint({ fragments, live: true }, 5.5, 11), undefined);
   fragments[4].elementaryStreams.audio = undefined;
   assert.equal(splicePoint({ fragments }, 5.5, 11), undefined);
+});
+
+test('HLS quality handoff requires both prepared track timestamps at the buffered boundary, even after a seek', () => {
+  const { splicePoint, anchorMatches } = require('../web/watch/hls-handoff');
+  const fragment = start => ({
+    start,
+    end: start + 2,
+    sn: start / 2,
+    cc: 0,
+    elementaryStreams: { audio: { startPTS: start + 0.015 }, video: { startPTS: start + 0.065 } },
+  });
+  const playlist = () => ({
+    fragments: Array.from({ length: 63 }, (_, sn) =>
+      sn === 0 || sn >= 60 ? fragment(sn * 2) : { sn, start: sn * 2, end: sn * 2 + 2 },
+    ),
+  });
+  const playing = playlist();
+  const prepared = playlist();
+  const splice = details => splicePoint(playing, 121.5, 126, details);
+  const point = splice(prepared);
+  assert.deepEqual(point, { boundary: 124.065, audioBoundary: 124.015, sn: 62, cc: 0 });
+  const anchor = prepared.fragments[0];
+  const fresh = target => anchorMatches({ fragments: [anchor, target] }, anchor, 121.7, point);
+  assert.equal(fresh(fragment(124)), true);
+  assert.equal(fresh({ ...fragment(124), sn: 61 }), false);
+  assert.equal(fresh({ ...fragment(124), cc: 1 }), false);
+  assert.equal(splice({ ...prepared, live: true }), undefined);
+  assert.equal(splice({ fragments: prepared.fragments.slice(0, -1) }), undefined);
+  const target = prepared.fragments.at(-1);
+  for (const change of [
+    { gap: true },
+    { cc: 1 },
+    { elementaryStreams: {} },
+    { elementaryStreams: { ...target.elementaryStreams, audio: { startPTS: 124.065 } } },
+    { elementaryStreams: { ...target.elementaryStreams, video: { startPTS: 124.115 } } },
+    { elementaryStreams: { ...target.elementaryStreams, video: { startPTS: 124.065, partial: true } } },
+  ])
+    assert.equal(splice({ fragments: [...prepared.fragments.slice(0, -1), { ...target, ...change }] }), undefined);
 });
 
 test('HLS handoff requires a parsed first fragment and an aligned future boundary before taking the buffers', () => {
