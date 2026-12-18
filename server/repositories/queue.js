@@ -116,17 +116,17 @@ class QueueRepo {
     this.statements.pagePending = db.prepare(
       "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'pending' ORDER BY rank ASC LIMIT ? OFFSET ?",
     );
-    this.statements.pageHistory = db.prepare(
-      "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'history' ORDER BY endedAt DESC, rowid DESC LIMIT ? OFFSET ?",
-    );
-    this.statements.countHistory = db.prepare(
-      "SELECT COUNT(*) AS count FROM watch_queue_entries WHERE roomId = ? AND state = 'history'",
-    );
+    // Apply the same visibility rule before both counting and paging. Keep the ordinary
+    // count index-only for room snapshots that do not need to inspect revealedAt.
+    const history = "FROM watch_queue_entries WHERE roomId = ? AND state = 'history'";
+    const revealed = history + ' AND revealedAt IS NOT NULL';
+    const page = 'ORDER BY endedAt DESC, rowid DESC LIMIT ? OFFSET ?';
+    this.statements.pageHistory = db.prepare(`SELECT * ${history} ${page}`);
+    this.statements.pageRevealedHistory = db.prepare(`SELECT * ${revealed} ${page}`);
+    this.statements.countHistory = db.prepare(`SELECT COUNT(*) AS count ${history}`);
+    this.statements.countRevealedHistory = db.prepare(`SELECT COUNT(*) AS count ${revealed}`);
     this.statements.countPendingSummary = db.prepare(
       "SELECT COUNT(*) AS c FROM watch_queue_entries WHERE roomId = ? AND state = 'pending'",
-    );
-    this.statements.countHistorySummary = db.prepare(
-      "SELECT COUNT(*) AS c FROM watch_queue_entries WHERE roomId = ? AND state = 'history'",
     );
     this.statements.trimHistory = db.prepare(`
       DELETE FROM watch_queue_entries
@@ -261,17 +261,16 @@ class QueueRepo {
   pagePending(...values) {
     return this.statements.pagePending.all(...values);
   }
-  pageHistory(...values) {
-    return this.statements.pageHistory.all(...values);
+  pageHistory(roomId, limit, offset, revealedOnly = false) {
+    const query = revealedOnly ? this.statements.pageRevealedHistory : this.statements.pageHistory;
+    return query.all(roomId, limit, offset);
   }
-  countHistory(...values) {
-    return this.statements.countHistory.get(...values);
+  countHistory(roomId, revealedOnly = false) {
+    const query = revealedOnly ? this.statements.countRevealedHistory : this.statements.countHistory;
+    return query.get(roomId);
   }
   countPendingSummary(...values) {
     return this.statements.countPendingSummary.get(...values);
-  }
-  countHistorySummary(...values) {
-    return this.statements.countHistorySummary.get(...values);
   }
   trimHistory(...values) {
     return this.statements.trimHistory.run(...values);

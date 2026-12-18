@@ -520,7 +520,9 @@ class WatchRooms {
   }
   summary(id, actor) {
     const record = this.store.get(id),
-      room = this.watch.rooms.get(id);
+      room = this.watch.rooms.get(id),
+      hidden = this.mystery.hides(record, actor, this.mystery.night(id, { room })),
+      queueSummary = this.queue.summary(id, { revealedHistoryOnly: hidden });
     const person = userId => ({
       id: userId,
       name: this.registry.canonical(userId)?.name || 'Room member',
@@ -571,8 +573,8 @@ class WatchRooms {
       permissions: record.permissions,
       invite: this.inviteSummary(record, actor),
       autoplay: { enabled: record.autoplay },
-      queueSummary: this.queue.summary(id),
-      mediaId: record.bookmark?.mediaId,
+      queueSummary: hidden ? this.mystery.queueSummary(id, queueSummary) : queueSummary,
+      mediaId: hidden && !queueSummary.current?.revealedAt ? undefined : record.bookmark?.mediaId,
       capabilities: Object.fromEntries(
         [...Policy.CAPABILITIES, ...Policy.CREATOR_ONLY].map(key => [
           key,

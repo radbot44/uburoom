@@ -178,10 +178,6 @@ class RoomMystery {
       mystery: this.summary(this.pendingEntries(roomId)),
     };
   }
-  /** A history page for someone who sees it hidden: only what was revealed. */
-  historyPage(page) {
-    return { ...page, items: page.items.filter(entry => entry.revealedAt) };
-  }
   /** A journal entry for someone who sees the lineup hidden. */
   journalEntry(roomId, entry) {
     const media = entry?.data?.media;

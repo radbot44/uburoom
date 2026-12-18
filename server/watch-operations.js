@@ -969,8 +969,7 @@ function watchOperations({
         const value = watch.roomState.queue.list(roomId, page);
         return result(200, hidden ? mystery.queuePage(roomId, value) : value);
       }
-      const value = watch.roomState.queue.history(roomId, page);
-      return result(200, hidden ? mystery.historyPage(value) : value);
+      return result(200, watch.roomState.queue.history(roomId, { ...page, revealedOnly: hidden }));
     }
     if (!throttle('room-queue:' + auth.actor.userId, 60)) return result(429, { error: 'Too many queue operations' });
     if (!(kind === 'queue' ? QUEUE_ACTIONS : HISTORY_ACTIONS).includes(args.action))

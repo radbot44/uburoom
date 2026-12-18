@@ -1147,26 +1147,27 @@ class RoomQueue {
     return { items, total: count, queueRevision: room.queueRevision };
   }
 
-  history(roomId, { offset = 0, limit = 50 } = {}) {
+  history(roomId, { offset = 0, limit = 50, revealedOnly = false } = {}) {
     this.healthy();
     if (!UUID.test(roomId)) throw error('Room unavailable', 404);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw error('Invalid history page');
     }
-    const rows = repositories(this.db).queue.pageHistory(roomId, limit, offset);
-    const count = repositories(this.db).queue.countHistory(roomId).count;
+    const queue = repositories(this.db).queue;
+    const rows = queue.pageHistory(roomId, limit, offset, revealedOnly);
+    const count = queue.countHistory(roomId, revealedOnly).count;
     return { items: rows.map(rowToEntry), total: count, queueRevision: this.room(roomId).queueRevision };
   }
 
-  summary(roomId) {
+  summary(roomId, { revealedHistoryOnly = false } = {}) {
     this.healthy();
     if (!UUID.test(roomId)) return null;
     const pendingCount =
       /** @type {{c:number}|undefined} */ (repositories(this.db).queue.countPendingSummary(roomId))?.c || 0;
-    const historyCount =
-      /** @type {{c:number}|undefined} */ (repositories(this.db).queue.countHistorySummary(roomId))?.c || 0;
+    const historyCount = repositories(this.db).queue.countHistory(roomId, revealedHistoryOnly).count;
     const currentRow = repositories(this.db).queue.findCurrent(roomId);
     const nextRow = repositories(this.db).queue.findNextPending(roomId);
+    // The ending card still describes the actual last occurrence, redacted by RoomMystery.
     const lastHistoryRow = repositories(this.db).queue.findLatestHistory(roomId);
     const roomRow = /** @type {{queueRevision:number,autoplay:number}|undefined} */ (
       repositories(this.db).rooms.findQueueSettings(roomId)

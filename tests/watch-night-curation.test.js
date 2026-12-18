@@ -6,6 +6,7 @@ const { Accounts, credentialVault } = require('../server/accounts');
 const { Hub } = require('../server/core');
 const { Watch } = require('../server/watch');
 const { MYSTERY_TITLE } = require('../server/room-mystery');
+const { watchOperations } = require('../server/watch-operations');
 const { wireRooms } = require('./helpers/live-room');
 
 // A live room with a host and an ordinary viewer, on a clock the test moves.
@@ -148,6 +149,59 @@ test('a Mystery lineup hides titles from everyone but its curators until each oc
   // Turning the room preference off shows everything; the reveal stays recorded.
   await f.setRoomMystery(false);
   assert.equal(f.view(f.viewer).queueSummary.next.title, 'Movie 103');
+});
+
+test('Mystery history counts and pages revealed occurrences across skipped titles', async t => {
+  const f = await fixture(t);
+  await f.setRoomMystery(true);
+  const { mystery, queue } = f.watch.roomState;
+  const { added } = await queue.addBulk(
+    f.roomId,
+    f.host.userId,
+    ['101', '102', '103', '104', '105', '106', '107', '108'].map(mediaId => ({
+      serverId: 'fixture-plex',
+      mediaId,
+      type: 'movie',
+      title: 'Movie ' + mediaId,
+      duration: 60,
+    })),
+  );
+  // Each skip archives a revealed title and its unrevealed successor at the same time.
+  await queue.playEntry(f.roomId, f.host.userId, added[0].id);
+  for (const index of [2, 4, 6]) {
+    mystery.repo.reveal(added[index - 2].id, f.clock.now());
+    await queue.playEntry(f.roomId, f.host.userId, added[index].id, { skipPrevious: true });
+  }
+  const ops = watchOperations({
+    watch: f.watch,
+    hub: f.hub,
+    authorized: async ctx => ({ actor: ctx.actor }),
+    login: async ctx => ctx.actor,
+  });
+  const history = async (actor, offset, limit, total) => {
+    const result = await ops.call({ headers: {}, actor }, 'room.history', {
+      roomId: f.roomId,
+      args: { offset, limit },
+    });
+    assert.equal(result.status, 200, result.value.error);
+    assert.equal(result.value.total, total);
+    const summary = f.view(actor).queueSummary;
+    assert.equal(summary.historyCount, total);
+    assert.equal(summary.historyLength, total);
+    assert.equal(summary.pendingCount, 1);
+    assert.equal(result.value.queueRevision, summary.queueRevision);
+    const settings = await ops.call({ headers: {}, actor }, 'room.settings', { roomId: f.roomId });
+    assert.equal(settings.status, 200, settings.value.error);
+    assert.deepEqual(settings.value.queueSummary, summary);
+    assert.equal(settings.value.mediaId, summary.current.mediaId);
+    return result.value.items.map(item => item.mediaId);
+  };
+  assert.deepEqual(await history(f.viewer, 0, 1, 3), ['105']);
+  assert.deepEqual(await history(f.viewer, 1, 2, 3), ['103', '101']);
+  assert.deepEqual(await history(f.viewer, 3, 1, 3), []);
+  assert.deepEqual(await history(f.host, 0, 3, 6), ['106', '105', '104']);
+  await f.setRoomMystery(false);
+  assert.deepEqual(await history(f.viewer, 1, 3, 6), ['105', '104', '103']);
 });
 
 test('hidden titles stay out of library progress, saved-room cards and continuation offers until their reveal', async t => {

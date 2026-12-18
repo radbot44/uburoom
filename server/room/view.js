@@ -357,6 +357,10 @@ module.exports = {
           }
         : undefined,
     );
+    const mystery = this.roomState.mystery,
+      record = this.roomState.store.get(room.roomId),
+      night = mystery.night(room.roomId, { room }),
+      hidden = mystery.hides(record, actor, night);
     /** @type {Record<string, any>} */
     const view = {
       id: room.roomId,
@@ -456,7 +460,7 @@ module.exports = {
         : {}),
       qualities: this.providers.qualities(room.media),
       ...(() => {
-        const queueSummary = this.roomState.queue.summary(room.roomId);
+        const queueSummary = this.roomState.queue.summary(room.roomId, { revealedHistoryOnly: hidden });
         const completed = queueSummary?.lastHistory;
         const next = queueSummary?.next || null;
         const endingOffer =
@@ -514,7 +518,7 @@ module.exports = {
             }
           : null;
         return {
-          hasPrevious: this.position(timeline, now) >= 5 || (queueSummary?.historyCount || 0) > 0,
+          hasPrevious: this.position(timeline, now) >= 5 || !!completed,
           hasNext: !!queueSummary?.next,
           queueSummary,
           ending,
@@ -607,9 +611,6 @@ module.exports = {
       // Durable suggestions (server/room-suggestions.js), read for this viewer's agreement.
       suggestions: this.roomState?.suggestions.views(room.roomId, this.roomState.queue.account(actor.userId)) || [],
     };
-    const mystery = this.roomState.mystery,
-      record = this.roomState.store.get(room.roomId),
-      night = mystery.night(room.roomId, { room });
     const eventsSvc = this.roomState.watch.events;
     const presentNight = night && eventsSvc ? eventsSvc.present(night, record, actor, now) : null;
     view.night = presentNight
@@ -633,8 +634,7 @@ module.exports = {
         });
       if (qualifying.length) view.qualifyingNights = qualifying;
     }
-    if (!mystery.hides(record, actor, night))
-      return { ...view, mystery: mystery.active(record, night) ? { curator: true } : null };
+    if (!hidden) return { ...view, mystery: mystery.active(record, night) ? { curator: true } : null };
     return mystery.view(room, view);
   },
 };
