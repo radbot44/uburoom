@@ -98,9 +98,10 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
     dispatch('resize');
   }
 
-  function createFreshCanvas() {
+  /** @param {HTMLCanvasElement} [prepared] A decoded canvas already owned by its worker. */
+  function createFreshCanvas(prepared) {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return currentCanvas;
-    const nextCanvas = document.createElement('canvas');
+    const nextCanvas = prepared || document.createElement('canvas');
     nextCanvas.id = 'ubuplayer-canvas';
     nextCanvas.className = 'video ubuplayer-canvas';
     nextCanvas.hidden = true;
@@ -158,11 +159,12 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
    *   destroy?: () => void,
    * } | null | undefined} T
    * @param {(canvas: HTMLCanvasElement | null) => T} factory
+   * @param {HTMLCanvasElement} [preparedCanvas] Promote the running player without transferring its canvas again.
    * @returns {T}
    */
-  function attachUbuPlayer(factory) {
+  function attachUbuPlayer(factory, preparedCanvas) {
     detachUbuPlayer();
-    const freshCanvas = createFreshCanvas();
+    const freshCanvas = createFreshCanvas(preparedCanvas);
     if (video) {
       video.pause?.();
       video.removeAttribute?.('src');
