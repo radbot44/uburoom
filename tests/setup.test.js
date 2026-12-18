@@ -26,6 +26,7 @@ const { needsSetup, allowedHost, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
 const { runTailscale, probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
 const { createNetworkRouteDrafts } = require('../web/setup/network-drafts.js');
+const { createSourceFlow, SourceFlowClosed } = require('../web/setup/source-flow.js');
 const { createConfigFile } = require('../server/config-editor');
 const { loadConfig } = require('../server/config');
 const { silentLogger } = require('../server/logger');
@@ -620,6 +621,32 @@ test('finishing writes one valid private config and hands over, signed in, on th
     catalog.body.items.map(({ title }) => title),
     ['Movies', 'Family Films'],
   );
+});
+
+test('a canceled setup source cannot deliver a late reply or error to the next editor', async t => {
+  const f = await setupFixture(t);
+  await signIn(f);
+  for (const delayed of ['open', 'server', 'error']) {
+    const held = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const flow = createSourceFlow(async (path, data) => {
+      const { status, body } = await f.browser.post(path, data);
+      if (delayed === 'open' ? data.type === 'jellyfin' : data.step === 'server') {
+        held.resolve(status);
+        await release.promise;
+      }
+      if (status !== 200) throw new Error(body.error);
+      return body;
+    });
+    const url = delayed === 'error' ? '' : 'http://jellyfin-cabin.invalid:8096';
+    const pending = flow.start('jellyfin').then(() => flow.step('server', { url }));
+    assert.equal(await held.promise, delayed === 'error' ? 400 : 200);
+    flow.close();
+    await flow.start('uploads');
+    release.resolve();
+    await assert.rejects(pending, SourceFlowClosed);
+    assert.equal((await flow.step('configure')).ready, true);
+  }
 });
 
 test('setup saves the latest checked Plex machine even when two servers share a library ID', async t => {

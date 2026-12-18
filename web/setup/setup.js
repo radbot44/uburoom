@@ -8,6 +8,7 @@ import { mountFolderBrowser } from '/folder-browser.js';
 import { mountUploadsSourceFields } from '/uploads-source-fields.js';
 import { mountSharingPreview } from '/sharing-preview.js';
 import { createNetworkRouteDrafts } from '/setup/network-drafts.js';
+import { createSourceFlow, SourceFlowClosed } from '/setup/source-flow.js';
 
 const POLL_MS = 2000;
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube', uploads: 'Uploads' };
@@ -56,6 +57,7 @@ let current = 'code',
   sessionReady = false;
 const card = name => document.querySelector(`[data-screen="${name}"]`);
 function show(name, { focus = true } = {}) {
+  if (current === 'sources' && name !== 'sources') closePanel();
   current = name;
   for (const section of document.querySelectorAll('[data-screen]')) section.hidden = section.dataset.screen !== name;
   setError(name, '');
@@ -76,7 +78,7 @@ function setError(name, message) {
 
 class SessionEnded extends Error {}
 /** A setup API call: JSON in and out. An ended setup session goes back to the code, then returns here. */
-async function api(path, data, { recoverSession = true } = {}) {
+async function api(path, data, { recoverSession = true, isCurrent = () => true } = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -89,7 +91,7 @@ async function api(path, data, { recoverSession = true } = {}) {
     throw new Error('uburoom didn’t answer. Check that the uburoom window is still open.');
   }
   const value = await response.json().catch(() => ({}));
-  if (recoverSession && response.status === 401 && value.code === 'session') {
+  if (recoverSession && response.status === 401 && value.code === 'session' && isCurrent()) {
     sessionReady = false;
     if (current !== 'code') resume = current;
     stopPolls();
@@ -111,7 +113,7 @@ async function run(name, button, action) {
   try {
     return await action();
   } catch (error) {
-    if (!(error instanceof SessionEnded)) setError(name, error.message);
+    if (!(error instanceof SessionEnded || error instanceof SourceFlowClosed)) setError(name, error.message);
   } finally {
     if (button) button.disabled = false;
   }
@@ -329,8 +331,9 @@ $('account-change').addEventListener('click', () =>
 
 // ----- 3. Media sources -----
 
+const sourceFlow = createSourceFlow(api);
+const { start, step } = sourceFlow;
 let sources = [],
-  flow,
   plexPicker,
   addFolderBrowser = null,
   editFolderBrowser = null,
@@ -461,16 +464,13 @@ function closePanel() {
   addFolderBrowser = null;
   editFolderBrowser?.destroy();
   editFolderBrowser = null;
-  flow = undefined;
+  sourceFlow.close();
+  ytDraft = undefined;
   parts('sources', sources.length ? 'list' : 'empty');
   $('sources-next').disabled = !sources.length;
 }
-const step = (name, data = {}) => api('/setup/api/sources/setup/step', { flow, step: name, ...data });
-async function start(type) {
-  ({ flow } = await api('/setup/api/sources/setup', { type }));
-}
-async function add(data, sourceFlow = flow, stillOpen = () => true) {
-  const answer = await api('/setup/api/sources', { action: 'add', flow: sourceFlow, ...data });
+async function add(data, flow = sourceFlow.id, stillOpen = () => true) {
+  const answer = await sourceFlow.request('/setup/api/sources', { action: 'add', flow, ...data });
   if (!stillOpen()) return;
   renderSources(answer.sources);
   card('sources').querySelector('[data-add]').focus();
@@ -541,7 +541,7 @@ function plexWaiting(waiting) {
   $('plex-again').hidden = !waiting;
 }
 const plexStep = (picker, step, data = {}) =>
-  api('/setup/api/sources/setup/step', { flow: picker.flow, step, ...data });
+  sourceFlow.request('/setup/api/sources/setup/step', { flow: picker.flow, step, ...data });
 
 function plexServerChoice(picker, server) {
   return serverChoice('plex-server', server, {
@@ -638,7 +638,7 @@ async function addPlex() {
   // A sign-in window must open on the click; the Plex account from step 2 needs none.
   const window = account?.provider === 'plex' ? null : popup();
   try {
-    ({ flow: picker.flow } = await api('/setup/api/sources/setup', { type: 'plex' }));
+    picker.flow = await start('plex');
     if (plexPicker !== picker) return window?.close();
     const started = await plexStep(picker, 'start');
     if (plexPicker !== picker) return window?.close();
@@ -733,17 +733,17 @@ async function jellyfinChosen(url) {
   $('jf-user').focus();
   if (jellyfinServer.quickConnect) {
     const started = await step('quickConnect');
+    if ($('jf-sign-in').hidden) return;
     $('jf-qc-code').textContent = String(started.code).replace(/^(\d{3})(\d{3})$/, '$1 $2');
     $('jf-qc').hidden = false;
     pollQuickConnect();
   }
 }
 function pollQuickConnect() {
-  const sourceFlow = flow;
   poll(() =>
     run('sources', undefined, async () => {
       const answer = await step('quickConnectPoll');
-      if (flow !== sourceFlow || $('jf-sign-in').hidden) return;
+      if ($('jf-sign-in').hidden) return;
       if (answer.waiting) return pollQuickConnect();
       jellyfinUsers(answer.users);
     }),
@@ -762,16 +762,15 @@ $('jf-sign-in-back').addEventListener('click', () => {
 $('jf-sign-in').addEventListener('submit', event => {
   event.preventDefault();
   void run('sources', event.submitter, async () => {
-    const sourceFlow = flow;
     const { users } = await step('password', { username: $('jf-user').value, password: $('jf-pass').value });
-    if (flow !== sourceFlow || $('jf-sign-in').hidden) return;
+    if ($('jf-sign-in').hidden) return;
     $('jf-pass').value = '';
     jellyfinUsers(users);
   });
 });
 function jellyfinUsers(users) {
   stopPolls();
-  const picker = (jellyfinPicker = { flow, busy: false, ready: false });
+  const picker = (jellyfinPicker = { flow: sourceFlow.id, busy: false, ready: false });
   parts('sources', 'add-jellyfin-user');
   $('jf-user-title').textContent = jellyfinServer.name;
   $('jf-lib-user').replaceChildren(
@@ -800,7 +799,11 @@ async function jellyfinUser(picker, id) {
   $('jf-checking').hidden = false;
   setError('sources', '');
   try {
-    const ready = await api('/setup/api/sources/setup/step', { flow: picker.flow, step: 'user', user: id });
+    const ready = await sourceFlow.request('/setup/api/sources/setup/step', {
+      flow: picker.flow,
+      step: 'user',
+      user: id,
+    });
     if (jellyfinPicker !== picker) return;
     libraryChoices($('jf-libraries'), ready.libraries);
     picker.ready = true;
@@ -1097,8 +1100,10 @@ async function addYouTube() {
   updateProbe();
   renderYouTubeFields($('yt-fields'), draft, { onModeChange: updateProbe });
   await start('youtube');
-  draft.probe = await step('probe').catch(() => null);
-  if (ytDraft === draft) updateProbe();
+  const probe = await step('probe').catch(() => null);
+  if (ytDraft !== draft) return;
+  draft.probe = probe;
+  updateProbe();
 }
 $('yt-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -1150,6 +1155,7 @@ for (const button of card('sources').querySelectorAll('[data-add]'))
                 ? addUploads()
                 : Promise.reject(new Error('Unsupported source type'))
       ).catch(error => {
+        if (error instanceof SourceFlowClosed) return;
         closePanel();
         throw error;
       }),
@@ -1252,7 +1258,7 @@ function renderEditFoldersSetup() {
     editFoldersState.picking = index;
     renderEditFoldersSetup();
     void run('sources', undefined, async () => {
-      if (!flow) await start('folders');
+      if (!sourceFlow.id) await start('folders');
       editFoldersState.listing = await step('browse', { path: editFoldersState.listing?.path || '' });
       if (editFoldersState?.picking === index) renderEditFoldersSetup();
     });
@@ -1395,6 +1401,7 @@ function renderEditFoldersSetup() {
 }
 
 function editSource(source) {
+  sourceFlow.close();
   editing = source;
   parts('sources', 'edit');
   setError('sources', '');
@@ -1446,7 +1453,7 @@ function editSource(source) {
   $('edit-name').focus();
   if (!source.selectLibraries) return;
   void run('sources', undefined, async () => {
-    const details = await api('/setup/api/sources/details?id=' + encodeURIComponent(source.id));
+    const details = await sourceFlow.request('/setup/api/sources/details?id=' + encodeURIComponent(source.id));
     if (editing !== source) return;
     $('edit-loading').hidden = true;
     if (!details.libraries) throw new Error(details.librariesError);
@@ -1484,7 +1491,7 @@ $('edit-form').addEventListener('submit', event => {
         ...(editYoutubeDraft.clearApiKey ? { clearApiKey: true } : {}),
       };
     if (source.type === 'uploads' && readEditedUploads) data.settings = readEditedUploads();
-    const answer = await api('/setup/api/sources', data);
+    const answer = await sourceFlow.request('/setup/api/sources', data);
     renderSources(answer.sources);
   });
 });
