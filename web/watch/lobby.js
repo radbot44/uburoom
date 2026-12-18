@@ -648,7 +648,6 @@ export function mount(host, deps) {
   // Room invites: /join/<code> or a code typed on the sign-in screen. People the
   // server already admits go straight to the room; others may join as guests when
   // the room allows it.
-  const INVITE_CODE = /^[a-z]{6}-[a-z]{6}$/;
   function inviteCode(text) {
     const letters = String(text || '')
       .toLowerCase()
@@ -788,7 +787,6 @@ export function mount(host, deps) {
       if ($(id)) $(id).hidden = true;
   }
   return {
-    INVITE_CODE,
     applyRooms,
     chooseRoom,
     createRoom,

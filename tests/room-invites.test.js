@@ -45,6 +45,19 @@ function fixture(t) {
   return { registry, store, guests, creator, viewer };
 }
 
+test('Activity entry honors a shared invite before channel selection and keeps guests in their own room', async t => {
+  const { directRoomTarget } = require('../web/watch/session.js');
+  const f = fixture(t);
+  const room = await f.store.create(f.creator, { name: 'Shared room', visibility: 'private' });
+  const activity = { activity: true, customId: room.inviteCode, initialRoom: 'other' };
+  assert.deepEqual(directRoomTarget(activity), { inviteCode: room.inviteCode });
+  assert.deepEqual(directRoomTarget({ ...activity, guestRoomId: 'guest' }), { guestRoomId: 'guest' });
+  for (const customId of [undefined, '', 'not-a-room', room.id])
+    assert.equal(directRoomTarget({ ...activity, customId }), undefined, 'use ordinary channel resolution');
+  assert.deepEqual(directRoomTarget({ ...activity, activity: false }), { roomId: 'other' });
+  assert.equal(directRoomTarget({ activity: false, customId: room.inviteCode }), undefined);
+});
+
 test('room invites use typeable codes, only hosts change them, and a reroll clears blocks without removing anyone', async t => {
   const f = fixture(t);
   let room = await f.store.create(f.creator, { name: 'Private party', visibility: 'private' });

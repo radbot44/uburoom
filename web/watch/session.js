@@ -17,6 +17,14 @@ const RETURN_TARGETS = [
 ];
 const safeReturn = target => (target && RETURN_TARGETS.some(pattern => pattern.test(target)) ? target : undefined);
 
+// A guest is confined to one room. An Activity share names an invite to redeem
+// on the server, while an ordinary voice-channel launch has no direct target.
+export function directRoomTarget({ guestRoomId, activity, customId, initialRoom }) {
+  if (guestRoomId) return { guestRoomId };
+  if (!activity) return initialRoom ? { roomId: initialRoom } : undefined;
+  if (typeof customId === 'string' && /^[a-z]{6}-[a-z]{6}$/.test(customId)) return { inviteCode: customId };
+}
+
 /* Starting the page: sign-in and entry, the room connection and its messages, browser hand-off from the Discord Activity, and leaving the page. */
 export function mount(host, deps) {
   const presence = discordPresence.createPresenceController({
@@ -509,7 +517,14 @@ export function mount(host, deps) {
     let initialRooms =
       store.identity.pageBootstrap?.rooms?.status === 200 ? store.identity.pageBootstrap.rooms.value.rooms : undefined;
     let initialEvents = store.identity.pageBootstrap?.events?.status === 200;
-    store.identity.directRoomEntry = (!deps.activity && !!initialRoom) || !!store.identity.me?.guestRoomId;
+    const target = directRoomTarget({
+      guestRoomId: store.identity.me?.guestRoomId,
+      activity: deps.activity,
+      customId: store.connection.sdk?.customId,
+      initialRoom,
+    });
+    store.identity.directRoomEntry = !!target;
+    if (target?.inviteCode) activityResolved = true;
     if (store.identity.directRoomEntry) {
       deps.startup.expectRoom();
       void ensureHls().catch(() => {});
@@ -527,43 +542,39 @@ export function mount(host, deps) {
     $('diagnostic-actions').hidden = !deps.controlProbe && !deps.soakMode;
     let bootstrap;
     async function enterDirectRoom() {
-      const targetRoom = store.identity.pageBootstrap?.targetRoom;
       const finishDirectEntry = () => {
         deps.startup.cancelEntry();
         store.identity.directRoomEntry = false;
         store.identity.pageBootstrap = undefined;
       };
       try {
-        if (store.identity.me?.guestRoomId) {
+        if (target.guestRoomId) {
           try {
-            await deps.selectRoom(store.identity.me.guestRoomId);
+            await deps.selectRoom(target.guestRoomId);
           } catch {
             finishDirectEntry();
             deps.guestRoomClosed();
-            await deps.lounge.enter(store.identity.me.guestRoomId);
+            await deps.lounge.enter(target.guestRoomId);
           }
           return;
         }
-        if (deps.activity && deps.INVITE_CODE.test(store.connection.sdk?.customId || '')) {
+        if (target.inviteCode) {
           try {
-            await deps.selectRoom(
-              (await deps.api('/api/watch/invite', { action: 'join', code: store.connection.sdk.customId })).room.id,
-            );
+            const invite = await deps.api('/api/watch/invite', { action: 'join', code: target.inviteCode });
+            await deps.selectRoom(invite.room.id);
           } catch (error) {
             finishDirectEntry();
-            deps.fail(error.message);
             if (initialRooms) deps.applyRooms(initialRooms);
+            return error.message;
           }
           return;
         }
-        const requestedRoom =
-          targetRoom?.id || deps.params.get('room') || (roomPathMatch ? roomPathMatch[1] : undefined);
-        if (!deps.activity && requestedRoom) {
+        const requestedRoom = target.roomId;
+        if (requestedRoom) {
           let targetId = requestedRoom;
           if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(targetId)) {
             const found = store.lobby.knownRooms.find(r => r.slug === targetId || r.id === targetId);
             if (found) targetId = found.id;
-            else if (targetRoom?.id) targetId = targetRoom.id;
           }
           try {
             await deps.selectRoom(targetId);
@@ -571,8 +582,7 @@ export function mount(host, deps) {
             finishDirectEntry();
             if (deps.roomOutside('unopened', targetId, error)) return;
             deps.syncRoomUrl(null);
-            if (!(await deps.lounge.enter(targetRoom?.id || requestedRoom)) && initialRooms)
-              deps.applyRooms(initialRooms);
+            if (!(await deps.lounge.enter(requestedRoom)) && initialRooms) deps.applyRooms(initialRooms);
           }
           return;
         }
@@ -601,8 +611,9 @@ export function mount(host, deps) {
           if (store.room.selected) {
             await deps.rejoinRoom();
           } else if (store.identity.directRoomEntry) {
-            await enterDirectRoom();
+            const inviteError = await enterDirectRoom();
             if (!store.room.selected && !store.identity.me?.guestRoomId && !initialRooms) await deps.refreshRooms();
+            if (inviteError) $('lobby-error').textContent = inviteError;
             initialRooms = undefined;
           } else {
             store.identity.pageBootstrap = undefined;
