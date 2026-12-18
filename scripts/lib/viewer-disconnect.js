@@ -190,11 +190,31 @@ async function twoViewers({ app, url, name, output }) {
     assert.ok(report.snapshots.beforeGuest.viewerLane >= 6, 'Precondition: viewer has a history on the first socket');
     assert.equal(room.viewers.size, 2);
     await hostBrowser.evaluate(host, 'disconnectProbe.events.length=0;true');
+    await guestBrowser.evaluate(
+      guest,
+      `(() => {
+        const files = new DataTransfer();
+        files.items.add(new File(['1\\n00:00:01,000 --> 00:01:45,000\\nLocal caption\\n'], 'caption.srt'));
+        const input = document.getElementById('local-subtitle-input');
+        input.files = files.files;
+        input.dispatchEvent(new Event('change'));
+        return true;
+      })()`,
+    );
+    const cleared = 'document.getElementById("local-subtitle-clear").hidden';
+    await guestBrowser.until(guest, '!' + cleared, 'Guest added local captions');
     const guestStart = await guestBrowser.evaluate(guest, 'disconnectProbe.oldUrl=state.mediaUrl');
     assert.match(guestStart, /^\/api\/watch\/media\/[^/]+\/start$/);
     retiredPrefix = guestStart.slice(0, -'start'.length);
     await guestBrowser.evaluate(guest, 'transport.interrupt(14000);true');
     await guestBrowser.until(guest, '!transport.ready && reconnecting', 'Guest WebSocket actually closes', 3000);
+    await guestBrowser.evaluate(guest, 'document.getElementById("local-subtitle-clear").click();true');
+    await guestBrowser.until(guest, cleared, 'Local captions cleared during the outage');
+    assert.equal(
+      await guestBrowser.evaluate(guest, '!transport.ready && reconnecting'),
+      true,
+      'A local subtitle update must not end reconnection or cancel the unload timer',
+    );
     await guestBrowser.until(
       guest,
       'reconnecting && !mediaSource && video.readyState===0',

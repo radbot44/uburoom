@@ -487,18 +487,21 @@ export function mount(host, deps) {
   }
 
   function applyState(next, local = false) {
+    // A local rerender (for example, removing a sidecar subtitle) does not
+    // confirm access or end the grace period on a disconnected socket.
+    const wasExtended = !local && store.connection.disconnectExtended;
+    const resumed = !local && store.connection.reconnecting;
     if (!local) {
       if (next.id !== store.room.selected) return;
-      next = deps.fallbackPlayback.receive(next, store.connection.reconnecting);
+      next = deps.fallbackPlayback.receive(next, resumed);
+      deps.time.clearTimeout(store.connection.disconnectGraceTimer);
+      store.connection.disconnectGraceTimer = undefined;
+      store.connection.disconnectExtended = false;
+      deps.hideDisconnectToast();
+      store.connection.reconnecting = false;
+      store.room.receivedAt = deps.time.mono();
     }
     next = enrichLocalView(next);
-    deps.time.clearTimeout(store.connection.disconnectGraceTimer);
-    store.connection.disconnectGraceTimer = undefined;
-    const wasExtended = store.connection.disconnectExtended;
-    store.connection.disconnectExtended = false;
-    deps.hideDisconnectToast();
-    const resumed = store.connection.reconnecting;
-    store.connection.reconnecting = false;
     store.player.sync.transition(next);
     deps.diagnostics.state(next);
     recordSyncSpread(next.syncSpread);
@@ -561,7 +564,6 @@ export function mount(host, deps) {
             directDelivery: store.room.state.directDelivery,
             deliveryInfo: store.room.state.deliveryInfo,
           };
-          store.room.receivedAt = deps.time.mono();
         }
         if (replaced) deps.prepareHeldStream(hold);
         return;
@@ -623,7 +625,6 @@ export function mount(host, deps) {
     if (store.room.state && authorityEpoch(store.room.state.epoch) !== authorityEpoch(next.epoch)) deps.dropVolume();
     store.room.state = next;
     if (!local) deps.direct?.update(next);
-    store.room.receivedAt = deps.time.mono();
     if (
       !local &&
       !next.offlineLocal &&
