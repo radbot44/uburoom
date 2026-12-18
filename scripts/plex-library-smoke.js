@@ -1096,6 +1096,27 @@ async function main(name) {
     await browser.viewport(activity, 480, 300);
     await until(activity, 'document.body.classList.contains("activity-pip")', 'Activity PIP');
     assert.equal(await evaluate(activity, 'getComputedStyle(drawer).display'), 'none', 'PIP stays video-only');
+    // Exercise both playback surfaces without replacing the room's paused decoder.
+    assert.equal(
+      await evaluate(
+        activity,
+        `(() => {
+          const video = document.getElementById('video');
+          const canvas = document.getElementById('ubuplayer-canvas');
+          if (!video.offsetWidth || !canvas.hidden || canvas.offsetWidth) return false;
+          video.hidden = true;
+          canvas.hidden = false;
+          try {
+            return !video.offsetWidth && canvas.offsetWidth > 0 && canvas.offsetHeight > 0;
+          } finally {
+            canvas.hidden = true;
+            video.hidden = false;
+          }
+        })()`,
+      ),
+      true,
+      'Activity PIP shows only the active native or UbuPlayer picture',
+    );
     await browser.viewport(activity, 1920, 1080);
     await until(activity, '!document.body.classList.contains("activity-pip")', 'Activity leaves PIP');
     await evaluate(activity, act.openDrawer() + ';document.querySelector(\'[data-item="2"] .library-title\').click()');

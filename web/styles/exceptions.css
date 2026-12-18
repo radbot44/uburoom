@@ -33,7 +33,7 @@
   .activity-pip .section-tabs {
     display: none;
   }
-  .activity-pip .stage > :not(video):not(.subtitle-layer):not(.subtitle-text-layer),
+  .activity-pip .stage > :not(video, canvas.ubuplayer-canvas, .subtitle-layer, .subtitle-text-layer),
   .activity-pip .drawer,
   .activity-pip .account,
   .activity-pip .welcome,
