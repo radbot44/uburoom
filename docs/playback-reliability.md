@@ -39,6 +39,10 @@ Ongoing buffering recovers locally by default. With **Pause for everyone** enabl
 
 After a local hard seek in speed mode, the controller skips a repeat seek while the visible player supplies at least 250 ms of advancing frames close to the room target. It checks the frame evidence again on each decision. Ordinary seek diagnostics retain the first available frame callback and callbacks around 500 ms and one second, with the reported position, frame media time and issuing seek sequence.
 
+A scheduled start can remain in the last room snapshot after playback has begun. If the room clock becomes unavailable, a player that already passed that start keeps playing its buffer. A new start still waits for a valid clock. Changing a local subtitle or reapplying a player setting cannot end reconnection, cancel the disconnect timer or refresh the age of the server snapshot.
+
+For HLS VOD, a small measured delay before the first picture in segment zero can put two viewers at different frames even when their element clocks agree. The viewer retains up to 80 ms of this delay for the life of that HLS client, including after the first segment is evicted. Frame feedback, displayed time and room sync use the movie timeline. Decoder seeks and buffer operations use the corresponding media timestamps. Missing, partial, live and implausible anchors receive no adjustment.
+
 Measure presented-frame skew, cadence, correction rate and dropped frames separately. Frame callbacks estimate compositor timing, not physical pixels/audio; sparse callbacks require explicit exclusion/coverage counts. Targets ≤50ms p95 / ≤100ms p99 remain unverified on real separated displays.
 
 ## Buffering and recovery
@@ -47,6 +51,7 @@ Measure presented-frame skew, cadence, correction rate and dropped frames separa
 - Managed output targets 60s ahead/30s behind under a 64MiB encoded-data budget. Bitrate/segment/quota pressure reduces windows; this does not cap total browser/server RAM. Native caching remains browser-managed.
 - Seek supersedes speculative work; partial audio/video pairs and late cancelled output cannot corrupt the new buffer. Preserve playable data during speculative failure.
 - Keep finite transport retries, stream refresh and terminal errors. A fresh seek supersedes irrelevant retry delay. Recover paused playback to the shared position without restarting healthy viewers.
+- After a fatal HLS network failure, the viewer waits for connectivity and checks that the room snapshot is at most three seconds old. On a quiet connection it explicitly requests a fresh snapshot before reloading. Failed refreshes and missing clock estimates use the same bounded retry budget. Replacing the viewer, room, stream or retry during that request prevents a stale restart.
 - Same-tab reconnect may preserve personal choices briefly, but needs fresh authorization, epochs, grants and decoded readiness. Leave, close, new tab or changed media cannot inherit old consent.
 - Account revocation/relink fences cached and in-flight credential work.
 - Local WebM recovery trusts actual audio/video buffered ranges over its append ledger: it refills only missing chunks within a bounded retry count and bounds each append to its source window, so an out-of-order refill cannot damage the next chunk.
@@ -72,9 +77,9 @@ Production HLS.js retains its 256MiB buffer-size target, 30-second forward minim
 
 HLS.js can recover a native quota exception internally before emitting an error event. Exported HLS errors therefore do not count every recovered append exception; zero exported quota errors is not proof of zero quota pressure. Explicit disposable browser experiments may instrument native appends to establish that distinction without changing production SourceBuffer behavior.
 
-## Native playback speed corrections
+## Native speed and volume changes
 
-The room controller still chooses the playback speed. When a native video uses the browser audio graph, the player tells an AudioWorklet just before changing speed. For the next 75 ms it looks for an isolated discontinuity that stands out from the waveform on both sides. It smooths a short region around that discontinuity on the affected channel. At 48 kHz the processor adds a fixed 3 ms delay and passes other samples through unchanged. The browser still preserves pitch.
+The room controller still chooses the playback speed. When a native video uses the browser audio graph, the player tells an AudioWorklet just before changing speed or adjusting the volume during unmuted playback. For the next 75 ms it looks for an isolated discontinuity that stands out from the waveform on both sides. It smooths a short region around that discontinuity on the affected channel. At 48 kHz the processor adds a fixed 3 ms delay and passes other samples through unchanged. The browser still preserves pitch. Mute and unmute take effect immediately.
 
 The player can attach a paused stereo source to a running audio context. It leaves existing external routing and native surround output alone. Playback can continue without the filter when the browser cannot load it, and a processor failure reconnects the ordinary audio path. UbuPlayer keeps its own audio processing.
 
@@ -145,7 +150,7 @@ When the server checks a replacement HLS stream for a quality or track change, a
 
 If the waiting stream fails later or has nothing playable after the full 20-second wait, the viewer returns to their previous quality with a notice. The server has already released that stream by then, so it prepares it again while the buffer plays. An Original swaps in and UbuPlayer or automatic fallback handles it. Switches that cannot wait have no return.
 
-When changing from a buffered native Original to HLS on the same timeline and audio track, the browser starts the prepared player silently. It aligns the new picture with the advancing room using the first video timestamp, then makes that player visible and fades the sound across. Controls, frame callbacks and captions follow the active element. A shared seek or pause cancels preparation. If the new player cannot align within two seconds, playback uses the usual reload. Picture-in-picture, native video fullscreen and unavailable audio processing also keep the usual swap.
+When changing from a buffered native Original to HLS on the same timeline and audio track, the browser starts the prepared player silently. It aligns the new picture with the advancing room using the first video timestamp, then makes that player visible and fades the sound across. If both sources already use the same audio context, the mixer schedules a 48 ms crossfade 32 ms ahead. Both gain changes start and end together. This limits cancellation when the two decoders produce nearly opposite waveforms. An outgoing source on native output keeps its stepped fade so the browser never has to reroute live sound. Controls, frame callbacks and captions follow the active element. A shared seek or pause cancels preparation. If the new player cannot align within two seconds, playback uses the usual reload. Picture-in-picture, native video fullscreen and unavailable audio processing also keep the usual swap.
 
 For compatible HLS changes, the browser can keep playing through a buffered segment boundary. The new stream starts with segment zero to establish its timestamps. Audio and video each switch at their measured start time for the chosen segment. For a new quality, the hidden player must first confirm both timestamps at that boundary. Preparation can extend to that segment within the five-second buffer target and existing deadline. After switching, the browser discards the old quality or language behind the playhead so a backward seek uses the new selection. An incompatible stream, a missed deadline or too little buffer uses the ordinary player reset, which can still leave a short gap.
 
