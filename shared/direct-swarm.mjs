@@ -470,6 +470,7 @@ export function createDirectSwarmManager({
         hashPagePromises: new Map(),
         /** @type {Map<number, Set<{ blockIdx: number, peerId: string, priority: number, startedAt: number, controller: AbortController, promise: Promise<Uint8Array> }>>} */
         inflightBlocks: new Map(),
+        demandReads: 0,
         anchorBlock: 0,
         createdAt: performance.now(),
         lastPeerHaveAt: 0,
@@ -1285,6 +1286,9 @@ export function createDirectSwarmManager({
     if (closed) return;
 
     const active = activeFileId ? entries.get(activeFileId) : null;
+    // A completed piece schedules the pump before the reader can request the next
+    // one. Reserve the link for the full demuxer range, including its middle pieces.
+    if (active?.demandReads) return;
     if (active && !active.isOrigin && !active.cacheHandle?.complete) {
       pumpEntry(active, 1);
     }
@@ -1314,6 +1318,7 @@ export function createDirectSwarmManager({
     if (entry.reader) return entry.reader;
     const reader = {
       fileId,
+      peerPieceBytes: pieceSize,
       get size() {
         return entry.size;
       },
@@ -1363,17 +1368,22 @@ export function createDirectSwarmManager({
 
         const parts = [];
         let bytesRead = 0;
-        for (let b = firstBlock; b <= lastBlock; b++) {
-          const blockData = await readDemandBlock(entry, b);
-          const bStart = b * pieceSize;
-          const relStart = Math.max(0, clampedStart - bStart);
-          const relEnd = Math.min(blockData.byteLength, clampedEnd - bStart);
-          if (relEnd > relStart) {
-            parts.push(blockData.subarray(relStart, relEnd));
-            bytesRead += relEnd - relStart;
+        entry.demandReads++;
+        try {
+          for (let b = firstBlock; b <= lastBlock; b++) {
+            const blockData = await readDemandBlock(entry, b);
+            const bStart = b * pieceSize;
+            const relStart = Math.max(0, clampedStart - bStart);
+            const relEnd = Math.min(blockData.byteLength, clampedEnd - bStart);
+            if (relEnd > relStart) {
+              parts.push(blockData.subarray(relStart, relEnd));
+              bytesRead += relEnd - relStart;
+            }
           }
+        } finally {
+          entry.demandReads--;
+          schedulePump();
         }
-        schedulePump();
         if (parts.length === 1) return parts[0].slice();
         const out = new Uint8Array(bytesRead);
         let offset = 0;

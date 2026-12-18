@@ -1070,6 +1070,7 @@ export class UbuPlayer {
         audioGen: this.audioGen,
         subGen: this.subGen,
         fileSize: probed.fileSize,
+        peerPieceBytes: this.reader.peerPieceBytes,
         initialBytes: initialBytes ? initialBytes.buffer : null,
         duration: Number.isFinite(this._duration) ? this._duration : 0,
         audioMode: this.audioMode,
@@ -1471,6 +1472,7 @@ export class UbuPlayer {
       {
         type: claimed ? 'activate' : 'init',
         ...(claimed ? {} : { fileSize, initialBytes: initialBytes.buffer }),
+        peerPieceBytes: this.reader.peerPieceBytes,
         seekGen: this.seekGen,
         audioGen: this.audioGen,
         subGen: this.subGen,

@@ -1091,6 +1091,41 @@ test('direct swarm integrity: room-scoped SHA-256 and ECDSA hash pages reject ta
   assert.equal(decodeBitfield(b64, 24), null);
 });
 
+test('a peer seek gets every requested piece before speculative transfer resumes', async t => {
+  const payload = new Uint8Array(24 * SWARM_PIECE_BYTES);
+  for (let i = 0; i < 24; i++) payload[i * SWARM_PIECE_BYTES] = i;
+  const signer = await createOriginSigner();
+  const hasher = createProgressiveOriginHasher({ file: new Blob([payload]), shareId: 'movie', signer });
+  const manager = createDirectSwarmManager({ cache: createDirectCache({ diskStore: null }) });
+  t.after(() => manager.close());
+  const reader = manager.registerShare({
+    fileId: 'film',
+    shareId: 'movie',
+    originPeerId: 'host',
+    originKey: signer.originKey,
+    originOnline: true,
+    size: payload.byteLength,
+  });
+  const requests = [];
+  manager.attachPeer('host', {
+    isOpen: true,
+    getHashPage: (_, page) => hasher.getHashPage(page),
+    getRange: async (_, start, end) => {
+      requests.push(start / SWARM_PIECE_BYTES);
+      return payload.slice(start, end);
+    },
+  });
+  await reader.probe();
+  requests.length = 0;
+  manager.setActiveFile('film');
+  const start = 12 * SWARM_PIECE_BYTES;
+  const end = 16 * SWARM_PIECE_BYTES;
+  assert.deepEqual(await reader.read(start, end), payload.subarray(start, end));
+  assert.deepEqual(requests.slice(0, 4), [12, 13, 14, 15]);
+  await new Promise(setImmediate);
+  assert.ok(requests.includes(16), 'the pump resumes once the range is complete');
+});
+
 test('direct swarm reduces origin upload across 4 peers, survives origin departure, rejects corrupt peers, and honors consent and eviction', async () => {
   // In-memory bidirectional DataChannel pair driving real createDirectPeer({ role: 'peer' }) instances.
   const validSdp =
@@ -3455,7 +3490,7 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
   // First load: the room's sync seek lands while the engine boots and the file is probed.
   const player = new UbuPlayer(
     null,
-    { reader: reader() },
+    { reader: { ...reader(), peerPieceBytes: SWARM_PIECE_BYTES } },
     () => 0,
     () => {},
     {},
@@ -3468,6 +3503,7 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
   assert.equal(posted.filter(m => m.type === 'seek').length, 0, 'no seek reaches a worker without a source');
   assert.equal(init.seekGen, player.seekGen, 'worker starts on the generation the player waits for');
   assert.equal(init.startTime, 42);
+  assert.equal(init.peerPieceBytes, SWARM_PIECE_BYTES);
 
   // In-place swap: a seek during the new file's probe must not go to the old source.
   posted.length = 0;
@@ -3489,6 +3525,7 @@ test('UbuPlayer seeks made before the worker has a source start there, on the ge
   assert.equal(posted.filter(m => m.type === 'seek').length, 0, 'the old source is not seeked');
   assert.equal(next.seekGen, player.seekGen);
   assert.equal(next.startTime, 7);
+  assert.equal(next.peerPieceBytes, undefined, 'the next reader chooses its own block size');
   player.destroy();
 });
 

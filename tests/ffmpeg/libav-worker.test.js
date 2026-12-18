@@ -1223,6 +1223,49 @@ function describeWasmSuite() {
         readsAtSeekFrame - readsAtSeek <= 7,
         `${readsAtSeekFrame - readsAtSeek} reads before the seek's first frame`,
       );
+      await eng.cleanup();
+
+      await t.test('a peer seek reads in verified pieces and brings audio along with the first picture', async t => {
+        const piece = 256 * 1024;
+        const reads = [];
+        let playing = false;
+        let firstFrame, firstAudio, seekAt;
+        await new Promise((resolve, reject) => {
+          const worker = createWorkerEngine(msg => {
+            if (msg.type === 'read') {
+              if (playing && seekAt === undefined) {
+                seekAt = reads.length;
+                queueMicrotask(() => worker.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 }));
+              }
+              reads.push({ start: msg.start, size: msg.end - msg.start });
+              const bytes = new Uint8Array(buf.subarray(msg.start, msg.end));
+              setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }));
+            } else if (msg.type === 'framePresented') {
+              if (msg.seekGen === 1) playing = true;
+              if (msg.seekGen === 2 && msg.mediaTime >= 99.9) firstFrame ??= reads.length;
+            } else if (msg.type === 'audioPcm' && msg.seekGen === 2 && msg.samples && msg.bufferedUntil >= 100.15) {
+              firstAudio ??= reads.length;
+            } else if (msg.type === 'error') reject(new Error(msg.message));
+            if (firstFrame && firstAudio) resolve();
+          }, createMockWebCodecs());
+          t.after(() => worker.cleanup());
+          worker.onMessage({
+            type: 'init',
+            fileSize: buf.length,
+            aheadSeconds: 600,
+            canvas: {},
+            seekGen: 1,
+            peerPieceBytes: piece,
+            initialBytes: new Uint8Array(buf.subarray(0, 4 * piece)),
+          });
+        });
+        assert.ok(
+          reads.every(r => r.start >= 4 * piece && r.size <= piece),
+          'reuse probe and bound in-flight work',
+        );
+        assert.ok(reads[seekAt + 1].start > buf.length / 2, 'the queued seek takes precedence over old read-ahead');
+        assert.ok(Math.max(firstFrame, firstAudio) - seekAt <= 8, 'picture and 150ms of sound within 2 MiB');
+      });
     },
   );
 }

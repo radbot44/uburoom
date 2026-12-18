@@ -39,7 +39,9 @@ export {
  *   Dolby Vision Profile 5/7/8 support.
  */
 
-const BLOCK_SIZE = 1024 * 1024;
+const DEFAULT_BLOCK_SIZE = 1024 * 1024;
+// Give the peer reader and the seek queue a turn between short demux batches.
+const PEER_STEP_BYTES = 64 * 1024;
 const DEFAULT_MAX_CACHED_BLOCKS = 32;
 const DEFAULT_HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const OUT_SAMPLE_RATE = 48000;
@@ -348,6 +350,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let closed = false;
   let held = false;
   let fileSize = 0;
+  let blockSize = DEFAULT_BLOCK_SIZE;
   let duration = 0;
   let formatOriginSec = 0;
   let nextReadId = 1;
@@ -521,8 +524,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     if (closed) return Promise.reject(new Error('Worker closed'));
     if (pendingSwitches > 0) return Promise.reject(new Error('Source changed'));
     if (inflightBlocks.has(blockIndex)) return inflightBlocks.get(blockIndex);
-    const start = blockIndex * BLOCK_SIZE;
-    const end = Math.min(fileSize, start + BLOCK_SIZE);
+    const start = blockIndex * blockSize;
+    const end = Math.min(fileSize, start + blockSize);
     if (start >= fileSize) return Promise.resolve(new Uint8Array(0));
     const id = nextReadId++;
     const req = new Promise((resolve, reject) => {
@@ -544,8 +547,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   async function readBytes(pos, len) {
     if (pos >= fileSize) return new Uint8Array(0);
     const wantEnd = Math.min(fileSize, pos + Math.max(len, 65536));
-    const firstBlock = Math.floor(pos / BLOCK_SIZE);
-    const blockOffset = pos - firstBlock * BLOCK_SIZE;
+    const firstBlock = Math.floor(pos / blockSize);
+    const blockOffset = pos - firstBlock * blockSize;
     let block = blockCache.get(firstBlock);
     if (block) {
       blockCache.delete(firstBlock);
@@ -554,7 +557,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       block = await requestBlock(firstBlock);
     }
     const availableInBlock = block.subarray(blockOffset);
-    if (availableInBlock.length >= wantEnd - pos || firstBlock * BLOCK_SIZE + block.length >= fileSize) {
+    if (availableInBlock.length >= wantEnd - pos || firstBlock * blockSize + block.length >= fileSize) {
       return availableInBlock;
     }
     const secondBlock = blockCache.get(firstBlock + 1) || (await requestBlock(firstBlock + 1));
@@ -1305,12 +1308,19 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     packetInspectMode = Boolean(msg.packetInspectMode);
     if (msg.canvas) offscreenCanvas = msg.canvas;
 
+    // A peer verifies pieces independently. Waiting for a whole MiB before
+    // returning to libav held up seeks even when their target was cached.
+    blockSize =
+      Number.isInteger(msg.peerPieceBytes) && msg.peerPieceBytes >= PEER_STEP_BYTES
+        ? Math.min(msg.peerPieceBytes, DEFAULT_BLOCK_SIZE)
+        : DEFAULT_BLOCK_SIZE;
     blockCache.clear();
     if (msg.initialBytes) {
       const initView = msg.initialBytes instanceof Uint8Array ? msg.initialBytes : new Uint8Array(msg.initialBytes);
-      const expectedBlock0 = Math.min(fileSize, BLOCK_SIZE);
-      if (expectedBlock0 > 0 && initView.byteLength >= expectedBlock0) {
-        cacheBlock(0, initView.byteLength === expectedBlock0 ? initView : initView.subarray(0, expectedBlock0));
+      for (let start = 0; start < Math.min(fileSize, DEFAULT_BLOCK_SIZE); start += blockSize) {
+        const end = Math.min(start + blockSize, fileSize);
+        if (end > initView.byteLength) break;
+        cacheBlock(start / blockSize, initView.subarray(start, end));
       }
     }
 
@@ -1616,7 +1626,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     const curSeekGen = seekGen;
     vStepMinChunk = Infinity;
     vStepMaxChunk = -1;
-    const [readRes, packetsByStream] = await libav.ff_read_frame_multi(vFmtCtx, vReadPkt, { limit: 524288 });
+    const limit = blockSize < DEFAULT_BLOCK_SIZE ? PEER_STEP_BYTES : 524288;
+    const [readRes, packetsByStream] = await libav.ff_read_frame_multi(vFmtCtx, vReadPkt, { limit });
     if (closed || curSeekGen !== seekGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
     const pkts = packetsByStream[vStream.index] || [];
@@ -1758,14 +1769,23 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
     const curSeekGen = seekGen;
     const curAudioGen = audioGen;
-    // Until the rate is measured, read one full step: tiny steps before that stalled the audio
-    // demuxer at startup (file A over a throttled link: playback started at 2.5 s instead of 0.5 s).
+    // The limit counts only selected audio packets. A few KiB of low bitrate
+    // audio may already span a whole peer piece of interleaved video.
+    const peer = blockSize < DEFAULT_BLOCK_SIZE;
+    const stepSecondsTarget =
+      peer && duration > 0 ? Math.min(AUDIO_STEP_SECONDS, (blockSize * duration) / fileSize) : AUDIO_STEP_SECONDS;
     const stepBytes = audioBytesPerSec
       ? Math.round(
-          Math.min(MAX_AUDIO_STEP_BYTES, Math.max(MIN_AUDIO_STEP_BYTES, audioBytesPerSec * AUDIO_STEP_SECONDS)),
+          Math.min(
+            MAX_AUDIO_STEP_BYTES,
+            Math.max(peer ? 1024 : MIN_AUDIO_STEP_BYTES, audioBytesPerSec * stepSecondsTarget),
+          ),
         )
-      : MAX_AUDIO_STEP_BYTES;
+      : peer
+        ? 4096
+        : MAX_AUDIO_STEP_BYTES;
     const demuxedBefore = audioDemuxUntil;
+    const trimming = peer && audioTrimBeforeSample !== null;
     const [readRes, packetsByStream] = await libav.ff_read_frame_multi(aFmtCtx, aReadPkt, { limit: stepBytes });
     if (closed || curSeekGen !== seekGen || curAudioGen !== audioGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
@@ -1954,7 +1974,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     }
 
     const stepSeconds = audioDemuxUntil - demuxedBefore;
-    if (stepSeconds > 0.05 && stepPacketBytes > 0) {
+    // Preroll packets would inflate the estimate: their bytes are counted but
+    // only the suffix after the seek contributes to the buffered duration.
+    if (!trimming && stepSeconds > 0.05 && stepPacketBytes > 0) {
       const rate = stepPacketBytes / stepSeconds;
       audioBytesPerSec = audioBytesPerSec ? audioBytesPerSec * 0.7 + rate * 0.3 : rate;
     }
@@ -2065,8 +2087,10 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       try {
         while (!closed && !held) {
           const moreVideo = await pumpVideoStep();
-          const moreAudio = await pumpAudioStep();
-          const moreSub = await pumpSubtitleStep();
+          // A peer read is paced by the sender. If a seek arrived, do not
+          // start another stream's read at the obsolete position.
+          const moreAudio = !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpAudioStep());
+          const moreSub = !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpSubtitleStep());
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;
           // A seek, track switch or source change is waiting: let it run, then resume reading. Without
