@@ -5,7 +5,7 @@ const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const YAML = require('yaml');
-const { parseConfig, normalizeConfig } = require('./config');
+const { parseConfigDocument, parseConfig, normalizeConfig } = require('./config');
 const { initializeSchema } = require('./storage');
 const { lockFile, migrationPlan, runMigrations } = require('./database');
 const { credentialVault, authenticateDatabaseEnvelopes } = require('./accounts');
@@ -156,8 +156,8 @@ function integrity(db) {
 function planUpdate(configFile) {
   if (!fs.lstatSync(configFile).isFile()) throw new Error('The update requires a regular config file');
   const original = fs.readFileSync(configFile, 'utf8');
-  // Only the migrated file is checked: this version doesn't know the settings it replaces.
-  const doc = YAML.parseDocument(original);
+  // Validate setting names only after migration. The original may still use legacy names.
+  const doc = parseConfigDocument(original);
   const notes = [];
   let changed = false;
   for (const migrate of configMigrations) if (migrate(doc, notes)) changed = true;

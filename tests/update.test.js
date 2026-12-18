@@ -164,6 +164,29 @@ test('an update removes the trusted tier, moves what named it to admins and says
   assert.deepEqual(again.notes, []);
 });
 
+test('config migration preserves quoted and numeric-looking Discord server keys through prepare and replan', async t => {
+  const fixture = await populated(t, 6771);
+  const guilds = ['123456789012345678', '123456789012345679'];
+  fs.appendFileSync(
+    fixture.file,
+    '  single_room: false\ndiscord:\n  guild_defaults:\n' +
+      `    ${guilds[0]}: {external_events: true, text_channels: ['223456789012345678']}\n` +
+      `    '${guilds[1]}': {external_events: false, text_channels: ['223456789012345679']}\n`,
+  );
+  const plan = planUpdate(fixture.file);
+  assert.notEqual(plan.updated, plan.original);
+  assert.deepEqual(Object.keys(plan.config.discordGuildDefaults), guilds);
+  prepareUpdate(fixture.file, updateBuild());
+  const saved = loadConfig(fixture.file, []);
+  assert.equal(saved.defaultRoom, false);
+  assert.deepEqual(saved.discordGuildDefaults, plan.config.discordGuildDefaults);
+  const again = planUpdate(fixture.file);
+  assert.equal(again.updated, plan.updated);
+  assert.equal(again.updated, again.original);
+  assert.deepEqual(again.config.discordGuildDefaults, saved.discordGuildDefaults);
+  verifyState(fixture, 23);
+});
+
 test('an update removes discord.share_channel_id and names a channel no destination lists', async t => {
   const fixture = await populated(t, 6771);
   const yaml = fs.readFileSync(fixture.file, 'utf8');

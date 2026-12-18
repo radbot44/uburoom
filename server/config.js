@@ -111,7 +111,9 @@ function configPath(args = process.argv.slice(2)) {
   return path.resolve(selected || path.join(ROOT, 'config.yaml'));
 }
 
-function parseConfig(source) {
+// Updates edit the document directly. Use the same key handling there so even
+// unquoted Discord server IDs keep all their digits when we write it back.
+function parseConfigDocument(source) {
   const doc = YAML.parseDocument(String(source || '').replace(/^\uFEFF/, ''), {
     prettyErrors: false,
     uniqueKeys: true,
@@ -121,6 +123,11 @@ function parseConfig(source) {
   const problem = doc.errors[0] || doc.warnings[0];
   // Parser messages can contain tokens/source text. Never echo them or the file.
   if (problem) throw new Error('Invalid config.yaml YAML (' + problem.code + '); check syntax and duplicate keys');
+  return doc;
+}
+
+function parseConfig(source) {
+  const doc = parseConfigDocument(source);
   let value;
   try {
     value = doc.toJS({ maxAliasCount: 0 });
@@ -662,4 +669,4 @@ function loadConfig(file = configPath(), args = process.argv.slice(2)) {
   return config;
 }
 
-module.exports = { ROOT, configPath, parseConfig, normalizeConfig, loadConfig, applyLoggingFlags };
+module.exports = { ROOT, configPath, parseConfigDocument, parseConfig, normalizeConfig, loadConfig, applyLoggingFlags };
