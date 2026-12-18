@@ -835,10 +835,11 @@ function watchSockets({
         // a second. Do not tear down the Plex session and revoke its HLS grant
         // before the same viewer has an opportunity to reattach. The viewer's
         // 10-second presence deadline still expires a truly disconnected viewer.
-        // Graceful tab exits and protocol/authorization closures retain the
-        // prior immediate-cleanup behavior.
+        // A service restart (1012) or the player's heartbeat timeout (4000)
+        // can send a close frame even though the tab is about to reconnect.
+        // Graceful exits and protocol/authorization closures still leave now.
         const unexpected =
-          (code === 1005 || code === 1006) &&
+          (code === 1005 || code === 1006 || code === 1012 || code === 4000) &&
           client.terminationCause !== 'server-shutdown' &&
           client.terminationCause !== 'backpressure';
         for (const [roomId, viewerId] of attached) {

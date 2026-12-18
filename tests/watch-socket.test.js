@@ -244,9 +244,28 @@ test(
     assert.equal(after.observationEpoch, before.observationEpoch, 'observation context remains stable');
     assert.notEqual(viewer.watchSocket, oldSocket, 'replacement server socket now owns viewer');
     assert.equal(viewer.watchSocket.readyState, 1);
-    const lostAgain = once(replacement.ws, 'close'),
+    // A heartbeat timeout and an intermediary restarting can send a close
+    // frame even though this tab intends to resume the same stream.
+    let current = replacement;
+    for (const [code, reason] of [
+      [4000, 'Server heartbeat timed out'],
+      [1012, 'Service restart'],
+    ]) {
+      const closed = once(viewer.watchSocket, 'close');
+      current.ws.close(code, reason);
+      assert.equal((await closed)[0], code);
+      assert.ok(room.viewers.get(viewerId) === viewer, reason + ' preserves the viewer');
+      const resumed = await f.connect(identity);
+      t.after(() => resumed.ws.terminate());
+      const joined = (await resumed.call(route + '?viewer=' + viewerId)).value;
+      assert.equal(viewer.media, media);
+      assert.equal(joined.streamVersion, before.streamVersion);
+      assert.equal(joined.mediaUrl, before.mediaUrl);
+      current = resumed;
+    }
+    const lostAgain = once(current.ws, 'close'),
       serverLostAgain = once(viewer.watchSocket, 'close');
-    replacement.ws.terminate();
+    current.ws.terminate();
     await Promise.all([lostAgain, serverLostAgain]);
     assert.equal(room.viewers.get(viewerId), viewer);
     viewer.at = Date.now() - 11000;
