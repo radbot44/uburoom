@@ -345,11 +345,32 @@ function measurePicture(rows, from, to) {
   };
 }
 
-function measureAudio({ blocks, tones }, picture, from, to) {
+function measureAudio({ blocks, tones }, picture, from, to, recordingEnd) {
   const paused = picture.filter(row => row.paused).map(row => row.t);
   const isPaused = t => paused.some(at => Math.abs(at - t) < 25);
   let audibleUntil = from;
-  let silenceMs = 0;
+  let coveredUntil = from;
+  const audio = { silenceMs: 0, audioGapMs: 0 };
+  let missingAudio = false;
+  // Any audible context covers a simultaneous quiet block. A gap in all
+  // contexts ends a measured silence and cannot prove what the viewer heard.
+  function measureUntil(next) {
+    const end = Math.min(coveredUntil, next);
+    const quiet = Math.round(end - audibleUntil);
+    if (quiet > audio.silenceMs && !isPaused((audibleUntil + end) / 2)) {
+      audio.silenceMs = quiet;
+      audio.silenceStartMs = Math.round(audibleUntil - from);
+    }
+    const gap = next - end;
+    if (gap < 0.001 || isPaused((next + end) / 2)) return;
+    if (Math.round(gap) > audio.audioGapMs) {
+      audio.audioGapMs = Math.round(gap);
+      audio.audioGapStartMs = Math.round(end - from);
+    }
+    // One final worklet batch may still be in flight. If that batch could
+    // account for a previously failing quiet tail, leave the run inconclusive.
+    if (next < recordingEnd || gap > 25 || (next - audibleUntil > 25 && quiet <= BAR.silenceMs)) missingAudio = true;
+  }
   let clicks = 0;
   let rateClicks = 0;
   let lastClick = -Infinity;
@@ -366,12 +387,14 @@ function measureAudio({ blocks, tones }, picture, from, to) {
       }
       lastClick = block.t;
     }
-    if (block.level < 0.01) continue;
-    if (block.t > audibleUntil && !isPaused((audibleUntil + block.t) / 2))
-      silenceMs = Math.max(silenceMs, block.t - audibleUntil);
-    audibleUntil = Math.max(audibleUntil, block.t + block.ms);
+    const audible = block.level >= 0.01;
+    if (audible || block.t - coveredUntil >= 0.001) {
+      if (block.t > audibleUntil) measureUntil(block.t);
+      audibleUntil = Math.max(audibleUntil, audible ? block.t + block.ms : block.t);
+    }
+    coveredUntil = Math.max(coveredUntil, block.t + block.ms);
   }
-  if (to - audibleUntil > 25 && !isPaused((audibleUntil + to) / 2)) silenceMs = Math.max(silenceMs, to - audibleUntil);
+  measureUntil(to);
 
   const frames = picture.filter(row => row.t >= from && row.t < to && row.frame >= 0 && !row.held && !row.paused);
   const offsets = [];
@@ -393,7 +416,7 @@ function measureAudio({ blocks, tones }, picture, from, to) {
     const audible = (tone.sweep - SWEEP.from) / SWEEP.perSecond;
     offsets.push({ t: tone.t, value: wrap(audible - frame.frame / FPS) * 1000 });
   }
-  return { silenceMs, clicks, rateClicks, offsets, languages };
+  return { audio, missingAudio, clicks, rateClicks, offsets, languages };
 }
 
 /**
@@ -406,7 +429,7 @@ function analyseSwitch(run, expected = {}) {
   const timeline = audioTimeline(run.audio);
   const measure = (from, to) => {
     const seen = measurePicture(picture, from, to);
-    const heard = measureAudio(timeline, picture, from, to);
+    const heard = measureAudio(timeline, picture, from, to, end);
     return { ...seen, ...heard };
   };
   // Leave out the first moments of a recording, while the worklet's clock mapping settles.
@@ -428,7 +451,7 @@ function analyseSwitch(run, expected = {}) {
   const metrics = {
     freezeMs: Math.round(after.freezeMs),
     gapTiming: after.gapTiming,
-    silenceMs: Math.round(after.silenceMs),
+    ...after.audio,
     blackMs: Math.round(after.blackMs),
     heldMs: Math.round(after.heldMs),
     unreadableMs: Math.round(after.unreadableMs),
@@ -445,12 +468,17 @@ function analyseSwitch(run, expected = {}) {
     streamChangedMs: changed ? Math.round(changed.t - mark) : null,
     endPaused,
     endPlaying:
-      endObserved && !endPaused && tail.moving.length >= MIN_CODES && tail.freezeMs < 1000 && tail.silenceMs < 1000,
+      endObserved &&
+      !endPaused &&
+      !tail.missingAudio &&
+      tail.moving.length >= MIN_CODES &&
+      tail.freezeMs < 1000 &&
+      tail.audio.silenceMs < 1000,
   };
   const control = {
     freezeMs: Math.round(before.freezeMs),
     gapTiming: before.gapTiming,
-    silenceMs: Math.round(before.silenceMs),
+    ...before.audio,
     blackMs: Math.round(before.blackMs),
     clicks: before.clicks,
     rateClicks: before.rateClicks,
@@ -460,6 +488,8 @@ function analyseSwitch(run, expected = {}) {
   const invalid = [];
   if (!initial || mark - initial.t > BAR.freezeMs) invalid.push('missing picture samples before the switch');
   if (!endObserved) invalid.push('missing picture samples at the end');
+  if (before.missingAudio) invalid.push('missing audio samples before the switch');
+  if (after.missingAudio) invalid.push('missing audio samples after the switch');
   if (control.frames < MIN_CODES) invalid.push('picture code unreadable before the switch');
   if (!expected.pauses && metrics.tailFrames < MIN_CODES) invalid.push('too few moving frames at the end');
   if (expected.avShift !== false) {
@@ -480,7 +510,7 @@ function analyseSwitch(run, expected = {}) {
     failed.push('avShiftMs');
   if (expected.language && metrics.language !== expected.language) failed.push('language');
   if (!expected.pauses && metrics.pausedMs > BAR.freezeMs) failed.push('roomPaused');
-  if (endObserved && (expected.pauses ? !metrics.endPaused : !metrics.endPlaying))
+  if (endObserved && (expected.pauses ? !metrics.endPaused : !tail.missingAudio && !metrics.endPlaying))
     failed.push(expected.pauses ? 'pause' : 'stranded');
   return { metrics, control, invalid, failed };
 }

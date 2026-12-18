@@ -801,6 +801,44 @@ test('the switching meter needs moving pictures and paired audio codes on both s
   assert.deepEqual(analyse({ audio: wrong }).failed, ['language']);
 });
 
+test('the switching meter separates observed quiet from missing audio blocks', () => {
+  const { analyseSwitch, FPS } = require('../scripts/lib/switch-meter');
+  const picture = Array.from({ length: 4 * FPS }, (_, frame) => ({ t: (frame * 1000) / FPS, frame }));
+  const blocks = Array.from({ length: 1000 }, (_, i) => [i / 250, 0.1, 0]);
+  const measure = (...tracks) => {
+    const audio = tracks.map((blocks, id) => ({ id, at: blocks.at(-1)[0] * 1000, seconds: 0.004, blocks, tones: [] }));
+    return analyseSwitch({ mark: 2000, end: 4000, picture, audio }, { avShift: false });
+  };
+  const missing = measure(blocks.slice(0, -21));
+  assert.deepEqual(missing.invalid, ['missing audio samples after the switch']);
+  assert.equal(missing.metrics.silenceMs, 0);
+  assert.equal(missing.metrics.audioGapMs, 84);
+  assert.equal(missing.metrics.audioGapStartMs, 1916);
+  assert.equal(missing.metrics.endPlaying, false);
+
+  const quiet = blocks.map(([t, level]) => [t, t >= 3.976 ? 0 : level, 0]);
+  const observed = measure(quiet);
+  assert.deepEqual(observed.failed, ['silenceMs']);
+  assert.deepEqual(observed.invalid, []);
+  assert.equal(observed.metrics.silenceMs, 24);
+  assert.equal(observed.metrics.silenceStartMs, 1976);
+  assert.deepEqual(measure(quiet, blocks).failed, [], 'another context is audible throughout');
+  assert.deepEqual(measure(blocks.slice(0, -6)).invalid, [], 'one pending worklet batch is normal');
+  const partial = measure(blocks.slice(0, -4).map(([t, level]) => [t, t >= 3.968 ? 0 : level, 0]));
+  assert.equal(partial.metrics.silenceMs, 16);
+  assert.equal(partial.metrics.audioGapMs, 16);
+  assert.deepEqual(partial.invalid, ['missing audio samples after the switch']);
+
+  const interrupted = measure(blocks.filter(([t]) => t < 2.5 || t >= 2.54));
+  assert.deepEqual(interrupted.invalid, ['missing audio samples after the switch']);
+  assert.equal(interrupted.metrics.audioGapMs, 40);
+  assert.deepEqual(measure(blocks.filter(([t]) => t < 1.984 || t >= 2)).invalid, [
+    'missing audio samples before the switch',
+  ]);
+  picture.push({ t: 3980, frame: 95, paused: true });
+  assert.equal(measure(quiet).metrics.silenceMs, 0, 'intentional pauses remain excluded');
+});
+
 test('the switching meter dates the first picture gap from the first showing of the current frame', () => {
   const { analyseSwitch, FPS } = require('../scripts/lib/switch-meter');
   const measure = picture => analyseSwitch({ mark: 1980, end: 4000, picture, audio: [] });
