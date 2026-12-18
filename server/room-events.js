@@ -437,7 +437,7 @@ class RoomEvents {
         queueRevision: record.queueRevision,
         items: shown.items,
         total: page.total + (summary.current ? 1 : 0),
-        runtime: Math.round(lineup.reduce((sum, item) => sum + (item.duration || 0), 0) / 60),
+        runtime: Math.round(repositories(this.db).queue.lineupSeconds(id) / 60),
         mystery: shown.mystery,
       },
       mystery: { active: mystery.active(record, night), room: record.mystery, hidden },

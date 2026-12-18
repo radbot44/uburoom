@@ -116,6 +116,9 @@ class QueueRepo {
     this.statements.pagePending = db.prepare(
       "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'pending' ORDER BY rank ASC LIMIT ? OFFSET ?",
     );
+    this.statements.lineupSeconds = db.prepare(
+      "SELECT COALESCE(SUM(duration), 0) AS seconds FROM watch_queue_entries WHERE roomId = ? AND state IN ('current', 'pending')",
+    );
     // Apply the same visibility rule before both counting and paging. Keep the ordinary
     // count index-only for room snapshots that do not need to inspect revealedAt.
     const history = "FROM watch_queue_entries WHERE roomId = ? AND state = 'history'";
@@ -260,6 +263,9 @@ class QueueRepo {
   }
   pagePending(...values) {
     return this.statements.pagePending.all(...values);
+  }
+  lineupSeconds(roomId) {
+    return this.statements.lineupSeconds.get(roomId).seconds;
   }
   pageHistory(roomId, limit, offset, revealedOnly = false) {
     const query = revealedOnly ? this.statements.pageRevealedHistory : this.statements.pageHistory;

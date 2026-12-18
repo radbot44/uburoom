@@ -10,13 +10,13 @@ const { watchOperations } = require('../server/watch-operations');
 const { wireRooms } = require('./helpers/live-room');
 
 // A live room with a host and an ordinary viewer, on a clock the test moves.
-async function fixture(t) {
+async function fixture(t, roomLimits) {
   let now = 1000000;
   const clock = { now: () => now, advance: ms => (now += ms) };
   const registry = new Accounts(undefined, credentialVault());
   const hostId = registry.resolve('discord', '111111111111111111', 'Host').id;
   const viewerId = registry.resolve('discord', '222222222222222222', 'Viewer').id;
-  const hub = new Hub({ ownerId: '111111111111111111' });
+  const hub = new Hub({ ownerId: '111111111111111111', roomLimits });
   hub.clock = clock;
   hub.access = { isMember: () => true, refresh: async () => true };
   const catalog = new Map([
@@ -300,7 +300,7 @@ test('a night’s Mystery applies to the live room opened for it, and only its o
 });
 
 test('a closed room’s lounge shows a Mystery night’s lineup as one summary to non-curators', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { maxQueue: 100 });
   const events = f.watch.events;
   for (const id of ['101', '103'])
     assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id } })).status, 'applied');
@@ -336,6 +336,27 @@ test('a closed room’s lounge shows a Mystery night’s lineup as one summary t
   assert.equal(host.lineup.items.length, 2);
   assert.equal(host.lineup.mystery, null);
   assert.equal(host.nights[0].mystery, true);
+
+  // The lounge displays the current title and at most 50 upcoming titles.
+  // Count every duration before rounding the full runtime to minutes.
+  await f.watch.roomState.queue.addBulk(
+    f.roomId,
+    f.host.userId,
+    Array.from({ length: 71 }, (_, i) => ({
+      serverId: 'fixture-plex',
+      mediaId: String(200 + i),
+      type: 'movie',
+      title: 'Video ' + i,
+      duration: 61,
+    })),
+  );
+  const full = events.staged(f.roomId, f.host).lineup;
+  assert.equal(full.items.length, 51);
+  assert.equal(full.total, 73);
+  assert.equal(full.runtime, 222);
+  const hidden = events.staged(f.roomId, f.viewer).lineup;
+  assert.deepEqual(hidden.items, []);
+  assert.deepEqual(hidden.mystery, { count: 73, runtime: full.runtime });
 });
 
 test('a new room’s draft saves its hosts and guests with the night, and a show seeds its episodes', async t => {
