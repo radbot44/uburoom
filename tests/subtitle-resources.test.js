@@ -1300,3 +1300,65 @@ test('SubtitleResourceManager rotates upstream av1.input source on subscriber di
     await pipeline.close();
   }
 });
+
+test('dense PGS prefetch preserves current coverage and hands off without a retry loop', async t => {
+  const { uburoomSubtitleWindows } = require('../web/watch-subtitles');
+  // A display set and repeated palette updates. Either input fits the four
+  // replay copies, but the two windows together do not.
+  const dense = seconds => {
+    const palette = Buffer.alloc(13 + 1282);
+    palette.write('PG');
+    palette.writeUInt32BE((seconds + 1) * 90000, 2);
+    palette[10] = 0x14;
+    palette.writeUInt16BE(1282, 11);
+    return Buffer.concat([pgsAt(seconds), ...Array(1800).fill(palette)]);
+  };
+  // The first window shows a cue from 54s until 58s. The next starts
+  // at 55s and cannot reconstruct that earlier composition by itself.
+  const first = dense(53),
+    next = dense(60);
+  const played = [],
+    errors = [],
+    requests = [];
+  t.mock.method(global, 'fetch', async url => {
+    const at = Number(new URL(url, 'http://fixture').searchParams.get('atMs'));
+    requests.push(at);
+    return at < 60000 ? windowResponse(first, 0, 60000) : windowResponse(next, 55000, 130000);
+  });
+  const scheduler = new uburoomSubtitleWindows(
+    {
+      append: bytes => {
+        const usage = scheduler.resourceUsage();
+        assert.ok(usage.totalBytes <= usage.limitBytes);
+        played.push(new DataView(bytes.buffer, bytes.byteOffset).getUint32(2) / 90000);
+      },
+    },
+    '/window',
+    () => {},
+    undefined,
+    error => errors.push(error.message),
+  );
+  t.after(() => scheduler.destroy());
+  const play = async seconds => {
+    scheduler.check(seconds);
+    await scheduler.fetching?.promise;
+    const usage = scheduler.resourceUsage();
+    assert.ok(usage.totalBytes <= usage.limitBytes);
+    assert.deepEqual(errors, []);
+    assert.ok(scheduler.synced(seconds), 'coverage at ' + seconds);
+  };
+  await play(0);
+  await play(40);
+  assert.equal(scheduler.synced(65), false, 'future coverage requires a completed replay');
+  assert.ok(scheduler.resourceUsage().totalBytes >= first.length + next.length);
+  for (const at of [42, 48, 52, 54.9, 55, 56, 10, 55.5]) await play(at);
+  assert.deepEqual(played, [54], 'the active cue survives the overlap and a rewind');
+  for (const at of [59, 60.1, 65]) await play(at);
+  assert.deepEqual(requests, [0, 70000]);
+  assert.deepEqual(played, [54, 61]);
+  await play(10);
+  assert.deepEqual(played, [54, 61, 54]);
+  await play(40);
+  scheduler.destroy();
+  assert.equal(scheduler.resourceUsage().retainedBytes, 0);
+});

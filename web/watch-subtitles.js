@@ -101,6 +101,7 @@ class uburoomSubtitleWindows {
     this.onError = onError;
     this.intervals = [];
     this.items = [];
+    this.staged = null;
     this.fetching = null;
     this.disposed = false;
     this.generation = 0;
@@ -115,7 +116,7 @@ class uburoomSubtitleWindows {
     this.requests = new Set();
   }
   resourceUsage() {
-    const retainedBytes = this.items.reduce((sum, item) => sum + item.data.length, 0);
+    const retainedBytes = this.items.reduce((sum, item) => sum + item.data.length, this.staged?.data.length || 0);
     const fetchingBytes = [...this.requests].reduce((sum, request) => sum + request.bytes, 0);
     return {
       retainedBytes,
@@ -156,8 +157,10 @@ class uburoomSubtitleWindows {
       this.fetching = null;
     }
     if (this.error?.terminal || this.failures >= 3 || performance.now() < this.retryAt) return;
+    // A cue that began before the overlap may only exist in the old parser.
+    // Keep it through the end of that coverage, including across a rewind.
     if (!this.isCovered(timeMs)) this.fetch(timeMs, true);
-    else if (!this.isCovered(timeMs, 20000)) this.fetch(timeMs + 30000, false);
+    else if (!this.staged && !this.isCovered(timeMs, 20000)) this.fetch(timeMs + 30000, false);
   }
   fetch(targetMs, priority = false) {
     if (this.disposed || this.signal?.aborted || this.isCovered(targetMs)) return;
@@ -170,7 +173,14 @@ class uburoomSubtitleWindows {
     const beforeMs = this.beforeMs || 15000;
     const startExpected = Math.max(0, targetMs - beforeMs),
       endExpected = targetMs + 60000;
-    const pending = { controller, startMs: startExpected, endMs: endExpected, bytes: 0 };
+    const staged = this.staged && this.staged.startMs <= targetMs && targetMs < this.staged.endMs ? this.staged : null;
+    const pending = {
+      controller,
+      startMs: staged?.startMs ?? startExpected,
+      endMs: staged?.endMs ?? endExpected,
+      bytes: staged?.data.length || 0,
+    };
+    this.staged = null;
     this.fetching = pending;
     this.requests.add(pending);
     // A deadline fails the current window. Only a seek, replacement or
@@ -178,7 +188,7 @@ class uburoomSubtitleWindows {
     const generation = ++this.generation,
       current = () =>
         !controller.signal.aborted && !this.signal?.aborted && !this.disposed && generation === this.generation;
-    if (priority && !this.isCovered(targetMs)) {
+    if (priority && !staged) {
       this.items = [];
       this.intervals = [];
       this.queue = this.queue
@@ -192,7 +202,7 @@ class uburoomSubtitleWindows {
     }
     const url = this.windowUrl + '?atMs=' + targetMs + '&beforeMs=' + beforeMs + '&afterMs=60000';
     pending.promise = (async () => {
-      try {
+      const readWindow = async () => {
         const response = await fetch(url, { signal });
         if (!response.ok) {
           const value = await response.json().catch(() => ({}));
@@ -248,11 +258,17 @@ class uburoomSubtitleWindows {
         }
         chunks.length = 0;
         pending.bytes = size;
+        return { startMs, endMs, cues: Number.isFinite(cues) ? cues : 0, data };
+      };
+      try {
+        const item = staged || (await readWindow());
+        if (!current()) return;
+        const { startMs, endMs } = item;
         this.queue = this.queue
           .catch(() => {})
           .then(async () => {
             if (!current()) return;
-            const items = [...this.items, { startMs, endMs, cues: Number.isFinite(cues) ? cues : 0, data }];
+            const items = [...this.items, item];
             const otherRequests = this.resourceUsage().fetchingBytes - pending.bytes;
             // Charge retained input, assembled replay, worker transfer, and the
             // parser's encoded copy together, rather than permitting 16MiB each.
@@ -262,6 +278,20 @@ class uburoomSubtitleWindows {
             ) {
               // Retain current coverage ahead of stale history or speculative work.
               let index = items.findIndex(i => i.endMs <= this.positionMs);
+              // No more history to evict. A dense prefetch that fits alone
+              // can replace the retained input now, then replace the parser
+              // once the current window ends. Charge both until the handoff.
+              if (
+                index < 0 &&
+                !priority &&
+                this.isCovered(this.positionMs) &&
+                4 * item.data.length <= PGS_MEMORY_LIMIT
+              ) {
+                this.items = [];
+                this.staged = item;
+                pending.bytes = 0;
+                return;
+              }
               if (index < 0) index = items.findIndex(i => i.startMs > this.positionMs);
               if (index < 0) index = 0;
               if (index === items.length - 1)
@@ -354,6 +384,7 @@ class uburoomSubtitleWindows {
     clearTimeout(this.retryTimer);
     this.fetching?.controller.abort();
     this.fetching = null;
+    this.staged = null;
     this.items = [];
     this.intervals = [];
   }
