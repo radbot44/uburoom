@@ -122,11 +122,11 @@ const CASES = [
     setup: plex,
     watchMs: 26000,
     act: async ({ viewer, faults }) => {
-      faults.failNewStreams = true;
+      faults.failReplacement('201', LOWER);
       await viewer.pickQuality(LOWER);
     },
     // The owner's rule: a failed switch stays on the old stream.
-    expect: { unchanged: true },
+    expect: { rollback: LOWER, language: 440 },
   },
 ];
 

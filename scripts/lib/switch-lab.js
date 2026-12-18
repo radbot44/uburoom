@@ -20,13 +20,17 @@ const MEDIA = '/__switch-media/';
 
 /** Faults a case can turn on while it runs. They act on the fake provider, never on uburoom. */
 function providerFaults(upstream) {
-  const faults = {};
-  const reset = () => {
-    for (const key of Object.keys(faults)) delete faults[key];
-    Object.assign(faults, { prepareDelayMs: 0, mediaDelayMs: 0, failPrepare: false, failNewStreams: false });
-    faults.sessions = new Set();
+  const targets = new Set();
+  const faults = {
+    prepareDelayMs: 0,
+    mediaDelayMs: 0,
+    failPrepare: false,
+    sessions: new Set(),
+    failReplacement(mediaId, quality) {
+      targets.clear();
+      faults.replacement = { mediaId, quality, segments503: 0 };
+    },
   };
-  reset();
   const fetcher = async (input, options) => {
     const url = new URL(input);
     if (/transcode\/universal\/decision|^\/library\/metadata\//.test(url.pathname)) {
@@ -38,15 +42,39 @@ function providerFaults(upstream) {
         await pause(delay);
       }
     }
-    if (/segment-\d+\.ts$/.test(url.pathname)) {
-      const session = url.searchParams.get('session');
-      if (faults.failNewStreams && !faults.sessions.has(session)) return new Response(null, { status: 503 });
-      if (!faults.failNewStreams) faults.sessions.add(session);
+    // A rollback can open a fresh session for the original quality. Only fail
+    // segments from playlists that requested the target title and rendition.
+    const session = url.searchParams.get('session');
+    const replacement = faults.replacement;
+    if (session && url.pathname.endsWith('/start.m3u8')) {
+      if (replacement && !faults.sessions.has(session)) {
+        const { bitrate, width, height } = qualityDefinition(replacement.quality);
+        if (
+          url.searchParams.get('path') === '/library/metadata/' + replacement.mediaId &&
+          url.searchParams.get('maxVideoBitrate') === String(bitrate) &&
+          url.searchParams.get('videoResolution') === width + 'x' + height
+        )
+          targets.add(session);
+      }
+      faults.sessions.add(session);
+    }
+    if (targets.has(session) && /segment-\d+\.ts$/.test(url.pathname)) {
+      replacement.segments503++;
+      return new Response(null, { status: 503 });
     }
     if (faults.mediaDelayMs && /segment-\d+\.ts$|\/file$/.test(url.pathname)) await pause(faults.mediaDelayMs);
     return upstream(input, options);
   };
   return { faults, fetcher };
+}
+
+function checkRollback(row, faults, quality) {
+  row.replacement = faults.replacement;
+  if (row.replacement?.quality !== quality || !row.replacement.segments503)
+    row.invalid.push('no segment 503 for the requested ' + quality + ' replacement');
+  for (const key of ['format', 'quality', 'audio'])
+    if (row.final[key] !== row.initial[key]) row.failed.push('changed-' + key);
+  if (row.final.switchPending || row.final.error || row.final.paused) row.failed.push('rollback');
 }
 
 /**
@@ -306,9 +334,13 @@ async function runCase(test, { browser, media, manifest, plexFetch }) {
     Object.assign(row, analyseSwitch(runs[0], expect));
     for (const key of ['format', 'quality', 'engine'])
       if (expect[key] !== undefined && row.final[key] !== expect[key]) row.failed.push('final-' + key);
-    if (expect.unchanged)
-      for (const key of ['format', 'quality', 'audio'])
-        if (row.final[key] !== row.initial[key]) row.failed.push('changed-' + key);
+    if (expect.rollback) {
+      // The page keeps reporting the previous quality while a switch is still pending.
+      row.final.switchPending = await viewer.run(
+        'import("/watch/store.js").then(({store})=>!!(store.stream.heldStream || store.stream.qualityPending))',
+      );
+      checkRollback(row, server.faults, expect.rollback);
+    }
     if (expect.applied && row.final.result !== 'applied') row.failed.push('command');
     if (expect.check) row.failed.push(...(await expect.check(context)));
     if (runs[1]) {
@@ -328,4 +360,4 @@ async function runCase(test, { browser, media, manifest, plexFetch }) {
   return row;
 }
 
-module.exports = { MEDIA, PLEX_SERVER, openViewer, runCase, startRoomServer };
+module.exports = { MEDIA, PLEX_SERVER, checkRollback, openViewer, providerFaults, runCase, startRoomServer };

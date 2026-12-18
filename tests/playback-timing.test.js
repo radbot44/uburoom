@@ -700,3 +700,85 @@ test('a quality change can hold the old stream however long the server takes to 
   context.view.qualityPending = { action: 'media.quality.set' };
   assert.equal(context.api.canHoldStream(next), true);
 });
+
+test('the switching meter needs moving pictures and paired audio codes on both sides of the action', () => {
+  const { analyseSwitch, FPS, SWEEP } = require('../scripts/lib/switch-meter');
+  const mark = 1980; // Between frames, clear of sub-millisecond audio clock rounding.
+  const picture = Array.from({ length: 4 * FPS }, (_, frame) => ({ t: (frame * 1000) / FPS, frame }));
+  const audio = picture.map(({ t }) => ({
+    id: 0,
+    at: t,
+    seconds: 1 / FPS,
+    blocks: [[t / 1000, 0.1, 0]],
+    tones: [[t / 1000, 440, SWEEP.from + (t / 1000) * SWEEP.perSecond]],
+  }));
+  const analyse = changes => analyseSwitch({ mark, end: 4000, picture, audio, ...changes }, { language: 440 });
+  const steady = analyse();
+  assert.deepEqual(steady.invalid, []);
+  assert.deepEqual(steady.failed, []);
+  assert.ok(Number.isFinite(steady.metrics.avShiftMs));
+  assert.equal(Math.abs(steady.metrics.avShiftMs), 0);
+  const shifted = audio.map(batch =>
+    batch.at < mark
+      ? batch
+      : { ...batch, tones: batch.tones.map(([t, hz, sweep]) => [t, hz, sweep + 0.3 * SWEEP.perSecond]) },
+  );
+  const drift = analyse({ audio: shifted });
+  assert.equal(drift.metrics.avShiftMs, 300);
+  assert.deepEqual(drift.failed, ['avShiftMs']);
+  const missing = analyse({ picture: picture.filter(row => row.t < mark) });
+  assert.equal(missing.metrics.endPlaying, false);
+  assert.ok(missing.invalid.length);
+  assert.ok(analyse({ picture: [] }).invalid.length);
+  for (const start of [0, 2 * FPS]) {
+    // One surviving code is still too little evidence for measuring a shift.
+    for (const keep of [0, 1]) {
+      const stripped = audio.map((batch, i) =>
+        i >= start && i < start + 2 * FPS - keep ? { ...batch, tones: [[batch.at / 1000, 440, 0]] } : batch,
+      );
+      const result = analyse({ audio: stripped });
+      assert.equal(start ? result.metrics.avPairs : result.control.avPairs, keep);
+      assert.ok(result.invalid.some(reason => reason.includes('A/V')));
+      assert.equal(result.metrics.avShiftMs, null);
+    }
+  }
+  const wrong = audio.map(batch =>
+    batch.at < mark ? batch : { ...batch, tones: batch.tones.map(([t, , sweep]) => [t, 880, sweep]) },
+  );
+  assert.deepEqual(analyse({ audio: wrong }).failed, ['language']);
+});
+
+test('the rollback benchmark needs a real 503 for the selected replacement and a settled original stream', async () => {
+  const { providerFaults, checkRollback } = require('../scripts/lib/switch-lab');
+  const { faults, fetcher } = providerFaults(async () => new Response(null, { status: 200 }));
+  const request = async (session, bitrate, id = 201) => {
+    const root = 'http://fixture.invalid/video/:/transcode/universal/';
+    const path = `/library/metadata/${id}`;
+    await fetcher(
+      `${root}start.m3u8?session=${session}&path=${path}&videoResolution=640x360&maxVideoBitrate=${bitrate}`,
+    );
+    return (await fetcher(root + 'renditions/hls/segment-002.ts?session=' + session)).status;
+  };
+  assert.equal(await request('original', 2000), 200);
+  faults.failReplacement('201', '360p1');
+  const check = final => {
+    const initial = { quality: '360p2', format: 'hls', audio: '2011' };
+    const row = { initial, final: { ...initial, ...final }, invalid: [], failed: [] };
+    checkRollback(row, faults, '360p1');
+    return row;
+  };
+  assert.ok(check().invalid.length, 'leaving the selector untouched is not a rollback');
+  assert.equal(await request('original', 2000), 200);
+  assert.equal(await request('other-title', 1000, 202), 200);
+  assert.equal(await request('other-rate', 2000), 200);
+  assert.ok(check().invalid.length);
+  assert.equal(await request('replacement', 1000), 503);
+  assert.equal(await request('restored', 2000), 200);
+  const ok = check();
+  assert.deepEqual(ok.invalid, []);
+  assert.deepEqual(ok.failed, []);
+  assert.equal(ok.replacement.segments503, 1);
+  assert.ok(check({ quality: '360p1' }).failed.length);
+  assert.ok(check({ audio: '2012' }).failed.includes('changed-audio'));
+  assert.ok(check({ switchPending: true }).failed.length);
+});

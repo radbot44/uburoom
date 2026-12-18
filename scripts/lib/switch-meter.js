@@ -7,6 +7,7 @@ const FPS = 24;
 const CELLS = 16;
 const BITS = 12;
 const CLICK_BEND = 0.005;
+const MIN_CODES = 10;
 const SWEEP = { from: 600, perSecond: 40, seconds: 10 };
 // The owner-approved bar for desktop Chrome and Firefox (2026-12-16).
 const BAR = Object.freeze({
@@ -326,7 +327,7 @@ function measureAudio({ blocks, tones }, picture, from, to) {
   }
   if (to - audibleUntil > 25 && !isPaused((audibleUntil + to) / 2)) silenceMs = Math.max(silenceMs, to - audibleUntil);
 
-  const frames = picture.filter(row => row.frame >= 0 && !row.held && !row.paused);
+  const frames = picture.filter(row => row.t >= from && row.t < to && row.frame >= 0 && !row.held && !row.paused);
   const offsets = [];
   const languages = [];
   let index = 0;
@@ -334,7 +335,12 @@ function measureAudio({ blocks, tones }, picture, from, to) {
     if (tone.t < from || tone.t >= to) continue;
     if (Math.abs(tone.language - 440) < 12 || Math.abs(tone.language - 880) < 20)
       languages.push({ t: tone.t, hz: tone.language > 660 ? 880 : 440 });
-    if (tone.sweep < SWEEP.from + 5 || tone.sweep > SWEEP.from + SWEEP.perSecond * SWEEP.seconds - 5) continue;
+    if (
+      !Number.isFinite(tone.sweep) ||
+      tone.sweep < SWEEP.from + 5 ||
+      tone.sweep > SWEEP.from + SWEEP.perSecond * SWEEP.seconds - 5
+    )
+      continue;
     while (index + 1 < frames.length && frames[index + 1].t <= tone.t) index++;
     const frame = frames[index];
     if (!frame || Math.abs(frame.t - tone.t) > 50) continue;
@@ -358,15 +364,17 @@ function analyseSwitch(run, expected = {}) {
     return { ...seen, ...heard };
   };
   // Leave out the first moments of a recording, while the worklet's clock mapping settles.
-  const before = measure(picture[0].t + 500, mark);
+  const before = measure((picture[0]?.t ?? mark) + 500, mark);
   const after = measure(mark, end);
   const tail = measure(Math.max(mark, end - 1500), end);
-  const avBefore = median(before.offsets.map(o => o.value));
-  const avAfter = median(after.offsets.filter(o => o.t > end - 2500).map(o => o.value));
+  const finalOffsets = after.offsets.filter(o => o.t > end - 2500);
+  const avOffset = offsets => (offsets.length < MIN_CODES ? null : median(offsets.map(o => o.value)));
+  const avBefore = avOffset(before.offsets);
+  const avAfter = avOffset(finalOffsets);
   const language = median(after.languages.filter(l => l.t > end - 1500).map(l => l.hz));
   const initial = picture.findLast(row => row.t < mark);
   const changed = picture.find(row => row.t >= mark && row.stream !== initial?.stream);
-  const endPaused = !!picture.at(-1).paused;
+  const endPaused = !!picture.at(-1)?.paused;
   const metrics = {
     freezeMs: Math.round(after.freezeMs),
     silenceMs: Math.round(after.silenceMs),
@@ -379,11 +387,13 @@ function analyseSwitch(run, expected = {}) {
     backFrames: after.backFrames,
     skipS: Number(after.skipS.toFixed(2)),
     wrongPlaceMs: Math.round(after.wrongPlaceMs),
+    tailFrames: tail.moving.length,
+    avPairs: finalOffsets.length,
     avShiftMs: avBefore === null || avAfter === null ? null : Math.round(avAfter - avBefore),
     language,
     streamChangedMs: changed ? Math.round(changed.t - mark) : null,
     endPaused,
-    endPlaying: !endPaused && tail.freezeMs < 1000 && tail.silenceMs < 1000,
+    endPlaying: !endPaused && tail.moving.length >= MIN_CODES && tail.freezeMs < 1000 && tail.silenceMs < 1000,
   };
   const control = {
     freezeMs: Math.round(before.freezeMs),
@@ -392,9 +402,15 @@ function analyseSwitch(run, expected = {}) {
     clicks: before.clicks,
     rateClicks: before.rateClicks,
     frames: before.moving.length,
+    avPairs: before.offsets.length,
   };
   const invalid = [];
-  if (control.frames < 10) invalid.push('picture code unreadable before the switch');
+  if (control.frames < MIN_CODES) invalid.push('picture code unreadable before the switch');
+  if (!expected.pauses && metrics.tailFrames < MIN_CODES) invalid.push('too few moving frames at the end');
+  if (expected.avShift !== false) {
+    if (avBefore === null) invalid.push('too few paired A/V codes before the switch');
+    if (!expected.pauses && avAfter === null) invalid.push('too few paired A/V codes after the switch');
+  }
   if (control.freezeMs > BAR.freezeMs) invalid.push('picture unsteady before the switch');
   if (control.silenceMs > BAR.silenceMs) invalid.push('audio unsteady before the switch');
   if (control.blackMs > BAR.blackMs) invalid.push('black before the switch');
@@ -405,7 +421,8 @@ function analyseSwitch(run, expected = {}) {
   for (const name of ['freezeMs', 'silenceMs', 'blackMs', 'clicks']) if (metrics[name] > BAR[name]) failed.push(name);
   if (!expected.seeks)
     for (const name of ['backFrames', 'skipS', 'wrongPlaceMs']) if (metrics[name] > BAR[name]) failed.push(name);
-  if (expected.avShift !== false && Math.abs(metrics.avShiftMs ?? 0) > BAR.avShiftMs) failed.push('avShiftMs');
+  if (expected.avShift !== false && metrics.avShiftMs !== null && Math.abs(metrics.avShiftMs) > BAR.avShiftMs)
+    failed.push('avShiftMs');
   if (expected.language && metrics.language !== expected.language) failed.push('language');
   if (!expected.pauses && metrics.pausedMs > BAR.freezeMs) failed.push('roomPaused');
   if (expected.pauses ? !metrics.endPaused : !metrics.endPlaying) failed.push(expected.pauses ? 'pause' : 'stranded');

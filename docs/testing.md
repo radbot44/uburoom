@@ -4,6 +4,16 @@
 
 ---
 
+### Offline keyboard playback and failed quality changes, December 18, 2026
+
+**B, isolated Windows fixtures.** Chrome 159 and Firefox 162 both tried to focus Downloads while its parent hid it. With the visibility check, both saved the movie, reopened it with the origin down, used the keyboard to play it, decoded frames after a seek to 0:08 and kept playing until the viewer chose Reconnect.
+
+The switching benchmark now rejects runs with a suppressed quality change, missing pictures or too few paired audio and video timecodes. A wrong language fails the track check. Both browsers passed steady playback and detected a frozen black picture, silence and a jump to the wrong position in the three fault tests.
+
+During an actual quality change, the Plex fixture returned six HTTP 503 responses per browser for the requested 360p1 replacement. Both browsers returned to 360p2 and the original audio with no switch pending. The meter recorded 36 moving frames at the end in Chrome and 38 in Firefox. Both had 53 paired A/V samples in the final window.
+
+**The opt-in gapless limits still fail.** The failed replacement froze video for 253 ms in Chrome and 236 ms in Firefox. Silence lasted 224 ms and 192 ms respectively, with two clicks each. The separate French track selection reached the expected tone but also exceeded the freeze, silence and click limits. These measurements cover decoded output on loopback. Live Plex, physical output and Edge remain untested here.
+
 ### Setup cancellation, ending controls, peer messages and Watch Nights, December 18, 2026
 
 **B, isolated Windows fixtures.** In Chrome 159 and Firefox 162, canceling a delayed Jellyfin check kept the new Uploads draft focused after success and failure. Browse media on the ending screen opened Media by click and Enter at 390×740, including the drawer in a simulated Discord Activity. The guest rejoined on a fresh socket and the room still had two viewers.
