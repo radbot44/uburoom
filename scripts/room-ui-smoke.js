@@ -1223,6 +1223,14 @@ async function queueRefreshRecovery(browser, page, run, until) {
       const revision = state.queueSummary.queueRevision;
       const queueRevision = revision + (probe.mode === 'ahead' ? 1 :
         probe.mode === 'split' && message.op === 'room.history' ? -1 : 0);
+      if (probe.mode === 'paged') {
+        const mystery = state.queueSummary.mystery;
+        const upcoming = message.op === 'room.queue';
+        const row = {...probe.items[0], id:message.op + '-' + (message.args.offset || 0)};
+        if (message.args.offset) await probe.delayed;
+        return {items:mystery ? [] : [row], total:mystery && !upcoming ? 0 : 2, queueRevision,
+          ...(upcoming ? {mystery} : {})};
+      }
       return message.op === 'room.queue'
         ? {...queue, items: probe.items, total: probe.items.length, queueRevision}
         : {...history, queueRevision};
@@ -1322,6 +1330,48 @@ async function queueRefreshRecovery(browser, page, run, until) {
     ),
     [2, false],
   );
+
+  // Role and Mystery changes leave the revision alone. Both lists have a second page
+  // already on its way when a curator loses access to the unrevealed titles.
+  await run(`{
+    const p = queueProbe;
+    p.mode = 'paged';
+    p.mask = {count:2, runtime:2};
+    p.show = mystery => {
+      const hidden = mystery && !mystery.curator ? mystery : null;
+      state = {...state, mystery, queueSummary:{...state.queueSummary, mystery:hidden}};
+      queueUI.render(state.queueSummary);
+    };
+    p.delayed = new Promise(resolve => { p.release = resolve });
+    queueUI.fetchData(true);
+  }`);
+  const paged = enabled('.queue-load-more-upcoming') + ' && ' + enabled('.queue-history-older');
+  const concealed =
+    '!document.querySelector("#queue-upcoming-list .queue-entry, .queue-history-entry, .queue-load-more-upcoming")';
+  await until(paged, 'Unmasked queue and history pages');
+  await run(`{
+    const p = queueProbe;
+    p.reads.length = 0;
+    p.row = document.querySelector('#queue-upcoming-list .queue-entry');
+    p.show({curator:true});
+  }`);
+  assert.equal(await run('queueProbe.row.isConnected && !queueProbe.reads.length'), true, 'A curator keeps the rows');
+  await run(press('.queue-load-more-upcoming') + ';' + press('.queue-history-older'));
+  await until('queueProbe.reads.length === 2', 'Both additional pages pending');
+  assert.equal(
+    await run('queueProbe.show(queueProbe.mask);' + concealed),
+    true,
+    'Losing curator access clears rows immediately',
+  );
+  await run('queueUI.fetchData()');
+  await run('queueProbe.release(); new Promise(resolve => requestAnimationFrame(() => resolve(true)))');
+  assert.equal(await run(concealed), true, 'Late queue and history pages stay hidden');
+  await run('queueProbe.show({curator:true})');
+  await until(paged, 'Reassigning the curator reloads both lists');
+  await run('queueProbe.show(queueProbe.mask); queueUI.fetchData()');
+  assert.equal(await run(concealed), true, 'A noncurator sees no unrevealed rows');
+  await run('queueProbe.show(null)');
+  await until(paged, 'Turning off Mystery restores rows at the same revision');
 }
 
 /**

@@ -70,6 +70,7 @@ function mount(
   let lastAutoplayError = '';
   let lastFetchedRevision = -1;
   let lastFetchedRoomId = null;
+  let lineupHidden = false;
   let queueSelection = 0;
   let lastSuggestionsKey = '';
   let suggestionsExpanded = false;
@@ -670,6 +671,7 @@ function mount(
       refs.box.removeAttribute('title');
     }
     const artKey = JSON.stringify([
+      artworkGeneration,
       item.mediaId || item.id || '',
       item.type || 'movie',
       item.serverId || '',
@@ -1192,15 +1194,17 @@ function mount(
     let actions = footer.querySelector('.queue-footer-actions');
     if (!actions) actions = node('div', footer, undefined, 'queue-footer-actions watch-control-group');
     let more = actions.querySelector('.queue-load-more-upcoming');
-    if (items.length < currentQueue.total) {
+    if (!lineupHidden && items.length < currentQueue.total) {
       if (!more) {
         more = button(actions, 'Load more upcoming', undefined, async () => {
           const roomId = getState()?.id,
+            selection = queueSelection,
             revision = lastFetchedRevision,
             currentItems = currentQueue.items || [];
           try {
             const page = await request('room.queue', { roomId, args: { limit: 100, offset: currentItems.length } });
             if (
+              selection !== queueSelection ||
               getState()?.id !== roomId ||
               lastFetchedRevision !== revision ||
               page.queueRevision !== revision ||
@@ -1210,7 +1214,7 @@ function mount(
             currentQueue = { ...currentQueue, items: [...currentItems, ...page.items], total: page.total };
             renderTab();
           } catch (error) {
-            uburoomPopover.show(more, { text: error.message, state: 'error' });
+            if (selection === queueSelection) uburoomPopover.show(more, { text: error.message, state: 'error' });
           }
         });
         more.classList.add('queue-load-more-upcoming');
@@ -1316,6 +1320,7 @@ function mount(
           undefined,
           async () => {
             const roomId = getState()?.id,
+              selection = queueSelection,
               revision = lastFetchedRevision,
               currentItems = currentHistory.items || [];
             older.disabled = true;
@@ -1325,6 +1330,7 @@ function mount(
                 args: { limit: 100, offset: currentItems.length },
               });
               if (
+                selection !== queueSelection ||
                 getState()?.id !== roomId ||
                 lastFetchedRevision !== revision ||
                 page.queueRevision !== revision ||
@@ -1334,7 +1340,7 @@ function mount(
               currentHistory = { items: [...currentItems, ...page.items], total: page.total };
               renderTab();
             } catch (error) {
-              uburoomPopover.show(older, { text: error.message, state: 'error' });
+              if (selection === queueSelection) uburoomPopover.show(older, { text: error.message, state: 'error' });
             } finally {
               older.disabled = false;
             }
@@ -1560,6 +1566,7 @@ function mount(
             continue;
           }
           if (
+            !!qRes.mystery !== lineupHidden ||
             qRes.queueRevision !== hRes.queueRevision ||
             qRes.queueRevision !== getState()?.queueSummary?.queueRevision
           ) {
@@ -1859,7 +1866,7 @@ function mount(
   function renderSuggestions() {
     const state = getState();
     const suggestions = state?.durable ? rankedSuggestions(state) : [];
-    const key = JSON.stringify([state?.id, state?.capabilities, suggestions, suggestionsExpanded]);
+    const key = JSON.stringify([state?.id, state?.capabilities, suggestions, suggestionsExpanded, artworkGeneration]);
     if (key === lastSuggestionsKey) return;
     lastSuggestionsKey = key;
     const hadRows = !suggestionsView.hidden;
@@ -1972,8 +1979,13 @@ function mount(
     const visible = !state || !!state?.durable;
     const roomId = state?.durable ? state.id : null;
     const opening = roomId !== lastFetchedRoomId;
-    if (opening) {
+    // Only viewers whose pages are redacted get a Mystery summary, even at zero
+    // hidden titles. Curator changes and Mystery toggles leave queueRevision alone.
+    const hidden = !!queueSummary?.mystery;
+    const selectionChanged = opening || hidden !== lineupHidden;
+    if (selectionChanged) {
       startup.cancel('queue');
+      lineupHidden = hidden;
       queueSelection++;
       failedRevision = null;
       fetchErrorMessage = '';
@@ -2006,11 +2018,13 @@ function mount(
       return;
     }
 
-    if (state.id !== lastFetchedRoomId) {
+    if (selectionChanged) {
       currentQueue = { items: [], total: 0, queueRevision: 0 };
       currentHistory = { items: [], total: 0 };
-      currentKey = '';
-      centerPending = centerAfterFetch = true;
+      if (opening) {
+        currentKey = '';
+        centerPending = centerAfterFetch = true;
+      }
       clearArtwork();
       lastFetchedRoomId = state.id;
       lastFetchedRevision = -1;
