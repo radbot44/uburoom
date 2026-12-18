@@ -879,6 +879,23 @@ class RoomUploads {
    * @param {{finishedOnly?: boolean}} [options]
    */
   async duplicateOf(roomId, sizeBytes, fingerprint, { finishedOnly = false } = {}) {
+    const missing = [];
+    const known = this.knownDuplicate(roomId, sizeBytes, fingerprint, { finishedOnly, missing });
+    if (known || !missing.length) return known;
+    // A file stored before fingerprints, or fetched from a link, is read once when it could match.
+    for (const entry of missing) {
+      entry.fingerprint ||= await fingerprintFile(this.finalPath(entry), entry.sizeBytes).catch(() => undefined);
+      if (entry.fingerprint === fingerprint) break;
+    }
+    return this.knownDuplicate(roomId, sizeBytes, fingerprint, { finishedOnly });
+  }
+
+  /**
+   * Check current reservations and published files without yielding to another uploader.
+   * @param {string} roomId @param {number} sizeBytes @param {string} fingerprint
+   * @param {{finishedOnly?: boolean, missing?: any[]}} [options]
+   */
+  knownDuplicate(roomId, sizeBytes, fingerprint, { finishedOnly = false, missing } = {}) {
     const scopes = new Set([roomId, ...(this.sharedScope && roomId !== this.sharedScope ? [this.sharedScope] : [])]);
     if (!finishedOnly) {
       for (const upload of this.inProgress.values()) {
@@ -891,7 +908,7 @@ class RoomUploads {
       }
     }
     const now = this.now();
-    for (const entry of [...this.entries.values()]) {
+    for (const entry of this.entries.values()) {
       if (
         !scopes.has(entry.roomId) ||
         entry.deleting ||
@@ -900,9 +917,8 @@ class RoomUploads {
         entry.expiredPendingDelete
       )
         continue;
-      // A file stored before fingerprints, or fetched from a link, is read once when it could match.
-      entry.fingerprint ||= await fingerprintFile(this.finalPath(entry), entry.sizeBytes).catch(() => undefined);
-      if (entry.fingerprint === fingerprint && !entry.deleting)
+      if (!entry.fingerprint) missing?.push(entry);
+      if (entry.fingerprint === fingerprint)
         return { state: 'ready', scope: entry.roomId === roomId ? 'room' : 'saved', item: this.publicItem(entry) };
     }
   }
@@ -929,7 +945,10 @@ class RoomUploads {
     }
     if (fingerprint !== undefined && !isUploadFingerprint(fingerprint))
       throw failure('The file could not be identified.', 400);
-    const duplicate = fingerprint && (await this.duplicateOf(roomId, sizeBytes, fingerprint));
+    // A concurrent start may have reserved the same file during the lookup.
+    const duplicate =
+      fingerprint &&
+      ((await this.duplicateOf(roomId, sizeBytes, fingerprint)) || this.knownDuplicate(roomId, sizeBytes, fingerprint));
     if (duplicate)
       throw failure(
         duplicate.state === 'uploading'
@@ -1136,6 +1155,9 @@ class RoomUploads {
         throw failure('Upload was cancelled.', 409);
       }
       if (!authorized) throw failure('Room upload access changed while verifying the upload.', 403);
+      // The probe, rename and access check may have let a second copy finish first.
+      const winner = this.knownDuplicate(roomId, stat.size, fingerprint, { finishedOnly: true });
+      if (winner) throw failure('This video was already added while it uploaded.', 409, { duplicate: winner });
       this.entries.set(entry.id, entry);
       if (this.persistence) this.persistence.publish(entry);
       else this.saveIndexSync();

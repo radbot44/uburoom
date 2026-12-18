@@ -839,19 +839,91 @@ test('RoomUploads reserves room capacity before opening staging files', async t 
   assert.equal(store.usedBytes(), 4);
 });
 
-test('RoomUploads keeps a verified file private if access changes before publication', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-auth-'));
+function uploadStoreFixture(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-duplicate-'));
   const store = new RoomUploads({
     config: { enabled: true, directory },
     pipeline: { av1: { ffprobe: 'fixture' } },
+    sharedScope: 'saved',
   });
   t.after(async () => {
     await store.close();
     fs.rmSync(directory, { recursive: true, force: true });
   });
   store.probe = async () => ({ duration: 1, streams: [], video: {} });
-  const roomId = randomUUID();
-  const actor = { userId: randomUUID(), name: 'Uploader' };
+  return { store, directory, roomId: randomUUID(), alice: { userId: randomUUID() }, bob: { userId: randomUUID() } };
+}
+
+test('RoomUploads reserves one copy when two viewers start the same file together', async t => {
+  const { store, roomId, alice, bob } = uploadStoreFixture(t);
+  const file = {
+    fileName: 'clip.mp4',
+    sizeBytes: 4,
+    fingerprint: 'v1:4:' + createHash('sha256').update('test').digest('hex'),
+  };
+  // Both requests start before either can return from an asynchronous lookup.
+  const [first, second] = await Promise.allSettled([store.start(roomId, alice, file), store.start(roomId, bob, file)]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.reason?.status, 409);
+  assert.equal(second.reason.duplicate.state, 'uploading');
+  assert.equal(store.usedBytes(), file.sizeBytes);
+  // A different room cannot see either the reservation or the duplicate warning.
+  await store.start(randomUUID(), bob, file);
+  assert.equal(store.usedBytes(), 2 * file.sizeBytes);
+});
+
+test('RoomUploads publishes one verified copy when the same bytes finish during authorization', async t => {
+  const { store, directory, roomId, alice, bob } = uploadStoreFixture(t);
+  const bytes = Buffer.from('test');
+  async function send(actor) {
+    const { uploadId } = await store.start(roomId, actor, { fileName: 'clip.mp4', sizeBytes: bytes.length });
+    await store.writeChunk(roomId, uploadId, actor, 0, bytes);
+    return uploadId;
+  }
+  const first = await send(alice);
+  const second = await send(bob);
+  const checking = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const delayed = store.complete(roomId, first, alice, {
+    verifyAuth: () => {
+      checking.resolve();
+      return release.promise;
+    },
+  });
+  await checking.promise;
+  const { item } = await store.complete(roomId, second, bob).finally(() => release.resolve(true));
+  await assert.rejects(delayed, { status: 409, duplicate: { state: 'ready', scope: 'room', item } });
+  assert.deepEqual(
+    store.list(roomId).uploads.map(item => item.id),
+    [second],
+  );
+  assert.equal(store.usedBytes(), bytes.length);
+  assert.deepEqual(fs.readdirSync(directory).sort(), [second + '.mp4', 'index.json']);
+});
+
+test('RoomUploads checks a saved file without a fingerprint only while it is available', async t => {
+  const { store, roomId, alice, bob } = uploadStoreFixture(t);
+  const bytes = Buffer.from('test');
+  const file = { fileName: 'clip.mp4', sizeBytes: bytes.length };
+  const { uploadId } = await store.start(store.sharedScope, alice, file);
+  await store.writeChunk(store.sharedScope, uploadId, alice, 0, bytes);
+  const { item } = await store.complete(store.sharedScope, uploadId, alice);
+  const saved = store.entries.get(uploadId);
+  const fingerprint = saved.fingerprint;
+  delete saved.fingerprint;
+  await assert.rejects(store.start(roomId, bob, { ...file, fingerprint }), {
+    status: 409,
+    duplicate: { state: 'ready', scope: 'saved', item },
+  });
+  saved.deleting = true;
+  assert.equal(await store.duplicateOf(roomId, bytes.length, fingerprint), undefined);
+  saved.deleting = false;
+  saved.expiresAt = store.now();
+  assert.equal(await store.duplicateOf(roomId, bytes.length, fingerprint), undefined);
+});
+
+test('RoomUploads keeps a verified file private if access changes before publication', async t => {
+  const { store, directory, roomId, alice: actor } = uploadStoreFixture(t);
   const bytes = Buffer.from('test');
   const { uploadId } = await store.start(roomId, actor, { fileName: 'clip.mp4', sizeBytes: bytes.length });
   await store.writeChunk(roomId, uploadId, actor, 0, bytes);
