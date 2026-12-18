@@ -1,5 +1,6 @@
 import * as uburoom from '../../shared/engine.mjs';
 import { authorityEpoch } from '../../shared/wire-protocol.mjs';
+import { planHlsHandoff, beginHlsHandoff, handoffPending } from './hls-handoff.js';
 import { uburoomAV1 } from '../watch-av1.js';
 import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
@@ -543,6 +544,17 @@ export function mount(host, deps) {
       deps.dropHeldStream();
       released = true;
     }
+    const handoff =
+      changed &&
+      !mediaChanged &&
+      !grantRebuild &&
+      !released &&
+      !local &&
+      !resumed &&
+      !store.player.playbackError &&
+      !store.player.sync.timelinePending &&
+      store.room.seekPendingValue === undefined &&
+      planHlsHandoff(store.stream.hls, deps.video, store.room.state, next);
     // Only a timeline nobody changed may keep the old stream playing; a pause or seek, or a
     // hold just released for one, applies to the player now.
     if (
@@ -551,6 +563,8 @@ export function mount(host, deps) {
       changed &&
       !grantRebuild &&
       !mediaChanged &&
+      !handoff &&
+      !handoffPending(store.stream.hls) &&
       next.state?.paused === store.room.state?.state?.paused &&
       deps.canHoldStream(next)
     )
@@ -566,7 +580,7 @@ export function mount(host, deps) {
       store.room.state.id === next.id &&
       store.room.state.mediaVersion === next.mediaVersion &&
       !!next.mediaUrl;
-    if (qualityContextChanged && !changed) {
+    if (qualityContextChanged && (!changed || handoff)) {
       deps.resetSyncQuality();
       deps.choppyDetector.interrupt();
       store.player.capabilityProbeVersion++;
@@ -801,9 +815,13 @@ export function mount(host, deps) {
         void swap.catch(err => activeUbu.fail(err, sourceGen));
         deps.restartFrameWatch();
       } else {
-        if (!mediaChanged) deps.holdLastFrame();
-        else if (previousMediaVersion !== next.mediaVersion) deps.releaseLastFrame?.();
-        deps.clearPlayer('state-change', !mediaChanged, preserveChoppiness);
+        if (handoff) {
+          deps.resetHlsRecovery();
+        } else {
+          if (!mediaChanged) deps.holdLastFrame();
+          else if (previousMediaVersion !== next.mediaVersion) deps.releaseLastFrame?.();
+          deps.clearPlayer('state-change', !mediaChanged, preserveChoppiness);
+        }
         store.stream.mediaVersion = next.mediaVersion;
         store.stream.mediaSource = next.mediaUrl;
         if (next.mediaUrl) {
@@ -912,7 +930,7 @@ export function mount(host, deps) {
                 })
                 .catch(error => deps.fail(error.message));
             } else if (next.format === 'hls' && Hls.isSupported()) {
-              store.player.sync.prepare({ timeline: true });
+              if (!handoff) store.player.sync.prepare({ timeline: true });
               const config = deps.hlsClientConfig(
                 next,
                 store.stream.preparedStream?.url === next.mediaUrl ? store.stream.preparedStream.cache : undefined,
@@ -949,8 +967,24 @@ export function mount(host, deps) {
                 if (store.stream.hls === client)
                   deps.diagnosticSample('hls-buffer-flushing', { target: data.startOffset, position: data.endOffset });
               });
-              client.loadSource(next.mediaUrl);
-              client.attachMedia(deps.video);
+              if (handoff) {
+                beginHlsHandoff(handoff, client, next.mediaUrl, () => {
+                  // Rebuild only the still-current delivery. A later choice owns its own player.
+                  queueMicrotask(() => {
+                    if (
+                      store.stream.hls !== client ||
+                      store.stream.heldStream ||
+                      store.room.state?.mediaUrl !== next.mediaUrl
+                    )
+                      return;
+                    store.stream.mediaSource = undefined;
+                    applyState(store.room.state, true);
+                  });
+                });
+              } else {
+                client.loadSource(next.mediaUrl);
+                client.attachMedia(deps.video);
+              }
               if (next.directHls)
                 store.stream.directStartupTimer = deps.time.setTimeout(() => {
                   if (

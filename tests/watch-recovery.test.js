@@ -628,6 +628,87 @@ test('HLS media recovery refills after quiet period and reaches compatible fallb
   assert.equal(fallbacks.length, 1, 'repeat failure inside window triggers fallback');
 });
 
+test('HLS audio handoff keeps the player only for a playing same-title, same-quality track change', () => {
+  const { audioChange } = require('../web/watch/hls-handoff');
+  const previous = {
+    id: 'room',
+    epoch: 'authority',
+    mediaVersion: 42,
+    mediaId: 'movie',
+    mediaUrl: '/english.m3u8',
+    quality: '360p2',
+    format: 'hls',
+    videoCodec: 'h264',
+    audioCodec: 'aac',
+    tracks: { audioId: 'en', subtitleDelivery: 'text', subtitleId: 'captions' },
+    state: { paused: false },
+  };
+  const french = { ...previous, mediaUrl: '/french.m3u8', tracks: { ...previous.tracks, audioId: 'fr' } };
+  assert.equal(audioChange(previous, french), true);
+  for (const change of [
+    { id: 'other-room' },
+    { epoch: 'new-host' },
+    { readinessVersion: 'seek' },
+    { mediaVersion: 43 },
+    { mediaServerId: 'other-server' },
+    { mediaId: 'other-title' },
+    { mediaUrl: '' },
+    { mediaUrl: previous.mediaUrl },
+    { directHls: true },
+    { compatible: true },
+    { format: 'file' },
+    { quality: '360p1' },
+    { audioCodec: 'ac3' },
+    { videoCodec: 'hevc' },
+    { tracks: previous.tracks },
+    { tracks: { ...french.tracks, subtitleDelivery: 'burn' } },
+    { fallbackActive: true },
+    { waitingForReady: true },
+    { state: { paused: true } },
+  ])
+    assert.equal(audioChange(previous, { ...french, ...change }), false, JSON.stringify(change));
+  assert.equal(audioChange({ ...previous, state: { paused: true } }, french), false);
+  assert.equal(audioChange({ ...previous, waitingForReady: true }, french), false);
+  for (const key of ['id', 'epoch', 'mediaVersion', 'mediaId'])
+    assert.equal(audioChange({ ...previous, [key]: undefined }, { ...french, [key]: undefined }), false);
+});
+
+test('HLS audio handoff uses measured track timestamps within the buffered window, after the anchor', () => {
+  const { splicePoint } = require('../web/watch/hls-handoff');
+  const fragments = [0, 2, 4, 6, 8].map(start => ({
+    start,
+    end: start + 2,
+    elementaryStreams: { audio: { startPTS: start + 0.015 }, video: { startPTS: start + 0.065 } },
+  }));
+  // Only 0.5 seconds before the next boundary, use the following one.
+  assert.deepEqual(splicePoint({ fragments }, 5.5, 11), { boundary: 8.065, audioBoundary: 8.015 });
+  assert.equal(splicePoint({ fragments }, 5.5, 7.91), undefined);
+  assert.equal(splicePoint({ fragments }, 1.5, 11), undefined);
+  assert.equal(splicePoint({ fragments, live: true }, 5.5, 11), undefined);
+  fragments[4].elementaryStreams.audio = undefined;
+  assert.equal(splicePoint({ fragments }, 5.5, 11), undefined);
+});
+
+test('HLS handoff requires a parsed first fragment and an aligned future boundary before taking the buffers', () => {
+  const { anchorMatches } = require('../web/watch/hls-handoff');
+  const point = { boundary: 8.065, audioBoundary: 8.015 };
+  const first = {
+    sn: 100,
+    start: 0,
+    end: 2.08,
+    elementaryStreams: { video: { startPTS: 0.08 }, audio: { startPTS: 0.02 } },
+  };
+  const details = { fragments: [first, { sn: 104, start: 8 }] };
+  assert.equal(anchorMatches(details, first, 5.5, point), true);
+  assert.equal(anchorMatches(details, { ...first, sn: 102 }, 5.5, point), false);
+  assert.equal(anchorMatches(details, { ...first, elementaryStreams: {} }, 5.5, point), false);
+  assert.equal(anchorMatches({ ...details, live: true }, first, 5.5, point), false);
+  assert.equal(anchorMatches(details, first, 2.1, point), false);
+  assert.equal(anchorMatches(details, first, 7.9, point), false);
+  assert.equal(anchorMatches({ fragments: [first, { start: 8.8 }] }, first, 5.5, point), false);
+  assert.equal(anchorMatches({ fragments: [first, { start: 8, gap: true }] }, first, 5.5, point), false);
+});
+
 test('HLS preparation retains timestamp-anchor segment zero when the target has advanced to 120s', t => {
   const streams = require('../web/watch-streams.js');
   class Hls {

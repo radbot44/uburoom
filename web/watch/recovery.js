@@ -66,8 +66,7 @@ export function mount(host, deps) {
       deps.diagnostics.record('frame-hold-end', { elapsedMs: deps.time.mono() - frameHoldShown });
     if (frameHold) frameHold.hidden = true;
   }
-  function stopHls(reason) {
-    if (store.stream.hls) deps.diagnosticSample('hls-stop', { reason });
+  function resetHlsRecovery() {
     deps.time.clearTimeout(store.stream.hls?.refreshRetryTimer);
     deps.time.clearTimeout(store.stream.hlsRecoveryTimer);
     deps.time.clearTimeout(store.stream.hlsNativeErrorTimer);
@@ -75,6 +74,10 @@ export function mount(host, deps) {
     store.stream.hlsNetworkRetries = 0;
     store.stream.hlsNetworkFailure = undefined;
     store.stream.hlsNetworkInterrupted = false;
+  }
+  function stopHls(reason) {
+    if (store.stream.hls) deps.diagnosticSample('hls-stop', { reason });
+    resetHlsRecovery();
     const client = store.stream.hls;
     store.stream.hls = undefined;
     client?.destroy();
@@ -540,6 +543,7 @@ export function mount(host, deps) {
     rebuildExpiredGrant,
     recoverGrant,
     renderProviderNotice,
+    resetHlsRecovery,
     restartHlsForSeek,
     showDisconnectToast,
     stopHls,
