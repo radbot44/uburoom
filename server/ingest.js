@@ -89,6 +89,12 @@ class IngestTracker {
     return !this.file.live && !this.file.error;
   }
 
+  // A stopped writer can mean completion or failure. The room must interrupt
+  // playback on failure even when Play now had no pending upload queue entry.
+  get error() {
+    return this.file.error;
+  }
+
   /**
    * The first byte readers need to play from `position`: its seek point's, rounded down to the
    * whole read block that holds it.

@@ -2092,9 +2092,81 @@ for (const [format, ending] of [
       const ended = queue.getEntry(job.queueEntryId);
       assert.equal(ended.state, 'history');
       assert.equal(ended.uploadState, 'failed');
+      assert.deepEqual(
+        queue.history(roomId).items.map(item => item.outcome),
+        ['interrupted'],
+      );
+      assert.equal(room.ingestHold, undefined);
+      assert.equal(room.initialGate, false);
     }
   });
 }
+
+test('cancel during a held Play now seek interrupts the unqueued upload once and advances both viewers', async t => {
+  let clock = Date.now();
+  const fx = await createFixture(t, { managed: {}, uploadsNow: () => clock });
+  const { watch } = fx.app;
+  watch.autoplayDelayMs = 150;
+  const host = await fx.login('host');
+  const ws = await fx.connectWs(host);
+  const peer = await fx.connectWs(await fx.login('guest2'));
+  const roomId = (await ws.call('rooms.create', { args: { name: 'Play now', visibility: 'public' } })).value.id;
+  const viewerId = randomUUID();
+  assert.equal((await ws.join(roomId, viewerId)).type, 'ack');
+  assert.equal((await peer.join(roomId, randomUUID())).type, 'ack');
+  const room = watch.rooms.get(roomId);
+  const queue = watch.roomState.queue;
+  const command = (action, args) => ws.command(roomId, action, args, { epoch: watch.viewEpoch(room), viewerId });
+  const lineup = (action, item) =>
+    ws.call('room.queue.command', {
+      roomId,
+      args: { action, expectedRevision: queue.summary(roomId).queueRevision, item: { ...item, type: 'movie' } },
+    });
+  assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
+  const next = await fx.uploadWholeFile(roomId, host, writeSampleMp4(fx.tmpDir, 'next.mp4'), 'Next.mp4');
+  const bytes = longSampleBytes('faststart');
+  const base = `/api/watch/rooms/${roomId}/uploads`;
+  const start = await fx.httpRequest('POST', base + '/start', {
+    headers: fx.authHeaders(host, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ fileName: 'Arriving.mp4', sizeBytes: bytes.length }),
+  });
+  assert.equal(start.status, 201);
+  assert.equal(start.json.queueEntryId, undefined);
+  const path = base + '/' + start.json.uploadId;
+  const step = Math.ceil(bytes.length / 20);
+  let item;
+  for (let at = 0; at < bytes.length - step && !item; at += step) {
+    const chunk = await fx.httpRequest('PUT', path + '/chunk?offset=' + at, {
+      headers: fx.authHeaders(host, { 'Content-Type': 'application/octet-stream' }),
+      body: bytes.subarray(at, at + step),
+    });
+    assert.equal(chunk.status, 200);
+    if (chunk.json.playable) item = chunk.json.item;
+    clock += 1000;
+    if (!item) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.ok(item);
+  assert.equal((await lineup('playNow', item)).type, 'ack');
+  assert.equal((await lineup('add', next.complete.json.item)).type, 'ack');
+  assert.equal((await command('media.seek.absolute', { seconds: 33 })).type, 'ack');
+  assert.ok(room.ingestHold);
+  const version = room.mediaVersion;
+  const cancel = await fx.httpRequest('DELETE', path, { headers: fx.authHeaders(host) });
+  assert.equal(cancel.json.canceled, true);
+  const deadline = Date.now() + 5000;
+  while (room.media?.id !== next.complete.json.item.id) {
+    assert.ok(Date.now() < deadline, 'autoplay did not leave the canceled upload');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(room.viewers.size, 2);
+  assert.notEqual(room.mediaVersion, version);
+  assert.equal(room.ingestHold, undefined);
+  assert.equal(queue.current(roomId).mediaId, next.complete.json.item.id);
+  assert.deepEqual(
+    queue.history(roomId).items.map(entry => [entry.mediaId, entry.outcome]),
+    [[item.id, 'interrupted']],
+  );
+});
 
 test('upload selection keeps the first copy per destination and ignores unknown fingerprints', async () => {
   const { createUploadTransfers } = await import('../web/upload-transfers.js');
