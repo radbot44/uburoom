@@ -162,6 +162,8 @@ Original files play as they are, and files a browser cannot play need FFmpeg and
 
 ### Folders source
 
+Folder libraries are read-only, including files uploaded through older versions. A replacement file can reuse the original path and size, so uburoom ignores legacy upload titles and ownership records. Manage these files on disk. Use an Uploads source for new saved uploads.
+
 A `type: 'folders'` entry lists, under `libraries:`, libraries of videos in folders on the server's own disk. Its media is recorded under `folders:<id>`, so changing a folders source's `id` forgets its queue history. Each library appears as a card on Libraries home and opens one title-sorted list of every video beneath it, subfolders included.
 
 | Setting | Behavior |

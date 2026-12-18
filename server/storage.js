@@ -171,9 +171,8 @@ const SUGGESTIONS_SQL = `CREATE TABLE watch_room_suggestions(id TEXT PRIMARY KEY
 // only as a SHA-256 hash and lasts until linkExpires or its first use.
 const LOCAL_ACCOUNTS_SQL = `CREATE TABLE local_accounts(subject TEXT PRIMARY KEY,username TEXT NOT NULL COLLATE NOCASE UNIQUE,passwordHash TEXT,passwordSalt TEXT,passwordParams TEXT,linkHash TEXT UNIQUE,linkExpires INTEGER,linkPurpose TEXT CHECK(linkPurpose IN ('set','reset')),disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0,1)),createdAt INTEGER NOT NULL,updatedAt INTEGER NOT NULL);`;
 const JOURNAL_SQL = `CREATE TABLE watch_room_journal(roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,seq INTEGER NOT NULL,at INTEGER NOT NULL,entry TEXT NOT NULL,PRIMARY KEY(roomId,seq));`;
-// Tracks files uploaded through uburoom into writable folders libraries. This table is the sole
-// authority for upload attribution and deletion eligibility; files placed on disk outside uburoom
-// have no row here and remain strictly read-only.
+// Keep the legacy table for compatibility. A path and size cannot identify a file after
+// replacement, so these rows confer neither attribution nor permission to delete.
 const FOLDER_UPLOADS_SQL = `CREATE TABLE folder_uploads(sourceId TEXT NOT NULL,libraryId TEXT NOT NULL,relativePath TEXT NOT NULL,token TEXT NOT NULL,title TEXT NOT NULL,originalName TEXT NOT NULL,sizeBytes INTEGER NOT NULL,uploadedBy TEXT NOT NULL,uploadedAt INTEGER NOT NULL,PRIMARY KEY(sourceId,libraryId,relativePath));
     CREATE INDEX folder_uploads_token ON folder_uploads(sourceId,token);`;
 const UPLOADS_ITEMS_SQL = `CREATE TABLE uploads_items(

@@ -1584,7 +1584,7 @@ async function createLibraryUploadFixture(t) {
   return { f, tmpDir, vaultDir, manualFile, orphanPart, sampleBytes, loginUser, uploadTo, rawHttp };
 }
 
-test('folder uploads are retired while an attributed file keeps its original media identity and deletion policy', async t => {
+test('retired folder uploads cannot attribute or delete a same-size replacement at the original media id', async t => {
   const fx = await createLibraryUploadFixture(t);
   const host = await fx.loginUser('host');
   const viewer = await fx.loginUser('guest');
@@ -1595,44 +1595,34 @@ test('folder uploads are retired while an attributed file keeps its original med
   const folder = fx.f.config.sources.find(source => source.id === 'local');
   const name = 'Existing upload.mp4';
   const file = path.join(fx.vaultDir, name);
-  fs.writeFileSync(file, fx.sampleBytes);
+  const first = Buffer.from(fx.sampleBytes);
+  first[first.length - 1] ^= 1;
+  fs.writeFileSync(file, first);
   const id = token('vault', name);
   fx.f.app.registry.db
     .prepare('INSERT INTO folder_uploads VALUES(?,?,?,?,?,?,?,?,?)')
     .run('local', 'vault', name, id, 'Existing attribution', name, fx.sampleBytes.length, viewer.userId, Date.now());
+  fs.unlinkSync(file);
+  fs.writeFileSync(file, fx.sampleBytes);
+  // Reopen the source after the replacement, as on a server restart.
   const { create } = require('../server/sources/folders');
   const original = fx.f.app.watch.providers.list.find(provider => provider.id === 'local').root;
   const provider = create(folder, { registry: fx.f.app.registry, pipeline: original.pipeline });
   try {
     const details = await provider.root.details(id);
     assert.equal(details.id, id);
-    assert.equal(details.title, 'Existing attribution');
-    assert.equal(details.uploaded, true);
-    await assert.rejects(provider.root.uploads.deleteItem(id, { userId: viewer.userId }, 'members'), { status: 403 });
-    await assert.rejects(
-      provider.root.uploads.deleteItem(
-        token('vault', path.basename(fx.manualFile)),
-        { userId: host.userId },
-        'operator',
-      ),
-      { status: 403 },
-    );
-    // Windows refuses to delete an open file: it stays listed, and can be deleted once it is free.
-    const busy = t.mock.method(fs.promises, 'rm', async () => {
-      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
-    });
-    await assert.rejects(provider.root.uploads.deleteItem(id, { userId: host.userId }, 'operator'), {
-      status: 409,
-    });
-    busy.mock.restore();
-    assert.equal(provider.root.uploads.canDelete(id, { userId: host.userId }, 'operator'), true);
-    assert.equal((await provider.root.details(id)).title, 'Existing attribution');
-    assert.equal(
-      await provider.root.uploads.deleteItem(id, { userId: host.userId }, 'operator').then(result => result.removed),
-      true,
-    );
-    assert.equal(fs.existsSync(file), false);
+    assert.notEqual(details.title, 'Existing attribution');
+    assert.equal(details.uploaded, undefined);
+    assert.equal(details.uploadedByName, undefined);
+    assert.equal(provider.uploads, undefined);
+    const target = '/api/watch/library/items/' + encodeURIComponent('folders:local') + '/' + id;
+    for (const user of [viewer, host]) {
+      const result = await fx.rawHttp('DELETE', target, user.browser, undefined, { 'X-CSRF-Token': user.csrf });
+      assert.equal(result.status, 403);
+    }
+    assert.deepEqual(fs.readFileSync(file), fx.sampleBytes);
     assert.equal(fs.existsSync(fx.manualFile), true);
+    assert.ok(fx.f.app.registry.db.prepare('SELECT 1 FROM folder_uploads WHERE token=?').get(id));
   } finally {
     await provider.root.close();
   }
