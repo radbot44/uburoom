@@ -33,6 +33,27 @@ export function canPromoteFile(previous, next) {
   );
 }
 
+// A check may destroy the hidden HLS client. Let it finish dispatching the
+// fragment first. Keep polling for moving targets, errors and other formats.
+export function watchPreparation(check) {
+  let timer = setInterval(check, 100);
+  let queued = false;
+  return {
+    buffered() {
+      if (queued || timer === undefined) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (timer !== undefined) check();
+      });
+    },
+    stop() {
+      clearInterval(timer);
+      timer = undefined;
+    },
+  };
+}
+
 /* Delivery and fallback: the compatible-stream fallback, direct files and their proxy, and holding the current stream while a quality change prepares the next one. */
 export function mount(host, deps) {
   async function compatibleFallback(reason, preferHLS = false, errorKind = undefined) {
@@ -336,7 +357,7 @@ export function mount(host, deps) {
     // A hidden <video> failing an Original proves nothing: UbuPlayer or the normal fallback may play it.
     if (hold.returned || !previous?.quality || hold.next.format === 'file') return releaseStream(end);
     hold.returned = true;
-    clearInterval(hold.prepareTimer);
+    hold.stopChecking?.();
     hold.audio?.cancel();
     hold.audio = undefined;
     hold.preparation?.close();
@@ -370,7 +391,7 @@ export function mount(host, deps) {
   }
   function prepareHeldStream(hold) {
     const next = hold.next;
-    clearInterval(hold.prepareTimer);
+    hold.stopChecking?.();
     hold.audio?.cancel();
     hold.audio = undefined;
     hold.preparation?.close();
@@ -378,16 +399,19 @@ export function mount(host, deps) {
     hold.cache = undefined;
     if (fileNeedsAudioStream(next)) return void requestAudioStream(hold);
     try {
+      const watch = watchPreparation(check);
+      hold.stopChecking = watch.stop;
       const preparation = (hold.preparation = uburoomStreams.prepare(next, {
         target: deps.expected,
         seconds: HOLD_PREPARE,
         attempts: HOLD_ATTEMPTS,
         hlsConfig: deps.hlsClientConfig,
+        onFragmentBuffered: watch.buffered,
       }));
       hold.cache = preparation.cache;
       const quality = canHandoff(hold.original, next, 'quality');
-      hold.prepareTimer = setInterval(() => {
-        if (store.stream.heldStream !== hold) return;
+      function check() {
+        if (store.stream.heldStream !== hold || hold.preparation !== preparation) return;
         if (preparation.failed) {
           // The change that started the hold may still be settling; going back must wait for it.
           if (!store.stream.qualityPending) void returnToPreviousStream(hold, 'error');
@@ -408,7 +432,7 @@ export function mount(host, deps) {
           if (!store.stream.ubuplayer && canPromoteFile(hold.original, hold.next)) startFileHandoff(hold);
           else releaseStream();
         }
-      }, 100);
+      }
     } catch {
       releaseStream('error');
     }
@@ -444,7 +468,7 @@ export function mount(host, deps) {
       )
     )
       return releaseStream();
-    clearInterval(hold.prepareTimer);
+    hold.stopChecking();
     const started = deps.time.mono();
     try {
       hold.audio = deps.prepareVideoAudio(video);
@@ -460,7 +484,7 @@ export function mount(host, deps) {
       video.play().catch(() => {
         if (store.stream.heldStream === hold && hold.preparation === preparation) releaseStream();
       });
-      hold.prepareTimer = setInterval(() => {
+      const timer = setInterval(() => {
         if (store.stream.heldStream !== hold || hold.preparation !== preparation) return;
         if (preparation.failed) return void returnToPreviousStream(hold, 'error');
         if (!usable() || deps.time.mono() - started > 2000) return releaseStream();
@@ -484,6 +508,7 @@ export function mount(host, deps) {
         deps.restartFrameWatch();
         releaseStream('ready', client);
       }, 30);
+      hold.stopChecking = () => clearInterval(timer);
     } catch {
       releaseStream();
     }
@@ -515,7 +540,7 @@ export function mount(host, deps) {
     if (!hold) return;
     deps.time.clearTimeout(hold.timer);
     hold.request?.abort();
-    clearInterval(hold.prepareTimer);
+    hold.stopChecking?.();
     hold.audio?.cancel();
     hold.preparation?.close(adopt);
     const client = hold.client;

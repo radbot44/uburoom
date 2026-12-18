@@ -137,6 +137,8 @@ Some films start their audio well after their video, so opening HLS segments dec
 
 ## Quality swaps
 
+After HLS finishes buffering a fragment, the hidden player checks readiness at the current room position. Multiple notifications in the same dispatch cause one check. A 100 ms poll still covers moving targets, failures and formats without fragment events. Replacing, promoting or dropping the hidden player cancels both the pending check and its poll.
+
 A quality change that needs a new stream type plays out the current buffer while the new stream loads in a hidden element, which fills a memory cache the real player then reads. The swap happens once that stream has about 2.5 seconds ready at the room position, or before the buffer runs out if it is too slow. The wait covers server preparation, however long it takes. Phones and Activity keep the plain swap. Seeking, pausing or changing the video ends the wait at once.
 
 When the server checks a replacement HLS stream for a quality or track change, an explicit HTTP refusal during startup leaves the existing stream, viewer grant and preferences in place. A slow first segment alone still allows a cold conversion to start.

@@ -826,6 +826,57 @@ test('HLS handoff requires a parsed first fragment and an aligned future boundar
   assert.equal(anchorMatches({ fragments: [first, { start: 8, gap: true }] }, first, 5.5, point), false);
 });
 
+test('a buffered fragment wakes preparation after dispatch and before the fallback poll', async t => {
+  const { watchPreparation } = require('../web/watch/delivery.js');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let target = 10;
+  const checked = [];
+  const watch = watchPreparation(() => checked.push(target));
+  watch.buffered();
+  watch.buffered();
+  assert.deepEqual(checked, [], 'never tear down the HLS client inside its fragment callback');
+  target = 10.01;
+  await Promise.resolve();
+  assert.deepEqual(checked, [10.01], 'one check at the current room position');
+  target = 10.1;
+  t.mock.timers.tick(100);
+  assert.deepEqual(checked, [10.01, 10.1], 'still check if the buffer changes without another event');
+  watch.stop();
+});
+
+test('failed and replaced holds cancel queued checks, even when a check ends its own hold', async t => {
+  const { mount, watchPreparation } = require('../web/watch/delivery.js');
+  const { store } = require('../web/watch/store.js');
+  const stream = store.stream;
+  t.after(() => {
+    store.stream = stream;
+  });
+  store.stream = {};
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { finishHeldStream, dropHeldStream } = mount(null, {
+    time: { clearTimeout, mono: () => 10 },
+    diagnostics: diagnosticLog(),
+  });
+  const checked = [];
+  const old = watchPreparation(() => checked.push('old'));
+  store.stream.heldStream = { next: { format: 'hls' }, started: 0, stopChecking: old.stop };
+  old.buffered();
+  finishHeldStream('error');
+  const next = watchPreparation(() => {
+    checked.push('next');
+    next.buffered();
+    dropHeldStream();
+  });
+  store.stream.heldStream = { stopChecking: next.stop };
+  next.buffered();
+  await Promise.resolve();
+  old.buffered();
+  next.buffered();
+  await Promise.resolve();
+  t.mock.timers.tick(500);
+  assert.deepEqual(checked, ['next']);
+});
+
 test('HLS preparation retains timestamp-anchor segment zero when the target has advanced to 120s', t => {
   const streams = require('../web/watch-streams.js');
   class Hls {

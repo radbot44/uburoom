@@ -2,7 +2,7 @@
 import { uburoomAV1 } from './watch-av1.js';
 import * as uburoomPlayback from './playback-policy.js';
 
-function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig }) {
+function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig, onFragmentBuffered }) {
   if (next?.format === 'youtube-embed') {
     return {
       cache: { recording: false, bytes: 0, segments: new Map(), windows: new Map() },
@@ -57,6 +57,7 @@ function prepare(next, { target, seconds = 1, attempts = 1, hlsConfig }) {
         client.resumeBuffering?.();
         client.startLoad(target());
       }
+      onFragmentBuffered?.();
     };
     client.on(Hls.Events.ERROR, onError);
     client.on(Hls.Events.FRAG_LOADED, onLoaded);

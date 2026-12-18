@@ -4,6 +4,12 @@
 
 ---
 
+### HLS preparation timing, December 18, 2026
+
+**B, Windows loopback with coded media.** Four quality changes per browser alternated between 360p1 and 360p2. The fourth delayed each segment by 35 ms. We measured from the first observation that continuously met the current buffer and splice requirements until the hidden client was released. At `06edf8d`, that wait was 70 / 28 / 30 / 15 ms in Chrome 159 and 18 / 39 / 105 / 84 ms in Firefox 162. Checking after fragment buffering reduced it to 0 / 0 / 0 / 0 ms and 0 / 2 / 0 / 2 ms respectively, rounded to milliseconds. This measures the last part of preparation. The full wait still took 85–262 ms. All eight changes kept playing with at least 3.22 s buffered at release and zero measured silence.
+
+Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=original-to-plex,plex-to-plex`. Both cases passed with no silence. Peak picture gaps were 84 / 91 ms in Chrome and 62 / 63 ms in Firefox. In a separate two-viewer check with delayed segments, the guest paused during preparation and the host sought to 21 seconds. Both players paused there, then resumed within 3 ms of each other in Chrome and 11 ms in Firefox. Each viewer had one video element and no pending hold. The focused tests in `tests/watch-recovery.test.js` cover the fallback poll, coalescing and cancellation on failure or replacement.
+
 ### Native rate corrections, December 18, 2026
 
 **B, Windows loopback with synthetic media.** The new `plex-rate-correction` case moves the local player 160 ms ahead before recording. The real sync controller slows it down. The case requires an observed return to normal speed, no rate-related waveform spikes and at most 50 ms of remaining position error. The existing picture, sound and sync limits still apply. Before the change, each browser reported one rate spike at that return.
