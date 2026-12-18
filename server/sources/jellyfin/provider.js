@@ -5,7 +5,7 @@ const { classifyHdr } = require('../../media-tools');
 const Tracks = require('../../media-tracks');
 const { prepareStream } = require('../../media-delivery');
 const { resilientFetch } = require('../../resilience');
-const { runOperation } = require('../../operation');
+const { currentSignal, runOperation } = require('../../operation');
 const { serverName } = require('../../media-providers');
 const { version } = require('../../../package.json');
 const { jellyfinClient, jellyfinId } = require('./client');
@@ -548,8 +548,7 @@ class Jellyfin {
       ratings,
       mediaInfo: this.mediaInfo(x.MediaSources?.[0]),
       otherEditions: [],
-      // An episode page steps to the episodes either side; a failed lookup only leaves the steps out.
-      ...(x.Type === 'Episode' ? await this.episodeNeighbors(x).catch(() => ({})) : {}),
+      ...(x.Type === 'Episode' ? await this.episodeNeighbors(x) : {}),
     };
   }
   async playableItem(id) {
@@ -654,9 +653,16 @@ class Jellyfin {
   /** The episodes before and after one in its series (Specials left out): id, title and where each sits. */
   async episodeNeighbors(x) {
     if (x.Type !== 'Episode' || !GUID.test(x.SeriesId || '')) return {};
-    const episodes = (await this.episodes(x.SeriesId, { fields: '', enableImages: false })).filter(
-      episode => GUID.test(episode?.Id || '') && Number(episode.ParentIndexNumber) !== 0,
-    );
+    // Details and playback can both use the selected episode without the series list.
+    let list;
+    try {
+      list = await this.episodes(x.SeriesId, { fields: '', enableImages: false });
+    } catch (error) {
+      if (error?.name === 'AbortError') throw currentSignal()?.reason ?? error;
+    }
+    currentSignal()?.throwIfAborted();
+    if (!list) return {};
+    const episodes = list.filter(episode => GUID.test(episode?.Id || '') && Number(episode.ParentIndexNumber) !== 0);
     const currentId = jellyfinId(x.Id);
     const index = episodes.findIndex(episode => jellyfinId(episode.Id) === currentId);
     if (index < 0) return {};

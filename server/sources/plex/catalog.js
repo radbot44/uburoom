@@ -2,7 +2,7 @@
 const { createHash } = require('node:crypto');
 const Sources = require('../../plex-source');
 const { plexIdentity } = require('./identity');
-const { SharedTask } = require('../../operation');
+const { currentSignal, SharedTask } = require('../../operation');
 const { libraryOff } = require('../libraries');
 
 /** How many items a Media Home row holds. */
@@ -578,8 +578,7 @@ class PlexCatalog {
       ratings,
       mediaInfo,
       otherEditions,
-      // An episode page steps to the episodes either side; a failed lookup only leaves the steps out.
-      ...(source.type === 'episode' ? await this.episodeNeighbors(source).catch(() => ({})) : {}),
+      ...(source.type === 'episode' ? await this.episodeNeighbors(source) : {}),
     };
   }
   async artwork(id, kind = 'poster', type) {
@@ -797,15 +796,21 @@ class PlexCatalog {
   /** The episodes before and after one in its show (Specials left out): id, title and where each sits. */
   async episodeNeighbors(item) {
     if (item.type !== 'episode' || !/^\d+$/.test(String(item.grandparentRatingKey || ''))) return {};
-    const data = await this.plex.catalog(`/library/metadata/${item.grandparentRatingKey}/allLeaves`);
-    const episodes = (data.Metadata || [])
-      .filter(
-        x =>
-          x.type === 'episode' &&
-          /^\d+$/.test(String(x.ratingKey)) &&
-          (x.parentIndex == null || Number(x.parentIndex) !== 0),
-      )
-      .sort((a, b) => (a.parentIndex || 0) - (b.parentIndex || 0) || (a.index || 0) - (b.index || 0));
+    // Details and playback can both use the selected episode without the show's list.
+    let data;
+    try {
+      data = await this.plex.catalog(`/library/metadata/${item.grandparentRatingKey}/allLeaves`);
+    } catch (error) {
+      if (error?.name === 'AbortError') throw currentSignal()?.reason ?? error;
+    }
+    currentSignal()?.throwIfAborted();
+    if (!Array.isArray(data?.Metadata)) return {};
+    const episodes = data.Metadata.filter(
+      x =>
+        x?.type === 'episode' &&
+        /^\d+$/.test(String(x.ratingKey)) &&
+        (x.parentIndex == null || Number(x.parentIndex) !== 0),
+    ).sort((a, b) => (a.parentIndex || 0) - (b.parentIndex || 0) || (a.index || 0) - (b.index || 0));
     const index = episodes.findIndex(x => String(x.ratingKey) === String(item.ratingKey));
     if (index < 0) return {};
     const brief = x =>

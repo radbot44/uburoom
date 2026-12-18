@@ -229,6 +229,47 @@ test('editions, people and ratings are sanitized; private artwork paths never le
   assert.equal(progressItems[3].viewOffset, undefined);
 });
 
+test('Plex episode preparation requires a playable file and tolerates a missing show list', async t => {
+  const { runOperation } = require('../server/operation');
+  const episode = index => movie(index, { type: 'episode', index, parentIndex: 1, grandparentRatingKey: '10' });
+  const part = { id: '5', key: '/library/parts/5/file.mp4', accessible: true };
+  const selected = { ...episode(2), Media: [{ id: '4', container: 'mp4', Part: [part] }] };
+  const cancel = new AbortController();
+  let list = () => new Response(null, { status: 404 });
+  const plex = fixture(async url => {
+    if (url.pathname === '/library/metadata/2') return json({ Metadata: [selected] });
+    if (url.pathname === '/library/metadata/10/allLeaves') return list();
+    return new Response(null, { status: 404 });
+  });
+  t.after(() => plex.close());
+  const prepare = id => plex.prepare(id, 'direct', false, undefined, undefined, { sourceOnly: true });
+  assert.equal((await plex.details('2')).id, '2');
+  await assert.rejects(plex.queueItems({ type: 'show', id: '10' }), { status: 404 });
+  const alone = await prepare('2');
+  assert.equal(new URL(alone.start).pathname, part.key);
+  assert.equal(alone.previousId, undefined);
+  assert.equal(alone.nextId, undefined);
+  await assert.rejects(prepare('99'), { status: 404 });
+  part.accessible = false;
+  await assert.rejects(prepare('2'), { code: 'MEDIA_UNAVAILABLE' });
+  part.accessible = true;
+
+  // The request is canceled just as the optional list fails.
+  list = () => {
+    cancel.abort(new Error('Selection changed'));
+    return new Response(null, { status: 404 });
+  };
+  await assert.rejects(
+    runOperation(cancel.signal, () => prepare('2')),
+    error => error === cancel.signal.reason,
+  );
+
+  list = () => json({ Metadata: [episode(1), selected, episode(3)] });
+  const restored = await prepare('2');
+  assert.equal(restored.previousId, '1');
+  assert.equal(restored.nextId, '3');
+});
+
 test('show and season queue expansion pages the complete corpus, sorts cross-season episodes and filters Specials', async t => {
   const episodes = Array.from({ length: 245 }, (_, index) =>
     movie(index + 1, {

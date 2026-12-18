@@ -125,6 +125,61 @@ test('Jellyfin details name the user library an item sits in, and leave it out w
   assert.equal(detail.title, 'Film', 'and still shows the details');
 });
 
+test('Jellyfin episode preparation requires a playable file and tolerates a missing series list', async t => {
+  const { runOperation } = require('../server/operation');
+  const id = index => String(index).repeat(32);
+  const selected = {
+    Id: id(2),
+    Type: 'Episode',
+    SeriesId: id(4),
+    ParentIndexNumber: 1,
+    RunTimeTicks: 1800 * 1e7,
+    MediaSources: [{ Id: 'file', Container: 'mp4', MediaStreams: [{ Type: 'Video', Codec: 'h264', Index: 0 }] }],
+  };
+  const cancel = new AbortController();
+  let list = () => new Response(null, { status: 404 });
+  const jellyfin = new Jellyfin(
+    { url: 'http://jellyfin.invalid:8096', apiKey: 'fixture-key', user: 'Viewer' },
+    {
+      pipeline: { av1: { logger: { info() {} } } },
+      fetcher: async url => {
+        if (url.pathname === '/Users') return Response.json([{ Id: id(5), Name: 'Viewer' }]);
+        if (url.pathname === '/Items')
+          return Response.json({ Items: url.searchParams.get('ids') === selected.Id ? [selected] : [] });
+        if (url.pathname === `/Shows/${selected.SeriesId}/Episodes`) return list();
+        return new Response(null, { status: 404 });
+      },
+    },
+  );
+  t.after(() => jellyfin.close());
+  const prepare = itemId => jellyfin.prepare(itemId, 'direct', false, undefined, undefined, { sourceOnly: true });
+  assert.equal((await jellyfin.details(selected.Id)).id, selected.Id);
+  await assert.rejects(jellyfin.queueItems({ type: 'show', id: selected.SeriesId }), { status: 404 });
+  const alone = await prepare(selected.Id);
+  assert.equal(new URL(alone.start).pathname, `/Videos/${selected.Id}/stream`);
+  assert.equal(alone.previousId, undefined);
+  assert.equal(alone.nextId, undefined);
+  await assert.rejects(prepare(id(9)), { status: 404 });
+  selected.IsMissing = true;
+  await assert.rejects(prepare(selected.Id), { code: 'MEDIA_UNAVAILABLE' });
+  selected.IsMissing = false;
+
+  // The request is canceled just as the optional list fails.
+  list = () => {
+    cancel.abort(new Error('Selection changed'));
+    return new Response(null, { status: 404 });
+  };
+  await assert.rejects(
+    runOperation(cancel.signal, () => prepare(selected.Id)),
+    error => error === cancel.signal.reason,
+  );
+
+  list = () => Response.json({ Items: [{ Id: id(1) }, selected, { Id: id(3) }] });
+  const restored = await prepare(selected.Id);
+  assert.equal(restored.previousId, id(1));
+  assert.equal(restored.nextId, id(3));
+});
+
 test('Jellyfin queueItems keeps Season 0 episodes when queueing a Specials season directly, while show queueing excludes them by default', async () => {
   const user = 'a'.repeat(32),
     showId = 'b'.repeat(32),
