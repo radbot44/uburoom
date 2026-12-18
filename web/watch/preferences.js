@@ -10,6 +10,18 @@ import { store } from './store.js';
 const SUBTITLE_OFFSETS_KEY = 'uburoom.subtitleOffsets';
 const MAX_SUBTITLE_OFFSETS = 100;
 
+// Two decodes of the same audio can be nearly opposite in phase. Keep the
+// time near equal gains short and schedule both ramps on the same audio clock.
+export function nativeVideoFade(now) {
+  // With 8 ms of lead Firefox sometimes joined the ramp partway through,
+  // producing a step. Keep the old source at full gain while the mixer catches up.
+  const start = now + 0.032;
+  return [
+    { at: start, previous: 1, next: 0 },
+    { at: start + 0.048, previous: 0, next: 1 },
+  ];
+}
+
 export function subtitleRestoreArgs(next, preferences) {
   // Peer tracks come from the browser's file probe. The server has no tracks to select.
   if (next.peerRoom?.media) return {};
@@ -353,7 +365,7 @@ export function mount(host, deps) {
   }
   applySubtitleAppearance();
   let audioContext, audioSourceNode, speechFilterNode, compressorNode, makeupGainNode;
-  let nativeInput, joinModule, audioJoin;
+  let nativeInput, joinModule, audioJoin, videoGain;
   const audioModeHints = {
     normal: 'Original mix.',
     dialogue: 'Brings voices forward.',
@@ -398,8 +410,11 @@ export function mount(host, deps) {
     if (audioSourceNode) return true;
     if (!deps.video || typeof audioContext.createMediaElementSource !== 'function') return false;
     try {
+      const gain = audioContext.createGain();
       audioSourceNode = audioContext.createMediaElementSource(deps.video);
-      audioSourceNode.connect(nativeInput);
+      audioSourceNode.connect(gain);
+      gain.connect(nativeInput);
+      videoGain = gain;
       return true;
     } catch (error) {
       if (!optional)
@@ -478,13 +493,12 @@ export function mount(host, deps) {
     // DynamicsCompressorNode in WebAudio introduces a fixed 6.0 ms lookahead delay when connected.
     return { audioContext, destination: speechFilterNode, downstreamAudioLatencySec: 0.006 };
   }
-  let retireVideo, videoGain;
+  let retireVideo;
   function endVideoFade() {
     retireVideo?.();
   }
   // Decode the new stream through the viewer's existing mix at zero gain.
-  // The old element may still be using native output, so fade it at the
-  // element without rerouting or restarting a live audio source.
+  // Only use a gain for the old element if it's already routed through our mix.
   function prepareVideoAudio(video) {
     if (!ensureAudioProcessingInput()) return;
     resumeAudioContext();
@@ -505,9 +519,7 @@ export function mount(host, deps) {
         const previousGain = videoGain;
         audioSourceNode = source;
         videoGain = gain;
-        const volume = previous.volume;
-        let step = 0;
-        const steps = 128;
+        let timer;
         const events = ['pause', 'seeking', 'volumechange', 'error', 'ended'];
         const finish = () => {
           clearInterval(timer);
@@ -535,17 +547,32 @@ export function mount(host, deps) {
             document.hidden
           )
             finish();
+          else if (previousGain && previous.volume !== video.volume) previous.volume = video.volume;
         };
-        // Keep each native gain change small enough to avoid an audible step.
         // Bound the overlap even if the browser throttles interval callbacks.
         const deadline = setTimeout(finish, 800);
-        gain.gain.setValueAtTime(0, audioContext.currentTime);
-        const timer = setInterval(() => {
-          const ratio = ++step / steps;
-          previous.volume = (1 - ratio) * Math.min(volume, video.volume);
-          gain.gain.linearRampToValueAtTime(ratio, audioContext.currentTime + 0.004);
-          if (step === steps) finish();
-        }, 4);
+        if (previousGain) {
+          const [start, end] = nativeVideoFade(audioContext.currentTime);
+          previousGain.gain.setValueAtTime(start.previous, start.at);
+          gain.gain.setValueAtTime(start.next, start.at);
+          previousGain.gain.linearRampToValueAtTime(end.previous, end.at);
+          gain.gain.linearRampToValueAtTime(end.next, end.at);
+          timer = setInterval(() => {
+            if (audioContext.currentTime >= end.at) finish();
+          }, 16);
+        } else {
+          // Native output needs small element volume steps. Never reroute a live source.
+          const volume = previous.volume;
+          let step = 0;
+          const steps = 128;
+          gain.gain.setValueAtTime(0, audioContext.currentTime);
+          timer = setInterval(() => {
+            const ratio = ++step / steps;
+            previous.volume = (1 - ratio) * Math.min(volume, video.volume);
+            gain.gain.linearRampToValueAtTime(ratio, audioContext.currentTime + 0.004);
+            if (step === steps) finish();
+          }, 4);
+        }
         retireVideo = finish;
         for (const event of events) video.addEventListener(event, stop);
         document.addEventListener('visibilitychange', stop);

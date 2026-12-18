@@ -1727,6 +1727,46 @@ test('native rate corrections round off a phase jump while preserving continuous
   }
 });
 
+test('an Original to HLS fade limits cancellation between delayed copies of the same tone', () => {
+  const { nativeVideoFade } = require('../web/watch/preferences.js');
+  const now = 11;
+  const [start, end] = nativeVideoFade(now);
+  const delivered = now + 0.02;
+  assert.ok(start.at >= delivered, 'a 20 ms delay must not start the mixer partway through the fade');
+  assert.ok(end.at > start.at);
+  assert.deepEqual([start.previous, start.next, end.previous, end.next], [1, 0, 0, 1]);
+  const hz = 440;
+  for (const rate of [44100, 48000]) {
+    // The same recording can arrive in phase, exactly opposed, or a few ms apart.
+    for (const delay of [0, 0.5 / hz, 0.008, 0.019]) {
+      let quiet = 0,
+        longest = 0,
+        energy = 0,
+        bend = 0;
+      let a = 0,
+        b = 0;
+      const tone = t => 0.07 * Math.cos(2 * Math.PI * hz * t);
+      for (let i = 0; i < rate * (end.at - start.at + 0.04); i++) {
+        const t = i / rate - 0.02;
+        const progress = Math.max(0, Math.min(1, t / (end.at - start.at)));
+        const gain = key => start[key] * (1 - progress) + end[key] * progress;
+        const value = gain('previous') * tone(t) + gain('next') * tone(t - delay);
+        if (i >= 2) bend = Math.max(bend, Math.abs(value - 2 * b + a));
+        a = b;
+        b = value;
+        energy += value * value;
+        if ((i + 1) % 128 === 0) {
+          quiet = Math.sqrt(energy / 128) < 0.01 ? quiet + 128 : 0;
+          longest = Math.max(longest, quiet);
+          energy = 0;
+        }
+      }
+      assert.ok(longest / rate <= 0.02, `${(longest * 1000) / rate} ms of cancellation`);
+      assert.ok(bend < 0.005);
+    }
+  }
+});
+
 test('native audio smooths abrupt volume changes while preserving the levels on both sides', async () => {
   const { NativeAudioJoin } = await import('../web/native-audio-worklet.js');
   for (const [from, to] of [
