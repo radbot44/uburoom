@@ -1294,6 +1294,112 @@ test('YouTubeCache retries failed merges and publishes only the final file, even
   assert.equal(downloads, beforeRestart);
 });
 
+test('YouTubeCache rolls back failed media, caption and metadata publication and can retry after restart', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-publish-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const id = 'fixtureID01';
+  const other = 'fixtureID02';
+  const yt = makeYoutubeRunner({ delayMs: 0 });
+  const options = {
+    cacheDirectory: dir,
+    ytDlpPath: process.execPath,
+    environment: { PATH: '' },
+    runCommand: async (bin, args, opts) => {
+      const result = await yt.runner(bin, args, opts);
+      if (args.includes('-o') && args.at(-1).endsWith(id))
+        await fsp.writeFile(path.join(opts.cwd, id + '.fr.vtt'), VTT_TEXT);
+      return result;
+    },
+  };
+  const cache = new YouTubeCache(options);
+  t.after(() => cache.close());
+  const existing = await cache.prepare(other);
+  const before = (await fsp.readdir(dir)).sort();
+  const bytes = (await cache.storageReport()).bytes;
+  const { open, rename } = fsp;
+  let failure;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    if (to === path.join(dir, id + failure)) throw new Error('Move failed');
+    return rename(from, to);
+  });
+  t.mock.method(fsp, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (failure === 'write' && file.endsWith('.meta.tmp')) {
+      const write = handle.writeFile.bind(handle);
+      handle.writeFile = async data => {
+        await write(data.slice(0, 8));
+        throw new Error('Disk full');
+      };
+    }
+    return handle;
+  });
+  failure = 'write';
+  await assert.rejects(cache.writeMeta({ ...existing, title: 'Replacement' }), /Disk full/);
+  for (failure of ['.mp4', '.en.vtt', '.fr.vtt', 'write', '.meta.json']) {
+    await assert.rejects(cache.prepare(id), failure === 'write' ? /Disk full/ : /Move failed/);
+    assert.equal(cache.ready.has(id), false);
+    assert.deepEqual((await fsp.readdir(dir)).sort(), before, failure);
+    assert.deepEqual(await fsp.readdir(cache.tmpDirectory), []);
+  }
+  await cache.close();
+  failure = '';
+  const next = new YouTubeCache(options);
+  t.after(() => next.close());
+  await next.ensureReady();
+  assert.equal(next.ready.get(other).title, existing.title);
+  assert.equal((await next.storageReport()).bytes, bytes);
+  assert.deepEqual(await fsp.readFile((await next.resolveMediaFile(other)).file), VIDEO_BYTES);
+  assert.equal(await fsp.readFile(await next.resolveSubtitleFile(other, 'en'), 'utf8'), VTT_TEXT);
+  const retry = await next.prepare(id);
+  assert.equal(retry.subtitles.length, 2);
+  assert.equal((await next.storageReport()).bytes, bytes + VIDEO_BYTES.length + 2 * Buffer.byteLength(VTT_TEXT));
+});
+
+test('YouTubeCache cleans partial DASH caption copies and leaves existing destinations untouched', async t => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-copy-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const cache = new YouTubeCache({ cacheDirectory: dir });
+  t.after(() => cache.close());
+  await cache.ensureReady();
+  const id = 'fixtureID01';
+  const stage = await fsp.mkdtemp(path.join(dir, 'generation-'));
+  const source = path.join(stage, 'video.en.vtt');
+  const caption = path.join(dir, id + '.en.vtt');
+  const media = path.join(dir, id + '.mp4');
+  await fsp.writeFile(source, VTT_TEXT);
+  async function publish(bytes) {
+    await fsp.writeFile(path.join(stage, 'merged.mp4'), bytes);
+    const subs = [{ id: 'en', file: 'video.en.vtt' }];
+    return cache.publishMedia(id, { id }, stage, 'merged.mp4', subs, { copyCaptions: true, probed: {} });
+  }
+  const copy = t.mock.method(fsp, 'copyFile', async (from, to) => {
+    await fsp.writeFile(to, 'partial');
+    throw new Error('Copy failed');
+  });
+  await assert.rejects(publish(VIDEO_BYTES), /Copy failed/);
+  copy.mock.restore();
+  assert.equal(fs.existsSync(media), false);
+  assert.equal(fs.existsSync(caption), false);
+  assert.equal(await fsp.readFile(source, 'utf8'), VTT_TEXT);
+
+  await fsp.writeFile(caption, 'keep');
+  await assert.rejects(publish(VIDEO_BYTES), { code: 'EEXIST' });
+  assert.equal(fs.existsSync(media), false);
+  assert.equal(await fsp.readFile(caption, 'utf8'), 'keep');
+  await fsp.unlink(caption);
+  const record = await publish(VIDEO_BYTES);
+  await assert.rejects(publish('replacement'), { code: 'EEXIST' });
+  // A different container still shares the original metadata destination.
+  await fsp.writeFile(path.join(stage, 'merged.webm'), 'replacement');
+  await assert.rejects(cache.publishMedia(id, { id }, stage, 'merged.webm', [], { probed: {} }), { code: 'EEXIST' });
+  assert.equal(fs.existsSync(path.join(dir, id + '.webm')), false);
+  assert.deepEqual(JSON.parse(await fsp.readFile(cache.metaPath(id), 'utf8')), record);
+  assert.equal(cache.ready.get(id), record);
+  assert.deepEqual(await fsp.readFile(media), VIDEO_BYTES);
+  assert.equal(await fsp.readFile(caption, 'utf8'), VTT_TEXT);
+  assert.equal(await fsp.readFile(source, 'utf8'), VTT_TEXT);
+});
+
 test('YouTubeCache omits production mock binary fallback, accepts silent videos, and keyless availability omits uncached IDs', async t => {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'uburoom-yt-edge-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));

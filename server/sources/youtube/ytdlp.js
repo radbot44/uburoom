@@ -378,8 +378,24 @@ class YouTubeCache {
   async writeMeta(record) {
     const target = this.metaPath(record.id);
     const tmp = path.join(this.cacheDirectory, `.${record.id}.${randomUUID().slice(0, 8)}.meta.tmp`);
-    await fsp.writeFile(tmp, JSON.stringify(record), 'utf8');
-    await fsp.rename(tmp, target);
+    const data = JSON.stringify(record);
+    const handle = await fsp.open(tmp, 'wx');
+    try {
+      await handle.writeFile(data).finally(() => handle.close());
+      await fsp.rename(tmp, target);
+    } catch (error) {
+      await this.rollbackFile(tmp);
+      throw error;
+    }
+  }
+
+  async rollbackFile(file) {
+    try {
+      await fsp.unlink(file);
+    } catch (error) {
+      if (error.code !== 'ENOENT')
+        this.logger?.warn?.('YouTube', `Could not remove incomplete cache file ${path.basename(file)} (${error.code})`);
+    }
   }
 
   acquire(videoId) {
@@ -1223,40 +1239,55 @@ class YouTubeCache {
   }
 
   async publishMedia(videoId, meta, stage, filename, captions, { copyCaptions = false, probed } = {}) {
+    if (meta.id !== videoId) throw new PlaybackError('The YouTube download did not match the requested video.');
     const ext = path.extname(filename).toLowerCase();
     const destFilename = `${videoId}${ext}`;
     const destMedia = path.join(this.cacheDirectory, destFilename);
-    await fsp.rename(path.join(stage, filename), destMedia);
-
-    const subtitles = [];
-    for (const sub of captions) {
-      const subFilename = `${videoId}.${sub.id}.vtt`;
-      await (copyCaptions ? fsp.copyFile : fsp.rename)(
-        path.join(stage, sub.file),
-        path.join(this.cacheDirectory, subFilename),
-      );
-      subtitles.push({ ...sub, file: subFilename });
-    }
-
-    probed ??= await this.probeMedia(destMedia);
-    const stat = await fsp.stat(destMedia);
-    const ts = this.nextTick();
-    const record = {
-      ...meta,
-      ...probed,
-      status: 'ready',
-      filename: destFilename,
-      container: ext.slice(1),
-      size: stat.size,
-      mtimeMs: stat.mtimeMs || ts,
-      lastUsedMs: ts,
-      subtitles,
+    // Both rename and copyFile can replace existing files. Claim each name
+    // exclusively before writing so even a partial copy belongs to this job.
+    const owned = [];
+    const reserve = async file => {
+      const handle = await fsp.open(file, 'wx');
+      owned.push(file);
+      await handle.close();
     };
-    await this.writeMeta(record);
+    let record;
+    try {
+      await reserve(destMedia);
+      await fsp.rename(path.join(stage, filename), destMedia);
+      const subtitles = [];
+      for (const sub of captions) {
+        const subFilename = `${videoId}.${sub.id}.vtt`;
+        const dest = path.join(this.cacheDirectory, subFilename);
+        await reserve(dest);
+        await (copyCaptions ? fsp.copyFile : fsp.rename)(path.join(stage, sub.file), dest);
+        subtitles.push({ ...sub, file: subFilename });
+      }
+
+      probed ??= await this.probeMedia(destMedia);
+      const stat = await fsp.stat(destMedia);
+      const ts = this.nextTick();
+      record = {
+        ...meta,
+        ...probed,
+        status: 'ready',
+        filename: destFilename,
+        container: ext.slice(1),
+        size: stat.size,
+        mtimeMs: stat.mtimeMs || ts,
+        lastUsedMs: ts,
+        subtitles,
+      };
+      await reserve(this.metaPath(videoId));
+      await this.writeMeta(record);
+    } catch (error) {
+      for (const file of owned) await this.rollbackFile(file);
+      throw error;
+    }
     this.ready.set(videoId, record);
     this.logger?.info?.(
       'YouTube',
-      `Cached ${videoId} (${destFilename}, ${Math.round(stat.size / 1024)} KB, ${Math.round(record.duration || 0)}s)`,
+      `Cached ${videoId} (${destFilename}, ${Math.round(record.size / 1024)} KB, ${Math.round(record.duration || 0)}s)`,
     );
     await this.evictIfNeeded(new Set([videoId]));
     return record;
