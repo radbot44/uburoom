@@ -255,7 +255,14 @@ export function mount(doc, deps) {
         cancelBtn.type = 'button';
         cancelBtn.className = 'quiet';
         cancelBtn.textContent = 'Cancel';
-        cancelBtn.addEventListener('click', () => void downloads.cancel(entry.item.localId));
+        cancelBtn.addEventListener('click', async () => {
+          showListError('');
+          try {
+            await downloads.cancel(entry.item.localId);
+          } catch (err) {
+            showListError(err?.message || 'Could not cancel download');
+          }
+        });
 
         const resumeBtn = doc.createElement('button');
         resumeBtn.type = 'button';
@@ -286,8 +293,14 @@ export function mount(doc, deps) {
         const delBtn = doc.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'quiet';
-        delBtn.textContent = 'Delete';
-        delBtn.addEventListener('click', () => void downloads.remove(entry.item.localId, { deleteFile: true }));
+        delBtn.addEventListener('click', async () => {
+          showListError('');
+          try {
+            await downloads.remove(entry.item.localId, { deleteFile: !entry.item.unlinked });
+          } catch (err) {
+            showListError(err?.message || 'Could not delete download');
+          }
+        });
 
         top.append(info, actions);
         row.append(top);
@@ -325,7 +338,11 @@ export function mount(doc, deps) {
           rec.kind === 'converted'
             ? 'Converted' + (rec.qualityLabel ? ' · ' + rec.qualityLabel : rec.quality ? ' · ' + rec.quality : '')
             : 'Original';
-        const metaText = [rec.subtitle, kindLabel, rec.storage === 'fsa' ? 'Folder' : 'Browser storage']
+        const metaText = [
+          rec.subtitle,
+          kindLabel,
+          rec.storage === 'fsa' ? rec.folderHandle?.name || 'Folder' : 'Browser storage',
+        ]
           .filter(Boolean)
           .join(' · ');
         if (refs.meta.textContent !== metaText) refs.meta.textContent = metaText;
@@ -337,12 +354,22 @@ export function mount(doc, deps) {
         const isActive = ['queued', 'preparing', 'downloading'].includes(rec.status);
         const isResumable = rec.status === 'paused' || rec.status === 'failed';
         const isReady = rec.status === 'ready';
-        const nextGroup = isActive ? 'active' : isResumable ? 'resumable' : isReady ? 'ready' : 'none';
+        const nextGroup = rec.unlinked
+          ? 'unlinked'
+          : isActive
+            ? 'active'
+            : isResumable
+              ? 'resumable'
+              : isReady
+                ? 'ready'
+                : 'none';
         if (refs.actionGroup !== nextGroup) {
           refs.actionGroup = nextGroup;
+          refs.delBtn.textContent = rec.unlinked ? 'Remove from list' : 'Delete';
           if (nextGroup === 'active') refs.actions.replaceChildren(refs.pauseBtn, refs.cancelBtn);
           else if (nextGroup === 'resumable') refs.actions.replaceChildren(refs.resumeBtn, refs.cancelBtn);
           else if (nextGroup === 'ready') refs.actions.replaceChildren(refs.playBtn, refs.delBtn);
+          else if (nextGroup === 'unlinked') refs.actions.replaceChildren(refs.delBtn);
           else refs.actions.replaceChildren();
         }
         if (isResumable) {

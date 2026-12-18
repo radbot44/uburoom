@@ -2,7 +2,9 @@
 /* Browser download manager (Phase 4): coordinates the download store, the dedicated download worker,
  * server download grants/API, account lifecycle, and reactive UI state. */
 import {
+  checkedFolderFile,
   createDownloadStore,
+  hasFolderFile,
   mediaKey,
   sanitizeFileName,
   supportsFolderPicker,
@@ -33,8 +35,8 @@ export function createDownloadManager(deps) {
   let cachedList = [];
   /** @type {import('../download-store.js').StorageConfig} */
   let cachedConfig = { id: 'storage', mode: null };
-  /** @type {Set<string>} */
-  const activeWorkerIds = new Set();
+  /** @type {Map<string, Set<() => void>>} */
+  const activeWorkers = new Map();
   let initialized = false;
 
   const notify = () => {
@@ -58,7 +60,14 @@ export function createDownloadManager(deps) {
     const list = await downloadStore.list();
     // Any transfer interrupted by a reload becomes paused so the user can resume it cleanly.
     for (const rec of list) {
-      if (['queued', 'preparing', 'downloading', 'verifying'].includes(rec.status)) {
+      if (rec.storage === 'fsa' && !hasFolderFile(rec) && !rec.unlinked) {
+        await downloadStore.put({
+          ...rec,
+          status: 'failed',
+          unlinked: true,
+          error: 'Original folder unknown. The file will stay on disk.',
+        });
+      } else if (['queued', 'preparing', 'downloading', 'verifying'].includes(rec.status)) {
         await downloadStore.put({ ...rec, status: 'paused', bytesPerSecond: 0 });
       }
     }
@@ -72,13 +81,12 @@ export function createDownloadManager(deps) {
       void handleWorkerMessage(event.data);
     });
     worker.addEventListener('error', () => {
-      for (const localId of [...activeWorkerIds]) {
-        activeWorkerIds.delete(localId);
+      for (const localId of activeWorkers.keys()) {
         void updateRecord(localId, {
           status: 'failed',
           error: 'Download worker stopped unexpectedly',
           bytesPerSecond: 0,
-        });
+        }).finally(() => finishWorker(localId));
       }
     });
     return worker;
@@ -91,10 +99,26 @@ export function createDownloadManager(deps) {
     await refreshCache();
   }
 
+  function finishWorker(localId) {
+    const waiting = activeWorkers.get(localId);
+    activeWorkers.delete(localId);
+    for (const resolve of waiting || []) resolve();
+  }
+
+  // Wait for the worker to release its file before a cancel or sign-out removes it.
+  async function stopWorker(localId) {
+    const waiting = activeWorkers.get(localId);
+    if (!waiting) return;
+    worker.postMessage({ type: 'cancel', localId });
+    return /** @type {Promise<void>} */ (new Promise(resolve => waiting.add(resolve)));
+  }
+
   async function handleWorkerMessage(msg) {
-    if (!msg?.localId) return;
+    if (!activeWorkers.has(msg?.localId)) return;
     const { localId } = msg;
-    if (msg.type === 'progress') {
+    if (msg.type === 'saved') {
+      await updateRecord(localId, { fileStamp: msg.fileStamp, bytesDownloaded: msg.fileStamp.size });
+    } else if (msg.type === 'progress') {
       const info = msg.info || {};
       await updateRecord(localId, {
         status: info.status || 'downloading',
@@ -110,7 +134,6 @@ export function createDownloadManager(deps) {
         error: undefined,
       });
     } else if (msg.type === 'done') {
-      activeWorkerIds.delete(localId);
       const res = msg.result || {};
       await updateRecord(localId, {
         status: 'ready',
@@ -124,21 +147,19 @@ export function createDownloadManager(deps) {
         error: undefined,
         completedAt: Date.now(),
       });
-    } else if (msg.type === 'paused') {
-      activeWorkerIds.delete(localId);
+      finishWorker(localId);
+    } else if (msg.type === 'paused' || msg.type === 'cancelled') {
       await updateRecord(localId, { status: 'paused', bytesPerSecond: 0 });
-    } else if (msg.type === 'cancelled') {
-      activeWorkerIds.delete(localId);
-      await downloadStore.removeRecord(localId);
-      await refreshCache();
+      finishWorker(localId);
     } else if (msg.type === 'error') {
-      activeWorkerIds.delete(localId);
       await updateRecord(localId, {
         status: 'failed',
         error: msg.error || 'Download failed',
         bytesPerSecond: 0,
+        ...(msg.fileChanged ? { unlinked: true } : {}),
         ...(msg.serverFailed || msg.integrity ? { bytesDownloaded: 0 } : {}),
       });
+      finishWorker(localId);
     }
   }
 
@@ -194,8 +215,8 @@ export function createDownloadManager(deps) {
     return next;
   }
 
-  async function requestFolderPermission(mode = 'readwrite') {
-    const perm = await downloadStore.requestFolderPermission(mode);
+  async function requestFolderPermission(mode = 'readwrite', record = undefined) {
+    const perm = await downloadStore.requestFolderPermission(mode, record);
     await refreshCache();
     return perm;
   }
@@ -217,11 +238,9 @@ export function createDownloadManager(deps) {
     const storageMode = cfg.mode || (supportsOpfs() ? 'opfs' : null);
     if (!storageMode) throw new Error('No download storage is available in this browser');
 
-    let folderHandle;
     if (storageMode === 'fsa') {
-      const perm = await downloadStore.requestFolderPermission('readwrite');
+      const perm = await downloadStore.requestFolderPermission('readwrite', cfg);
       if (perm !== 'granted') throw new Error('Folder access is required to save downloads');
-      folderHandle = (await downloadStore.getConfig()).folderHandle;
     } else if (params.estimatedSize) {
       const quota = await downloadStore.checkQuota(params.estimatedSize);
       if (!quota.ok) throw new Error('Not enough browser storage space for this download');
@@ -248,7 +267,7 @@ export function createDownloadManager(deps) {
     const baseName = sanitizeFileName(
       created.name || (params.title || 'video') + (params.kind === 'converted' ? '.mkv' : '.mp4'),
     );
-    const fileName = await downloadStore.allocateFileName(baseName);
+    const target = await downloadStore.reserveFile(baseName, storageMode, cfg.folderHandle);
     const localId = randomId();
     const accountId = deps.getAccountId?.() || '';
     /** @type {import('../download-store.js').DownloadRecord} */
@@ -258,7 +277,7 @@ export function createDownloadManager(deps) {
       serverId: params.serverId,
       mediaId: params.mediaId,
       mediaKey: mediaKey(params.serverId, params.mediaId),
-      title: created.title || params.title || fileName,
+      title: created.title || params.title || target.fileName,
       subtitle: created.subtitle || params.subtitle,
       type: params.type,
       kind: params.kind,
@@ -267,7 +286,7 @@ export function createDownloadManager(deps) {
       audio: params.audio,
       subtitles: params.subtitles,
       keepAudio: params.keepAudio,
-      fileName,
+      ...target,
       storage: storageMode,
       status: created.status === 'queued' ? 'queued' : created.status === 'preparing' ? 'preparing' : 'downloading',
       serverDownloadId: created.id,
@@ -283,12 +302,11 @@ export function createDownloadManager(deps) {
     await downloadStore.put(record);
     await refreshCache();
 
-    launchWorker(record, folderHandle, params.prepared || params.kind === 'converted' || created.status !== 'ready');
+    launchWorker(record, params.prepared || params.kind === 'converted' || created.status !== 'ready');
     return record;
   }
 
-  function launchWorker(record, folderHandle, prepared) {
-    activeWorkerIds.add(record.localId);
+  function launchWorker(record, prepared) {
     ensureWorker().postMessage({
       type: 'start',
       localId: record.localId,
@@ -300,13 +318,16 @@ export function createDownloadManager(deps) {
       etag: record.etag || '',
       attempt: record.attempt,
       storage: record.storage,
-      folderHandle: record.storage === 'fsa' ? folderHandle : undefined,
+      folderHandle: record.folderHandle,
+      fileHandle: record.fileHandle,
+      fileStamp: record.fileStamp,
       fileName: record.fileName,
     });
+    activeWorkers.set(record.localId, new Set());
   }
 
   async function pause(localId) {
-    if (activeWorkerIds.has(localId)) {
+    if (activeWorkers.has(localId)) {
       worker?.postMessage({ type: 'pause', localId });
     } else {
       await updateRecord(localId, { status: 'paused', bytesPerSecond: 0 });
@@ -316,13 +337,18 @@ export function createDownloadManager(deps) {
   async function resume(localId) {
     await init();
     const rec = await downloadStore.get(localId);
-    if (!rec || rec.status === 'ready' || activeWorkerIds.has(localId)) return;
+    if (!rec || rec.status === 'ready' || activeWorkers.has(localId)) return;
 
-    let folderHandle;
     if (rec.storage === 'fsa') {
-      const perm = await downloadStore.requestFolderPermission('readwrite');
+      if (rec.unlinked || !hasFolderFile(rec)) throw new Error('The download file cannot be verified');
+      const perm = await downloadStore.requestFolderPermission('readwrite', rec);
       if (perm !== 'granted') throw new Error('Folder access is required to resume this download');
-      folderHandle = (await downloadStore.getConfig()).folderHandle;
+      try {
+        await checkedFolderFile(rec);
+      } catch (error) {
+        await markChanged(rec, error);
+        throw error;
+      }
     }
 
     // Verify the server grant still exists; if the server restarted, re-request a grant for the same parameters.
@@ -354,6 +380,8 @@ export function createDownloadManager(deps) {
       serverDownloadId = status.id;
     }
 
+    // A Cancel, sign-out or competing Resume can finish during the grant request.
+    if ((await downloadStore.get(localId)) !== rec || activeWorkers.has(localId)) return;
     const updated = await downloadStore.put({
       ...rec,
       serverDownloadId,
@@ -361,7 +389,7 @@ export function createDownloadManager(deps) {
       error: undefined,
     });
     await refreshCache();
-    launchWorker(updated, folderHandle, rec.kind === 'converted' || status.status !== 'ready');
+    launchWorker(updated, rec.kind === 'converted' || status.status !== 'ready');
   }
 
   async function cancel(localId) {
@@ -370,23 +398,34 @@ export function createDownloadManager(deps) {
     if (rec.serverDownloadId) {
       void apiJson(`/api/downloads/${rec.serverDownloadId}`, { method: 'DELETE' }).catch(() => {});
     }
-    if (activeWorkerIds.has(localId)) {
-      worker?.postMessage({ type: 'cancel', localId });
-    } else {
-      await downloadStore.deleteFile(rec);
-      await downloadStore.removeRecord(localId);
-      await refreshCache();
-    }
+    await stopWorker(localId);
+    await remove(localId);
+  }
+
+  async function markChanged(rec, error) {
+    if (!error?.fileChanged && error?.name !== 'NotFoundError') return;
+    await updateRecord(rec.localId, {
+      status: 'failed',
+      unlinked: true,
+      error: 'The downloaded file changed or moved. Download it again to play it here.',
+    });
   }
 
   async function remove(localId, { deleteFile = true } = {}) {
     const rec = await downloadStore.get(localId);
     if (!rec) return;
-    if (activeWorkerIds.has(localId)) {
+    if (activeWorkers.has(localId)) {
       await cancel(localId);
       return;
     }
-    if (deleteFile) await downloadStore.deleteFile(rec);
+    if (deleteFile) {
+      try {
+        await downloadStore.deleteFile(rec);
+      } catch (error) {
+        await markChanged(rec, error);
+        throw error;
+      }
+    }
     await downloadStore.removeRecord(localId);
     await refreshCache();
   }
@@ -435,20 +474,24 @@ export function createDownloadManager(deps) {
   }
 
   async function openFile(record) {
-    return downloadStore.openFile(record);
+    const latest = await downloadStore.get(record?.localId);
+    const opened = await downloadStore.openFile(latest);
+    if (latest?.storage === 'fsa' && latest.status === 'ready') await markChanged(latest, opened.error);
+    return opened;
   }
 
   async function useAccount(accountId) {
     await init();
+    const current = await downloadStore.getConfig();
+    if (accountId && current.accountId && accountId !== current.accountId) {
+      await Promise.all([...activeWorkers.keys()].map(stopWorker));
+    }
     await downloadStore.useAccount(accountId);
     await refreshCache();
   }
 
   async function forget() {
-    for (const localId of [...activeWorkerIds]) {
-      worker?.postMessage({ type: 'cancel', localId });
-    }
-    activeWorkerIds.clear();
+    await Promise.all([...activeWorkers.keys()].map(stopWorker));
     await downloadStore.forget();
     await refreshCache();
   }

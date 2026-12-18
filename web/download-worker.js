@@ -2,6 +2,7 @@
 /* Dedicated worker for browser downloads (Phase 4): runs resumable downloads off the UI thread,
  * writing to OPFS via FileSystemSyncAccessHandle or to a user-chosen folder via FileSystemWritableFileStream. */
 import { runDownload } from './download-runner.js';
+import { checkedFolderFile, fileStamp } from './download-store.js';
 
 const OPFS_SUBDIR = 'uburoom-downloads';
 
@@ -43,18 +44,31 @@ async function openOpfsWriter(fileName) {
 }
 
 /** Open a FileWriter backed by FileSystemFileHandle.createWritable (FSA user folder or OPFS fallback). */
-async function openWritableStreamWriter(handle) {
-  let writable = await handle.createWritable({ keepExistingData: true });
-  let closed = false;
+function openWritableStreamWriter(handle, record, onSaved) {
+  let writable;
+  let committedFile;
   async function reopen() {
-    if (!closed) return;
-    writable = await handle.createWritable({ keepExistingData: true });
-    closed = false;
+    if (writable) return;
+    if (record) await checkedFolderFile(record);
+    writable = await handle.createWritable({ keepExistingData: true, mode: 'exclusive' });
   }
   async function commit() {
-    if (closed) return;
-    await writable.close();
-    closed = true;
+    if (!writable) return;
+    const stream = writable;
+    writable = undefined;
+    try {
+      // FSA commits a swap file at close. Abort it if something changed the target during the transfer.
+      if (record) await checkedFolderFile(record);
+      await stream.close();
+    } catch (error) {
+      await stream.abort().catch(() => {});
+      throw error;
+    }
+    committedFile = await handle.getFile();
+    if (record) {
+      record.fileStamp = await fileStamp(committedFile);
+      onSaved(record.fileStamp);
+    }
   }
   return {
     async write(position, bytes) {
@@ -67,12 +81,12 @@ async function openWritableStreamWriter(handle) {
     },
     async readChunk(position, length) {
       await commit();
-      const file = await handle.getFile();
+      const file = committedFile || (await handle.getFile());
       return new Uint8Array(await file.slice(position, position + length).arrayBuffer());
     },
     async size() {
       await commit();
-      const file = await handle.getFile();
+      const file = committedFile || (record ? await checkedFolderFile(record) : await handle.getFile());
       return file.size;
     },
     async flush() {
@@ -82,25 +96,6 @@ async function openWritableStreamWriter(handle) {
       await commit();
     },
   };
-}
-
-async function openWriter(storage, folderHandle, fileName) {
-  if (storage === 'fsa') {
-    if (!folderHandle) throw new Error('Downloads folder handle is missing');
-    const handle = await folderHandle.getFileHandle(fileName, { create: true });
-    return openWritableStreamWriter(handle);
-  }
-  return openOpfsWriter(fileName);
-}
-
-async function deletePartial(storage, folderHandle, fileName) {
-  try {
-    const dir =
-      storage === 'fsa'
-        ? folderHandle
-        : await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_SUBDIR, { create: true });
-    if (dir) await dir.removeEntry(fileName).catch(() => {});
-  } catch {}
 }
 
 self.addEventListener('message', async event => {
@@ -116,14 +111,21 @@ self.addEventListener('message', async event => {
   }
 
   if (msg.type !== 'start') return;
-  const { localId, statusUrl, fileUrl, kind, prepared, offset, etag, attempt, storage, folderHandle, fileName } = msg;
+  const { localId, statusUrl, fileUrl, kind, prepared, offset, etag, attempt, storage, fileName } = msg;
   if (active.has(localId)) return;
   const controller = new AbortController();
   active.set(localId, controller);
 
   let writer;
   try {
-    writer = await openWriter(storage, folderHandle, fileName);
+    writer =
+      storage === 'fsa'
+        ? openWritableStreamWriter(msg.fileHandle, msg, stamp => {
+            self.postMessage({ type: 'saved', localId, fileStamp: stamp });
+          })
+        : await openOpfsWriter(fileName);
+    // Retrying a failed integrity check starts with an empty file, even if the source shrank.
+    if (!offset && (await writer.size()) > 0) await writer.truncate(0);
     const result = await runDownload({
       statusUrl,
       fileUrl,
@@ -135,28 +137,27 @@ self.addEventListener('message', async event => {
       writer,
       signal: controller.signal,
       onProgress(info) {
-        self.postMessage({ type: 'progress', localId, info });
+        if (info.status !== 'ready') self.postMessage({ type: 'progress', localId, info });
       },
     });
     if (writer.close) await writer.close();
     writer = undefined;
     self.postMessage({ type: 'done', localId, result });
   } catch (error) {
+    let reasonType = controller.signal.aborted ? controller.signal.reason?.reasonType || 'pause' : null;
     if (writer?.close) {
       try {
         await writer.close();
-      } catch {}
+      } catch (closeError) {
+        reasonType = null;
+        error = closeError;
+      }
     }
-    const reasonType = controller.signal.aborted ? controller.signal.reason?.reasonType || 'pause' : null;
     if (reasonType === 'pause') {
       self.postMessage({ type: 'paused', localId });
     } else if (reasonType === 'cancel') {
-      await deletePartial(storage, folderHandle, fileName);
       self.postMessage({ type: 'cancelled', localId });
     } else {
-      if (error?.serverFailed || error?.integrity) {
-        await deletePartial(storage, folderHandle, fileName);
-      }
       self.postMessage({
         type: 'error',
         localId,
@@ -164,6 +165,7 @@ self.addEventListener('message', async event => {
         status: error?.status,
         serverFailed: !!error?.serverFailed,
         integrity: !!error?.integrity,
+        fileChanged: !!error?.fileChanged,
       });
     }
   } finally {

@@ -29,6 +29,39 @@ function createMemoryWriter(initial = new Uint8Array(0)) {
   };
 }
 
+// Path-based handles deliberately keep resolving after replacement, even at a fixed mtime.
+function downloadFolder(name, files = {}) {
+  const entries = new Map(Object.entries(files));
+  return {
+    name,
+    entries,
+    permission: 'granted',
+    busy: false,
+    async queryPermission() {
+      return this.permission;
+    },
+    async requestPermission() {
+      return this.permission;
+    },
+    async getFileHandle(path, { create } = {}) {
+      if (!entries.has(path)) {
+        if (!create) throw new DOMException('Missing', 'NotFoundError');
+        entries.set(path, '');
+      }
+      return {
+        name: path,
+        directory: this,
+        isSameEntry: async other => other.directory === this && other.name === path,
+        getFile: async () => new File([entries.get(path)], path, { lastModified: 10 }),
+      };
+    },
+    async removeEntry(path) {
+      if (this.busy) throw new DOMException('File in use', 'NoModificationAllowedError');
+      entries.delete(path);
+    },
+  };
+}
+
 function makeResponse(status, body, headers = {}) {
   const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
   const raw =
@@ -343,6 +376,100 @@ describe('browser download runner and storage', () => {
     await store.useAccount('acc-2');
     assert.equal((await store.list()).length, 0);
     assert.equal(removedFsa.length, 0);
+    assert.deepEqual(removedOpfs, ['Test Film (1080p).mkv']);
+  });
+
+  it('reserves different files for concurrent downloads and leaves existing entries alone', async () => {
+    const { createDownloadStore, memoryBackend } = await import('../web/download-store.js');
+    const dir = downloadFolder('Movies', { 'Film.mp4': 'mine', 'Film (2).mp4': '' });
+    const store = createDownloadStore({ backend: memoryBackend(), getOpfsRoot: async () => dir });
+    const files = await Promise.all([
+      store.reserveFile('Film.mp4', 'fsa', dir),
+      store.reserveFile('Film.mp4', 'fsa', dir),
+    ]);
+    assert.deepEqual(files.map(file => file.fileName).sort(), ['Film (3).mp4', 'Film (4).mp4']);
+    assert.equal((await store.reserveFile('Film.mp4', 'opfs')).fileName, 'Film (5).mp4');
+    assert.equal(dir.entries.get('Film.mp4'), 'mine');
+  });
+
+  it('keeps playback, ranges and deletion in the saved folder through a folder switch and reload', async () => {
+    const { createDownloadStore, memoryBackend, mediaKey, fileStamp } = await import('../web/download-store.js');
+    const { createDownloadManager } = await import('../web/watch/downloads.js');
+    const first = downloadFolder('Movies', { 'Film.mp4.part': 'sidecar' });
+    const next = downloadFolder('Movies', { 'Film.mp4': 'other', 'Film.mp4.part': 'other partial' });
+    const backend = memoryBackend();
+    const store = createDownloadStore({ backend, pickDirectory: async () => next });
+    const target = await store.reserveFile('Film.mp4', 'fsa', first);
+    first.entries.set(target.fileName, 'saved');
+    const rec = await store.put({
+      ...target,
+      fileStamp: await fileStamp(await target.fileHandle.getFile()),
+      localId: 'one',
+      mediaKey: mediaKey('a', 'b'),
+      storage: 'fsa',
+      kind: 'original',
+      status: 'paused',
+      bytesDownloaded: 5,
+    });
+    await store.chooseFolder();
+    const manager = createDownloadManager({ store: createDownloadStore({ backend }) });
+    await manager.init();
+    assert.equal(await (await manager.openFile(rec)).file.text(), 'saved');
+    assert.equal(Buffer.from(await manager.readOriginalRange('a', 'b', 1, 4)).toString(), 'ave');
+    first.permission = 'denied';
+    assert.equal((await manager.openFile(rec)).needsPermission, true);
+    assert.equal(await manager.requestFolderPermission('read', rec), 'denied');
+    await assert.rejects(manager.resume('one'), /access/);
+    await assert.rejects(manager.cancel('one'), /access/);
+    first.permission = 'granted';
+    first.busy = true;
+    await assert.rejects(manager.remove('one'), { name: 'NoModificationAllowedError' });
+    assert.equal(manager.list().length, 1);
+    assert.ok(await backend.getRecord('one'));
+    first.busy = false;
+    await manager.remove('one');
+    assert.equal(manager.list().length, 0);
+    assert.deepEqual([...first.entries], [['Film.mp4.part', 'sidecar']]);
+    assert.deepEqual(
+      [...next.entries],
+      [
+        ['Film.mp4', 'other'],
+        ['Film.mp4.part', 'other partial'],
+      ],
+    );
+  });
+
+  it('refuses to read, resume or delete a same-size replacement or an unbound legacy download', async () => {
+    const { createDownloadStore, memoryBackend, fileStamp } = await import('../web/download-store.js');
+    const { createDownloadManager } = await import('../web/watch/downloads.js');
+    const folder = downloadFolder('Movies', { 'older.mp4': 'my file' });
+    const store = createDownloadStore({ backend: memoryBackend(), pickDirectory: async () => folder });
+    await store.chooseFolder();
+    const target = await store.reserveFile('Film.mp4', 'fsa', folder);
+    folder.entries.set('Film.mp4', 'saved');
+    const stamp = await fileStamp(await target.fileHandle.getFile());
+    const rec = { localId: 'one', storage: 'fsa', status: 'paused', ...target, fileStamp: stamp };
+    await store.put(rec);
+    await store.put({ localId: 'two', storage: 'fsa', status: 'ready', fileName: 'older.mp4' });
+    folder.entries.set('Film.mp4', 'other');
+    const manager = createDownloadManager({ store });
+    await manager.init();
+    await assert.rejects(store.deleteFile(rec), { fileChanged: true });
+    for (const item of manager.list()) {
+      assert.equal((await manager.openFile(item)).file, undefined);
+      assert.equal(await store.readRange(item, 0, 1), null);
+      await assert.rejects(manager.resume(item.localId));
+      await assert.rejects(manager.remove(item.localId));
+      assert.equal((await store.get(item.localId)).unlinked, true);
+      await manager.remove(item.localId, { deleteFile: false });
+    }
+    assert.deepEqual(
+      [...folder.entries],
+      [
+        ['older.mp4', 'my file'],
+        ['Film.mp4', 'other'],
+      ],
+    );
   });
 
   it('HybridRangeReader serves downloaded bytes locally and falls back to HTTP for bytes beyond the download', async () => {

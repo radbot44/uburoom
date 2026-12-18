@@ -462,7 +462,7 @@ export function mount(host, deps) {
               label: 'Allow',
               run: async () => {
                 deps.toasts.dismiss('local-download-permission');
-                const permission = await deps.downloads.requestFolderPermission('read');
+                const permission = await deps.downloads.requestFolderPermission('read', rec);
                 if (permission !== 'granted' || !wanted()) return;
                 const retry = await deps.downloads.openFile(rec);
                 if (retry.file && wanted())

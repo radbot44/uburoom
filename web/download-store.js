@@ -35,7 +35,7 @@ export function uniqueFileName(baseName, existingNames) {
     const candidate = `${stem} (${i})${ext}`;
     if (!existingNames.has(candidate.toLowerCase())) return candidate;
   }
-  return `${stem}-${Date.now()}${ext}`;
+  throw new Error('Too many downloads with this file name');
 }
 
 export function supportsFolderPicker() {
@@ -44,6 +44,51 @@ export function supportsFolderPicker() {
 
 export function supportsOpfs() {
   return typeof globalThis.navigator?.storage?.getDirectory === 'function';
+}
+
+// A handle can still point at a replacement at the same path. Pair it with the metadata
+// and a small content sample of the last commit, including on filesystems with coarse mtimes.
+export async function fileStamp(file) {
+  const { size, lastModified } = file;
+  const span = 2048;
+  const parts =
+    size <= span * 3
+      ? [file]
+      : [0, Math.floor((size - span) / 2), size - span].map(start => file.slice(start, start + span));
+  const bytes = await new Blob(parts).arrayBuffer();
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return { size, lastModified, sample: Array.from(new Uint8Array(hash)).join('.') };
+}
+
+/** Never infer a legacy record's folder from the current default. */
+export function hasFolderFile(record) {
+  return Boolean(record.folderHandle && record.fileHandle && record.fileStamp);
+}
+
+/** Used on the main thread for reads and deletion and by the worker before each write/commit. */
+export async function checkedFolderFile(record) {
+  if (!hasFolderFile(record)) throw new Error('The original download folder is unknown');
+  const changed = () => Object.assign(new Error('The downloaded file has changed'), { fileChanged: true });
+  const handle = await record.folderHandle.getFileHandle(record.fileName);
+  if (!(await record.fileHandle.isSameEntry(handle))) throw changed();
+  const file = await handle.getFile();
+  const saved = record.fileStamp;
+  if (file.size !== saved.size || file.lastModified !== saved.lastModified) throw changed();
+  if ((await fileStamp(file)).sample !== saved.sample) throw changed();
+  return file;
+}
+
+// Serialize the lookup and empty-file reservation across tabs. A later worker must never
+// create or claim a file by name in a user folder.
+let reservation = Promise.resolve();
+function reserveInOrder(run) {
+  if (globalThis.navigator?.locks) return navigator.locks.request('uburoom-downloads-reserve', run);
+  const next = reservation.then(run);
+  reservation = next.then(
+    () => {},
+    () => {},
+  );
+  return next;
 }
 
 /**
@@ -64,6 +109,10 @@ export function supportsOpfs() {
  *   keepAudio?: boolean,
  *   fileName: string,
  *   storage: 'fsa' | 'opfs',
+ *   folderHandle?: any,
+ *   fileHandle?: FileSystemFileHandle,
+ *   fileStamp?: Awaited<ReturnType<typeof fileStamp>>,
+ *   unlinked?: boolean,
  *   status: 'queued' | 'preparing' | 'downloading' | 'paused' | 'verifying' | 'ready' | 'failed',
  *   serverDownloadId?: string,
  *   etag?: string,
@@ -283,41 +332,24 @@ export function createDownloadStore(options = {}) {
     return saveConfig({ mode: 'opfs', folderHandle: undefined, folderName: undefined, persisted });
   }
 
-  async function checkFolderPermission(mode = 'read') {
+  async function checkFolderPermission(mode = 'read', target = undefined) {
     await ensureLoaded();
-    if (!config.folderHandle || typeof config.folderHandle.queryPermission !== 'function') return 'denied';
+    const handle = (target || config).folderHandle;
     try {
-      return await config.folderHandle.queryPermission({ mode });
+      return await handle.queryPermission({ mode });
     } catch {
       return 'denied';
     }
   }
 
-  async function requestFolderPermission(mode = 'readwrite') {
+  async function requestFolderPermission(mode = 'readwrite', target = undefined) {
     await ensureLoaded();
-    if (!config.folderHandle || typeof config.folderHandle.requestPermission !== 'function') return 'denied';
+    const handle = (target || config).folderHandle;
     try {
-      return await config.folderHandle.requestPermission({ mode });
+      return await handle.requestPermission({ mode });
     } catch {
       return 'denied';
     }
-  }
-
-  /**
-   * Resolve the directory handle for a given storage mode (`fsa` or `opfs`).
-   * @param {'fsa' | 'opfs'} storageMode
-   * @param {'read' | 'readwrite'} [permMode]
-   */
-  async function directoryFor(storageMode, permMode = 'read') {
-    await ensureLoaded();
-    if (storageMode === 'fsa') {
-      if (!config.folderHandle) return { handle: null, needsFolder: true };
-      const perm = await checkFolderPermission(permMode);
-      if (perm !== 'granted') return { handle: null, needsPermission: true };
-      return { handle: config.folderHandle };
-    }
-    const handle = await getOpfsRoot();
-    return { handle };
   }
 
   /** Check available storage quota before starting a browser-managed OPFS download. */
@@ -376,14 +408,15 @@ export function createDownloadStore(options = {}) {
   /** Open a ready download as a File object for UbuPlayer's BlobRangeReader. */
   async function openFile(record) {
     await ensureLoaded();
-    if (!record) return { missing: true };
-    const dir = await directoryFor(record.storage, 'read');
-    if (dir.needsPermission) return { needsPermission: true };
-    if (dir.needsFolder || !dir.handle) return { missing: true };
+    if (!record || record.unlinked) return { missing: true };
     try {
-      const fileHandle = await dir.handle.getFileHandle(record.fileName);
-      const file = await fileHandle.getFile();
-      return { file };
+      if (record.storage === 'fsa') {
+        if (!hasFolderFile(record)) return { missing: true };
+        if ((await checkFolderPermission('read', record)) !== 'granted') return { needsPermission: true };
+        return { file: await checkedFolderFile(record) };
+      }
+      const handle = await (await getOpfsRoot()).getFileHandle(record.fileName);
+      return { file: await handle.getFile() };
     } catch (error) {
       if (error?.name === 'NotAllowedError') return { needsPermission: true };
       return { missing: true, error };
@@ -391,49 +424,45 @@ export function createDownloadStore(options = {}) {
   }
 
   /**
-   * Read a byte range from a ready or in-progress (.part) download on disk without interfering
+   * Read a byte range from a ready or in-progress download on disk without interfering
    * with the background download worker. Returns null if the bytes are not on disk or unreadable.
    */
   async function readRange(record, start, end) {
-    await ensureLoaded();
     if (!record?.fileName || end <= start) return null;
-    const dir = await directoryFor(record.storage, 'read');
-    if (dir.needsPermission || dir.needsFolder || !dir.handle) return null;
-    const names = record.status === 'ready' ? [record.fileName] : [record.fileName + '.part', record.fileName];
-    for (const name of names) {
-      try {
-        const handle = await dir.handle.getFileHandle(name);
-        const file = await handle.getFile();
-        if (file.size < end) continue;
-        const buf = await file.slice(start, end).arrayBuffer();
-        return new Uint8Array(buf);
-      } catch {}
-    }
+    try {
+      const { file } = await openFile(record);
+      if (file && file.size >= end) return new Uint8Array(await file.slice(start, end).arrayBuffer());
+    } catch {}
     return null;
   }
 
   /** Delete the underlying file for a record (used for cancel or explicit user delete). */
   async function deleteFile(record) {
     await ensureLoaded();
-    if (!record?.fileName) return;
+    if (!record?.fileName || record.unlinked) throw new Error('The download file cannot be verified');
+    const folder = record.storage === 'fsa';
+    if (folder && !hasFolderFile(record)) throw new Error('The original download folder is unknown');
+    if (folder && (await requestFolderPermission('readwrite', record)) !== 'granted') {
+      throw new Error('Folder access is required to delete this download');
+    }
     try {
-      const dir = await directoryFor(record.storage, 'readwrite');
-      if (!dir.handle) return;
-      await dir.handle.removeEntry(record.fileName).catch(() => {});
-      await dir.handle.removeEntry(record.fileName + '.part').catch(() => {});
-    } catch {}
+      const dir = folder ? record.folderHandle : await getOpfsRoot();
+      if (folder) await checkedFolderFile(record);
+      await dir.removeEntry(record.fileName);
+    } catch (error) {
+      if (error?.name !== 'NotFoundError') throw error;
+    }
   }
 
   /** Clear all OPFS files and download records (called on sign-out, revocation, or account switch). */
   async function forget() {
     await ensureLoaded();
     try {
-      if (supportsOpfs()) {
+      if (options.getOpfsRoot || supportsOpfs()) {
         const dir = await getOpfsRoot();
         for (const rec of records.values()) {
           if (rec.storage !== 'opfs' || !rec.fileName) continue;
           await dir.removeEntry(rec.fileName).catch(() => {});
-          await dir.removeEntry(rec.fileName + '.part').catch(() => {});
         }
       }
     } catch {}
@@ -452,11 +481,33 @@ export function createDownloadStore(options = {}) {
     if (config.accountId !== accountId) await saveConfig({ accountId });
   }
 
-  /** Reserve a non-colliding file name in the active storage directory. */
-  async function allocateFileName(baseName) {
+  /** Probe actual directory entries, including names taken by directories and other apps. */
+  async function allocateFileName(baseName, directory = undefined) {
     await ensureLoaded();
+    const dir = directory || (config.mode === 'fsa' ? config.folderHandle : await getOpfsRoot());
     const existing = new Set([...records.values()].map(r => (r.fileName || '').toLowerCase()));
-    return uniqueFileName(baseName, existing);
+    for (;;) {
+      const name = uniqueFileName(baseName, existing);
+      try {
+        await dir.getFileHandle(name);
+      } catch (error) {
+        if (error?.name === 'NotFoundError') return name;
+        if (error?.name !== 'TypeMismatchError') throw error;
+      }
+      existing.add(name.toLowerCase());
+    }
+  }
+
+  async function reserveFile(baseName, storage, folderHandle) {
+    const dir = storage === 'fsa' ? folderHandle : await getOpfsRoot();
+    return reserveInOrder(async () => {
+      const fileName = await allocateFileName(baseName, dir);
+      const fileHandle = await dir.getFileHandle(fileName, { create: true });
+      const file = await fileHandle.getFile();
+      if (file.size !== 0) throw new Error('Another file appeared in the download folder. Try again.');
+      if (storage === 'opfs') return { fileName };
+      return { fileName, folderHandle, fileHandle, fileStamp: await fileStamp(file) };
+    });
   }
 
   return {
@@ -467,7 +518,6 @@ export function createDownloadStore(options = {}) {
     useBrowserStorage,
     checkFolderPermission,
     requestFolderPermission,
-    directoryFor,
     checkQuota,
     list,
     get,
@@ -480,5 +530,6 @@ export function createDownloadStore(options = {}) {
     forget,
     useAccount,
     allocateFileName,
+    reserveFile,
   };
 }

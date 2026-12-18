@@ -58,7 +58,7 @@ export function mount(doc, deps) {
     if (!record) throw new Error('Download record not found');
     let opened = await deps.downloads.openFile(record);
     if (opened.needsPermission) {
-      const perm = await deps.downloads.requestFolderPermission('read');
+      const perm = await deps.downloads.requestFolderPermission('read', record);
       if (perm !== 'granted') throw new Error('Folder access is required to play this download.');
       opened = await deps.downloads.openFile(record);
     }
