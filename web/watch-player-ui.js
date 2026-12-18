@@ -5,7 +5,7 @@ import * as uburoomPlayback from './playback-policy.js';
 import { formatSubtitleOffset } from './watch-subtitles.js';
 
 /* Player menus and pointer interaction; playback still uses the shared command engine. */
-function trackLabel(track) {
+function trackLanguage(track) {
   let language = ['und', 'unknown'].includes(track.languageName?.toLowerCase()) ? undefined : track.languageName;
   const code =
     language && /^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(language) ? language : !language ? track.language : undefined;
@@ -14,6 +14,17 @@ function trackLabel(track) {
       language = new Intl.DisplayNames(['en'], { type: 'language' }).of(code);
     } catch {}
   }
+  return language || 'Unknown';
+}
+function audioChangeLabel(previous, next) {
+  const previousLanguage = trackLanguage(previous);
+  const language = trackLanguage(next);
+  if (previousLanguage !== language) return 'Switching from ' + previousLanguage + ' to ' + language + '…';
+  const from = previous.title || trackLabel(previous);
+  const to = next.title || trackLabel(next);
+  return from === to ? 'Switching audio track…' : 'Switching from ' + from + ' to ' + to + '…';
+}
+function trackLabel(track) {
   const channels =
     track.channels === 1
       ? 'Mono'
@@ -28,7 +39,7 @@ function trackLabel(track) {
               : '';
   const codec = /^pcm/.test(track.codec || '') ? 'PCM' : track.codec?.toUpperCase();
   return [
-    language || 'Unknown',
+    trackLanguage(track),
     codec,
     channels,
     track.forced && 'Forced',
@@ -40,7 +51,7 @@ function trackLabel(track) {
     .filter(Boolean)
     .join(' · ');
 }
-function mount({ getState, execute, fail, beforeSettings, afterSettings, changeTrack, captions }) {
+function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterSettings, changeTrack, captions }) {
   const stage = document.getElementById('stage'),
     ownerDoc = () => (typeof stage?.ownerDocument?.getElementById === 'function' ? stage.ownerDocument : document),
     $ = id => ownerDoc().getElementById(id) || document.getElementById(id),
@@ -68,6 +79,8 @@ function mount({ getState, execute, fail, beforeSettings, afterSettings, changeT
   const options = document.createElement('div');
   options.className = 'settings-options';
   submenu.append(options);
+  const audioNotice = document.createElement('span');
+  audioNotice.className = 'settings-caption';
   const badge = document.createElement('span');
   badge.id = 'quality-badge';
   badge.classList.add('quality-badge');
@@ -287,6 +300,11 @@ function mount({ getState, execute, fail, beforeSettings, afterSettings, changeT
       getState()?.fallbackActive,
       [...select.options].map(o => [o.value, o.textContent, o.disabled]),
     ]);
+    // The checked choice is the requested track. Keep the focused button
+    // and scroll position when only the playing language catches up.
+    const notice = audio && getAudioChange();
+    if (!notice) audioNotice.remove();
+    else if (audioNotice.textContent !== notice) audioNotice.textContent = notice;
     if (signature === choiceSignature) return;
     choiceSignature = signature;
     const active = activeElement();
@@ -334,6 +352,7 @@ function mount({ getState, execute, fail, beforeSettings, afterSettings, changeT
       }
       b.setAttribute('role', 'menuitemradio');
       b.setAttribute('aria-checked', String(option.value === select.value));
+      if (notice && option.value === select.value) b.append(audioNotice);
       b.onclick = () => {
         select.value = option.value;
         select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -403,6 +422,16 @@ function mount({ getState, execute, fail, beforeSettings, afterSettings, changeT
             : (audio ? tracks?.audio : tracks?.subtitles)?.some(track => track.available);
       const canSeek = state?.capabilities ? state.capabilities.seek !== false : !!state?.canPlayback;
       row.disabled = isChapters ? chapters.length === 0 || !canSeek : select.disabled;
+      if (audio) {
+        const change = getAudioChange();
+        if (change) {
+          row.dataset.pending = 'true';
+          if (value.textContent !== change) value.textContent = change;
+          value.title = change;
+          continue;
+        }
+        delete row.dataset.pending;
+      }
       value.textContent = isChapters
         ? chapters.length === 0
           ? 'None'
@@ -838,4 +867,4 @@ function mount({ getState, execute, fail, beforeSettings, afterSettings, changeT
   };
   return { render, closeSettings, openDialog, reset, settingsOpen: () => opened || dialog.open, showChrome };
 }
-export { mount, trackLabel };
+export { audioChangeLabel, mount, trackLabel };

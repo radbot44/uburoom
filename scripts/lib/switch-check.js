@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { BAR } = require('./switch-meter');
+const { BAR, audioTimeline } = require('./switch-meter');
 const { runCase } = require('./switch-lab');
 
 const QUALITY = '360p2';
@@ -24,6 +24,56 @@ async function local(context) {
   await context.viewer.readyLocalFile('switch-native.mp4');
   await context.viewer.chooseLocalFile();
   await context.viewer.playing({ format: 'local' });
+}
+
+// Reopen the real menu after the server has accepted French, while the buffered English track plays.
+async function chooseFrench({ viewer, pause, row }) {
+  await viewer.press('tracks-open');
+  await viewer.press('settings-audio-track');
+  const requested = await viewer.run(`(() => {
+    const choice = [...document.querySelectorAll('#player-settings-choices [data-value]')]
+      .find(button => button.innerText.includes('French'));
+    if (!choice?.getClientRects().length || choice.disabled) throw new Error('Cannot choose French');
+    choice.click();
+    return choice.dataset.value;
+  })()`);
+  await pause(550);
+  await viewer.press('tracks-open');
+  const snapshot = focus =>
+    viewer.json(`(() => {
+      const button = document.getElementById('settings-audio-track');
+      if (${focus}) button.focus();
+      return { at: performance.now(), label: button.innerText, pending: button.dataset.pending === 'true',
+        focused: document.activeElement === button, selected: state.tracks.audioId };
+    })()`);
+  row.menu = { requested, open: await snapshot(true) };
+  await viewer.until(
+    '!document.querySelector("#settings-audio-track[data-pending=true]")',
+    'audio choice settling',
+    5000,
+  );
+  row.menu.settled = await snapshot(false);
+}
+
+function checkAudioMenu({ row }, run) {
+  const { requested, open, settled } = row.menu;
+  const { tones } = audioTimeline(run.audio);
+  const english = tones.filter(tone => tone.t >= open.at && Math.abs(tone.language - 440) < 12);
+  const failed = [];
+  // At least three readings of the outgoing tone must remain when the menu reopens.
+  if (english.length < 3) row.invalid.push('no sustained English audio after reopening the menu');
+  if (!open.pending || open.selected !== requested || !open.label.includes('English') || !open.label.includes('French'))
+    failed.push('missing-pending-language');
+  if (!open.focused || !settled.focused) failed.push('audio-menu-focus');
+  if (
+    settled.pending ||
+    settled.selected !== requested ||
+    !settled.label.includes('French') ||
+    settled.label.includes('English')
+  )
+    failed.push('unsettled-language');
+  if (english.filter(tone => tone.t > settled.at).length >= 3) failed.push('language-cleared-early');
+  return failed;
 }
 
 /** Mutes the picture or sound on purpose, so a run proves that the meter can see a fault. */
@@ -148,6 +198,20 @@ const CASES = [
     setup: context => plex(context, '203'),
     act: ({ viewer }) => viewer.pickAudio('fr'),
     expect: { format: 'hls', language: 880, applied: true },
+  },
+  {
+    id: 'plex-audio-menu',
+    async setup(context) {
+      await plex(context, '203');
+      // This case measures an in-buffer audio change, after the initial HLS startup.
+      await context.viewer.until(
+        'video.currentTime >= 4 && !video.paused && !video.seeking && video.readyState >= 3 && ' +
+          'uburoomPlayback.bufferedAhead(video.buffered, video.currentTime) >= 5',
+        'buffered English playback',
+      );
+    },
+    act: chooseFrench,
+    expect: { format: 'hls', quality: QUALITY, language: 880, check: checkAudioMenu },
   },
   {
     id: 'new-stream-dies',

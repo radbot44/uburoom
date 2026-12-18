@@ -11,6 +11,7 @@ import {
   uburoomSubtitles,
 } from '../watch-subtitles.js';
 import { $ } from './page.js';
+import { outgoingAudio, pendingAudio } from './hls-handoff.js';
 import { store } from './store.js';
 
 const LOCAL_FILE_RECOVERY_KEY = 'uburoom.localFileRecovery';
@@ -203,13 +204,25 @@ export function mount(host, deps) {
   deps.video.volume = store.preferences.playerPreferences.volume / 100;
   deps.video.muted = store.preferences.playerPreferences.muted;
 
+  let switchingAudio, audioFeedback;
+  function previousAudio() {
+    const change = pendingAudio(store.stream.hls);
+    return change && outgoingAudio(change, store.room.state?.tracks, deps.video.currentTime);
+  }
+  // An open menu must settle as playback crosses the splice, even without
+  // another room snapshot. Reopening settings reads the current position too.
+  deps.surface.addEventListener('timeupdate', () => {
+    if (switchingAudio && !previousAudio()) renderTracks();
+  });
   store.player.playerUI = uburoomPlayerUI.mount({
     getState: () => store.room.state,
+    getAudioChange: () => switchingAudio,
     execute: (...args) => deps.execute(...args),
     fail: deps.fail,
     changeTrack,
     captions,
     beforeSettings: () => {
+      audioFeedback?.dismiss();
       deps.renderUbuPlayerSetting?.();
       renderMediaInformation(store.room.state);
       renderVideoCheck();
@@ -823,19 +836,36 @@ export function mount(host, deps) {
       store.room.pending ||
       store.stream.qualityPending ||
       !subtitle;
-    $('audio-track-status').textContent = !audioAvailable
-      ? 'No audio available'
-      : audio
-        ? [
-            uburoomPlayerUI.trackLabel(audio),
-            (store.room.state.format !== 'file' ||
-              (!!store.stream.ubuplayer && !store.stream.ubuplayer.audioPassthrough)) &&
-              audio.channels !== 2 &&
-              'Stereo playback',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : '';
+    const previous = previousAudio();
+    const change = previous && audio ? uburoomPlayerUI.audioChangeLabel(previous, audio) : undefined;
+    if (switchingAudio !== change) {
+      audioFeedback?.dismiss();
+      audioFeedback = undefined;
+      switchingAudio = change;
+      if (change && !store.player.playerUI?.settingsOpen()) {
+        // The popover is a single line. Keep long track titles in settings.
+        audioFeedback = uburoomPopover.show($('tracks-open'), {
+          state: 'loading',
+          text: change.length <= 40 ? change : 'Switching audio…',
+        });
+      }
+    }
+    const audioStatus =
+      change ||
+      (!audioAvailable
+        ? 'No audio available'
+        : audio
+          ? [
+              uburoomPlayerUI.trackLabel(audio),
+              (store.room.state.format !== 'file' ||
+                (!!store.stream.ubuplayer && !store.stream.ubuplayer.audioPassthrough)) &&
+                audio.channels !== 2 &&
+                'Stereo playback',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : '');
+    if ($('audio-track-status').textContent !== audioStatus) $('audio-track-status').textContent = audioStatus;
     for (const [id, track] of [
       ['audio-track-name', audio],
       ['subtitle-track-name', subtitle],

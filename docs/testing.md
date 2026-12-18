@@ -4,6 +4,12 @@
 
 ---
 
+### Pending audio language, December 18, 2026
+
+**B, Windows loopback with coded media.** Run `npm run test:playback -- --switching=on --browsers=chrome,firefox --cases=plex-audio-menu,plex-audio-track`. The menu test selects French, reopens settings while English is still audible, checks both language names and verifies that the same row stays focused as playback reaches French. It requires decoded tones as well as the selected track ID. The menu assertions failed on `bd60ca2` in both browsers. The buffered case passed in Chrome 159 and Firefox 162 with 88/3 ms and 59/0 ms of freeze/silence. The original audio benchmark passed at 83/3 ms and 68/0 ms respectively. A Chrome run that reloaded the player lacked the buffered English interval and was invalid. The new setup waits for five seconds of buffered media before measuring.
+
+The original four-phase reproduction in each browser showed the pending state in all eight changes, previously zero. The requested tone took 1.23–2.84 seconds. The switch still waits for a safe audio boundary. Two Chrome runs exceeded 100 ms of freeze (154 and 115 ms). The same phases exceeded it on the starting checkout (147 and 104 ms). Firefox stayed within the limits. Both browsers kept the selected French tone after a backward seek and a rapid second selection with delayed delivery. These checks cover decoded output and rendered controls. They do not establish live provider timing.
+
 ### Original to HLS, December 18, 2026
 
 **B, Windows loopback with coded media and a Plex fixture.** At `4b6493f`, `original-to-plex` measured 313/256 ms of freeze/silence in Chrome and 311/299 ms in Firefox. In the final run, Chrome measured 3 ms of silence in its single-viewer Original case. All other cases measured zero. No case had black frames or switch clicks. The limits remain 100 ms for freeze and 20 ms for silence.

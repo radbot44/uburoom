@@ -410,7 +410,7 @@ async function runCase(test, { browser, media, manifest, plexFetch }) {
       if (expect.rollback) checkRollback(row, server.faults, expect.rollback);
     }
     if (expect.applied && row.final.result !== 'applied') row.failed.push('command');
-    if (expect.check) row.failed.push(...(await expect.check(context)));
+    if (expect.check) row.failed.push(...(await expect.check(context, runs[0])));
     if (runs[1]) {
       row.other = analyseSwitch(runs[1], {
         seeks: expect.seeks,

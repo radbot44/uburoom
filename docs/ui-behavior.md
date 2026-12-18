@@ -86,6 +86,7 @@ A watch night is a room with a time on it: every event belongs to one saved room
 ## Subtitles and audio
 
 - **Sliding menu:** desktop player settings use one sliding menu: arrows open choices in place, final choices and `Tab` close it, and Back stays below the scrolling choices. The timeline shows chapter breaks with title and time on hover. Skip intro and Skip credits appear only for people who may manage playback.
+- While the previous audio track is playing, the player menu and full settings show both languages. The checkmark identifies the requested track. The status clears when playback reaches the new audio or the switch is canceled. Focus and scroll position stay in place.
 - **Naming:** the rendering option is **Burn-in**; help and error text never names a provider.
 - **Appearance:** text subtitles draw in their own layer, default to the outline style labelled Shadow, scale with the player (Small, Medium, Large), stay on the visible picture unless set to "On player", remain when controls hide, and lift only when controls would cover them. ASS and bitmap subtitles keep their authored placement. Settings offer a live sample preview, colour presets, a hex input, a swatch, a background style selector (Off, Background, Shadow) and a brightness slider.
 - **Audio mode:** Normal, Dialogue or Night, with hints; entirely in the browser, affecting no one else.

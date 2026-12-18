@@ -1,10 +1,21 @@
 // @ts-check
 // Keep the playing MediaSource through a compatible audio or quality change.
 // A second selection before the splice completes uses the ordinary player reset.
-const pending = new WeakSet();
+// The handoff owns this state. Closing, failing or replacing its client also
+// retires the outgoing language, independent of command acknowledgement.
+const pending = new WeakMap();
 
 export function handoffPending(client) {
   return pending.has(client);
+}
+
+export function pendingAudio(client) {
+  return pending.get(client);
+}
+
+export function outgoingAudio(change, tracks, position) {
+  if (change && tracks?.audioId === change.to && position < change.at)
+    return tracks.audio.find(track => track.id === change.from);
 }
 
 /** @param {'audio'|'rollback'|'quality'} mode */
@@ -142,7 +153,11 @@ export function planHlsHandoff(client, video, previous, next, rollback = false, 
   for (let i = 0; i < buffered.length; i++) {
     if (buffered.start(i) > currentTime || currentTime >= buffered.end(i)) continue;
     const point = splicePoint(client.latestLevelDetails, currentTime, buffered.end(i), prepared);
-    if (point) return { client, video, mode, ...point };
+    if (point) {
+      const audio =
+        mode === 'audio' ? { from: previous.tracks.audioId, to: next.tracks.audioId, at: Infinity } : undefined;
+      return { client, video, mode, audio, ...point };
+    }
   }
 }
 
@@ -168,7 +183,7 @@ export function beginHlsHandoff(plan, fresh, url, fallback) {
   let trimAudio = audioBoundary;
   const deadline = setTimeout(fail, Math.max(300, ((cut - video.currentTime) * 1000) / video.playbackRate - 200));
   let old = client;
-  pending.add(fresh);
+  pending.set(fresh, plan.audio);
   function releaseOld() {
     const owner = old;
     old = undefined;
@@ -216,6 +231,9 @@ export function beginHlsHandoff(plan, fresh, url, fallback) {
   function appended(_, { frag }) {
     if (frag.type !== 'main' || frag.end <= cut + 0.2) return;
     if (plan.mode === 'rollback') return close();
+    // A buffered replacement is still in the future. Use the audio clock,
+    // not the video keyframe or the later cleanup of the old buffer.
+    if (plan.audio) plan.audio.at = Math.max(audioBoundary, frag.elementaryStreams?.audio?.startPTS ?? audioBoundary);
     if (plan.mode === 'quality') {
       if (frag.sn !== plan.sn || frag.cc !== plan.cc || !aligned(frag, boundary, audioBoundary)) return fail();
       // Never trim into a slightly earlier new keyframe and remove its entire GOP.

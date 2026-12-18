@@ -737,6 +737,21 @@ test('only a prepared HLS quality change can reuse the current tracks across dif
     assert.equal(canHandoff(playing, { ...lower, ...change }, 'quality'), false, JSON.stringify(change));
 });
 
+test('buffered language changes keep the old track identifiable until the incoming audio starts', () => {
+  const { outgoingAudio } = require('../web/watch/hls-handoff');
+  const english = { id: 'en', language: 'en' };
+  const french = { id: 'fr', language: 'fr' };
+  const tracks = { audioId: 'fr', audio: [english, french], audioChoice: 'auto' };
+  const change = { from: 'en', to: 'fr', at: 12.015 };
+  assert.equal(outgoingAudio(change, tracks, 12.014), english);
+  assert.equal(outgoingAudio(change, tracks, 12.015), undefined);
+  assert.equal(outgoingAudio(change, tracks, 14), undefined);
+  assert.equal(outgoingAudio(change, { ...tracks, audioId: 'en' }, 11), undefined, 'superseded');
+  assert.equal(outgoingAudio(undefined, tracks, 11), undefined, 'destroyed, canceled or unrelated delivery');
+  assert.equal(outgoingAudio({ ...change, at: Infinity }, tracks, 13), english, 'replacement not yet buffered');
+  assert.equal(outgoingAudio({ from: 'fr', to: 'en', at: 20 }, { ...tracks, audioId: 'en' }, 19), french);
+});
+
 test('HLS audio handoff uses measured track timestamps within the buffered window, after the anchor', () => {
   const { splicePoint } = require('../web/watch/hls-handoff');
   const fragments = [0, 2, 4, 6, 8].map(start => ({

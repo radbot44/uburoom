@@ -429,4 +429,4 @@ function analyseSwitch(run, expected = {}) {
   return { metrics, control, invalid, failed };
 }
 
-module.exports = { BAR, BITS, CELLS, FPS, SWEEP, analyseSwitch, installSwitchMeter, workletSource };
+module.exports = { BAR, BITS, CELLS, FPS, SWEEP, analyseSwitch, audioTimeline, installSwitchMeter, workletSource };
