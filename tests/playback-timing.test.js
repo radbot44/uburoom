@@ -772,6 +772,17 @@ test('the switching meter needs moving pictures and paired audio codes on both s
   assert.equal(missing.metrics.endPlaying, false);
   assert.ok(missing.invalid.length);
   assert.ok(analyse({ picture: [] }).invalid.length);
+  // Good audio and enough earlier moving codes cannot vouch for missing picture samples.
+  const truncated = analyse({ picture: picture.slice(0, -9) });
+  assert.deepEqual(truncated.invalid, ['missing picture samples at the end']);
+  assert.equal(truncated.metrics.endPlaying, false);
+  const stale = analyse({ picture: picture.filter(row => row.t < 1350 || row.t >= mark) });
+  assert.deepEqual(stale.invalid, ['missing picture samples before the switch']);
+  assert.equal(stale.metrics.freezeMs, 667, 'retain the measured interval across an invalid control');
+  const held = analyse({ picture: picture.map(row => (row.t > 3600 ? { ...row, frame: 86, held: true } : row)) });
+  assert.deepEqual(held.invalid, [], 'a sampled hold is a real failure, even at the end');
+  assert.deepEqual(held.failed, ['freezeMs']);
+  assert.equal(held.metrics.heldMs, 375);
   for (const start of [0, 2 * FPS]) {
     // One surviving code is still too little evidence for measuring a shift.
     for (const keep of [0, 1]) {

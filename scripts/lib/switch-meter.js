@@ -420,7 +420,11 @@ function analyseSwitch(run, expected = {}) {
   const language = median(after.languages.filter(l => l.t > end - 1500).map(l => l.hz));
   const initial = picture.findLast(row => row.t < mark);
   const changed = picture.find(row => row.t >= mark && row.stream !== initial?.stream);
-  const endPaused = !!picture.at(-1)?.paused;
+  // Check callback coverage, not motion. Repeated frames, black and held
+  // pictures are observations and must still count against the usual limits.
+  const last = picture.at(-1);
+  const endObserved = last?.t >= mark && end - last.t <= BAR.freezeMs;
+  const endPaused = endObserved && !!last.paused;
   const metrics = {
     freezeMs: Math.round(after.freezeMs),
     gapTiming: after.gapTiming,
@@ -440,7 +444,8 @@ function analyseSwitch(run, expected = {}) {
     language,
     streamChangedMs: changed ? Math.round(changed.t - mark) : null,
     endPaused,
-    endPlaying: !endPaused && tail.moving.length >= MIN_CODES && tail.freezeMs < 1000 && tail.silenceMs < 1000,
+    endPlaying:
+      endObserved && !endPaused && tail.moving.length >= MIN_CODES && tail.freezeMs < 1000 && tail.silenceMs < 1000,
   };
   const control = {
     freezeMs: Math.round(before.freezeMs),
@@ -453,6 +458,8 @@ function analyseSwitch(run, expected = {}) {
     avPairs: before.offsets.length,
   };
   const invalid = [];
+  if (!initial || mark - initial.t > BAR.freezeMs) invalid.push('missing picture samples before the switch');
+  if (!endObserved) invalid.push('missing picture samples at the end');
   if (control.frames < MIN_CODES) invalid.push('picture code unreadable before the switch');
   if (!expected.pauses && metrics.tailFrames < MIN_CODES) invalid.push('too few moving frames at the end');
   if (expected.avShift !== false) {
@@ -473,7 +480,8 @@ function analyseSwitch(run, expected = {}) {
     failed.push('avShiftMs');
   if (expected.language && metrics.language !== expected.language) failed.push('language');
   if (!expected.pauses && metrics.pausedMs > BAR.freezeMs) failed.push('roomPaused');
-  if (expected.pauses ? !metrics.endPaused : !metrics.endPlaying) failed.push(expected.pauses ? 'pause' : 'stranded');
+  if (endObserved && (expected.pauses ? !metrics.endPaused : !metrics.endPlaying))
+    failed.push(expected.pauses ? 'pause' : 'stranded');
   return { metrics, control, invalid, failed };
 }
 
