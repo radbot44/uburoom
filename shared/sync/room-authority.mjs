@@ -409,6 +409,7 @@ export function applyTimelineCommand(room, command, options = {}) {
   const createId = options.createId || defaultCreateId;
   const duration = getDuration(room);
   const pausePending = !!room.pauseAt;
+  const wasManuallyPaused = room.manualPaused;
   const wasPlaying = !getPaused(room) && !(room.startAt > now);
   const oldPosition = position(room, now);
   room.position = oldPosition;
@@ -428,7 +429,6 @@ export function applyTimelineCommand(room, command, options = {}) {
       break;
     case 'media.play':
       if (room.position >= duration - 0.1) room.position = 0;
-      if (room.manualPaused && room.initialGate) beginReadiness(room, now, READINESS_WAIT_MS, { monoNow, createId });
       room.manualPaused = false;
       onActivitiesPlayback(room, 'play', now);
       setPaused(room, room.initialGate);
@@ -451,7 +451,6 @@ export function applyTimelineCommand(room, command, options = {}) {
       if (!room.manualPaused) onActivitiesPlayback(room, 'play', now);
       if (room.initialGate) {
         if (room.manualPaused) room.readinessStartAt = undefined;
-        else beginReadiness(room, now, READINESS_WAIT_MS, { monoNow, createId });
         setPaused(room, true);
       } else if (room.manualPaused && wasPlaying) {
         room.pauseAt = now + controlLead(room, monoNow);
@@ -476,13 +475,23 @@ export function applyTimelineCommand(room, command, options = {}) {
       return false;
   }
 
+  if (room.initialGate && wasManuallyPaused && !room.manualPaused) {
+    // Play or Toggle starts a fresh timeout. If everyone decoded while paused,
+    // autoStart only needs the normal round-trip allowance to coordinate release.
+    beginReadiness(room, now, READINESS_WAIT_MS, { monoNow, createId });
+    if (areInitialViewersReady(room)) room.readinessStartAt = now;
+  }
   if (action.startsWith('media.seek.')) {
     // Freeze the new target and discard acknowledgements from earlier seeks.
     // An explicit pause remains paused; seeking during playback resumes together.
     if (!getPaused(room) || room.initialGate) {
+      // Keep any cold-start countdown in progress. Seeking the same title needs
+      // fresh acknowledgements, but should never restart that countdown.
+      const startup = room.readinessStartAt;
       room.readinessVersion = createId();
       room.initialGate = true;
       beginReadiness(room, now, READINESS_WAIT_MS, { monoNow, createId });
+      room.readinessStartAt = Math.max(now, startup || 0);
       const activeViewers = [...room.viewers.entries()]
         .filter(([, v]) => v.readinessBypassedVersion !== room.mediaVersion)
         .map(([id]) => id);

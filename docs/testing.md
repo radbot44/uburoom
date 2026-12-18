@@ -255,7 +255,7 @@ Median seconds from the seek command. The streaming viewer's video frame callbac
 | Firefox | Before | 0.59 | 0.68 | 5.16 | 5.68 | 7.48 | 0.06 | 1.75 |
 | Firefox | After | 1.03 | 1.11 | 2.78 | 3.14 | 4.94 | 0.05 | 1.76 |
 
-The old delay reproduced for motion. Both browsers presented the target while paused. After the target bytes arrived, building the buffer took about 4.6 s before and 1.7–1.8 s after. The room reviewed progress within another 0.3–0.7 s. The shared 1.75 s start lead still applies after release and on verified seeks. Verified seeks had no ingest hold.
+The old delay reproduced for motion. Both browsers presented the target while paused. After the target bytes arrived, building the buffer took about 4.6 s before and 1.7–1.8 s after. The room reviewed progress within another 0.3–0.7 s. At this revision the shared 1.75 s start lead applied after release and on verified seeks. Verified seeks had no ingest hold. See the [current release timing](playback-reliability.md) for seeks on an already playing title.
 
 For a steerable upload beyond a gap, readiness now requires the existing three-second lead on disk and a conservative rate sufficient for the remaining media. The prefix and sequential downloads keep the eight-second minimum. All 25 tests in `node --test tests/room-uploads.test.js` passed, including a slower writer that must keep waiting. These are isolated headless checks. Real-network and human acceptance remain open.
 

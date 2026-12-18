@@ -764,7 +764,7 @@ test('scheduled preparation stays paused on clock loss and fences stale or expir
   assert.deepEqual(events, ['start-prepare', 'start-timer']);
 });
 
-test('startup and seek buffering consume the start lead; late readiness uses only the delivery margin', async t => {
+test('a seek during cold startup preserves the countdown; a slow seek waits for every decoder', async t => {
   const f = await fixture(t);
   await f.load();
   const startup = f.room.readinessStartAt;
@@ -775,7 +775,8 @@ test('startup and seek buffering consume the start lead; late readiness uses onl
   assert.equal(f.room.startAt, startup, 'startup buffering overlaps the countdown');
   await f.dispatch('media.seek.relative', { seconds: 15 });
   const seek = f.room.readinessStartAt;
-  f.advance(1200);
+  assert.equal(seek, startup, 'changing the target does not restart the cold countdown');
+  f.advance(100);
   await f.ready(f.h);
   await f.ready(f.g);
   assert.equal(f.room.startAt, seek, 'buffered seek retains its original deadline');
@@ -797,7 +798,54 @@ test('startup and seek buffering consume the start lead; late readiness uses onl
   await f.ready(f.g);
   assert.equal(f.room.state.paused, true);
   await f.dispatch('media.play');
-  assert.equal(f.room.startAt, f.now() + 1750, 'deliberate pause cancels the old countdown');
+  assert.equal(f.room.startAt, f.now() + 400, 'explicit Play after both decoders are ready uses the delivery margin');
+});
+
+test('active seeks wait for the latest target, then release after the measured group lead', async t => {
+  const f = await playingRoom(t);
+  await f.dispatch('media.seek.absolute', { seconds: 24 });
+  const superseded = f.room.readinessVersion;
+  await f.ready(f.h);
+  f.advance(100);
+  await f.dispatch('media.seek.absolute', { seconds: 75 });
+  await assert.rejects(f.watch.ready(f.room, f.guest, f.g, f.room.mediaVersion, true, superseded), /Invalid readiness/);
+  f.advance(120);
+  await f.ready(f.g);
+  assert.equal(f.room.state.paused, true, 'the first target’s host acknowledgement cannot release the second');
+  assert.equal(f.room.startAt, undefined);
+  f.room.viewers.get(f.g).rtts = [{ at: f.mono(), ms: 550 }];
+  f.advance(80);
+  await f.ready(f.h);
+  assert.equal(f.room.startAt, f.now() + 650);
+  assert.equal(f.watch.position(f.room, f.now() + 649), 75);
+  assert.equal(f.watch.position(f.room, f.now() + 1150), 75.5);
+});
+
+test('a paused title needs only the group lead on toggle when all viewers are already ready', async t => {
+  const f = await fixture(t);
+  await f.load();
+  await f.dispatch('media.pause');
+  await f.ready(f.h);
+  await f.ready(f.g);
+  f.advance(11000);
+  assert.equal(f.room.state.paused, true, 'decoder readiness never overrides a manual pause');
+  await f.dispatch('media.toggle');
+  assert.equal(f.room.startAt, f.now() + 400);
+  assert.equal(f.room.readinessTimedOut, false);
+});
+
+test('explicit Play before the second decoder is ready keeps cold startup coordination', async t => {
+  const f = await fixture(t);
+  await f.load();
+  await f.dispatch('media.pause');
+  await f.ready(f.h);
+  await f.dispatch('media.play');
+  const requested = f.now();
+  assert.equal(f.room.state.paused, true);
+  assert.equal(f.room.startAt, undefined);
+  f.advance(80);
+  await f.ready(f.g);
+  assert.equal(f.room.startAt, requested + 1750);
 });
 
 test('mid-playback seek triggers reportReadiness when readyVersion matches mediaVersion', async () => {
