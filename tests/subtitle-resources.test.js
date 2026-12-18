@@ -532,6 +532,61 @@ test('PGS overlap and backward seeks preserve a bounded chronological parser ind
   }
 });
 
+test('PGS window deadlines back off even while paused and offer burn-in after three stalls', async t => {
+  const { uburoomSubtitleWindows } = require('../web/watch-subtitles');
+  const errors = [];
+  const scheduler = new uburoomSubtitleWindows(
+    {},
+    '/window',
+    () => {},
+    undefined,
+    (error, failed) => errors.push({ error, failed }),
+  );
+  t.after(() => scheduler.destroy());
+  let deadline,
+    now = 0,
+    attempts = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(AbortSignal, 'timeout', () => (deadline = new AbortController()).signal);
+  t.mock.method(global, 'fetch', async (_, { signal }) => {
+    if (++attempts === 1)
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    // A body interrupted after valid headers also consumes a retry.
+    return windowResponse(
+      new ReadableStream({
+        start(stream) {
+          stream.enqueue(pgsAt(10));
+          signal.addEventListener('abort', () => stream.error(signal.reason));
+        },
+      }),
+      0,
+      60000,
+    );
+  });
+  scheduler.check(10);
+  for (const delay of [1000, 2000, 10000]) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (attempts > 1) assert.ok(scheduler.resourceUsage().fetchingBytes > 0, 'partial body held before deadline');
+    deadline.abort(new DOMException('Deadline', 'TimeoutError'));
+    await scheduler.fetching.promise;
+    assert.equal(scheduler.failures, attempts);
+    assert.equal(scheduler.resourceUsage().fetchingBytes, 0);
+    scheduler.check(10);
+    assert.equal(scheduler.fetching, null);
+    now += delay;
+    t.mock.timers.tick(delay);
+  }
+  assert.equal(attempts, 3);
+  assert.deepEqual(
+    errors.map(e => e.failed),
+    [false, false, true],
+  );
+  assert.equal(errors.at(-1).error.burnFallback, true);
+  assert.match(errors.at(-1).error.message, /timed out/i);
+  assert.equal(scheduler.synced(10), false);
+});
+
 test('quiet windows succeed, malformed bytes fail, transient failures recover, and authorization denial stays terminal', async () => {
   const { uburoomSubtitleWindows } = require('../web/watch-subtitles');
   const old = global.fetch;

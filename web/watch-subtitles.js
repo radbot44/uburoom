@@ -173,8 +173,11 @@ class uburoomSubtitleWindows {
     const pending = { controller, startMs: startExpected, endMs: endExpected, bytes: 0 };
     this.fetching = pending;
     this.requests.add(pending);
+    // A deadline fails the current window. Only a seek, replacement or
+    // cancellation makes the result obsolete and suppresses error reporting.
     const generation = ++this.generation,
-      current = () => !signal.aborted && !this.disposed && generation === this.generation;
+      current = () =>
+        !controller.signal.aborted && !this.signal?.aborted && !this.disposed && generation === this.generation;
     if (priority && !this.isCovered(targetMs)) {
       this.items = [];
       this.intervals = [];
@@ -193,17 +196,9 @@ class uburoomSubtitleWindows {
         const response = await fetch(url, { signal });
         if (!response.ok) {
           const value = await response.json().catch(() => ({}));
-          const error = Object.assign(new Error(value.error || 'Subtitle window could not load. Try burn-in.'), {
+          throw Object.assign(new Error(value.error || 'Subtitle window could not load. Try burn-in.'), {
             terminal: response.status === 403,
           });
-          if (
-            /(?:exceeded the supported|timed out|no usable data|failed during media demuxing|could not be extracted|needs configured FFmpeg)/i.test(
-              error.message,
-            )
-          ) {
-            error.burnFallback = true;
-          }
-          throw error;
         }
         const header = name => {
           const raw = response.headers.get(name);
@@ -243,6 +238,7 @@ class uburoomSubtitleWindows {
           reader.releaseLock();
         }
         if (!current()) return;
+        signal.throwIfAborted();
         if (!size && cues > 0) throw new Error('Subtitle extraction produced no usable data. Try burn-in.');
         const data = new Uint8Array(size);
         let offset = 0;
@@ -313,8 +309,10 @@ class uburoomSubtitleWindows {
             this.onSync();
           });
         await this.queue;
-      } catch (error) {
+      } catch (failure) {
         if (!current()) return;
+        const error =
+          signal.aborted && !failure.terminal ? new Error('Subtitle window timed out. Try burn-in.') : failure;
         if (
           /(?:exceeded the supported|timed out|no usable data|failed during media demuxing|could not be extracted|needs configured FFmpeg)/i.test(
             error.message,
