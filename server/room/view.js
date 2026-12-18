@@ -320,6 +320,11 @@ module.exports = {
     const needsSummary = next && !room.endingMeta?.has(sourceMediaKey(next.serverId, next.mediaId));
     if (needsOffer || needsSummary) void this.refreshEndingMeta(room);
   },
+  // Protocol v4 clients echo this opaque token. Qualify it on the wire only:
+  // the room's authority epoch also protects uploads that can span many videos.
+  viewEpoch(room) {
+    return room.epoch + '.' + room.mediaVersion;
+  },
   /**
    * What one tab in the room sees. A pure projection: it never joins anyone,
    * refreshes presence or otherwise changes the room.
@@ -355,7 +360,7 @@ module.exports = {
     /** @type {Record<string, any>} */
     const view = {
       id: room.roomId,
-      epoch: room.epoch,
+      epoch: this.viewEpoch(room),
       revision: timeline.revision,
       mediaVersion: room.mediaVersion,
       serverNow: now,

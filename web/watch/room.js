@@ -1,4 +1,5 @@
 import * as uburoom from '../../shared/engine.mjs';
+import { authorityEpoch } from '../../shared/wire-protocol.mjs';
 import { uburoomAV1 } from '../watch-av1.js';
 import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
@@ -590,7 +591,7 @@ export function mount(host, deps) {
       deps.videoCheck.report = undefined;
       queueMicrotask(() => void deps.loadVideoCheck());
     }
-    if (store.room.state && store.room.state.epoch !== next.epoch) deps.dropVolume();
+    if (store.room.state && authorityEpoch(store.room.state.epoch) !== authorityEpoch(next.epoch)) deps.dropVolume();
     store.room.state = next;
     if (!local) deps.direct?.update(next);
     store.room.receivedAt = deps.time.mono();

@@ -60,7 +60,9 @@ A tab reporting `ready: false` may include `blocker: { id, streamVersion, reason
 
 `room.sync` reads the live room's in-memory sync history for the current video. It requires the room settings capability and accepts `minutes` of 1, 5, or 15. A null offset or spread means the server lacked reliable timing for that sample.
 
-A `command` is a room command from the shared command table ([`shared/room-protocol.mjs`](../shared/room-protocol.mjs)), fenced by the room `epoch` the sender last saw and an `expiresAt` in server time.
+A `command` comes from the [shared command table](../shared/room-protocol.mjs). Capture the room lane's opaque `epoch` when the user acts and send it unchanged with an `expiresAt` in server time. The epoch changes on every load, replay and unload, as well as on changes to room authority. A seek, play, pause, toggle, next, previous, readiness decision or autoplay cancellation can only affect the occurrence the user saw. A stale control is refused even if its deadline has time left. Never retry it against the next title.
+
+Changing titles alone leaves room settings and queue edits valid. The epoch returned by `room.settings` is for room management only. Use the playback view's epoch for controls and observations.
 
 `call` covers what is neither a room command nor room state. `op` is one of the names in `CALLS`: `me`, `profile.rename`, `admin.mode`, `library.browse`, `library.item`, `library.availability`, `library.filters`, `library.shelves`, `playback.history`, `rooms.list`, `rooms.saved`, `rooms.create`, `discord.targets`, `activity.resolve`, `events.list`, `events.schedule`, `events.people`, and for one room (`roomId` required) `room.reopen`, `room.close`, `room.people`, `room.settings`, `room.settings.edit`, `room.events`, `room.events.command`, `room.event.start`, `room.staged`, `room.share`, `room.share.command`, `room.queue`, `room.queue.command`, `room.history`, `room.history.command`, `room.check`, `room.delivery`.
 

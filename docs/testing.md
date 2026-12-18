@@ -4,6 +4,16 @@
 
 ---
 
+### Playback controls and file ownership, December 18, 2026
+
+**B, isolated Windows fixtures.** Two WebSocket viewers loaded a two-hour film followed by a half-hour episode. A seek to 3,600 seconds succeeded during the film. The same command held across the switch returned 409 while still within its deadline. The episode stayed at zero and only the interrupted film appeared in history. The socket and sync tests also cover reloading the same title.
+
+In Chrome and Firefox, a receiver disconnected before the sender stopped sharing. Rejoining retired the completed transfer and the old reader refused further reads. Chrome also kept playback and deletion in the original download directory after a folder switch and reload, preserving a same-named movie and an unrelated partial file. These tests used disposable browser storage handles. The desktop folder picker, Edge, physical mobile devices and Discord remain untested here.
+
+The folder-library restart fixture kept a same-size replacement read-only. Local setup stayed available after a blocked key directory or a failed account insert. After retry, the setup ticket worked and the same operator could sign in after a cold restart.
+
+The combined changes passed `node --test --test-reporter=spec tests/*.test.js` (890 passed, zero skips), `npm run typecheck`, `npm run lint` and `npm run format:check`. Both runners in `node scripts/smoke.js` passed in Chrome 159 and Firefox 162. The browser run used an isolated copy and recorded no deployment stamp.
+
 ### Offline movie playback, December 13, 2026
 
 **B, isolated Windows fixture on the working tree based on `0c655c7`.** Chrome and Firefox saved a 16-second MP4 through the download dialog in browser storage. With the localhost listener stopped, a fresh page opened Downloads and played the movie. Clicking the timeline sought to 0:08. After the listener returned, frames and playback time continued advancing until the viewer chose Reconnect and the signed-in connection opened. This covers a fresh page in the same browser profile. Installed apps and user-selected folders remain untested here.

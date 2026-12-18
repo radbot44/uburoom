@@ -186,8 +186,7 @@ module.exports = {
       room.endedVersion = undefined;
       const finishing = this.finishQueueMedia(room, { mediaVersion: room.mediaVersion, epoch: room.epoch });
       return async () => {
-        await finishing;
-        return { status: 'applied', message: 'Current video finished.' };
+        return (await finishing) ? { status: 'applied', message: 'Current video finished.' } : expired();
       };
     }
     // After the endpoint check, so finishing an arriving video still skips to the next.

@@ -9,7 +9,7 @@
  * command is dequeued and again before its result is applied. `room` names a live
  * room's command, `saved` a closed room's queue, `service` a Discord service.
  * @typedef {{kind: 'room'|'saved'|'service', roomId: string, actor: Actor, action: string,
- *   deadline: number, adminEpoch: number, room?: any, epoch?: string}} Ticket
+ *   deadline: number, adminEpoch: number, room?: any, epoch?: string, mediaVersion?: string}} Ticket
  */
 
 const { createHash } = require('node:crypto');
@@ -22,6 +22,15 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const PRESENCE_MS = PRESENCE_TIMEOUT_MS;
 const COMMAND_MS = COMMAND_TTL_MS;
+// These controls act on what is playing (or the interstitial). Choosing a named
+// title, editing the queue and changing room settings have their own targets.
+const mediaControl = action =>
+  typeof action === 'string' &&
+  (action.startsWith('media.seek.') ||
+    action.startsWith('media.ready.') ||
+    ['media.play', 'media.pause', 'media.toggle', 'media.next', 'media.previous', 'media.autoplay.cancel'].includes(
+      action,
+    ));
 const isOwner = (actor, config) => (actor?.discordId || actor?.userId) === config.ownerId;
 // A guest session is never a host, whatever the room's roles say.
 const isHost = (room, actor) => !actor.guestRoomId && RoomPolicy.role(room, actor.userId) !== 'viewer';
@@ -273,6 +282,7 @@ class Hub {
       return (
         this.rooms.get(ticket.roomId) === ticket.room &&
         ticket.room.epoch === ticket.epoch &&
+        (ticket.mediaVersion === undefined || ticket.room.mediaVersion === ticket.mediaVersion) &&
         this.authorize(ticket.actor, ticket.room, ticket.action).ok
       );
     if (ticket.kind === 'saved' && this.rooms.has(ticket.roomId)) return false;
@@ -292,6 +302,9 @@ class Hub {
   }
   async runCommand(actor, input, origin = undefined) {
     if (Object.hasOwn(input, 'sessionId')) return { status: 'unsupported', message: 'Use the current room protocol.' };
+    // Capture before the first await, including for server-initiated controls.
+    const target = mediaControl(input.action) ? (origin?.room ?? this.rooms.get(input.roomId)) : undefined;
+    const mediaVersion = origin?.mediaVersion ?? target?.mediaVersion;
     actor = this.accountActor(actor);
     await this.refreshAdmin(actor);
     if (!this.isOwner(actor) || this.rooms.size) {
@@ -301,7 +314,9 @@ class Hub {
         return { status: 'forbidden', message: 'No controllable room.' };
       }
     }
-    const stale = () => origin && (this.rooms.get(input.roomId) !== origin.room || origin.room.epoch !== origin.epoch);
+    const stale = () =>
+      (origin && (this.rooms.get(input.roomId) !== origin.room || origin.room.epoch !== origin.epoch)) ||
+      (target && (this.rooms.get(input.roomId) !== target || target.mediaVersion !== mediaVersion));
     const changed = { status: 'unavailable', message: 'Room changed or command expired.', httpStatus: 409 };
     if (stale()) return changed;
     if (!UUID.test(input.roomId || '')) return { status: 'forbidden', message: 'No controllable room.' };
@@ -423,6 +438,7 @@ class Hub {
         adminEpoch: this.adminEpoch,
         room: s,
         epoch: s.epoch,
+        mediaVersion,
       };
       try {
         return await s.execute(command, actor, ticket);
@@ -457,5 +473,6 @@ module.exports = {
   UUID,
   PRESENCE_MS,
   COMMAND_MS,
+  mediaControl,
   canWatch,
 };

@@ -120,6 +120,81 @@ async function fixture(t, appOptions = {}) {
 }
 const tls = { skip: !fs.existsSync(certFile) };
 
+test('a delayed control cannot seek or finish a replacement, even a replay of the same title', tls, async t => {
+  const f = await fixture(t),
+    { watch } = f.app;
+  const movie = id => ({ id, title: 'Title ' + id, type: 'movie', duration: id === '101' ? 7200 : 1800 });
+  const source = {
+    configured: true,
+    kind: 'plex',
+    principal: 'fixture',
+    allows: async () => true,
+    visible: async () => true,
+    playableItem: async id => movie(id),
+    prepare: async id => ({ ...movie(id), provider: source, kind: 'plex', format: 'file', resources: new Map() }),
+    stop: async () => {},
+    close: async () => {},
+    json: async () => ({ machineIdentifier: 'fixture' }),
+  };
+  watch.providers.list = [
+    { kind: 'plex', id: 'fixture', root: source, identity: async () => 'fixture', scopeFor: async () => source },
+  ];
+  const host = await f.connect(await f.login('host')),
+    guest = await f.connect(await f.login('guest'));
+  t.after(() => {
+    host.ws.terminate();
+    guest.ws.terminate();
+  });
+  const roomId = (await host.call('/api/watch/rooms', { permissionPreset: 'queue' })).value.id,
+    room = watch.rooms.get(roomId),
+    queue = watch.roomState.queue,
+    root = '/api/watch/rooms/' + roomId,
+    h = randomUUID(),
+    g = randomUUID();
+  const view = async (client, viewer) => (await client.call(root + '?viewer=' + viewer)).value;
+  const command = (viewerId, { epoch }, action, args) => ({
+    type: 'command',
+    roomId,
+    viewerId,
+    epoch,
+    expiresAt: watch.clock.now() + 2500,
+    command: { action, args },
+  });
+  const load = async mediaId => {
+    const reply = await host.send(command(h, await view(host, h), 'media.load', { mediaId, quality: 'direct' }));
+    assert.equal(reply.value?.status, 'applied', JSON.stringify(reply));
+  };
+  const initial = await view(host, h);
+  await view(guest, g);
+  await load('101');
+  const setting = await host.send(command(h, initial, 'media.autoplay.set', { enabled: false }));
+  assert.equal(setting.value?.status, 'applied', 'room settings survive a title change');
+  const settings = (await host.call(root + '/settings')).value;
+  assert.equal((await host.send(command(h, settings, 'media.pause'))).status, 409, 'settings cannot target playback');
+  for (const [replacement, seconds] of [
+    ['102', 3600], // Beyond the replacement's end, which would falsely mark it completed.
+    ['101', 100], // Within the longer replacement.
+    ['101', 200], // A new occurrence of the same movie.
+  ]) {
+    const before = await view(guest, g);
+    const timely = await guest.send(command(g, before, 'media.seek.absolute', { seconds }));
+    assert.equal(timely.value?.status, 'applied');
+    assert.equal(watch.position(room), seconds);
+    const held = command(g, before, 'media.seek.absolute', { seconds });
+    await load(replacement);
+    const current = queue.current(roomId),
+      history = queue.history(roomId).items;
+    assert.notEqual(room.mediaVersion, before.mediaVersion);
+    assert.equal(current.mediaId, replacement);
+    assert.ok(held.expiresAt > watch.clock.now());
+    assert.equal((await guest.send(held)).status, 409);
+    assert.equal((await guest.send(command(g, before, 'media.pause'))).status, 409);
+    assert.equal(queue.current(roomId)?.id, current.id);
+    assert.deepEqual(queue.history(roomId).items, history);
+    assert.equal(watch.position(room), 0);
+  }
+});
+
 test(
   'abnormal socket close retains viewer media and grant for prompt reconnect, then expires normally',
   tls,
@@ -880,7 +955,7 @@ test('room buffering policy freezes on the first stall report and releases on cu
   const command = (action, args) =>
     host.call(root + '/command', {
       viewerId: hostId,
-      epoch: room.epoch,
+      epoch: watch.viewEpoch(room),
       expiresAt: watch.clock.now() + 2000,
       command: { action, args },
     });
@@ -906,7 +981,7 @@ test('room buffering policy freezes on the first stall report and releases on cu
     sequences.set(viewerId, sequence);
     return client.call(root + '/observe', {
       viewerId,
-      epoch: room.epoch,
+      epoch: watch.viewEpoch(room),
       mediaVersion: room.mediaVersion,
       streamVersion: viewer.streamVersion,
       observationEpoch: viewer.observationEpoch,

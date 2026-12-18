@@ -691,7 +691,7 @@ test(
 
     const seeked = await hostSock.command(roomId, {
       viewerId: hostViewerId,
-      epoch: room.epoch,
+      epoch: rejoinedHost.room.state.epoch,
       expiresAt: Date.now() + 2500,
       command: { action: 'media.seek.absolute', args: { seconds: 15 } },
     });

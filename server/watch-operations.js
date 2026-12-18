@@ -2,7 +2,7 @@
 'use strict';
 const { fromProvider } = require('./media-provider');
 const { repositories } = require('./repositories');
-const { UUID, hash } = require('./core');
+const { UUID, hash, mediaControl } = require('./core');
 const { randomUUID } = require('node:crypto');
 const RoomPolicy = require('./room-policy');
 const { validateCommandEnvelope } = require('../shared/sync/envelope.mjs');
@@ -17,7 +17,7 @@ const { sameLogin } = require('./http/watch/identity');
 const { invitePresentation } = require('./room/invite-presentation');
 const { REJOIN } = require('./watch');
 const { waitFor } = require('./operation');
-const { CALLS, splitView } = require('../shared/wire-protocol.mjs');
+const { CALLS, splitView, authorityEpoch } = require('../shared/wire-protocol.mjs');
 const { roomSyncHistory } = require('./room/sync-history');
 const { journalAudience } = require('./room/journal-audience');
 const { wantsLocalDelivery } = require('./room/common');
@@ -652,14 +652,16 @@ function watchOperations({
   const command = (context, message) =>
     inRoom(context, message.roomId, async (auth, room, current) => {
       if (!throttle('watch-command:' + auth.actor.userId, 120)) return result(429, { error: 'Too many commands' });
+      // Only controls require the full epoch from the current playback view.
+      const control = mediaControl(message.command?.action);
       const envelope = validateCommandEnvelope(
         {
           viewerId: message.viewerId,
-          epoch: message.epoch,
+          epoch: control ? message.epoch : authorityEpoch(message.epoch),
           expiresAt: message.expiresAt,
           command: message.command,
         },
-        { expectedEpoch: room.epoch, now: watch.clock.now() },
+        { expectedEpoch: control ? watch.viewEpoch(room) : room.epoch, now: watch.clock.now() },
       );
       if (!envelope.ok) return result(409, { error: 'Room changed or command expired; retry manually' });
       const viewer = room.viewers.get(envelope.coordination.viewerId);
@@ -672,7 +674,7 @@ function watchOperations({
           ...(viewer ? { watchViewerId: envelope.coordination.viewerId } : {}),
         },
         { ...envelope.payload, roomId: room.roomId, expiresAt: envelope.coordination.expiresAt },
-        { room, epoch: message.epoch },
+        { room, epoch: room.epoch, mediaVersion: control ? room.mediaVersion : undefined },
       );
       return result(200, applied);
     });
@@ -711,6 +713,7 @@ function watchOperations({
       if (!viewer) return result(403, { error: 'Playback viewer unavailable' });
       /** @type {Record<string, any>} */
       const data = { ...observation, viewerId };
+      if (data.epoch === watch.viewEpoch(room)) data.epoch = room.epoch;
       try {
         if (observation?.duration !== undefined) {
           await watch.learnDuration(room, viewer, data.mediaVersion, observation.duration);
@@ -1094,7 +1097,7 @@ function watchOperations({
         return result(400, { error: 'Refresh the watch night' });
       return result(
         200,
-        await watch.roomState.closeRoom(roomId, auth.actor, args.epoch, current, {
+        await watch.roomState.closeRoom(roomId, auth.actor, authorityEpoch(args.epoch), current, {
           completeEvent: args.completeEvent === true,
           eventKey: args.eventKey,
           eventVersion: args.eventVersion,
@@ -1196,7 +1199,14 @@ function watchOperations({
         if (!throttle('direct:' + auth.actor.userId, 180)) return result(429, { error: 'Too many requests' });
         return result(
           200,
-          await require('./room/direct').request(watch, room, viewer, context.controlSocket, args, current),
+          await require('./room/direct').request(
+            watch,
+            room,
+            viewer,
+            context.controlSocket,
+            { ...args, epoch: authorityEpoch(args.epoch) },
+            current,
+          ),
         );
       }),
     'room.queue': input => queued('queue', false, input),

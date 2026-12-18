@@ -144,6 +144,36 @@ test('a command cannot cross an epoch change during admission', async t => {
   assert.equal((await send()).status, 'applied');
 });
 
+test('replaying the same title invalidates a seek waiting for admission or for the mailbox', async t => {
+  const f = await fixture(t);
+  await f.load();
+  for (const [owner, method] of [
+    [f.watch.hub, 'admit'],
+    [f.room, 'execute'],
+  ]) {
+    const entered = Promise.withResolvers(),
+      resume = Promise.withResolvers(),
+      original = owner[method];
+    owner[method] = async function (...args) {
+      owner[method] = original;
+      entered.resolve();
+      await resume.promise;
+      return original.apply(this, args);
+    };
+    const previous = { mediaVersion: f.room.mediaVersion, epoch: f.room.epoch };
+    const pending = f.dispatch('media.seek.absolute', { seconds: 37 });
+    await entered.promise;
+    assert.equal((await f.load()).status, 'applied');
+    resume.resolve();
+    assert.equal((await pending).status, 'unavailable');
+    assert.equal(f.watch.position(f.room), 0);
+    await f.watch.finishQueueMedia(f.room, previous);
+    assert.equal(f.room.media.id, 'demo', 'an old endpoint cannot finish the new occurrence');
+    assert.equal((await f.dispatch('media.seek.absolute', { seconds: 18 })).status, 'applied');
+    assert.equal(f.watch.position(f.room), 18);
+  }
+});
+
 test('pause and resume share deadlines, project the pause target, and supersede pending controls', async t => {
   const f = await fixture(t);
   await f.load();

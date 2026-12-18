@@ -275,7 +275,7 @@ module.exports = {
    * deleted): it goes into history as interrupted where it was, and the interstitial says why
    * (`reason`) until Auto-play counts down to the next video.
    * @param {Room} room
-   * @param {{mediaVersion?: string, epoch?: number, interruptedVersion?: string, reason?: string}} data
+   * @param {{mediaVersion?: string, epoch?: string, interruptedVersion?: string, reason?: string}} data
    */
   async finishQueueMedia(room, data) {
     if (this.shuttingDown || room.closed) return;
@@ -284,10 +284,13 @@ module.exports = {
       () => this.startMediaWork(room, work => this.finishQueueMediaOwned(room, data, work), { kind: 'transition' }),
       undefined,
     );
-    await work?.promise;
+    return work?.promise;
   },
   async finishQueueMediaOwned(room, data, work) {
     if (!room.media || room.autoplayCountdown || room.transition || room.endedVersion === room.mediaVersion) return;
+    // An endpoint control or end observation can wait behind another mailbox step.
+    if (data?.mediaVersion !== undefined && data.mediaVersion !== room.mediaVersion) return;
+    if (data?.epoch !== undefined && data.epoch !== room.epoch) return;
     const interrupted = !!data?.interruptedVersion;
     if (interrupted && data.interruptedVersion !== room.mediaVersion) return;
     const interruptedAt = interrupted ? this.position(room) : undefined;
@@ -356,6 +359,7 @@ module.exports = {
     } else if (!interrupted && !next && current?.type === 'episode' && latestRecord) {
       await this.resolveEndingOffer(room, current);
     }
+    return true;
   },
   /**
    * After a queue write, in the mailbox: a running countdown whose next video is still next

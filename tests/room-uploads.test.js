@@ -389,7 +389,8 @@ for (const outcome of ['ready', 'failed', 'skipped']) {
     const viewerId = randomUUID();
     const joined = await ws.join(roomId, viewerId);
     const room = fx.app.watch.rooms.get(roomId);
-    const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
+    const command = (action, args = {}) =>
+      ws.command(roomId, action, args, { epoch: fx.app.watch.viewEpoch(room), viewerId });
     assert.equal(joined.type, 'ack');
     assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
     const mediaPath = writeSampleMp4(fx.tmpDir, 'queued-fixture.mp4');
@@ -1306,7 +1307,8 @@ test('pending managed queue: autoplay disable clears wait, reorder preserves, re
   await ws.join(roomId, viewerId);
   const room = fx.app.watch.rooms.get(roomId);
   const queue = fx.app.watch.roomState.queue;
-  const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
+  const command = (action, args = {}) =>
+    ws.command(roomId, action, args, { epoch: fx.app.watch.viewEpoch(room), viewerId });
   assert.equal((await command('media.autoplay.set', { enabled: true })).type, 'ack');
 
   const media1 = writeSampleMp4(fx.tmpDir, 'pending-1.mp4');
@@ -1939,7 +1941,8 @@ for (const [format, ending] of [
     const viewerId = randomUUID();
     assert.equal((await ws.join(roomId, viewerId)).type, 'ack');
     const room = fx.app.watch.rooms.get(roomId);
-    const command = (action, args = {}) => ws.command(roomId, action, args, { epoch: room.epoch, viewerId });
+    const command = (action, args = {}) =>
+      ws.command(roomId, action, args, { epoch: fx.app.watch.viewEpoch(room), viewerId });
     const media = longSampleBytes(format);
     const base = `/api/watch/rooms/${roomId}/uploads`;
     const post = (suffix, data) =>

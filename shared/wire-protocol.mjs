@@ -145,6 +145,14 @@ const object = value => !!value && typeof value === 'object' && !Array.isArray(v
 const id = value => Number.isSafeInteger(value) && value >= 0;
 const uuid = value => typeof value === 'string' && UUID.test(value);
 
+// The playback view qualifies the room's authority epoch with the current
+// occurrence. Room-wide work and personal volume drafts survive title changes.
+function authorityEpoch(epoch) {
+  if (typeof epoch !== 'string') return epoch;
+  const separator = epoch.indexOf('.');
+  return separator > 0 && uuid(epoch.slice(separator + 1)) ? epoch.slice(0, separator) : epoch;
+}
+
 /**
  * Splits one tab's room view into its two lanes.
  * @param {Record<string, any>} view
@@ -297,6 +305,7 @@ export {
   CALLS,
   JOIN_PREFERENCES,
   VIEWER_KEYS,
+  authorityEpoch,
   splitView,
   mergeView,
   lanesAgree,
