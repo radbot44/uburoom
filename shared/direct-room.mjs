@@ -1515,6 +1515,9 @@ export function mountDirect({
     retryController.clearAll();
     syncedContributePeerId = '';
     syncedContributeValue = null;
+    // Room reconnect replaces every peer link. Hold the active player's reads
+    // while the next room snapshot reconciles grants and rebuilds those links.
+    manager?.onRoomConnectionLost();
     for (const link of [...peers.values()]) {
       closePeerLink(link, { notifyRemote: false, keepComplete: true, reason: 'Room connection lost.' });
     }

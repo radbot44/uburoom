@@ -41,6 +41,7 @@ const HAVE_COALESCE_MS = 12;
 const PEER_BACKOFF_MS = 1500;
 const MAX_PEER_STRIKES = 2;
 const DEMAND_ENDGAME_DELAY_MS = 1500;
+const ROOM_RECONNECT_GRACE_MS = 5000;
 const SOFT_PIECE_TIMEOUT_MS = 8000;
 const URGENT_ORIGIN_RESCUE_MS = 900;
 
@@ -471,6 +472,8 @@ export function createDirectSwarmManager({
         /** @type {Map<number, Set<{ blockIdx: number, peerId: string, priority: number, startedAt: number, controller: AbortController, promise: Promise<Uint8Array> }>>} */
         inflightBlocks: new Map(),
         demandReads: 0,
+        readGeneration: 0,
+        reconnect: null,
         anchorBlock: 0,
         createdAt: performance.now(),
         lastPeerHaveAt: 0,
@@ -939,17 +942,45 @@ export function createDirectSwarmManager({
     return candidates[0].peerRec;
   }
 
-  async function readDemandBlock(entry, blockIdx) {
-    if (entry.cacheHandle && entry.verifiedBits.has(blockIdx)) {
-      const cached = await entry.cacheHandle.getBlock(blockIdx);
-      if (cached) return cached;
-      entry.verifiedBits.clear(blockIdx);
-    }
+  function onRoomConnectionLost() {
+    const entry = entries.get(activeFileId);
+    if (!entry?.swarmEnabled || entry.isOrigin || entry.cacheHandle?.complete || entry.reconnect) return;
+    // One deadline per interruption, including reads issued while disconnected.
+    // Normal peer departures and exhausted retries do not start this grace.
+    entry.reconnect = {
+      waiting: new Set(),
+      timer: setTimeout(() => endReconnect(entry), ROOM_RECONNECT_GRACE_MS),
+    };
+  }
 
+  function wakeReads(entry) {
+    if (!entry.reconnect) return;
+    for (const wake of entry.reconnect.waiting) wake();
+    entry.reconnect.waiting.clear();
+  }
+
+  function endReconnect(entry) {
+    if (!entry?.reconnect) return;
+    clearTimeout(entry.reconnect.timer);
+    wakeReads(entry);
+    entry.reconnect = null;
+  }
+
+  function cancelReads(entry) {
+    entry.readGeneration++;
+    endReconnect(entry);
+  }
+
+  async function readDemandBlock(entry, blockIdx, generation) {
     const triedPeers = new Set();
     let attempts = 0;
     while (attempts < 8) {
-      if (closed || entries.get(entry.fileId) !== entry || entry.status === 'revoked') {
+      if (
+        closed ||
+        entries.get(entry.fileId) !== entry ||
+        entry.status === 'revoked' ||
+        generation !== entry.readGeneration
+      ) {
         throw makeTypedError('File transfer closed.', 'closed');
       }
       if (entry.cacheHandle && entry.verifiedBits.has(blockIdx)) {
@@ -999,6 +1030,12 @@ export function createDirectSwarmManager({
         peerRec = pickBestPeerForPiece(entry, blockIdx);
       }
       if (!peerRec) {
+        if (entry.reconnect && entry.status !== 'failed') {
+          // Peer openings and updated contributor bitfields wake the same
+          // demand. Recheck the entry, cache and sources before requesting.
+          await new Promise(resolve => entry.reconnect.waiting.add(resolve));
+          continue;
+        }
         // If no peer has this piece right now, check whether a peer is still connecting.
         const anyConnecting =
           connectingPeerIds.size > 0 || [...peers.values()].some(p => !p.peer.isOpen && !p.peer.isClosed);
@@ -1288,7 +1325,10 @@ export function createDirectSwarmManager({
     const active = activeFileId ? entries.get(activeFileId) : null;
     // A completed piece schedules the pump before the reader can request the next
     // one. Reserve the link for the full demuxer range, including its middle pieces.
-    if (active?.demandReads) return;
+    if (active?.demandReads) {
+      wakeReads(active);
+      return;
+    }
     if (active && !active.isOrigin && !active.cacheHandle?.complete) {
       pumpEntry(active, 1);
     }
@@ -1340,6 +1380,7 @@ export function createDirectSwarmManager({
         if (closed || entries.get(fileId) !== entry) {
           throw makeTypedError('File transfer closed.', 'closed');
         }
+        const generation = entry.readGeneration;
         if (!entry.cacheHandle?.complete && !entry.metaVerified) {
           await ensureMeta(entry);
         }
@@ -1371,7 +1412,7 @@ export function createDirectSwarmManager({
         entry.demandReads++;
         try {
           for (let b = firstBlock; b <= lastBlock; b++) {
-            const blockData = await readDemandBlock(entry, b);
+            const blockData = await readDemandBlock(entry, b, generation);
             const bStart = b * pieceSize;
             const relStart = Math.max(0, clampedStart - bStart);
             const relEnd = Math.min(blockData.byteLength, clampedEnd - bStart);
@@ -1397,6 +1438,7 @@ export function createDirectSwarmManager({
         cancelNonDemandInflight('', 1);
       },
       abort() {
+        cancelReads(entry);
         cancelNonDemandInflight('', 2);
       },
       getStats() {
@@ -1689,6 +1731,7 @@ export function createDirectSwarmManager({
     });
 
     if (shareChanged || originKeyChanged) {
+      cancelReads(entry);
       // New share grant or different key -> abort inflight and reset verifier/bits so
       // bytes from different cuts/encodes are NEVER mixed.
       for (const tasks of entry.inflightBlocks.values()) {
@@ -1824,6 +1867,7 @@ export function createDirectSwarmManager({
     for (const entry of entries.values()) {
       if (entry.status === 'revoked') continue;
       if (isPeerOriginFor(entry, peerId)) {
+        if (peer.isOpen) endReconnect(entry);
         const ps = ensurePeerShare(peerRec, entry.shareId, entry.pieceCount);
         ps.all = true;
         ps.uploading = true;
@@ -1969,6 +2013,7 @@ export function createDirectSwarmManager({
     if (!entry) return;
     if (shareId && entry.shareId && entry.shareId !== shareId) return;
     const oldShareId = entry.shareId;
+    endReconnect(entry);
     entries.delete(fileId);
     if (entry.haveTimer) clearTimeout(entry.haveTimer);
     if (entry.tailRescueTimer) clearTimeout(entry.tailRescueTimer);
@@ -2002,6 +2047,7 @@ export function createDirectSwarmManager({
   async function clearCache(fileId) {
     const entry = entries.get(fileId);
     if (!entry || entry.isOrigin) return;
+    cancelReads(entry);
     for (const tasks of entry.inflightBlocks.values()) {
       for (const task of tasks) {
         if (!task.controller.signal.aborted) task.controller.abort();
@@ -2026,6 +2072,7 @@ export function createDirectSwarmManager({
   async function removeFile(fileId) {
     const entry = entries.get(fileId);
     if (!entry) return;
+    endReconnect(entry);
     const oldShareId = entry.shareId;
     if (entry.haveTimer) clearTimeout(entry.haveTimer);
     if (entry.tailRescueTimer) clearTimeout(entry.tailRescueTimer);
@@ -2074,6 +2121,7 @@ export function createDirectSwarmManager({
     if (closed) return;
     closed = true;
     for (const entry of entries.values()) {
+      endReconnect(entry);
       if (entry.haveTimer) clearTimeout(entry.haveTimer);
       if (entry.tailRescueTimer) clearTimeout(entry.tailRescueTimer);
       entry.originHasher?.stop();
@@ -2106,7 +2154,9 @@ export function createDirectSwarmManager({
     },
     setContributeEnabled,
     setRoomPeers,
+    onRoomConnectionLost,
     setActiveFile(fileId) {
+      if (activeFileId !== fileId) endReconnect(entries.get(activeFileId));
       activeFileId = fileId || null;
       syncCachePriority();
       cancelNonDemandInflight(activeFileId || '', 2);

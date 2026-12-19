@@ -1091,6 +1091,98 @@ test('direct swarm integrity: room-scoped SHA-256 and ECDSA hash pages reject ta
   assert.equal(decodeBitfield(b64, 24), null);
 });
 
+test('an active peer read survives a brief room reconnect only for the same grant', async t => {
+  const bytes = Uint8Array.of(1, 2, 3, 4);
+  const signer = await createOriginSigner();
+  const hasher = createProgressiveOriginHasher({ file: new Blob([bytes]), shareId: 'movie', signer });
+  const page = await hasher.getHashPage(0);
+  const share = {
+    fileId: 'film',
+    shareId: 'movie',
+    originPeerId: 'host',
+    originKey: signer.originKey,
+    size: bytes.length,
+  };
+  async function interrupt(st, roomLost = true) {
+    const manager = createDirectSwarmManager({ cache: createDirectCache({ diskStore: null }) });
+    st.after(() => manager.close());
+    const reader = manager.registerShare(share);
+    const requested = Promise.withResolvers();
+    manager.attachPeer('host', {
+      isOpen: true,
+      getHashPage: async () => page,
+      getRange: (_, start, end, { signal }) =>
+        new Promise((resolve, reject) => {
+          requested.resolve();
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    });
+    manager.setActiveFile('film');
+    const read = reader.read(0, bytes.length);
+    let settled = false;
+    read.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    await requested.promise;
+    if (roomLost) manager.onRoomConnectionLost();
+    manager.detachPeer('host');
+    await new Promise(setImmediate);
+    assert.equal(settled, !roomLost, 'only a room reconnect should hold the read');
+    return { manager, reader, read };
+  }
+
+  await t.test('reauthorize and retry the outstanding piece without reopening the player', async st => {
+    const { manager, reader, read } = await interrupt(st);
+    const renewed = { ...share, originPeerId: 'new-peer' };
+    manager.reconcileIncomingShares(new Map([['film', { id: 'movie' }]]));
+    assert.equal(manager.registerShare(renewed), reader);
+    const requests = [];
+    manager.attachPeer('new-peer', {
+      isOpen: true,
+      getHashPage: async () => page,
+      getRange: async (...args) => {
+        requests.push(args.slice(0, 3));
+        return bytes.slice();
+      },
+    });
+    assert.deepEqual(await read, bytes);
+    assert.deepEqual(requests, [['movie', 0, bytes.length]]);
+    assert.equal(manager.getFileStats('film').verifiedPieces, 1);
+  });
+
+  await t.test('a missed revocation cancels the read before a replacement can serve it', async st => {
+    const { manager, read } = await interrupt(st);
+    manager.reconcileIncomingShares(new Map([['film', { id: 'replacement' }]]));
+    manager.registerShare({ ...share, shareId: 'replacement' });
+    await assert.rejects(read, { code: 'closed' });
+  });
+
+  await t.test('disconnecting a file cancels its pending read', async st => {
+    const { manager, read } = await interrupt(st);
+    await manager.removeFile('film');
+    await assert.rejects(read, { code: 'closed' });
+  });
+
+  await t.test('stopping the player cancels a pending read', async st => {
+    const { reader, read } = await interrupt(st);
+    reader.abort();
+    await assert.rejects(read, { code: 'closed' });
+  });
+
+  await t.test('a peer departure without a room disconnect fails immediately', async st => {
+    const { read } = await interrupt(st, false);
+    await assert.rejects(read, { code: 'sender-unavailable' });
+  });
+
+  await t.test('room recovery expires even if no peer reappears', async st => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const { read } = await interrupt(st);
+    st.mock.timers.tick(5000);
+    await assert.rejects(read, { code: 'sender-unavailable' });
+  });
+});
+
 test('a peer seek gets every requested piece before speculative transfer resumes', async t => {
   const payload = new Uint8Array(24 * SWARM_PIECE_BYTES);
   for (let i = 0; i < 24; i++) payload[i * SWARM_PIECE_BYTES] = i;
