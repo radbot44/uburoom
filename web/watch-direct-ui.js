@@ -149,7 +149,8 @@ function fileOptions(panel, { direct, fileId, copy, choose, canShare, extraActio
   const add = (label, symbol, run) => appendAction(panel, label, symbol, run);
   if (info?.role === 'sender') add('Stop sharing', 'x', () => direct.stopSharingFile(fileId));
   else if (copy && canShare && !info?.shareAvailable) add('Share file', 'share', () => direct.shareFile(fileId, copy));
-  if (info?.role === 'offered' && !copy) add('Watch directly', 'download', () => direct.watchFromSender(fileId));
+  if (direct.capable && info?.role === 'offered' && !copy)
+    add('Watch directly', 'download', () => direct.watchFromSender(fileId));
   if (info?.role === 'receiver') {
     if (
       ['failed', 'reconnecting'].includes(info.status) ||
