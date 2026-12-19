@@ -38,7 +38,7 @@ export class UbuPlayerAudioCore {
     this.ring = channelArrays(this.channels, this.capacity);
     this.writeIndex = 0;
     this.readPos = 0; // Fractional frame offset from buffer start (monotonic)
-    this.writtenTotal = 0; // Monotonic frames written since last reset
+    this.writtenTotal = 0; // End of the queued audio, in frames since the last reset
     this.baseMediaSample = 0; // Media timeline sample corresponding to writtenTotal === 0
     this.hasBaseSample = false;
     // PCM that arrived while the ring was full, in arrival order; written as the ring drains.
@@ -54,6 +54,7 @@ export class UbuPlayerAudioCore {
     this.underruns = 0;
     this.seekGen = 0;
     this.audioGen = 0;
+    this.trackPending = false;
 
     // Scale WSOLA grain geometry to exact 20ms window / 10ms hop / 5ms search at any hardware sampleRate
     this.wsolaHop = Math.max(64, Math.round(this.sampleRate * 0.01));
@@ -103,6 +104,7 @@ export class UbuPlayerAudioCore {
     this.eofNotified = false;
     this.seekGen = seekGen;
     this.audioGen = audioGen;
+    this.trackPending = false;
     this.resetWsola();
     this.resetLimiter();
   }
@@ -201,6 +203,16 @@ export class UbuPlayerAudioCore {
     this.writtenTotal += count;
   }
 
+  // A new language has the same media clock. Keep the buffered track audible until
+  // its replacement reaches the running playhead, even if decoding starts late.
+  switchTrack(seekGen, audioGen) {
+    if (seekGen !== this.seekGen || audioGen <= this.audioGen) return;
+    this.audioGen = audioGen;
+    this.trackPending = true;
+    this.eof = false;
+    this.eofNotified = false;
+  }
+
   /**
    * Append planar Float32 PCM frames to the ring buffer. Channels missing from `chunks` are silent.
    * @param {Float32Array[]} chunks one array per channel, in output layout order
@@ -209,6 +221,28 @@ export class UbuPlayerAudioCore {
   push(chunks, startSample) {
     const frames = chunks?.[0]?.length || 0;
     if (!frames) return 0;
+    if (this.trackPending) {
+      const head = Math.ceil(this.readPos);
+      const start = Number.isFinite(startSample) ? Math.round(startSample) - this.baseMediaSample : head;
+      if (start + frames <= head) return 0;
+      // Leave WSOLA and the limiter running. Blend a short overlap in the ring
+      // to avoid a click, then let writeChunk trim the already mixed prefix.
+      const cut = Math.max(head, start);
+      const blend = Math.min(64, Math.max(0, this.writtenTotal - cut), start + frames - cut);
+      for (let i = 0; i < blend; i++) {
+        const index = (cut + i) % this.capacity;
+        const gain = (i + 1) / blend;
+        for (let c = 0; c < this.channels; c++) {
+          const incoming = chunks[c]?.[cut + i - start] ?? 0;
+          this.ring[c][index] += gain * (incoming - this.ring[c][index]);
+        }
+      }
+      this.writtenTotal = Math.min(this.writtenTotal, cut + blend);
+      this.writeIndex = this.writtenTotal % this.capacity;
+      this.pending.length = 0;
+      this.pendingFrames = 0;
+      this.trackPending = false;
+    }
     const sources = [];
     for (let c = 0; c < this.channels; c++) {
       const src = chunks[c];
@@ -643,6 +677,10 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
 
     handleWorkerMessage(msg) {
       if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'switchTrack') {
+        this.core.switchTrack(msg.seekGen, msg.audioGen);
+        return;
+      }
       if (msg.type === 'reset') {
         this.core.reset(msg.startSample ?? 0, { seekGen: msg.seekGen, audioGen: msg.audioGen });
         this.emitClock(true);

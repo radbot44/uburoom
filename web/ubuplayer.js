@@ -2045,9 +2045,21 @@ export class UbuPlayer {
   selectAudio(audioId) {
     if (this.destroyed || !this.worker || audioId === this.selectedAudioId) return;
     this.selectedAudioId = audioId;
-    const { aGen, targetPos } = this.beginAudioSwitch();
+    // A running worklet can switch tracks in place. Don't silence it or switch
+    // the master clock to wall time while waiting for the new decoder.
+    const splice =
+      !this._paused &&
+      !this._seeking &&
+      !this.audioSwitchGen &&
+      this.workletClockValid &&
+      this.audioContext?.state === 'running' &&
+      this.workletBufferedSeconds >= 0.15;
+    const { aGen, targetPos } = splice
+      ? { aGen: ++this.audioGen, targetPos: this.currentTime }
+      : this.beginAudioSwitch();
     this.worker.postMessage({
       type: 'selectAudio',
+      splice,
       audioGen: aGen,
       audioId,
       time: targetPos,

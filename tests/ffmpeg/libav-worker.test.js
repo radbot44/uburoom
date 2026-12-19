@@ -1276,6 +1276,107 @@ function describeWasmSuite() {
       );
       await eng.cleanup();
 
+      const movie = path.join(tmpDir, 'peer-tracks.mp4');
+      // A long GOP forces several demux batches of preroll. The two AAC
+      // streams share content, but their PCM generations differ.
+      execFileSync('ffmpeg', [
+        '-v',
+        'error',
+        '-i',
+        file,
+        '-map',
+        '0:v',
+        '-map',
+        '0:a',
+        '-map',
+        '0:a',
+        '-t',
+        '40',
+        '-c:v',
+        'libx264',
+        '-g',
+        '240',
+        '-preset',
+        'ultrafast',
+        '-b:v',
+        '1500k',
+        '-c:a',
+        'copy',
+        '-movflags',
+        '+faststart',
+        movie,
+      ]);
+      const bytes = fs.readFileSync(movie);
+
+      await t.test('a peer audio change decodes cached sound before requesting more distant video', async t => {
+        const piece = 256 * 1024;
+        let newTrack;
+        let started = false;
+        let requested = false;
+        let extraReads = 0;
+        const { port1, port2 } = new MessageChannel();
+        t.after(() => port1.close());
+        await new Promise((resolve, reject) => {
+          port1.onmessage = ({ data }) => {
+            if (data.type !== 'pcm') return;
+            const end = (data.startSample + data.channels[0].length) / 48000;
+            port1.postMessage({ type: 'audioState', bufferedSeconds: Math.max(0, end - 5) });
+            if (data.audioGen === 1 && end >= 5.5) resolve();
+          };
+          const worker = createWorkerEngine(msg => {
+            if (msg.type === 'read') {
+              // The current second is cached. Switch while the peer is sending a later piece.
+              if (started && !requested && msg.start >= bytes.length * 0.75) {
+                requested = true;
+                queueMicrotask(() =>
+                  worker.onMessage({ type: 'selectAudio', audioGen: 1, audioId: newTrack, time: 5, splice: true }),
+                );
+              } else if (requested) extraReads++;
+              const part = new Uint8Array(bytes.subarray(msg.start, msg.end));
+              setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: part.buffer }));
+            } else if (msg.type === 'ready') newTrack = msg.audioTracks[1].id;
+            else if (msg.type === 'framePresented' && !started) {
+              started = true;
+              worker.onMessage({ type: 'clockSync', mediaTime: 5, paused: false });
+            } else if (msg.type === 'error') reject(new Error(msg.message));
+          }, createMockWebCodecs());
+          t.after(() => worker.cleanup());
+          worker.onMessage({
+            type: 'init',
+            fileSize: bytes.length,
+            peerPieceBytes: piece,
+            canvas: {},
+            aheadSeconds: 60,
+            audioPort: port2,
+          });
+        });
+        assert.equal(extraReads, 0, 'cached replacement audio must not wait for more peer pieces');
+      });
+
+      await t.test('a local track change yields between short batches while refilling sound', async t => {
+        const batches = [];
+        let newTrack;
+        await new Promise((resolve, reject) => {
+          const worker = createWorkerEngine(msg => {
+            if (msg.type === 'read') {
+              const part = new Uint8Array(bytes.subarray(msg.start, msg.end));
+              setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: part.buffer }));
+            } else if (msg.type === 'ready') newTrack = msg.audioTracks[1].id;
+            else if (msg.type === 'framePresented' && newTrack) {
+              worker.onMessage({ type: 'clockSync', mediaTime: 5, paused: false });
+              worker.onMessage({ type: 'selectAudio', audioGen: 1, audioId: newTrack, time: 5, splice: true });
+              newTrack = null;
+            } else if (msg.type === 'audioPcm' && msg.audioGen === 1) {
+              batches.push(msg.samples / msg.sampleRate);
+              if (msg.bufferedUntil >= 10) resolve();
+            } else if (msg.type === 'error') reject(new Error(msg.message));
+          }, createMockWebCodecs());
+          t.after(() => worker.cleanup());
+          worker.onMessage({ type: 'init', fileSize: bytes.length, canvas: {}, aheadSeconds: 60 });
+        });
+        assert.ok(Math.max(...batches) < 3, `AAC refill occupied a single batch for ${Math.max(...batches)}s`);
+      });
+
       await t.test('a peer seek reads in verified pieces and brings audio along with the first picture', async t => {
         const piece = 256 * 1024;
         const reads = [];

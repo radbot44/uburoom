@@ -2017,6 +2017,58 @@ test('UbuPlayerAudioCore keeps 5.1 channels discrete through WSOLA stretching an
   assert.ok(Math.abs(out[5][i] / out[2][i] - 0.25) < 1e-6, 'surround keeps its level relative to the centre');
 });
 
+test('a live track handoff retains queued sound until the replacement catches the running output head', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const core = new UbuPlayerAudioCore({ channels: 1, capacityFrames: 4096 });
+  const render = frames => {
+    const samples = new Float32Array(frames);
+    assert.equal(core.render([samples]).underrun, false);
+    return samples;
+  };
+  core.reset(48000, { seekGen: 3, audioGen: 7 });
+  core.push([new Float32Array(4800).fill(0.25)], 48000);
+  core.playing = true;
+  render(512);
+  core.switchTrack(3, 8);
+  assert.ok(
+    render(512).every(x => x === 0.25),
+    'outgoing audio continues while the decoder opens',
+  );
+  core.push([new Float32Array(512).fill(0.5)], 48000);
+  assert.ok(
+    render(512).every(x => x === 0.25),
+    'a late batch entirely behind the playhead cannot displace sound',
+  );
+  core.push([new Float32Array(4096).fill(0.5)], 49024);
+  const switched = render(1024);
+  assert.ok(
+    switched.every(x => x >= 0.25 && x <= 0.5),
+    'no inserted silence',
+  );
+  assert.ok(
+    switched.some(x => x > 0.25 && x < 0.5),
+    'the handoff blends the two waveforms',
+  );
+  assert.equal(switched.at(-1), 0.5);
+  assert.equal(core.currentMediaSample, 48000 + 2560 - core.limiterDelayFrames);
+  assert.equal(core.pendingFrames, 0, 'queued overflow from the previous track is gone');
+  core.switchTrack(3, 7);
+  core.switchTrack(2, 9);
+  assert.equal(core.audioGen, 8, 'older audio or seek generations cannot initiate a handoff');
+  core.switchTrack(3, 9);
+  core.reset(96000, { seekGen: 4, audioGen: 9 });
+  core.push([new Float32Array(512).fill(0.125)], 96000);
+  assert.equal(render(256).at(-1), 0.125, 'a seek discards a pending switch');
+  core.eof = true;
+  core.switchTrack(4, 10);
+  const drain = core.render([new Float32Array(1024)]);
+  assert.equal(drain.ended, false, 'the outgoing track ending must not stop the pending replacement');
+  core.push([new Float32Array(512).fill(0.5)], 96512);
+  assert.equal(render(256).at(-1), 0.5);
+  core.eof = true;
+  assert.equal(core.render([new Float32Array(1024)]).ended, true);
+});
+
 test('UbuPlayerAudioCore queues PCM beyond ring capacity instead of replacing it with silence', async () => {
   const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const sr = 8000;
@@ -3725,6 +3777,7 @@ test('master clock eliminates clamp bias/backward snaps, live selectAudio prerol
   }
 
   const pSwitch = Object.create(ubuMod.UbuPlayer.prototype);
+  const postedWorker = [];
   Object.assign(pSwitch, {
     _paused: false,
     _seeking: false,
@@ -3750,7 +3803,7 @@ test('master clock eliminates clamp bias/backward snaps, live selectAudio prerol
     frameCallbacks: new Map(),
     options: {},
     workletNode: { port: { postMessage: m => postedWorklet.push(m) } },
-    worker: { postMessage() {}, terminate() {} },
+    worker: { postMessage: m => postedWorker.push(m), terminate() {} },
     bufferBudget: ubuMod.ubuPlayerBufferBudget(8),
     audioContext: {
       state: 'running',
@@ -3777,6 +3830,11 @@ test('master clock eliminates clamp bias/backward snaps, live selectAudio prerol
     eofDrained: false,
   });
   assert.ok(pSwitch.currentTime >= beforeSwitch - 1e-6);
+  postedWorklet.length = 0;
+  pSwitch.selectAudio('a1');
+  assert.equal(postedWorker.at(-1).splice, true);
+  assert.deepEqual(postedWorklet, [], 'the running worklet stays audible until the new decoder supplies PCM');
+  assert.equal(pSwitch.workletClockValid, true);
   pSwitch._paused = true;
   await pSwitch.play();
   assert.equal(pSwitch.workletClockValid, false);

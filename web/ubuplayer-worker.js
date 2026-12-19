@@ -1778,6 +1778,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     const peer = blockSize < DEFAULT_BLOCK_SIZE;
     const stepSecondsTarget =
       peer && duration > 0 ? Math.min(AUDIO_STEP_SECONDS, (blockSize * duration) / fileSize) : AUDIO_STEP_SECONDS;
+    // A fresh decoder has no bitrate estimate. A full-size probe can decode
+    // 30 seconds of AAC in one task and block the running picture.
+    const probeBytes = firstFramePresented && !clockPaused ? MIN_AUDIO_STEP_BYTES : MAX_AUDIO_STEP_BYTES;
     const stepBytes = audioBytesPerSec
       ? Math.round(
           Math.min(
@@ -1787,9 +1790,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         )
       : peer
         ? 4096
-        : MAX_AUDIO_STEP_BYTES;
+        : probeBytes;
     const demuxedBefore = audioDemuxUntil;
-    const trimming = peer && audioTrimBeforeSample !== null;
+    const trimming = audioTrimBeforeSample !== null;
     const [readRes, packetsByStream] = await libav.ff_read_frame_multi(aFmtCtx, aReadPkt, { limit: stepBytes });
     if (closed || curSeekGen !== seekGen || curAudioGen !== audioGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
@@ -2090,11 +2093,19 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     void enqueue(async () => {
       try {
         while (!closed && !held) {
-          const moreVideo = await pumpVideoStep();
-          // A peer read is paced by the sender. If a seek arrived, do not
-          // start another stream's read at the obsolete position.
-          const moreAudio = !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpAudioStep());
-          const moreSub = !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpSubtitleStep());
+          // A track change can put audio several seconds behind video read-ahead.
+          // Refill from verified pieces before waiting on a distant peer read.
+          const refillAudio =
+            blockSize < DEFAULT_BLOCK_SIZE &&
+            firstFramePresented &&
+            activeAudioStream &&
+            !audioEof &&
+            audioDemuxUntil < Math.min(targetUntil, videoDemuxUntil, currentMediaTime() + 2);
+          const moreVideo = !refillAudio && (await pumpVideoStep());
+          // A seek or audio switch can arrive during that read. Never decode
+          // the old track with the newly requested generation.
+          const moreAudio = !waitingOps && (await pumpAudioStep());
+          const moreSub = !refillAudio && !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpSubtitleStep());
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;
           // A seek, track switch or source change is waiting: let it run, then resume reading. Without
@@ -2406,7 +2417,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           audioEof = false;
           workletBufferedSeconds = 0;
           audioPort?.postMessage({
-            type: 'reset',
+            type: msg.splice ? 'switchTrack' : 'reset',
             seekGen,
             audioGen: msg.audioGen,
             startSample: Math.round(switchTime * outSampleRate),
