@@ -4,6 +4,12 @@
 
 ---
 
+### Shared playback in WatchNight, December 18, 2026
+
+**B, two viewers on Windows, starting at `a9dd631`.** When a fully cached Firefox 162 tab was hidden during a seek to 897 seconds, the room waited until the tab returned. With `bb268e6`, the guest reported Ready in 332 ms and Chrome 159 was moving within 943 ms. The test required the decoder to present the target frame. It did not change the room timeout.
+
+With simulated latency and a 512 KiB/s upload cap, disconnecting the receiving room socket during a read after an uncached seek caused a 4,538 ms picture gap. With `abcf5e5`, the Firefox receiver's longest interval was 65 ms. Reversing the browsers gave 153 ms in Chrome. Neither decoder restarted. Separate tests covered cancellation, changed grants, removal and the five-second deadline. With WebRTC disabled, Chrome and Firefox offered a private copy without offering a direct connection. These checks used loopback networking and separate browser profiles. Physical networks and mobile devices remain unverified.
+
 ### Late playback unloads and 4K Plex subtitles, December 18, 2026
 
 **B, isolated Windows fixtures starting at `7f32ef1`.** In a two-viewer room a single HLS segment returned 404. A retry restored the entire buffer to the end of a 150-second movie. When the buffer later fell below 15 seconds, a deferred refresh still unloaded the movie for 754 ms in Chrome and 1,167 ms in Firefox before sustained playback resumed. With `c9ada05` both players retained their original stream through 140 seconds. The second viewer kept playing throughout. A separate two-socket test advanced the room clock by 6,996 seconds, then withheld application messages for the normal 30-second heartbeat timeout. After `86b4f17` a fast rejoin retained the viewer, stream version and grant. Normal closure and sign-in expiry still released the stream. Neither test identifies the cause of the historical two-hour incident.
