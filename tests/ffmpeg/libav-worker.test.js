@@ -1073,6 +1073,53 @@ function describeWasmSuite() {
     assert.ok(Math.abs(stereoNight.rms - plain.rms) / plain.rms < 1e-3, 'no double processing through the chain');
   });
 
+  test('a seek presents its target even when the previous animation frame is suspended', { timeout: 15000 }, async t => {
+    const buf = fs.readFileSync(path.join(tmpDir, 'dts_dual.mkv'));
+    let frame = Promise.withResolvers();
+    const suspended = Promise.withResolvers();
+    const engine = createWorkerEngine(msg => {
+      if (msg.type === 'read') {
+        const bytes = Uint8Array.from(buf.subarray(msg.start, msg.end)).buffer;
+        setImmediate(() => engine.onMessage({ type: 'readResult', id: msg.id, bytes }));
+      } else if (msg.type === 'framePresented') {
+        frame.resolve(msg);
+      } else if (msg.type === 'error') {
+        frame.reject(new Error(msg.message));
+      }
+    }, createMockWebCodecs());
+    t.after(() => engine.cleanup());
+    engine.onMessage({ type: 'init', fileSize: buf.length, canvas: {}, seekGen: 1 });
+    await frame.promise;
+
+    // Firefox stops delivering animation callbacks when this tab goes into the background.
+    const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
+    let cancelled;
+    globalThis.requestAnimationFrame = () => {
+      suspended.resolve();
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = id => {
+      cancelled = id;
+    };
+    t.after(() => {
+      if (requestAnimationFrame) globalThis.requestAnimationFrame = requestAnimationFrame;
+      else delete globalThis.requestAnimationFrame;
+      if (cancelAnimationFrame) globalThis.cancelAnimationFrame = cancelAnimationFrame;
+      else delete globalThis.cancelAnimationFrame;
+    });
+    engine.onMessage({ type: 'clockSync', paused: false, mediaTime: 0 });
+    await suspended.promise;
+    frame = Promise.withResolvers();
+    engine.onMessage({ type: 'clockSync', paused: true, mediaTime: 1.625 });
+    engine.onMessage({ type: 'seek', seekGen: 2, time: 1.625 });
+    const timer = setTimeout(() => frame.reject(new Error('Paused seek waited for a display refresh')), 2000);
+    t.after(() => clearTimeout(timer));
+    const target = await frame.promise;
+    assert.equal(cancelled, 1);
+    assert.equal(target.seekGen, 2);
+    assert.ok(Math.abs(target.mediaTime - 1.625) < 0.06, 'the preview is the target, not a pre-roll frame');
+  });
+
   test('a paused in-place source swap presents the new source first frame', { timeout: 30000 }, async t => {
     const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
     const presented = [];

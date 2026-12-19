@@ -993,7 +993,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   function scheduleRenderTick(delayMs = 4) {
     if (closed || renderTimer !== null) return;
-    if (delayMs === 0 && typeof globalThis.requestAnimationFrame === 'function') {
+    // The first picture gates readiness, even in a hidden tab where Firefox suspends
+    // animation frames. Use a worker timer until the target has actually been drawn.
+    if (firstFramePresented && delayMs === 0 && typeof globalThis.requestAnimationFrame === 'function') {
       const id = globalThis.requestAnimationFrame(ts => {
         renderTimer = null;
         recordRafTimestamp(ts);
@@ -1568,6 +1570,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   }
 
   async function performSeek(seconds, gen) {
+    // A suspended callback from the old position must not own the new seek's render slot.
+    cancelRenderTick();
     seekGen = gen;
     const clamped = Math.max(0, seconds);
     clockAnchorMedia = clamped;
