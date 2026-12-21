@@ -2,7 +2,7 @@
 'use strict';
 /* global document, requestAnimationFrame, MutationObserver, refreshState */
 
-async function exerciseHistory() {
+async function exerciseHistory(compact) {
   const { roomJournal: journal } = await import('/watch/journal.js');
   const { store } = await import('/watch/store.js');
   const panel = document.querySelector('#activity-panel');
@@ -12,6 +12,14 @@ async function exerciseHistory() {
   const filter = id => panel.querySelector(`[data-filter="${id}"]`);
   const assert = (value, message) => {
     if (!value) throw new Error(message);
+  };
+  const checkFilterRows = expected => {
+    const rows = new Map();
+    for (const button of panel.querySelectorAll('.activity-filters button:not([hidden])')) {
+      const top = button.getBoundingClientRect().top;
+      rows.set(top, (rows.get(top) || 0) + 1);
+    }
+    assert([...rows.values()].join() === expected.join(), 'Activity filters should form rows of ' + expected.join('/'));
   };
   const original = {
     roomId: journal.roomId,
@@ -49,6 +57,7 @@ async function exerciseHistory() {
     filter('playback').focus({ preventScroll: true });
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
+    checkFilterRows(compact ? [3, 3] : [6]);
     const middle = readFrom(200);
     const middleOffset = offset(middle);
     const observer = new MutationObserver(() => {});
@@ -133,6 +142,7 @@ async function exerciseHistory() {
         filter('room').hidden && filter('all').getAttribute('aria-pressed') === 'true',
         'Room filter did not reset after same-head redaction',
       );
+      checkFilterRows(compact ? [3, 2] : [5]);
       assert(
         viewport.scrollTop === 0 && !list.querySelector('[data-kind="room.settings"]'),
         'Restricted rows survived a same-head snapshot',
@@ -177,7 +187,7 @@ async function checkActivityHistory(browser, page) {
   try {
     for (const width of [390, 1050]) {
       await browser.viewport(page, width, 900);
-      await browser.evaluate(page, `(${exerciseHistory})()`);
+      await browser.evaluate(page, `(${exerciseHistory})(${width === 390})`);
     }
   } finally {
     await browser.viewport(page, 1360, 1000);

@@ -45,6 +45,7 @@
   }
 
   .activity-body {
+    container: activity-body / inline-size;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -118,21 +119,32 @@
     min-height: 0;
   }
 
-  .activity-filters.watch-segmented,
+  .activity-filters.watch-segmented {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    height: auto;
+    margin: 0;
+  }
+
+  .activity-filters.watch-segmented .activity-filter-chip {
+    min-width: 0;
+    height: auto;
+  }
+
+  /* Size the filter group to the dialog, including narrow fullscreen drawers. */
+  @container activity-body (width < 24rem) {
+    .activity-filters.watch-segmented {
+      grid-auto-flow: row;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
   .activity-form-choices.watch-segmented {
     flex-wrap: wrap;
     height: auto;
   }
 
-  .activity-filters.watch-segmented {
-    margin: 0;
-  }
-
-  .watch-segmented .activity-filter-chip {
-    flex: 1 0 auto;
-  }
-
-  .activity-filters.watch-segmented .group-button,
   .activity-form-choices.watch-segmented .group-button {
     height: auto;
   }
