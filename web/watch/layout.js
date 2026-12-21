@@ -126,7 +126,7 @@ export function mount(host, deps) {
     store.player.theater = !deps.activity && store.player.layout !== 'phone' && !!enabled;
     document.body.classList.toggle('theater', store.player.theater);
     $('theater').setAttribute('aria-pressed', String(store.player.theater));
-    $('theater').title = $('theater').ariaLabel = store.player.theater ? 'Exit theater mode' : 'Theater mode';
+    $('theater').ariaLabel = store.player.theater ? 'Exit theater mode' : 'Theater mode';
     if (remember && !deps.activity) {
       try {
         localStorage.setItem('uburoom.watchMode', store.player.theater ? 'theater' : 'normal');
@@ -404,8 +404,7 @@ export function mount(host, deps) {
     updateMobilePlayer();
     updateFullscreenLayout();
     deps.glyph('fullscreen', document.fullscreenElement ? 'fullscreenExit' : 'fullscreen');
-    $('fullscreen').title = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
-    $('fullscreen').setAttribute('aria-label', $('fullscreen').title);
+    $('fullscreen').ariaLabel = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
   });
   return {
     drawer,

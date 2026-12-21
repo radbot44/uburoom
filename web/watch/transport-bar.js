@@ -47,21 +47,21 @@ export function mount(host, deps) {
     $('pip').disabled = !available || isEmbed || !canPiP;
     const inPiP = !!store.player.pipWindow || document.pictureInPictureElement === deps.video;
     $('pip').setAttribute('aria-pressed', inPiP ? 'true' : 'false');
-    $('pip').title = isEmbed
+    $('pip').ariaLabel = isEmbed
       ? 'Picture-in-Picture is unavailable for YouTube embeds'
       : !canPiP
         ? 'Picture-in-Picture requires Document Picture-in-Picture support'
         : inPiP
           ? 'Exit Picture-in-Picture'
           : 'Picture-in-Picture';
-    $('pip').setAttribute('aria-label', $('pip').title);
+    if ($('pip').disabled) $('pip').title = $('pip').ariaLabel;
+    else $('pip').removeAttribute('title');
     const paused =
       !!store.room.state?.pauseAt || (store.room.state?.state.paused !== false && !store.room.state?.waitingForReady);
     $('stage').classList.toggle('paused', store.room.state?.state.paused !== false);
     $('stage').classList.toggle('blocked', store.player.autoplayBlocked);
     deps.glyph('player-play', paused ? 'play' : 'pause');
     $('player-play').setAttribute('aria-label', paused ? 'Play' : 'Pause');
-    $('player-play').title = paused ? 'Play' : 'Pause';
     const isMuted = !!store.room.state?.state?.muted;
     renderVolumeIcon();
     // Player UI derives the speaker's name from this: Mute/Unmute, or Volume where it opens the phone panel.

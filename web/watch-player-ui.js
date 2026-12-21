@@ -2,6 +2,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPlayback from './playback-policy.js';
+import * as uburoomPopover from './watch-popover.js';
 import { formatSubtitleOffset } from './watch-subtitles.js';
 
 /* Player menus and pointer interaction; playback still uses the shared command engine. */
@@ -51,7 +52,67 @@ function trackLabel(track) {
     .filter(Boolean)
     .join(' · ');
 }
-function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterSettings, changeTrack, captions }) {
+function bindShortcutHints($, mobile, shortcuts) {
+  let timer, hint, anchor, label;
+  const changes = new MutationObserver(() => {
+    if (!anchor) return;
+    if (anchor.disabled || anchor.hidden) hide();
+    else if (hint && label !== anchor.ariaLabel) {
+      label = anchor.ariaLabel;
+      hint.update(label);
+    }
+  });
+  function hide() {
+    clearTimeout(timer);
+    changes.disconnect();
+    hint?.dismiss();
+    hint = anchor = undefined;
+  }
+  for (const [id, key] of Object.entries(shortcuts)) {
+    const control = $(id);
+    control.setAttribute('aria-keyshortcuts', key);
+    control.removeAttribute('title');
+    function show() {
+      hide();
+      if (mobile() || control.disabled) return;
+      anchor = control;
+      changes.observe(control, { attributeFilter: ['disabled', 'hidden', 'aria-label'] });
+      timer = setTimeout(() => {
+        if (!control.getClientRects().length || control.closest('.settings-open')) return;
+        label = control.ariaLabel;
+        hint = uburoomPopover.show(control, {
+          state: 'tooltip',
+          text: label,
+          shortcut: { ArrowLeft: '←', ArrowRight: '→' }[key] || key,
+          verticalAnchor: $('timeline-row'),
+          duration: 0,
+        });
+      }, 350);
+    }
+    control.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'mouse') show();
+    });
+    control.addEventListener('focus', () => {
+      if (control.matches(':focus-visible')) show();
+    });
+    for (const type of ['blur', 'pointerleave', 'pointerdown', 'click'])
+      control.addEventListener(type, () => {
+        if (anchor === control) hide();
+      });
+  }
+  return hide;
+}
+function mount({
+  getState,
+  getAudioChange,
+  execute,
+  fail,
+  beforeSettings,
+  afterSettings,
+  changeTrack,
+  captions,
+  shortcuts,
+}) {
   const stage = document.getElementById('stage'),
     ownerDoc = () => (typeof stage?.ownerDocument?.getElementById === 'function' ? stage.ownerDocument : document),
     $ = id => ownerDoc().getElementById(id) || document.getElementById(id),
@@ -59,6 +120,16 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     dialog = $('tracks-dialog');
   const activeElement = () => ownerDoc().activeElement;
   const mobile = () => ownerDoc() === document && document.body.dataset.layout === 'phone';
+  const hideShortcut = bindShortcutHints($, mobile, {
+    'player-play': 'Space',
+    'seek-back': 'ArrowLeft',
+    'seek-forward': 'ArrowRight',
+    'player-mute': 'M',
+    'captions-toggle': 'C',
+    theater: 'T',
+    fullscreen: 'F',
+    ...shortcuts,
+  });
   const menu = document.createElement('div');
   menu.id = 'player-settings-menu';
   menu.className = 'player-settings-menu';
@@ -148,6 +219,17 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     row.onclick = () => openChoices(id);
     rows.push({ id, row, value });
   }
+  const loadSubtitle = button(mainMenu, 'Subtitles');
+  loadSubtitle.id = 'settings-load-subtitle';
+  loadSubtitle.setAttribute('role', 'menuitem');
+  const loadValue = document.createElement('span');
+  loadValue.className = 'settings-value';
+  loadValue.textContent = 'Load file…';
+  loadSubtitle.append(loadValue, uburoomIcons.icon(document, 'right'));
+  loadSubtitle.onclick = () => {
+    closeSettings(true);
+    $('local-subtitle-choose').click();
+  };
   const playbackSource = button(mainMenu, 'Playback source');
   playbackSource.id = 'settings-playback-source';
   playbackSource.setAttribute('role', 'menuitem');
@@ -257,8 +339,11 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     cog.setAttribute('aria-expanded', 'true');
     render();
     placeMenu();
-    menu.querySelector('button:not(:disabled)')?.focus();
+    focusFirstSetting();
     showChrome();
+  }
+  function focusFirstSetting() {
+    mainMenu.querySelector('button:enabled:not([hidden])')?.focus();
   }
   function openChoices(id) {
     if ($(id).disabled) return;
@@ -286,7 +371,9 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     submenu.setAttribute('aria-hidden', 'true');
     rows.forEach(({ row }) => row.setAttribute('aria-expanded', 'false'));
     placeMenu();
-    rows.find(r => r.id === previous)?.row.focus();
+    const row = rows.find(r => r.id === previous)?.row;
+    if (row && !row.hidden && !row.disabled) row.focus();
+    else focusFirstSetting();
   }
   function renderChoices() {
     if (!activeChoice) return;
@@ -397,11 +484,8 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     const cc = $('captions-toggle');
     cc.disabled = !available || $('subtitle-track').disabled;
     cc.setAttribute('aria-pressed', String(enabled));
-    cc.title = cc.ariaLabel = !available
-      ? 'No subtitles available'
-      : enabled
-        ? 'Disable subtitles'
-        : 'Enable subtitles';
+    cc.ariaLabel = !available ? 'No subtitles available' : enabled ? 'Disable subtitles' : 'Enable subtitles';
+    setAttribute(cc, 'title', cc.disabled ? cc.ariaLabel : undefined);
     const symbol = enabled ? 'subtitles' : 'subtitles-off';
     if (cc.dataset.symbol !== symbol) {
       cc.replaceChildren(uburoomIcons.icon(document, symbol), spinner);
@@ -412,6 +496,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
       cc.removeAttribute('aria-busy');
     }
     if (enabled) lastSubtitle = { media: state.mediaVersion, id: tracks.subtitleId };
+    const focused = opened && activeElement();
     for (const { id, row, value } of rows) {
       const select = $(id),
         audio = id === 'audio-track',
@@ -432,6 +517,10 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
             : (audio ? tracks?.audio : tracks?.subtitles)?.some(track => track.available);
       const canSeek = state?.capabilities ? state.capabilities.seek !== false : !!state?.canPlayback;
       row.disabled = isChapters ? chapters.length === 0 || !canSeek : select.disabled;
+      row.hidden =
+        (isChapters && !hasTracks) ||
+        (id === 'subtitle-track' && !hasTracks) ||
+        (id === 'quality' && (state?.format === 'local' || state?.format === 'youtube-embed' || !state?.mediaId));
       if (audio) {
         const change = getAudioChange();
         if (change) {
@@ -480,16 +569,12 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     }
     const subtitleTrack = tracks?.subtitles.find(track => track.id === tracks?.subtitleId);
     const burned = (tracks?.subtitleDelivery || subtitleTrack?.delivery) === 'burn';
-    subtitleSync.disabled = !available || !subtitleTrack || burned;
-    subtitleSyncValue.textContent = !available
-      ? 'No subtitles available'
-      : !subtitleTrack
-        ? 'Off'
-        : burned
-          ? 'Fixed'
-          : formatSubtitleOffset(captions?.offset || 0);
+    subtitleSync.hidden = !available || !subtitleTrack || burned;
+    subtitleSyncValue.textContent = formatSubtitleOffset(captions?.offset || 0);
     subtitleSyncValue.title = subtitleSyncValue.textContent;
     const canPickLocal = Boolean(state?.mediaId && state?.format !== 'youtube-embed');
+    const picker = $('local-subtitle-choose');
+    loadSubtitle.hidden = Boolean(available || !canPickLocal || !picker || picker.disabled || picker.hidden);
     playbackSource.disabled = !canPickLocal;
     playbackSourceValue.textContent = !canPickLocal
       ? 'Unavailable'
@@ -504,6 +589,8 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     }
     playbackSourceValue.title = playbackSourceValue.textContent;
     if (opened) {
+      if (activeChoice && rows.some(({ id, row }) => id === activeChoice && row.hidden)) backToSettings();
+      else if (mainMenu.contains(focused) && (focused.hidden || focused.disabled)) focusFirstSetting();
       renderChoices();
       placeMenu();
     }
@@ -549,7 +636,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     }
     const group = activeChoice ? submenu : mainMenu;
     const active = activeElement();
-    const buttons = [...group.querySelectorAll('button:not(:disabled)')],
+    const buttons = [...group.querySelectorAll('button:enabled:not([hidden])')],
       index = buttons.indexOf(active);
     if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
@@ -569,6 +656,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     }
   });
   const onHostKeyDownCapture = event => {
+    if (event.key === 'Escape') hideShortcut();
     if (event.key === 'Escape' && opened) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -584,10 +672,12 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     }
   };
   const onHostFullscreenChange = () => {
+    hideShortcut();
     if (opened) closeSettings();
     wakeMouse();
   };
   const onHostResize = () => {
+    hideShortcut();
     if (opened && mobile()) closeSettings();
     else placeMenu();
   };
@@ -596,6 +686,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     const doc = ownerDoc();
     const win = doc.defaultView || window;
     if (doc === boundDoc && win === boundWin) return;
+    hideShortcut();
     if (boundDoc) {
       boundDoc.removeEventListener?.('pointerdown', onHostPointerDown);
       boundDoc.removeEventListener?.('focusin', onHostFocusIn);
@@ -820,7 +911,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
     setAttribute(speaker, 'aria-expanded', panel ? String(volumeOpen) : undefined);
     // In panel mode the speaker opens the volume panel; otherwise it mutes.
     setAttribute(speaker, 'aria-label', panel ? 'Volume' : muteLabel);
-    setAttribute(speaker, 'title', panel ? 'Volume' : muteLabel);
+    setAttribute(speaker, 'title', panel ? 'Volume' : undefined);
     const svg = speaker.querySelector('svg');
     if (svg) panelMute.replaceChildren(svg.cloneNode(true));
     setAttribute(panelMute, 'aria-label', muteLabel);
@@ -872,6 +963,7 @@ function mount({ getState, getAudioChange, execute, fail, beforeSettings, afterS
   syncHostListeners();
 
   const reset = () => {
+    hideShortcut();
     clearTimeout(tapTimer);
     taps = press = undefined;
     touching = false;

@@ -50,6 +50,8 @@ function show(trigger, options = {}) {
   trigger = visibleAnchor(trigger);
   const text = typeof options === 'string' ? options : options.text || '';
   const state = options.state || 'success';
+  // An incidental hover must never replace feedback for an action in progress.
+  if (options.shortcut && currentPopover && !currentPopover.querySelector('kbd')) return null;
   const duration = options.duration !== undefined ? options.duration : state === 'loading' ? 0 : 2500;
   const placement = options.placement || 'auto';
   const iconName =
@@ -89,6 +91,11 @@ function show(trigger, options = {}) {
   labelSpan.className = 'popover-text';
   labelSpan.textContent = text;
   popover.append(labelSpan);
+  if (options.shortcut) {
+    const key = doc.createElement('kbd');
+    key.textContent = options.shortcut;
+    popover.append(key);
+  }
 
   container.append(popover);
   currentPopover = popover;
@@ -99,12 +106,13 @@ function show(trigger, options = {}) {
       return;
     }
     const triggerRect = trigger.getBoundingClientRect();
+    const verticalRect = options.verticalAnchor?.getBoundingClientRect() || triggerRect;
     const popoverRect = popover.getBoundingClientRect();
     const viewportWidth = win.innerWidth;
 
     let chosenPlacement = placement;
     if (chosenPlacement === 'auto') {
-      const spaceAbove = triggerRect.top;
+      const spaceAbove = verticalRect.top;
       const requiredAbove = popoverRect.height + 10;
       chosenPlacement = spaceAbove >= requiredAbove ? 'top' : 'bottom';
     }
@@ -122,9 +130,9 @@ function show(trigger, options = {}) {
 
     let top;
     if (chosenPlacement === 'top') {
-      top = triggerRect.top - popoverRect.height - 8;
+      top = verticalRect.top - popoverRect.height - 8;
     } else {
-      top = triggerRect.bottom + 8;
+      top = verticalRect.bottom + 8;
     }
 
     popover.style.setProperty('--x', Math.round(left) + 'px');

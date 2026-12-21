@@ -303,6 +303,9 @@
     font-size: var(--font-size-12);
     line-height: 1.4;
   }
+  body:not([data-layout='phone']) :is(.queue-entry-title, .queue-now-playing-title) {
+    font-size: var(--font-size-14);
+  }
   .queue-entry-subtitle {
     font-size: var(--font-size-12);
     margin: 0;
@@ -415,24 +418,56 @@
     background: var(--hover);
     color: var(--text);
   }
+  @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+    body:not([data-layout='phone'])
+      :is(.queue-entry, .queue-history-entry, .queue-now-playing):not(:hover, :focus-within)
+      .queue-move-actions:not(:has(.queue-suggestion-agree)) {
+      opacity: 0;
+    }
+  }
   .queue-content :is(.queue-entry-actions, .queue-move-actions) svg {
     width: 24px;
     height: 24px;
   }
+  /* Keep Shuffle and both Clear actions on one line, even with pagination. */
   .queue-footer {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: minmax(40px, 1fr) auto auto;
     align-items: center;
-    gap: var(--space-10);
-    flex-wrap: wrap;
-    margin-top: var(--space-16);
-    padding-top: var(--space-14);
-    border-top: 0;
+    gap: var(--space-6);
+    margin-top: var(--space-12);
   }
-  /* Shuffle on the left; Load more and the clear buttons on the right. */
   .queue-footer-actions {
-    justify-content: flex-end;
-    margin-left: auto;
+    display: contents;
+  }
+  .queue-footer:not(:has(button:enabled)),
+  .queue-footer button:disabled {
+    display: none;
+  }
+  #queue-shuffle {
+    grid-column: 1;
+    justify-self: start;
+  }
+  #queue-clear-history {
+    grid-column: 2;
+  }
+  #queue-clear-queue {
+    grid-column: 3;
+  }
+  .queue-load-more-upcoming {
+    grid-column: 1 / -1;
+    order: 1;
+  }
+  body[data-layout='phone'] .queue-footer button {
+    min-height: 44px;
+  }
+  body[data-layout='phone'] #queue-shuffle {
+    width: 44px;
+  }
+  body[data-layout='phone'] :is(#queue-clear-history, #queue-clear-queue) {
+    padding-inline: var(--space-8);
+    font-size: 13px;
+    white-space: nowrap;
   }
   .queue-timeline {
     position: relative;

@@ -1,6 +1,7 @@
 /* Chunked file uploads for rooms and saved libraries. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
+import { bindFileDrop } from './watch-file-drop.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 import { ACCEPT, formatBytes, formatDuration, createUploadClient, deleteUploadMessage } from './upload-client.js';
@@ -1577,22 +1578,16 @@ function mount({
     renderList();
   });
 
-  let dragDepth = 0;
-  function clearDragState() {
-    dragDepth = 0;
-    delete dropzone.dataset.drag;
-    screenDrop.hidden = true;
-  }
-  function canHandleFileDrop(event) {
-    return (
-      dialog.open &&
-      canAcceptFiles() &&
-      !actionBusy &&
-      !isYouTubeDraft() &&
-      !isWebDraft() &&
-      Boolean(event.dataTransfer?.types?.includes('Files'))
-    );
-  }
+  const win = doc.defaultView || window;
+  const clearDragState = bindFileDrop(win, {
+    enabled: () => dialog.open && canAcceptFiles() && !actionBusy && !isYouTubeDraft() && !isWebDraft(),
+    showDrop(active) {
+      if (active) dropzone.dataset.drag = 'true';
+      else delete dropzone.dataset.drag;
+      screenDrop.hidden = !active;
+    },
+    onFiles: queueFiles,
+  });
 
   dialog.addEventListener('close', () => {
     clearDragState();
@@ -1616,37 +1611,10 @@ function mount({
     fileInput.value = '';
   });
 
-  const win = doc.defaultView || window;
   win.addEventListener('beforeunload', event => {
     if (!transfers.busy) return;
     event.preventDefault();
     event.returnValue = '';
-  });
-  win.addEventListener('dragenter', event => {
-    if (!canHandleFileDrop(event)) return;
-    event.preventDefault();
-    dragDepth++;
-    dropzone.dataset.drag = 'true';
-    screenDrop.hidden = false;
-  });
-  win.addEventListener('dragover', event => {
-    if (!canHandleFileDrop(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    dropzone.dataset.drag = 'true';
-    screenDrop.hidden = false;
-  });
-  win.addEventListener('dragleave', event => {
-    if (!dialog.open || dragDepth <= 0) return;
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) clearDragState();
-  });
-  win.addEventListener('drop', event => {
-    if (!canHandleFileDrop(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    clearDragState();
-    queueFiles(event.dataTransfer?.files || []);
   });
 
   function setupDraft(draft) {

@@ -215,6 +215,7 @@ export function mount(host, deps) {
     if (switchingAudio && !previousAudio()) renderTracks();
   });
   store.player.playerUI = uburoomPlayerUI.mount({
+    shortcuts: { pip: 'P' },
     getState: () => store.room.state,
     getAudioChange: () => switchingAudio,
     execute: (...args) => deps.execute(...args),

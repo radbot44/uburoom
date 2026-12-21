@@ -565,6 +565,9 @@
     flex: none;
     margin-left: auto;
   }
+  #settings-load-subtitle .settings-value {
+    color: var(--accent-text);
+  }
   .settings-value {
     display: block;
     flex: 1;

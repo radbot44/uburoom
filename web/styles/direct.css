@@ -159,7 +159,14 @@
   .direct-rates > .direct-check:not([hidden]) {
     justify-content: flex-end;
   }
-  @container direct-person (max-width: 345px) {
+  /* The space left for rates depends on the host's status and action columns.
+     Keep the narrowest layout positioned relative to the entire viewer row. */
+  @container direct-person (width > 245px) {
+    .room-roster-name-cell {
+      container: direct-name / inline-size;
+    }
+  }
+  @container direct-name (max-width: 270px) {
     .direct-rates {
       grid-template-columns: 10.5ch;
       grid-template-rows: repeat(2, 1fr);

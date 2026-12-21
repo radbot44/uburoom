@@ -95,6 +95,23 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
+  .watch-popover:has(kbd) {
+    border-radius: var(--radius-10);
+    gap: var(--space-12);
+    font-size: var(--font-size-14);
+  }
+  .watch-popover:has(kbd)::after {
+    display: none;
+  }
+  .watch-popover kbd {
+    padding: var(--space-2) var(--space-6);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-6);
+    background: var(--elevated);
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--font-size-12);
+  }
   .watch-popover.state-loading .popover-icon {
     color: var(--primary);
     animation: popover-spin 1.5s linear infinite;

@@ -82,6 +82,8 @@ See [approved screen behavior](ui-behavior.md#watch-nights) for this feature's a
 
 ### Player
 
+- **Keyboard shortcuts** appear beside the current action on desktop hover and keyboard focus, above the timeline. Show keys only for supported actions and keep the control's accessible name and shortcut separate.
+
 - **Center overlay:** toggles play and pause on hover for people who may manage playback, and is hidden whenever it would do nothing.
 - **Personal toggles:** Mute, Captions, Picture-in-Picture and Theater report their state with `aria-pressed` and keep action labels.
 - **Desktop fullscreen idle:** with the mouse at rest during playback, controls and pointer hide; they stay while paused, over player chrome, or with a menu or drawer open.
