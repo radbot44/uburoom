@@ -1,4 +1,23 @@
 // @ts-check
+export const ENDING_COUNTDOWN_MS = 10_000;
+
+/**
+ * Time to play the current selection and each automatic transition, excluding breaks.
+ * @typedef {{duration: number, position?: number}} TimedEntry
+ * @param {TimedEntry} current
+ * @param {TimedEntry[]} upcoming
+ */
+export function queueRemainingSeconds(current, upcoming) {
+  /** @param {TimedEntry} entry */
+  function remaining({ duration, position = 0 }) {
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position)) return NaN;
+    return Math.max(0, duration - Math.max(0, position));
+  }
+  let seconds = remaining(current);
+  for (const entry of upcoming) seconds += ENDING_COUNTDOWN_MS / 1000 + remaining(entry);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
 /** An active countdown takes priority over a manual start or a suggested episode.
  * @param {{countdown?: unknown, next?: unknown, offer?: unknown}} options
  */

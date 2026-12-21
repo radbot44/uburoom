@@ -911,7 +911,10 @@ function mount({
           refs.roleMode = 'static';
         }
 
-        if (refs.username.textContent !== person.name) refs.username.textContent = person.name;
+        controls.setRosterName(refs.username, person.name, {
+          guest: person.guest,
+          self: !inSettings && person.id === self,
+        });
         if (refs.roleSmall) {
           const smallText = person.role === 'creator' ? 'Host (creator)' : roleName;
           if (refs.roleSmall.textContent !== smallText) refs.roleSmall.textContent = smallText;
@@ -924,7 +927,6 @@ function mount({
           refs.checkStatus = wantedCheck;
         }
         let userTitle = person.name;
-        refs.username.classList.toggle('guest-name', !!person.guest);
         if (person.guest) userTitle += ' · Guest (name not verified)';
         if (person.pending) {
           userTitle += ' · Awaiting ' + (person.provider === 'discord' ? 'Discord' : 'Plex') + ' sign-in';

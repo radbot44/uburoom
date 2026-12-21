@@ -130,7 +130,37 @@ function mount(
   search.id = 'search';
   search.placeholder = 'Search this library';
   search.setAttribute('aria-label', 'Search this library');
+  search.setAttribute('aria-keyshortcuts', '/');
   search.maxLength = 200;
+  node('kbd', searchField, '/').setAttribute('aria-hidden', 'true');
+  doc.addEventListener('keydown', event => {
+    if (
+      event.key !== '/' ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.repeat ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.target.isContentEditable ||
+      event.target.closest?.('input, textarea, select, [role="textbox"], [role="menu"]') ||
+      doc.querySelector('dialog[open], :popover-open') ||
+      row.hidden ||
+      search.disabled ||
+      search.closest('[inert]')
+    )
+      return;
+    // Both hosts put Media behind a tab on narrower screens. File rooms have no Media tab.
+    if (host.closest('.section-tab-inactive')) {
+      const tab = doc.getElementById('section-tab-media');
+      if (!tab?.getClientRects().length || tab.disabled) return;
+      tab.click();
+    }
+    if (!search.getClientRects().length) return;
+    event.preventDefault();
+    search.focus();
+    search.select();
+  });
   const toolControls = node('div', row, undefined, 'tool-controls watch-control-group');
   function fitSearch() {
     if (!headerLeft) return;

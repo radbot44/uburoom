@@ -9,6 +9,7 @@
 /** @typedef {{countdown: any, mediaId: string, fromMediaVersion?: string, mediaVersion?: string, startAt: number, viewers: Map<string, any>, viewerMedia?: Map<string, any>, work?: MediaWork, dropped?: boolean, media?: any, fallbackStream?: InstanceType<typeof import('./fallback-stream').FallbackStream>, source?: Promise<any>, sourceAdopted?: boolean, expiry?: any}} Preload */
 
 const { MediaChecks } = require('./media-check');
+const { ENDING_COUNTDOWN_MS } = require('../shared/queue-rules.mjs');
 const { waitFor, createDeadline } = require('./operation');
 const { randomUUID } = require('node:crypto');
 const { canWatch, Hub } = require('./core');
@@ -112,7 +113,7 @@ class Watch extends WatchParts {
     this.providers.directRoom = id => require('./room/direct').provider(this, id);
     this.publications = new (require('./discord-publications').DiscordPublications)(this, registry);
     this.events = new (require('./room-events').RoomEvents)(this, registry);
-    this.autoplayDelayMs = 10000;
+    this.autoplayDelayMs = ENDING_COUNTDOWN_MS;
     /** @type {Set<MediaWork>} */
     this.mediaWork = new Set();
     this.mediaDrainMs = 35000;

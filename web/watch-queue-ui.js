@@ -5,6 +5,7 @@ import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
+import { queueRemainingSeconds } from '../shared/queue-rules.mjs';
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -201,7 +202,13 @@ function mount(
   emptyUpload.id = 'queue-empty-upload';
   emptyUpload.hidden = true;
   node('span', emptyUpload, 'Add file');
-  const footer = node('div', body, undefined, 'queue-footer');
+  const bottom = node('div', body, undefined, 'queue-bottom');
+  const finish = node('div', bottom, undefined, 'queue-finish');
+  finish.hidden = true;
+  finish.append(uburoomIcons.icon(doc, 'clock'));
+  const finishLabel = node('span', finish);
+  const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+  const footer = node('div', bottom, undefined, 'queue-footer');
 
   autoplayToggle.addEventListener('change', async () => {
     if (autoplayPending) return;
@@ -1064,8 +1071,43 @@ function mount(
     }
   }
 
+  function updateFinish(state) {
+    const summary = state?.queueSummary;
+    const current = summary?.current;
+    const includeQueue = state?.autoplay?.enabled !== false && summary?.pendingCount > 0;
+    // A partial or stale page would make a long queue look shorter than it is.
+    const complete = isPageCurrent(state) && currentQueue.items.length === summary?.pendingCount;
+    const seconds =
+      current && !summary.mystery && (!includeQueue || complete)
+        ? queueRemainingSeconds(
+            {
+              duration: current.duration || state.state?.duration,
+              position: state.state?.position ?? current.position,
+            },
+            includeQueue ? currentQueue.items : [],
+          )
+        : null;
+    finish.hidden = !seconds;
+    if (!seconds) return;
+    const now = new Date();
+    const end = new Date(now.getTime() + seconds * 1000);
+    const when =
+      end.toDateString() === now.toDateString()
+        ? clock.format(end)
+        : end.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const subject = !includeQueue && summary.pendingCount ? 'This video ends' : 'Ends';
+    const text = subject + ' around ' + when.replaceAll(' ', '\u00a0') + (state.state?.paused ? ' if played now' : '');
+    if (finishLabel.textContent !== text) finishLabel.textContent = text;
+  }
+  // Paused rooms can go quiet for minutes at a time.
+  every(15000, () => {
+    const state = getState();
+    if (state?.state?.paused && !finish.hidden) updateFinish(state);
+  });
+
   function updateUpcomingTimes() {
     const state = getState();
+    updateFinish(state);
     const duration = state?.queueSummary?.current?.duration || state?.state?.duration || 0;
     let remaining = Math.max(0, duration - (state?.state?.position || 0));
     const ranks = upcomingView.querySelectorAll('.queue-rank');
@@ -2040,6 +2082,7 @@ function mount(
       renderTab();
     }
     if (lastFetchedRevision < 0 || lastFetchedRevision === queueSummary?.queueRevision) updateUpcomingTimes();
+    else finish.hidden = true;
     const permissions = JSON.stringify(state.capabilities);
     if (permissions !== capabilityKey) {
       capabilityKey = permissions;

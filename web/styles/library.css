@@ -460,6 +460,7 @@
     margin: 0;
   }
   .search-field {
+    container-type: inline-size;
     position: relative;
     display: flex;
     align-items: center;
@@ -494,6 +495,25 @@
   }
   .search-field input[type='search']::placeholder {
     color: var(--muted);
+  }
+  .search-field kbd {
+    display: none;
+    position: absolute;
+    right: var(--space-10);
+    width: var(--space-20);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-6);
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--font-size-12);
+    line-height: var(--space-20);
+    text-align: center;
+    pointer-events: none;
+  }
+  @container (min-width: 220px) {
+    body:not([data-layout='phone']) .search-field input:enabled:placeholder-shown:not(:focus) + kbd {
+      display: block;
+    }
   }
   .tool-controls {
     display: flex;

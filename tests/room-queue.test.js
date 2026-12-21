@@ -7,6 +7,17 @@ const path = require('node:path');
 const { Accounts, credentialVault } = require('../server/accounts');
 const { RoomStore } = require('../server/room-store');
 const { RoomQueue, MAX_PENDING } = require('../server/room-queue');
+const { queueRemainingSeconds } = require('../shared/queue-rules.mjs');
+
+test('finish estimates include resume positions and countdowns and require known runtimes', () => {
+  const current = { duration: 1200, position: 300 };
+  const upcoming = [{ duration: 1800, position: 120 }, { duration: 900 }];
+  assert.equal(queueRemainingSeconds(current, []), 900);
+  assert.equal(queueRemainingSeconds(current, upcoming), 3500);
+  assert.equal(queueRemainingSeconds({ duration: 0 }, upcoming), null);
+  assert.equal(queueRemainingSeconds(current, [...upcoming, { duration: 0 }]), null);
+  assert.equal(queueRemainingSeconds({ duration: 1200, position: 1201 }, []), null);
+});
 
 function fixture(t, { disk = false, defaults, isAdmin } = {}) {
   const directory = disk ? fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-queue-test-')) : undefined;

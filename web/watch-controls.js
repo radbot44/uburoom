@@ -6,6 +6,27 @@ const groups = new WeakMap();
 const tablists = new WeakMap();
 const busyStates = new WeakMap();
 const reconciledLists = new WeakMap();
+
+/**
+ * Keep the self marker outside the part of the name that can be truncated.
+ * @param {HTMLElement} username
+ * @param {string} name
+ * @param {{guest?: boolean, self: boolean}} options
+ */
+export function setRosterName(username, name, { guest, self }) {
+  if (username.textContent !== name) username.textContent = name;
+  username.classList.toggle('guest-name', !!guest);
+  const marker = username.nextElementSibling;
+  if (marker?.classList.contains('room-roster-you')) {
+    if (!self) marker.remove();
+  } else if (self) {
+    const you = username.ownerDocument.createElement('span');
+    you.className = 'room-roster-you';
+    you.textContent = '(you)';
+    username.after(you);
+  }
+}
+
 /**
  * @param {HTMLElement} control
  * @param {{ label: string, icon?: string, iconOnly?: boolean, responsive?: boolean }} options

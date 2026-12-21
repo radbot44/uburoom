@@ -760,6 +760,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .room-roster-you {
+    flex: none;
+    font-size: var(--font-size-12);
+    color: var(--muted);
+  }
   .room-roster-role {
     display: flex;
     align-items: center;

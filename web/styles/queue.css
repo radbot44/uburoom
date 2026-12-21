@@ -440,13 +440,40 @@
     width: 24px;
     height: 24px;
   }
-  /* Keep Shuffle and both Clear actions on one line, even with pagination. */
-  .queue-footer {
-    display: grid;
-    grid-template-columns: minmax(40px, 1fr) auto auto;
+  .queue-bottom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--space-12);
+  }
+  .queue-finish {
+    display: flex;
+    flex: 1 1 160px;
     align-items: center;
     gap: var(--space-6);
     margin-top: var(--space-12);
+    color: var(--muted);
+    font-size: var(--font-size-14);
+    text-wrap: balance;
+  }
+  .queue-finish svg {
+    flex: none;
+    width: var(--space-16);
+    height: var(--space-16);
+  }
+  /* A single Clear button leaves room for the finish estimate beside it. */
+  .queue-footer {
+    display: flex;
+    margin-inline-start: auto;
+    align-items: center;
+    gap: var(--space-6);
+    margin-top: var(--space-12);
+  }
+  /* Keep Shuffle and both Clear actions on one line, even with pagination. */
+  .queue-footer:has(.queue-shuffle:enabled, .queue-load-more-upcoming:enabled, button:enabled ~ button:enabled) {
+    display: grid;
+    grid-template-columns: minmax(40px, 1fr) auto auto;
+    flex: 1 0 100%;
   }
   .queue-footer-actions {
     display: contents;
