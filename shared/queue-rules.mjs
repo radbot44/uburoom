@@ -4,7 +4,24 @@ export const QUEUE_UNDO_MS = 5000;
 
 // Each live room has at most one undo. Never serialize a removed item or accept its
 // contents from the client. Leave a small margin for the two network trips.
-const removals = new WeakMap();
+const undos = new WeakMap();
+/**
+ * @param {{epoch?: unknown}} room
+ * @param {string} userId
+ * @param {number} revision
+ * @param {{item: {id: string}, rank: number} | {order: string[]}} data
+ */
+function rememberUndo(room, userId, revision, data) {
+  const ttl = QUEUE_UNDO_MS + 3000;
+  clearTimeout(undos.get(room)?.timer);
+  // Node timers can be unreferenced. Workers return a numeric handle.
+  const timer = /** @type {ReturnType<typeof setTimeout> & {unref?: () => void}} */ (
+    setTimeout(() => undos.delete(room), ttl)
+  );
+  timer.unref?.();
+  undos.set(room, { ...data, userId, revision, epoch: room.epoch, expires: Date.now() + ttl, timer });
+}
+
 /**
  * @param {{epoch?: unknown}} room
  * @param {string} userId
@@ -13,37 +30,68 @@ const removals = new WeakMap();
  * @param {number} revision
  */
 export function rememberQueueRemoval(room, userId, item, rank, revision) {
-  const ttl = QUEUE_UNDO_MS + 3000;
-  const record = { userId, item, rank, revision, epoch: room.epoch, expires: Date.now() + ttl };
-  clearTimeout(removals.get(room)?.timer);
-  // Node timers can be unreferenced. Workers return a numeric handle.
-  const timer = /** @type {ReturnType<typeof setTimeout> & {unref?: () => void}} */ (
-    setTimeout(() => removals.delete(room), ttl)
-  );
-  timer.unref?.();
-  removals.set(room, { ...record, timer });
+  rememberUndo(room, userId, revision, { item, rank });
 }
 
 /**
  * @param {{epoch?: unknown}} room
  * @param {string} userId
- * @param {string} entryId
+ * @param {string | null} entryId null for a shuffle
  * @param {number} revision
  */
-export function takeQueueRemoval(room, userId, entryId, revision) {
-  const record = removals.get(room);
+function takeUndo(room, userId, entryId, revision) {
+  const record = undos.get(room);
   if (
     !record ||
     record.userId !== userId ||
-    record.item.id !== entryId ||
+    (entryId === null ? !record.order : record.item?.id !== entryId) ||
     record.revision !== revision ||
     record.epoch !== room.epoch ||
     Date.now() >= record.expires
   )
     return null;
   clearTimeout(record.timer);
-  removals.delete(room);
+  undos.delete(room);
   return record;
+}
+
+/** @param {{epoch?: unknown}} room @param {string} userId @param {string} entryId @param {number} revision */
+export function takeQueueRemoval(room, userId, entryId, revision) {
+  return typeof entryId === 'string' ? takeUndo(room, userId, entryId, revision) : null;
+}
+
+/** Shuffle upcoming occurrences in place. Keep only their previous IDs for Undo.
+ * @param {{id:string}[]} items @param {(max:number) => number} randomIndex
+ */
+export function shuffleQueue(items, randomIndex) {
+  const order = items.map(item => item.id);
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1);
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  // A two-video shuffle in particular should never look like a missed click.
+  if (items.length > 1 && items.every((item, i) => item.id === order[i])) {
+    [items[0], items[1]] = [items[1], items[0]];
+  }
+  return order;
+}
+
+/** @param {{epoch?: unknown}} room @param {string} userId @param {string[]} order @param {number} revision */
+export function rememberQueueShuffle(room, userId, order, revision) {
+  rememberUndo(room, userId, revision, { order });
+}
+
+/** Restore only the order. Keep the current objects, including any file transfer progress.
+ * @template {{id:string}} T
+ * @param {{epoch?: unknown}} room @param {string} userId @param {T[]} items @param {number} revision
+ * @returns {T[] | null}
+ */
+export function takeQueueShuffle(room, userId, items, revision) {
+  const order = /** @type {string[] | undefined} */ (takeUndo(room, userId, null, revision)?.order);
+  if (!order || order.length !== items.length) return null;
+  const byId = new Map(items.map(item => [item.id, item]));
+  if (!order.every(id => byId.has(id))) return null;
+  return order.map(id => /** @type {T} */ (byId.get(id)));
 }
 
 /**

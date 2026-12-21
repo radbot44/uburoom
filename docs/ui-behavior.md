@@ -109,6 +109,9 @@ A watch night is a room with a time on it: every event belongs to one saved room
 
 ## Queue
 
+- **Already queued:** Media details show the first upcoming position beside the runtime, for example “#3 in queue”. The position follows reorders, including Shuffle and Undo. Leave Add to queue available for intentional repeats. Never reveal a hidden Mystery lineup.
+- **Shuffle:** Keep the current video playing. Offer the editor five seconds to undo the shuffle using the existing queue notification. Restore the exact previous order, including repeated titles. A later queue change cancels the offer.
+
 - **Outside a room:** the Queue panel stays, reading "The queue lives in a room" with one line of explanation and Browse media, and no room buttons. Inside a room an empty queue reads "The queue is empty" with Browse media. Desktop viewers who can drop a file also see "Drop a video anywhere on the page." Dropping opens the review step.
 - **Header:** one row: the title, then "N up next" in muted text while something is queued (no count of past items), then Upload (when the room takes files) and the Auto-play switch at the end. There is no Queue settings button; the room's playback settings are in Room settings.
 - **One layout:** a single scrolling list of history, Now Playing and Upcoming; no card view or layout selector. It shows four and a half rows, never more than leaves the whole Queue panel inside the window, and uses the overlay scrollbar where a mouse or trackpad can use it.

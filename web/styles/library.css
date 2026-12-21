@@ -804,6 +804,15 @@
     margin: var(--space-4) 0 0;
     overflow-wrap: anywhere;
   }
+  .library-queue-position {
+    font-weight: 600;
+    color: var(--accent-text);
+    white-space: nowrap;
+  }
+  .library-meta > span:not(:empty) + .library-queue-position:not(:empty)::before {
+    content: ' · ';
+    color: var(--muted);
+  }
   .library-extras {
     display: flex;
     align-items: center;

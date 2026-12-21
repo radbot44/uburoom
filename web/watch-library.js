@@ -22,6 +22,8 @@ function mount(
     load,
     close,
     getPlayer,
+    getQueuePage,
+    lookupQueueRank,
     addToQueue,
     addBulkToQueue,
     suggestMedia,
@@ -649,7 +651,41 @@ function mount(
     counter.textContent = String(count);
     counter.hidden = count < 2;
   }
+  // Keep the details page and its focused action intact as the room queue changes.
+  let positionLabel, positionPage;
+  function refreshQueuePosition() {
+    const label = overview.querySelector('.library-queue-position');
+    if (!label) {
+      positionLabel = positionPage = undefined;
+      return;
+    }
+    const page = getQueuePage?.();
+    if (positionLabel === label && positionPage === page) return;
+    positionLabel = label;
+    positionPage = page;
+    const item = screen?.detail;
+    label.textContent = '';
+    if (!item || !page || page.mystery) return;
+    const serverId = item.serverId || (item.id === 'demo' ? 'local-demo' : screen.server);
+    const mediaId = itemMediaKey(item);
+    if (!serverId || !mediaId) return;
+    const index = page.items.findIndex(entry => entry.serverId === serverId && entry.mediaId === mediaId);
+    if (index >= 0) {
+      label.textContent = '#' + (index + 1) + ' in queue';
+    } else if (lookupQueueRank && page.items.length < page.total && getPlayer?.()?.id) {
+      // A large lineup can extend beyond the loaded rows. Request only this title's rank.
+      void lookupQueueRank(getPlayer().id, { serverId, mediaId })
+        .then(result => {
+          if (label !== positionLabel || page !== getQueuePage() || result.queueRevision !== page.queueRevision) return;
+          // A closed room's lineup includes its saved current video before the pending ranks.
+          const first = page.items[0]?.current ? 2 : 1;
+          if (Number.isInteger(result.rank)) label.textContent = '#' + (result.rank + first) + ' in queue';
+        })
+        .catch(() => {});
+    }
+  }
   function syncSuggestions() {
+    refreshQueuePosition();
     const root = host.closest('#library-panel') || host;
     const player = getPlayer?.();
     for (const b of root.querySelectorAll('[data-queue-item]')) syncQueueButton(b, player);
@@ -2471,6 +2507,7 @@ function mount(
     },
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
+    refreshQueuePosition,
     refreshUploadTargets,
     onLibraryUploaded: target => {
       void refreshUploadTargets();

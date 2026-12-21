@@ -139,6 +139,7 @@ const QUEUE_ACTIONS = [
   'skipTo',
   'bulk',
   'shuffle',
+  'undoShuffle',
 ];
 const HISTORY_ACTIONS = ['clear', 'replay', 'goBack'];
 // A closed room's lounge takes suggestions and agreement from anyone who may see the room, not only
@@ -967,6 +968,14 @@ function watchOperations({
       const mystery = watch.roomState.mystery,
         hidden = mystery.hiddenFor(roomId, auth.actor, { room });
       if (kind === 'queue') {
+        if (args.rankFor) {
+          const { serverId, mediaId } = args.rankFor;
+          if (typeof serverId !== 'string' || !mediaIdentity(mediaId)) return result(400, { error: 'Invalid media' });
+          const queue = watch.roomState.queue;
+          const queueRevision = queue.room(roomId).queueRevision;
+          const rank = hidden ? null : queue.firstPendingRank(roomId, serverId, mediaId);
+          return result(200, { rank, queueRevision });
+        }
         const value = watch.roomState.queue.list(roomId, page);
         return result(200, hidden ? mystery.queuePage(roomId, value) : value);
       }

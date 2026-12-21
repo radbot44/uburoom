@@ -607,10 +607,16 @@ async function main() {
       const upcomingIds =
         '[...document.querySelectorAll("#queue-upcoming-list .queue-entry")].map(item=>item.dataset.entryId).sort().join()';
       const bulkIds = await run(upcomingIds);
+      const queueOrder =
+        '[...document.querySelectorAll("#queue-upcoming-list .queue-entry")].map(item=>item.dataset.entryId).join()';
+      const originalOrder = await run(queueOrder);
       const currentBeforeShuffle = queueOf(id).current.id;
       await run(pressId('queue-shuffle'));
-      await until(enabled('#queue-shuffle'), 'Shuffle completes');
+      await until(shown('[data-toast="queue-undo"] .watch-toast-action'), 'Shuffle offers Undo');
+      assert.notEqual(await run(queueOrder), originalOrder);
       assert.equal(await run(upcomingIds), bulkIds);
+      await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+      await until(queueOrder + '===' + JSON.stringify(originalOrder), 'Undo shuffle restores the original order');
       assert.equal(queueOf(id).current.id, currentBeforeShuffle);
       await browser.viewport(host, 390, 844);
       await until(shown('#section-tab-queue'), 'Phone section tabs');

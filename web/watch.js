@@ -481,6 +481,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
 });
 deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
+  onQueuePage: () => deps.library?.refreshQueuePosition(),
   toasts,
   startup: deps.startup,
   every: deps.every,
@@ -524,6 +525,8 @@ deps.keepCatalog = me => {
   }
 };
 const library = uburoomLibrary.mount($('library-content'), {
+  getQueuePage: () => (store.room.state ? queueUI.upcomingPage() : store.lobby.lounge?.view?.lineup),
+  lookupQueueRank: (roomId, rankFor) => deps.call('room.queue', { roomId, args: { rankFor } }),
   startup: deps.startup,
   request: (op, args, signal) => {
     const state = store.room.state;

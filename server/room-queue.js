@@ -1,7 +1,12 @@
 // @ts-check
 'use strict';
 const { repositories } = require('./repositories');
-const { historyReplayPlan } = require('../shared/queue-rules.mjs');
+const {
+  historyReplayPlan,
+  shuffleQueue,
+  rememberQueueShuffle,
+  takeQueueShuffle,
+} = require('../shared/queue-rules.mjs');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 
 const { randomUUID, randomInt } = require('node:crypto');
@@ -494,17 +499,31 @@ class RoomQueue {
     return { added: ids.map(id => this.getEntry(id)), addedCount: ids.length, queueRevision: room.queueRevision + 1 };
   }
 
-  async shuffle(roomId, userId, expectedRevision) {
+  /**
+   * @param {string} roomId
+   * @param {string} userId
+   * @param {number} expectedRevision
+   * @param {{liveRoom?: {epoch?: unknown}, undo?: boolean}} [options]
+   */
+  async shuffle(roomId, userId, expectedRevision, { liveRoom, undo = false } = {}) {
     this.healthy();
     const room = this.room(roomId);
     this.assertAllowed(room, userId, 'editQueue');
     this.assertRevision(room, expectedRevision);
-    const items = this.pending(roomId);
-    if (items.length < 2) return { queueRevision: room.queueRevision };
-    for (let i = items.length - 1; i > 0; i--) {
-      const j = this.randomIndex(i + 1);
-      [items[i], items[j]] = [items[j], items[i]];
+    const items = repositories(this.db).queue.listPendingIds(roomId);
+    if (undo) {
+      const restored = liveRoom && takeQueueShuffle(liveRoom, userId, items, expectedRevision);
+      if (!restored) throw error('This shuffle can no longer be undone.', 409);
+      return this.writeOrder(roomId, room.queueRevision, restored);
     }
+    if (items.length < 2) return { queueRevision: room.queueRevision };
+    const order = shuffleQueue(items, this.randomIndex);
+    const result = await this.writeOrder(roomId, room.queueRevision, items);
+    if (liveRoom) rememberQueueShuffle(liveRoom, userId, order, result.queueRevision);
+    return { ...result, undoable: !!liveRoom };
+  }
+
+  async writeOrder(roomId, revision, items) {
     const at = this.now();
     this.registry.transaction(() => {
       const update = repositories(this.db).queue.rankStatement;
@@ -512,7 +531,7 @@ class RoomQueue {
       this.bumpQueueRevision(roomId, at);
     });
     await this.store.commit();
-    return { queueRevision: room.queueRevision + 1 };
+    return { queueRevision: revision + 1 };
   }
 
   async setAutoplay(roomId, userId, enabled) {
@@ -545,30 +564,18 @@ class RoomQueue {
     }
 
     const rows = repositories(this.db).queue.listPendingIds(roomId);
-    const ids = rows.map(r => r.id);
-    const fromIndex = ids.indexOf(entryId);
+    const fromIndex = rows.findIndex(row => row.id === entryId);
     if (fromIndex === -1) throw error('Queue item unavailable', 404);
-    if (!Number.isInteger(targetRank) || targetRank < 0 || targetRank >= ids.length) {
+    if (!Number.isInteger(targetRank) || targetRank < 0 || targetRank >= rows.length) {
       throw error('Invalid target rank', 400);
     }
     if (fromIndex === targetRank) {
       return { queueRevision: room.queueRevision };
     }
 
-    ids.splice(fromIndex, 1);
-    ids.splice(targetRank, 0, entryId);
-
-    const at = this.now();
-    this.registry.transaction(() => {
-      const updateRank = repositories(this.db).queue.rankStatement;
-      for (let i = 0; i < ids.length; i++) {
-        updateRank.run(i, at, ids[i]);
-      }
-      this.bumpQueueRevision(roomId, at);
-    });
-
-    await this.store.commit();
-    return { queueRevision: room.queueRevision + 1 };
+    const [moved] = rows.splice(fromIndex, 1);
+    rows.splice(targetRank, 0, moved);
+    return this.writeOrder(roomId, room.queueRevision, rows);
   }
 
   async remove(roomId, userId, entryId, expectedRevision, { allowCurrent = false } = {}) {
@@ -1171,6 +1178,11 @@ class RoomQueue {
       at,
       roomId,
     );
+  }
+
+  firstPendingRank(roomId, serverId, mediaId) {
+    this.healthy();
+    return repositories(this.db).queue.firstPendingRank(roomId, serverId, mediaId);
   }
 
   list(roomId, { offset = 0, limit = 50 } = {}) {

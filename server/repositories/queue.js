@@ -46,6 +46,9 @@ class QueueRepo {
     this.statements.listPendingIds = db.prepare(
       "SELECT id FROM watch_queue_entries WHERE roomId = ? AND state = 'pending' ORDER BY rank ASC",
     );
+    this.statements.firstPendingRank = db.prepare(
+      "SELECT rank FROM watch_queue_entries WHERE roomId=? AND serverId=? AND mediaId=? AND state='pending' ORDER BY rank LIMIT 1",
+    );
     this.statements.deleteQueueEntriesById = db.prepare('DELETE FROM watch_queue_entries WHERE id = ?');
     this.statements.closeRankGap = db.prepare(
       "UPDATE watch_queue_entries SET rank = rank - 1, updatedAt = ? WHERE roomId = ? AND state = 'pending' AND rank > ?",
@@ -206,6 +209,9 @@ class QueueRepo {
   }
   listPendingIds(...values) {
     return this.statements.listPendingIds.all(...values);
+  }
+  firstPendingRank(...values) {
+    return this.statements.firstPendingRank.get(...values)?.rank ?? null;
   }
   deleteQueueEntriesById(...values) {
     return this.statements.deleteQueueEntriesById.run(...values);

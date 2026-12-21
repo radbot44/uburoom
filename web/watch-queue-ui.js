@@ -30,6 +30,7 @@ function mount(
     changed,
     execute,
     openLibraryItem,
+    onQueuePage,
     artwork,
     openRoomUploads,
     fileDrop,
@@ -1310,6 +1311,7 @@ function mount(
             )
               return;
             currentQueue = { ...currentQueue, items: [...currentItems, ...page.items], total: page.total };
+            onQueuePage?.();
             renderTab();
           } catch (error) {
             if (selection === queueSelection) uburoomPopover.show(more, { text: error.message, state: 'error' });
@@ -1323,7 +1325,7 @@ function mount(
     }
     let shuffle = footer.querySelector('#queue-shuffle');
     if (!shuffle) {
-      shuffle = action(null, 'Shuffle queue', 'shuffle', () => mutate('shuffle'), !canEdit || items.length < 2);
+      shuffle = action(null, 'Shuffle queue', 'shuffle', shuffleUpcoming, !canEdit || items.length < 2);
       uburoomControls.content(shuffle, { label: 'Shuffle queue', icon: 'shuffle', iconOnly: true });
       shuffle.classList.add('watch-control-solid-disabled', 'queue-shuffle');
       shuffle.id = 'queue-shuffle';
@@ -1691,6 +1693,7 @@ function mount(
           completedFrom = readFrom;
           lastFetchedRevision = qRes.queueRevision;
           lastFetchedRoomId = roomId;
+          onQueuePage?.();
           if (centerAfterFetch) {
             centerPending = true;
             centerAfterFetch = false;
@@ -1850,6 +1853,14 @@ function mount(
       }
       throw err;
     }
+  }
+
+  async function shuffleUpcoming() {
+    const state = getState();
+    const selection = queueSelection;
+    const result = await mutate('shuffle');
+    if (result?.undoable)
+      offerUndo('Queue shuffled', state, selection, result.queueRevision, { action: 'undoShuffle' });
   }
 
   let undo;
@@ -2301,6 +2312,11 @@ function mount(
         });
     },
     render,
+    upcomingPage() {
+      const state = getState();
+      if (lineupHidden || state?.queueSummary?.mystery || !isPageCurrent(state)) return;
+      return currentQueue;
+    },
     add,
     playNow,
     bulk,

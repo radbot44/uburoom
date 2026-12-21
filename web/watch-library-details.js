@@ -37,11 +37,13 @@ export function libraryDetails(ui) {
     // A movie or show with a title logo shows it in place of the text once it loads; the logo carries the title.
     if (item.hasLogo) picture(node('span', heading, undefined, 'library-detail-logo'), item, 'logo').alt = item.title;
     node('span', heading, item.title, 'library-detail-title');
-    node('p', copy, metadata(item), 'library-meta');
+    const meta = node('p', copy, undefined, 'library-meta');
+    node('span', meta, metadata(item));
     extras(copy, item, true);
     let deleteConfirm = null;
     let promoteConfirm = null;
     if (playable(item)) {
+      if (can.queue) node('span', meta, '', 'library-queue-position').setAttribute('role', 'status');
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);
       actions.resume(actionRow, item);

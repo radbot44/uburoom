@@ -398,6 +398,33 @@ test('Play next inserts a distinct occurrence in one revision without changing p
   assert.equal(f.room.mediaVersion, version);
 });
 
+test('Undo shuffle restores the exact live order once and cannot overwrite a later queue edit', async t => {
+  const f = await roomFixture();
+  t.after(() => f.cleanup());
+  const queue = f.watch.roomState.queue;
+  const command = (action, expectedRevision) =>
+    f.hub.dispatch(f.actor, { roomId: f.id, action, args: { expectedRevision } });
+  const first = queue.list(f.id).items[0];
+  await queue.add(f.id, f.actor.userId, first);
+  const version = f.room.mediaVersion;
+  const before = queue.list(f.id);
+  const ids = () => queue.list(f.id).items.map(item => item.id);
+  const original = ids();
+  const shuffled = await command('queue.shuffle', before.queueRevision);
+  assert.equal(shuffled.undoable, true);
+  assert.deepEqual(ids(), [...original].reverse());
+  const restored = await command('queue.undoShuffle', shuffled.queueRevision);
+  assert.equal(restored.status, 'applied');
+  assert.deepEqual(ids(), original);
+  assert.notEqual((await command('queue.undoShuffle', restored.queueRevision)).status, 'applied');
+  const again = await command('queue.shuffle', restored.queueRevision);
+  const later = await queue.add(f.id, f.actor.userId, first);
+  assert.notEqual((await command('queue.undoShuffle', again.queueRevision)).status, 'applied');
+  assert.notEqual((await command('queue.undoShuffle', later.queueRevision)).status, 'applied');
+  assert.deepEqual(ids(), [original[1], original[0], later.added.id]);
+  assert.equal(f.room.mediaVersion, version);
+});
+
 test('undo restores only the removed upcoming occurrence at the original revision and rank', async t => {
   const f = await roomFixture();
   t.after(() => f.cleanup());

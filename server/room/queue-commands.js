@@ -547,8 +547,13 @@ module.exports = {
         if (clearedCount > 0) {
           journalEvents.push({ kind: 'queue.remove', actor, data: { cleared: true, count: clearedCount } });
         }
-      } else if (action === 'queue.shuffle') value = await queue.shuffle(id, actor.userId, revision);
-      else if (action === 'queue.history.clear') value = await queue.historyClear(id, actor.userId);
+      } else if (action === 'queue.shuffle' || action === 'queue.undoShuffle') {
+        const undo = action === 'queue.undoShuffle';
+        value = await queue.shuffle(id, actor.userId, undo ? args.expectedRevision : revision, {
+          liveRoom: activeRoom,
+          undo,
+        });
+      } else if (action === 'queue.history.clear') value = await queue.historyClear(id, actor.userId);
       else if (action === 'queue.history.replay' || action === 'queue.history.goBack') {
         if (activeRoom) {
           return this.changeQueueMedia(room, command, actor, ticket, { transition: transitionToken });
