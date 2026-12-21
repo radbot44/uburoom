@@ -64,10 +64,6 @@
       max-width: 100%;
     }
   }
-  .options-content > .current-room-bar {
-    width: 100%;
-    margin: 0 0 var(--space-16);
-  }
   :is(#room-chooser-new, #room-create-back) > svg,
   .room-actions button:not(.icon-button) > svg,
   #room-settings-delete > svg {
@@ -76,16 +72,43 @@
     vertical-align: middle;
     margin-right: var(--space-6);
   }
-  .current-room-bar {
-    align-items: center;
-  }
   .options-content > .current-room-bar {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
+    flex-wrap: nowrap;
     gap: var(--space-8);
     margin: var(--space-16) 0 0;
     width: 100%;
+  }
+  #room-bar > :is(#room-activity-btn, #room-tools-btn, #close-room) {
+    padding-inline: var(--space-10);
+  }
+  /* Keep the button widths stable as unread activity changes. */
+  .room-activity-btn {
+    position: relative;
+  }
+  .room-activity-btn .activity-badge {
+    position: absolute;
+    top: calc(-1 * var(--space-6));
+    right: calc(-1 * var(--space-4));
+  }
+  /* Allow for two labels when Tools is unavailable, three otherwise. */
+  @container (max-width: 332px) {
+    #room-bar:has(#room-tools-btn:not([hidden])) > :is(#room-activity-btn, #room-tools-btn, #close-room) {
+      width: var(--watch-control-height);
+      padding: 0;
+      .watch-control-label,
+      .room-tools-chevron {
+        display: none;
+      }
+    }
+  }
+  @container (max-width: 210px) {
+    #room-bar > :is(#room-activity-btn, #close-room) {
+      width: var(--watch-control-height);
+      padding: 0;
+      .watch-control-label {
+        display: none;
+      }
+    }
   }
   #close-room {
     margin-inline-start: auto;

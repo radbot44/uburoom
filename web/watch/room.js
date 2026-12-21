@@ -47,12 +47,16 @@ export function mount(host, deps) {
     $('close-room').disabled = !store.room.selected;
     for (const id of ['lobby-create', 'room-chooser-new']) $(id).hidden = store.identity.me?.canCreateRooms === false;
     if (store.identity.me?.guestRoomId) $('lobby-reopen').hidden = true;
-    if ($('options-title'))
-      $('options-title').textContent = store.room.state
-        ? store.room.state.roomName || 'Room'
-        : store.identity.directRoomEntry && store.identity.pageBootstrap?.targetRoom?.name
-          ? store.identity.pageBootstrap.targetRoom.name
-          : 'Room';
+    const heading = $('options-title');
+    const roomName = store.room.state
+      ? store.room.state.roomName || 'Room'
+      : store.identity.directRoomEntry && store.identity.pageBootstrap?.targetRoom?.name
+        ? store.identity.pageBootstrap.targetRoom.name
+        : 'Room';
+    if (heading && heading.textContent !== roomName) {
+      heading.textContent = roomName;
+      heading.title = roomName;
+    }
     const shareable = !!(store.room.state?.invite || store.room.state?.serverLink);
     $('room-share').hidden = !shareable;
     if ($('empty-share'))

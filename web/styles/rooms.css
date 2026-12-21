@@ -1047,7 +1047,7 @@
     rotate: 180deg;
   }
   @container (max-width: 350px) {
-    .room-tools-btn .room-tools-chevron {
+    .room-tools-btn.watch-control-responsive .room-tools-chevron {
       display: none;
     }
   }

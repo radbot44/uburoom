@@ -505,23 +505,19 @@
     position: relative;
     top: 2px;
   }
-  /* The room name keeps the first line; the header actions wrap below it when both do not fit. */
+  /* Only the name wraps. Keep the count and room actions beside it. */
   .options-panel > .watch-panel-header {
-    flex-wrap: wrap;
-    column-gap: var(--space-6);
-    row-gap: var(--space-8);
+    gap: var(--space-6);
   }
   .options-panel .watch-panel-heading {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
+    font-size: var(--font-size-20);
   }
   .options-title {
-    display: inline-block;
-    min-width: 0;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    text-wrap: balance;
     overflow: hidden;
-    text-overflow: ellipsis;
     text-align: left;
   }
   .watch-header-actions {

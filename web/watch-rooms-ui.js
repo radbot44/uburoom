@@ -84,11 +84,6 @@ function mount({
     dialog = $('room-settings-dialog');
   const controls = uburoomControls;
   const roomSync = mountRoomSync({ request, every, getState });
-  $('room-bar').classList.add('watch-control-group');
-  for (const id of ['admin-end-room', 'close-room']) {
-    const control = $(id);
-    controls.content(control, { label: control.textContent, icon: id === 'close-room' ? 'logout' : undefined });
-  }
   controls.content($('refresh'), { label: 'Refresh rooms', icon: 'refresh', iconOnly: true });
   let details,
     section = 'general',
