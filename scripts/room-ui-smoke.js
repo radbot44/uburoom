@@ -1045,6 +1045,10 @@ async function main() {
       );
       await run('refreshState()');
       await until(count('#queue-upcoming-list .queue-entry') + '===100', 'First upcoming page');
+      await run(pressId('queue-clear-queue'));
+      await until(isOpen('#room-confirm-dialog'), 'Confirm clear before loading the rest of the queue');
+      assert.equal(await run(text('#room-confirm-title')), 'Clear 110 upcoming videos?');
+      await run(press('#room-confirm-dialog button[value=cancel]'));
       await run(
         '[...document.querySelectorAll("#queue-panel button")].find(button=>button.textContent==="Load more upcoming").click()',
       );
@@ -1072,6 +1076,15 @@ async function main() {
         'Jump to an upcoming occurrence beyond the loaded rows',
       );
       assert.equal(await run('document.activeElement.matches(".queue-highlight")'), true);
+      await run(pressId('queue-up-next'));
+      await until(
+        'document.activeElement === document.querySelector("#queue-upcoming-list .queue-entry") && ' +
+          'Math.abs(document.activeElement.getBoundingClientRect().top - ' +
+          byId('queue-layout') +
+          '.getBoundingClientRect().top) <= 1',
+        'Up next returns focus and scroll to the first entry without starting playback',
+      );
+      assert.equal(app.watch.roomState.queue.current(largeRoom.roomId), null);
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Suggested room chooser');
       const suggestion = await run(byId('room-name') + '.placeholder');

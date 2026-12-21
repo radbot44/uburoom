@@ -110,6 +110,27 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  button.queue-up-next {
+    background: transparent;
+    padding: 0;
+    min-height: var(--watch-control-height);
+    border-radius: var(--radius-4);
+  }
+  body[data-layout='phone'] button.queue-up-next {
+    min-height: var(--space-44);
+  }
+  button.queue-up-next:enabled {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  }
+  button.queue-up-next:is(:hover, :focus-visible):enabled {
+    color: var(--accent-text);
+    text-decoration-color: currentColor;
+  }
+  button.queue-up-next:disabled {
+    opacity: 1;
+  }
   .queue-up-next[hidden] {
     display: none;
   }

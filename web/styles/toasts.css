@@ -88,6 +88,18 @@
     padding: var(--space-8) var(--space-12);
     align-items: flex-start;
   }
+  .watch-toast:has(.watch-toast-countdown) {
+    position: relative;
+    overflow: hidden;
+  }
+  .watch-toast-countdown {
+    position: absolute;
+    inset: auto 0 0;
+    height: var(--space-3);
+    background: var(--primary);
+    transform-origin: left;
+    pointer-events: none;
+  }
   .watch-toast.with-action .watch-toast-symbol {
     margin-top: var(--space-2);
   }

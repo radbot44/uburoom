@@ -596,6 +596,8 @@
     }
     .queue-heading-group .queue-up-next {
       grid-column: 1 / -1;
+      margin-top: calc(-1 * var(--space-20));
+      padding-top: var(--space-20);
       margin-inline-start: calc(var(--watch-icon-size) + var(--watch-control-gap));
       font-size: var(--font-size-12);
     }

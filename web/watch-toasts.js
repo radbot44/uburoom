@@ -130,6 +130,7 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
       seekSeconds,
       loading = false,
       duration = 0,
+      countdown = false,
       persistent = false,
       action,
       onDismiss,
@@ -249,6 +250,16 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
       entry.root.setAttribute('aria-label', 'Dismiss notification: ' + title + (hint ? ' ' + hint : ''));
     }
     const lifetime = persistent ? 0 : type === 'error' ? 10000 : duration;
+    // Replace the bar on repeat edits even when the same toast is still on screen.
+    entry.countdown?.remove();
+    if (countdown && lifetime > 0 && !reducedMotion.matches) {
+      const bar = doc.createElement('span');
+      bar.className = 'watch-toast-countdown';
+      bar.setAttribute('aria-hidden', 'true');
+      entry.root.append(bar);
+      entry.countdown = bar;
+      bar.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration: lifetime, fill: 'forwards' });
+    }
     entry.timer = lifetime > 0 ? schedule(() => dismiss(id, false), lifetime) : undefined;
     requestLayout();
   }

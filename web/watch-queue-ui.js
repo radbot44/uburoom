@@ -132,7 +132,6 @@ function mount(
   }
 
   const popups = uburoomDialogs;
-  const confirm = message => popups.confirm(message, { destructive: true });
 
   host.replaceChildren();
   const header = node('header', host, undefined, 'queue-header watch-panel-header');
@@ -144,7 +143,15 @@ function mount(
   symbol.append(uburoomIcons.icon(doc, 'queue-cards'));
   const queueTitle = node('span', heading, 'Queue', 'watch-panel-title');
   queueTitle.id = 'queue-title';
-  const upNext = node('span', headingGroup, '', 'queue-up-next');
+  const upNext = node('button', headingGroup, '', 'queue-up-next');
+  upNext.type = 'button';
+  upNext.title = 'Jump to the first upcoming video';
+  upNext.setAttribute('aria-controls', 'queue-layout');
+  upNext.addEventListener('click', () => {
+    const page = upcomingPage();
+    if (!page?.items.length) return;
+    void showQueueEntry(page, 0).catch(error => uburoomPopover.show(upNext, { text: error.message, state: 'error' }));
+  });
   upNext.id = 'queue-up-next';
   upNext.hidden = true;
   const headerActions = node('div', header, undefined, 'queue-header-actions watch-control-group watch-header-actions');
@@ -823,7 +830,10 @@ function mount(
   function renderHeaderBadge(summary) {
     const qLen = summary?.pendingCount ?? currentQueue.total ?? 0;
     const upNextText = qLen + ' up next';
-    if (upNext.textContent !== upNextText) upNext.textContent = upNextText;
+    if (upNext.textContent !== upNextText) {
+      upNext.textContent = upNextText;
+      upNext.setAttribute('aria-label', upNextText + '. ' + upNext.title);
+    }
     upNext.hidden = !getState()?.durable || !qLen;
     const badge = doc.getElementById('queue-count-badge');
     if (badge) {
@@ -1047,6 +1057,7 @@ function mount(
     const canEdit = !!state?.capabilities?.editQueue;
     const upcomingItems = currentQueue.items || [];
     const historyItems = currentHistory.items || [];
+    upNext.disabled = pageStale || lineupHidden || !upcomingItems.length;
     const lists = [
       upcomingView.querySelector(':scope > #queue-upcoming-list'),
       historyView.querySelector(':scope > #queue-history-list'),
@@ -1214,7 +1225,7 @@ function mount(
   async function showQueueEntry(page, index, selectQueue) {
     const loaded = await loadUpcomingThrough(page, index);
     if (loaded !== upcomingPage()) return;
-    selectQueue();
+    selectQueue?.();
     // Wait for the phone tab's size change and scroll restoration before positioning the row.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
@@ -1405,26 +1416,7 @@ function mount(
       : 'Shuffle queue';
     let clear = actions.querySelector('#queue-clear-queue');
     if (!clear) {
-      clear = button(
-        actions,
-        'Clear queue',
-        undefined,
-        async () => {
-          if (busy || !getState()?.capabilities?.editQueue || !currentQueue.items.length) return;
-          const roomId = getState().id;
-          if ((await confirm('Clear all upcoming videos from the queue?')) && getState()?.id === roomId) {
-            busy = true;
-            try {
-              await clearQueue();
-            } catch (error) {
-              uburoomPopover.show(clear, { text: error.message, state: 'error' });
-            } finally {
-              busy = false;
-            }
-          }
-        },
-        !canEdit || !items.length,
-      );
+      clear = button(actions, 'Clear queue', undefined, () => confirmClear(clear, false), !canEdit || !items.length);
       uburoomControls.content(clear, { label: 'Clear queue' });
       clear.classList.add('watch-control-solid-disabled');
       clear.id = 'queue-clear-queue';
@@ -1449,20 +1441,7 @@ function mount(
         footerActions,
         'Clear history',
         undefined,
-        async () => {
-          if (busy || !getState()?.capabilities?.editQueue || !currentHistory.items.length) return;
-          const roomId = getState().id;
-          if ((await confirm('Clear all playback history for this room?')) && getState()?.id === roomId) {
-            busy = true;
-            try {
-              await clearQueue(true);
-            } catch (error) {
-              uburoomPopover.show(clear, { text: error.message, state: 'error' });
-            } finally {
-              busy = false;
-            }
-          }
-        },
+        () => confirmClear(clear, true),
         !state?.capabilities?.editQueue || !items.length,
         'queue-clear-history',
       );
@@ -2047,6 +2026,7 @@ function mount(
     toasts.show('queue-undo', {
       title,
       duration: QUEUE_UNDO_MS,
+      countdown: true,
       action: { label: 'Undo', run: () => void undoQueueAction(saved) },
       onClose: () => {
         if (undo === saved) undo = undefined;
@@ -2075,22 +2055,49 @@ function mount(
     await fetchAfterCommand();
   }
 
-  async function clearQueue(history = false) {
+  async function confirmClear(trigger, history) {
     const state = getState();
-    if (!state?.id || !isPageCurrent(state)) {
-      void fetchData(true);
-      return;
-    }
+    const page = history ? currentHistory : currentQueue;
+    if (busy || !state?.capabilities?.editQueue || !isPageCurrent(state) || !page.items.length) return;
     const selection = queueSelection;
-    const result = await sendCommand(history ? 'room.history.command' : 'room.queue.command', {
-      roomId: state.id,
-      args: { action: 'clear', expectedRevision: lastFetchedRevision },
-    });
-    if (result?.undoable)
-      offerUndo(history ? 'History cleared' : 'Queue cleared', state, selection, result.queueRevision, {
-        action: 'undoEdit',
+    const expectedRevision = lastFetchedRevision;
+    const count = page.total;
+    const title = history
+      ? lineupHidden
+        ? 'Clear all room history?'
+        : 'Clear ' + count + (count === 1 ? ' history entry?' : ' history entries?')
+      : 'Clear ' + count + (count === 1 ? ' upcoming video?' : ' upcoming videos?');
+    const message = history
+      ? 'This clears playback history for everyone in the room.'
+      : 'This clears the queue for everyone in the room.';
+    if (
+      !(await popups.confirm(message, {
+        title,
+        destructive: true,
+        confirmLabel: history ? 'Clear history' : 'Clear queue',
+      }))
+    )
+      return;
+    if (selection !== queueSelection || getState()?.id !== state.id) return;
+    busy = true;
+    try {
+      // Never clear a newer lineup than the one the editor confirmed.
+      if (!isPageCurrent(getState()) || expectedRevision !== lastFetchedRevision)
+        throw new Error('The queue changed. Review it and try again.');
+      const result = await sendCommand(history ? 'room.history.command' : 'room.queue.command', {
+        roomId: state.id,
+        args: { action: 'clear', expectedRevision },
       });
-    await fetchAfterCommand();
+      if (result?.undoable)
+        offerUndo(history ? 'History cleared' : 'Queue cleared', state, selection, result.queueRevision, {
+          action: 'undoEdit',
+        });
+      await fetchAfterCommand();
+    } catch (error) {
+      if (selection === queueSelection) uburoomPopover.show(trigger, { text: error.message, state: 'error' });
+    } finally {
+      busy = false;
+    }
   }
 
   async function playEntry(entryId, skipPrevious = false, target) {
