@@ -696,7 +696,7 @@
     display: grid;
     place-items: center;
     pointer-events: none;
-    background: color-mix(in srgb, var(--bg) 72%, transparent);
+    background: color-mix(in srgb, var(--primary) 12%, var(--background) 52%);
     border: 2px dashed var(--primary);
     box-sizing: border-box;
   }
