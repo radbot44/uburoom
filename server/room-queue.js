@@ -597,6 +597,48 @@ class RoomQueue {
     return { removed: entryId, queueRevision: room.queueRevision + 1 };
   }
 
+  // Only called with the server's saved occurrence, at the revision that removed it.
+  async restoreRemoved(roomId, userId, item, expectedRevision) {
+    this.healthy();
+    const room = this.room(roomId);
+    this.assertAllowed(room, userId, 'editQueue');
+    this.assertRevision(room, expectedRevision);
+    const repo = repositories(this.db).queue;
+    const count = repo.countPending(roomId).count;
+    if (item.roomId !== roomId || item.state !== 'pending' || item.rank > count || count >= this.maxPending) {
+      throw error('Cannot restore this video.', 409);
+    }
+    const at = this.now();
+    this.registry.transaction(() => {
+      repo.shiftRanksAfter(-1, at, roomId, item.rank - 1);
+      repo.insertStatement.run(
+        item.id,
+        roomId,
+        'pending',
+        item.rank,
+        item.serverId,
+        item.mediaId,
+        item.type,
+        item.title,
+        item.parentTitle,
+        item.grandparentTitle,
+        item.thumb,
+        item.duration,
+        item.position,
+        null,
+        item.provenance,
+        item.createdAt,
+        item.startedAt,
+        null,
+        at,
+      );
+      if (item.revealedAt) repo.reveal(item.id, item.revealedAt);
+      this.bumpQueueRevision(roomId, at);
+    });
+    await this.store.commit();
+    return { queueRevision: room.queueRevision + 1 };
+  }
+
   /** @param {{serverId: string, mediaId: string}[]} identities @returns {string[]} rooms where it is current or upcoming */
   roomsWithMedia(identities) {
     this.healthy();

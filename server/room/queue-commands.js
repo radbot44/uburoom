@@ -14,6 +14,7 @@ const { mediaIdentity } = require('../../shared/room-protocol.mjs');
 const RoomPolicy = require('../room-policy');
 const { clearPlaybackEnd } = require('../playback-end');
 const { uploadBlocked } = require('../room-queue');
+const { rememberQueueRemoval, takeQueueRemoval } = require('../../shared/queue-rules.mjs');
 
 function textField(value, max, label, required = false) {
   if (value === undefined || value === null || value === '') {
@@ -526,8 +527,17 @@ module.exports = {
         const removedEntry = queue.pending(id).find(entry => entry.id === args.entryId);
         value = await queue.remove(id, actor.userId, args.entryId, revision);
         if (removedEntry) {
+          if (activeRoom && !removedEntry.uploadState && args.role === 'upcoming') {
+            rememberQueueRemoval(activeRoom, actor.userId, removedEntry, removedEntry.rank, value.queueRevision);
+            value = { ...value, undoable: true };
+          }
           journalEvents.push({ kind: 'queue.remove', actor, data: { media: describeQueueEntry(removedEntry) } });
         }
+      } else if (action === 'queue.undoRemove') {
+        const saved = activeRoom && takeQueueRemoval(activeRoom, actor.userId, args.entryId, args.expectedRevision);
+        if (!saved) throw Object.assign(new Error('This removal can no longer be undone.'), { status: 409 });
+        value = await queue.restoreRemoved(id, actor.userId, saved.item, revision);
+        journalEvents.push({ kind: 'queue.add', actor, data: { media: describeQueueEntry(saved.item) } });
       } else if (action === 'queue.clear') {
         const clearedCount = queue.pending(id).length;
         value = await queue.clear(id, actor.userId, revision);

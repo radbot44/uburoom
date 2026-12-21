@@ -75,6 +75,31 @@
   .watch-dialog::backdrop {
     background: var(--black-a60);
   }
+  .shortcut-help dl {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--space-10);
+    margin: 0;
+    font-size: var(--font-size-14);
+  }
+  .shortcut-help dd {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    margin: 0;
+  }
+  .shortcut-help kbd {
+    min-width: var(--space-24);
+    padding: var(--space-4) var(--space-6);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-6);
+    background: var(--elevated);
+    font: inherit;
+    font-size: var(--font-size-12);
+    text-align: center;
+    white-space: nowrap;
+  }
   .watch-dialog p {
     color: var(--muted);
   }

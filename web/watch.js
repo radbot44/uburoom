@@ -481,6 +481,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
 });
 deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
+  toasts,
   startup: deps.startup,
   every: deps.every,
   request: (...args) => deps.call(...args),

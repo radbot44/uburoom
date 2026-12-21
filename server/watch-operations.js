@@ -132,6 +132,7 @@ const QUEUE_ACTIONS = [
   'suggestion.agree',
   'move',
   'remove',
+  'undoRemove',
   'clear',
   'playNow',
   'playEntry',

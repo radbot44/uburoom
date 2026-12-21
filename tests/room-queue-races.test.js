@@ -370,6 +370,37 @@ test('shutdown waits for a pending queue commit and the resulting final room sav
   assert.equal(f.watch.roomState.store.get(f.id).bookmark.mediaId, '101');
 });
 
+test('undo restores only the removed upcoming occurrence at the original revision and rank', async t => {
+  const f = await roomFixture();
+  t.after(() => f.cleanup());
+  const queue = f.watch.roomState.queue;
+  const command = (action, args) => f.hub.dispatch(f.actor, { roomId: f.id, action, args });
+  const first = queue.list(f.id).items[0];
+  await queue.add(f.id, f.actor.userId, { ...first, position: 12 });
+  const before = queue.list(f.id);
+  const remove = () =>
+    command('queue.remove', {
+      entryId: first.id,
+      role: 'upcoming',
+      expectedRevision: queue.summary(f.id).queueRevision,
+    });
+  const removed = await remove();
+  assert.equal(removed.undoable, true);
+  const undo = { entryId: first.id, expectedRevision: removed.queueRevision };
+  assert.notEqual((await command('queue.undoRemove', { ...undo, entryId: before.items[1].id })).status, 'applied');
+  assert.equal((await command('queue.undoRemove', undo)).status, 'applied');
+  const rows = page => page.items.map(({ id, rank, position }) => ({ id, rank, position }));
+  assert.deepEqual(rows(queue.list(f.id)), rows(before));
+  assert.notEqual((await command('queue.undoRemove', undo)).status, 'applied');
+  const again = await remove();
+  await queue.add(f.id, f.actor.userId, first);
+  assert.notEqual(
+    (await command('queue.undoRemove', { ...undo, expectedRevision: again.queueRevision + 1 })).status,
+    'applied',
+  );
+  assert.ok(!queue.getEntry(first.id));
+});
+
 test('upcoming-role remove is rejected once the entry becomes current, while explicit current remove succeeds', async t => {
   const f = await roomFixture();
   t.after(() => f.cleanup());

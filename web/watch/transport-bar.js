@@ -2,6 +2,7 @@ import * as uburoomIcons from '../icons.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import { $ } from './page.js';
 import { store } from './store.js';
+import { shortcutHelp } from '../watch-shortcuts.js';
 
 const readinessReasons = Object.freeze({
   preparing: 'preparing video',
@@ -390,6 +391,7 @@ export function mount(host, deps) {
       document.querySelector('dialog:modal')
     )
       return;
+    if (shortcutHelp(event, { pip: true, subtitleTiming: true })) return;
     if (event.code === 'Escape' && !deps.drawer.hidden) {
       deps.toggleDrawer(false);
       $('drawer-open').focus();

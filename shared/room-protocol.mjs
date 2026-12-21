@@ -689,6 +689,7 @@ const COMMANDS = Object.freeze({
   },
   'queue.move': { scope: 'room', capability: 'editQueue', args: entry },
   'queue.remove': { scope: 'room', capability: 'editQueue', args: entry },
+  'queue.undoRemove': { scope: 'room', capability: 'editQueue', args: entry },
   'queue.history.replay': {
     scope: 'room',
     capability: 'chooseMedia',

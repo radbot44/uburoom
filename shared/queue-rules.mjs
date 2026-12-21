@@ -1,5 +1,50 @@
 // @ts-check
 export const ENDING_COUNTDOWN_MS = 10_000;
+export const QUEUE_UNDO_MS = 5000;
+
+// Each live room has at most one undo. Never serialize a removed item or accept its
+// contents from the client. Leave a small margin for the two network trips.
+const removals = new WeakMap();
+/**
+ * @param {{epoch?: unknown}} room
+ * @param {string} userId
+ * @param {{id: string}} item
+ * @param {number} rank
+ * @param {number} revision
+ */
+export function rememberQueueRemoval(room, userId, item, rank, revision) {
+  const ttl = QUEUE_UNDO_MS + 3000;
+  const record = { userId, item, rank, revision, epoch: room.epoch, expires: Date.now() + ttl };
+  clearTimeout(removals.get(room)?.timer);
+  // Node timers can be unreferenced. Workers return a numeric handle.
+  const timer = /** @type {ReturnType<typeof setTimeout> & {unref?: () => void}} */ (
+    setTimeout(() => removals.delete(room), ttl)
+  );
+  timer.unref?.();
+  removals.set(room, { ...record, timer });
+}
+
+/**
+ * @param {{epoch?: unknown}} room
+ * @param {string} userId
+ * @param {string} entryId
+ * @param {number} revision
+ */
+export function takeQueueRemoval(room, userId, entryId, revision) {
+  const record = removals.get(room);
+  if (
+    !record ||
+    record.userId !== userId ||
+    record.item.id !== entryId ||
+    record.revision !== revision ||
+    record.epoch !== room.epoch ||
+    Date.now() >= record.expires
+  )
+    return null;
+  clearTimeout(record.timer);
+  removals.delete(room);
+  return record;
+}
 
 /**
  * Time to play the current selection and each automatic transition, excluding breaks.

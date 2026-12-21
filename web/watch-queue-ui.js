@@ -5,7 +5,7 @@ import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
-import { queueRemainingSeconds } from '../shared/queue-rules.mjs';
+import { QUEUE_UNDO_MS, queueRemainingSeconds } from '../shared/queue-rules.mjs';
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -21,6 +21,7 @@ function mount(
   host,
   {
     request,
+    toasts,
     startup,
     getState,
     getMe,
@@ -203,10 +204,32 @@ function mount(
   emptyUpload.hidden = true;
   node('span', emptyUpload, 'Add file');
   const bottom = node('div', body, undefined, 'queue-bottom');
-  const finish = node('div', bottom, undefined, 'queue-finish');
+  const finish = node('button', bottom, undefined, 'queue-finish');
+  finish.type = 'button';
   finish.hidden = true;
   finish.append(uburoomIcons.icon(doc, 'clock'));
   const finishLabel = node('span', finish);
+  let finishDetails = '',
+    finishTip;
+  function showFinish(duration) {
+    if (!finishDetails || finish.hidden) return;
+    finishTip = uburoomPopover.show(finish, { state: 'tooltip', text: finishDetails, duration });
+  }
+  function hideFinish() {
+    finishTip?.dismiss();
+    finishTip = undefined;
+  }
+  finish.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse') showFinish(0);
+  });
+  finish.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'mouse') hideFinish();
+  });
+  finish.addEventListener('focus', () => {
+    if (finish.matches(':focus-visible')) showFinish(0);
+  });
+  finish.addEventListener('blur', hideFinish);
+  finish.addEventListener('click', () => showFinish(3500));
   const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const footer = node('div', bottom, undefined, 'queue-footer');
 
@@ -1088,7 +1111,17 @@ function mount(
           )
         : null;
     finish.hidden = !seconds;
-    if (!seconds) return;
+    if (!seconds) return hideFinish();
+    const count = 1 + (includeQueue ? currentQueue.items.length : 0);
+    const minutes = Math.ceil(seconds / 60);
+    const time = [minutes >= 60 && Math.floor(minutes / 60) + 'h', minutes % 60 && (minutes % 60) + 'm']
+      .filter(Boolean)
+      .join(' ');
+    const details = time + ' remaining · ' + count + (count === 1 ? ' video' : ' videos');
+    if (finishDetails !== details) {
+      finishDetails = details;
+      finishTip?.update(details);
+    }
     const now = new Date();
     const end = new Date(now.getTime() + seconds * 1000);
     const when =
@@ -1098,6 +1131,8 @@ function mount(
     const subject = !includeQueue && summary.pendingCount ? 'This video ends' : 'Ends';
     const text = subject + ' around ' + when.replaceAll(' ', '\u00a0') + (state.state?.paused ? ' if played now' : '');
     if (finishLabel.textContent !== text) finishLabel.textContent = text;
+    const label = text + '. ' + details;
+    if (finish.ariaLabel !== label) finish.ariaLabel = label;
   }
   // Paused rooms can go quiet for minutes at a time.
   every(15000, () => {
@@ -1783,13 +1818,44 @@ function mount(
     await fetchAfterCommand();
   }
 
+  let undo;
+  function dismissUndo() {
+    undo = undefined;
+    toasts.dismiss('queue-undo');
+  }
+  async function undoRemoval(saved) {
+    if (undo !== saved) return;
+    const state = getState();
+    dismissUndo();
+    if (
+      !state ||
+      state.id !== saved.roomId ||
+      state.epoch !== saved.epoch ||
+      saved.selection !== queueSelection ||
+      !state.capabilities?.editQueue ||
+      state.queueSummary?.queueRevision !== saved.revision ||
+      performance.now() >= saved.expires
+    )
+      return;
+    try {
+      await sendCommand('room.queue.command', {
+        roomId: saved.roomId,
+        args: { action: 'undoRemove', entryId: saved.entryId, expectedRevision: saved.revision },
+      });
+      await fetchAfterCommand();
+    } catch (error) {
+      if (saved.selection === queueSelection) fail(error.message);
+    }
+  }
   async function removeItem(entryId, target) {
     const resolved = requirePageTarget(target, entryId);
     if (!resolved) {
       void fetchData(true);
       return;
     }
-    await sendCommand('room.queue.command', {
+    const item = resolved.role === 'upcoming' && currentQueue.items.find(entry => entry.id === entryId);
+    const selection = queueSelection;
+    const result = await sendCommand('room.queue.command', {
       roomId: resolved.state.id,
       args: {
         action: 'remove',
@@ -1799,6 +1865,35 @@ function mount(
       },
     });
     await fetchAfterCommand();
+    const state = getState();
+    if (
+      !item ||
+      !result?.undoable ||
+      selection !== queueSelection ||
+      state?.id !== resolved.state.id ||
+      state.epoch !== resolved.state.epoch ||
+      state.queueSummary?.queueRevision !== result.queueRevision ||
+      !state.capabilities?.editQueue ||
+      !toasts.enabled
+    )
+      return;
+    const saved = {
+      entryId,
+      selection,
+      roomId: state.id,
+      epoch: state.epoch,
+      revision: result.queueRevision,
+      expires: performance.now() + QUEUE_UNDO_MS,
+    };
+    undo = saved;
+    toasts.show('queue-undo', {
+      title: 'Removed ' + item.title,
+      duration: QUEUE_UNDO_MS,
+      action: { label: 'Undo', run: () => void undoRemoval(saved) },
+      onClose: () => {
+        if (undo === saved) undo = undefined;
+      },
+    });
   }
 
   async function removeCurrent(target, entryId) {
@@ -2034,6 +2129,14 @@ function mount(
     // hidden titles. Curator changes and Mystery toggles leave queueRevision alone.
     const hidden = !!queueSummary?.mystery;
     const selectionChanged = opening || hidden !== lineupHidden;
+    if (
+      undo &&
+      (selectionChanged ||
+        state?.epoch !== undo.epoch ||
+        !state?.capabilities?.editQueue ||
+        queueSummary?.queueRevision !== undo.revision)
+    )
+      dismissUndo();
     if (selectionChanged) {
       startup.cancel('queue');
       lineupHidden = hidden;
@@ -2082,7 +2185,10 @@ function mount(
       renderTab();
     }
     if (lastFetchedRevision < 0 || lastFetchedRevision === queueSummary?.queueRevision) updateUpcomingTimes();
-    else finish.hidden = true;
+    else {
+      finish.hidden = true;
+      hideFinish();
+    }
     const permissions = JSON.stringify(state.capabilities);
     if (permissions !== capabilityKey) {
       capabilityKey = permissions;

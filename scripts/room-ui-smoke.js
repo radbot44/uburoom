@@ -529,6 +529,11 @@ async function main() {
         count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-up-next', '1 up next'),
         'Queue item removed',
       );
+      await until(shown('[data-toast="queue-undo"] .watch-toast-action'), 'Undo offered for upcoming item');
+      await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+      await until(count('#queue-upcoming-list .queue-entry') + '===2', 'Undo restored the upcoming item');
+      await run('document.querySelectorAll("#queue-upcoming-list .queue-action-remove")[1].click()');
+      await until(count('#queue-upcoming-list .queue-entry') + '===1', 'Restored item can be removed again');
       await run(pressId('next'));
       await until(hidden('#queue-up-next'), 'Transport next plays queued item');
       assert.equal(queueOf(id).pendingCount, 0);
