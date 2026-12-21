@@ -1944,8 +1944,12 @@ function mount(
     void undoQueueAction(undo);
   });
 
-  function dismissUndo() {
+  function forgetUndo() {
+    clearTimeout(undo?.timer);
     undo = undefined;
+  }
+  function dismissUndo() {
+    forgetUndo();
     toasts.dismiss('queue-undo');
   }
   async function undoQueueAction(saved) {
@@ -2010,10 +2014,11 @@ function mount(
       state.epoch !== original.epoch ||
       !Number.isSafeInteger(revision) ||
       state.queueSummary?.queueRevision !== revision ||
-      !state.capabilities?.editQueue ||
-      !toasts.enabled
+      !state.capabilities?.editQueue
     )
       return;
+    // Keyboard Undo has its own lifetime, even when the bell is muted mid-offer.
+    forgetUndo();
     const saved = {
       args,
       selection,
@@ -2021,15 +2026,18 @@ function mount(
       epoch: state.epoch,
       revision,
       expires: performance.now() + QUEUE_UNDO_MS,
+      timer: setTimeout(forgetUndo, QUEUE_UNDO_MS),
     };
     undo = saved;
+    // Let the caller show its usual anchored feedback when no toast is visible.
+    if (!toasts.enabled) return false;
     toasts.show('queue-undo', {
       title,
       duration: QUEUE_UNDO_MS,
       countdown: true,
       action: { label: 'Undo', run: () => void undoQueueAction(saved) },
-      onClose: () => {
-        if (undo === saved) undo = undefined;
+      onDismiss: () => {
+        if (undo === saved) forgetUndo();
       },
     });
     return true;

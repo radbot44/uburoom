@@ -525,11 +525,22 @@ async function main() {
         'Queue item reorder preserves <article class="queue-entry"> DOM identity',
       );
       await until(hasText('[data-toast="queue-undo"] .watch-toast-title', 'Moved'), 'Undo offered for move');
-      await run('document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true}))');
+      const undoShortcut =
+        'document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true}))';
+      const originalRank = 'document.querySelector("#queue-upcoming-list .queue-entry") === window.__reorderedQueueRow';
+      await run(pressId('notifications-toggle'));
+      await until(count('[data-toast="queue-undo"]') + '===0', 'Muting hides the active Undo notification');
+      await run(undoShortcut);
+      await until(originalRank, 'Muting after an edit preserves Ctrl+Z');
+      await run('window.__reorderedQueueBtn.click()');
       await until(
-        'document.querySelector("#queue-upcoming-list .queue-entry") === window.__reorderedQueueRow',
-        'Ctrl+Z restores original rank',
+        'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1] === window.__reorderedQueueRow',
+        'Move with notifications muted',
       );
+      assert.equal(await run(count('[data-toast="queue-undo"]')), 0);
+      await run(undoShortcut);
+      await until(originalRank, 'Ctrl+Z restores original rank for an edit made while muted');
+      await run(pressId('notifications-toggle'));
       await run('window.__reorderedQueueBtn.click()');
       await until(
         'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1] === window.__reorderedQueueRow',

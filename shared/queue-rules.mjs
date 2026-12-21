@@ -1,9 +1,11 @@
 // @ts-check
 export const ENDING_COUNTDOWN_MS = 10_000;
 export const QUEUE_UNDO_MS = 5000;
+// Keep server records and local copies a little longer for the two network trips.
+export const QUEUE_UNDO_RETENTION_MS = QUEUE_UNDO_MS + 3000;
 
 // Each live room has at most one undo. Never serialize a removed item or accept its
-// contents from the client. Leave a small margin for the two network trips.
+// contents from the client.
 const undos = new WeakMap();
 /**
  * @param {{epoch?: unknown}} room
@@ -12,7 +14,7 @@ const undos = new WeakMap();
  * @param {{item: {id: string}, rank: number} | {order: string[]} | {edit: QueueEdit}} data
  */
 function rememberUndo(room, userId, revision, data) {
-  const ttl = QUEUE_UNDO_MS + 3000;
+  const ttl = QUEUE_UNDO_RETENTION_MS;
   clearTimeout(undos.get(room)?.timer);
   // Node timers can be unreferenced. Workers return a numeric handle.
   const timer = /** @type {ReturnType<typeof setTimeout> & {unref?: () => void}} */ (
