@@ -300,7 +300,6 @@ export function mount(host, deps) {
       placeholder.hidden = false;
       win.document.body.append(stage);
       store.player.pipWindow = win;
-      deps.renderTransport();
 
       if (deps.handleStageKeydown) win.document.addEventListener('keydown', deps.handleStageKeydown);
 
@@ -319,6 +318,7 @@ export function mount(host, deps) {
         },
         { once: true },
       );
+      deps.renderTransport();
     } else if (deps.supportsVideoPiP && deps.surface.canRequestVideoPiP()) {
       await deps.video.requestPictureInPicture();
       const tracks = store.room.state?.tracks;

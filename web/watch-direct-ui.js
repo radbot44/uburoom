@@ -113,18 +113,18 @@ export function codecMessage(message) {
   );
 }
 
-export function showCodecError(message) {
-  const stage = document.getElementById('stage');
+// The stage can belong to the Document Picture-in-Picture window.
+export function showCodecError(stage, message) {
   stage.classList.toggle('direct-unsupported', Boolean(message));
   if (!message) return;
-  const title = document.getElementById('empty-title');
+  const title = stage.querySelector('#empty-title');
   if (!stage.querySelector('.direct-warning')) {
-    const warning = icon(document, 'alert-triangle');
+    const warning = icon(stage.ownerDocument, 'alert-triangle');
     warning.classList.add('direct-warning');
     title.before(warning);
   }
   text(title, 'This browser can’t play this video');
-  text(document.getElementById('empty-hint'), message);
+  text(stage.querySelector('#empty-hint'), message);
 }
 
 function statusFor(info, copy, current, preload) {

@@ -8,9 +8,9 @@ import {
   showCodecError,
 } from '../watch-direct-ui.js';
 import { probeLocalFile } from '../ubuplayer.js';
+import { $ } from './page.js';
 
 export function mountPeerFiles(store, deps) {
-  const $ = id => document.getElementById(id);
   const copies = new Map();
   let personalCopy, codecError;
   let state,
@@ -172,7 +172,7 @@ export function mountPeerFiles(store, deps) {
     direct.stop('', false, { clearCache: true });
     $('peer-watch').hidden = $('peer-copy').hidden = true;
     codecError = null;
-    showCodecError(null);
+    showCodecError($('stage'), null);
     uploads(false);
     renderTransferSpeeds(direct, null, $('room-participants'), 'personId');
   }
@@ -199,7 +199,7 @@ export function mountPeerFiles(store, deps) {
     const choose = id && !local() && !pending && info && info.role !== 'sender';
     $('peer-watch').hidden = !!codecError || !support || !choose || (info.role === 'receiver' && !canRetry);
     $('peer-watch').textContent = info?.role === 'receiver' ? 'Retry' : 'Watch directly';
-    showCodecError(codecError);
+    showCodecError($('stage'), codecError);
     if (id && !local() && !codecError) {
       $('empty-hint').textContent = !support
         ? 'Direct playback requires WebCodecs and a secure connection.'
@@ -313,7 +313,7 @@ export function mountPeerFiles(store, deps) {
     leave,
     useCopy(id, { file, probed }) {
       codecError = null;
-      showCodecError(null);
+      showCodecError($('stage'), null);
       pending = null;
       failure = '';
       copies.set(id, { file, probed });
