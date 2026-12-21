@@ -11,9 +11,9 @@ const MENU_FILTER_AT = 10;
 
 /**
  * @param {{doc: Document, parent: Element, menuParent: Element, header?: Element|null, headerRight?: Element|null,
- *   node: Function, button: Function, onChoose: (library: any) => void}} options
+ *   node: Function, button: Function, fitSearch: () => void, onChoose: (library: any) => void}} options
  */
-export function libraryChoices({ doc, parent, menuParent, header, headerRight, node, button, onChoose }) {
+export function libraryChoices({ doc, parent, menuParent, header, headerRight, node, button, fitSearch, onChoose }) {
   const controls = uburoomControls;
   const choices = node('div', parent, undefined, 'library-choices watch-control-group watch-header-actions');
   choices.setAttribute('role', 'group');
@@ -108,7 +108,7 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
   addEventListener('resize', () => choiceMenu.matches(':popover-open') && choiceMenu.hidePopover());
 
   /** Show as many library buttons as fit before the header's right-hand controls; the rest go to the menu. */
-  function fit() {
+  function fitButtons() {
     if (!choiceMore || choices.hidden || !header || !choices.getClientRects().length) return;
     const items = [...choices.querySelectorAll('.library-choice:not(.library-more)')];
     const currentButton = items.find(b => b.getAttribute('aria-current') === 'page');
@@ -154,16 +154,12 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
     overflowSections = sections.filter((section, index) => items[index]?.hidden);
     if (choiceMore.hidden && choiceMenu.matches(':popover-open')) choiceMenu.hidePopover();
   }
-  let fitFrame = 0;
-  /** Fit once on the next frame, however many layout changes ask for it before then. */
-  function scheduleFit() {
-    if (!fitFrame)
-      fitFrame = requestAnimationFrame(() => {
-        fitFrame = 0;
-        fit();
-      });
+  function fit() {
+    fitButtons();
+    // Search gets only the space the navigation did not use, including on Media Home.
+    fitSearch();
   }
-  void doc.fonts?.ready.then(scheduleFit);
+  void doc.fonts?.ready.then(fit);
 
   /** One button per library, the current one marked; `show` is false on Libraries home. */
   function render(list, currentSection, show) {
@@ -200,5 +196,5 @@ export function libraryChoices({ doc, parent, menuParent, header, headerRight, n
     choices.hidden = true;
     choiceMore = null;
   }
-  return { element: choices, render, clear, fit, scheduleFit };
+  return { element: choices, render, clear, fit };
 }

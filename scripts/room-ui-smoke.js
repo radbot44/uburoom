@@ -71,10 +71,15 @@ async function main() {
       );
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Create chooser');
+      assert.equal(
+        await run(shown('#room-create-preset-group button[data-value="play-pause"][aria-pressed="true"]')),
+        true,
+        'New room shows the active server playback policy before any edits',
+      );
       await run(byId('room-name') + '.value="Friday room";' + pressId('room-create'));
       await until(text('#options-title') + '==="Friday room" && !' + isOpen('#room-dialog'), 'Named room');
       const id = roomIdByName('Friday room');
-      // Untouched creation keeps server defaults, including mixes that do not match either quick choice.
+      // Untouched creation keeps the complete server defaults.
       const defaults = JSON.parse(await run('JSON.stringify(me.roomPermissionDefaults)'));
       assert.equal(defaults.viewer.playPause, true);
       assert.deepEqual(app.watch.roomState.store.get(id).permissions, defaults);
@@ -296,6 +301,8 @@ async function main() {
       );
       await run(pressId('room-share-dismiss'));
       await run(settingsSection('permissions'));
+      await until(shown('#room-preset-play-pause[aria-pressed="true"]'), 'Room settings show the same preset');
+      await run(byId('room-permission-custom') + '.open=true');
       await run(
         'window.__permBtn=document.querySelector("#room-permissions button[data-role=viewer][data-permission=seek]");window.__permBtn.focus();' +
           pressId('room-settings-refresh'),

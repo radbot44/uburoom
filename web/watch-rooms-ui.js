@@ -995,10 +995,13 @@ function mount({
             ? 'Sync details for ' + person.name + ': ' + ISSUE_LABELS[sync.issue] + ', ' + tooltip.replace(/\n/g, ', ')
             : 'Sync details for ' + person.name + ': ' + tooltip.replace(/\n/g, ', ');
           if (sync.issue) {
+            if (!inSettings && quality.dataset.issueLabel !== ISSUE_LABELS[sync.issue])
+              quality.dataset.issueLabel = ISSUE_LABELS[sync.issue];
             const issueKind = sync.issue === 'error' ? 'error' : 'warning';
             if (quality.dataset.issue !== issueKind) quality.dataset.issue = issueKind;
           } else {
             delete quality.dataset.issue;
+            delete quality.dataset.issueLabel;
           }
           if (quality.title !== nextTitle) quality.title = nextTitle;
           if (quality.getAttribute('aria-label') !== nextAria) quality.setAttribute('aria-label', nextAria);
@@ -1692,10 +1695,10 @@ function mount({
         (guests ? ', including guests' : '') +
         ', and carry on when no host is here. Removing people and changing settings stay with hosts.',
       'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
-      'play-pause': 'This room uses its own mix of permissions. See Advanced.',
-      custom: 'This room uses its own mix of permissions. See Advanced.',
+      'play-pause': 'Viewers can also suggest videos. Hosts control seeking and the queue.',
+      custom: 'This room uses custom permissions. See Advanced.',
     }[preset];
-    if (preset === 'custom' || preset === 'play-pause') $('room-permission-custom').open = true;
+    if (preset === 'custom' || value.permissions.allHosts) $('room-permission-custom').open = true;
     $('room-transfer-empty').hidden = !!value.defaultRoom || !!value.hosts.length;
     $('room-transfer').closest('.room-actions').hidden = !value.hosts.length;
     $('room-transfer-target').hidden = true;

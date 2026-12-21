@@ -60,6 +60,17 @@
     gap: var(--space-8);
     flex: none;
   }
+  .library-header-left > .search-field {
+    flex: 0 1 268px;
+    margin-inline-start: auto;
+  }
+  /* No gap for the empty Back to top slot. */
+  .library-panel:not(.library-scrolled) .library-header:has(.search-field) {
+    column-gap: 0;
+  }
+  .library-tools:has(.tool-controls[hidden]):not(:has(.search-field)) {
+    padding-bottom: 0;
+  }
   .library-top-button {
     display: none;
     font-size: var(--font-size-12);

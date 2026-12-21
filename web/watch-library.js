@@ -115,6 +115,7 @@ function mount(
     menuParent: header || host,
     header,
     headerRight,
+    fitSearch,
     node,
     button,
     onChoose: library =>
@@ -131,6 +132,24 @@ function mount(
   search.setAttribute('aria-label', 'Search this library');
   search.maxLength = 200;
   const toolControls = node('div', row, undefined, 'tool-controls watch-control-group');
+  function fitSearch() {
+    if (!headerLeft) return;
+    // The navigation is non-shrinking unless reduced to a single More button.
+    const inline =
+      !row.hidden &&
+      doc.body.dataset.layout !== 'phone' &&
+      !historyGroup.querySelector('.library-more:not([hidden])') &&
+      headerLeft.getBoundingClientRect().right - historyGroup.getBoundingClientRect().right >= 240;
+    const parent = inline ? headerLeft : row;
+    if (searchField.parentElement === parent) return;
+    const before = inline ? null : toolControls;
+    if (parent.moveBefore && searchField.isConnected) parent.moveBefore(searchField, before);
+    else {
+      const focused = doc.activeElement === search;
+      parent.insertBefore(searchField, before);
+      if (focused) search.focus({ preventScroll: true });
+    }
+  }
   const sortWrap = node('div', toolControls, undefined, 'sort-wrap');
   const sort = select(sortWrap, 'Sort library');
   sort.id = 'library-sort';
@@ -409,7 +428,8 @@ function mount(
     // Batch writes after measurements so loaded rows do not each force layout.
     for (const [target, property, value] of updates)
       if (target.style.getPropertyValue(property) !== value) target.style.setProperty(property, value);
-    if (entries.some(entry => entry.target === header)) choices.scheduleFit();
+    // Return search to the toolbar before paint when the header becomes a phone layout.
+    if (entries.some(entry => entry.target === header)) choices.fit();
   });
   layoutObserver.observe(host);
   if (header) layoutObserver.observe(header);
@@ -1188,7 +1208,6 @@ function mount(
     previous.title = previous.disabled ? 'No earlier Media page.' : 'Back';
     next.title = next.disabled ? 'No later Media page.' : 'Forward';
     home.title = home.disabled ? 'Already at Libraries home.' : 'Libraries home';
-    renderChoices();
     const details = screen.kind === 'details',
       atHome = screen.kind === 'home',
       homeSearching = atHome && Boolean(screen.q),
@@ -1275,6 +1294,7 @@ function mount(
     toolControls.hidden = atHome && !homeSearching;
     // Home has no library buttons, so phones give its search their place (web/styles/library.css).
     host.closest('#library-panel')?.classList.toggle('library-at-home', atHome && !tools.hidden);
+    renderChoices();
     const hasLinkPreview = Boolean(linkResults.childElementCount || linkStatus.textContent);
     linkBar.hidden = !hasLinkPreview || (!isLinkSection && !isCombinedUploads);
     sortWrap.hidden = isLinkSection;
@@ -2304,6 +2324,7 @@ function mount(
     chips.replaceChildren();
     chips.hidden = true;
     row.hidden = true;
+    fitSearch();
     clearLinkPreview();
     results.hidden = true;
     scopeActions.dataset.signature = '';

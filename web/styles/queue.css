@@ -103,7 +103,6 @@
     gap: var(--watch-control-gap);
     min-width: 0;
   }
-  /* Stays beside the title when Upload and Auto-play wrap to their own line. */
   .queue-up-next {
     margin-inline-end: auto;
     color: var(--muted);
@@ -119,6 +118,18 @@
     align-items: center;
     gap: var(--watch-control-gap);
     margin-inline-start: auto;
+  }
+  /* Measure the space left after the actions, including a labelled Add file button. */
+  .queue-heading-group {
+    display: grid;
+    flex: 1 1 96px;
+    container: queue-heading / inline-size;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    column-gap: var(--watch-group-gap);
+  }
+  body[data-layout='phone'] .queue-heading-group {
+    display: contents;
   }
   /* One column of rows scrolling in place: History above Now Playing, suggestions and Upcoming below.
    Its height (four and a half rows, capped so the panel fits the window) is set by web/watch-queue-ui.js;
@@ -524,6 +535,19 @@
   }
   .queue-empty-text[hidden] {
     display: none;
+  }
+  .queue-drop-hint {
+    margin: 0;
+    color: var(--muted);
+  }
+  body[data-layout='phone'] .queue-drop-hint {
+    display: none;
+  }
+  body:not([data-layout='phone']) .queue-empty-screen:has(.queue-drop-hint:not([hidden])) .queue-empty-title {
+    margin-bottom: calc(-1 * var(--space-8));
+    color: var(--text);
+    font-size: var(--font-size-16);
+    font-weight: 600;
   }
   .queue-empty-actions {
     display: flex;

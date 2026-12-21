@@ -104,14 +104,15 @@ function mount(
 
   host.replaceChildren();
   const header = node('header', host, undefined, 'queue-header watch-panel-header');
-  const heading = node('h2', header, undefined, 'queue-heading watch-panel-heading');
+  const headingGroup = node('div', header, undefined, 'queue-heading-group');
+  const heading = node('h2', headingGroup, undefined, 'queue-heading watch-panel-heading');
   const symbol = node('span', heading, undefined, 'watch-panel-symbol');
   symbol.id = 'queue-symbol';
   symbol.setAttribute('aria-hidden', 'true');
   symbol.append(uburoomIcons.icon(doc, 'queue-cards'));
   const queueTitle = node('span', heading, 'Queue', 'watch-panel-title');
   queueTitle.id = 'queue-title';
-  const upNext = node('span', header, '', 'queue-up-next');
+  const upNext = node('span', headingGroup, '', 'queue-up-next');
   upNext.id = 'queue-up-next';
   upNext.hidden = true;
   const headerActions = node('div', header, undefined, 'queue-header-actions watch-control-group watch-header-actions');
@@ -191,6 +192,8 @@ function mount(
     'Join or create a room, then add movies and episodes here. They play in order for everyone.',
     'queue-empty-text',
   );
+  const dropHint = node('p', emptyScreen, 'Drop a video anywhere on the page.', 'queue-drop-hint');
+  dropHint.hidden = true;
   const emptyActions = node('div', emptyScreen, undefined, 'queue-empty-actions');
   const emptyBrowse = button(emptyActions, 'Browse media', 'media', () => browseMedia());
   node('span', emptyBrowse, 'Browse media');
@@ -769,6 +772,10 @@ function mount(
     }
   }
 
+  function canDropVideo(state) {
+    return Boolean(fileDrop && state?.durable && state.id && fileDrop.allowed(state));
+  }
+
   function updateViewsVisibility() {
     const state = getState();
     const noEntries =
@@ -800,6 +807,7 @@ function mount(
       (shared ? 'Join the room' : 'Join or create a room') +
       ', then add movies and episodes here. They play in order for everyone.';
     emptyText.hidden = !!state;
+    dropHint.hidden = !noEntries || !canDropVideo(state);
     emptyBrowse.disabled = !getMe?.() || (!!state && !state.canBrowse);
   }
 
@@ -2056,9 +2064,7 @@ function mount(
     card.append(uburoomIcons.icon(doc, 'upload'), 'Drop one video file');
     bindFileDrop(doc, {
       enabled() {
-        if (doc.querySelector('dialog[open]')) return false;
-        const state = getState();
-        return state?.durable && state.id && fileDrop.allowed(state);
+        return !doc.querySelector('dialog[open]') && canDropVideo(getState());
       },
       showDrop(active) {
         if (active) (doc.fullscreenElement || doc.body).append(overlay);

@@ -406,7 +406,7 @@ export function mount(host, deps) {
     public: 'Eligible viewers can find and join this room.',
     private: 'Hosts and invited viewers can join.',
     'host-control': 'Hosts control playback and the queue. Viewers have no controls.',
-    'play-pause': 'Viewers can play and pause. Hosts control seeking, video choice and the queue.',
+    'play-pause': 'Viewers can play, pause and suggest videos. Hosts control seeking and the queue.',
     queue: 'Viewers can use all playback and queue controls. Room management stays with hosts.',
     custom: 'Custom permissions. Selecting this option does not change any permissions.',
   };
@@ -550,7 +550,7 @@ export function mount(host, deps) {
   };
   const PRESET_HINTS = {
     'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
-    'play-pause': 'Viewers can play, pause and suggest videos. Hosts control seeking and the queue.',
+    'play-pause': 'Viewers can also suggest videos. Hosts control seeking and the queue.',
     custom: 'This room uses custom permissions. See More options → Permissions → Advanced.',
     queue:
       'Everyone can play, pause, seek, choose videos and edit the queue. Removing people and changing settings stay with hosts.',

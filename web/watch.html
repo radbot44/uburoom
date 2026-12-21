@@ -2200,16 +2200,23 @@
             Listed in Active rooms for signed-in members.
           </p>
           <div id="room-create-policy">
-            <label for="room-create-preset">Who can control playback?</label
+            <label for="room-create-preset">Viewer controls</label
             ><select id="room-create-preset" hidden>
-              <option value="queue">Everyone</option>
-              <option value="host-control">Hosts</option>
-              <option value="play-pause" hidden>Play and pause</option>
+              <option value="host-control">Watch only</option>
+              <option value="play-pause">Play &amp; pause</option>
+              <option value="queue">Playback &amp; queue</option>
               <option value="custom" hidden>Custom</option>
             </select>
-            <div id="room-create-preset-group" class="button-group" role="group" aria-label="Who can control playback?">
-              <button type="button" class="group-button" data-value="queue" aria-pressed="false">Everyone</button
-              ><button type="button" class="group-button" data-value="host-control" aria-pressed="true">Hosts</button>
+            <div
+              id="room-create-preset-group"
+              class="button-group"
+              role="group"
+              aria-label="Viewer controls"
+              aria-describedby="room-create-preset-hint"
+            >
+              <button type="button" class="group-button" data-value="host-control">Watch only</button>
+              <button type="button" class="group-button" data-value="play-pause">Play &amp; pause</button>
+              <button type="button" class="group-button" data-value="queue">Playback &amp; queue</button>
             </div>
             <p id="room-create-preset-hint" class="hint room-create-hint">
               Only hosts control playback and the queue. Everyone else can watch.
@@ -2840,34 +2847,28 @@
               </div>
             </section>
             <section data-room-section="permissions" hidden>
-              <label for="room-permission-preset">Who can control playback?</label
+              <label for="room-permission-preset">Viewer controls</label
               ><select id="room-permission-preset" hidden>
-                <option value="queue">Everyone</option>
-                <option value="host-control">Hosts</option>
+                <option value="host-control">Watch only</option>
+                <option value="play-pause">Play &amp; pause</option>
+                <option value="queue">Playback &amp; queue</option>
                 <option value="custom" hidden>Custom</option>
               </select>
               <div
                 id="room-permission-preset-group"
                 class="room-permission-preset-group button-group"
                 role="group"
-                aria-label="Who can control playback?"
+                aria-label="Viewer controls"
+                aria-describedby="room-permission-hint"
               >
-                <button
-                  type="button"
-                  class="group-button"
-                  id="room-preset-queue"
-                  data-value="queue"
-                  aria-pressed="false"
-                >
-                  Everyone</button
-                ><button
-                  type="button"
-                  class="group-button"
-                  id="room-preset-host-control"
-                  data-value="host-control"
-                  aria-pressed="true"
-                >
-                  Hosts
+                <button type="button" class="group-button" id="room-preset-host-control" data-value="host-control">
+                  Watch only
+                </button>
+                <button type="button" class="group-button" id="room-preset-play-pause" data-value="play-pause">
+                  Play &amp; pause
+                </button>
+                <button type="button" class="group-button" id="room-preset-queue" data-value="queue">
+                  Playback &amp; queue
                 </button>
               </div>
               <p id="room-permission-hint" class="hint"></p>

@@ -494,6 +494,22 @@
   .room-roster .room-roster-sync-quality[data-issue='error'] {
     color: var(--error);
   }
+  /* Only borrow the unused second column. Transfer rows already use the full width. */
+  @container (min-width: 260px) {
+    body:not([data-layout='phone'])
+      .room-participants:not(.direct-roster, :has(> :nth-child(6)))
+      .room-roster-sync-quality[data-issue-label] {
+      position: relative;
+      &::after {
+        content: attr(data-issue-label);
+        position: absolute;
+        inset-inline-start: calc(100% + var(--space-6));
+        white-space: nowrap;
+        font-size: var(--font-size-14);
+        font-weight: 600;
+      }
+    }
+  }
   .telemetry-issue {
     display: flex;
     align-items: flex-start;
@@ -528,7 +544,7 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
-  .room-roster .room-roster-sync-quality[data-confidence]:not([data-confidence='confident']) {
+  .room-roster .room-roster-sync-quality[data-confidence]:not([data-confidence='confident'], [data-issue]) {
     color: var(--muted);
   }
   .viewer-telemetry-card {

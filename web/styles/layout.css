@@ -581,4 +581,23 @@
   .queue-content {
     min-width: 0;
   }
+  @container queue-heading (max-width: 200px) {
+    .queue-heading-group .queue-heading {
+      grid-column: 1 / -1;
+      font-size: var(--font-size-20);
+      min-height: 0;
+      line-height: 1.15;
+    }
+    .queue-heading-group .watch-panel-title {
+      top: 0;
+    }
+    .queue-heading:has(+ .queue-up-next:not([hidden])) .watch-panel-symbol {
+      translate: 0 var(--space-8);
+    }
+    .queue-heading-group .queue-up-next {
+      grid-column: 1 / -1;
+      margin-inline-start: calc(var(--watch-icon-size) + var(--watch-control-gap));
+      font-size: var(--font-size-12);
+    }
+  }
 }
