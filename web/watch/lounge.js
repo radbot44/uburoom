@@ -1,6 +1,7 @@
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
+import { highlightQueueEntry, loadThrough } from '../watch-queue-ui.js';
 import { poster } from './lobby-art.js';
 import { whenLabel } from './night-time.js';
 import { $ } from './page.js';
@@ -341,6 +342,23 @@ export function mount(host, deps) {
       setLabel(refs.dismiss, 'Dismiss ' + title);
     },
   };
+  async function showQueueEntry(page, index) {
+    const lounge = store.lobby.lounge;
+    const current = () => store.lobby.lounge?.view?.lineup === page && !store.room.selected;
+    if (!current() || page.mystery) return;
+    if (!page.items[index]) {
+      const read = args => deps.call('room.queue', { roomId: lounge.roomId, args });
+      const items = await loadThrough(page, index, read, current);
+      if (!current()) return;
+      page.items = items;
+      render();
+    }
+    deps.selectSection('queue');
+    requestAnimationFrame(() => {
+      if (current()) highlightQueueEntry(list.children[index]);
+    });
+  }
+
   /** Draws the lineup in the Queue panel and has the stage count down. Returns whether someone is waiting. */
   function render() {
     const lounge = store.lobby.lounge;
@@ -507,6 +525,6 @@ export function mount(host, deps) {
   backButton.addEventListener('click', () => leave());
 
   return {
-    lounge: { enter, resolve, receive, rewatch, render, player, stage, suggestion, bulk, leave, close },
+    lounge: { enter, resolve, receive, rewatch, render, player, stage, suggestion, bulk, leave, close, showQueueEntry },
   };
 }

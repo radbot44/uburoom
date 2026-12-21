@@ -1039,6 +1039,13 @@ async function main() {
         'Undo restores the previous first video',
       );
       assert.equal(app.watch.roomState.queue.pending(largeRoom.roomId)[109].title, 'Paged episode 109');
+      // The refresh after Undo returns to one page. A jump from Media must load the target page again.
+      await run('queueUI.showQueueEntry(queueUI.upcomingPage(), 109, () => {})');
+      await until(
+        hasText('#queue-upcoming-list .queue-highlight .queue-entry-title', 'Paged episode 109'),
+        'Jump to an upcoming occurrence beyond the loaded rows',
+      );
+      assert.equal(await run('document.activeElement.matches(".queue-highlight")'), true);
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Suggested room chooser');
       const suggestion = await run(byId('room-name') + '.placeholder');

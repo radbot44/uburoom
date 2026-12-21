@@ -176,6 +176,18 @@
     border: 0;
     border-radius: var(--radius-10);
   }
+  .lounge-item.queue-highlight {
+    position: relative;
+  }
+  .queue-highlight::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 2px var(--primary);
+    background: color-mix(in srgb, var(--primary) 14%, transparent);
+  }
   .queue-now-playing {
     position: sticky;
     top: 0;

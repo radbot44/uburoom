@@ -526,6 +526,11 @@ deps.keepCatalog = me => {
 };
 const library = uburoomLibrary.mount($('library-content'), {
   getQueuePage: () => (store.room.state ? queueUI.upcomingPage() : store.lobby.lounge?.view?.lineup),
+  showQueueEntry: (page, index) =>
+    store.room.state
+      ? queueUI.showQueueEntry(page, index, () => deps.selectSection('queue'))
+      : deps.lounge.showQueueEntry(page, index),
+  moveQueueEntryNext: queueUI.moveQueueEntryNext,
   lookupQueueRank: (roomId, rankFor) => deps.call('room.queue', { roomId, args: { rankFor } }),
   startup: deps.startup,
   request: (op, args, signal) => {

@@ -43,7 +43,11 @@ export function libraryDetails(ui) {
     let deleteConfirm = null;
     let promoteConfirm = null;
     if (playable(item)) {
-      if (can.queue) node('span', meta, '', 'library-queue-position').setAttribute('role', 'status');
+      if (can.queue) {
+        const position = node('button', meta, '', 'library-queue-position');
+        position.type = 'button';
+        position.hidden = true;
+      }
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);
       actions.resume(actionRow, item);

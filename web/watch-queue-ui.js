@@ -17,6 +17,35 @@ function formatTime(seconds) {
   return m + ':' + String(s % 60).padStart(2, '0');
 }
 
+// Load a contiguous range without publishing a partial or stale lineup.
+export async function loadThrough(page, index, read, current) {
+  const items = page.items.slice();
+  const offset = items[0]?.current ? 1 : 0;
+  while (items.length <= index) {
+    const next = await read({ limit: 100, offset: items.length - offset });
+    if (!current() || next.mystery || next.queueRevision !== page.queueRevision || !next.items.length)
+      throw new Error('Queue changed. Try again.');
+    items.push(...next.items);
+  }
+  return items;
+}
+
+let highlighted, highlightTimer;
+export function highlightQueueEntry(row) {
+  if (!row?.isConnected) return;
+  clearTimeout(highlightTimer);
+  highlighted?.classList.remove('queue-highlight');
+  highlighted = row;
+  row.tabIndex = -1;
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  row.classList.add('queue-highlight');
+  highlightTimer = setTimeout(() => {
+    row.classList.remove('queue-highlight');
+    highlighted = undefined;
+  }, 2000);
+}
+
 function mount(
   host,
   {
@@ -1159,6 +1188,57 @@ function mount(
     });
   }
 
+  function upcomingPage() {
+    const state = getState();
+    if (lineupHidden || state?.queueSummary?.mystery || !isPageCurrent(state)) return;
+    return currentQueue;
+  }
+
+  async function loadUpcomingThrough(page, index) {
+    if (page !== upcomingPage() || index < 0 || index >= page.total) throw new Error('Queue changed. Try again.');
+    if (page.items[index]) return page;
+    const roomId = lastFetchedRoomId;
+    const items = await loadThrough(
+      page,
+      index,
+      args => request('room.queue', { roomId, args }),
+      () => upcomingPage() === page,
+    );
+    if (page !== upcomingPage()) throw new Error('Queue changed. Try again.');
+    currentQueue = { ...page, items };
+    onQueuePage?.();
+    renderTab();
+    return currentQueue;
+  }
+
+  async function showQueueEntry(page, index, selectQueue) {
+    const loaded = await loadUpcomingThrough(page, index);
+    if (loaded !== upcomingPage()) return;
+    selectQueue();
+    // Wait for the phone tab's size change and scroll restoration before positioning the row.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (loaded !== upcomingPage() || !layout.clientWidth) return;
+        const row = entries().find(entry => entry.dataset.entryId === loaded.items[index].id);
+        centerEntry(row, false);
+        highlightQueueEntry(row);
+      }),
+    );
+  }
+
+  async function moveQueueEntryNext(page, index) {
+    if (page !== upcomingPage() || index < 1) throw new Error('Queue changed. Try again.');
+    const pageSnapshot = pageTarget('upcoming');
+    let item = page.items[index];
+    if (!item) {
+      const result = await request('room.queue', { roomId: pageSnapshot.roomId, args: { offset: index, limit: 1 } });
+      if (page !== upcomingPage() || result.queueRevision !== pageSnapshot.revision || !result.items[0])
+        throw new Error('Queue changed. Try again.');
+      item = result.items[0];
+    }
+    return playNext({ item, pageSnapshot });
+  }
+
   function renderUpcoming() {
     const state = getState(),
       items = currentQueue.items || [];
@@ -1296,23 +1376,9 @@ function mount(
     if (!lineupHidden && items.length < currentQueue.total) {
       if (!more) {
         more = button(actions, 'Load more upcoming', undefined, async () => {
-          const roomId = getState()?.id,
-            selection = queueSelection,
-            revision = lastFetchedRevision,
-            currentItems = currentQueue.items || [];
+          const selection = queueSelection;
           try {
-            const page = await request('room.queue', { roomId, args: { limit: 100, offset: currentItems.length } });
-            if (
-              selection !== queueSelection ||
-              getState()?.id !== roomId ||
-              lastFetchedRevision !== revision ||
-              page.queueRevision !== revision ||
-              getState()?.queueSummary?.queueRevision !== revision
-            )
-              return;
-            currentQueue = { ...currentQueue, items: [...currentItems, ...page.items], total: page.total };
-            onQueuePage?.();
-            renderTab();
+            await loadUpcomingThrough(currentQueue, currentQueue.items.length);
           } catch (error) {
             if (selection === queueSelection) uburoomPopover.show(more, { text: error.message, state: 'error' });
           }
@@ -1823,7 +1889,7 @@ function mount(
     const selection = queueSelection;
     const state = getState();
     // The button disappears at the front. Keep keyboard navigation in the timeline.
-    if (trigger.matches(':focus-visible')) layout.focus({ preventScroll: true });
+    if (trigger?.matches(':focus-visible')) layout.focus({ preventScroll: true });
     const result = await moveItem(item.id, 0, pageSnapshot);
     if (!result) return;
     offerUndo('Playing next · ' + item.title, state, selection, result.queueRevision, {
@@ -2312,11 +2378,9 @@ function mount(
         });
     },
     render,
-    upcomingPage() {
-      const state = getState();
-      if (lineupHidden || state?.queueSummary?.mystery || !isPageCurrent(state)) return;
-      return currentQueue;
-    },
+    upcomingPage,
+    showQueueEntry,
+    moveQueueEntryNext,
     add,
     playNow,
     bulk,

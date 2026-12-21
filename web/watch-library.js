@@ -24,6 +24,8 @@ function mount(
     getPlayer,
     getQueuePage,
     lookupQueueRank,
+    showQueueEntry,
+    moveQueueEntryNext,
     addToQueue,
     addBulkToQueue,
     suggestMedia,
@@ -622,8 +624,15 @@ function mount(
   function syncQueueButton(b, p = getPlayer?.()) {
     const next = b.dataset.queueItem === 'next';
     b.hidden =
-      !canAddQueue(p) || (next && (!p?.hasNext || !p.capabilities?.editQueue || p.staging || p.queueSummary?.mystery));
-    b.disabled = b.hidden || b.dataset.unavailable === 'true' || busy || b.dataset.pending === 'true';
+      !canAddQueue(p) ||
+      (next &&
+        (!p?.hasNext || !p.capabilities?.editQueue || p.staging || p.queueSummary?.mystery || positionIndex === 0));
+    b.disabled =
+      b.hidden ||
+      (next && (!positionPage || positionPending)) ||
+      b.dataset.unavailable === 'true' ||
+      busy ||
+      b.dataset.pending === 'true';
   }
   function canSuggest() {
     const p = getPlayer?.();
@@ -652,11 +661,33 @@ function mount(
     counter.hidden = count < 2;
   }
   // Keep the details page and its focused action intact as the room queue changes.
-  let positionLabel, positionPage;
+  let positionLabel,
+    positionPage,
+    positionIndex = -1,
+    positionPending = false,
+    positionFailed = false;
+  function setQueuePosition(label, item, index) {
+    positionIndex = index;
+    const queued = index >= 0;
+    const text = queued ? '#' + (index + 1) + ' in queue' : '';
+    if (label.textContent !== text) label.textContent = text;
+    label.hidden = !queued;
+    label.title = queued ? 'Show ' + identity(item) + ' in queue' : '';
+    const add = overview.querySelector('.library-detail-actions .library-queue-add');
+    if (add) {
+      add.querySelector('span').textContent = queued ? 'Add again' : 'Add to queue';
+      add.title = queued ? 'Add again · ' + identity(item) : 'Add ' + identity(item) + ' to queue';
+      add.setAttribute('aria-label', add.title);
+    }
+    const next = overview.querySelector('.library-queue-next');
+    if (next) syncQueueButton(next);
+  }
   function refreshQueuePosition() {
     const label = overview.querySelector('.library-queue-position');
     if (!label) {
       positionLabel = positionPage = undefined;
+      positionIndex = -1;
+      positionPending = false;
       return;
     }
     const page = getQueuePage?.();
@@ -664,24 +695,41 @@ function mount(
     positionLabel = label;
     positionPage = page;
     const item = screen?.detail;
-    label.textContent = '';
-    if (!item || !page || page.mystery) return;
+    positionPending = false;
+    positionFailed = false;
+    if (!item || !page || page.mystery) return setQueuePosition(label, item, -1);
+    label.onclick = async () => {
+      if (label !== positionLabel || page !== getQueuePage() || positionIndex < 0) return;
+      try {
+        await showQueueEntry(page, positionIndex);
+      } catch (error) {
+        uburoomPopover.show(label, { text: error.message, state: 'error' });
+      }
+    };
     const serverId = item.serverId || (item.id === 'demo' ? 'local-demo' : screen.server);
     const mediaId = itemMediaKey(item);
-    if (!serverId || !mediaId) return;
+    if (!serverId || !mediaId) return setQueuePosition(label, item, -1);
     const index = page.items.findIndex(entry => entry.serverId === serverId && entry.mediaId === mediaId);
-    if (index >= 0) {
-      label.textContent = '#' + (index + 1) + ' in queue';
-    } else if (lookupQueueRank && page.items.length < page.total && getPlayer?.()?.id) {
+    positionPending = index < 0 && !!lookupQueueRank && page.items.length < page.total && !!getPlayer?.()?.id;
+    setQueuePosition(label, item, index);
+    if (positionPending) {
       // A large lineup can extend beyond the loaded rows. Request only this title's rank.
-      void lookupQueueRank(getPlayer().id, { serverId, mediaId })
+      return lookupQueueRank(getPlayer().id, { serverId, mediaId })
         .then(result => {
-          if (label !== positionLabel || page !== getQueuePage() || result.queueRevision !== page.queueRevision) return;
+          if (label !== positionLabel || page !== getQueuePage()) return;
+          if (result.queueRevision !== page.queueRevision) throw new Error('Queue changed.');
+          positionPending = false;
           // A closed room's lineup includes its saved current video before the pending ranks.
-          const first = page.items[0]?.current ? 2 : 1;
-          if (Number.isInteger(result.rank)) label.textContent = '#' + (result.rank + first) + ' in queue';
+          const offset = page.items[0]?.current ? 1 : 0;
+          setQueuePosition(label, item, Number.isInteger(result.rank) ? result.rank + offset : -1);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (label !== positionLabel || page !== getQueuePage()) return;
+          // Retry on Play next rather than risk appending a second copy after a failed lookup.
+          positionPending = false;
+          positionFailed = true;
+          setQueuePosition(label, item, -1);
+        });
     }
   }
   function syncSuggestions() {
@@ -909,15 +957,30 @@ function mount(
     b.addEventListener('click', async event => {
       event.stopPropagation();
       if (b.disabled || !addToQueue) return;
+      const keyboard = playNext && event.detail === 0;
       b.dataset.pending = 'true';
       b.disabled = true;
       try {
-        await addToQueue(item, b, { playNext });
+        if (playNext && positionFailed) {
+          positionPage = undefined;
+          await refreshQueuePosition();
+          if (!b.isConnected || positionFailed) throw new Error('Could not check the queue. Try again.');
+        }
+        if (playNext && (positionPending || !positionPage || positionPage !== getQueuePage())) {
+          throw new Error('Wait for the queue to refresh.');
+        }
+        if (playNext && positionIndex === 0) return;
+        if (playNext && positionIndex > 0) {
+          await moveQueueEntryNext(positionPage, positionIndex);
+        } else await addToQueue(item, b, { playNext });
       } catch (error) {
         uburoomPopover.show(b, { text: error.message, state: 'error' });
       } finally {
         delete b.dataset.pending;
         syncQueueButton(b);
+        if (keyboard && b.isConnected && (doc.activeElement === doc.body || doc.activeElement === b)) {
+          (b.hidden ? positionLabel : b)?.focus({ preventScroll: true });
+        }
       }
     });
     return b;
