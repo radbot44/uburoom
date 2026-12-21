@@ -1,31 +1,55 @@
-// A video picker accepts file drops anywhere in its window, including the
-// modal backdrop. The host still owns validation, staging and confirmation.
-export function bindFileDrop(win, { enabled, showDrop, onFiles }) {
+export function videoDropError(files, accept) {
+  if (files.length !== 1) return 'Drop one video at a time.';
+  const file = files[0];
+  const matches = accept.split(',').some(ext => ext.startsWith('.') && file.name.toLowerCase().endsWith(ext));
+  if (!file.type.startsWith('video/') && !matches) return 'Choose a video file, such as an MP4 or MKV.';
+  if (!file.size) return 'That file is empty.';
+  return '';
+}
+
+// A library target, the room document and the window's picker see the same
+// bubbling drop. The first handler to claim it owns it, even if it opens a modal.
+export function bindFileDrop(target, { enabled, showDrop, onFiles, preventNavigation = false }) {
   let depth = 0;
+  let visible = false;
+  function show(active) {
+    if (active === visible) return;
+    visible = active;
+    showDrop(active);
+  }
   function reset() {
     depth = 0;
-    showDrop(false);
+    show(false);
   }
   function accept(event) {
-    if (!event.dataTransfer?.types?.includes('Files') || !enabled()) return false;
+    if (event.defaultPrevented || !event.dataTransfer?.types?.includes('Files')) return false;
+    if (!enabled()) {
+      reset();
+      if (preventNavigation) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'none';
+      }
+      return false;
+    }
     event.preventDefault();
     return true;
   }
-  win.addEventListener('dragenter', event => {
+  target.addEventListener('dragenter', event => {
     if (!accept(event)) return;
     depth++;
-    showDrop(true);
+    show(true);
   });
-  win.addEventListener('dragover', event => {
+  target.addEventListener('dragover', event => {
     if (!accept(event)) return;
     event.dataTransfer.dropEffect = 'copy';
-    showDrop(true);
+    show(true);
   });
-  win.addEventListener('dragleave', event => {
+  target.addEventListener('dragleave', event => {
     if (depth > 0) depth--;
     if (!depth && !event.relatedTarget) reset();
   });
-  win.addEventListener('drop', event => {
+  target.addEventListener('dragend', reset);
+  target.addEventListener('drop', event => {
     reset();
     if (accept(event)) onFiles(event.dataTransfer.files);
   });

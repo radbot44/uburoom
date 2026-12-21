@@ -492,7 +492,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   getSettingsState: () => roomUI.playbackContext(),
   saveSettings: change => roomUI.savePlayback(change),
   openRoomUploads: trigger => roomUploadsUI.open(trigger),
-  openRoomUploadsDraft: draft => roomUploadsUI.openWithDraft(draft),
+  fileDrop: roomUploadsUI.fileDrop,
   openPoll: prefill => deps.openPollDialog?.(prefill),
   browseMedia: (...args) => deps.browseMedia(...args),
   openLibraryItem: item => {

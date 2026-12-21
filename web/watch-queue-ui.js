@@ -3,6 +3,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 
 function formatTime(seconds) {
@@ -29,7 +30,7 @@ function mount(
     openLibraryItem,
     artwork,
     openRoomUploads,
-    openRoomUploadsDraft,
+    fileDrop,
     browseMedia,
     openPoll,
     getSettingsState = getState,
@@ -2048,30 +2049,28 @@ function mount(
     }
   }
 
-  function canDropFile(event) {
-    const state = getState?.();
-    return Boolean(
-      openRoomUploadsDraft &&
-      state?.durable &&
-      (state.canUploadRoomFiles || state.canUploadLibraryFiles || state.canShareDirect) &&
-      event?.dataTransfer?.types?.includes('Files'),
-    );
+  if (fileDrop) {
+    const overlay = node('div', null, undefined, 'room-upload-screen-drop');
+    overlay.setAttribute('aria-hidden', 'true');
+    const card = node('div', overlay, undefined, 'room-upload-screen-drop-card');
+    card.append(uburoomIcons.icon(doc, 'upload'), 'Drop one video file');
+    bindFileDrop(doc, {
+      enabled() {
+        if (doc.querySelector('dialog[open]')) return false;
+        const state = getState();
+        return state?.durable && state.id && fileDrop.allowed(state);
+      },
+      showDrop(active) {
+        if (active) (doc.fullscreenElement || doc.body).append(overlay);
+        else overlay.remove();
+      },
+      onFiles(files) {
+        const error = videoDropError(files, fileDrop.accept);
+        if (error) return fail(error);
+        void fileDrop.openDraft(files[0]);
+      },
+    });
   }
-  host.addEventListener('dragover', event => {
-    if (!canDropFile(event)) return;
-    event.preventDefault();
-    host.dataset.uploadDrop = 'true';
-  });
-  host.addEventListener('dragleave', event => {
-    if (!host.contains(event.relatedTarget)) delete host.dataset.uploadDrop;
-  });
-  host.addEventListener('drop', event => {
-    delete host.dataset.uploadDrop;
-    if (!canDropFile(event)) return;
-    event.preventDefault();
-    const file = event.dataTransfer?.files?.[0];
-    if (file) void openRoomUploadsDraft({ file });
-  });
 
   function setUploadProgress(transfer) {
     const active = Boolean(transfer?.active);

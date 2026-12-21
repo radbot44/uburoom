@@ -1,6 +1,8 @@
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { videoDropError } from './watch-file-drop.js';
+import { ACCEPT } from './upload-client.js';
 import { mediaIdentity } from '../shared/room-protocol.mjs';
 import { libraryProgress, libraryProgressKey } from '../shared/library-progress.mjs';
 import { pictureLoader } from './watch-library-pictures.js';
@@ -2369,7 +2371,7 @@ function mount(
     await start();
   }
   function canAcceptFileDrop(event) {
-    if (!openUploadsWithDraft || !catalog) return false;
+    if (!openUploadsWithDraft || !catalog || doc.querySelector('dialog[open]')) return false;
     if (!event?.dataTransfer?.types?.includes('Files')) return false;
     return uploadTargets.size > 0 || Boolean((room && uploadIntake?.files?.room) || uploadIntake?.files?.library);
   }
@@ -2385,13 +2387,14 @@ function mount(
     delete host.dataset.uploadDrop;
     if (!canAcceptFileDrop(event)) return;
     event.preventDefault();
-    const file = event.dataTransfer?.files?.[0];
-    if (!file) return;
+    const files = event.dataTransfer.files;
+    const error = videoDropError(files, ACCEPT);
+    if (error) return signalError(error);
     const target =
       screen?.kind === 'library' && screen.library
         ? uploadTargets.get((screen.library.serverId || '') + '::' + screen.library.id)
         : undefined;
-    void openUploadsWithDraft({ file, target });
+    void openUploadsWithDraft({ file: files[0], target });
   });
 
   if (initialData && initialAccount) void setCatalog(initialAccount);

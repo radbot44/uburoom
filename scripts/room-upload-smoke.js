@@ -116,8 +116,8 @@ function variant(buffer) {
   return Buffer.concat([buffer, box]);
 }
 
-/** Chooses files in the upload dialog's picker, several at once when given several. */
-async function selectFilesInUploadDialog(browser, page, files) {
+/** Use the native picker or drop on a room surface outside the picker. */
+async function selectFilesInUploadDialog(browser, page, files, dropTarget) {
   const encoded = files.map(([name, buffer]) => [name, buffer.toString('base64')]);
   await browser.evaluate(
     page,
@@ -128,6 +128,15 @@ async function selectFilesInUploadDialog(browser, page, files) {
         const arr = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
         dt.items.add(new File([arr], name, { type: 'video/mp4' }));
+      }
+      const target = document.getElementById(${JSON.stringify(dropTarget || '')});
+      if (target) {
+        for (const type of ['dragenter', 'dragover', 'drop']) {
+          const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt });
+          target.dispatchEvent(event);
+          if (!event.defaultPrevented) throw Error('Browser navigation was not prevented on ' + type);
+        }
+        return;
       }
       const input = document.getElementById('room-upload-input');
       input.files = dt.files;
@@ -207,20 +216,27 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   await until('document.activeElement?.id === "library-upload-open"', 'Direct dialog returns focus to its opener');
 
   await click('section-tab-queue');
-  await click('queue-upload-open');
+  await selectFilesInUploadDialog(browser, page, [[queueTitle + '.mp4', variant(bytes)]], 'queue-content');
   await until(
-    `[...document.getElementById('room-upload-dest-select').options].some(option => option.value === 'uploads:uploads::saved')`,
+    `document.getElementById('room-upload-staged-name').textContent === ${JSON.stringify(queueTitle + '.mp4')} &&
+      [...document.getElementById('room-upload-dest-select').options].some(option => option.value === 'uploads:uploads::saved')`,
     'Queue dialog lists the writable destination',
   );
+  // Holding /complete is too late for a streamable video: it can already be
+  // playing. Hold just the first chunk so the pending state is observable.
   await run(`(() => {
     const select = document.getElementById('room-upload-dest-select');
     select.value = 'uploads:uploads::saved';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    uploadTrace.hold = true;
-    delete uploadTrace.release;
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function(body) {
+      if (!(body instanceof Blob)) return send.call(this, body);
+      XMLHttpRequest.prototype.send = send;
+      uploadTrace.release = () => send.call(this, body);
+    };
   })()`);
   await reset();
-  await selectFileInUploadDialog(browser, page, queueTitle + '.mp4', variant(bytes));
+  await click('room-upload-staged-submit');
   // Asked for while it waits: it is queued as soon as the server has it.
   await until(`!!${uploadRow(queueTitle)}`, 'Queued upload row');
   await run(`${uploadRow(queueTitle)}.querySelector('button[data-action="queue"]').click(); true`);
@@ -238,7 +254,7 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
     })`),
     'Pending uploading queue entry cannot be played before ready',
   );
-  await run('uploadTrace.hold = false; uploadTrace.release(); true');
+  await run('uploadTrace.release(); true');
   await until(hasResult(queueTitle) + ' && ' + listed(queueTitle), 'Queue upload updates Media listing');
   assert.deepEqual(await counts(), { targets: 1, browse: [destination] });
   await click('room-uploads-close');
@@ -902,6 +918,11 @@ async function main() {
     );
     assert.deepEqual(hostButtons, { canUploadFiles: true, headerHidden: false, emptyHidden: false });
     assert.deepEqual(viewerButtons, { canUploadFiles: false, headerHidden: true, emptyHidden: true });
+    await selectFilesInUploadDialog(viewerBrowser, viewerPage, [['restricted.mp4', featureBuf]], 'stage');
+    assert.equal(
+      await viewerBrowser.evaluate(viewerPage, 'document.getElementById("room-uploads-dialog").open'),
+      false,
+    );
     console.log('[4/10] Verified host-only upload buttons (host=visible, viewer=hidden)');
 
     // 2. Cancel mid-upload AFTER at least one full chunk lands.
@@ -976,13 +997,17 @@ async function main() {
 
     // 4. Upload 16s synthetic MP4, verify, and play with 2 viewers.
     console.log('[7/10] Uploading 16s synthetic MP4 after quota reclaim...');
-    await hostBrowser.evaluate(hostPage, `document.getElementById('queue-upload-open').click()`);
+    await selectFilesInUploadDialog(hostBrowser, hostPage, [['synthetic-feature.mp4', featureBuf]], 'stage');
     await hostBrowser.until(
       hostPage,
-      'document.getElementById("room-uploads-dialog")?.open === true',
-      'upload dialog reopened',
+      'document.getElementById("room-uploads-dialog").open && document.getElementById("room-upload-staged-name").textContent === "synthetic-feature.mp4"',
+      'a drop on the player opens a draft',
     );
-    await selectFileInUploadDialog(hostBrowser, hostPage, 'synthetic-feature.mp4', featureBuf);
+    assert.equal(
+      await hostBrowser.evaluate(hostPage, 'document.querySelectorAll("#room-upload-list .room-upload-item").length'),
+      0,
+    );
+    await hostBrowser.evaluate(hostPage, `document.getElementById('room-upload-staged-submit').click()`);
     const featureRow = uploadRow('synthetic-feature');
     await hostBrowser.until(
       hostPage,

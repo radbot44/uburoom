@@ -692,7 +692,7 @@
   .room-upload-screen-drop {
     position: fixed;
     inset: 0;
-    z-index: 2;
+    z-index: var(--z-popover);
     display: grid;
     place-items: center;
     pointer-events: none;

@@ -1,7 +1,7 @@
 /* Chunked file uploads for rooms and saved libraries. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
-import { bindFileDrop } from './watch-file-drop.js';
+import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 import { ACCEPT, formatBytes, formatDuration, createUploadClient, deleteUploadMessage } from './upload-client.js';
@@ -152,7 +152,7 @@ function mount({
   screenDrop.setAttribute('aria-hidden', 'true');
   const screenDropCard = node('div', screenDrop, undefined, 'room-upload-screen-drop-card');
   screenDropCard.append(uburoomIcons.icon(doc, 'upload'));
-  node('span', screenDropCard, 'Drop video file to upload');
+  const dropLabel = node('span', screenDropCard, 'Drop video file to upload');
 
   const jobsSection = node('section', dialog, undefined, 'room-upload-jobs');
   jobsSection.id = 'room-upload-jobs';
@@ -1580,13 +1580,23 @@ function mount({
 
   const win = doc.defaultView || window;
   const clearDragState = bindFileDrop(win, {
+    preventNavigation: true,
     enabled: () => dialog.open && canAcceptFiles() && !actionBusy && !isYouTubeDraft() && !isWebDraft(),
     showDrop(active) {
+      dropLabel.textContent = stagedFile ? 'Drop to replace this video' : 'Drop video file to upload';
       if (active) dropzone.dataset.drag = 'true';
       else delete dropzone.dataset.drag;
       screenDrop.hidden = !active;
     },
-    onFiles: queueFiles,
+    onFiles(files) {
+      if (!stagedFile) return queueFiles(files);
+      // Replacing a draft must not send it before the user confirms.
+      const error = videoDropError(files, ACCEPT);
+      setError(error);
+      if (error) return;
+      stagedFile = files[0];
+      renderStaged();
+    },
   });
 
   dialog.addEventListener('close', () => {
@@ -1733,6 +1743,12 @@ function mount({
     open,
     openLibrary,
     openWithDraft,
+    fileDrop: {
+      accept: ACCEPT,
+      allowed: state =>
+        state.canUploadRoomFiles || state.canUploadLibraryFiles || (direct?.capable && state.canShareDirect),
+      openDraft: file => openWithDraft({ file }),
+    },
     fetchIntake: fetchIntakeSnapshot,
     refreshIntake: fetchIntake,
     fetchTargets,
