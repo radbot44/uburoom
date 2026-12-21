@@ -413,6 +413,12 @@
     flex: none;
     gap: var(--watch-icon-gap);
   }
+  /* Keep the arrows aligned across rows and leave space for triple-digit ranks. */
+  @container queue (max-width: 260px) {
+    .queue-upcoming-list .queue-move-actions {
+      gap: 0;
+    }
+  }
   .queue-move-actions button {
     display: grid;
     place-items: center;

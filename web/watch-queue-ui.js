@@ -1180,6 +1180,15 @@ function mount(
         const top = node('div', row, undefined, 'queue-entry-top');
         node('span', top, '', 'queue-rank');
         const moves = node('div', top, undefined, 'queue-move-actions');
+        const nextBtn = pageAction(
+          moves,
+          'Play next',
+          'top',
+          () => playNext(entry.item, nextBtn),
+          false,
+          false,
+          'queue-action-next',
+        );
         const upBtn = pageAction(
           moves,
           'Move earlier',
@@ -1233,7 +1242,7 @@ function mount(
         );
         return {
           el: row,
-          refs: { upBtn, downBtn, removeBtn, artRefs, titleRefs, meta, playBtn, skipBtn },
+          refs: { nextBtn, upBtn, downBtn, removeBtn, artRefs, titleRefs, meta, playBtn, skipBtn },
         };
       },
       patch(entry) {
@@ -1246,6 +1255,9 @@ function mount(
         if (el.dataset.entryId !== id) el.dataset.entryId = id;
         if (el.dataset.stale !== String(rowStale)) el.dataset.stale = String(rowStale);
         el.classList.toggle('queue-entry-stale', rowStale);
+        // Move earlier already takes the second item straight to Next.
+        refs.nextBtn.hidden = !canEdit || i < 2;
+        setPageActionState(refs.nextBtn, refs.nextBtn.hidden, rowStale);
         setPageActionState(refs.upBtn, !canEdit || i === 0, rowStale);
         setPageActionState(refs.downBtn, !canEdit || item.rank === currentQueue.total - 1, rowStale);
         setPageActionState(refs.removeBtn, !canEdit, rowStale);
@@ -1797,6 +1809,18 @@ function mount(
     return { state, expectedRevision: queueRevision(state), role: undefined };
   }
 
+  async function playNext({ item, pageSnapshot }, trigger) {
+    const selection = queueSelection;
+    // The button disappears at the front. Keep keyboard navigation in the timeline.
+    if (trigger.matches(':focus-visible')) layout.focus({ preventScroll: true });
+    if (!(await moveItem(item.id, 0, pageSnapshot))) return;
+    // Let the browser settle scroll anchoring after the row moves before positioning feedback.
+    requestAnimationFrame(() => {
+      if (selection !== queueSelection || !isPageCurrent(getState()) || currentQueue.items[0]?.id !== item.id) return;
+      uburoomPopover.show(header, { text: 'Playing next · ' + item.title, state: 'success' });
+    });
+  }
+
   async function moveItem(entryId, targetRank, target) {
     const resolved = requirePageTarget(target, entryId);
     if (!resolved) {
@@ -1816,6 +1840,7 @@ function mount(
       throw err;
     }
     await fetchAfterCommand();
+    return true;
   }
 
   let undo;

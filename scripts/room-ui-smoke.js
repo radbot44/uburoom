@@ -1017,6 +1017,15 @@ async function main() {
         '[...document.querySelectorAll("#queue-panel button")].find(button=>button.textContent==="Load more upcoming").click()',
       );
       await until(count('#queue-upcoming-list .queue-entry') + '===110', 'Additional upcoming page');
+      await run(press('#queue-upcoming-list .queue-entry:last-child .queue-action-next'));
+      await until(
+        hasText('#queue-upcoming-list .queue-entry:first-child .queue-entry-title', 'Paged episode 109'),
+        'Play next moves a later page entry to the front',
+      );
+      assert.deepEqual(
+        app.watch.roomState.queue.list(largeRoom.roomId, { limit: 3 }).items.map(item => item.title),
+        ['Paged episode 109', 'Paged episode 0', 'Paged episode 1'],
+      );
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Suggested room chooser');
       const suggestion = await run(byId('room-name') + '.placeholder');
