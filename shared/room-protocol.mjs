@@ -717,6 +717,7 @@ const COMMANDS = Object.freeze({
   },
   'queue.clear': { scope: 'room', capability: 'editQueue', args: none },
   'queue.shuffle': { scope: 'room', capability: 'editQueue', args: none },
+  'queue.undoEdit': { scope: 'room', capability: 'editQueue', args: none },
   'queue.undoShuffle': { scope: 'room', capability: 'editQueue', args: none },
   'queue.history.clear': { scope: 'room', capability: 'editQueue', args: none },
 });

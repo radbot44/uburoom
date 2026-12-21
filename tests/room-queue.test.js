@@ -526,8 +526,10 @@ test('configured queues above 100 support bounded pages and moves beyond the old
   assert.equal(f.queue.list(room.id, { limit: 100 }).items.length, 100);
   assert.equal(f.queue.list(room.id, { offset: 100, limit: 100 }).items.length, 10);
   assert.equal(f.queue.list(room.id, { offset: 109, limit: 1 }).items[0].id, entries[0].id);
-  assert.equal(f.queue.firstPendingRank(room.id, entries[0].serverId, entries[0].mediaId), 109);
-  assert.equal(f.queue.firstPendingRank(room.id, 'other-server', entries[0].mediaId), null);
+  assert.deepEqual(f.queue.pendingRanks(room.id, entries[0].serverId, entries[0].mediaId), [109]);
+  assert.deepEqual(f.queue.pendingRanks(room.id, 'other-server', entries[0].mediaId), []);
+  await f.queue.add(room.id, f.creator, entries[0], { playNext: true });
+  assert.deepEqual(f.queue.pendingRanks(room.id, entries[0].serverId, entries[0].mediaId), [0, 110]);
   const liveRoom = { epoch: 'open' };
   const before = f.queue.pending(room.id).map(entry => entry.id);
   const shuffled = await f.queue.shuffle(room.id, f.creator, f.queue.summary(room.id).queueRevision, { liveRoom });

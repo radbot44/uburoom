@@ -602,7 +602,7 @@ module.exports = {
         target =
           oldPosition < (record ? 5 : 3) &&
           (record ? queue.lastHistory(id) : old?.previousId && { mediaId: old.previousId });
-      } else if (!removing) target = { mediaId: args.mediaId, serverId: args.serverId };
+      } else if (!removing) target = options.restoreCurrent || { mediaId: args.mediaId, serverId: args.serverId };
       if (uploadBlocked(target)) return { status: 'unavailable', message: 'This upload is not ready yet.' };
       // Transfer only after admission/target checks, inside the cleanup scope.
       preload = countdown && room.preload?.countdown === countdown.id ? room.preload : undefined;
@@ -648,6 +648,7 @@ module.exports = {
         return { status: 'unavailable', message: 'Room changed or command expired.' };
       if (record) {
         queue.assertRevision(queue.room(id), record.queueRevision);
+        if (options.restoreCurrent) queue.assertAllowed(queue.room(id), actor.userId, 'editQueue');
         const position = this.position(room);
         let saving;
         const startPosition =
@@ -740,7 +741,9 @@ module.exports = {
             actor,
             initialAdd,
             forcePlay,
-            preservePause: !!options.replacePeer && (room.manualPaused || (room.state.paused && !room.initialGate)),
+            preservePause:
+              !!options.restoreCurrent ||
+              (!!options.replacePeer && (room.manualPaused || (room.state.paused && !room.initialGate))),
           });
           adopted = !!prepared && !(removing && !advance);
           return true;

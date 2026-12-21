@@ -425,6 +425,45 @@ test('Undo shuffle restores the exact live order once and cannot overwrite a lat
   assert.equal(f.room.mediaVersion, version);
 });
 
+test('Undo restores cleared queue and history with original IDs, rejects stale edits and leaves playback alone', async t => {
+  const f = await roomFixture();
+  t.after(() => f.cleanup());
+  const queue = f.watch.roomState.queue;
+  const command = (action, args = {}) =>
+    f.hub.dispatch(f.actor, {
+      roomId: f.id,
+      action,
+      args: { expectedRevision: queue.summary(f.id).queueRevision, ...args },
+    });
+  const pending = () => queue.list(f.id).items;
+  const history = () => queue.history(f.id).items;
+  const item = pending()[0];
+  await queue.add(f.id, f.actor.userId, item);
+  await queue.add(f.id, f.actor.userId, item);
+  const before = pending();
+  const version = f.room.mediaVersion;
+  assert.equal((await command('queue.clear')).undoable, true);
+  assert.equal(pending().length, 0);
+  assert.equal((await command('queue.undoEdit')).status, 'applied');
+  assert.deepEqual(pending(), before);
+  assert.equal(f.room.mediaVersion, version);
+  assert.notEqual((await command('queue.undoEdit')).status, 'applied');
+  assert.equal((await command('queue.skipTo', { entryId: before[2].id })).status, 'applied');
+  const prior = history();
+  assert.ok(prior.length >= 2);
+  assert.equal((await command('queue.remove', { entryId: prior[1].id, role: 'history' })).undoable, true);
+  assert.equal((await command('queue.undoEdit')).status, 'applied');
+  assert.deepEqual(history(), prior);
+  assert.equal((await command('queue.history.clear')).undoable, true);
+  assert.equal(history().length, 0);
+  assert.equal((await command('queue.undoEdit')).status, 'applied');
+  assert.deepEqual(history(), prior);
+  await command('queue.history.clear');
+  await queue.add(f.id, f.actor.userId, item);
+  assert.notEqual((await command('queue.undoEdit')).status, 'applied');
+  assert.equal(history().length, 0);
+});
+
 test('undo restores only the removed upcoming occurrence at the original revision and rank', async t => {
   const f = await roomFixture();
   t.after(() => f.cleanup());
@@ -492,6 +531,15 @@ test('upcoming-role remove is rejected once the entry becomes current, while exp
   });
   assert.equal(currentRes.status, 'applied');
   assert.equal(f.watch.roomState.queue.current(f.id), null);
+  assert.equal(currentRes.undoable, true);
+  const undo = await f.hub.dispatch(f.actor, {
+    roomId: f.id,
+    action: 'queue.undoEdit',
+    args: { expectedRevision: currentRes.queueRevision },
+  });
+  assert.equal(undo.status, 'applied', undo.message);
+  assert.equal(f.watch.roomState.queue.current(f.id).mediaId, upcoming.mediaId);
+  assert.equal(f.room.manualPaused, true);
 });
 
 test('room listing bounds active-room concurrency, preserves order, and drops rooms changed mid-check', async t => {

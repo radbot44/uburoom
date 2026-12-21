@@ -61,6 +61,8 @@ export function shortcutHelp(
     if (!doc.getElementById('fullscreen')?.hidden) row('Fullscreen', 'F');
     if (pip && !doc.getElementById('pip')?.hidden) row('Picture in picture', 'P');
   }
+  if (doc === document && doc.getElementById('queue-content'))
+    row('Undo last queue edit', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + Z' : 'Ctrl + Z');
   row('Keyboard shortcuts', '?');
   row('Close dialog', 'Esc');
   dialogs.open(dialog);

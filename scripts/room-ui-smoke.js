@@ -524,6 +524,17 @@ async function main() {
         true,
         'Queue item reorder preserves <article class="queue-entry"> DOM identity',
       );
+      await until(hasText('[data-toast="queue-undo"] .watch-toast-title', 'Moved'), 'Undo offered for move');
+      await run('document.body.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true}))');
+      await until(
+        'document.querySelector("#queue-upcoming-list .queue-entry") === window.__reorderedQueueRow',
+        'Ctrl+Z restores original rank',
+      );
+      await run('window.__reorderedQueueBtn.click()');
+      await until(
+        'document.querySelectorAll("#queue-upcoming-list .queue-entry")[1] === window.__reorderedQueueRow',
+        'Repeat move',
+      );
       await run('document.querySelectorAll(".queue-action-remove")[1].click()');
       await until(
         count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-up-next', '1 up next'),
@@ -584,6 +595,15 @@ async function main() {
         '!' + isOpen('#queue-bulk-dialog') + ' && ' + count('#queue-upcoming-list .queue-entry') + '===2',
         'Bulk excludes Specials',
       );
+      await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+      await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Undo bulk removes only the added batch');
+      await run(press('.library-detail-actions [data-queue]'));
+      await until(isOpen('#queue-bulk-dialog'), 'Repeat bulk options');
+      await run(pressId('queue-bulk-submit'));
+      await until(
+        '!' + isOpen('#queue-bulk-dialog') + ' && ' + count('#queue-upcoming-list .queue-entry') + '===2',
+        'Restaging a batch after Undo',
+      );
       await run(press('.library-tile[data-item="110"] .library-open'));
       await until(hasText('.library-detail-actions [data-queue]', 'Add season'), 'Bulk season action');
       await run(press('.library-detail-actions [data-queue]'));
@@ -612,7 +632,7 @@ async function main() {
       const originalOrder = await run(queueOrder);
       const currentBeforeShuffle = queueOf(id).current.id;
       await run(pressId('queue-shuffle'));
-      await until(shown('[data-toast="queue-undo"] .watch-toast-action'), 'Shuffle offers Undo');
+      await until(hasText('[data-toast="queue-undo"] .watch-toast-title', 'Queue shuffled'), 'Shuffle offers Undo');
       assert.notEqual(await run(queueOrder), originalOrder);
       assert.equal(await run(upcomingIds), bulkIds);
       await run(press('[data-toast="queue-undo"] .watch-toast-action'));
@@ -639,6 +659,12 @@ async function main() {
       await until(isOpen('#room-confirm-dialog'), 'Bulk cleanup confirmation');
       await run(pressId('room-confirm-yes'));
       await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Bulk queue cleared');
+      await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+      await until(queueOrder + '===' + JSON.stringify(originalOrder), 'Undo clear restores original occurrences');
+      await run(pressId('queue-clear-queue'));
+      await until(isOpen('#room-confirm-dialog'), 'Repeat clear confirmation');
+      await run(pressId('room-confirm-yes'));
+      await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Bulk queue cleared again');
 
       guest = await openPage(browser, config.publicUrl + '/?demo=guest');
       await browser.until(guest, hasText('#identity', 'Demo guest') + ' && transport?.ready', 'Guest login');

@@ -9,7 +9,7 @@ const undos = new WeakMap();
  * @param {{epoch?: unknown}} room
  * @param {string} userId
  * @param {number} revision
- * @param {{item: {id: string}, rank: number} | {order: string[]}} data
+ * @param {{item: {id: string}, rank: number} | {order: string[]} | {edit: QueueEdit}} data
  */
 function rememberUndo(room, userId, revision, data) {
   const ttl = QUEUE_UNDO_MS + 3000;
@@ -33,18 +33,31 @@ export function rememberQueueRemoval(room, userId, item, rank, revision) {
   rememberUndo(room, userId, revision, { item, rank });
 }
 
+/** @typedef {{kind: 'queue'|'history', items: any[], index?: number} | {kind: 'bulk', ids: string[]} | {kind: 'current', item: any, position: number}} QueueEdit */
+/** @param {{epoch?: unknown}} room @param {string} userId @param {QueueEdit} edit @param {number} revision */
+export function rememberQueueEdit(room, userId, edit, revision) {
+  rememberUndo(room, userId, revision, { edit });
+}
+
+/** @param {{epoch?: unknown}} room @param {string} userId @param {number} revision
+ * @returns {QueueEdit | null}
+ */
+export function takeQueueEdit(room, userId, revision) {
+  return takeUndo(room, userId, revision, record => !!record.edit)?.edit || null;
+}
+
 /**
  * @param {{epoch?: unknown}} room
  * @param {string} userId
- * @param {string | null} entryId null for a shuffle
  * @param {number} revision
+ * @param {(record: any) => boolean} matches
  */
-function takeUndo(room, userId, entryId, revision) {
+function takeUndo(room, userId, revision, matches) {
   const record = undos.get(room);
   if (
     !record ||
     record.userId !== userId ||
-    (entryId === null ? !record.order : record.item?.id !== entryId) ||
+    !matches(record) ||
     record.revision !== revision ||
     record.epoch !== room.epoch ||
     Date.now() >= record.expires
@@ -57,7 +70,7 @@ function takeUndo(room, userId, entryId, revision) {
 
 /** @param {{epoch?: unknown}} room @param {string} userId @param {string} entryId @param {number} revision */
 export function takeQueueRemoval(room, userId, entryId, revision) {
-  return typeof entryId === 'string' ? takeUndo(room, userId, entryId, revision) : null;
+  return typeof entryId === 'string' ? takeUndo(room, userId, revision, record => record.item?.id === entryId) : null;
 }
 
 /** Shuffle upcoming occurrences in place. Keep only their previous IDs for Undo.
@@ -87,7 +100,7 @@ export function rememberQueueShuffle(room, userId, order, revision) {
  * @returns {T[] | null}
  */
 export function takeQueueShuffle(room, userId, items, revision) {
-  const order = /** @type {string[] | undefined} */ (takeUndo(room, userId, null, revision)?.order);
+  const order = /** @type {string[] | undefined} */ (takeUndo(room, userId, revision, record => !!record.order)?.order);
   if (!order || order.length !== items.length) return null;
   const byId = new Map(items.map(item => [item.id, item]));
   if (!order.every(id => byId.has(id))) return null;

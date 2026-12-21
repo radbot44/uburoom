@@ -354,7 +354,7 @@ function mount(
           unfinished: false,
           includeSpecials: false,
         });
-        if (trigger) {
+        if (trigger && !result?.undoOffered) {
           uburoomPopover.show(trigger, {
             text:
               'Videos added to queue' + (Number.isInteger(result?.addedCount) ? ': ' + result.addedCount : '') + '.',
@@ -393,7 +393,7 @@ function mount(
           includeSpecials: bulkSpecials.checked,
         });
         bulkDialog.close('added');
-        if (trigger) {
+        if (trigger && !result?.undoOffered) {
           uburoomPopover.show(trigger, {
             text:
               'Episodes added to queue' + (Number.isInteger(result?.addedCount) ? ': ' + result.addedCount : '') + '.',
@@ -1274,7 +1274,7 @@ function mount(
           moves,
           'Move earlier',
           'up',
-          () => moveItem(entry.item.item.id, entry.item.item.rank - 1, entry.item.pageSnapshot),
+          () => moveItem(entry.item.item, entry.item.item.rank - 1, entry.item.pageSnapshot),
           false,
           false,
           'queue-action-up',
@@ -1283,7 +1283,7 @@ function mount(
           moves,
           'Move later',
           'down',
-          () => moveItem(entry.item.item.id, entry.item.item.rank + 1, entry.item.pageSnapshot),
+          () => moveItem(entry.item.item, entry.item.item.rank + 1, entry.item.pageSnapshot),
           false,
           false,
           'queue-action-down',
@@ -1455,7 +1455,7 @@ function mount(
           if ((await confirm('Clear all playback history for this room?')) && getState()?.id === roomId) {
             busy = true;
             try {
-              await clearHistory();
+              await clearQueue(true);
             } catch (error) {
               uburoomPopover.show(clear, { text: error.message, state: 'error' });
             } finally {
@@ -1807,17 +1807,30 @@ function mount(
       roomId,
       args: { action: 'add', item, expectedRevision: rev, ...(playNext ? { playNext } : {}) },
     });
-    if (playNext && res?.added?.id) {
-      offerUndo('Playing next · ' + item.title, state, selection, res.queueRevision, {
-        action: 'remove',
-        entryId: res.added.id,
-        role: 'upcoming',
-      });
-    } else if (trigger) {
+    const offered = offerAddition(state, selection, res, (playNext ? 'Playing next · ' : 'Added · ') + item.title);
+    if (!offered && trigger) {
       uburoomPopover.show(trigger, { text: 'Added ' + (item.title || 'item') + ' to queue.', state: 'success' });
     }
     await fetchAfterCommand();
     return res;
+  }
+
+  // Hosts may submit a file or a provider-specific batch outside the shared Media browser.
+  function trackAddition() {
+    const state = getState();
+    const selection = queueSelection;
+    return (result, title) => state?.id && offerAddition(state, selection, result, title);
+  }
+
+  function offerAddition(state, selection, result, title) {
+    if (result?.undoable) return offerUndo(title, state, selection, result.queueRevision, { action: 'undoEdit' });
+    const entry = result?.added;
+    if (!entry?.id || entry.state === 'current' || getState()?.queueSummary?.current?.id === entry.id) return false;
+    return offerUndo(title, state, selection, result.queueRevision, {
+      action: 'remove',
+      entryId: entry.id,
+      role: 'upcoming',
+    });
   }
 
   async function playNow(item) {
@@ -1841,13 +1854,15 @@ function mount(
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
     const expectedRevision = queueRevision(state);
+    const added = action === 'bulk' && trackAddition();
     const result = await sendCommand(
       'room.queue.command',
       { roomId: state.id, args: { action, ...args, expectedRevision } },
       ['bulk', 'playEntry', 'skipTo', 'remove'].includes(action) ? { timeoutMs: 35000 } : {},
     );
+    const undoOffered = added && result?.undoable && added(result, 'Added ' + result.addedCount + ' to queue');
     await fetchAfterCommand();
-    return result;
+    return undoOffered ? { ...result, undoOffered } : result;
   }
 
   function isPageCurrent(state) {
@@ -1886,20 +1901,14 @@ function mount(
   }
 
   async function playNext({ item, pageSnapshot }, trigger) {
-    const selection = queueSelection;
-    const state = getState();
     // The button disappears at the front. Keep keyboard navigation in the timeline.
     if (trigger?.matches(':focus-visible')) layout.focus({ preventScroll: true });
-    const result = await moveItem(item.id, 0, pageSnapshot);
-    if (!result) return;
-    offerUndo('Playing next · ' + item.title, state, selection, result.queueRevision, {
-      action: 'move',
-      entryId: item.id,
-      targetRank: item.rank,
-    });
+    return moveItem(item, 0, pageSnapshot, 'Playing next');
   }
 
-  async function moveItem(entryId, targetRank, target) {
+  async function moveItem(item, targetRank, target, label = 'Moved') {
+    const { id: entryId, rank } = item;
+    const selection = queueSelection;
     const resolved = requirePageTarget(target, entryId);
     if (!resolved) {
       void fetchData(true);
@@ -1910,6 +1919,12 @@ function mount(
         roomId: resolved.state.id,
         args: { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
       });
+      if (result)
+        offerUndo(label + ' · ' + item.title, resolved.state, selection, result.queueRevision, {
+          action: 'move',
+          entryId,
+          targetRank: rank,
+        });
       await fetchAfterCommand();
       return result;
     } catch (err) {
@@ -1930,6 +1945,26 @@ function mount(
   }
 
   let undo;
+  doc.addEventListener('keydown', event => {
+    if (
+      !undo ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      event.altKey ||
+      event.shiftKey ||
+      event.ctrlKey === event.metaKey ||
+      event.key?.toLowerCase() !== 'z' ||
+      event.target.isContentEditable ||
+      event.target.closest?.('input, textarea, select, [role="textbox"], [role="menu"]') ||
+      doc.querySelector('dialog[open], :popover-open') ||
+      performance.now() >= undo.expires
+    )
+      return;
+    event.preventDefault();
+    void undoQueueAction(undo);
+  });
+
   function dismissUndo() {
     undo = undefined;
     toasts.dismiss('queue-undo');
@@ -1964,7 +1999,8 @@ function mount(
       void fetchData(true);
       return;
     }
-    const item = resolved.role === 'upcoming' && currentQueue.items.find(entry => entry.id === entryId);
+    const history = resolved.role === 'history';
+    const item = (history ? currentHistory : currentQueue).items.find(entry => entry.id === entryId);
     const selection = queueSelection;
     const result = await sendCommand('room.queue.command', {
       roomId: resolved.state.id,
@@ -1975,13 +2011,16 @@ function mount(
         ...(resolved.role ? { role: resolved.role } : {}),
       },
     });
-    await fetchAfterCommand();
     if (item && result?.undoable) {
-      offerUndo('Removed ' + item.title, resolved.state, selection, result.queueRevision, {
-        action: 'undoRemove',
-        entryId,
-      });
+      offerUndo(
+        'Removed ' + item.title,
+        resolved.state,
+        selection,
+        result.queueRevision,
+        history ? { action: 'undoEdit' } : { action: 'undoRemove', entryId },
+      );
     }
+    await fetchAfterCommand();
   }
 
   function offerUndo(title, original, selection, revision, args) {
@@ -2013,6 +2052,7 @@ function mount(
         if (undo === saved) undo = undefined;
       },
     });
+    return true;
   }
 
   async function removeCurrent(target, entryId) {
@@ -2022,24 +2062,34 @@ function mount(
     // The server can then reject a concurrent transition instead of removing a history item.
     const expectedRevision = state.queueSummary.queueRevision;
     if (!Number.isInteger(expectedRevision)) throw new Error('Wait for the queue to refresh before removing.');
-    await sendCommand(
+    const selection = queueSelection;
+    const result = await sendCommand(
       'room.queue.command',
-      { roomId: state.id, args: { action: 'remove', entryId, advance: false, expectedRevision } },
+      { roomId: state.id, args: { action: 'remove', entryId, role: 'current', advance: false, expectedRevision } },
       { timeoutMs: 35000 },
     );
+    // Unloading changes the playback epoch. Only arm Undo on the new, empty stage.
+    const after = getState();
+    if (result?.undoable && after?.id === state.id && !after.mediaId && !after.queueSummary?.current)
+      offerUndo('Removed current video', after, selection, result.queueRevision, { action: 'undoEdit' });
     await fetchAfterCommand();
   }
 
-  async function clearQueue() {
+  async function clearQueue(history = false) {
     const state = getState();
     if (!state?.id || !isPageCurrent(state)) {
       void fetchData(true);
       return;
     }
-    await sendCommand('room.queue.command', {
+    const selection = queueSelection;
+    const result = await sendCommand(history ? 'room.history.command' : 'room.queue.command', {
       roomId: state.id,
       args: { action: 'clear', expectedRevision: lastFetchedRevision },
     });
+    if (result?.undoable)
+      offerUndo(history ? 'History cleared' : 'Queue cleared', state, selection, result.queueRevision, {
+        action: 'undoEdit',
+      });
     await fetchAfterCommand();
   }
 
@@ -2087,22 +2137,11 @@ function mount(
     await fetchAfterCommand();
   }
 
-  async function clearHistory() {
-    const state = getState();
-    if (!state?.id || !isPageCurrent(state)) {
-      void fetchData(true);
-      return;
-    }
-    await sendCommand('room.history.command', {
-      roomId: state.id,
-      args: { action: 'clear', expectedRevision: lastFetchedRevision },
-    });
-    await fetchAfterCommand();
-  }
-
   // Suggestions go through the room's command engine like every other playback change.
   async function suggestionCommand(action, suggestionId, extra = {}) {
+    const added = action === 'accept' && trackAddition();
     const result = await execute({ action: 'queue.suggestion.' + action, args: { suggestionId, ...extra } });
+    if (added) added(result, 'Added suggestion to queue');
     if (action === 'accept' || action === 'playNow') await fetchData(true);
     return result;
   }
@@ -2381,6 +2420,7 @@ function mount(
     upcomingPage,
     showQueueEntry,
     moveQueueEntryNext,
+    trackAddition,
     add,
     playNow,
     bulk,

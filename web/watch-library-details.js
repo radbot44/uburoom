@@ -44,9 +44,7 @@ export function libraryDetails(ui) {
     let promoteConfirm = null;
     if (playable(item)) {
       if (can.queue) {
-        const position = node('button', meta, '', 'library-queue-position');
-        position.type = 'button';
-        position.hidden = true;
+        node('span', meta, '', 'library-queue-positions').hidden = true;
       }
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);

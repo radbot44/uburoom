@@ -1122,8 +1122,10 @@ async function main(name) {
     await evaluate(activity, act.openDrawer() + ';document.querySelector(\'[data-item="2"] .library-title\').click()');
     await until(
       activity,
-      'document.querySelector(".library-resume:not([hidden])")?.textContent==="Resume at 0:17"',
-      'Open details show this room’s progress',
+      'document.querySelector(".library-play-now.library-now-playing")?.textContent==="Now playing" && ' +
+        'document.querySelector(".library-resume[hidden]")?.textContent==="Resume at 0:17" && ' +
+        '!!document.querySelector(".library-detail-art .library-progress-fill")',
+      'Now playing shows progress without a competing Resume action',
     );
     await evaluate(activity, 'window.mediaBeforeLeave=document.querySelector(".library-summary");');
     await evaluate(activity, 'document.getElementById("close-room").click()');
@@ -1131,7 +1133,8 @@ async function main(name) {
     assert.equal(
       await evaluate(
         activity,
-        'window.mediaBeforeLeave===document.querySelector(".library-summary") && document.querySelector(".library-resume").hidden',
+        'window.mediaBeforeLeave===document.querySelector(".library-summary") && document.querySelector(".library-resume").hidden && ' +
+          '!document.querySelector(".library-detail-art .library-progress, .library-now-playing")',
       ),
       true,
       'Leaving preserves the open details and removes this room’s resume point',

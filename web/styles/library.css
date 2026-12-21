@@ -804,6 +804,14 @@
     margin: var(--space-4) 0 0;
     overflow-wrap: anywhere;
   }
+  .library-queue-positions:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 var(--space-4);
+    max-width: 100%;
+    vertical-align: middle;
+  }
   .library-queue-position {
     background: transparent;
     padding: 0 var(--space-4);
@@ -817,10 +825,14 @@
     text-underline-offset: 3px;
     text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
   }
+  .library-queue-position:not(:only-child) {
+    min-width: var(--watch-control-height);
+    margin-block: 0;
+  }
   .library-queue-position:hover {
     text-decoration-color: currentColor;
   }
-  .library-meta > span:not(:empty):has(+ .library-queue-position:not([hidden]))::after {
+  .library-meta > span:not(:empty):has(+ .library-queue-positions:not([hidden]))::after {
     content: ' ·';
   }
   .library-extras {
@@ -997,6 +1009,9 @@
   .library-row-actions .library-suggest:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
+  }
+  .library-tile:has(.library-now-playing) .library-title {
+    color: var(--accent-text);
   }
   .library-tile.episode {
     grid-template-columns: 140px minmax(0, 1fr) auto;

@@ -14,7 +14,12 @@ const { mediaIdentity } = require('../../shared/room-protocol.mjs');
 const RoomPolicy = require('../room-policy');
 const { clearPlaybackEnd } = require('../playback-end');
 const { uploadBlocked } = require('../room-queue');
-const { rememberQueueRemoval, takeQueueRemoval } = require('../../shared/queue-rules.mjs');
+const {
+  rememberQueueRemoval,
+  takeQueueRemoval,
+  rememberQueueEdit,
+  takeQueueEdit,
+} = require('../../shared/queue-rules.mjs');
 
 function textField(value, max, label, required = false) {
   if (value === undefined || value === null || value === '') {
@@ -356,6 +361,7 @@ module.exports = {
         if (args.advance && !this.nextCandidate(id))
           throw Object.assign(new Error('No next video is available'), { status: 409 });
         if (activeRoom) {
+          const position = this.position(room);
           const outcome = await this.changeQueueMedia(room, command, actor, ticket, { transition: transitionToken });
           if (outcome?.status === 'applied') {
             await this.inRoom(
@@ -369,6 +375,16 @@ module.exports = {
               },
               undefined,
             );
+          }
+          if (
+            outcome?.status === 'applied' &&
+            !args.advance &&
+            !removedEntry.uploadState &&
+            !room.media &&
+            queue.room(id).queueRevision === revision + 1
+          ) {
+            rememberQueueEdit(room, actor.userId, { kind: 'current', item: removedEntry, position }, revision + 1);
+            return { ...outcome, undoable: true, queueRevision: revision + 1 };
           }
           return outcome;
         }
@@ -512,7 +528,7 @@ module.exports = {
           { expectedRevision: revision, unfinished: args.unfinished },
         );
         if (activeRoom && !room.media && wasEmptyQueue && value.addedCount) {
-          return this.changeQueueMedia(
+          const started = await this.changeQueueMedia(
             room,
             { action: 'queue.playEntry', args: { entryId: queue.pending(id)[0].id } },
             actor,
@@ -523,12 +539,28 @@ module.exports = {
               transition: transitionToken,
             },
           );
+          if (started?.status !== 'applied' || started.queueRevision !== value.queueRevision + 1) return started;
+          value = { ...started, added: value.added.slice(1), addedCount: value.addedCount };
+        }
+        if (activeRoom && value.added.length) {
+          rememberQueueEdit(
+            activeRoom,
+            actor.userId,
+            { kind: 'bulk', ids: value.added.map(entry => entry.id) },
+            value.queueRevision,
+          );
+          value.undoable = true;
         }
       } else if (action === 'queue.move')
         value = await queue.move(id, actor.userId, args.entryId, args.targetRank, revision);
       else if (action === 'queue.remove') {
         const removedEntry = queue.pending(id).find(entry => entry.id === args.entryId);
+        const history = activeRoom && args.role === 'history' ? queue.historyForUndo(id, args.entryId) : [];
         value = await queue.remove(id, actor.userId, args.entryId, revision);
+        if (activeRoom && history.length) {
+          rememberQueueEdit(activeRoom, actor.userId, { kind: 'history', items: history }, value.queueRevision);
+          value = { ...value, undoable: true };
+        }
         if (removedEntry) {
           if (activeRoom && !removedEntry.uploadState && args.role === 'upcoming') {
             rememberQueueRemoval(activeRoom, actor.userId, removedEntry, removedEntry.rank, value.queueRevision);
@@ -542,8 +574,13 @@ module.exports = {
         value = await queue.restoreRemoved(id, actor.userId, saved.item, revision);
         journalEvents.push({ kind: 'queue.add', actor, data: { media: describeQueueEntry(saved.item) } });
       } else if (action === 'queue.clear') {
-        const clearedCount = queue.pending(id).length;
+        const items = queue.pending(id);
+        const clearedCount = items.length;
         value = await queue.clear(id, actor.userId, revision);
+        if (activeRoom && clearedCount && !items.some(item => item.uploadState)) {
+          rememberQueueEdit(activeRoom, actor.userId, { kind: 'queue', items }, value.queueRevision);
+          value = { ...value, undoable: true };
+        }
         if (clearedCount > 0) {
           journalEvents.push({ kind: 'queue.remove', actor, data: { cleared: true, count: clearedCount } });
         }
@@ -553,8 +590,33 @@ module.exports = {
           liveRoom: activeRoom,
           undo,
         });
-      } else if (action === 'queue.history.clear') value = await queue.historyClear(id, actor.userId);
-      else if (action === 'queue.history.replay' || action === 'queue.history.goBack') {
+      } else if (action === 'queue.history.clear') {
+        const items = activeRoom ? queue.historyForUndo(id) : [];
+        value = await queue.historyClear(id, actor.userId);
+        if (activeRoom && items.length) {
+          rememberQueueEdit(activeRoom, actor.userId, { kind: 'history', items }, value.queueRevision);
+          value = { ...value, undoable: true };
+        }
+      } else if (action === 'queue.undoEdit') {
+        const edit = activeRoom && takeQueueEdit(activeRoom, actor.userId, args.expectedRevision);
+        if (!edit) throw Object.assign(new Error('This edit can no longer be undone.'), { status: 409 });
+        if (edit.kind === 'current') {
+          queue.assertAllowed(queue.room(id), actor.userId, 'chooseMedia');
+          if (room.media || queue.current(id))
+            throw Object.assign(new Error('Current video changed.'), { status: 409 });
+          return this.changeQueueMedia(
+            room,
+            {
+              action: 'media.load',
+              args: { mediaId: edit.item.mediaId, serverId: edit.item.serverId, position: edit.position },
+            },
+            actor,
+            ticket,
+            { transition: transitionToken, restoreCurrent: edit.item },
+          );
+        }
+        value = await queue.undoEdit(id, actor.userId, edit, revision);
+      } else if (action === 'queue.history.replay' || action === 'queue.history.goBack') {
         if (activeRoom) {
           return this.changeQueueMedia(room, command, actor, ticket, { transition: transitionToken });
         }

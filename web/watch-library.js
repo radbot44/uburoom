@@ -666,13 +666,39 @@ function mount(
     positionIndex = -1,
     positionPending = false,
     positionFailed = false;
-  function setQueuePosition(label, item, index) {
-    positionIndex = index;
-    const queued = index >= 0;
-    const text = queued ? '#' + (index + 1) + ' in queue' : '';
-    if (label.textContent !== text) label.textContent = text;
+  function setQueuePosition(label, item, indices = []) {
+    positionIndex = indices[0] ?? -1;
+    const queued = indices.length > 0;
     label.hidden = !queued;
-    label.title = queued ? 'Show ' + identity(item) + ' in queue' : '';
+    // Reuse the buttons so reorders and background page reads preserve keyboard focus.
+    const page = positionPage;
+    const visible = indices.slice(0, 100);
+    const links = label.querySelectorAll('.library-queue-position');
+    for (let i = visible.length; i < links.length; i++) {
+      links[i].previousElementSibling?.remove();
+      links[i].remove();
+    }
+    visible.forEach((index, i) => {
+      if (i) {
+        const separator = links[i]?.previousElementSibling || node('span', label);
+        const connector = i === visible.length - 1 ? 'and' : '·';
+        if (separator.textContent !== connector) separator.textContent = connector;
+      }
+      const link = links[i] || button(label, '', null, 'library-queue-position');
+      const text =
+        '#' + (index + 1) + (i === visible.length - 1 ? (indices.length > 100 ? ' … in queue' : ' in queue') : '');
+      if (link.textContent !== text) link.textContent = text;
+      link.title = 'Show ' + identity(item) + ' at #' + (index + 1) + ' in queue';
+      link.setAttribute('aria-label', link.title);
+      link.onclick = async () => {
+        if (label !== positionLabel || page !== getQueuePage()) return;
+        try {
+          await showQueueEntry(page, index);
+        } catch (error) {
+          uburoomPopover.show(link, { text: error.message, state: 'error' });
+        }
+      };
+    });
     const add = overview.querySelector('.library-detail-actions .library-queue-add');
     if (add) {
       add.querySelector('span').textContent = queued ? 'Add again' : 'Add to queue';
@@ -683,7 +709,7 @@ function mount(
     if (next) syncQueueButton(next);
   }
   function refreshQueuePosition() {
-    const label = overview.querySelector('.library-queue-position');
+    const label = overview.querySelector('.library-queue-positions');
     if (!label) {
       positionLabel = positionPage = undefined;
       positionIndex = -1;
@@ -697,23 +723,18 @@ function mount(
     const item = screen?.detail;
     positionPending = false;
     positionFailed = false;
-    if (!item || !page || page.mystery) return setQueuePosition(label, item, -1);
-    label.onclick = async () => {
-      if (label !== positionLabel || page !== getQueuePage() || positionIndex < 0) return;
-      try {
-        await showQueueEntry(page, positionIndex);
-      } catch (error) {
-        uburoomPopover.show(label, { text: error.message, state: 'error' });
-      }
-    };
+    if (!item || !page || page.mystery) return setQueuePosition(label, item);
     const serverId = item.serverId || (item.id === 'demo' ? 'local-demo' : screen.server);
     const mediaId = itemMediaKey(item);
-    if (!serverId || !mediaId) return setQueuePosition(label, item, -1);
-    const index = page.items.findIndex(entry => entry.serverId === serverId && entry.mediaId === mediaId);
-    positionPending = index < 0 && !!lookupQueueRank && page.items.length < page.total && !!getPlayer?.()?.id;
-    setQueuePosition(label, item, index);
-    if (positionPending) {
-      // A large lineup can extend beyond the loaded rows. Request only this title's rank.
+    if (!serverId || !mediaId) return setQueuePosition(label, item);
+    const indices = page.items.flatMap((entry, index) =>
+      entry.serverId === serverId && entry.mediaId === mediaId ? [index] : [],
+    );
+    const partial = !!lookupQueueRank && page.items.length < page.total && !!getPlayer?.()?.id;
+    positionPending = partial && !indices.length;
+    setQueuePosition(label, item, indices);
+    if (partial) {
+      // Ask only for matching ranks, even if the first copy is already visible.
       return lookupQueueRank(getPlayer().id, { serverId, mediaId })
         .then(result => {
           if (label !== positionLabel || page !== getQueuePage()) return;
@@ -721,14 +742,17 @@ function mount(
           positionPending = false;
           // A closed room's lineup includes its saved current video before the pending ranks.
           const offset = page.items[0]?.current ? 1 : 0;
-          setQueuePosition(label, item, Number.isInteger(result.rank) ? result.rank + offset : -1);
+          const ranks = result.ranks ?? (Number.isInteger(result.rank) ? [result.rank] : []);
+          const matches = ranks.map(rank => rank + offset);
+          if (offset && indices[0] === 0) matches.unshift(0);
+          setQueuePosition(label, item, matches);
         })
         .catch(() => {
           if (label !== positionLabel || page !== getQueuePage()) return;
           // Retry on Play next rather than risk appending a second copy after a failed lookup.
           positionPending = false;
-          positionFailed = true;
-          setQueuePosition(label, item, -1);
+          positionFailed = !indices.length;
+          setQueuePosition(label, item, indices);
         });
     }
   }
@@ -739,6 +763,7 @@ function mount(
     for (const b of root.querySelectorAll('[data-queue-item]')) syncQueueButton(b, player);
     for (const b of root.querySelectorAll('[data-suggest]')) syncSuggestButton(b);
     for (const b of root.querySelectorAll('[data-play]')) syncStaging(b);
+    for (const b of overview.querySelectorAll('[data-action="resume"]')) patchResume(b, resumeItems.get(b));
   }
   function setBusy(value) {
     busy = value;
@@ -796,7 +821,15 @@ function mount(
       String(seconds % 60).padStart(2, '0')
     );
   }
+  function isNowPlaying(item, player = getPlayer?.()) {
+    if (offline || !player?.id || player.staging || !player.mediaId) return false;
+    const server = item.serverId || (item.id === 'demo' ? 'local-demo' : screen?.server);
+    const source = player.mediaServerId || player.queueSummary?.current?.serverId;
+    return !!server && server === source && itemMediaKey(item) === itemMediaKey(player);
+  }
+
   async function play(item, options = {}) {
+    if (isNowPlaying(item)) return close();
     if (item.available === false || busy || playing || !catalog) return;
     if (offline) {
       if (hasDownload(item) && playOffline) await playOffline(item);
@@ -846,13 +879,20 @@ function mount(
   // Staging a closed room, Play puts the video first in its lineup instead; playback waits for the room to open.
   function syncStaging(b) {
     if (offline || b.dataset.action !== 'play') return;
-    const staging = !!getPlayer?.()?.staging;
-    const label = staging ? 'Stage ' + b.dataset.identity + ' first' : 'Play ' + b.dataset.identity;
+    const player = getPlayer?.();
+    const staging = !!player?.staging;
+    const current = isNowPlaying({ id: b.dataset.play, serverId: b.dataset.serverId }, player);
+    const label = current
+      ? 'Now playing · Back to player'
+      : staging
+        ? 'Stage ' + b.dataset.identity + ' first'
+        : 'Play ' + b.dataset.identity;
+    b.classList.toggle('library-now-playing', current);
     if (b.getAttribute('aria-label') === label) return;
     b.setAttribute('aria-label', label);
     b.title = label;
     const text = b.dataset.large === 'true' ? b.querySelector(':scope > span:last-child') : undefined;
-    if (text) text.textContent = staging ? 'Stage first' : 'Play now';
+    if (text) text.textContent = current ? 'Now playing' : staging ? 'Stage first' : 'Play now';
   }
   // Schedule a watch night around this movie or episode, seeding its lineup.
   function scheduleButton(parent, item) {
@@ -933,7 +973,7 @@ function mount(
   }
   function patchResume(b, item) {
     const position = progressFor(item);
-    b.hidden = position === 0;
+    b.hidden = position === 0 || isNowPlaying(item);
     const label = 'Resume at ' + formatTimestamp(position);
     if (b.getAttribute('aria-label') !== label) {
       b.setAttribute('aria-label', label);
@@ -979,7 +1019,7 @@ function mount(
         delete b.dataset.pending;
         syncQueueButton(b);
         if (keyboard && b.isConnected && (doc.activeElement === doc.body || doc.activeElement === b)) {
-          (b.hidden ? positionLabel : b)?.focus({ preventScroll: true });
+          (b.hidden ? positionLabel?.firstElementChild : b)?.focus({ preventScroll: true });
         }
       }
     });

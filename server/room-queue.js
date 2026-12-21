@@ -710,6 +710,78 @@ class RoomQueue {
     return [...changed];
   }
 
+  // Keep the original row order for skipped episodes with identical history timestamps.
+  historyForUndo(roomId, entryId = undefined) {
+    this.healthy();
+    const query = "SELECT rowid AS sequence, * FROM watch_queue_entries WHERE roomId=? AND state='history'";
+    return entryId
+      ? this.db.prepare(query + ' AND id=?').all(roomId, entryId)
+      : this.db.prepare(query + ' ORDER BY rowid').all(roomId);
+  }
+
+  /** @param {string} roomId @param {string} userId @param {Exclude<import('../shared/queue-rules.mjs').QueueEdit, {kind:'current'}>} edit @param {number} expectedRevision */
+  async undoEdit(roomId, userId, edit, expectedRevision) {
+    this.healthy();
+    const room = this.room(roomId);
+    this.assertAllowed(room, userId, 'editQueue');
+    this.assertRevision(room, expectedRevision);
+    const repo = repositories(this.db).queue;
+    const at = this.now();
+    this.registry.transaction(() => {
+      if (edit.kind === 'bulk') {
+        const tail = this.pending(roomId).slice(-edit.ids.length);
+        if (tail.length !== edit.ids.length || tail.some((entry, i) => entry.id !== edit.ids[i]))
+          throw error('The queue changed.', 409);
+        for (const entry of tail) repo.deleteQueueEntriesById(entry.id);
+      } else {
+        const history = edit.kind === 'history';
+        const state = history ? 'history' : 'pending';
+        const count = history ? repo.countHistory(roomId, false).count : repo.countPending(roomId).count;
+        if ((!history && count) || count + edit.items.length > (history ? this.maxHistory : this.maxPending))
+          throw error('The queue changed.', 409);
+        // Another room may have reused a deleted rowid. In that case append in original order.
+        const restore = this.db.prepare(`INSERT INTO watch_queue_entries
+          (rowid,id,roomId,state,rank,serverId,mediaId,type,title,parentTitle,grandparentTitle,thumb,duration,
+           position,outcome,provenance,createdAt,startedAt,endedAt,updatedAt,revealedAt,uploadState,uploadProgress)
+          VALUES(CASE WHEN NOT EXISTS(SELECT 1 FROM watch_queue_entries WHERE rowid=?) THEN ? END,
+            ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        for (const item of edit.items) {
+          if (item.roomId !== roomId || item.state !== state) throw error('Invalid queue entry.', 409);
+          const sequence = edit.items.length === 1 ? (item.sequence ?? null) : null;
+          restore.run(
+            sequence,
+            sequence,
+            item.id,
+            roomId,
+            state,
+            item.rank,
+            item.serverId,
+            item.mediaId,
+            item.type,
+            item.title,
+            item.parentTitle,
+            item.grandparentTitle,
+            item.thumb,
+            item.duration,
+            item.position,
+            item.outcome,
+            item.provenance,
+            item.createdAt,
+            item.startedAt,
+            item.endedAt,
+            item.updatedAt,
+            item.revealedAt,
+            item.uploadState ?? null,
+            item.uploadProgress ?? null,
+          );
+        }
+      }
+      this.bumpQueueRevision(roomId, at);
+    });
+    await this.store.commit();
+    return { queueRevision: expectedRevision + 1 };
+  }
+
   async clear(roomId, userId, expectedRevision) {
     this.healthy();
     const room = this.room(roomId);
@@ -1180,9 +1252,9 @@ class RoomQueue {
     );
   }
 
-  firstPendingRank(roomId, serverId, mediaId) {
+  pendingRanks(roomId, serverId, mediaId) {
     this.healthy();
-    return repositories(this.db).queue.firstPendingRank(roomId, serverId, mediaId);
+    return repositories(this.db).queue.pendingRanks(roomId, serverId, mediaId);
   }
 
   list(roomId, { offset = 0, limit = 50 } = {}) {
