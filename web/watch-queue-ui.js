@@ -1728,16 +1728,23 @@ function mount(
 
   // A queue or history command is answered only after the server has pushed the room's new state
   // to this tab, so a command needs no resync of its own; only a conflict (409) asks for one.
-  async function add(item, trigger) {
+  async function add(item, trigger, { playNext = false } = {}) {
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
+    const selection = queueSelection;
     const roomId = state.id;
     const rev = queueRevision(state);
     const res = await sendCommand('room.queue.command', {
       roomId,
-      args: { action: 'add', item, expectedRevision: rev },
+      args: { action: 'add', item, expectedRevision: rev, ...(playNext ? { playNext } : {}) },
     });
-    if (trigger) {
+    if (playNext && res?.added?.id) {
+      offerUndo('Playing next · ' + item.title, state, selection, res.queueRevision, {
+        action: 'remove',
+        entryId: res.added.id,
+        role: 'upcoming',
+      });
+    } else if (trigger) {
       uburoomPopover.show(trigger, { text: 'Added ' + (item.title || 'item') + ' to queue.', state: 'success' });
     }
     await fetchAfterCommand();
@@ -1811,13 +1818,15 @@ function mount(
 
   async function playNext({ item, pageSnapshot }, trigger) {
     const selection = queueSelection;
+    const state = getState();
     // The button disappears at the front. Keep keyboard navigation in the timeline.
     if (trigger.matches(':focus-visible')) layout.focus({ preventScroll: true });
-    if (!(await moveItem(item.id, 0, pageSnapshot))) return;
-    // Let the browser settle scroll anchoring after the row moves before positioning feedback.
-    requestAnimationFrame(() => {
-      if (selection !== queueSelection || !isPageCurrent(getState()) || currentQueue.items[0]?.id !== item.id) return;
-      uburoomPopover.show(header, { text: 'Playing next · ' + item.title, state: 'success' });
+    const result = await moveItem(item.id, 0, pageSnapshot);
+    if (!result) return;
+    offerUndo('Playing next · ' + item.title, state, selection, result.queueRevision, {
+      action: 'move',
+      entryId: item.id,
+      targetRank: item.rank,
     });
   }
 
@@ -1828,10 +1837,12 @@ function mount(
       return;
     }
     try {
-      await sendCommand('room.queue.command', {
+      const result = await sendCommand('room.queue.command', {
         roomId: resolved.state.id,
         args: { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
       });
+      await fetchAfterCommand();
+      return result;
     } catch (err) {
       if (err?.status === 409 || /queue changed/i.test(err?.message || '')) {
         await changed();
@@ -1839,8 +1850,6 @@ function mount(
       }
       throw err;
     }
-    await fetchAfterCommand();
-    return true;
   }
 
   let undo;
@@ -1848,7 +1857,7 @@ function mount(
     undo = undefined;
     toasts.dismiss('queue-undo');
   }
-  async function undoRemoval(saved) {
+  async function undoQueueAction(saved) {
     if (undo !== saved) return;
     const state = getState();
     dismissUndo();
@@ -1865,7 +1874,7 @@ function mount(
     try {
       await sendCommand('room.queue.command', {
         roomId: saved.roomId,
-        args: { action: 'undoRemove', entryId: saved.entryId, expectedRevision: saved.revision },
+        args: { ...saved.args, expectedRevision: saved.revision },
       });
       await fetchAfterCommand();
     } catch (error) {
@@ -1890,31 +1899,39 @@ function mount(
       },
     });
     await fetchAfterCommand();
+    if (item && result?.undoable) {
+      offerUndo('Removed ' + item.title, resolved.state, selection, result.queueRevision, {
+        action: 'undoRemove',
+        entryId,
+      });
+    }
+  }
+
+  function offerUndo(title, original, selection, revision, args) {
     const state = getState();
     if (
-      !item ||
-      !result?.undoable ||
       selection !== queueSelection ||
-      state?.id !== resolved.state.id ||
-      state.epoch !== resolved.state.epoch ||
-      state.queueSummary?.queueRevision !== result.queueRevision ||
+      state?.id !== original.id ||
+      state.epoch !== original.epoch ||
+      !Number.isSafeInteger(revision) ||
+      state.queueSummary?.queueRevision !== revision ||
       !state.capabilities?.editQueue ||
       !toasts.enabled
     )
       return;
     const saved = {
-      entryId,
+      args,
       selection,
       roomId: state.id,
       epoch: state.epoch,
-      revision: result.queueRevision,
+      revision,
       expires: performance.now() + QUEUE_UNDO_MS,
     };
     undo = saved;
     toasts.show('queue-undo', {
-      title: 'Removed ' + item.title,
+      title,
       duration: QUEUE_UNDO_MS,
-      action: { label: 'Undo', run: () => void undoRemoval(saved) },
+      action: { label: 'Undo', run: () => void undoQueueAction(saved) },
       onClose: () => {
         if (undo === saved) undo = undefined;
       },

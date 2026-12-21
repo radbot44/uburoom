@@ -614,9 +614,14 @@ function mount(
     if (!key || key === 'demo') return undefined;
     return (getPlayer?.()?.suggestions || []).find(entry => itemMediaKey(entry?.item) === key);
   }
-  function canAddQueue() {
-    const p = getPlayer?.();
+  function canAddQueue(p = getPlayer?.()) {
     return !!p?.durable && (p?.capabilities ? !!p.capabilities.addQueue : true);
+  }
+  function syncQueueButton(b, p = getPlayer?.()) {
+    const next = b.dataset.queueItem === 'next';
+    b.hidden =
+      !canAddQueue(p) || (next && (!p?.hasNext || !p.capabilities?.editQueue || p.staging || p.queueSummary?.mystery));
+    b.disabled = b.hidden || b.dataset.unavailable === 'true' || busy || b.dataset.pending === 'true';
   }
   function canSuggest() {
     const p = getPlayer?.();
@@ -646,11 +651,8 @@ function mount(
   }
   function syncSuggestions() {
     const root = host.closest('#library-panel') || host;
-    const addAllowed = canAddQueue();
-    for (const b of root.querySelectorAll('[data-queue-item]')) {
-      b.hidden = !addAllowed;
-      b.disabled = b.dataset.unavailable === 'true' || busy || !addAllowed;
-    }
+    const player = getPlayer?.();
+    for (const b of root.querySelectorAll('[data-queue-item]')) syncQueueButton(b, player);
     for (const b of root.querySelectorAll('[data-suggest]')) syncSuggestButton(b);
     for (const b of root.querySelectorAll('[data-play]')) syncStaging(b);
   }
@@ -856,29 +858,30 @@ function mount(
       connectionLabel(b);
     }
   }
-  function queueButton(parent, item, large = false) {
+  function queueButton(parent, item, { large = false, playNext = false } = {}) {
     const b = button(
       parent,
-      'Add ' + identity(item) + ' to queue',
-      'queue',
-      large ? 'library-queue-add quiet' : 'library-queue-add',
+      playNext ? 'Play next' : 'Add ' + identity(item) + ' to queue',
+      playNext ? 'top' : 'queue',
+      playNext ? 'library-queue-next quiet' : large ? 'library-queue-add quiet' : 'library-queue-add',
     );
     b.dataset.unavailable = String(item.available === false);
     b.dataset.queue = item.id;
-    b.dataset.queueItem = 'true';
-    b.hidden = !canAddQueue();
-    b.disabled = b.dataset.unavailable === 'true' || busy || !canAddQueue();
-    if (large) b.append(node('span', null, 'Add to queue'));
+    b.dataset.queueItem = playNext ? 'next' : 'true';
+    syncQueueButton(b);
+    if (large) b.append(node('span', null, playNext ? 'Play next' : 'Add to queue'));
     b.addEventListener('click', async event => {
       event.stopPropagation();
       if (b.disabled || !addToQueue) return;
+      b.dataset.pending = 'true';
       b.disabled = true;
       try {
-        await addToQueue(item, b);
+        await addToQueue(item, b, { playNext });
       } catch (error) {
         uburoomPopover.show(b, { text: error.message, state: 'error' });
       } finally {
-        b.disabled = b.dataset.unavailable === 'true' || busy || !canAddQueue();
+        delete b.dataset.pending;
+        syncQueueButton(b);
       }
     });
     return b;

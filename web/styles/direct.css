@@ -100,6 +100,15 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .direct-status {
+    flex: 1;
+    container: file-status / inline-size;
+  }
+  @container file-status (max-width: 66px) {
+    .direct-copy-suffix {
+      display: none;
+    }
+  }
   .direct-status[data-symbol='check'],
   .direct-check {
     color: var(--success);

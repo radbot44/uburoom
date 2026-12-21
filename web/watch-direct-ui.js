@@ -198,7 +198,10 @@ export function renderFileStatus(row, options) {
     status.dataset.symbol = symbol || '';
     status.replaceChildren(...(symbol ? [icon(document, symbol)] : []), node('span', ''));
   }
-  text(status.lastElementChild, label);
+  const caption = status.lastElementChild;
+  if (label === 'Local copy' && caption.textContent !== label) {
+    caption.replaceChildren('Local', node('span', 'direct-copy-suffix', ' copy'));
+  } else text(caption, label);
   status.hidden = !label;
   action.hidden = !!label;
   if (!label) {

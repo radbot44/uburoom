@@ -1026,6 +1026,13 @@ async function main() {
         app.watch.roomState.queue.list(largeRoom.roomId, { limit: 3 }).items.map(item => item.title),
         ['Paged episode 109', 'Paged episode 0', 'Paged episode 1'],
       );
+      await until(shown('[data-toast="queue-undo"] .watch-toast-action'), 'Undo offered for Play next');
+      await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+      await until(
+        hasText('#queue-upcoming-list .queue-entry:first-child .queue-entry-title', 'Paged episode 0'),
+        'Undo restores the previous first video',
+      );
+      assert.equal(app.watch.roomState.queue.pending(largeRoom.roomId)[109].title, 'Paged episode 109');
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Suggested room chooser');
       const suggestion = await run(byId('room-name') + '.placeholder');

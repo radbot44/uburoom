@@ -370,6 +370,34 @@ test('shutdown waits for a pending queue commit and the resulting final room sav
   assert.equal(f.watch.roomState.store.get(f.id).bookmark.mediaId, '101');
 });
 
+test('Play next inserts a distinct occurrence in one revision without changing playback', async t => {
+  const f = await roomFixture();
+  t.after(() => f.cleanup());
+  const queue = f.watch.roomState.queue;
+  const version = f.room.mediaVersion;
+  const before = queue.list(f.id);
+  const item = before.items[0];
+  const add = () =>
+    f.hub.dispatch(f.actor, {
+      roomId: f.id,
+      action: 'queue.add',
+      args: { item, playNext: true, expectedRevision: before.queueRevision },
+    });
+  const result = await add();
+  assert.equal(result.status, 'applied');
+  assert.equal(result.queueRevision, before.queueRevision + 1);
+  assert.notEqual(result.added.id, item.id);
+  assert.notEqual((await add()).status, 'applied');
+  assert.deepEqual(
+    queue.list(f.id).items.map(row => [row.id, row.rank]),
+    [
+      [result.added.id, 0],
+      [item.id, 1],
+    ],
+  );
+  assert.equal(f.room.mediaVersion, version);
+});
+
 test('undo restores only the removed upcoming occurrence at the original revision and rank', async t => {
   const f = await roomFixture();
   t.after(() => f.cleanup());

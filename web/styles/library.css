@@ -211,6 +211,7 @@
     }
   }
   .library-suggest[hidden],
+  .library-queue-next[hidden],
   .library-queue-add[hidden],
   .library-suggest-count[hidden] {
     display: none;

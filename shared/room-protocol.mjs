@@ -611,7 +611,11 @@ const COMMANDS = Object.freeze({
     capability: 'addQueue',
     preparesSaved: true,
     loadsFirstItem: true,
-    args: queueItem,
+    args(a) {
+      if (a.playNext === undefined || a.playNext === false) return queueItem(a);
+      if (a.playNext !== true || a.expectedRevision === undefined) throw new Error('Invalid Play next request');
+      return { ...queueItem(a), playNext: true };
+    },
   },
   'queue.suggest': {
     scope: 'room',

@@ -90,6 +90,23 @@ test('explicit source versions round-trip through current queue, checkpoint and 
   assert.equal(f.store.get(room.id).bookmark.mediaId, '123:456');
 });
 
+test('permission to append does not let a viewer put a new item ahead of the queue', async t => {
+  const f = fixture(t);
+  const room = await f.store.create(f.creator);
+  await f.store.edit(room.id, f.creator, room.revision, {
+    action: 'permissions',
+    role: 'viewer',
+    permissions: { addQueue: true, editQueue: false },
+  });
+  const first = await f.queue.add(room.id, f.viewer, sampleItem(1));
+  await assert.rejects(
+    f.queue.add(room.id, f.viewer, sampleItem(2), { playNext: true, expectedRevision: first.queueRevision }),
+    /Room queue permission required/,
+  );
+  assert.equal(f.queue.summary(room.id).next.id, first.added.id);
+  assert.equal(f.queue.summary(room.id).queueRevision, first.queueRevision);
+});
+
 test('add appends to queue, updates queueRevision, and rejects exceeding MAX_PENDING', async t => {
   const f = fixture(t);
   const room = await f.store.create(f.creator, { name: 'Queue Room' });

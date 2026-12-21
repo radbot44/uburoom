@@ -45,7 +45,10 @@ export function libraryDetails(ui) {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);
       actions.resume(actionRow, item);
-      if (can.queue) actions.queue(actionRow, item, true);
+      if (can.queue) {
+        actions.queue(actionRow, item, { large: true });
+        actions.queue(actionRow, item, { large: true, playNext: true });
+      }
       if (can.suggest && item.id !== 'demo') actions.suggest(actionRow, item, true);
       if (actions.schedule && can.schedule?.()) actions.schedule(actionRow, item);
       if (actions.download && item.id !== 'demo') actions.download(actionRow, item);

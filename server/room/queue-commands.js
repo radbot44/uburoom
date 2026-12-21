@@ -249,6 +249,7 @@ module.exports = {
       return this.suggestionCommand(id, command, actor, ticket);
     }
     const accepting = action === 'queue.suggestion.accept' || action === 'queue.suggestion.playNow';
+    const playNext = action === 'queue.add' && args.playNext === true;
     if (action === 'queue.suggestion.playNow' && !room) {
       throw Object.assign(new Error('Open the room to play a suggestion'), { status: 409 });
     }
@@ -269,6 +270,7 @@ module.exports = {
       if (room && accepting && !this.hub.authorize(actor, room, action).ok) {
         throw Object.assign(new Error('Room queue permission required'), { status: 403 });
       }
+      if (playNext) queue.assertAllowed(queue.room(id), actor.userId, 'editQueue');
       if (declared.idle && !room?.media && !queue.current(id)) {
         const r = queue.room(id),
           canonical = queue.account(actor.userId);
@@ -410,7 +412,7 @@ module.exports = {
           if (!room) return void journalEvents.push(accepted);
           await this.inRoom(room, () => this.record(room, accepted), undefined);
         };
-        if (!upload && activeRoom && (playNow || (!room.media && wasEmptyQueue))) {
+        if (!upload && !playNext && activeRoom && (playNow || (!room.media && wasEmptyQueue))) {
           const outcome = await this.changeQueueMedia(
             room,
             { action: 'media.load', args: { mediaId: item.mediaId, serverId: item.serverId } },
@@ -442,6 +444,7 @@ module.exports = {
           ? await queue.playNow(id, actor.userId, item, queue.current(id)?.position || 0, { within })
           : await queue.add(id, actor.userId, item, {
               expectedRevision: revision,
+              playNext,
               within,
               upload: upload ? upload.initialState || true : false,
             });

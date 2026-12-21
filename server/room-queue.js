@@ -257,16 +257,18 @@ class RoomQueue {
    * @param {string} roomId
    * @param {string} userId
    * @param {any} rawItem
-   * @param {{expectedRevision?:number, within?: () => void, upload?: boolean | 'uploading' | 'fetching' | 'arriving'}} [options] within runs inside the write's transaction
+   * @param {{expectedRevision?:number, playNext?:boolean, within?: () => void, upload?: boolean | 'uploading' | 'fetching' | 'arriving'}} [options] within runs inside the write's transaction
    */
-  async add(roomId, userId, rawItem, { expectedRevision, within, upload } = {}) {
+  async add(roomId, userId, rawItem, { expectedRevision, playNext, within, upload } = {}) {
     this.healthy();
     const room = this.room(roomId);
     this.assertAllowed(room, userId, 'addQueue');
+    if (playNext) this.assertAllowed(room, userId, 'editQueue');
     if (expectedRevision !== undefined) this.assertRevision(room, expectedRevision);
     const item = validateItem(rawItem);
 
     const pendingCount = /** @type {{count:number}} */ (repositories(this.db).queue.countPending(roomId)).count;
+    if (playNext && !pendingCount) throw error('Queue changed; refresh before editing', 409);
     if (pendingCount >= this.maxPending) {
       throw error('Queue limit reached (maximum ' + this.maxPending + ' upcoming items)', 400);
     }
@@ -274,11 +276,13 @@ class RoomQueue {
     const id = randomUUID(),
       at = this.now();
     this.registry.transaction(() => {
-      repositories(this.db).queue.insertQueueEntries(
+      const repo = repositories(this.db).queue;
+      if (playNext) repo.shiftRanksAfter(-1, at, roomId, -1);
+      repo.insertQueueEntries(
         id,
         roomId,
         'pending',
-        pendingCount,
+        playNext ? 0 : pendingCount,
         item.serverId,
         item.mediaId,
         item.type,

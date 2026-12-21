@@ -544,10 +544,10 @@ const library = uburoomLibrary.mount($('library-content'), {
       : store.room.selected
         ? deps.loadLibraryItem(item, options)
         : deps.chooseRoom(item, 'active', options),
-  addToQueue: async (item, trigger) => {
+  addToQueue: async (item, trigger, options) => {
     if (deps.lounge.player()?.staging) return void (await deps.lounge.stage(item, { trigger }));
     if (!store.room.selected || !store.room.state?.durable) return;
-    await queueUI.add(item, trigger);
+    await queueUI.add(item, trigger, options);
   },
   suggestMedia: item => {
     const ref = { id: String(item.mediaId || item.id), ...(item.serverId ? { serverId: item.serverId } : {}) };
