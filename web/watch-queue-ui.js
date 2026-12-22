@@ -354,7 +354,7 @@ function mount(
       const roomId = getState()?.id;
       if (!roomId || !getState()?.capabilities?.addQueue) return;
       try {
-        const result = await mutate('bulk', {
+        const result = await addBulk({
           type: 'playlist',
           mediaId: item.id,
           ...(item.serverId ? { serverId: item.serverId } : {}),
@@ -392,7 +392,7 @@ function mount(
       bulkSubmit.disabled = bulkCancel.disabled = bulkFilter.disabled = bulkSpecials.disabled = true;
       bulkStatus.textContent = 'Loading episodes…';
       try {
-        const result = await mutate('bulk', {
+        const result = await addBulk({
           type: item.type,
           mediaId: item.id,
           ...(item.serverId ? { serverId: item.serverId } : {}),
@@ -1662,9 +1662,28 @@ function mount(
   let commandSentAt = -Infinity,
     readFrom = -Infinity,
     completedFrom = -Infinity;
-  function sendCommand(...args) {
+  // These may load a video or read a whole series before they answer.
+  const SLOW_ACTIONS = new Set(['bulk', 'playNow', 'playEntry', 'skipTo', 'remove', 'replay', 'goBack', 'undoEdit']);
+  /**
+   * Sends every queue and history edit. `acknowledged` runs as soon as the server answers, before
+   * the lists are read again, and is the only place an edit gets to offer Undo.
+   * @param {any} state the room the edit was made in
+   * @param {{action: string} & Record<string, any>} args
+   * @param {{history?: boolean, acknowledged?: (result: any, offer: (title: string, args: any, original?: any) => boolean) => void}} [options]
+   */
+  async function sendEdit(state, args, { history = false, acknowledged } = {}) {
+    const selection = queueSelection;
     commandSentAt = performance.now();
-    return request(...args);
+    const result = await request(
+      history ? 'room.history.command' : 'room.queue.command',
+      { roomId: state.id, args },
+      SLOW_ACTIONS.has(args.action) ? { timeoutMs: 35000 } : {},
+    );
+    acknowledged?.(result, (title, undoArgs, original = state) =>
+      offerUndo(title, original, selection, result?.queueRevision, undoArgs),
+    );
+    await fetchAfterCommand();
+    return result;
   }
   function fetchAfterCommand() {
     if (completedFrom >= commandSentAt) return Promise.resolve();
@@ -1779,69 +1798,56 @@ function mount(
   async function add(item, trigger, { playNext = false } = {}) {
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
-    const selection = queueSelection;
-    const roomId = state.id;
-    const rev = queueRevision(state);
-    const res = await sendCommand('room.queue.command', {
-      roomId,
-      args: { action: 'add', item, expectedRevision: rev, ...(playNext ? { playNext } : {}) },
-    });
-    const offered = offerAddition(state, selection, res, (playNext ? 'Playing next · ' : 'Added · ') + item.title);
-    if (!offered && trigger) {
-      uburoomPopover.show(trigger, { text: 'Added ' + (item.title || 'item') + ' to queue.', state: 'success' });
-    }
-    await fetchAfterCommand();
-    return res;
+    return sendEdit(
+      state,
+      { action: 'add', item, expectedRevision: queueRevision(state), ...(playNext ? { playNext } : {}) },
+      {
+        acknowledged: (result, offer) => {
+          const offered = offerAddition(offer, result, (playNext ? 'Playing next · ' : 'Added · ') + item.title);
+          if (!offered && trigger) {
+            uburoomPopover.show(trigger, { text: 'Added ' + (item.title || 'item') + ' to queue.', state: 'success' });
+          }
+        },
+      },
+    );
   }
 
   // Hosts may submit a file or a provider-specific batch outside the shared Media browser.
   function trackAddition() {
     const state = getState();
     const selection = queueSelection;
-    return (result, title) => state?.id && offerAddition(state, selection, result, title);
+    return (result, title) =>
+      state?.id &&
+      offerAddition((label, args) => offerUndo(label, state, selection, result.queueRevision, args), result, title);
   }
 
-  function offerAddition(state, selection, result, title) {
-    if (result?.undoable) return offerUndo(title, state, selection, result.queueRevision, { action: 'undoEdit' });
+  function offerAddition(offer, result, title) {
+    if (result?.undoable) return offer(title, { action: 'undoEdit' });
     const entry = result?.added;
     if (!entry?.id || entry.state === 'current' || getState()?.queueSummary?.current?.id === entry.id) return false;
-    return offerUndo(title, state, selection, result.queueRevision, {
-      action: 'remove',
-      entryId: entry.id,
-      role: 'upcoming',
-    });
+    return offer(title, { action: 'remove', entryId: entry.id, role: 'upcoming' });
   }
 
   async function playNow(item) {
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
-    const roomId = state.id;
-    const rev = queueRevision(state);
-    const res = await sendCommand(
-      'room.queue.command',
-      {
-        roomId,
-        args: { action: 'playNow', item, expectedRevision: rev },
-      },
-      { timeoutMs: 35000 },
-    );
-    await fetchAfterCommand();
-    return res;
+    return sendEdit(state, { action: 'playNow', item, expectedRevision: queueRevision(state) });
   }
 
-  async function mutate(action, args = {}) {
+  async function addBulk(args) {
     const state = getState();
     if (!state?.id || !state.durable) throw new Error('Durable room required');
-    const expectedRevision = queueRevision(state);
-    const added = action === 'bulk' && trackAddition();
-    const result = await sendCommand(
-      'room.queue.command',
-      { roomId: state.id, args: { action, ...args, expectedRevision } },
-      ['bulk', 'playEntry', 'skipTo', 'remove'].includes(action) ? { timeoutMs: 35000 } : {},
+    let undoOffered = false;
+    const result = await sendEdit(
+      state,
+      { action: 'bulk', ...args, expectedRevision: queueRevision(state) },
+      {
+        acknowledged: (result, offer) => {
+          if (result?.undoable) undoOffered = offer('Added ' + result.addedCount + ' to queue', { action: 'undoEdit' });
+        },
+      },
     );
-    const undoOffered = added && result?.undoable && added(result, 'Added ' + result.addedCount + ' to queue');
-    await fetchAfterCommand();
-    return undoOffered ? { ...result, undoOffered } : result;
+    return { ...result, undoOffered };
   }
 
   function isPageCurrent(state) {
@@ -1887,25 +1893,20 @@ function mount(
 
   async function moveItem(item, targetRank, target, label = 'Moved') {
     const { id: entryId, rank } = item;
-    const selection = queueSelection;
     const resolved = requirePageTarget(target, entryId);
     if (!resolved) {
       void fetchData(true);
       return;
     }
     try {
-      const result = await sendCommand('room.queue.command', {
-        roomId: resolved.state.id,
-        args: { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
-      });
-      if (result)
-        offerUndo(label + ' · ' + item.title, resolved.state, selection, result.queueRevision, {
-          action: 'move',
-          entryId,
-          targetRank: rank,
-        });
-      await fetchAfterCommand();
-      return result;
+      return await sendEdit(
+        resolved.state,
+        { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
+        {
+          acknowledged: (result, offer) =>
+            void offer(label + ' · ' + item.title, { action: 'move', entryId, targetRank: rank }),
+        },
+      );
     } catch (err) {
       if (err?.status === 409 || /queue changed/i.test(err?.message || '')) {
         await changed();
@@ -1917,12 +1918,21 @@ function mount(
 
   async function shuffleUpcoming() {
     const state = getState();
-    const selection = queueSelection;
-    const result = await mutate('shuffle');
-    if (result?.undoable)
-      offerUndo('Queue shuffled', state, selection, result.queueRevision, { action: 'undoShuffle' });
+    if (!state?.id || !state.durable) throw new Error('Durable room required');
+    await sendEdit(
+      state,
+      { action: 'shuffle', expectedRevision: queueRevision(state) },
+      {
+        acknowledged: (result, offer) => {
+          if (result?.undoable) offer('Queue shuffled', { action: 'undoShuffle' });
+        },
+      },
+    );
   }
 
+  // The latest edit this viewer can still reverse. Its five seconds start when the server answers,
+  // stop while an attempt is in flight, and start again if that attempt failed without changing
+  // the queue. Anything that changes the queue, the room or the permission withdraws it.
   let undo;
   doc.addEventListener('keydown', event => {
     if (
@@ -1936,8 +1946,7 @@ function mount(
       event.key?.toLowerCase() !== 'z' ||
       event.target.isContentEditable ||
       event.target.closest?.('input, textarea, select, [role="textbox"], [role="menu"]') ||
-      doc.querySelector('dialog[open], :popover-open') ||
-      performance.now() >= undo.expires
+      doc.querySelector('dialog[open], :popover-open')
     )
       return;
     event.preventDefault();
@@ -1952,28 +1961,40 @@ function mount(
     forgetUndo();
     toasts.dismiss('queue-undo');
   }
-  async function undoQueueAction(saved) {
-    if (undo !== saved) return;
+  function canUndo(saved) {
     const state = getState();
-    dismissUndo();
-    if (
-      !state ||
-      state.id !== saved.roomId ||
-      state.epoch !== saved.epoch ||
-      saved.selection !== queueSelection ||
-      !state.capabilities?.editQueue ||
-      state.queueSummary?.queueRevision !== saved.revision ||
-      performance.now() >= saved.expires
-    )
-      return;
+    return (
+      saved.selection === queueSelection &&
+      state?.id === saved.roomId &&
+      state.epoch === saved.epoch &&
+      state.queueSummary?.queueRevision === saved.revision &&
+      !!state.capabilities?.editQueue
+    );
+  }
+  async function undoQueueAction(saved) {
+    if (undo !== saved || saved.pending) return;
+    if (!canUndo(saved)) return dismissUndo();
+    saved.pending = true;
+    clearTimeout(saved.timer);
+    toasts.dismiss('queue-undo');
+    let acknowledged = false;
     try {
-      await sendCommand('room.queue.command', {
-        roomId: saved.roomId,
-        args: { ...saved.args, expectedRevision: saved.revision },
-      });
-      await fetchAfterCommand();
+      await sendEdit(
+        getState(),
+        { ...saved.args, expectedRevision: saved.revision },
+        {
+          acknowledged: () => {
+            acknowledged = true;
+            if (undo === saved) forgetUndo();
+          },
+        },
+      );
     } catch (error) {
       if (saved.selection === queueSelection) fail(error.message);
+      if (acknowledged || undo !== saved) return;
+      // The server refused it for good, or the queue has moved on. Otherwise nothing changed.
+      if ([403, 404, 409].includes(error.status) || !canUndo(saved)) forgetUndo();
+      else showUndo(saved);
     }
   }
   async function removeItem(entryId, target) {
@@ -1984,55 +2005,38 @@ function mount(
     }
     const history = resolved.role === 'history';
     const item = (history ? currentHistory : currentQueue).items.find(entry => entry.id === entryId);
-    const selection = queueSelection;
-    const result = await sendCommand('room.queue.command', {
-      roomId: resolved.state.id,
-      args: {
+    await sendEdit(
+      resolved.state,
+      {
         action: 'remove',
         entryId,
         expectedRevision: resolved.expectedRevision,
         ...(resolved.role ? { role: resolved.role } : {}),
       },
-    });
-    if (item && result?.undoable) {
-      offerUndo(
-        'Removed ' + item.title,
-        resolved.state,
-        selection,
-        result.queueRevision,
-        history ? { action: 'undoEdit' } : { action: 'undoRemove', entryId },
-      );
-    }
-    await fetchAfterCommand();
+      {
+        acknowledged: (result, offer) => {
+          if (item && result?.undoable)
+            offer('Removed ' + item.title, history ? { action: 'undoEdit' } : { action: 'undoRemove', entryId });
+        },
+      },
+    );
   }
 
   function offerUndo(title, original, selection, revision, args) {
-    const state = getState();
-    if (
-      selection !== queueSelection ||
-      state?.id !== original.id ||
-      state.epoch !== original.epoch ||
-      !Number.isSafeInteger(revision) ||
-      state.queueSummary?.queueRevision !== revision ||
-      !state.capabilities?.editQueue
-    )
-      return;
+    const saved = { title, args, selection, roomId: original.id, epoch: original.epoch, revision };
+    return Number.isSafeInteger(revision) && canUndo(saved) && showUndo(saved);
+  }
+
+  function showUndo(saved) {
     // Keyboard Undo has its own lifetime, even when the bell is muted mid-offer.
     forgetUndo();
-    const saved = {
-      args,
-      selection,
-      roomId: state.id,
-      epoch: state.epoch,
-      revision,
-      expires: performance.now() + QUEUE_UNDO_MS,
-      timer: setTimeout(forgetUndo, QUEUE_UNDO_MS),
-    };
+    saved.pending = false;
+    saved.timer = setTimeout(forgetUndo, QUEUE_UNDO_MS);
     undo = saved;
     // Let the caller show its usual anchored feedback when no toast is visible.
     if (!toasts.enabled) return false;
     toasts.show('queue-undo', {
-      title,
+      title: saved.title,
       duration: QUEUE_UNDO_MS,
       countdown: true,
       action: { label: 'Undo', run: () => void undoQueueAction(saved) },
@@ -2050,17 +2054,18 @@ function mount(
     // The server can then reject a concurrent transition instead of removing a history item.
     const expectedRevision = state.queueSummary.queueRevision;
     if (!Number.isInteger(expectedRevision)) throw new Error('Wait for the queue to refresh before removing.');
-    const selection = queueSelection;
-    const result = await sendCommand(
-      'room.queue.command',
-      { roomId: state.id, args: { action: 'remove', entryId, role: 'current', advance: false, expectedRevision } },
-      { timeoutMs: 35000 },
+    await sendEdit(
+      state,
+      { action: 'remove', entryId, role: 'current', advance: false, expectedRevision },
+      {
+        acknowledged: (result, offer) => {
+          // Unloading changes the playback epoch. Only arm Undo on the new, empty stage.
+          const after = getState();
+          if (result?.undoable && after?.id === state.id && !after.mediaId && !after.queueSummary?.current)
+            offer('Removed current video', { action: 'undoEdit' }, after);
+        },
+      },
     );
-    // Unloading changes the playback epoch. Only arm Undo on the new, empty stage.
-    const after = getState();
-    if (result?.undoable && after?.id === state.id && !after.mediaId && !after.queueSummary?.current)
-      offerUndo('Removed current video', after, selection, result.queueRevision, { action: 'undoEdit' });
-    await fetchAfterCommand();
   }
 
   async function confirmClear(trigger, history) {
@@ -2092,15 +2097,16 @@ function mount(
       // Never clear a newer lineup than the one the editor confirmed.
       if (!isPageCurrent(getState()) || expectedRevision !== lastFetchedRevision)
         throw new Error('The queue changed. Review it and try again.');
-      const result = await sendCommand(history ? 'room.history.command' : 'room.queue.command', {
-        roomId: state.id,
-        args: { action: 'clear', expectedRevision },
-      });
-      if (result?.undoable)
-        offerUndo(history ? 'History cleared' : 'Queue cleared', state, selection, result.queueRevision, {
-          action: 'undoEdit',
-        });
-      await fetchAfterCommand();
+      await sendEdit(
+        state,
+        { action: 'clear', expectedRevision },
+        {
+          history,
+          acknowledged: (result, offer) => {
+            if (result?.undoable) offer(history ? 'History cleared' : 'Queue cleared', { action: 'undoEdit' });
+          },
+        },
+      );
     } catch (error) {
       if (selection === queueSelection) uburoomPopover.show(trigger, { text: error.message, state: 'error' });
     } finally {
@@ -2114,20 +2120,12 @@ function mount(
       void fetchData(true);
       return;
     }
-    await sendCommand(
-      'room.queue.command',
-      {
-        roomId: resolved.state.id,
-        args: {
-          action: skipPrevious ? 'skipTo' : 'playEntry',
-          entryId,
-          skipPrevious,
-          expectedRevision: resolved.expectedRevision,
-        },
-      },
-      { timeoutMs: 35000 },
-    );
-    await fetchAfterCommand();
+    await sendEdit(resolved.state, {
+      action: skipPrevious ? 'skipTo' : 'playEntry',
+      entryId,
+      skipPrevious,
+      expectedRevision: resolved.expectedRevision,
+    });
   }
 
   async function replayHistory(entryId, resume, restore = false, target) {
@@ -2136,20 +2134,11 @@ function mount(
       void fetchData(true);
       return;
     }
-    await sendCommand(
-      'room.history.command',
-      {
-        roomId: resolved.state.id,
-        args: {
-          action: restore ? 'goBack' : 'replay',
-          entryId,
-          resume,
-          expectedRevision: resolved.expectedRevision,
-        },
-      },
-      { timeoutMs: 35000 },
+    await sendEdit(
+      resolved.state,
+      { action: restore ? 'goBack' : 'replay', entryId, resume, expectedRevision: resolved.expectedRevision },
+      { history: true },
     );
-    await fetchAfterCommand();
   }
 
   // Suggestions go through the room's command engine like every other playback change.

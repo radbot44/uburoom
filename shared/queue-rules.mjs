@@ -1,11 +1,14 @@
 // @ts-check
 export const ENDING_COUNTDOWN_MS = 10_000;
 export const QUEUE_UNDO_MS = 5000;
-// Keep server records and local copies a little longer for the two network trips.
-export const QUEUE_UNDO_RETENTION_MS = QUEUE_UNDO_MS + 3000;
+// How long hosts keep what an edit removed. This only frees memory: the client times the
+// offer, and the queue revision decides whether an undo is still valid.
+export const QUEUE_UNDO_RETENTION_MS = 60_000;
 
-// Each live room has at most one undo. Never serialize a removed item or accept its
-// contents from the client.
+// Each live room has at most one undo, for its latest edit. Never serialize a removed item or
+// accept its contents from the client. Reading a record does not use it up: a successful undo
+// advances the queue revision like any other edit, so the record stops matching, while a failed
+// one leaves the revision and the record as they were and can be tried again.
 const undos = new WeakMap();
 /**
  * @param {{epoch?: unknown}} room
@@ -14,14 +17,13 @@ const undos = new WeakMap();
  * @param {{item: {id: string}, rank: number} | {order: string[]} | {edit: QueueEdit}} data
  */
 function rememberUndo(room, userId, revision, data) {
-  const ttl = QUEUE_UNDO_RETENTION_MS;
   clearTimeout(undos.get(room)?.timer);
   // Node timers can be unreferenced. Workers return a numeric handle.
   const timer = /** @type {ReturnType<typeof setTimeout> & {unref?: () => void}} */ (
-    setTimeout(() => undos.delete(room), ttl)
+    setTimeout(() => undos.delete(room), QUEUE_UNDO_RETENTION_MS)
   );
   timer.unref?.();
-  undos.set(room, { ...data, userId, revision, epoch: room.epoch, expires: Date.now() + ttl, timer });
+  undos.set(room, { ...data, userId, revision, epoch: room.epoch, timer });
 }
 
 /**
@@ -44,8 +46,8 @@ export function rememberQueueEdit(room, userId, edit, revision) {
 /** @param {{epoch?: unknown}} room @param {string} userId @param {number} revision
  * @returns {QueueEdit | null}
  */
-export function takeQueueEdit(room, userId, revision) {
-  return takeUndo(room, userId, revision, record => !!record.edit)?.edit || null;
+export function findQueueEdit(room, userId, revision) {
+  return findUndo(room, userId, revision, record => !!record.edit)?.edit || null;
 }
 
 /**
@@ -54,25 +56,22 @@ export function takeQueueEdit(room, userId, revision) {
  * @param {number} revision
  * @param {(record: any) => boolean} matches
  */
-function takeUndo(room, userId, revision, matches) {
+function findUndo(room, userId, revision, matches) {
   const record = undos.get(room);
   if (
     !record ||
     record.userId !== userId ||
     !matches(record) ||
     record.revision !== revision ||
-    record.epoch !== room.epoch ||
-    Date.now() >= record.expires
+    record.epoch !== room.epoch
   )
     return null;
-  clearTimeout(record.timer);
-  undos.delete(room);
   return record;
 }
 
 /** @param {{epoch?: unknown}} room @param {string} userId @param {string} entryId @param {number} revision */
-export function takeQueueRemoval(room, userId, entryId, revision) {
-  return typeof entryId === 'string' ? takeUndo(room, userId, revision, record => record.item?.id === entryId) : null;
+export function findQueueRemoval(room, userId, entryId, revision) {
+  return typeof entryId === 'string' ? findUndo(room, userId, revision, record => record.item?.id === entryId) : null;
 }
 
 /** Shuffle upcoming occurrences in place. Keep only their previous IDs for Undo.
@@ -96,13 +95,13 @@ export function rememberQueueShuffle(room, userId, order, revision) {
   rememberUndo(room, userId, revision, { order });
 }
 
-/** Restore only the order. Keep the current objects, including any file transfer progress.
+/** The queue in its order before the shuffle. Restore only the order. Keep the current objects, including any file transfer progress.
  * @template {{id:string}} T
  * @param {{epoch?: unknown}} room @param {string} userId @param {T[]} items @param {number} revision
  * @returns {T[] | null}
  */
-export function takeQueueShuffle(room, userId, items, revision) {
-  const order = /** @type {string[] | undefined} */ (takeUndo(room, userId, revision, record => !!record.order)?.order);
+export function findQueueShuffle(room, userId, items, revision) {
+  const order = /** @type {string[] | undefined} */ (findUndo(room, userId, revision, record => !!record.order)?.order);
   if (!order || order.length !== items.length) return null;
   const byId = new Map(items.map(item => [item.id, item]));
   if (!order.every(id => byId.has(id))) return null;

@@ -642,10 +642,31 @@ async function main() {
         '[...document.querySelectorAll("#queue-upcoming-list .queue-entry")].map(item=>item.dataset.entryId).join()';
       const originalOrder = await run(queueOrder);
       const currentBeforeShuffle = queueOf(id).current.id;
+      // Undo is offered when the server answers, however long the lists take to load again.
+      await run(
+        '(()=>{const call=transport.call,lists=new Promise(resolve=>{window.__releaseLists=()=>{transport.call=call;resolve()}});transport.call=function(op,...rest){const sent=call.call(this,op,...rest);return op==="room.queue"||op==="room.history"?lists.then(()=>sent):sent};return true})()',
+      );
       await run(pressId('queue-shuffle'));
       await until(hasText('[data-toast="queue-undo"] .watch-toast-title', 'Queue shuffled'), 'Shuffle offers Undo');
-      assert.notEqual(await run(queueOrder), originalOrder);
+      assert.equal(await run(queueOrder), originalOrder, 'Undo is offered before the lists are read again');
+      await run('window.__releaseLists();true');
+      await until(queueOrder + '!==' + JSON.stringify(originalOrder), 'Shuffled order shown');
       assert.equal(await run(upcomingIds), bulkIds);
+      // An undo that could not be saved changed nothing, so the offer comes back.
+      const { queue } = app.watch.roomState;
+      let failedUndos = 0;
+      queue.writeOrder = async () => {
+        delete queue.writeOrder;
+        failedUndos++;
+        throw new Error('Undo write failed');
+      };
+      await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+      await waitFor(() => failedUndos === 1, 'First undo attempt fails');
+      await until(
+        shown('[data-toast="queue-undo"] .watch-toast-action') +
+          ' && [...document.querySelectorAll("[data-toast=queue-undo]")].every(toast=>getComputedStyle(toast).opacity==="1")',
+        'Failed undo is offered again',
+      );
       await run(press('[data-toast="queue-undo"] .watch-toast-action'));
       await until(queueOrder + '===' + JSON.stringify(originalOrder), 'Undo shuffle restores the original order');
       assert.equal(queueOf(id).current.id, currentBeforeShuffle);

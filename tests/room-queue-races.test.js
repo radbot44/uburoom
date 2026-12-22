@@ -495,6 +495,50 @@ test('undo restores only the removed upcoming occurrence at the original revisio
   assert.ok(!queue.getEntry(first.id));
 });
 
+test('a failed undo leaves the queue alone and can be retried once it works', async t => {
+  const f = await roomFixture();
+  t.after(() => f.cleanup());
+  const queue = f.watch.roomState.queue;
+  const revision = () => queue.summary(f.id).queueRevision;
+  const command = (action, args = {}) =>
+    f.hub.dispatch(f.actor, { roomId: f.id, action, args: { expectedRevision: revision(), ...args } });
+  const first = queue.list(f.id).items[0];
+  await queue.add(f.id, f.actor.userId, first);
+  const lineup = () => [queue.current(f.id)?.mediaId, ...queue.list(f.id).items.map(item => item.id)];
+  const failWrite = () => t.mock.method(queue.registry, 'transaction', () => assert.fail('write failed'));
+  const failLoad = () => t.mock.method(f.hub, 'mediaFor', async () => assert.fail('media server timed out'));
+  const edits = [
+    ['queue.remove', { entryId: first.id, role: 'upcoming' }, 'queue.undoRemove', { entryId: first.id }, failWrite],
+    ['queue.clear', {}, 'queue.undoEdit', {}, failWrite],
+    ['queue.shuffle', {}, 'queue.undoShuffle', {}, failWrite],
+    [
+      'queue.remove',
+      { entryId: queue.current(f.id).id, role: 'current', advance: false },
+      'queue.undoEdit',
+      {},
+      failLoad,
+    ],
+  ];
+  for (const [action, args, undoAction, undoArgs, fail] of edits) {
+    const before = lineup();
+    assert.equal((await command(action, args)).undoable, true, action);
+    const edited = lineup();
+    const undo = { ...undoArgs, expectedRevision: revision() };
+    const failure = fail();
+    assert.notEqual((await command(undoAction, undo)).status, 'applied', action);
+    assert.ok(failure.mock.callCount() > 0, action);
+    failure.mock.restore();
+    assert.deepEqual(lineup(), edited, action);
+    assert.equal(revision(), undo.expectedRevision, action);
+    assert.equal((await command(undoAction, undo)).status, 'applied', action);
+    assert.deepEqual(lineup(), before, action);
+    // Success advanced the revision, so neither the old request nor a current one repeats it.
+    assert.notEqual((await command(undoAction, undo)).status, 'applied', action);
+    assert.notEqual((await command(undoAction, undoArgs)).status, 'applied', action);
+    assert.deepEqual(lineup(), before, action);
+  }
+});
+
 test('upcoming-role remove is rejected once the entry becomes current, while explicit current remove succeeds', async t => {
   const f = await roomFixture();
   t.after(() => f.cleanup());

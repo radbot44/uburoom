@@ -16,9 +16,9 @@ const { clearPlaybackEnd } = require('../playback-end');
 const { uploadBlocked } = require('../room-queue');
 const {
   rememberQueueRemoval,
-  takeQueueRemoval,
+  findQueueRemoval,
   rememberQueueEdit,
-  takeQueueEdit,
+  findQueueEdit,
 } = require('../../shared/queue-rules.mjs');
 
 function textField(value, max, label, required = false) {
@@ -569,7 +569,7 @@ module.exports = {
           journalEvents.push({ kind: 'queue.remove', actor, data: { media: describeQueueEntry(removedEntry) } });
         }
       } else if (action === 'queue.undoRemove') {
-        const saved = activeRoom && takeQueueRemoval(activeRoom, actor.userId, args.entryId, args.expectedRevision);
+        const saved = activeRoom && findQueueRemoval(activeRoom, actor.userId, args.entryId, args.expectedRevision);
         if (!saved) throw Object.assign(new Error('This removal can no longer be undone.'), { status: 409 });
         value = await queue.restoreRemoved(id, actor.userId, saved.item, revision);
         journalEvents.push({ kind: 'queue.add', actor, data: { media: describeQueueEntry(saved.item) } });
@@ -598,7 +598,7 @@ module.exports = {
           value = { ...value, undoable: true };
         }
       } else if (action === 'queue.undoEdit') {
-        const edit = activeRoom && takeQueueEdit(activeRoom, actor.userId, args.expectedRevision);
+        const edit = activeRoom && findQueueEdit(activeRoom, actor.userId, args.expectedRevision);
         if (!edit) throw Object.assign(new Error('This edit can no longer be undone.'), { status: 409 });
         if (edit.kind === 'current') {
           queue.assertAllowed(queue.room(id), actor.userId, 'chooseMedia');

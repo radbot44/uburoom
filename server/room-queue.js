@@ -5,7 +5,7 @@ const {
   historyReplayPlan,
   shuffleQueue,
   rememberQueueShuffle,
-  takeQueueShuffle,
+  findQueueShuffle,
 } = require('../shared/queue-rules.mjs');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 
@@ -512,7 +512,7 @@ class RoomQueue {
     this.assertRevision(room, expectedRevision);
     const items = repositories(this.db).queue.listPendingIds(roomId);
     if (undo) {
-      const restored = liveRoom && takeQueueShuffle(liveRoom, userId, items, expectedRevision);
+      const restored = liveRoom && findQueueShuffle(liveRoom, userId, items, expectedRevision);
       if (!restored) throw error('This shuffle can no longer be undone.', 409);
       return this.writeOrder(roomId, room.queueRevision, restored);
     }
