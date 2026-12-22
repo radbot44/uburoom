@@ -5,15 +5,22 @@ const util = require('node:util');
 const execute = util.promisify(require('node:child_process').execFile);
 const { privateFile, writePrivateFileSync, ensurePrivateDirectorySync } = require('./local-tls');
 
+// Windows' own tools by full path: started from Git Bash, PATH finds a Unix whoami.exe first.
+const systemTool = name => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
+
 // Use the token SID, independent of account name, language or domain. Protect
 // the empty replacement before writing. The renamed log already has its ACL.
 async function protectReplacement(file) {
   if (process.platform !== 'win32') return;
   const options = { windowsHide: true, timeout: 15000 };
-  const { stdout } = await execute('whoami.exe', ['/user', '/fo', 'csv', '/nh'], options);
+  const { stdout } = await execute(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], options);
   const sid = stdout.match(/"(S-1-[0-9-]+)"\s*$/)?.[1];
   if (!sid) throw new Error('Cannot identify the log owner');
-  await execute('icacls.exe', [file, '/inheritance:r', '/grant:r', '*' + sid + ':(F)', '*S-1-5-18:(F)'], options);
+  await execute(
+    systemTool('icacls.exe'),
+    [file, '/inheritance:r', '/grant:r', '*' + sid + ':(F)', '*S-1-5-18:(F)'],
+    options,
+  );
 }
 
 const DEFAULT_MAX_LOG_BYTES = 25 * 1024 * 1024;
