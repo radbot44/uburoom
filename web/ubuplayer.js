@@ -842,6 +842,12 @@ export class UbuPlayer {
     this.videoEof = false;
     this.audioEof = false;
     this.hasAudioTrack = true;
+    this.wakeLockStarted = false;
+    this.screenWakeLock = createPlayerWakeLock(canvasElement, () => ({
+      enabled: this.options.screenWakeLock !== false,
+      video: this.videoWidth > 0 && this.videoHeight > 0,
+      audible: this.hasAudioTrack && !!this.selectedAudioId && !this._muted && this._volume > 0,
+    }));
 
     this.selectedAudioId = options.audioId || null;
     this.selectedSubtitleId = options.subtitleId || null;
@@ -995,6 +1001,7 @@ export class UbuPlayer {
    */
   async setSource(input, nextOptions = {}, nextOnError) {
     if (this.destroyed) return;
+    this.stopScreenWakeLock();
     if (typeof nextOnError === 'function') this.failed = nextOnError;
     this.input = input;
     this.options = { ...this.options, ...nextOptions };
@@ -1290,7 +1297,23 @@ export class UbuPlayer {
     this.listeners.get(type)?.delete(listener);
   }
 
+  startScreenWakeLock() {
+    if (this.destroyed || this._paused || this._ended || this._sourcePending || this._seeking) return;
+    if (!this.wakeLockStarted) {
+      this.wakeLockStarted = true;
+      this.screenWakeLock?.start();
+    }
+  }
+
+  stopScreenWakeLock() {
+    this.wakeLockStarted = false;
+    this.screenWakeLock?.stop();
+  }
+
   emit(type, detail) {
+    if (type === 'playing') this.startScreenWakeLock();
+    else if (type === 'pause' || type === 'ended') this.stopScreenWakeLock();
+    else if (type === 'resize') this.screenWakeLock?.refresh();
     const set = this.listeners.get(type);
     if (set) {
       for (const fn of [...set]) {
@@ -1747,6 +1770,9 @@ export class UbuPlayer {
           } catch {}
         }
       }
+      // A player already running when its first frame arrives may reach canplay
+      // without emitting a separate playing event. Only actual playback qualifies.
+      if (this._readyState >= 3) this.startScreenWakeLock();
       this.options.onFrame?.(msg.mediaTime, now);
       return;
     }
@@ -1760,6 +1786,7 @@ export class UbuPlayer {
       this.selectedAudioId = msg.selectedAudioId;
       this.surroundDialogueActive = Boolean(msg.surroundDialogueActive);
       this.activeOutputLayout = LAYOUT_CHANNELS.has(msg.outputLayout) ? msg.outputLayout : STEREO_LAYOUT;
+      this.screenWakeLock?.refresh();
       this.options.onAudioStateChange?.();
       return;
     }
@@ -1804,6 +1831,7 @@ export class UbuPlayer {
     if (this.clockSyncTimer) return;
     this.clockSyncTimer = setInterval(() => {
       if (this.destroyed || this._paused) return;
+      this.screenWakeLock?.checkDocument();
       this.sendClockSync();
       const usingWallClock = !this.hasAudioTrack || !this.audioContext || this.audioContext.state !== 'running';
       if (usingWallClock) {
@@ -1997,6 +2025,7 @@ export class UbuPlayer {
   setAudio(volumeUnit, muted) {
     if (this.destroyed) return;
     const wasMuted = this._muted;
+    const wasAudible = this.hasAudioTrack && !this._muted && this._volume > 0;
     if (Number.isFinite(volumeUnit)) this._volume = Math.max(0, Math.min(1, volumeUnit));
     if (typeof muted === 'boolean') this._muted = muted;
     this.workletNode?.port.postMessage({ type: 'volume', volume: this._volume, muted: this._muted });
@@ -2010,6 +2039,7 @@ export class UbuPlayer {
         })
         .catch(() => {});
     }
+    if (wasAudible !== (this.hasAudioTrack && !this._muted && this._volume > 0)) this.screenWakeLock?.refresh();
     this.emit('volumechange');
   }
 
@@ -2115,6 +2145,7 @@ export class UbuPlayer {
 
   syncViewportSize() {
     if (this.destroyed || !this.worker) return;
+    this.screenWakeLock?.refresh();
     const { width, height } = this.measureViewportSize();
     if (width <= 0 || height <= 0) return;
     if (width === this._lastViewportW && height === this._lastViewportH) return;
@@ -2186,6 +2217,7 @@ export class UbuPlayer {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.screenWakeLock?.destroy();
     this.stopClockSyncLoop();
     if (this.viewportObserver) {
       try {
@@ -2228,4 +2260,289 @@ export class UbuPlayer {
       setTimeout(() => w.terminate(), 50);
     }
   }
+}
+
+// UbuPlayer presents on a canvas, so it does not inherit the browser's native
+// video-element screen lock. Keep the asynchronous lock ownership separate
+// from decoding, audio clocks and room playback policy.
+
+/**
+ * The browser may deny or revoke a lock. Try once per eligible document
+ * epoch; a visibility/eligibility change permits another attempt. The
+ * current request owns its result even when the player changes state.
+ * @typedef {{key: object, request: () => Promise<WakeLockSentinel>}} LockContext
+ */
+export function createWakeLockLease() {
+  /** @type {LockContext | undefined} */
+  let wanted;
+  /** @type {WakeLockSentinel | undefined} */
+  let held;
+  let generation = 0,
+    attempted = -1,
+    pending = false,
+    destroyed = false;
+
+  /** @param {WakeLockSentinel | undefined} lock */
+  function release(lock) {
+    if (!lock || lock.released) return;
+    try {
+      void lock.release().catch(() => {});
+    } catch {}
+  }
+
+  function acquire() {
+    if (destroyed || !wanted || held || pending || attempted === generation) return;
+    const context = wanted,
+      revision = generation;
+    attempted = revision;
+    pending = true;
+    void (async () => {
+      try {
+        const lock = await context.request();
+        if (destroyed || revision !== generation || !wanted || lock.released) {
+          release(lock);
+          return;
+        }
+        held = lock;
+        lock.addEventListener(
+          'release',
+          () => {
+            if (held === lock) held = undefined;
+            // Do not fight a browser/system revocation. A later eligible epoch
+            // (e.g. hiding and restoring the page) may acquire again.
+          },
+          { once: true },
+        );
+      } catch {
+        // Unsupported, denied or revoked is not a playback failure.
+      } finally {
+        pending = false;
+        // A pause, source change or document move may have made this request
+        // obsolete while the next eligible epoch was waiting for it.
+        acquire();
+      }
+    })();
+  }
+
+  /** @param {LockContext} [context] */
+  function update(context) {
+    if (destroyed || wanted?.key === context?.key) return;
+    wanted = context;
+    generation++;
+    const prior = held;
+    held = undefined;
+    release(prior);
+    acquire();
+  }
+
+  return {
+    update,
+    destroy() {
+      update(undefined);
+      destroyed = true;
+    },
+  };
+}
+
+/** Native-like eligibility. Silent/muted images must be large and mostly on-screen. */
+export function screenWakeLockEligible({
+  playing = false,
+  video = false,
+  connected = false,
+  visible = false,
+  audible = false,
+  pictureInPicture = false,
+  intersection = 0,
+  viewportShare = 0,
+} = {}) {
+  return (
+    playing &&
+    video &&
+    connected &&
+    visible &&
+    (audible || pictureInPicture || (intersection >= 0.75 && viewportShare >= 0.2))
+  );
+}
+
+/**
+ * Own the canvas's document, not the opener, so Document PiP releases the old
+ * document's lock and can take its own when supported.
+ * @param {HTMLCanvasElement | null} canvas
+ * @param {() => {enabled: boolean, video: boolean, audible: boolean}} state
+ */
+export function createPlayerWakeLock(canvas, state) {
+  const lease = createWakeLockLease();
+  /** @type {Document | undefined} */
+  let owner;
+  /** @type {Document | undefined} */
+  let lastDocument;
+  /** @type {Window | undefined} */
+  let ownerWindow;
+  /** @type {IntersectionObserver | undefined} */
+  let observer;
+  let observedThreshold;
+  let playing = false,
+    connected = false,
+    pageHidden = false,
+    intersection = 0;
+
+  function hidePage() {
+    pageHidden = true;
+    lease.update(undefined);
+  }
+  function showPage() {
+    pageHidden = false;
+    refresh();
+  }
+  function unbind() {
+    const priorObserver = observer,
+      priorOwner = owner,
+      priorWindow = ownerWindow;
+    observer = owner = ownerWindow = undefined;
+    observedThreshold = undefined;
+    intersection = 0;
+    pageHidden = false;
+    lease.update(undefined);
+    // The PiP document may already be closing. Release the lease even if
+    // removing an observer/listener on that old document is no longer possible.
+    try {
+      priorObserver?.disconnect();
+    } catch {}
+    try {
+      priorOwner?.removeEventListener('visibilitychange', refresh);
+      priorOwner?.removeEventListener('fullscreenchange', refresh);
+      priorWindow?.removeEventListener('resize', refresh);
+      priorWindow?.removeEventListener('pagehide', hidePage);
+      priorWindow?.removeEventListener('pageshow', showPage);
+    } catch {}
+  }
+
+  function bind() {
+    const doc = canvas?.ownerDocument;
+    if (doc === owner) return;
+    unbind();
+    const win = doc?.defaultView;
+    if (!doc || !win || !canvas?.isConnected || !win.navigator?.wakeLock?.request) return;
+    owner = doc;
+    ownerWindow = win;
+    doc.addEventListener('visibilitychange', refresh);
+    doc.addEventListener('fullscreenchange', refresh);
+    win.addEventListener('resize', refresh);
+    win.addEventListener('pagehide', hidePage);
+    win.addEventListener('pageshow', showPage);
+    observeAt(0.75);
+  }
+
+  // Native Chromium uses both target fraction and fraction of the viewport.
+  // The public observer supplies target fraction only; derive the second
+  // threshold from the canvas/viewport area and update it on resize.
+  function observeAt(threshold) {
+    if (!owner || !canvas || observedThreshold === threshold) return;
+    const doc = owner;
+    observedThreshold = threshold;
+    observer?.disconnect();
+    observer = undefined;
+    const Observer = doc.defaultView?.IntersectionObserver;
+    if (typeof Observer !== 'function') return;
+    try {
+      const next = new Observer(
+        entries => {
+          if (owner !== doc || observer !== next) return;
+          const entry = entries.find(entry => entry.target === canvas);
+          if (!entry) return;
+          intersection = entry.isIntersecting ? entry.intersectionRatio : 0;
+          refresh();
+        },
+        { threshold: [0, 0.75, threshold, 1] },
+      );
+      observer = next;
+      next.observe(canvas);
+    } catch {
+      observer?.disconnect();
+      observer = undefined;
+    }
+  }
+
+  function refresh() {
+    try {
+      reconcile();
+    } catch {
+      // Wake-lock API/document failures must never interrupt media playback.
+      unbind();
+    }
+  }
+  function reconcile() {
+    const status = state();
+    lastDocument = canvas?.ownerDocument;
+    connected = Boolean(canvas?.isConnected);
+    if (!playing || !status.enabled || !status.video || !connected) {
+      unbind();
+      return;
+    }
+    bind();
+    const lock = ownerWindow?.navigator?.wakeLock;
+    if (!owner || !lock || !ownerWindow) {
+      lease.update(undefined);
+      return;
+    }
+    const pip =
+      /** @type {Window & { documentPictureInPicture?: {window?: Window} }} */ (globalThis.window)
+        ?.documentPictureInPicture?.window === ownerWindow;
+    const visible = !pageHidden && owner.visibilityState === 'visible';
+    let viewportShare = 0;
+    if (visible && !status.audible && !pip && canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const width = owner.documentElement.clientWidth || ownerWindow.innerWidth,
+        height = owner.documentElement.clientHeight || ownerWindow.innerHeight;
+      if (width > 0 && height > 0) {
+        const area = (Math.max(0, rect.width) * Math.max(0, rect.height)) / (width * height);
+        // The extra target threshold is meaningful for canvases near 20% of
+        // the viewport, where 75% visibility alone could still be too small.
+        observeAt(Math.round(Math.min(1, Math.max(0.75, area > 0 ? 0.2 / area : 1)) * 1000) / 1000);
+        if (!observer) {
+          const intersectWidth = Math.max(0, Math.min(rect.right, width) - Math.max(0, rect.left));
+          const intersectHeight = Math.max(0, Math.min(rect.bottom, height) - Math.max(0, rect.top));
+          intersection =
+            rect.width > 0 && rect.height > 0 ? (intersectWidth * intersectHeight) / (rect.width * rect.height) : 0;
+        }
+        viewportShare = area * intersection;
+      }
+    }
+    lease.update(
+      screenWakeLockEligible({
+        playing,
+        video: status.video,
+        connected,
+        visible,
+        audible: status.audible,
+        pictureInPicture: pip,
+        intersection,
+        viewportShare,
+      })
+        ? { key: owner, request: () => lock.request('screen') }
+        : undefined,
+    );
+  }
+
+  return {
+    start() {
+      playing = true;
+      refresh();
+    },
+    refresh,
+    // Canvas adoption can leave a ResizeObserver in the old document. The
+    // existing player clock only checks identity here, never layout per tick.
+    checkDocument() {
+      if (playing && (canvas?.ownerDocument !== lastDocument || Boolean(canvas?.isConnected) !== connected)) refresh();
+    },
+    stop() {
+      playing = false;
+      unbind();
+    },
+    destroy() {
+      playing = false;
+      unbind();
+      lease.destroy();
+    },
+  };
 }
