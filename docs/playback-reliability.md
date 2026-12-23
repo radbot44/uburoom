@@ -15,6 +15,12 @@ A playback attempt includes edition/version/file, item timeline, video/color/cad
 
 Distinguish network failure, unsupported decoding, missing source, overload and authorization denial. No credential substitution to bypass denial, oscillating quality or indefinite spinner. Capacity fallback must respect saved quality ceilings. A saved preference nothing fits plays the closest offer and stays saved, with a notice; a new choice nothing fits is refused. See [direct Plex delivery](#direct-plex-delivery-hls-and-direct-file) for route, delegation, and timeout details. Companion native clients (`plezy-uburoom`) playing a verified local download subscribe with `delivery=local` to participate in room readiness, clock synchronization and `observe` reporting without allocating server HLS or proxy media grants; when no local download exists, they fall back to the room's authorized `mediaUrl` or `directHls` stream.
 
+## Screen wake lock
+
+The canvas-based UbuPlayer requests the browser's screen wake lock during actual video playback when its document is visible and the video is audible, in Document Picture-in-Picture, or sufficiently visible (at least 75% of the canvas and 20% of the viewport). It retains the lock through seeks and transient buffering, releases it on pause, ending, source replacement, destruction, or loss of eligibility, and requests it again when eligibility returns. The lease belongs to the canvas's current document, including after moving it to or from Picture-in-Picture. An embedding application can opt out with `screenWakeLock: false`. Native video remains governed by the browser.
+
+The Screen Wake Lock API is best-effort: browser support, permissions policy (including embedded Activities), and operating-system power policy can deny or revoke it without affecting playback. No hidden video or system power setting is used to force the display awake.
+
 ## Optional room fallback
 
 When `transcoding.fallback.enabled` is on, one room-owned local output warms up to 30 seconds ahead of the current video, including an autoplay countdown. Preparation idles while paused and releases on empty rooms, media replacement and room closure. It follows the room timeline through seeks and uses the existing encoder scheduler, conversion policy and aggregate encoded-byte budget. Speculative warming yields to viewer output; limits are never increased. The source still comes through the authorized Plex file route, so this survives Plex transcoder refusals, not a loss of access to the source itself.

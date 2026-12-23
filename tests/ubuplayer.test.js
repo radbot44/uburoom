@@ -4251,3 +4251,107 @@ test('direct block cache counts each block once and keeps nothing of a file drop
   assert.deepEqual([cache.getStats().ramBytes, cache.getStats().diskBytes, blocks.size], [0, 0, 0]);
   await cache.close();
 });
+
+test('UbuPlayer wake-lock eligibility mirrors playing visible video, not paused/audio-only/prepared content', () => {
+  const { screenWakeLockEligible: eligible } = require('../web/ubuplayer.js');
+  const playing = { playing: true, video: true, connected: true, visible: true };
+  assert.equal(eligible({ ...playing, audible: true }), true, 'audible video');
+  assert.equal(eligible({ ...playing, audible: true, playing: false }), false);
+  assert.equal(eligible({ ...playing, audible: true, video: false }), false, 'audio-only');
+  assert.equal(eligible({ ...playing, audible: true, connected: false }), false, 'detached prepared canvas');
+  assert.equal(eligible({ ...playing, audible: true, visible: false }), false);
+  assert.equal(eligible({ ...playing, intersection: 0.75, viewportShare: 0.2 }), true, 'large muted video');
+  assert.equal(eligible({ ...playing, intersection: 0.74, viewportShare: 0.8 }), false, 'mostly offscreen');
+  assert.equal(eligible({ ...playing, intersection: 1, viewportShare: 0.19 }), false, 'tiny muted preview');
+  assert.equal(eligible({ ...playing, pictureInPicture: true }), true, 'visible Document PiP');
+  assert.equal(eligible({ ...playing, pictureInPicture: true, visible: false }), false);
+});
+
+function deferredWakeLock() {
+  const grant = Promise.withResolvers();
+  const sentinel = new EventTarget();
+  sentinel.released = false;
+  sentinel.releases = 0;
+  sentinel.release = async () => {
+    if (sentinel.released) return;
+    sentinel.released = true;
+    sentinel.releases++;
+    sentinel.dispatchEvent(new Event('release'));
+  };
+  return { grant, sentinel };
+}
+
+test('UbuPlayer wake-lock lease releases stale in-flight requests and never duplicates a grant', async () => {
+  const { createWakeLockLease } = require('../web/ubuplayer.js');
+  const lease = createWakeLockLease(),
+    requests = [];
+  const context = key => ({
+    key,
+    request: () => {
+      const lock = deferredWakeLock();
+      requests.push(lock);
+      return lock.grant.promise;
+    },
+  });
+  const original = context({}),
+    pip = context({});
+  const settle = () => new Promise(setImmediate);
+  lease.update(original);
+  lease.update(original);
+  assert.equal(requests.length, 1, 'one request per eligible epoch');
+  lease.update(undefined); // paused or new source before grant
+  lease.update(original); // resumed before old request settles
+  assert.equal(requests.length, 1, 'no parallel pending request');
+  requests[0].grant.resolve(requests[0].sentinel);
+  await settle();
+  assert.equal(requests[0].sentinel.releases, 1);
+  assert.equal(requests.length, 2, 'new eligible epoch gets its own request');
+  requests[1].grant.resolve(requests[1].sentinel);
+  await settle();
+  assert.equal(requests[1].sentinel.released, false);
+  lease.update(pip);
+  assert.equal(requests[1].sentinel.releases, 1, 'old document releases');
+  assert.equal(requests.length, 3);
+  lease.destroy();
+  requests[2].grant.resolve(requests[2].sentinel);
+  await settle();
+  assert.equal(requests[2].sentinel.releases, 1, 'late PiP grant after destroy is released');
+  lease.update(original);
+  assert.equal(requests.length, 3, 'destroy prevents new requests');
+});
+
+test('UbuPlayer wake-lock denial and OS release do not spin; a new eligible epoch reacquires', async () => {
+  const { createWakeLockLease } = require('../web/ubuplayer.js');
+  const lease = createWakeLockLease(),
+    requests = [];
+  const context = {
+    key: {},
+    request: () => {
+      const lock = deferredWakeLock();
+      requests.push(lock);
+      return lock.grant.promise;
+    },
+  };
+  const settle = () => new Promise(setImmediate);
+  lease.update(context);
+  requests[0].grant.reject(new Error('permission denied'));
+  await settle();
+  for (let i = 0; i < 5; i++) lease.update(context);
+  assert.equal(requests.length, 1, 'no denial retry burst');
+  lease.update(undefined);
+  lease.update(context);
+  assert.equal(requests.length, 2, 'restore visibility permits another attempt');
+  requests[1].grant.resolve(requests[1].sentinel);
+  await settle();
+  await requests[1].sentinel.release(); // browser revoked lock
+  lease.update(context);
+  await settle();
+  assert.equal(requests.length, 2, 'do not fight OS release');
+  lease.update(undefined);
+  lease.update(context);
+  requests[2].grant.resolve(requests[2].sentinel);
+  await settle();
+  lease.update(undefined);
+  assert.equal(requests[2].sentinel.releases, 1);
+  lease.destroy();
+});
