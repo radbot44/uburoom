@@ -36,6 +36,7 @@ const choices = {
   ],
   request: ['room-poll', 'rooms', 'observe', 'ready', 'command', 'identity', 'other'],
   failure: ['http', 'network', 'timeout', 'abort', 'decode', 'other'],
+  identityStage: ['activity-session', 'activity-oauth', 'activity-profile', 'activity-instance', 'activity-voice'],
   category: ['network', 'media', 'other'],
   detail: [
     'reset',
@@ -394,6 +395,7 @@ function clean(fields) {
   for (const [key, value] of Object.entries(fields || {})) {
     if (numbers.has(key) && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)
       row[key] = Math.round(value * 1000) / 1000;
+    else if (key === 'providerStatus' && Number.isInteger(value) && value >= 100 && value <= 599) row[key] = value;
     else if (flags.has(key) && typeof value === 'boolean') row[key] = value;
     else if (Object.hasOwn(choices, key) && choices[key].includes(value)) row[key] = value;
     else if (key === 'ranges' && Array.isArray(value))
@@ -424,7 +426,7 @@ function cleanRow(row) {
 // Labels a plain HTTP request; room messages are labelled where they are sent.
 function requestKind(path) {
   const route = String(path).split('?')[0];
-  return /^\/api\/(watch\/(me|.*login)|account\/.*login)$/.test(route) ? 'identity' : 'other';
+  return /^\/api\/(watch\/(me|.*login|activity-renew)|account\/.*login)$/.test(route) ? 'identity' : 'other';
 }
 function create({ now = Date.now, monotonic = () => performance.now(), soak = false } = {}) {
   const limits = soak ? { events: 2400, samples: 8100, frames: 36000 } : { events: 300, samples: 600, frames: 7200 };

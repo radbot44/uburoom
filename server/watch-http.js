@@ -11,6 +11,7 @@ const { COOKIES: DEFAULT_COOKIES } = require('./http/sessions');
 const { displayName } = require('./accounts');
 const Ubumfa = require('../shared/ubumfa.mjs');
 const { watchIdentity } = require('./http/watch/identity');
+const { activitySessions } = require('./http/watch/activity');
 const { mediaGrants } = require('./http/watch/grants');
 const { mediaStream } = require('./http/watch/stream');
 const { roomInvites } = require('./http/watch/invites');
@@ -47,7 +48,8 @@ function watchHttp({
   roomUploads,
 }) {
   const identity = watchIdentity({ config, hub, user, webActor, entryPolicy, validIdentity });
-  const { identities, issue, rawLogin, login, authorized, allowedOrigin, activityOrigin } = identity;
+  const { identities, issue, rawLogin, login, authorized, allowedOrigin } = identity;
+  const activity = activitySessions({ config, hub, identity, oauthFetch, discordIdentity, webActor });
   const {
     grants,
     validGrant,
@@ -540,74 +542,22 @@ function watchHttp({
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/api/watch/activity-login') {
-        if (!activityOrigin || req.headers.origin !== activityOrigin || !config.clientSecret) {
-          json(res, 403, { error: 'Activity authentication unavailable' });
+        const { status, ...result } = await activity.begin(req, body);
+        json(res, status, result);
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/watch/activity-renew') {
+        if (!throttle('activity-renew:' + (clientAddress(req, config) || 'local'), 180)) {
+          json(res, 429, { error: 'Too many requests', stage: 'activity-session' });
           return true;
         }
-        const data = await body(req);
-        if (typeof data.code !== 'string' || !data.code || data.code.length > 512)
-          throw new Error('Invalid login code');
-        if (typeof data.instanceId !== 'string' || !/^[\w-]{1,200}$/.test(data.instanceId)) {
-          json(res, 403, { error: 'Discord Activity instance unavailable' });
-          return true;
-        }
-        const response = await oauthFetch('https://discord.com/api/oauth2/token', {
-          method: 'POST',
-          signal: AbortSignal.timeout(10000),
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            client_id: config.clientId,
-            client_secret: config.clientSecret,
-            grant_type: 'authorization_code',
-            code: data.code,
-          }),
-        });
-        if (!response.ok) throw new Error('Discord rejected the login');
-        const tokens = await response.json();
-        const profile = await oauthFetch('https://discord.com/api/users/@me', {
-          signal: AbortSignal.timeout(10000),
-          headers: { Authorization: 'Bearer ' + tokens.access_token },
-        });
-        if (!profile.ok) throw new Error('Discord identity unavailable');
-        const identity = await profile.json();
-        const instance = await oauthFetch(
-          `https://discord.com/api/v10/applications/${config.clientId}/activity-instances/${data.instanceId}`,
-          {
-            signal: AbortSignal.timeout(5000),
-            redirect: 'error',
-            headers: { Authorization: 'Bot ' + config.botToken },
-          },
-        );
-        const details = instance.ok ? await instance.json() : null;
-        const location = details?.location;
-        // The instance location and occupants come from Discord. The bot also checks
-        // current membership and voice state in precisely that eligible guild.
-        if (
-          config.accessPolicy?.discord === false ||
-          details?.application_id !== config.clientId ||
-          details?.instance_id !== data.instanceId ||
-          !Array.isArray(details?.users) ||
-          !details.users.includes(identity.id) ||
-          location?.kind !== 'gc' ||
-          !location.guild_id ||
-          !location.channel_id ||
-          !(await hub.access.raw()?.activityVoice?.(identity.id, location.guild_id, location.channel_id))
-        ) {
-          json(res, 403, { error: 'Join a voice channel in a Discord server that allows entry first' });
-          return true;
-        }
-        const login = discordIdentity({
-          userId: identity.id,
-          name: EngineName(identity.global_name || identity.username),
-          activity: true,
-          activityLocation: { subject: identity.id, guildId: location.guild_id, channelId: location.channel_id },
-        });
-        json(res, 200, {
-          ...issue(login),
-          accessToken: tokens.access_token,
-          name: login.name,
-          owner: hub.isOwner(webActor(login)),
-        });
+        const { status, ...result } = await activity.renew(req);
+        if (status !== 200 && result.stage !== 'activity-session')
+          hub.logger?.warn(
+            'Activity',
+            `Viewing lease renewal failed: ${result.stage}, status ${status}${result.providerStatus ? ', Discord HTTP ' + result.providerStatus : ''}${result.failure ? ', ' + result.failure : ''}`,
+          );
+        json(res, status, result);
         return true;
       }
       const readable = req.method === 'GET' && READS[url.pathname];
@@ -750,7 +700,6 @@ function watchHttp({
       return true;
     }
   }
-  const EngineName = value => require('../shared/engine.mjs').senderName(value);
   function sweep() {
     entryPolicy?.sweep();
     handoff.sweep();

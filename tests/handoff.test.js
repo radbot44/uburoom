@@ -395,3 +395,69 @@ test('bearer tokens never exceed maxExpires and __Host- cookie parsing splits on
   now = actRecord.maxExpires + 1;
   assert.equal(await service.rawLogin({ headers: { authorization: 'Bearer ' + actIssued.token } }), undefined);
 });
+
+test('Activity lease renewal is single-flight and cannot cross account invalidation or expiry', async t => {
+  const { watchIdentity } = require('../server/http/watch/identity');
+  const clientId = '100000000000000010';
+  let now = 1_000_000,
+    valid = true;
+  t.mock.method(Date, 'now', () => now);
+  const service = watchIdentity({
+    config: { publicUrl: 'https://localhost', clientId, accessPolicy: { publicWeb: false, discord: true } },
+    hub: { access: { raw: () => ({ activityLocation: () => true }) }, admit: async () => true },
+    user: async () => undefined,
+    webActor: value => value,
+    validIdentity: () => valid,
+  });
+  const issue = () =>
+    service.issue({
+      userId: 'canonical',
+      accountRevision: 1,
+      activity: true,
+      activityLocation: { subject: 'discord-subject', instanceId: 'instance', guildId: 'guild', channelId: 'voice' },
+    });
+  const request = token => ({
+    headers: { origin: 'https://' + clientId + '.discordsays.com', authorization: 'Bearer ' + token },
+  });
+  const first = issue(),
+    firstRecord = service.identities.get(first.token);
+  now = first.expiresAt - 30_000;
+  let started,
+    release,
+    calls = 0;
+  const entered = new Promise(resolve => (started = resolve));
+  const verify = async () => {
+    calls++;
+    started();
+    await new Promise(resolve => (release = resolve));
+    return { status: 200 };
+  };
+  const a = service.renewActivity(request(first.token), verify),
+    b = service.renewActivity(request(first.token), verify);
+  await entered;
+  assert.equal(calls, 1);
+  // Account mutation removes the record while the Discord checks are in flight.
+  service.identities.delete(first.token);
+  release();
+  assert.equal((await a).status, 401);
+  assert.equal((await b).status, 401);
+  assert.equal(firstRecord.expires, first.expiresAt);
+  assert.equal(service.identities.has(first.token), false);
+
+  const second = issue(),
+    secondRecord = service.identities.get(second.token);
+  now = second.expiresAt - 1000;
+  const afterExpiry = service.renewActivity(request(second.token), async () => {
+    now += 1001;
+    return { status: 200 };
+  });
+  assert.equal((await afterExpiry).status, 401);
+  assert.equal(secondRecord.expires, second.expiresAt);
+  const third = issue();
+  const revisionChanged = service.renewActivity(request(third.token), async () => {
+    valid = false;
+    return { status: 200 };
+  });
+  assert.equal((await revisionChanged).status, 401);
+  assert.equal(service.identities.get(third.token).expires, third.expiresAt);
+});

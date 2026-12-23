@@ -126,6 +126,164 @@ test('Activity-only rejects browser sessions and spoofed frame query while accep
   );
 });
 
+test('verified Activity renews its own viewing lease without a new OAuth code or room connection', async t => {
+  const provider = accountFixture(),
+    clientId = '100000000000000010';
+  const nowReal = Date.now();
+  let now = nowReal,
+    profileStatus = 200,
+    instanceStatus = 200,
+    occupants = [provider.subjects.guest],
+    channel = 'voice',
+    voice = true,
+    exchangeCount = 0,
+    profileCount = 0,
+    instanceCount = 0;
+  const f = await accountApp.fixture(
+    t,
+    undefined,
+    {
+      clientId,
+      accessPolicy: accessPolicy({ sourceMembers: ['plex'], publicWeb: false }),
+    },
+    {
+      provider,
+      oauthFetch: async (url, options) => {
+        if (url.endsWith('/token')) {
+          exchangeCount++;
+          return provider.discordFetch(url, options);
+        }
+        if (url.endsWith('/activity-instances/fixture-instance')) {
+          instanceCount++;
+          return Response.json(
+            {
+              application_id: clientId,
+              instance_id: 'fixture-instance',
+              location: { kind: 'gc', guild_id: 'guild', channel_id: channel },
+              users: occupants,
+            },
+            { status: instanceStatus },
+          );
+        }
+        profileCount++;
+        return profileStatus === 200
+          ? provider.discordFetch(url, options)
+          : Response.json({}, { status: profileStatus });
+      },
+    },
+  );
+  f.app.access.connect({
+    refresh: async id => f.members.has(id),
+    isMember: id => f.members.has(id),
+    voiceChannel: () => 'voice',
+    validVoiceChannel: id => id === 'voice',
+    activityLocation: (id, guild, place) =>
+      voice === undefined ? undefined : voice && f.members.has(id) && guild === 'guild' && place === 'voice',
+    activityVoice: async (id, guild, place) =>
+      voice === undefined ? undefined : voice && f.members.has(id) && guild === 'guild' && place === 'voice',
+    options: () => ({ available: true }),
+  });
+  t.mock.method(Date, 'now', () => now);
+  const browser = f.browser(),
+    origin = 'https://' + clientId + '.discordsays.com';
+  const begin = () =>
+    browser.request('/api/watch/activity-login', { code: 'guest', instanceId: 'fixture-instance' }, { Origin: origin });
+  const auth = (await begin()).body;
+  const headers = { Origin: origin, Authorization: 'Bearer ' + auth.token };
+  const renew = extra =>
+    browser.request('/api/watch/activity-renew', { userId: 'forged', instanceId: 'forged' }, extra || headers);
+  assert.equal((await renew({ Origin: f.config.publicUrl, Authorization: headers.Authorization })).status, 403);
+  assert.equal((await renew({ Origin: origin })).status, 401);
+  const demo = (await browser.request('/api/watch/demo-login', { persona: 'guest', activity: true })).body;
+  assert.equal((await renew({ Origin: origin, Authorization: 'Bearer ' + demo.token })).status, 401);
+  const room = (await browser.request('/api/watch/rooms', {}, headers)).body.id,
+    viewerId = randomUUID();
+  const viewPath = '/api/watch/rooms/' + room + '?viewer=' + viewerId;
+  const joined = await browser.request(viewPath, undefined, headers);
+  assert.equal(joined.status, 200);
+  const loaded = await browser.request(
+    '/api/watch/rooms/' + room + '/command',
+    {
+      viewerId,
+      epoch: joined.body.epoch,
+      expiresAt: f.app.watch.clock.now() + 2500,
+      command: { action: 'media.load', args: { mediaId: '123', serverId: 'fixture-machine', quality: 'direct' } },
+    },
+    headers,
+  );
+  assert.equal(loaded.body.status, 'applied', JSON.stringify(loaded.body));
+  const viewer = f.app.watch.rooms.get(room).viewers.get(viewerId),
+    socket = viewer.watchSocket;
+
+  now = auth.expiresAt - 60_000;
+  const beforeRenew = (await browser.request(viewPath, undefined, headers)).body;
+  assert.ok(beforeRenew.mediaUrl);
+  instanceStatus = 503;
+  const outage = await renew();
+  assert.equal(outage.status, 503);
+  assert.equal(outage.body.stage, 'activity-instance');
+  assert.equal(outage.body.providerStatus, 503);
+  assert.equal(outage.body.failure, 'http');
+  assert.equal(
+    (await browser.request('/api/watch/me', undefined, headers)).status,
+    200,
+    'outage does not revoke current lease',
+  );
+  instanceStatus = 200;
+  voice = undefined;
+  assert.equal((await renew()).status, 503, 'missing voice membership response is not a denial');
+  voice = true;
+  const renewed = await renew();
+  assert.equal(renewed.status, 200);
+  assert.equal(renewed.body.token, auth.token, 'same credential keeps the room and grant binding intact');
+  assert.equal(renewed.body.expiresAt, now + 3600_000);
+  assert.equal(renewed.body.accessToken, undefined, 'no Discord access token is returned on ordinary renewal');
+  assert.equal(exchangeCount, 1);
+  assert.ok(profileCount >= 4 && instanceCount >= 4, 'renewals independently verify provider and activity');
+  // Presence and media grants have a separate 15s lease. Exercise the normal
+  // room view refresh while crossing the original credential's deadline.
+  for (let i = 0; i < 7; i++) {
+    now += 10_000;
+    const state = await browser.request(viewPath, undefined, headers);
+    assert.equal(state.status, 200);
+    assert.equal(state.body.mediaUrl, beforeRenew.mediaUrl);
+    assert.equal(state.body.streamVersion, beforeRenew.streamVersion);
+  }
+  assert.ok(now > auth.expiresAt);
+  assert.equal((await browser.request(beforeRenew.mediaUrl)).status, 200, 'same grant still serves bytes');
+  assert.equal(f.app.watch.rooms.get(room).viewers.get(viewerId), viewer);
+  assert.equal(viewer.watchSocket, socket, 'same authenticated socket beyond original one-hour boundary');
+
+  now = renewed.body.expiresAt - 60_000;
+  const again = await renew();
+  assert.equal(again.status, 200);
+  assert.equal(exchangeCount, 1, 'more than one hour of additional viewing requires no new OAuth grant');
+  now = again.body.expiresAt - 60_000;
+  occupants = [];
+  const removed = await renew();
+  assert.equal(removed.status, 403);
+  assert.equal(removed.body.stage, 'activity-instance');
+  occupants = [provider.subjects.guest];
+  assert.equal((await renew()).status, 401, 'confirmed removal revokes the old credential');
+  assert.equal((await browser.request('/api/watch/me', undefined, headers)).status, 401);
+
+  const newHeaders = async () => ({ Origin: origin, Authorization: 'Bearer ' + (await begin()).body.token });
+  const wrongChannel = await newHeaders();
+  channel = 'somewhere-else';
+  assert.equal((await renew(wrongChannel)).status, 403, 'instance must stay in the originally verified voice channel');
+  channel = 'voice';
+  const revoked = await newHeaders();
+  profileStatus = 401;
+  const denied = await renew(revoked);
+  assert.equal(denied.status, 401);
+  assert.equal(denied.body.stage, 'activity-profile');
+  profileStatus = 200;
+  assert.equal((await renew(revoked)).status, 401, 'OAuth revocation is not recoverable by reusing the old token');
+  const expired = await newHeaders();
+  now += 3600_001;
+  assert.equal((await renew(expired)).status, 401, 'expired lease cannot be renewed even with valid Discord proof');
+});
+
 test('Activity can approve browser Plex linking without enabling browser playback', async t => {
   const f = await fixture(t, {
       accessPolicy: accessPolicy({ sourceMembers: ['plex'], publicWeb: false }),
@@ -168,6 +326,11 @@ test('Activity can approve browser Plex linking without enabling browser playbac
     (await activity.request('/api/watch/me', undefined, headers)).status,
     401,
     'linking revokes the original Activity bearer',
+  );
+  assert.equal(
+    (await activity.request('/api/watch/activity-renew', {}, headers)).status,
+    401,
+    'renewal cannot resurrect the account-revision-invalidated bearer',
   );
   const renewed = await activity.request(
     '/api/watch/activity-login',

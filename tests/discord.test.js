@@ -230,6 +230,7 @@ test('Discord membership is fetched per request, caches in-flight lookups, and v
   assert.deepEqual(access.options(), { available: true });
   assert.equal(await access.refresh('friend'), true);
   assert.equal(calls, 2);
+  assert.equal(await access.activityVoice('friend', 'guild', voice), true);
   role = false;
   await access.refresh('friend');
   assert.equal(
@@ -241,6 +242,7 @@ test('Discord membership is fetched per request, caches in-flight lookups, and v
   await access.refresh('friend');
   g.voiceStates.cache.delete('friend');
   assert.equal(access.voiceChannel('friend'), undefined);
+  assert.equal(await access.activityVoice('friend', 'guild', voice), false);
   g.shard.status = Status.Reconnecting;
   client.emit(Events.ShardReconnecting);
   assert.equal(access.isMember('friend'), false);
@@ -248,6 +250,7 @@ test('Discord membership is fetched per request, caches in-flight lookups, and v
   assert.equal(access.hasRole('friend', 'moderator'), false);
   assert.equal(access.options().available, false);
   assert.equal(await access.refresh('friend'), undefined);
+  assert.equal(await access.activityVoice('friend', 'guild', voice), undefined);
   g.shard.status = Status.Ready;
   present = false;
   assert.equal(await access.refresh('friend'), false);
@@ -268,6 +271,12 @@ test('Discord membership is fetched per request, caches in-flight lookups, and v
   assert.equal(await access.refresh('friend'), true);
   assert.equal(access.isMember('friend'), true);
   delayed = true;
+  g.voiceStates.cache.set('friend', { channelId: voice });
+  assert.equal(
+    await access.activityVoice('friend', 'guild', voice),
+    undefined,
+    'membership outage is not a negative answer',
+  );
   const inFlight = access.refresh('friend');
   assert.equal(access.isMember('friend'), true, 'cached membership survives while lookup is in-flight');
   const res = await inFlight;
@@ -479,27 +488,31 @@ test('Discord Rich Presence controller debounces, suppresses drift, handles cons
   assert.equal(timers.size, 0);
 });
 
-test('Activity connection keeps baseline login prompt=none identify-only and requests rpc.activities.write incrementally', async t => {
+test('Activity connection separates optional Rich Presence consent from the viewing lease', async t => {
   const { mountModule } = require('./helpers/watch-module');
   const connection = require('../web/watch/connection.js');
 
   const authorizeCalls = [];
   const authenticateCalls = [];
   let denyRpc = false;
-  let rejectRpcRenewal = false;
+  let rejectRepeatSdkAuthorization = false;
+  let renewResponse = 200;
+  const requests = [],
+    diagnostics = [];
+  let sdkReauths = 0;
 
   const mounted = mountModule(connection, {
     activity: true,
     config: { clientId: 'client-1', discordRichPresence: true },
     token: 'initial-token',
-    diagnostics: { record() {} },
+    diagnostics: { record: (event, fields) => diagnostics.push({ event, ...fields }) },
+    transport: { reauthenticate: () => sdkReauths++ },
     sdk: {
       commands: {
         authorize: async args => {
           authorizeCalls.push(args);
           if (denyRpc && args.scope.includes('rpc.activities.write')) throw new Error('User denied scope');
-          if (rejectRpcRenewal && args.prompt === 'none' && args.scope.includes('rpc.activities.write'))
-            throw new Error('Consent revoked');
+          if (rejectRepeatSdkAuthorization) throw new Error('Already authenticated');
           return { code: 'oauth-code-' + authorizeCalls.length };
         },
         authenticate: async args => {
@@ -508,15 +521,27 @@ test('Activity connection keeps baseline login prompt=none identify-only and req
         },
       },
     },
-    fetch: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        token: 'jwt-' + authorizeCalls.length,
-        accessToken: 'discord-access-' + authorizeCalls.length,
-        expiresAt: Date.now() + 3600_000,
-      }),
-    }),
+    fetch: async (url, options) => {
+      requests.push({ url, authorization: options.headers.Authorization });
+      if (url.endsWith('/activity-renew'))
+        return {
+          ok: renewResponse === 200,
+          status: renewResponse,
+          json: async () =>
+            renewResponse === 200
+              ? { token: 'jwt-3', expiresAt: Date.now() + 3600_000 }
+              : { error: 'Fixture refusal', stage: 'activity-instance' },
+        };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          token: 'jwt-' + authorizeCalls.length,
+          accessToken: 'discord-access-' + authorizeCalls.length,
+          expiresAt: Date.now() + 3600_000,
+        }),
+      };
+    },
   });
   t.after(mounted.restore);
 
@@ -533,18 +558,44 @@ test('Activity connection keeps baseline login prompt=none identify-only and req
   assert.equal('prompt' in authorizeCalls[1], false);
   assert.deepEqual(authorizeCalls[1].scope, ['identify', 'rpc.activities.write']);
 
-  // Granting incremental consent authenticates SDK and preserves both scopes across renewals,
-  // falling back to ['identify'] if RPC consent is later revoked.
+  // Explicit opt-in still requests the optional scope. Ordinary lease renewal
+  // must never invoke Discord's authorization again, even if SDK rejects repeats.
   denyRpc = false;
   assert.equal(await mounted.api.requestRichPresenceScope(), true);
   assert.equal(mounted.api.hasRichPresenceScope(), true);
   assert.equal(authenticateCalls.at(-1).access_token, 'discord-access-3');
-
+  const initialReauths = sdkReauths;
+  const originalExpiry = Date.now() + 60_000;
   mounted.view.identityRenewAt = 0;
-  mounted.view.identityExpiresAt = Date.now() + 60_000;
-  rejectRpcRenewal = true;
+  mounted.view.identityExpiresAt = originalExpiry;
+  rejectRepeatSdkAuthorization = true;
+  renewResponse = 503;
   await mounted.api.renewIdentity();
-  assert.equal(mounted.api.hasRichPresenceScope(), false);
-  assert.deepEqual(authorizeCalls.at(-1).scope, ['identify']);
-  assert.equal(authorizeCalls.at(-1).prompt, 'none');
+  assert.equal(mounted.view.identityExpiresAt, originalExpiry);
+  assert.equal(mounted.view.token, 'jwt-3');
+  assert.ok(mounted.view.identityRetryAt > Date.now());
+  assert.ok(
+    diagnostics.some(
+      row => row.event === 'identity-renew-failed' && row.identityStage === 'activity-instance' && row.status === 503,
+    ),
+  );
+  const beforeRetry = requests.length;
+  await mounted.api.renewIdentity();
+  assert.equal(requests.length, beforeRetry, 'do not retry a transient failure every tick');
+  mounted.view.identityRetryAt = 0;
+  renewResponse = 200;
+  await mounted.api.renewIdentity();
+  assert.equal(mounted.api.hasRichPresenceScope(), true);
+  assert.equal(authorizeCalls.length, 3);
+  assert.equal(authenticateCalls.length, 2);
+  assert.equal(sdkReauths, initialReauths, 'same bearer needs no second socket hello');
+  assert.deepEqual(requests.at(-1), { url: '/api/watch/activity-renew', authorization: 'Bearer jwt-3' });
+  assert.ok(mounted.view.identityExpiresAt > originalExpiry);
+  mounted.view.identityRenewAt = 0;
+  renewResponse = 401;
+  await assert.rejects(mounted.api.renewIdentity(), /Fixture refusal/);
+  assert.equal(mounted.view.identityRenewAt, Infinity);
+  const terminal = requests.length;
+  await mounted.api.renewIdentity();
+  assert.equal(requests.length, terminal, 'do not loop after a definitive refusal');
 });
