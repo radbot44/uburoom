@@ -655,10 +655,9 @@ export function mount(host, deps) {
         deps.direct?.lost();
         deps.connectionLost(details);
         if (details.code === 4029) deps.fail('Server full; try again when someone leaves');
-        if (store.identity.token && details.code === 4003) {
+        if (store.identity.token && details.code === 4003 && store.identity.identityRenewAt !== Infinity) {
+          // The identity timer owns renewal errors and keeps the retry delay.
           store.identity.identityRenewAt = 0;
-          store.identity.identityRetryAt = 0;
-          void deps.renewIdentity().catch(() => {});
         }
       },
       beginClock: () => ({ exchange: deps.time.clock.begin(), sent: deps.time.mono() }),
@@ -757,6 +756,7 @@ export function mount(host, deps) {
           void deps.offlineCatalog.forget();
           void deps.downloads?.forget?.();
         }
+        if (store.identity.identityRenewAt === Infinity) store.connection.transport?.close();
         deps.unavailable('Disconnected. ' + error.message, 'identity-poll');
       }
     });

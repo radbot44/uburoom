@@ -18,6 +18,7 @@ export function mount(host, deps) {
         request: kind,
         elapsedMs: deps.time.mono() - started,
         status: response?.status ?? error.status,
+        identityStage: kind === 'identity' ? error.response?.stage : undefined,
         rejection: kind === 'observe' ? (outcome.rejection ?? error.rejection) : undefined,
         failure:
           (response && !response.ok) || (!response && error.status)
@@ -174,6 +175,7 @@ export function mount(host, deps) {
     return uburoomWire.mergeView(store.connection.roomLanes.room.state, store.connection.roomLanes.viewer.state);
   }
   function acceptIdentity(auth) {
+    const changed = store.identity.token !== auth.token;
     store.identity.token = auth.token;
     store.identity.identityExpiresAt = auth.expiresAt;
     store.identity.identityRenewAt =
@@ -182,7 +184,7 @@ export function mount(host, deps) {
     store.identity.identityRetryAt = 0;
     store.identity.identityGeneration++;
     deps.diagnostics.record('identity-renewed', { identity: store.identity.identityGeneration });
-    store.connection.transport?.reauthenticate();
+    if (changed) store.connection.transport?.reauthenticate();
   }
   async function activityIdentity(options = {}) {
     const scope =
@@ -233,25 +235,40 @@ export function mount(host, deps) {
     if (!store.identity.token || deps.time.wall() < store.identity.identityRenewAt) return;
     if (store.identity.identityRenewal) return store.identity.identityRenewal;
     if (deps.time.wall() < store.identity.identityRetryAt) {
-      if (deps.time.wall() >= store.identity.identityExpiresAt)
-        throw new Error('Viewing sign-in expired; reconnect to continue.');
+      if (deps.time.wall() >= store.identity.identityExpiresAt) {
+        store.identity.identityRenewAt = Infinity;
+        throw new Error('Viewing sign-in expired; reopen the Activity.');
+      }
       return;
     }
+    const token = store.identity.token;
     store.identity.identityRenewal = (async () => {
+      // The SDK is already authenticated. Refresh the server's viewing lease
+      // without opening another OAuth consent/authenticate exchange.
       const auth =
         store.identity.config.demo && ['host', 'guest', 'guest2'].includes(deps.params.get('demo'))
           ? await api('/api/watch/demo-login', { persona: deps.params.get('demo'), activity: deps.activity })
-          : await activityIdentity().catch(error => {
-              if (!richPresenceAuthorized) throw error;
-              richPresenceAuthorized = false;
-              return activityIdentity({ scopes: ['identify'], prompt: 'none' });
-            });
+          : await api('/api/watch/activity-renew', {}, { timeoutMs: 20000 });
+      if (store.identity.token !== token) return;
+      if (!auth.token || !Number.isFinite(auth.expiresAt) || auth.expiresAt <= deps.time.wall())
+        throw new Error('Invalid viewing sign-in renewal');
       acceptIdentity(auth);
     })()
       .catch(error => {
-        deps.diagnostics.record('identity-renew-failed');
+        if (store.identity.token !== token) return;
+        deps.diagnostics.record('identity-renew-failed', {
+          identityStage: error.response?.stage || 'activity-session',
+          providerStatus: error.response?.providerStatus,
+          failure: error.response?.failure,
+          status: error.status,
+        });
         store.identity.identityRetryAt = deps.time.wall() + 10000;
-        if (deps.time.wall() >= store.identity.identityExpiresAt) throw error;
+        if (error.status === 401 || error.status === 403 || deps.time.wall() >= store.identity.identityExpiresAt) {
+          // Definitive refusal or expiration is not an invitation to keep
+          // opening SDK dialogs or attempting to reconnect an invalid session.
+          store.identity.identityRenewAt = Infinity;
+          throw error;
+        }
       })
       .finally(() => {
         store.identity.identityRenewal = undefined;

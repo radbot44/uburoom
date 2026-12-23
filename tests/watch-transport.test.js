@@ -252,6 +252,27 @@ test('diagnostic exports distinguish missing and locked rooms without leaking ro
   );
 });
 
+test('Activity renewal diagnostics preserve the failing stage without exporting credentials or raw errors', () => {
+  const diagnostics = PlaybackDiagnostics.create({ now: () => 1000, monotonic: () => 0 });
+  diagnostics.record('identity-renew-failed', {
+    identityStage: 'activity-instance',
+    status: 503,
+    providerStatus: 429,
+    failure: 'http',
+    token: 'secret-token',
+    message: 'secret-url',
+  });
+  diagnostics.record('identity-renew-failed', { identityStage: 'unrecognized-sensitive-text' });
+  const rows = diagnostics.snapshot().entries.filter(row => row.event === 'identity-renew-failed');
+  assert.equal(rows[0].identityStage, 'activity-instance');
+  assert.equal(rows[0].status, 503);
+  assert.equal(rows[0].providerStatus, 429);
+  assert.equal(rows[0].failure, 'http');
+  assert.equal(Object.hasOwn(rows[1], 'identityStage'), false);
+  assert.equal(JSON.stringify(rows).includes('secret'), false);
+  assert.equal(PlaybackDiagnostics.requestKind('/api/watch/activity-renew'), 'identity');
+});
+
 test('clock sample resolves promptly, suppresses inflight duplicates, expires on timeout, and reacquires cleanly', async () => {
   const clocks = [];
   let sampleNum = 0;

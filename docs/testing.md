@@ -4,6 +4,10 @@
 
 ---
 
+### Discord Activity viewing lease renewal, December 22, 2026
+
+**B, isolated Linux HTTPS/WebSocket and Discord provider fixtures, starting at `2e3cf4e`.** A verified Activity viewer loaded media, renewed the one-hour viewing lease with no new OAuth exchange, crossed the original deadline and renewed again. The same viewer object, authenticated socket, stream version and media grant remained usable. Separate checks refused non-Activity origins, demo bearers, expired sessions, changed account revisions, removed occupants, changed voice channels and revoked OAuth proof; a transient provider or membership failure left the existing lease intact. Concurrent renewal coalesced without reviving a revoked or expired record. Client tests simulate repeat SDK authorization rejection and confirm ordinary renewal never calls either SDK authorization command, preserves optional Rich Presence consent, retries transient errors, and stops on a definitive refusal. Diagnostics retain only a classified renewal stage, status and safe failure category. The focused Discord, watch, installation, Watch Night Discord, handoff, transport, socket and diagnostics suites passed 107/107; typecheck and focused lint/format checks passed. The full suite had 11 environment-restricted tests (network interface enumeration and Unix socket creation), all reproduced on the untouched base revision. The actual Discord SDK in a voice call, a multi-viewer movie past the one-hour boundary, physical playback, and publication remain C/D acceptance gates.
+
 ### Shared playback in WatchNight, December 18, 2026
 
 **B, two viewers on Windows, starting at `a9dd631`.** When a fully cached Firefox 162 tab was hidden during a seek to 897 seconds, the room waited until the tab returned. With `bb268e6`, the guest reported Ready in 332 ms and Chrome 159 was moving within 943 ms. The test required the decoder to present the target frame. It did not change the room timeout.

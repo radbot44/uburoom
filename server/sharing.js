@@ -179,8 +179,13 @@ function discordAccess(client, excludedGuildIds = [], log) {
     async activityVoice(userId, guildId, channelId) {
       const guild = client.guilds.cache.get(guildId),
         epoch = generation;
-      const current = () => generation === epoch && activityLocation(userId, guildId, channelId) === true;
-      return !!(current() && (await checkMember(guildId, guild, userId)) && current());
+      const current = () => (generation === epoch ? activityLocation(userId, guildId, channelId) : undefined);
+      const before = current();
+      if (before !== true) return before;
+      const member = await checkMember(guildId, guild, userId);
+      const after = current();
+      if (after !== true) return after;
+      return member === undefined ? undefined : !!member;
     },
     async checkGuildMember(guildId, userId) {
       if (excluded.has(guildId)) return false;
