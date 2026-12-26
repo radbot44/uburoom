@@ -52,10 +52,14 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
   let activeUbuPlayer = null;
   let ubuUnsubscribe = null;
   let nextFrameHandle = 1;
-  /** @type {Map<number, {kind: 'ubu' | 'video', rawId: number, callback?: VideoFrameRequestCallback}>} */
+  /** @typedef {{sampled: true, mediaTime: number, width: number, height: number}} FrameSample */
+  /** @typedef {{kind: 'ubu' | 'video', rawId: number, callback?: (at: number, meta: VideoFrameCallbackMetadata | FrameSample) => void, rafWindow?: Window}} FrameRequest */
+  /** @type {Map<number, FrameRequest>} */
   const frameHandles = new Map();
   /** @type {Map<string, Set<(event?: any) => void>>} */
   const listeners = new Map();
+  /** @type {{view: Window, raf?: number, timestamp?: number} | undefined} */
+  let returnWatch;
 
   function dispatch(type, event) {
     const set = listeners.get(type);
@@ -70,7 +74,14 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
   function bindVideo(element) {
     const handlers = FORWARDED_EVENTS.map(type => {
       const forward = event => {
-        if (element === video && !isUbuPlayer()) dispatch(type, event);
+        if (element !== video || isUbuPlayer()) return;
+        if (returnWatch) {
+          if (type === 'emptied' || type === 'loadstart') stopReturnWatch();
+          else if (type === 'seeking' || type === 'pause') returnWatch.timestamp = undefined;
+          else if (type === 'timeupdate' && returnWatch.raf === undefined)
+            returnWatch.raf = returnWatch.view.requestAnimationFrame(sampleReturnedVideo);
+        }
+        dispatch(type, event);
       };
       element?.addEventListener?.(type, forward);
       return () => element?.removeEventListener?.(type, forward);
@@ -79,18 +90,143 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
   }
   let unbindVideo = bindVideo(video);
 
+  /** @param {FrameRequest} entry */
+  function cancelRequest(entry) {
+    if (entry.rafWindow) entry.rafWindow.cancelAnimationFrame(entry.rawId);
+    else if (entry.kind === 'ubu') activeUbuPlayer?.cancelVideoFrameCallback?.(entry.rawId);
+    else video?.cancelVideoFrameCallback?.(entry.rawId);
+  }
+
+  // In Document PiP, renew requests at the floating window's paint boundary.
+  // A callback queued on a destroyed document can strand Chromium's video
+  // callback scheduler. Keep the public handle stable across both kinds of wait.
+  /** @param {FrameRequest} entry @param {Window} view */
+  function armOnPaint(entry, view) {
+    entry.rafWindow = view;
+    entry.rawId = view.requestAnimationFrame(() => {
+      entry.rafWindow = undefined;
+      entry.rawId = video.requestVideoFrameCallback(entry.callback);
+    });
+  }
+
+  function stopReturnWatch() {
+    if (returnWatch?.raf !== undefined) returnWatch.view.cancelAnimationFrame(returnWatch.raf);
+    returnWatch = undefined;
+  }
+
+  // If Chromium stranded a pending callback at close, read the compositor's
+  // current frame on visible paints. Require two advancing frame timestamps.
+  // Neither the playback clock nor decoded-frame totals establish presentation.
+  function sampleReturnedVideo() {
+    const watch = returnWatch;
+    if (!watch) return;
+    watch.raf = undefined;
+    const view = watch.view;
+    if (
+      !frameHandles.size ||
+      video.paused ||
+      video.seeking ||
+      video.readyState < 2 ||
+      video.ownerDocument !== view.document ||
+      view.document.visibilityState !== 'visible' ||
+      !video.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    ) {
+      watch.timestamp = undefined;
+      return;
+    }
+    const rect = video.getBoundingClientRect();
+    if (
+      !rect.width ||
+      !rect.height ||
+      rect.right <= 0 ||
+      rect.bottom <= 0 ||
+      rect.left >= view.innerWidth ||
+      rect.top >= view.innerHeight
+    ) {
+      watch.timestamp = undefined;
+      return;
+    }
+    let timestamp;
+    try {
+      const frame = new VideoFrame(video);
+      timestamp = frame.timestamp;
+      frame.close();
+    } catch (error) {
+      // Protected or cross-origin frames may be unreadable. Fail closed.
+      if (error?.name === 'SecurityError') stopReturnWatch();
+      watch.timestamp = undefined;
+      return;
+    }
+    const previous = watch.timestamp;
+    watch.timestamp = timestamp;
+    if (previous !== undefined && timestamp > previous) notifySample(timestamp);
+    if (watch === returnWatch) watch.raf = view.requestAnimationFrame(sampleReturnedVideo);
+  }
+
+  /** @param {number} timestamp */
+  function notifySample(timestamp) {
+    // Only notify requests that were pending before this paint. Preserve
+    // native requests on the next cycle so real display timing can take over.
+    const at = performance.now();
+    for (const [handle, entry] of [...frameHandles]) {
+      if (!entry.callback || !frameHandles.has(handle)) continue;
+      cancelRequest(entry);
+      try {
+        entry.callback(at, {
+          sampled: true,
+          mediaTime: timestamp / 1e6,
+          width: video.videoWidth,
+          height: video.videoHeight,
+        });
+      } catch (error) {
+        // Isolate consumers, as the browser does for native frame callbacks.
+        reportError(error);
+      }
+    }
+  }
+
+  // Chromium binds each video's callback queue to its first requesting
+  // document. This includes idle videos first used after a quality switch.
+  /** @param {HTMLVideoElement} element */
+  function primeFrameQueue(element) {
+    if (element?.requestVideoFrameCallback)
+      element.cancelVideoFrameCallback(element.requestVideoFrameCallback(() => {}));
+  }
+
+  /** @param {Window} destination The stage moves synchronously after this call. */
+  function beforeStageMove(destination) {
+    if (destination !== window) primeFrameQueue(video);
+    const recovering = returnWatch;
+    stopReturnWatch();
+    for (const entry of frameHandles.values()) {
+      if (entry.kind !== 'video') continue;
+      cancelRequest(entry);
+      armOnPaint(entry, destination);
+    }
+    if (
+      (destination === window || recovering) &&
+      !isUbuPlayer() &&
+      typeof VideoFrame === 'function' &&
+      video?.checkVisibility
+    ) {
+      // The first native callback disarms this. Carry the last sample across
+      // repeated moves if the same decoder is still missing its callbacks.
+      returnWatch = {
+        view: destination,
+        timestamp: recovering?.timestamp,
+        raf: destination.requestAnimationFrame(sampleReturnedVideo),
+      };
+    }
+  }
+
   /** Promote a running native decoder without detaching its MediaSource. */
   function replaceVideo(next) {
-    // Chromium binds the native frame callback queue to the first requesting
-    // document. Initialize it in the opener before promoting a decoder into
-    // PiP, or closing that window can strand all subsequent callbacks.
-    if (next.ownerDocument !== video.ownerDocument && next.requestVideoFrameCallback) {
-      next.cancelVideoFrameCallback(next.requestVideoFrameCallback(() => {}));
-    }
+    stopReturnWatch();
+    if (next.ownerDocument !== video.ownerDocument) primeFrameQueue(next);
     // Subtitle renderers also own frame loops. Keep their public handles live.
     for (const entry of frameHandles.values()) {
-      if (entry.kind !== 'video' || !entry.callback) continue;
-      video.cancelVideoFrameCallback(entry.rawId);
+      if (entry.kind !== 'video' || !entry.callback || entry.rafWindow) continue;
+      cancelRequest(entry);
       entry.rawId = next.requestVideoFrameCallback(entry.callback);
     }
     unbindVideo();
@@ -129,10 +265,10 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
   }
 
   function cancelAllFrames() {
+    stopReturnWatch();
     for (const [, entry] of frameHandles) {
       try {
-        if (entry.kind === 'ubu') activeUbuPlayer?.cancelVideoFrameCallback?.(entry.rawId);
-        else video?.cancelVideoFrameCallback?.(entry.rawId);
+        cancelRequest(entry);
       } catch {}
     }
     frameHandles.clear();
@@ -206,6 +342,7 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
       return video;
     },
     replaceVideo,
+    beforeStageMove,
     stageElement: () => hostStage || video?.parentElement || null,
     canvasElement: () => currentCanvas,
     activeElement: () => (isUbuPlayer() && currentCanvas ? currentCanvas : video),
@@ -256,9 +393,10 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
       if (typeof video?.requestVideoFrameCallback === 'function') {
         const handle = nextFrameHandle++;
         const frame = (now, meta) => {
-          frameHandles.delete(handle);
+          if (!frameHandles.delete(handle)) return;
+          if (!meta.sampled && returnWatch) stopReturnWatch();
           const origin = videoOrigin();
-          const offset = frameTimeOffset(video);
+          const offset = meta.sampled ? 0 : frameTimeOffset(video);
           if (offset) {
             meta = {
               ...meta,
@@ -268,8 +406,12 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
           }
           callback(now + offset, origin ? { ...meta, mediaTime: Math.max(0, meta.mediaTime - origin) } : meta);
         };
-        const rawId = video.requestVideoFrameCallback(frame);
-        frameHandles.set(handle, { kind: 'video', rawId, callback: frame });
+        const view = video.ownerDocument?.defaultView;
+        /** @type {FrameRequest} */
+        const entry = { kind: 'video', rawId: 0, callback: frame };
+        if (view && view !== globalThis) armOnPaint(entry, view);
+        else entry.rawId = video.requestVideoFrameCallback(frame);
+        frameHandles.set(handle, entry);
         return handle;
       }
       return undefined;
@@ -280,8 +422,7 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
       if (!entry) return;
       frameHandles.delete(handle);
       try {
-        if (entry.kind === 'ubu') activeUbuPlayer?.cancelVideoFrameCallback?.(entry.rawId);
-        else video?.cancelVideoFrameCallback?.(entry.rawId);
+        cancelRequest(entry);
       } catch {}
     },
     addEventListener(type, listener) {

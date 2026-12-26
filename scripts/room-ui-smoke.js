@@ -8,6 +8,7 @@
  *   execute()        - send a seek the viewer's disabled timeline cannot, to prove the server refuses it
  *   decodedFrames()  - verify the player has actually decoded video on startup and after reconnect
  *   surface          - compare native PiP frame timestamps with the room page's clock
+ *   videoFrames      - verify the player's own callbacks keep arriving after a window closes
  */
 'use strict';
 const { EVIDENCE } = require('./lib/evidence');
@@ -1612,8 +1613,8 @@ async function checkPictureInPicture(browser, host, run, until) {
       assert.ok(await run(hidden('#pip')), 'No unavailable PiP control');
     return;
   }
-  // A browser can drop pending frame callbacks when their window closes.
-  // Count the native video's frames directly on both sides of the move.
+  // Native quality counters can advance while frame callbacks are stalled.
+  // Require both the video and the player's own callback loop to progress.
   const frames =
     '((q) => q.totalVideoFrames - q.droppedVideoFrames)(document.getElementById("video").getVideoPlaybackQuality())';
   const enter = async () => {
@@ -1636,9 +1637,10 @@ async function checkPictureInPicture(browser, host, run, until) {
         '?.open===false',
       'Inline player restored without a stale settings dialog',
     );
+    const [decoded, callbacks] = await run('[' + frames + ',videoFrames]');
     await until(
-      'transport.ready && !reconnecting && ' + frames + '>' + (await run(frames)),
-      'Playing in the room after PiP',
+      'transport.ready && !reconnecting && ' + frames + '>' + decoded + ' && videoFrames>=' + (callbacks + 2),
+      'Playing with fresh video frame callbacks in the room after PiP',
     );
   };
   const moreSettings = async pip => {
@@ -1653,13 +1655,16 @@ async function checkPictureInPicture(browser, host, run, until) {
   await browser.click(host, 'pip');
   const pip = await enter();
   await browser.until(pip, frames + '>' + (await browser.evaluate(pip, frames)), 'Video advances in PiP');
-  const timing = await run(`new Promise(resolve => {
+  const readFrame = () =>
+    run(`new Promise(resolve => {
     const timer = setTimeout(() => { surface.cancelFrame(handle); resolve(null); }, 5000);
     const handle = surface.requestFrame((at, metadata) => {
       clearTimeout(timer);
-      resolve({ at, expected: metadata.expectedDisplayTime, now: performance.now() });
+      resolve({ at, expected: metadata.expectedDisplayTime, now: performance.now(),
+        sampled: !!metadata.sampled, mediaTime: metadata.mediaTime });
     });
   })`);
+  const timing = await readFrame();
   assert.ok(timing, 'PiP presents a frame to the sync clock');
   assert.ok(
     Math.abs(timing.at - timing.now) < 1000 && Math.abs(timing.expected - timing.now) < 1000,
@@ -1687,15 +1692,43 @@ async function checkPictureInPicture(browser, host, run, until) {
 
   await browser.key(host, 'p');
   await enter();
+  // Reproduce a lost native callback deterministically without changing the
+  // real decoder, its frame timestamps, or its advancing playback clock.
+  const loseCallbacks = browser.name === 'chrome' && (await run('typeof VideoFrame === "function"'));
+  if (loseCallbacks) {
+    await run(`(() => {
+      const v = surface.videoElement;
+      const native = v.requestVideoFrameCallback;
+      v.requestVideoFrameCallback = function (callback) {
+        const id = native.call(this, callback);
+        this.cancelVideoFrameCallback(id);
+        return id;
+      };
+    })()`);
+  }
   // Dispatch from the opener: the PiP target closes on keydown, before automation can release P.
   await run(
     'documentPictureInPicture.window.document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"p",code:"KeyP",bubbles:true}))',
   );
   await returned();
+  if (loseCallbacks) {
+    const first = await readFrame();
+    const second = await readFrame();
+    assert.ok(first?.sampled && second?.sampled && second.mediaTime > first.mediaTime, 'Compositor frames advance');
+    assert.equal(second.expected, undefined, 'No fabricated native display deadline');
+    const [start, count] = await run('surface.videoElement.style.opacity="0"; [surface.currentTime(),videoFrames]');
+    await until('surface.currentTime()>' + (start + 0.35), 'Real clock still moves with the picture hidden');
+    assert.equal(await run('videoFrames'), count, 'Hidden video earns no sampled frames');
+    await run('surface.videoElement.style.opacity=""; delete surface.videoElement.requestVideoFrameCallback');
+    assert.ok(Number.isFinite((await readFrame())?.expected), 'Native frame timing resumes');
+  }
 
   await browser.key(host, 'p');
-  await enter();
-  await run(byId('identity') + '.focus({preventScroll:true}); documentPictureInPicture.window.close()');
+  // Leave this window unattached so automation doesn't change close timing.
+  await until('!!documentPictureInPicture.window?.document.getElementById("stage")', 'Player moved back into PiP');
+  await until('videoFrames>' + (await run('videoFrames')), 'Floating player is reporting frames before external close');
+  await run(byId('identity') + '.focus({preventScroll:true})');
+  await browser.closePictureInPicture(host);
   await returned();
   assert.equal(await run('document.activeElement.id'), 'identity', 'Closing PiP preserves focus in the room');
 }

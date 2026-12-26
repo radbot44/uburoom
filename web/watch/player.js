@@ -81,6 +81,18 @@ export function mount(host, deps) {
       deps.grantFrame(decoder);
       try {
         const active = deps.activePlayer;
+        if (metadata?.sampled) {
+          // We saw a new compositor frame, but Chrome supplied no display
+          // deadline. Keep it out of the presentation-error estimator.
+          deps.diagnostics.record('frame', {
+            frameMediaTime: metadata.mediaTime,
+            callbackFrames: store.player.videoFrames,
+            timelineRevision: store.room.state?.revision,
+            position: active.currentTime(),
+            visibility: playerVisibility(),
+          });
+          return;
+        }
         const timing = deps.time.clock.read(metadata.expectedDisplayTime);
         const target = uburoomTiming.target(store.room.state, timing.serverTime);
         const frame = deps.time.presentation.frame(now, metadata, {
@@ -115,8 +127,9 @@ export function mount(host, deps) {
         }
       } catch {
         /* Diagnostics cannot stop the decoded-frame evidence loop. */
+      } finally {
+        watchFrames();
       }
-      watchFrames();
     });
   }
   const playbackHealthTracker = uburoomPlayback.healthTracker(),

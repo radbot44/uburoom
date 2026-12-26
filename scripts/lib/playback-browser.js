@@ -203,8 +203,15 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       );
       return sessionId;
     };
-    // Attach after the opener reports that the player has moved, so clicks and
-    // key presses go to the real floating window rather than the original tab.
+    const pictureInPictureTarget = async page => {
+      const { targetInfo } = await command('Target.getTargetInfo', {}, page);
+      const { targetInfos } = await command('Target.getTargets');
+      const target = targetInfos.find(t => t.type === 'page' && t.openerId === targetInfo.targetId);
+      if (!target) throw new Error('Missing Document Picture-in-Picture target');
+      return target.targetId;
+    };
+    // Attach after the opener reports that the player has moved so clicks and
+    // key presses go to the real floating window.
     const pictureInPicture = async page => {
       if (firefox) {
         const { contexts } = await command('browsingContext.getTree');
@@ -212,12 +219,16 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
         if (!popup) throw new Error('Missing Document Picture-in-Picture context');
         return popup.context;
       }
-      const { targetInfo } = await command('Target.getTargetInfo', {}, page);
-      const { targetInfos } = await command('Target.getTargets');
-      const target = targetInfos.find(t => t.type === 'page' && t.openerId === targetInfo.targetId);
-      if (!target) throw new Error('Missing Document Picture-in-Picture target');
-      const { sessionId } = await command('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+      const targetId = await pictureInPictureTarget(page);
+      const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
       return sessionId;
+    };
+    // Chrome's window X and Target.closeTarget both close the WebContents
+    // through ClosePage(). Scripted window.close() takes a different path.
+    const closePictureInPicture = async opener => {
+      // Firefox BiDi's browsingContext.close expects a normal tab.
+      if (firefox) return evaluate(opener, 'documentPictureInPicture.window.close()');
+      return command('Target.closeTarget', { targetId: await pictureInPictureTarget(opener) });
     };
     const viewport = (page, width, height) =>
       firefox
@@ -377,6 +388,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       until,
       page,
       pictureInPicture,
+      closePictureInPicture,
       traverseHistory,
       viewport,
       forcedColors,

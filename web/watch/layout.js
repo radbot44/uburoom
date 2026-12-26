@@ -305,6 +305,7 @@ export function mount(host, deps) {
         win.removeEventListener('pagehide', restoreStage);
         restoreStage = undefined;
         store.player.playerUI.reset();
+        deps.surface.beforeStageMove(window);
         placeholder.before(stage);
         store.player.pipWindow = null;
         placeholder.hidden = true;
@@ -317,6 +318,7 @@ export function mount(host, deps) {
       store.player.playerUI.reset();
       store.player.pipWindow = win;
       placeholder.hidden = false;
+      deps.surface.beforeStageMove(win);
       win.document.body.append(stage);
       deps.renderTransport();
     } else if (deps.supportsVideoPiP && deps.surface.canRequestVideoPiP()) {
