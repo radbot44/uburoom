@@ -131,7 +131,7 @@
   .server-settings-dialog .server-settings-grid[hidden] {
     display: none;
   }
-  @media (max-width: 700px) {
+  @media (max-width: 700px) and (min-height: 501px), (max-width: 560px) {
     .server-settings-workspace {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto minmax(0, 1fr);
@@ -184,6 +184,20 @@
   }
   .server-settings-field:has(.button-group) {
     grid-column: 1/-1;
+    container-type: inline-size;
+  }
+  .server-settings-field > .button-group {
+    height: auto;
+  }
+  .server-settings-field > .button-group .group-button {
+    height: auto;
+    overflow-wrap: normal;
+    text-wrap: balance;
+  }
+  @container (max-width: 350px) {
+    .server-settings-field > .button-group {
+      flex-direction: column;
+    }
   }
   .server-quality-row {
     display: grid;
@@ -209,13 +223,10 @@
   }
   .server-source-title-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-8);
     min-width: 0;
-  }
-  .server-source-title-row > strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .server-source-pending {
     flex: none;
@@ -449,6 +460,18 @@
   .server-account-link-row input {
     flex: 1;
   }
+  .server-account-link-row button {
+    min-width: 116px;
+  }
+  @media (max-width: 500px) {
+    .server-account-link-row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+  .server-account-link-row + .hint {
+    margin: var(--space-8) 0 0;
+  }
   .server-account-row {
     display: flex;
     align-items: center;
@@ -461,10 +484,7 @@
     display: grid;
     gap: var(--space-2);
     min-width: 0;
-  }
-  .server-account-who > * {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .server-account-actions {
     display: flex;
@@ -490,6 +510,14 @@
   .server-source-row > .server-account-who {
     flex: 1;
   }
+  .server-source-summary {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .server-source-summary > span {
+    grid-area: 1 / 1;
+  }
   .server-source-icon {
     display: inline-grid;
     flex: none;
@@ -501,8 +529,13 @@
     width: 24px;
     height: 24px;
   }
-  .server-source-problem {
+  .server-source-problem,
+  .server-source-row .server-source-warning {
     color: var(--warning);
+  }
+  .server-source-summary > [aria-hidden],
+  .server-source-warning:not([aria-label]) {
+    visibility: hidden;
   }
   .server-source-problem[hidden] {
     display: none;
@@ -806,6 +839,75 @@
     }
     .server-settings-tabs button {
       padding-inline: var(--space-8);
+    }
+    /* Keep the full identity and path above actions that affect this row. */
+    .server-account-row,
+    .server-source-row {
+      flex-wrap: wrap;
+    }
+    .server-source-row > .server-account-who {
+      display: contents;
+    }
+    .server-source-title-row {
+      flex: 1;
+    }
+    .server-source-summary,
+    .server-account-actions {
+      flex-basis: 100%;
+    }
+    .server-source-warning {
+      margin-inline-end: auto;
+    }
+  }
+  /* Keep all draft actions on one line before taking space from the fields. */
+  @media (max-width: 500px), (max-height: 700px) {
+    .server-settings-dialog {
+      padding: var(--space-12);
+    }
+    .server-settings-dialog .server-settings-footer {
+      margin-top: var(--space-8);
+      padding-top: var(--space-8);
+      gap: var(--space-6);
+    }
+    .server-settings-footer button {
+      padding-inline: var(--space-8);
+    }
+    .server-settings-draft-note {
+      flex: 1 1 16rem;
+      max-height: 2lh;
+      overflow: auto;
+    }
+    .server-settings-workspace {
+      gap: var(--space-8);
+    }
+    .server-settings-tabs {
+      gap: var(--space-2);
+    }
+    .server-settings-tabs button {
+      padding-inline: var(--space-4);
+    }
+    .server-settings-tabs button:focus-visible {
+      outline-offset: calc(-1 * var(--space-3));
+    }
+  }
+  @media (max-width: 500px) {
+    .server-settings-draft-note {
+      flex-basis: 100%;
+      max-height: 3lh;
+    }
+  }
+  @media (max-width: 560px) and (max-height: 500px) {
+    .server-settings-tabs {
+      max-height: 26dvh;
+    }
+  }
+  @media (min-width: 561px) and (max-height: 500px) {
+    .server-settings-workspace {
+      grid-template-columns: 11rem minmax(0, 1fr);
+    }
+    .server-settings-tabs button {
+      flex: none;
+      padding-block: var(--space-6);
     }
   }
   @media (prefers-reduced-motion: reduce) {

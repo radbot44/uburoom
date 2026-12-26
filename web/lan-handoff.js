@@ -19,6 +19,8 @@ async function finish() {
 finish().then(
   destination => location.replace(destination),
   error => {
+    document.title = 'Sign-in failed · uburoom';
+    document.getElementById('handoff-title').textContent = 'Sign-in failed';
     document.getElementById('handoff-status').textContent = error.message;
     document.getElementById('handoff-open').hidden = false;
   },

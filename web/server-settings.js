@@ -27,7 +27,18 @@ function mount({ request, trigger, getCsrf }) {
     label: 'Close server settings',
     icon: 'close',
     iconOnly: true,
-    action: () => popups.close(dialog),
+    action: async () => {
+      if (sourcesPanel.hasUnsavedChanges()) {
+        const discard = await popups.confirm(
+          dirty()
+            ? 'The source and your other unsaved settings will be lost.'
+            : 'Your unsaved source changes will be lost.',
+          { title: 'Discard changes?', destructive: true, confirmLabel: 'Discard changes' },
+        );
+        if (!discard) return;
+      }
+      popups.close(dialog);
+    },
   });
   close.id = 'server-settings-close';
   close.autofocus = true;
@@ -36,7 +47,7 @@ function mount({ request, trigger, getCsrf }) {
   const nav = node('nav', workspace, null, 'server-settings-tabs');
   nav.setAttribute('role', 'tablist');
   nav.setAttribute('aria-label', 'Server settings sections');
-  const phone = matchMedia('(max-width: 700px)');
+  const phone = matchMedia('(max-width: 700px) and (min-height: 501px), (max-width: 560px)');
   const orientTabs = () => nav.setAttribute('aria-orientation', phone.matches ? 'horizontal' : 'vertical');
   orientTabs();
   phone.addEventListener('change', orientTabs);
@@ -44,6 +55,7 @@ function mount({ request, trigger, getCsrf }) {
     panels = {},
     tabs = {};
   content.id = 'server-settings-content';
+  controls.keepFocusVisible(content);
   const message = node('p', dialog, null, 'hint');
   message.id = 'server-settings-status';
   message.classList.add('server-settings-status');
@@ -160,7 +172,17 @@ function mount({ request, trigger, getCsrf }) {
     !panels.accounts.contains(control) &&
     !panels.sources.contains(control) &&
     (!panels.backup.contains(control) || control === serverName);
-  popups.register(dialog, { dirty, busy: () => saving || sourcesWriting || restarting || downloadingBackup });
+  const hasUnsavedChanges = () => dirty() || sourcesPanel.hasUnsavedChanges();
+  popups.register(dialog, {
+    dirty: hasUnsavedChanges,
+    busy: () => saving || sourcesWriting || restarting || downloadingBackup,
+  });
+  // A repeated Escape can cause a non-cancelable native dialog close.
+  // Protect the draft before the browser dispatches that cancel event.
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && hasUnsavedChanges())
+      event.preventDefault();
+  });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     generation++;
@@ -611,7 +633,7 @@ function mount({ request, trigger, getCsrf }) {
   });
   applyUpdate.addEventListener('click', async () => {
     const offer = updateOffer;
-    if (dirty()) {
+    if (hasUnsavedChanges()) {
       updateStatus.textContent = 'Save or discard your settings edits before updating.';
       return;
     }

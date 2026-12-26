@@ -206,7 +206,7 @@
                         stroke-linecap="butt"
                       />
                     </svg>
-                    <button id="lounge-back" class="quiet lobby-glass" type="button" hidden>
+                    <button id="lounge-back" class="quiet lobby-glass" type="button" aria-label="Back to lobby" hidden>
                       <svg
                         viewBox="0 0 24 24"
                         fill="currentColor"
@@ -797,8 +797,10 @@
                 hidden
               >
                 <h2 id="poll-card-title">Poll</h2>
-                <p id="poll-card-meta"></p>
-                <div id="poll-card-options" class="poll-options-grid"></div>
+                <p id="poll-card-meta">
+                  <span id="poll-card-summary"></span><span id="poll-scroll-hint" hidden>Scroll for more</span>
+                </p>
+                <div id="poll-card-options" class="poll-options-grid" role="group" aria-label="Poll options"></div>
                 <p id="poll-card-error" class="poll-card-error" hidden></p>
                 <div class="poll-card-actions">
                   <button id="poll-close-btn" class="primary" type="button" hidden>Close poll</button
@@ -817,17 +819,19 @@
               >
                 <h2 id="break-card-title">Intermission</h2>
                 <p id="break-card-meta"></p>
-                <div>
+                <div role="group" aria-label="Your response">
                   <button id="break-ready" class="quiet human-check-choice" type="button" aria-pressed="false">
                     I’m back</button
                   ><button id="break-hold" class="quiet human-check-choice" type="button" aria-pressed="false">
                     Need a moment</button
-                  ><button id="break-resume" class="primary" type="button" hidden>Resume now</button
-                  ><button id="break-extend" class="quiet" type="button" hidden>+5 min</button
-                  ><button id="break-end" class="quiet" type="button" hidden>End break</button
                   ><button id="break-minimize" class="quiet stage-card-minimize" type="button" aria-label="Minimize">
                     Hide
                   </button>
+                </div>
+                <div role="group" aria-label="Room controls">
+                  <button id="break-resume" class="primary" type="button" hidden>Resume for everyone</button>
+                  <button id="break-extend" class="quiet" type="button" hidden>+5 min</button>
+                  <button id="break-end" class="quiet" type="button" hidden>End break</button>
                 </div>
               </section>
               <section
@@ -839,13 +843,16 @@
               >
                 <h2 id="human-check-prompt-title">Ready to play?</h2>
                 <p id="human-check-prompt-meta"></p>
-                <div>
-                  <button id="human-check-play" class="primary" type="button" hidden>Play</button
-                  ><button id="human-check-ready" class="quiet human-check-choice" type="button" aria-pressed="false">
+                <div role="group" aria-label="Your response">
+                  <button id="human-check-ready" class="quiet human-check-choice" type="button" aria-pressed="false">
                     Ready</button
                   ><button id="human-check-hold" class="quiet human-check-choice" type="button" aria-pressed="false">
-                    Need a moment</button
-                  ><button id="human-check-clear" class="quiet" type="button" hidden>Cancel</button
+                    Need a moment
+                  </button>
+                </div>
+                <div role="group" aria-label="Room controls">
+                  <button id="human-check-play" class="primary" type="button" hidden>Play for everyone</button>
+                  <button id="human-check-clear" class="quiet" type="button" hidden>Cancel</button
                   ><button
                     id="human-check-minimize"
                     class="quiet stage-card-minimize"
@@ -866,7 +873,7 @@
                 <p id="readiness-message">Playback is paused. Start with ready viewers, or give everyone more time.</p>
                 <div>
                   <button id="ready-start" class="primary">Start with ready viewers</button
-                  ><button id="ready-wait" class="quiet">Wait another 15 seconds</button
+                  ><button id="ready-wait" class="quiet">Wait 15 seconds</button
                   ><button id="ready-cancel" class="quiet">Cancel</button>
                 </div>
               </section>
@@ -911,12 +918,20 @@
                 </nav>
                 <div class="player-settings-body">
                   <div class="player-settings-grid" id="player-page-playback">
-                    <section class="settings-panel settings-group">
+                    <section class="settings-panel settings-group player-video">
                       <h3>Video</h3>
+                      <button type="button" id="quality-status" class="quiet" aria-describedby="quality-notice" hidden>
+                        Quality adjusted
+                      </button>
+                      <span id="quality-notice" class="visually-hidden" role="status"></span>
                       <div class="settings-field">
-                        <p id="quality-notice" class="quality-notice hint" role="status"></p>
                         <label for="quality">Quality</label
-                        ><select id="quality" class="quality" aria-label="Playback quality">
+                        ><select
+                          id="quality"
+                          class="quality"
+                          aria-label="Playback quality"
+                          aria-describedby="quality-notice"
+                        >
                           <option value="direct">Original</option>
                           <option value="1080p20">1080p · 20 Mbps</option>
                           <option value="1080p12">1080p · 12 Mbps</option>
@@ -1538,18 +1553,26 @@
                 </div>
               </div>
             </header>
-            <p id="library-offline" class="library-offline" role="status" hidden>
-              <svg
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                fill-rule="evenodd"
-                aria-hidden="true"
-                data-ubu-icon="wifi-off"
+            <div id="library-offline" class="library-offline" hidden>
+              <button
+                id="library-offline-info"
+                type="button"
+                aria-label="Offline catalog details"
+                aria-describedby="library-offline-text"
               >
-                <use href="#icon-wifi-off"></use></svg
-              ><span id="library-offline-text">Offline</span>
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  fill-rule="evenodd"
+                  aria-hidden="true"
+                  data-ubu-icon="wifi-off"
+                >
+                  <use href="#icon-wifi-off"></use></svg
+                ><span>Offline</span>
+              </button>
+              <span id="library-offline-text" role="status"></span>
               <button type="button" id="offline-reconnect" class="quiet" hidden>Reconnect</button>
-            </p>
+            </div>
             <div id="library-content" class="library-content"></div>
           </section>
         </section>
@@ -1698,7 +1721,6 @@
                 </section>
               </div>
 
-              <p id="room-save-error" class="room-save-error" role="alert"></p>
               <div
                 class="current-room-bar below-video room-bar watch-control-group"
                 id="room-bar"
@@ -2027,6 +2049,16 @@
         </div>
         <p id="account-loading" role="status" hidden>Loading your account…</p>
         <div id="account-content" hidden>
+          <p id="account-current" hidden></p>
+          <section id="account-merge" class="account-merge" hidden>
+            <h2>Combine your accounts</h2>
+            <div id="account-merge-details" class="account-merge-details"></div>
+            <p class="hint">
+              Leave all watch rooms for both accounts first. Both accounts will be signed out, and this browser will
+              sign back in.
+            </p>
+            <button id="account-merge-confirm" class="primary">Merge accounts</button>
+          </section>
           <label for="account-display-name">Display name</label>
           <div class="dialog-actions">
             <input id="account-display-name" maxlength="160" autocomplete="nickname" /><button
@@ -2037,7 +2069,7 @@
               Save name
             </button>
           </div>
-          <h3 class="account-section-title">Connected accounts</h3>
+          <h3 class="account-section-title" id="account-connections">Connected accounts</h3>
           <div id="account-identities" class="account-identities">
             <div class="provider-row">
               <div class="provider-details">
@@ -2078,20 +2110,11 @@
             <div id="account-jellyfin-identities"></div>
           </div>
           <p id="account-connect-hint" class="account-connect-hint hint">
-            Connect another sign-in method before removing your active login.
+            Keep at least one sign-in method that gives you access to this server.
           </p>
           <p id="account-browser-hint" class="account-browser-hint hint" hidden>
             Open in Browser to manage connected accounts.
           </p>
-          <section id="account-merge" class="account-merge" hidden>
-            <h2>Combine your accounts</h2>
-            <div id="account-merge-details" class="account-merge-details"></div>
-            <p class="hint">
-              Leave all watch rooms for both accounts first. Both accounts will be signed out, and this browser will
-              sign back in.
-            </p>
-            <button id="account-merge-confirm" class="primary">Merge accounts</button>
-          </section>
           <details id="account-admin" class="account-admin" hidden>
             <summary>Match Discord and Plex</summary>
             <p class="hint">Owner tools: use account IDs to match accounts. Plex sign-in is still required.</p>
@@ -2190,14 +2213,20 @@
             <option value="public">Public</option>
             <option value="private">Private · Invite only</option>
           </select>
-          <div id="room-create-visibility-group" class="button-group" role="group" aria-label="Visibility">
+          <div
+            id="room-create-visibility-group"
+            class="button-group"
+            role="group"
+            aria-label="Visibility"
+            aria-describedby="room-create-visibility-hint"
+          >
             <button type="button" class="group-button" data-value="public" aria-pressed="true">Public</button
             ><button type="button" class="group-button" data-value="private" aria-pressed="false">
               Private · Invite only
             </button>
           </div>
-          <p id="room-create-visibility-hint" class="hint room-create-hint">
-            Listed in Active rooms for signed-in members.
+          <p class="hint room-create-hint room-hint-stack">
+            <span id="room-create-visibility-hint"></span>
           </p>
           <div id="room-create-policy">
             <label for="room-create-preset">Viewer controls</label
@@ -2218,8 +2247,8 @@
               <button type="button" class="group-button" data-value="play-pause">Play &amp; pause</button>
               <button type="button" class="group-button" data-value="queue">Playback &amp; queue</button>
             </div>
-            <p id="room-create-preset-hint" class="hint room-create-hint">
-              Only hosts control playback and the queue. Everyone else can watch.
+            <p class="hint room-create-hint room-hint-stack">
+              <span id="room-create-preset-hint"></span>
             </p>
           </div>
         </section>
@@ -2735,7 +2764,7 @@
                 <div id="room-visibility-row" class="settings-row">
                   <div>
                     <span id="room-access-visibility">Visibility</span>
-                    <p id="room-visibility-details" class="hint"></p>
+                    <p class="hint room-hint-stack"><span id="room-visibility-details"></span></p>
                   </div>
                   <select id="room-settings-visibility" hidden>
                     <option value="public">Public</option>
@@ -2827,13 +2856,15 @@
                     aria-expanded="false"
                     aria-controls="room-person-results"
                   />
-                  <div
-                    id="room-person-results"
-                    class="room-person-results"
-                    role="listbox"
-                    aria-label="People matching your search"
-                  ></div>
-                  <p id="room-person-search-status" class="hint" role="status"></p>
+                  <div id="room-person-popup" class="room-person-popup" popover="manual">
+                    <div
+                      id="room-person-results"
+                      class="room-person-results"
+                      role="listbox"
+                      aria-label="People matching your search"
+                    ></div>
+                    <p id="room-person-search-status" class="hint" role="status"></p>
+                  </div>
                 </div>
               </details>
               <div id="room-invite" class="room-invite settings-panel"></div>
@@ -2955,7 +2986,7 @@
           <span id="room-confirm-checkbox-label"></span>
         </label>
         <form method="dialog" class="dialog-footer">
-          <button class="quiet" value="cancel" autofocus>Cancel</button
+          <button id="room-confirm-cancel" class="quiet" value="cancel" autofocus>Cancel</button
           ><button id="room-confirm-yes" class="primary" value="yes">Continue</button>
         </form>
       </dialog>

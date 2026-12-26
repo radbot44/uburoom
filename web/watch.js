@@ -416,6 +416,7 @@ const roomShare = uburoomShare.mount({
 });
 deps.roomShare = roomShare;
 const roomUI = uburoomRoomUI.mount({
+  toasts,
   request: (...args) => deps.call(...args),
   every: deps.every,
   command: (id, envelope) => deps.roomLink.command(id, envelope),

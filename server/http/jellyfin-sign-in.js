@@ -161,7 +161,7 @@ function jellyfinSignInRoute({
       registry.credential(identity.provider, identity.subject, { token: identity.token });
       if (!(await entryPolicy.admit(account.id, {})))
         return json(res, 403, { error: 'This account cannot enter the server.' });
-      await finishSession(req, res, account, cookie(binding, '', 0));
+      await finishSession(req, res, account, cookie(binding, '', 0), identity.provider);
       return json(res, 200, { ok: true });
     } catch (error) {
       if (/^JELLYFIN_[A-Z_]+$/.test(error?.code || '')) return json(res, error.status || 400, { error: error.message });

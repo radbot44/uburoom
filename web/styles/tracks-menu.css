@@ -118,6 +118,28 @@
     font-size: var(--font-size-20);
     margin-bottom: var(--space-16);
   }
+  /* The quality notice may arrive while a different setting has focus. */
+  .player-video {
+    position: relative;
+  }
+  #quality-status {
+    position: absolute;
+    top: var(--space-12);
+    right: var(--space-16);
+    max-width: calc(100% - 7rem);
+    min-height: 36px;
+    padding: 0 var(--space-10);
+    font-size: var(--font-size-12);
+    color: var(--warning);
+  }
+  #tracks-dialog .quality-info {
+    width: 20rem;
+    max-height: calc(100dvh - 16px);
+    overflow: auto;
+    padding: var(--space-12);
+    font-size: var(--font-size-14);
+    line-height: 1.5;
+  }
   .player-settings-nav {
     display: flex;
     flex-wrap: wrap;
@@ -184,7 +206,7 @@
       align-items: center;
       column-gap: var(--space-12);
     }
-    #player-page-playback .settings-field > :is(.hint, .quality-notice) {
+    #player-page-playback .settings-field > .hint {
       grid-column: 1 / -1;
     }
     #tracks-dialog #player-page-playback .settings-field > label[for],
@@ -305,7 +327,7 @@
     box-sizing: border-box;
     cursor: pointer;
   }
-  .tracks-dialog :is(.quality-notice, .audio-track-status):empty {
+  .tracks-dialog .audio-track-status:empty {
     display: none;
   }
   .tracks-dialog label {

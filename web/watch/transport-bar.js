@@ -129,9 +129,9 @@ export function mount(host, deps) {
       !(store.room.state.durable ? store.room.state.capabilities?.chooseMedia : store.room.state.canManage);
     $('readiness-title').textContent = blockers.length ? 'Some viewers need more time' : 'Ready to continue?';
     const readinessMessage = blockers.length
-      ? (readiness.reasons?.some(Boolean)
-          ? blockers.map((name, index) => name + ' is ' + (reasonText(index) || 'still getting ready') + '.').join(' ')
-          : 'Waiting for ' + blockers.join(', ') + '.') + ' Start with ready viewers, or wait.'
+      ? readiness.reasons?.some(Boolean)
+        ? blockers.map((name, index) => name + ' is ' + (reasonText(index) || 'still getting ready') + '.').join(' ')
+        : 'Waiting for ' + blockers.join(', ') + '.'
       : 'Everyone is ready. Playback stays paused until you choose.';
     if ($('readiness-message').textContent !== readinessMessage) $('readiness-message').textContent = readinessMessage;
     $('ready-start').disabled = store.room.pending || !store.room.state?.readiness?.canStart;

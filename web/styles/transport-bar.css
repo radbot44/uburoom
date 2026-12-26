@@ -12,7 +12,7 @@
     color: var(--chrome-text);
     color-scheme: dark;
   }
-  .empty-stage:not(:has(#welcome:not([hidden]))),
+  .empty-stage:not(:has(.welcome:not([hidden]))),
   .center-play,
   .ready-status,
   .seek-feedback {
@@ -277,6 +277,28 @@
   .readiness-choice button {
     min-height: 44px;
   }
+  .human-check-prompt > [role='group']:not(:has(button:not([hidden]))) {
+    display: none;
+  }
+  .human-check-prompt > [role='group']:has(button:not([hidden])) + [role='group'] {
+    margin-top: var(--space-8);
+  }
+  /* The message can change while someone is about to answer. Let long lists
+     of names scroll independently of the controls, including in landscape. */
+  :is(#human-check-prompt, #break-card, #readiness-choice) {
+    overflow-wrap: anywhere;
+  }
+  :is(#human-check-prompt, #break-card, #readiness-choice) > p {
+    height: 2lh;
+    overflow: auto;
+  }
+  #readiness-choice > div {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  #ready-start {
+    grid-column: 1 / -1;
+  }
   @media (max-width: 600px) {
     .readiness-choice {
       padding: var(--space-12);
@@ -290,6 +312,34 @@
     }
     .readiness-choice button {
       padding: var(--space-8) var(--space-10);
+      font-size: var(--font-size-12);
+    }
+  }
+  @container (max-width: 510px) {
+    :is(#human-check-prompt, #break-card, #readiness-choice) {
+      width: min(440px, 100% - 16px);
+      padding: var(--space-8);
+      max-height: calc(100% - 8px);
+    }
+    :is(#human-check-prompt, #break-card, #readiness-choice) h2 {
+      font-size: var(--font-size-16);
+      margin-bottom: var(--space-4);
+      line-height: 20px;
+      max-height: 1lh;
+      overflow: auto;
+    }
+    :is(#human-check-prompt, #break-card, #readiness-choice) p {
+      font-size: var(--font-size-12);
+      line-height: 16px;
+      height: 2lh;
+      margin-bottom: var(--space-6);
+    }
+    :is(#human-check-prompt, #break-card, #readiness-choice) > div {
+      gap: var(--space-4);
+    }
+    :is(#human-check-prompt, #break-card, #readiness-choice) button {
+      min-height: 40px;
+      padding: var(--space-6) var(--space-8);
       font-size: var(--font-size-12);
     }
   }

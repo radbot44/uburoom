@@ -40,11 +40,9 @@ test('operator creates an account; its one-time link sets the password once and 
   assert.equal(created.body.account.passwordSet, false);
   assert.match(created.body.link.url, /\/account\/password#[\w-]{43}$/);
   const token = tokenOf(created.body.link.url);
-  assert.equal(
-    (await operator.post('/api/operator/accounts', { username: 'ALICE.b' })).status,
-    400,
-    'case-insensitive',
-  );
+  const duplicate = await operator.post('/api/operator/accounts', { username: 'ALICE.b' });
+  assert.equal(duplicate.status, 400, 'case-insensitive');
+  assert.equal(duplicate.body.code, 'ACCOUNT_TAKEN', 'the operator can identify the invalid username field');
 
   // Nothing but the creation answer ever carries the link, and the database holds only its hash.
   const listed = await operator.request('/api/operator/accounts');
@@ -70,6 +68,9 @@ test('operator creates an account; its one-time link sets the password once and 
   const me = (await visitor.request('/api/me')).body;
   assert.equal(me.loggedIn, true);
   assert.equal(me.name, 'Alice B');
+  const local = (await visitor.request('/api/account')).body.account.identities.find(i => i.provider === 'local');
+  assert.equal(local.current, true);
+  assert.equal(local.username, 'alice.b');
   assert.equal(app.localAccounts.admits(created.body.account.userId), true);
 
   const reused = await browser().request('/api/local-accounts/password', { token, password: 'another password!' });

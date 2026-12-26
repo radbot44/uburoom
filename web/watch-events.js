@@ -876,19 +876,28 @@ function mount({
       type: item.type,
       duration: item.duration,
       year: item.year,
-      grandparentTitle: item.grandparentTitle,
+      grandparentTitle: item.showTitle || item.grandparentTitle,
       parentTitle: item.parentTitle,
+      seasonIndex: item.seasonIndex,
+      index: item.index,
     };
   }
   function suggestTitleFromItem(item) {
     if (!item) return undefined;
     return item.type === 'episode' && item.grandparentTitle ? item.grandparentTitle + ': ' + item.title : item.title;
   }
+  function episodeNumber(item) {
+    const season = Number.isInteger(item.seasonIndex) ? 'S' + item.seasonIndex : item.parentTitle;
+    const episode = Number.isInteger(item.index) ? 'E' + item.index : '';
+    return [season, episode].filter(Boolean).join(' · ');
+  }
   function itemCaption(item) {
     const parts = [];
     if (item.type === 'episode') {
-      if (item.grandparentTitle) parts.push(item.grandparentTitle);
-      if (item.parentTitle) parts.push(item.parentTitle);
+      const series = item.showTitle || item.grandparentTitle;
+      if (series) parts.push(series);
+      const number = episodeNumber(item);
+      if (number) parts.push(number);
     } else if (item.type === 'show') {
       parts.push('Show');
     } else if (item.type === 'season') {
@@ -926,9 +935,15 @@ function mount({
     copy.className = 'event-lineup-copy';
     const name = document.createElement('span');
     name.className = 'event-lineup-title';
-    name.textContent = item.title;
+    const episode = item.type === 'episode';
+    const series = episode && (item.showTitle || item.grandparentTitle);
+    name.textContent = series || item.title;
     copy.append(name);
-    const subtitle = item.grandparentTitle || (item.type === 'episode' ? item.parentTitle : '');
+    const subtitle = episode
+      ? [episodeNumber(item), series && item.title].filter(Boolean).join(' · ')
+      : item.grandparentTitle;
+    const identity = [name.textContent, subtitle].filter(Boolean).join(' · ');
+    copy.title = identity;
     if (subtitle) {
       const detail = document.createElement('span');
       detail.className = 'hint';
@@ -946,11 +961,11 @@ function mount({
       actions.className = 'event-lineup-actions';
       if (totalAdded > 1) {
         if (index > 0)
-          actions.append(smallIconButton('Move ' + item.title + ' up', 'arrow-up', () => moveLineup(item, -1)));
+          actions.append(smallIconButton('Move ' + identity + ' up', 'arrow-up', () => moveLineup(item, -1)));
         if (index < totalAdded - 1)
-          actions.append(smallIconButton('Move ' + item.title + ' down', 'arrow-down', () => moveLineup(item, 1)));
+          actions.append(smallIconButton('Move ' + identity + ' down', 'arrow-down', () => moveLineup(item, 1)));
       }
-      actions.append(smallIconButton('Remove ' + item.title, 'x', () => removeFromLineup(item)));
+      actions.append(smallIconButton('Remove ' + identity, 'x', () => removeFromLineup(item)));
       row.append(actions);
     }
     return row;

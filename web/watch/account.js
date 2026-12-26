@@ -332,6 +332,14 @@ export function mount(host, deps) {
       if (load !== accountLoad || !$('account-dialog').open) return;
       if (serverSettingsTrigger)
         serverSettingsTrigger.hidden = deps.activity || !!store.identity.token || value.serverOperator !== true;
+      const local = value.account.identities.find(i => i.provider === 'local');
+      const current = value.account.identities.find(i => (deps.activity ? i.provider === 'discord' : i.current));
+      const method = current?.provider === 'local' ? 'a local account' : current && identityLabel(current);
+      const status = $('account-current');
+      status.textContent = [method && 'Signed in with ' + method, local?.username && 'Username: ' + local.username]
+        .filter(Boolean)
+        .join('\n');
+      status.hidden = !status.textContent;
       for (const provider of ['discord', 'plex']) {
         const identity = value.account.identities.find(i => i.provider === provider),
           label = provider === 'discord' ? 'Discord' : 'Plex';
@@ -339,6 +347,8 @@ export function mount(host, deps) {
         const name = identity && identity.name !== identity.subject ? identity.name : '';
         const disabledServer = store.identity.config.access?.[provider] === false;
         const button = $('connect-' + provider);
+        button.closest('.provider-row').hidden =
+          value.merge?.provider === provider || (!!local && !identity && disabledServer);
         button.disabled = disabledServer;
         button.removeAttribute('title');
         if (identity) {
@@ -388,9 +398,16 @@ export function mount(host, deps) {
         remove.disabled = !deps.activity && !identity?.canUnlink;
         remove.title = remove.disabled ? 'Connect another sign-in method before removing ' + label : 'Remove ' + label;
       }
-      renderJellyfinRows(value.jellyfin || [], value.account);
+      renderJellyfinRows(
+        (value.jellyfin || []).filter(source => !value.merge || source.provider !== value.merge.provider),
+        value.account,
+      );
+      const identities = $('account-identities');
+      $('account-connections').hidden = !identities.querySelector('.provider-row:not([hidden])');
       $('account-browser-hint').hidden = !deps.activity;
-      $('account-connect-hint').hidden = deps.activity;
+      $('account-connect-hint').hidden =
+        deps.activity ||
+        !identities.querySelector('.provider-row:not([hidden]) .provider-remove:disabled:not([hidden])');
       $('account-admin').hidden = deps.activity || !value.admin;
       accountMerge = value.merge;
       $('account-merge').hidden = !accountMerge;

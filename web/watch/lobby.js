@@ -546,15 +546,16 @@ export function mount(host, deps) {
   $('room-create').addEventListener('click', () => void createRoom().catch(error => deps.fail(error.message)));
   const VISIBILITY_HINTS = {
     public: 'Listed in Active rooms for signed-in members.',
-    private: 'Hidden from Active rooms; joinable by invite link or host invite.',
+    private: 'Hidden from Active rooms. Join by link or host invite.',
   };
   const PRESET_HINTS = {
     'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
     'play-pause': 'Viewers can also suggest videos. Hosts control seeking and the queue.',
     custom: 'This room uses custom permissions. See More options → Permissions → Advanced.',
-    queue:
-      'Everyone can play, pause, seek, choose videos and edit the queue. Removing people and changing settings stay with hosts.',
+    queue: 'Everyone can play, pause, seek, choose videos and edit the queue. Only hosts manage viewers and settings.',
   };
+  uburoomControls.reserveHint($('room-create-visibility-hint'), VISIBILITY_HINTS);
+  uburoomControls.reserveHint($('room-create-preset-hint'), PRESET_HINTS);
   function syncCreateFormHints() {
     const permissions = newRoomPolicy(store.identity.me?.roomPermissionDefaults, store.lobby.roomPermissionDraft);
     const selected = permissions.allHosts ? 'custom' : presetName(permissions);

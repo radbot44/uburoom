@@ -49,10 +49,10 @@ function fixtureLibrary() {
  * Uses the worktree's development certificate; never reads private configuration.
  */
 /**
- * @param {{localLibrary?: boolean}} [options] `localLibrary` adds a local "Film" library (id `film`) holding one
+ * @param {{localLibrary?: boolean, operator?: boolean, settings?: object}} [options] `localLibrary` adds a local "Film" library (id `film`) holding one
  *   copy of the demo video, beside the fake Plex; it needs FFmpeg and FFprobe on PATH.
  */
-async function startFixtureServer({ localLibrary = false, settings = {} } = {}) {
+async function startFixtureServer({ localLibrary = false, operator = false, settings = {} } = {}) {
   const fixture = accountFixture();
   const subjects = { host: '100000000000000001', guest: '100000000000000002', guest2: '100000000000000003' };
   const config = {
@@ -136,13 +136,40 @@ async function startFixtureServer({ localLibrary = false, settings = {} } = {}) 
       libraries: [{ id: 'film', name: 'Film', paths: [localFolder], parseNames: true, type: 'movies' }],
     });
   }
-  const app = createApp(config, { plexFetch, oauthFetch: fixture.discordFetch, plexDemo: fixture });
-  if (localFolder) {
+  // The real operator editor needs a saved config. Never use the developer's file.
+  let operatorFolder;
+  if (operator) {
+    operatorFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-fixture-operator-'));
+    config.configFile = path.join(operatorFolder, 'config.yaml');
+    config.serverOperator = { identities: [{ provider: 'discord', subject: subjects.host }] };
+    fs.writeFileSync(
+      config.configFile,
+      'sources:\n  - id: plex\n    type: plex\n    url: http://plex-fixture.invalid:32400\n    token: fixture-owner\n',
+    );
+    const { normalizeConfig, parseConfig } = require('../../server/config');
+    const saved = normalizeConfig(parseConfig(fs.readFileSync(config.configFile, 'utf8')), {
+      base: operatorFolder,
+      discoverTools: false,
+    });
+    for (const key of ['guests', 'directory', 'roomPermissions', 'transcoding', 'discordExcludedGuildIds']) {
+      config[key] = saved[key];
+    }
+  }
+  const app = createApp(config, {
+    plexFetch,
+    oauthFetch: fixture.discordFetch,
+    plexDemo: fixture,
+    canRestart: operator,
+  });
+  if (localFolder || operatorFolder) {
     const close = app.close.bind(app);
     app.close = async () => {
       await close();
-      fs.rmSync(localFolder, { recursive: true, force: true });
-      fs.rmSync(localFolder + '-art', { recursive: true, force: true });
+      if (operatorFolder) fs.rmSync(operatorFolder, { recursive: true, force: true });
+      if (localFolder) {
+        fs.rmSync(localFolder, { recursive: true, force: true });
+        fs.rmSync(localFolder + '-art', { recursive: true, force: true });
+      }
     };
   }
   app.access.connect({

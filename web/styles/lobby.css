@@ -11,15 +11,44 @@
     font-size: var(--font-size-14);
     margin-top: var(--space-24);
   }
-  #room-dialog-error,
-  #room-save-error {
+  #room-dialog-error {
     color: var(--error);
+  }
+  /* Use the existing space above the creation footer for validation. */
+  #room-create-form:not([hidden]) ~ #room-dialog-error {
+    margin: 0;
+    font-size: var(--font-size-14);
+    height: 1lh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  #room-create-form:not([hidden]) ~ .room-dialog-footer {
+    margin-top: var(--space-4);
+  }
+  @media (max-width: 500px) {
+    #room-create-form:not([hidden]) ~ #room-dialog-error {
+      height: 2lh;
+    }
+  }
+  @media (max-width: 370px) {
+    .room-dialog:has(#room-create-form:not([hidden])) > header {
+      margin-bottom: var(--space-8);
+    }
+    .room-dialog #room-create-form label {
+      margin-top: var(--space-8);
+    }
   }
   /* The lobby fills the player's frame and stays dark in both themes, like the video it stands in for.
      When empty outside a room, keep a compact height so Media stays visible above the fold. */
   body.outside-room:not(.immersive) .stage:has(> .room-lobby:not([hidden])[data-mode='empty']) {
     aspect-ratio: auto;
     min-height: 260px;
+  }
+  /* Reserve the same frame for the two-line feature, countdown and second night.
+     The active video keeps its own aspect ratio. */
+  body[data-layout='phone']:not(.immersive) .stage:has(> .room-lobby:not([hidden], [data-mode='empty'])) {
+    min-height: 248px;
+    width: 100%;
   }
   body.outside-room:not([data-tabs='on']) #queue-empty-screen .queue-empty-actions {
     display: none;
@@ -269,6 +298,21 @@
     .lobby-feature {
       padding: var(--space-4) var(--space-16) var(--space-10);
     }
+    :is([data-mode='room'], [data-mode='night']) .lobby-feature > p,
+    :is([data-mode='room'], [data-mode='night']) .lobby-feature > h1 {
+      margin-right: calc(var(--space-60) - var(--space-16));
+    }
+    .lobby-note {
+      max-height: 2lh;
+      overflow: auto;
+      overflow-wrap: anywhere;
+    }
+    .lounge-actions {
+      margin-top: 0;
+      flex-wrap: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
     /* The whole title is in the list below. */
     .lobby-feature h1 {
       margin: 0;
@@ -328,8 +372,37 @@
   }
   /* The narrowest phones: opening a night's room stays in its row's menu. */
   @container (max-width: 360px) {
+    #lounge-back {
+      width: var(--watch-control-height);
+      padding: 0;
+    }
+    #lounge-back span,
     #lobby-open {
       display: none;
+    }
+  }
+  /* In short landscape windows keep the actions above the fold, including
+     the strip for a second watch night. */
+  @media (orientation: landscape) and (max-height: 600px) {
+    body:not(.immersive, .theater) .stage:has(> .room-lobby:not([hidden], [data-mode='empty'])) {
+      height: max(272px, calc(100dvh - var(--watch-header-height, 95px) - 8px));
+      width: 100%;
+      aspect-ratio: auto;
+    }
+    .lobby-feature {
+      padding: var(--space-4) var(--space-24) var(--space-8);
+    }
+    .room-lobby .lobby-feature h1 {
+      font-size: var(--font-size-24);
+      margin: 0;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+    }
+    .lobby-feature-actions {
+      margin-top: var(--space-6);
+    }
+    .lobby-next {
+      padding-block: var(--space-4);
     }
   }
   /* Lineup posters in the lounge. */
@@ -414,23 +487,40 @@
     }
   }
   .watch-dialog form.room-dialog-footer {
+    container: create-footer / inline-size;
     justify-content: space-between;
   }
   .room-create-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--space-8);
     margin-inline-start: auto;
   }
   @media (max-width: 620px) {
     .watch-dialog form.room-dialog-footer {
       gap: var(--space-6);
-      flex-wrap: nowrap;
     }
     .watch-dialog form.room-dialog-footer button {
       padding: var(--space-10) var(--space-12);
       font-size: var(--font-size-12);
       white-space: nowrap;
+    }
+  }
+  /* Account for dialog padding and scrollbars before showing both icon and text. */
+  @container create-footer (width < 280px) {
+    .room-create-settings .watch-control-label {
+      display: none;
+    }
+    .room-dialog .room-dialog-footer .room-create-settings {
+      padding: 0;
+      width: var(--watch-control-height);
+    }
+  }
+  @container create-footer (280px <= width < 310px) {
+    .room-create-settings > svg {
+      display: none;
     }
   }
   .room-create-actions[hidden] {

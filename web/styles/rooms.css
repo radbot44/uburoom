@@ -4,8 +4,30 @@
     display: block;
     margin: var(--space-12) 0 var(--space-6);
   }
-  .room-save-error:empty {
-    display: none;
+  .room-hint-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .room-hint-stack > span {
+    grid-area: 1 / 1;
+  }
+  .room-hint-stack > [aria-hidden] {
+    visibility: hidden;
+  }
+  .room-header-actions .room-save-warning {
+    position: relative;
+  }
+  .room-header-actions .room-save-warning::after {
+    content: '!';
+    position: absolute;
+    inset: -3px -3px auto auto;
+    width: 16px;
+    line-height: 16px;
+    font-size: var(--font-size-12);
+    font-weight: 700;
+    background: var(--error);
+    color: var(--card);
+    border-radius: 50%;
   }
   :is(.saved-room, .room-invited-item) {
     display: flex;
@@ -209,11 +231,16 @@
   #room-transfer-target-group {
     flex-wrap: wrap;
   }
-  .room-settings-panels .room-permission-table th[scope='col'] {
+  .room-permission-table th[scope='col'] {
     position: sticky;
     top: 0;
     background: var(--card);
+    box-shadow: 0 1px var(--border);
     z-index: var(--z-local-1);
+  }
+  /* Leave a line for the sticky roles when tabbing back up the table. */
+  .room-permission-table button {
+    scroll-margin-block: var(--space-32) var(--space-8);
   }
   .room-settings-section {
     margin: 0 0 var(--space-10);
@@ -376,6 +403,40 @@
   /* Account names and two-line host discovery reuse the room controls. */
   .room-person-search {
     width: 100%;
+  }
+  .room-person-popup {
+    position: fixed;
+    inset: var(--y) auto auto var(--x);
+    margin: 0;
+    box-sizing: border-box;
+    width: var(--field-width);
+    max-height: min(320px, var(--available));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-8);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 6px 20px var(--black-a60);
+  }
+  .room-person-popup.above {
+    transform: translateY(-100%);
+  }
+  .room-person-popup .room-person-results {
+    margin: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  .room-person-popup .room-person-results button {
+    height: auto;
+    overflow-wrap: anywhere;
+  }
+  .room-person-popup .hint {
+    margin: 0;
+  }
+  .room-person-popup .room-person-results:not(:empty) + .hint {
+    margin-top: var(--space-6);
   }
   .room-person-results {
     display: flex;
@@ -559,6 +620,9 @@
     font-size: var(--font-size-14);
     width: 280px;
     max-width: calc(100vw - 20px);
+    max-height: calc(100dvh - 20px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     box-sizing: border-box;
     left: var(--x);
     top: var(--y);
@@ -609,12 +673,12 @@
   }
   .telemetry-user-name {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    white-space: normal;
     font-size: var(--font-size-14);
   }
   .telemetry-role-tag {
+    flex: none;
     font-size: var(--font-size-12);
     font-weight: 600;
     padding: var(--space-2) var(--space-6);
@@ -1109,6 +1173,7 @@
     white-space: nowrap;
   }
   .room-tools-menu .room-tools-item .watch-control-label {
+    display: block;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;

@@ -186,8 +186,17 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     };
   }
   async function cancelNight(event, anchor) {
-    const where = event.discord ? ' It is also canceled in Discord.' : '';
-    if (!(await dialogs.confirm('Cancel “' + event.title + '”?' + where, { destructive: true }))) return;
+    const where =
+      event.discord && !event.discord.failed && !event.discord.ended
+        ? ' uburoom will also request cancellation of the Discord event.'
+        : '';
+    const confirmed = await dialogs.confirm('“' + event.title + '” will be removed from the schedule.' + where, {
+      title: 'Cancel watch night?',
+      cancelLabel: 'Keep night',
+      confirmLabel: 'Cancel night',
+      destructive: true,
+    });
+    if (!confirmed) return;
     popover(anchor, { text: 'Canceling…', state: 'loading' });
     const result = await request('room.events.command', {
       roomId: event.roomId,

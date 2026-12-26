@@ -788,6 +788,8 @@ test('in a container: an empty config folder, HTTPS setup and a server reachable
   await f.started;
   const config = loadConfig(f.configFile, []);
   // "This computer" in a container still listens on every interface, or the published port can't reach it.
+  assert.equal(finished.body.where, 'computer');
+  assert.equal(finished.body.defaultRoom, config.defaultRoom);
   assert.equal(config.host, '0.0.0.0');
   assert.equal(config.port, f.port);
   assert.equal(config.publicUrl, published);
@@ -833,6 +835,8 @@ test('internet https + allowLan returns localUrl handoff, and http-proxy sets /h
   });
   const fin1 = await f1.browser.post('/setup/api/finish', {});
   assert.equal(fin1.status, 200, fin1.text);
+  assert.equal(fin1.body.where, 'internet');
+  assert.equal(fin1.body.defaultRoom, loadConfig(f1.configFile, []).defaultRoom);
   assert.equal(new URL(fin1.body.url).origin, 'https://watch.example.com');
   assert.equal(new URL(fin1.body.localUrl).origin, `https://localhost:${f1.port}`);
   await f1.started;

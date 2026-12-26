@@ -747,8 +747,6 @@ function mount({
           refs.remove.btn.title = view.remove.label;
         }
         patchButton(refs.promote, view.promote);
-        if (view.promote && refs.promote.btn.dataset.confirm !== 'true' && refs.promote.text)
-          refs.promote.text.textContent = 'Save to Uploads';
       },
     });
   }
@@ -782,16 +780,17 @@ function mount({
   }
 
   async function promoteFromRow(item, btn) {
-    if (btn.dataset.confirm !== 'true') {
-      btn.dataset.confirm = 'true';
-      btn.querySelector('span').textContent = 'Confirm sharing';
-      setError('Everyone with library access will be able to see this video.');
-      return;
-    }
+    if (actionBusy || !openRoomId) return;
+    const roomId = openRoomId;
+    const confirmed = await uburoomDialogs.confirm(
+      'Everyone with library access will be able to see “' + item.title + '”.',
+      { title: 'Save to Uploads?', confirmLabel: 'Confirm sharing' },
+    );
+    if (!confirmed || actionBusy || openRoomId !== roomId || !dialog.open || !btn.isConnected || btn.hidden) return;
     actionBusy = true;
     renderList();
     try {
-      const result = await promoteRoomUpload(openRoomId, item.id);
+      const result = await promoteRoomUpload(roomId, item.id);
       onLibraryUploaded?.({ serverId: result.item.serverId, libraryId: result.item.section });
       await refreshRoomData();
       setError('');
@@ -799,7 +798,6 @@ function mount({
       setError(error.message);
     } finally {
       actionBusy = false;
-      btn.dataset.confirm = 'false';
       renderList();
     }
   }

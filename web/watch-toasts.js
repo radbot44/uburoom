@@ -237,6 +237,7 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     entry.onClose = onClose;
     entry.root.classList.toggle('normal', type !== 'error');
     entry.root.classList.toggle('error', type === 'error');
+    entry.root.classList.toggle('persistent', persistent);
     entry.root.dataset.loading = String(loading);
     entry.artwork.replaceChildren(...(symbol ? [icons.icon(doc, symbol, seekSeconds)] : []));
     entry.artwork.hidden = !symbol;

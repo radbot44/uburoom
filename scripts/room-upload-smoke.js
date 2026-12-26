@@ -415,23 +415,20 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
   assert.equal(await run('document.querySelectorAll("#room-upload-jobs-list .room-upload-item").length'), 0);
   await click('room-upload-url-clear');
 
-  // Promote the room-only upload with inline confirmation (first click prompts, second click confirms).
-  await run(`(() => {
-    const row = [...document.querySelectorAll('#room-upload-list .room-upload-item')]
-      .find(r => r.querySelector('.room-upload-item-title')?.textContent === ${JSON.stringify(roomOnlyTitle)});
-    const btn = [...row.querySelectorAll('button')].find(b => /Save to Uploads/i.test(b.textContent));
-    btn.click();
-  })()`);
-  await until(
-    `/Confirm sharing/i.test(document.getElementById('room-upload-list').textContent)`,
-    'First promote click asks for inline confirmation',
-  );
-  await run(`(() => {
-    const row = [...document.querySelectorAll('#room-upload-list .room-upload-item')]
-      .find(r => r.querySelector('.room-upload-item-title')?.textContent === ${JSON.stringify(roomOnlyTitle)});
-    const btn = [...row.querySelectorAll('button')].find(b => /Confirm sharing/i.test(b.textContent));
-    btn.click();
-  })()`);
+  // A live upload list must not move the target or retain consent after cancellation.
+  const promote = `${uploadRow(roomOnlyTitle)}.querySelector('[data-action="promote"]')`;
+  const bounds = () => run(`JSON.stringify(${promote}.getBoundingClientRect())`);
+  await run(`${promote}.focus(); true`);
+  const initial = await bounds();
+  await browser.key(page, 'Enter');
+  await until('document.getElementById("room-confirm-dialog").open', 'Sharing requires separate confirmation');
+  assert.equal(await bounds(), initial, 'Requesting consent leaves the upload actions stationary');
+  await browser.key(page, 'Escape');
+  await until(`document.activeElement === ${promote}`, 'Cancel restores the selected upload action');
+  assert.equal(await bounds(), initial, 'Cancelling leaves the original target in place');
+  await browser.key(page, 'Enter');
+  await until('document.getElementById("room-confirm-dialog").open', 'Reopening requires fresh consent');
+  await click('room-confirm-yes');
   await until(
     `![...document.querySelectorAll('#room-upload-list .room-upload-item-title')]
       .some(node => node.textContent === ${JSON.stringify(roomOnlyTitle)})`,
@@ -447,6 +444,20 @@ async function checkLibraryCompletion(browser, baseUrl, bytes, name) {
     search.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await until(listed(roomOnlyTitle), 'Promoted room upload appears in shared Uploads library');
+
+  // Enter must land on a safe action when the inline warning replaces Delete upload.
+  await run(`[...document.querySelectorAll('#library .library-title')].find(button =>
+    button.textContent === ${JSON.stringify(roomOnlyTitle)}).click(); true`);
+  await until('!!document.getElementById("library-detail-delete")', 'Promoted upload offers deletion');
+  await run('document.getElementById("library-detail-delete").focus(); true');
+  await browser.key(page, 'Enter');
+  await browser.key(page, 'Enter');
+  assert.equal(await run('document.activeElement.id'), 'library-detail-delete', 'Enter cancels and restores focus');
+  await browser.key(page, 'Enter');
+  await browser.key(page, 'Tab');
+  assert.equal(await run('document.activeElement.dataset.action'), 'confirm-delete');
+  await browser.key(page, 'Enter');
+  await until(`(${listed(managedTitle)}) && !(${listed(roomOnlyTitle)})`, 'Only the confirmed upload was deleted');
 }
 
 async function waitForPartWithFullChunk(uploadDir, minBytes, timeoutMs = 15000) {
@@ -648,8 +659,22 @@ async function checkOffline(browser, app, config) {
     assert.equal(await run('document.activeElement === ' + button), true, selector + ' takes focus');
     await browser.key(page, 'Enter');
   };
+  const openOffline = async () => {
+    // Drop the online document and take the entire origin down, including service worker requests.
+    server.close();
+    server.closeAllConnections();
+    await run('location.replace("about:blank"); true');
+    await until('location.href === "about:blank"', 'App closed');
+    page = await browser.page(url);
+  };
   try {
     page = await browser.page(url);
+    await until('!!navigator.serviceWorker.controller', 'Service worker controls the signed-out app');
+    await openOffline();
+    await until(ready('#auth-retry'), 'Offline recovery without a saved catalog');
+    await listen(port);
+    await activate('#auth-retry');
+    await until(dom.shown('#welcome'), 'Retry returns to sign-in');
     await loginInPage(browser, page, 'host');
     await until('!!navigator.serviceWorker.controller', 'Service worker controls the app');
     await browser.viewport(page, 1280, 900);
@@ -661,17 +686,26 @@ async function checkOffline(browser, app, config) {
     await activate('#download-options-submit');
     const play = '[...document.querySelectorAll("#downloads-list button")].find(b => b.textContent === "Play")';
     await until('!!' + play, 'Movie saved');
-    // Drop the online document and take the entire origin down, including service worker requests.
-    server.close();
-    server.closeAllConnections();
-    await run('location.replace("about:blank"); true');
-    await until('location.href === "about:blank"', 'App closed');
-    page = await browser.page(url);
+    await openOffline();
     await browser.viewport(page, 1280, 900);
     await until('document.body.classList.contains("offline-shell")', 'Offline shell');
+    await browser.viewport(page, 390, 844);
+    await until(dom.shown('#library-panel'), 'Saved media opens first');
+    await activate('#section-tab-queue');
+    await until(
+      `document.querySelector('#queue-empty-screen').innerText.includes('Queue needs a connection')`,
+      'Offline queue explains the connection requirement',
+    );
+    await activate('#queue-saved-media');
+    await until(dom.shown('#library-panel'), 'Offline queue returns to saved media');
+    await browser.viewport(page, 1280, 900);
     const downloads = '[data-downloads]';
     // Even fast startups must exercise the busy library's hidden but laid-out card.
     await until(dom.q(downloads) + '?.getClientRects().length', 'Downloads card laid out');
+    await activate('#library-offline-info');
+    await until(dom.shown('.library-offline-panel:popover-open'), 'Saved catalog details available offline');
+    await browser.key(page, 'Escape');
+    await until(dom.hidden('.library-offline-panel'), 'Saved catalog details dismissed');
     assert.equal(
       await run(`(() => {
         const parent = ${dom.q(downloads)}.parentElement;
@@ -702,9 +736,12 @@ async function checkOffline(browser, app, config) {
       3500,
     );
     assert.equal(await run('document.getElementById("offline-reconnect").hidden'), true);
+    const catalogTop = dom.q('#library-content') + '.getBoundingClientRect().top';
+    const beforeReconnect = await run(catalogTop);
     await listen(port);
     await run('dispatchEvent(new Event("online"))');
     await until('document.getElementById("offline-reconnect")?.getClientRects().length', 'Reconnect offered');
+    assert.ok(Math.abs((await run(catalogTop)) - beforeReconnect) <= 1, 'Reconnect keeps the saved catalog in place');
     const position = await run('ubuplayer.currentTime');
     const frames = await run('decodedFrames()');
     assert.ok(position >= 8, 'Still in the selected scene');

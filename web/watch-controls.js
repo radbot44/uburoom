@@ -8,6 +8,21 @@ const busyStates = new WeakMap();
 const reconciledLists = new WeakMap();
 
 /**
+ * Size a changing hint to its tallest alternative at the current wrap width.
+ * The live span remains the only accessible description of the control.
+ * @param {HTMLElement} hint
+ * @param {Record<string, string>} choices
+ */
+export function reserveHint(hint, choices) {
+  for (const text of Object.values(choices)) {
+    const measure = hint.ownerDocument.createElement('span');
+    measure.setAttribute('aria-hidden', 'true');
+    measure.textContent = text;
+    hint.after(measure);
+  }
+}
+
+/**
  * Keep the self marker outside the part of the name that can be truncated.
  * @param {HTMLElement} username
  * @param {string} name
@@ -517,5 +532,20 @@ function reconcileList(parent, items, { key, create, patch, remove, empty }) {
     else parent.removeChild?.(cursor);
     cursor = next;
   }
+}
+// The first edit can reveal a footer, and rotating a phone can shorten either
+// settings panel. Only scroll for a resize, never for a routine data refresh.
+export function keepFocusVisible(panel) {
+  let height = 0;
+  new ResizeObserver(([entry]) => {
+    const next = entry.contentRect.height;
+    const focused = panel.ownerDocument.activeElement;
+    if (next && next < height && panel.contains(focused)) {
+      const field = focused.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      if (field.bottom > bounds.bottom || field.top < bounds.top) focused.scrollIntoView({ block: 'nearest' });
+    }
+    height = next;
+  }).observe(panel);
 }
 export { button, content, switchPill, permissionButton, segmented, bindSelect, busy, tabs, reconcileList };

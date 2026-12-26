@@ -261,6 +261,9 @@
   .setup-field:first-child {
     margin-top: 0;
   }
+  #uploads-fields {
+    margin-top: var(--space-14);
+  }
   .setup-field .setup-text-input,
   .setup-field select,
   .setup-field textarea {
@@ -302,7 +305,7 @@
     height: 28px;
     flex: none;
   }
-  .setup-source > div {
+  .setup-source > div:not(.setup-source-actions) {
     flex: 1;
     min-width: 0;
   }
@@ -415,6 +418,35 @@
     display: flex;
     gap: var(--space-8);
     flex: none;
+  }
+  @media (max-width: 500px) {
+    .setup-source {
+      flex-wrap: wrap;
+      gap: var(--space-8);
+    }
+    .setup-source-actions {
+      flex-basis: 100%;
+      justify-content: flex-end;
+    }
+  }
+  .setup-network-options.watch-segmented {
+    height: auto;
+  }
+  .setup-network-options.watch-segmented .group-button {
+    height: auto;
+    overflow-wrap: normal;
+    text-wrap: balance;
+  }
+  @media (max-width: 500px) {
+    .setup-network-routes.watch-segmented {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 400px) {
+    .setup-network-options:not(.setup-network-routes) {
+      flex-direction: column;
+    }
   }
   .setup-libraries {
     border: 0;

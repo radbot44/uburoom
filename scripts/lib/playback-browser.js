@@ -207,6 +207,16 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       firefox
         ? command('browsingContext.setViewport', { context: page, viewport: { width, height } })
         : command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, page);
+    const forcedColors = async (page, active) => {
+      if (firefox) throw new Error('This fixture uses Chrome for forced color emulation');
+      await command(
+        'Emulation.setEmulatedMedia',
+        {
+          features: active ? [{ name: 'forced-colors', value: 'active' }] : [],
+        },
+        page,
+      );
+    };
     const traverseHistory = async (page, delta) => {
       if (firefox) return command('browsingContext.traverseHistory', { context: page, delta });
       const { currentIndex, entries } = await command('Page.getNavigationHistory', {}, page);
@@ -351,6 +361,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       page,
       traverseHistory,
       viewport,
+      forcedColors,
       mobileViewport,
       activate,
       move,

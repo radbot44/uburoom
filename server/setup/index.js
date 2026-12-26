@@ -297,6 +297,7 @@ async function startSetup({
         url: config.publicUrl + '/auth/setup#ticket=' + ticket,
         ...(localUrl ? { localUrl } : {}),
         listen: config.listen || 'https',
+        defaultRoom: config.defaultRoom,
         where: answers.draft.network.where,
         route: answers.draft.network.route,
         port: config.port,

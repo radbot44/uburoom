@@ -127,7 +127,7 @@ function mount(
   });
   const tools = node('div', host, undefined, 'library-tools');
   const row = node('div', tools, undefined, 'library-toolbar watch-toolbar');
-  const searchField = node('label', row, undefined, 'search-field');
+  const searchField = node('div', row, undefined, 'search-field');
   searchField.append(uburoomIcons.icon(doc, 'search'));
   const search = node('input', searchField);
   search.type = 'search';
@@ -150,6 +150,7 @@ function mount(
       event.target.closest?.('input, textarea, select, [role="textbox"], [role="menu"]') ||
       doc.querySelector('dialog[open], :popover-open') ||
       row.hidden ||
+      search.readOnly ||
       search.disabled ||
       search.closest('[inert]')
     )
@@ -525,7 +526,10 @@ function mount(
   }
   function metadata(item) {
     if (item.type === 'collection') return (item.count || item.episodeCount || 0) + ' items';
-    if (item.type === 'season') return (item.episodeCount || item.count || 0) + ' episodes';
+    if (item.type === 'season') {
+      const episodes = item.episodeCount || item.count || 0;
+      return episodes + (episodes === 1 ? ' episode' : ' episodes');
+    }
     return [
       item.type === 'episode'
         ? Number.isInteger(item.index)
@@ -707,6 +711,7 @@ function mount(
     }
     const next = overview.querySelector('.library-queue-next');
     if (next) syncQueueButton(next);
+    details.syncDeleteWarning();
   }
   function refreshQueuePosition() {
     const label = overview.querySelector('.library-queue-positions');
@@ -763,6 +768,7 @@ function mount(
     for (const b of root.querySelectorAll('[data-queue-item]')) syncQueueButton(b, player);
     for (const b of root.querySelectorAll('[data-suggest]')) syncSuggestButton(b);
     for (const b of root.querySelectorAll('[data-play]')) syncStaging(b);
+    details.syncDeleteWarning();
     for (const b of overview.querySelectorAll('[data-action="resume"]')) patchResume(b, resumeItems.get(b));
   }
   function setBusy(value) {
@@ -773,7 +779,9 @@ function mount(
       b.disabled = b.dataset.unavailable === 'true' || busy || !!playing || !catalog || (offline && !canPlayOffline);
       connectionLabel(b);
     }
-    search.disabled = offline;
+    // Losing the connection must not blur an in-progress query or clear its selection.
+    search.readOnly = offline;
+    search.setAttribute('aria-disabled', String(offline));
     const durable = !!getPlayer()?.durable;
     for (const b of root.querySelectorAll('[data-queue]:not([data-queue-item])')) {
       b.hidden = !durable;
@@ -993,7 +1001,11 @@ function mount(
     b.dataset.queue = item.id;
     b.dataset.queueItem = playNext ? 'next' : 'true';
     syncQueueButton(b);
-    if (large) b.append(node('span', null, playNext ? 'Play next' : 'Add to queue'));
+    if (large) {
+      const text = playNext ? 'Play next' : 'Add to queue';
+      if (!playNext) b.dataset.fullLabel = text;
+      b.append(node('span', null, text));
+    }
     b.addEventListener('click', async event => {
       event.stopPropagation();
       if (b.disabled || !addToQueue) return;
@@ -2064,6 +2076,17 @@ function mount(
   const details = libraryDetails({
     doc,
     overview,
+    // Playback or queue membership can change after the details response. Keep
+    // the server's other-room counts and any state not visible to this viewer.
+    uploadUsage(item) {
+      const usage = { ...item.usage };
+      const player = getPlayer?.();
+      if (!offline && player?.id && !player.staging) usage.playingHere = isNowPlaying(item, player);
+      if (positionLabel && positionPage && !positionPage.mystery && !positionPending && !positionFailed)
+        usage.queuedHere = positionIndex >= 0;
+      if (usage.playingHere) usage.queuedHere = false;
+      return usage;
+    },
     node,
     button,
     picture,

@@ -112,12 +112,15 @@ function confirmWithOption(
     checkboxLabel = '',
     defaultChecked = false,
     confirmLabel = 'Continue',
+    cancelLabel = 'Cancel',
   } = {},
 ) {
   const dialog = document.getElementById('room-confirm-dialog');
   if (dialog.open) return Promise.resolve({ confirmed: false, checked: false });
   document.getElementById('room-confirm-title').textContent = title;
   document.getElementById('room-confirm-message').textContent = message;
+  dialog.setAttribute('aria-describedby', 'room-confirm-message');
+  document.getElementById('room-confirm-cancel').textContent = cancelLabel;
   const optionRow = document.getElementById('room-confirm-option');
   const checkbox = document.getElementById('room-confirm-checkbox');
   const label = document.getElementById('room-confirm-checkbox-label');
@@ -150,8 +153,8 @@ function confirmWithOption(
   open(dialog);
   return result;
 }
-function confirm(message, { title, destructive = false, confirmLabel } = {}) {
-  return confirmWithOption(message, { title, destructive, confirmLabel }).then(result => result.confirmed);
+function confirm(message, { title, destructive = false, confirmLabel, cancelLabel } = {}) {
+  return confirmWithOption(message, { title, destructive, confirmLabel, cancelLabel }).then(result => result.confirmed);
 }
 export { register, open, close, hold, confirm, confirmWithOption };
 // Every dialog in the page is registered on load; Node imports this module without a document.

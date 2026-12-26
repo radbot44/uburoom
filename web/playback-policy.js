@@ -2,6 +2,27 @@
 export * from '../shared/playback-policy.mjs';
 import { localFormat } from '../shared/playback-policy.mjs';
 
+/**
+ * At native EOF Firefox can extend both currentTime and duration by a second
+ * beyond the last buffered frame. Only correct this terminal jump when the
+ * buffer independently confirms the known room endpoint, in source time.
+ * @param {number} position
+ * @param {number} playerDuration
+ * @param {number} bufferedEnd
+ * @param {number} roomDuration
+ */
+export function nativeEndPosition(position, playerDuration, bufferedEnd, roomDuration) {
+  const excess = position - roomDuration;
+  return roomDuration > 0 &&
+    bufferedEnd > 0 &&
+    Math.abs(bufferedEnd - roomDuration) <= 0.1 &&
+    Math.abs(position - playerDuration) <= 0.01 &&
+    excess > 0.5 &&
+    excess <= 1.25
+    ? roomDuration
+    : position;
+}
+
 /** The track in the language being heard, however each side spells its code (fra, fre, fr). */
 export function audioInLanguage(tracks, language) {
   const key = value => {

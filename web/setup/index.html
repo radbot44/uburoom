@@ -34,7 +34,7 @@
             placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX"
           />
           <p class="setup-error" role="alert" hidden><span data-icon="alert-triangle"></span><span></span></p>
-          <p class="hint" id="code-where">Use the setup link or code shown when uburoom starts.</p>
+          <p class="hint" id="code-where">The setup link fills in the code for you.</p>
           <p class="hint" id="code-filled" hidden>Checking the code from your setup link…</p>
           <footer class="setup-footer">
             <button id="code-restore-open" class="quiet" type="button">Restore from a backup</button>
@@ -451,7 +451,12 @@
         <p class="hint setup-step">Step 5 of 6</p>
         <h1 id="h-network" tabindex="-1">Where will people watch?</h1>
         <div class="setup-body">
-          <div class="button-group watch-segmented" role="group" aria-label="Where people watch" id="network-where">
+          <div
+            class="button-group watch-segmented setup-network-options"
+            role="group"
+            aria-label="Where people watch"
+            id="network-where"
+          >
             <button class="group-button" type="button" data-where="home" aria-pressed="true">My home network</button>
             <button class="group-button" type="button" data-where="internet" aria-pressed="false">The internet</button>
             <button class="group-button" type="button" data-where="computer" aria-pressed="false">
@@ -466,7 +471,12 @@
           <div id="network-internet" class="setup-gap" hidden>
             <div class="setup-field">
               <span class="setup-label">How it connects</span>
-              <div class="button-group watch-segmented" role="group" aria-label="Remote access route" id="setup-route">
+              <div
+                class="button-group watch-segmented setup-network-options setup-network-routes"
+                role="group"
+                aria-label="Remote access route"
+                id="setup-route"
+              >
                 <button class="group-button" type="button" data-route="tailscale" aria-pressed="true">Tailscale</button>
                 <button class="group-button" type="button" data-route="cloudflare" aria-pressed="false">
                   Cloudflare Tunnel
@@ -604,8 +614,10 @@
       <!-- 7. Ready -->
       <section class="card setup-card setup-ready" data-screen="ready" aria-labelledby="h-ready" hidden>
         <h1 id="h-ready" tabindex="-1">uburoom is ready</h1>
-        <p id="ready-subtitle">
-          Setup is complete. Open uburoom to finish signing in, then create your first room and invite people.
+        <p id="ready-subtitle"></p>
+        <p class="hint" id="ready-computer" hidden>
+          Only this computer can connect. To invite people on other devices, configure <code>server.host</code> and
+          <code>server.public_url</code> in <code>config.yaml</code>, then restart uburoom.
         </p>
         <div class="setup-panel setup-gap" id="ready-proxy-box" hidden>
           <p class="setup-flush" id="ready-proxy-status" role="status"></p>

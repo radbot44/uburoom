@@ -61,9 +61,19 @@ function accountHttp({
     plexAuth.clear();
     await watchRoutes.invalidate(ids);
   }
-  async function session(req, res, account, name, oauth, extraCookies = [], { preservePrevious = false } = {}) {
+  async function session(
+    req,
+    res,
+    account,
+    name,
+    oauth,
+    extraCookies = [],
+    { preservePrevious = false, signedInWith } = {},
+  ) {
     const record = {
       userId: account.id,
+      // Display metadata only. Linking a provider does not change the original sign-in method.
+      signedInWith,
       accountRevision: account.revision,
       name,
       csrf: secret(),
@@ -97,7 +107,9 @@ function accountHttp({
       plexAuth.clear();
     }
     if (account && !registry.isGuest(account.id)) registry.seen(account.id);
-    await session(req, res, account, account.name, undefined, extraCookies);
+    await session(req, res, account, account.name, undefined, extraCookies, {
+      signedInWith: 'userId' in who ? 'local' : who.provider,
+    });
     return account;
   }
   const jellyfinRoute = jellyfin.jellyfinSignInRoute({
@@ -114,9 +126,9 @@ function accountHttp({
     json,
     throttle,
     verifiedLink,
-    async finishSession(req, res, account, clearCookie) {
+    async finishSession(req, res, account, clearCookie, signedInWith) {
       if (account && !registry.isGuest(account.id)) registry.seen(account.id);
-      await session(req, res, account, account.name, undefined, clearCookie ? [clearCookie] : []);
+      await session(req, res, account, account.name, undefined, clearCookie ? [clearCookie] : [], { signedInWith });
     },
   });
   function mergePreview(req, login, incoming) {
@@ -149,7 +161,9 @@ function accountHttp({
     plexAuth.clear();
     registry.audit(login.userId, 'self-link', { provider, subject });
     await invalidate([login.userId]);
-    await session(req, res, result.user, result.user.name, oauth || login.oauth, extraCookies);
+    await session(req, res, result.user, result.user.name, oauth || login.oauth, extraCookies, {
+      signedInWith: login.signedInWith,
+    });
     return { linked: true };
   }
   function plexOffered() {
@@ -187,7 +201,11 @@ function accountHttp({
   function pending(req, login) {
     const merge = merges.get(sourceHash(req));
     return merge && merge.expires > Date.now() && merge.sourceId === login.userId
-      ? { id: merge.id, accounts: [registry.summary(merge.sourceId), registry.summary(merge.otherId)] }
+      ? {
+          id: merge.id,
+          provider: merge.provider,
+          accounts: [registry.summary(merge.sourceId), registry.summary(merge.otherId)],
+        }
       : undefined;
   }
   async function refreshRooms() {
@@ -268,7 +286,10 @@ function accountHttp({
           (data.persona === 'host' ? config.ownerId : data.persona === 'guest2' ? 'demo-guest2' : 'demo-guest');
         const account = registry.resolve('discord', subject, 'Demo ' + data.persona);
         registry.seen(account.id);
-        await session(req, res, account, account.name, undefined, [], { preservePrevious: true });
+        await session(req, res, account, account.name, undefined, [], {
+          preservePrevious: true,
+          signedInWith: 'discord',
+        });
         json(res, 200, { ok: true });
         return true;
       }
@@ -379,6 +400,8 @@ function accountHttp({
           account.identities.map(async identity => ({
             ...identity,
             label: labelFor(identity),
+            current: identity.provider === login.signedInWith,
+            ...(identity.provider === 'local' ? { username: localAccounts.account(identity.subject)?.username } : {}),
             canUnlink: entryPolicy
               ? await entryPolicy.wouldAdmitWithout(login.userId, identity.provider, identity.subject, { live: false })
               : false,
@@ -460,7 +483,9 @@ function accountHttp({
         const account = registry.unlink(login.userId, targetProvider, targetSubject);
         await invalidate([account.id], ownerChanged);
         merges.delete(sourceHash(req));
-        await session(req, res, account, account.name, targetProvider === 'discord' ? undefined : login.oauth);
+        await session(req, res, account, account.name, targetProvider === 'discord' ? undefined : login.oauth, [], {
+          signedInWith: login.signedInWith === targetProvider ? undefined : login.signedInWith,
+        });
         json(res, 200, { removed: true });
         return true;
       }
@@ -488,7 +513,9 @@ function accountHttp({
         await invalidate([a.id, b.id]);
         await refreshRooms();
         merges.delete(sourceHash(req));
-        await session(req, res, registry.canonical(a.id), a.name, merge.oauth || login.oauth);
+        await session(req, res, registry.canonical(a.id), a.name, merge.oauth || login.oauth, [], {
+          signedInWith: login.signedInWith,
+        });
         json(res, 200, { merged: true });
         return true;
       }

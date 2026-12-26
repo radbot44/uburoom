@@ -139,6 +139,19 @@
   .event-presets.watch-segmented {
     margin: 0 0 var(--space-8);
   }
+  #event-duration-group .group-button {
+    flex-basis: auto;
+    white-space: nowrap;
+  }
+  @media (max-width: 440px) {
+    #event-duration-group {
+      height: auto;
+      flex-wrap: wrap;
+    }
+    #event-duration-group #event-duration-runtime {
+      flex-basis: 100%;
+    }
+  }
   .event-cover-own {
     display: grid;
     justify-items: start;
@@ -398,6 +411,12 @@
     color: var(--text);
     font-weight: 600;
   }
+  @media (min-width: 701px) {
+    .nights-open-soon {
+      min-width: 12.5em;
+      justify-content: center;
+    }
+  }
   .nights-open-soon svg {
     color: var(--secondary);
   }
@@ -416,13 +435,29 @@
       font-size: var(--font-size-14);
     }
   }
-  /* With more buttons in a phone's header the time speaks for itself; the narrowest keep only the calendar. */
+  /* Keep account controls stationary when a reminder arrives, starts or expires.
+     An empty slot has no focus target. On phones the time replaces the calendar. */
+  body[data-layout='phone']:not(.outside-room) .account-actions {
+    --night-width: 7em;
+    &:has(> .nights-open[hidden])::before {
+      content: '';
+      flex: 0 0 var(--night-width);
+    }
+    .nights-open {
+      width: var(--night-width);
+      padding-inline: 0;
+      justify-content: center;
+    }
+  }
   @media (min-width: 361px) {
-    body[data-layout='phone'] .nights-open-soon:has(~ .identity-group > .server-settings-trigger:not([hidden])) svg {
+    body[data-layout='phone'] .nights-open-soon svg {
       display: none;
     }
   }
   @media (max-width: 360px) {
+    body[data-layout='phone']:not(.outside-room) .account-actions {
+      --night-width: var(--watch-control-height);
+    }
     .nights-open .nights-open-label {
       display: none;
     }
@@ -669,23 +704,32 @@
   .event-lineup-copy {
     flex: 1;
     min-width: 0;
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-6);
+    display: grid;
+    overflow-wrap: anywhere;
   }
   .event-lineup-title {
     color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     min-width: 0;
   }
   .event-lineup-item .hint {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     min-width: 0;
     font-size: var(--font-size-12);
+  }
+  @media (max-width: 480px) {
+    .event-lineup-list {
+      max-height: 220px;
+    }
+    .event-lineup-add {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      row-gap: var(--space-2);
+    }
+    .event-lineup-copy {
+      grid-column: 1 / -1;
+    }
+    .event-lineup-badge {
+      justify-self: start;
+    }
   }
   .event-lineup-add {
     border-color: color-mix(in srgb, var(--primary) 40%, var(--border));

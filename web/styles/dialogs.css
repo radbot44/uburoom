@@ -60,6 +60,9 @@
   .watch-dialog.dialog-small {
     width: min(420px, calc(100vw - 32px));
   }
+  #room-confirm-message {
+    overflow-wrap: anywhere;
+  }
   .watch-dialog > header {
     display: flex;
     align-items: center;

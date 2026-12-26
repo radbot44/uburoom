@@ -5,6 +5,7 @@
  * this page. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomIcons from './icons.js';
+import * as uburoomPopover from './watch-popover.js';
 import { createGrip, attachDragReorder } from './drag-reorder.js';
 import { mountFolderBrowser } from './folder-browser.js';
 import { mountUploadsSourceFields } from './uploads-source-fields.js';
@@ -26,6 +27,20 @@ const SINGLETON_TYPES = new Set(['youtube', 'uploads']);
 const POLL_MS = 2000,
   POLL_LIMIT = 150;
 const STEP_TIMEOUT = 25000;
+
+// Opening an editor alone is safe to dismiss. A folder picker and unfinished
+// sign-in steps also carry work that closing the dialog would abandon.
+export function hasSourceChanges(view) {
+  if (view.name === 'add' && (view.ready || view.server || view.account || view.phase === 'waiting')) return true;
+  if (view.name === 'edit' && view.source.folders) {
+    return (
+      view.picking !== undefined ||
+      view.sourceName !== view.source.name ||
+      JSON.stringify(view.libraries) !== JSON.stringify(view.source.folders)
+    );
+  }
+  return view.modified?.() ?? false;
+}
 
 /**
  * @param {HTMLElement} panel
@@ -165,6 +180,12 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     error.textContent = '';
     render();
   }
+  // Keep the original values on the editor, not on its short-lived controls.
+  // Changing delivery mode or picking a folder rebuilds those controls.
+  function trackDraft(read) {
+    view.initial ??= JSON.stringify(read());
+    view.modified = () => JSON.stringify(read()) !== view.initial;
+  }
   const sourceLabel = source => source.name || source.id;
 
   // ----- List -----
@@ -195,10 +216,12 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     }
     return TYPE_LABEL[source.type] + ' · ' + libraryCount(source);
   }
-  function statusText(source) {
-    const known = details.get(source.id);
-    if (!known) return '';
-    return known.status.status === 'pass' ? '' : known.status.message;
+  function updateWarning(button, source) {
+    const status = details.get(source.id)?.status;
+    // Visibility retains the same action row width while checks finish out of order.
+    if (status && status.status !== 'pass' && status.message) {
+      button.setAttribute('aria-label', sourceLabel(source) + ' warning: ' + status.message);
+    } else button.removeAttribute('aria-label');
   }
   function renderList() {
     if (!sources.length)
@@ -217,10 +240,21 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       node('strong', titleRow, sourceLabel(source), 'server-source-name');
       if (source.pending) node('span', titleRow, 'Pending', 'server-source-pending');
       const line = node('span', who, null, 'hint server-source-summary');
-      line.textContent = sourceSummary(source);
-      const problem = node('span', who, statusText(source), 'server-source-problem');
-      problem.hidden = !problem.textContent;
+      // Size the checking state for the eventual count, including its failure variant.
+      if (source.type === 'plex' || source.type === 'jellyfin') {
+        const reserve = node('span', line, TYPE_LABEL[source.type] + ' · Libraries unknown');
+        reserve.setAttribute('aria-hidden', 'true');
+      }
+      node('span', line, sourceSummary(source));
       const actions = node('div', row, null, 'server-account-actions');
+      let tooltip;
+      const warning = button(actions, null, 'icon-button server-source-warning', () => {
+        const message = details.get(source.id)?.status.message;
+        if (message) tooltip = uburoomPopover.show(warning, { text: message, state: 'tooltip', duration: 0 });
+      });
+      warning.addEventListener('blur', () => tooltip?.dismiss());
+      warning.append(uburoomIcons.icon(doc, 'alert-triangle'));
+      updateWarning(warning, source);
       const edit = button(actions, 'Edit', 'quiet', () => editSource(source));
       edit.setAttribute('aria-label', 'Edit ' + sourceLabel(source));
       const remove = uburoomControls.button(doc, {
@@ -311,10 +345,10 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           if (view.name === 'edit' && view.source.id === source.id) view.updateLibraries?.(result);
           const row = body.querySelector(`[data-source="${CSS.escape(source.id)}"]`);
           if (!row || view.name !== 'list') return;
-          row.querySelector('.server-source-summary').textContent = sourceSummary(source);
-          const problem = row.querySelector('.server-source-problem');
-          problem.textContent = statusText(source);
-          problem.hidden = !problem.textContent;
+          const summary = row.querySelector('.server-source-summary').lastElementChild;
+          const text = sourceSummary(source);
+          if (summary.textContent !== text) summary.textContent = text;
+          updateWarning(row.querySelector('.server-source-warning'), source);
         });
   }
 
@@ -386,6 +420,17 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     show({ name: 'edit', source });
   }
   function youtubeFormFields(parent, draft, { editing = false, source = null } = {}) {
+    trackDraft(() => [
+      draft.sourceName,
+      draft.delivery,
+      draft.maxCacheGb,
+      draft.ytDlp,
+      draft.cacheDirectory,
+      draft.cookiesFile,
+      draft.poTokenUrl,
+      Boolean(draft.apiKey),
+      draft.clearApiKey,
+    ]);
     const name = nameField(parent, draft.sourceName ?? '', 'YouTube');
     name.addEventListener('input', () => (draft.sourceName = name.value));
 
@@ -584,7 +629,8 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     node('h3', body, 'Edit ' + sourceLabel(source));
     const name = nameField(body, source.name, source.id);
     node('p', body, TYPE_LABEL[source.type] + ' at ' + source.address, 'hint');
-    let chosen;
+    let chosen, initialLibraries;
+    view.modified = () => name.value !== source.name || (!!chosen && JSON.stringify(chosen()) !== initialLibraries);
     const fields = node('div', body);
     let listed;
     previewDraft = () => {
@@ -618,8 +664,10 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         if (chosen) return;
         fields.replaceChildren();
         listed = known?.libraries;
-        if (listed) chosen = librariesField(fields, listed, library => library.offered, source.offered === null);
-        else node('p', fields, known ? 'Library names unavailable.' : 'Reading libraries…', 'hint');
+        if (listed) {
+          chosen = librariesField(fields, listed, library => library.offered, source.offered === null);
+          initialLibraries = JSON.stringify(chosen());
+        } else node('p', fields, known ? 'Library names unavailable.' : 'Reading libraries…', 'hint');
         updatePreview();
       };
       view.updateLibraries(details.get(source.id));
@@ -1172,6 +1220,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         server => (chosen = server.address),
       );
       const manual = manualAddress(body, 'Jellyfin server address', 'http://192.168.1.30:8096', chooseJellyfin);
+      trackDraft(() => [chosen, manual.querySelector('input').value]);
       if (!view.servers.length) manual.open = true;
       const next = inlineActions(body, 'Next', () => chosen && chooseJellyfin(chosen));
       if (!view.servers.length && next) next.dataset.blocked = 'true';
@@ -1321,6 +1370,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       }),
     );
     syncFolderState({ path: view.listing.path || '', typed: activeBrowser.input.value.trim(), listing: view.listing });
+    trackDraft(() => [name.value, view.kind, activeBrowser?.input.value]);
   }
 
   function renderAddYouTube() {
@@ -1355,6 +1405,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     if (!source && !view.flow) return node('p', body, 'Starting…', 'hint');
     const name = nameField(body, source?.name || '', 'Uploads');
     const read = mountUploadsSourceFields(body, source?.settings);
+    trackDraft(() => [name.value, read()]);
     if (source) previewEdit(source, () => ({ name: name.value.trim() || 'Uploads' }));
     inlineActions(body, source ? 'Save source' : 'Add Uploads', () =>
       act(async current => {
@@ -1402,13 +1453,14 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
 
   return {
     hasDraft: () => view.name !== 'list',
+    hasUnsavedChanges: () => hasSourceChanges(view),
     setRevision(next) {
       if (next) revision = next;
     },
     focusLibraries() {
       const target =
         view.name === 'list'
-          ? body.querySelector('.server-account-actions button, .server-sources-add button')
+          ? body.querySelector('.server-account-actions button:not(.server-source-warning), .server-sources-add button')
           : body.querySelector('.server-source-libraries input:not([disabled])') ||
             body.querySelector('.server-settings-field input, button');
       target?.focus();

@@ -114,6 +114,17 @@ export function mount(host, deps) {
       return;
     }
     const knownDuration = active.duration();
+    let position = active.currentTime();
+    if (playerState === 'ended' && !ytActive && !deps.surface.isUbuPlayer() && !store.room.state.durationUnknown) {
+      const ranges = deps.surface.buffered();
+      if (ranges.length)
+        position = uburoomPlayback.nativeEndPosition(
+          position,
+          knownDuration,
+          ranges.end(ranges.length - 1),
+          store.room.state.state.duration,
+        );
+    }
     const data = {
       viewerId: store.identity.viewerId,
       epoch: store.room.state.epoch,
@@ -123,7 +134,7 @@ export function mount(host, deps) {
       sequence: ++store.player.observationSequence,
       sampleAt,
       observedAt,
-      position: active.currentTime(),
+      position,
       rate: active.playbackRate(),
       frames:
         active.hasFrameEvidence === false

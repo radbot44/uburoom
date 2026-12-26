@@ -124,27 +124,27 @@
   }
   /* Hide lone notification bell / gear on the empty lobby stage and signed-out screen. */
   body.outside-room .stage:has(> .room-lobby:not([hidden])[data-mode='empty']) :is(.notifications-toggle, .tracks-open),
-  body:has(#welcome:not([hidden])) .tracks-open {
+  body:has(.welcome:not([hidden])) .tracks-open {
     display: none;
   }
   /* Signed-out entry: standalone centered auth card outside the 16:9 stage clamp, with empty panels hidden. */
-  body:has(#welcome:not([hidden])) .app {
+  body:has(.welcome:not([hidden])) .app {
     grid-template-columns: minmax(0, 1fr);
   }
-  body:has(#welcome:not([hidden])) :is(.room-column, .options-panel, .queue-panel, #library-panel, #section-tabs) {
+  body:has(.welcome:not([hidden])) :is(.room-column, .options-panel, .queue-panel, #library-panel, #section-tabs) {
     display: none;
   }
-  body:has(#welcome:not([hidden])) .stage {
+  body:has(.welcome:not([hidden])) .stage {
     aspect-ratio: auto;
     min-height: 0;
     background: transparent;
     border-radius: 0;
     overflow: visible;
   }
-  body:has(#welcome:not([hidden])) .stage :is(.player-chrome, .notifications-toggle, #player-settings-open) {
+  body:has(.welcome:not([hidden])) .stage :is(.player-chrome, .notifications-toggle, #player-settings-open) {
     display: none;
   }
-  body:has(#welcome:not([hidden])) .empty-stage {
+  body:has(.welcome:not([hidden])) .empty-stage {
     width: 100%;
     max-width: 440px;
     max-height: none;
@@ -157,7 +157,7 @@
     color: var(--text);
   }
   @media (max-width: 500px) {
-    body:has(#welcome:not([hidden])) .empty-stage {
+    body:has(.welcome:not([hidden])) .empty-stage {
       margin: var(--space-12) auto;
       padding: var(--space-20);
     }
@@ -367,6 +367,7 @@
       [aria-pressed='true'],
       [aria-current='true'],
       [aria-current='page'],
+      .section-tabs button[aria-selected='true'],
       .server-settings-tabs [aria-selected='true'],
       .room-permission-button[aria-pressed='true'],
       .poll-option-winner,
@@ -376,6 +377,14 @@
       background: Highlight;
       color: HighlightText;
       border-color: Highlight;
+    }
+    .section-tabs button[aria-selected='true'] {
+      text-decoration: underline 2px;
+      text-underline-offset: 3px;
+    }
+    .section-tabs button:focus-visible {
+      outline: 2px solid CanvasText;
+      outline-offset: 2px;
     }
     .activity-now-item.needs-me {
       border-color: Highlight;

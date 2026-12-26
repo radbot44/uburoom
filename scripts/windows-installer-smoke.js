@@ -113,12 +113,43 @@ async function main() {
     await fill('#folder-path-input', path.join(app, 'assets/demo'));
     await fill('#folder-name', 'Bundled smoke fixtures');
     await click('#folder-add');
+    await wait(usable('#sources-next'), 'Configured source list');
+    await browser.viewport(page, 320, 568);
+    await wait(
+      `(() => {
+        const rows = [...document.querySelectorAll('#source-list .setup-source')];
+        return rows.length && rows.every(row => {
+          const name = row.querySelector('strong').parentElement;
+          return name.clientWidth >= 100 && row.scrollWidth <= row.clientWidth + 1 &&
+            [...row.querySelectorAll('button')].every(button =>
+              button.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1);
+        });
+      })()`,
+      'Configured sources and their actions fit a narrow screen',
+    );
+    await click('[data-add="uploads"]');
+    await wait(
+      `(() => {
+        const name = document.querySelector('#uploads-name');
+        const label = document.querySelector('#uploads-fields span');
+        return document.activeElement === name && label.getBoundingClientRect().top - name.getBoundingClientRect().bottom >= 8;
+      })()`,
+      'Uploads name focus ring clears the storage folder label',
+    );
+    await click('#uploads-form [data-cancel]');
     await click('#sources-next');
     await click('#access-next');
     await click('[data-where="computer"]');
+    await wait(
+      `[...document.querySelectorAll('#network-where button')].every(button =>
+          button.scrollWidth <= button.clientWidth + 1 && button.scrollHeight <= button.clientHeight + 1)`,
+      'Each network option fits its button',
+    );
+    await browser.viewport(page, 1100, 900);
     await click('#network-next');
     await click('#check-finish');
     await wait(usable('#ready-open'), 'Setup completion');
+    await wait(usable('#ready-computer'), 'Computer-only setup explains how to enable invitations');
     await screenshot('02-setup-complete');
     await server.ready(serverReady);
     assert.ok(fs.existsSync(config), 'Setup did not create the installed configuration');
@@ -150,6 +181,13 @@ async function main() {
     await roomReady();
     await click('#identity');
     await wait(usable('#admin-mode'), 'Account dialog Admin mode switch');
+    await wait(
+      `${usable('#account-current')} &&
+        ${element('#account-current')}.textContent.includes('local account') &&
+        ${element('#account-current')}.textContent.includes(${JSON.stringify(username)}) &&
+        ${element('#account-connect-hint')}.hidden`,
+      'Account identifies the local sign-in without advice about unlinking a provider',
+    );
     await click('#admin-mode');
     await wait(element('#admin-mode') + '.getAttribute("aria-checked") === "true"', 'Room Admin mode');
     await click('#account-close');

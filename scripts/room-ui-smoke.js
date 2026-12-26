@@ -21,6 +21,14 @@ const { shown, hidden, text, hasText, enabled, attr, isOpen, count } = dom;
 const byId = id => 'document.getElementById(' + JSON.stringify(id) + ')';
 const press = selector => dom.q(selector) + '.click();true';
 const pressId = id => byId(id) + '.click();true';
+const reachable = (...ids) =>
+  JSON.stringify(ids) +
+  `.every(id => {
+    const button = document.getElementById(id);
+    const r = button.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight &&
+      button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  })`;
 const choose = (id, value) =>
   '(()=>{const e=' +
   byId(id) +
@@ -50,6 +58,11 @@ async function main() {
       browser = await playbackBrowser(name);
       host = await openPage(browser, config.publicUrl + '/?demo=host');
       const run = expression => browser.evaluate(host, expression);
+      const bounds = id =>
+        run(`(() => {
+          const {x, y, width, height} = ${byId(id)}.getBoundingClientRect();
+          return JSON.stringify([x, y, width, height]);
+        })()`);
       const until = (expression, label, timeout) => browser.until(host, expression, label, timeout);
       const closeSettings = async () => {
         await until(
@@ -91,6 +104,23 @@ async function main() {
       await checkActivityHistory(browser, host);
       console.log(name + ': Activity history resync passed at 390 and 1050 px');
       if (activityOnly) continue;
+      // Deliver a storage failure and recovery through real room snapshots.
+      const toolsBounds = await bounds('room-tools-btn');
+      const warning = 'Room progress could not be saved. Check server storage.';
+      const current = app.watch.rooms.get(id);
+      current.saveError = warning;
+      await run('refreshState()');
+      await until(hasText('.watch-toast.error', warning), 'Save warning visible');
+      assert.equal(await bounds('room-tools-btn'), toolsBounds, 'Save warning leaves room tools in place');
+      await run(press('.watch-toast.error'));
+      await until(hidden('.watch-toast.error'), 'Save warning dismissed');
+      await run('refreshState()');
+      assert.equal(await run(hidden('.watch-toast.error')), true, 'Unchanged warning does not repeat');
+      assert.ok((await run(attr('#room-settings-open', 'aria-label'))).includes(warning));
+      current.saveError = undefined;
+      await run('refreshState()');
+      await until('!' + attr('#room-settings-open', 'aria-label') + '.includes("storage")', 'Save warning cleared');
+      assert.equal(await bounds('room-tools-btn'), toolsBounds, 'Recovery leaves room tools in place');
       assert.equal(await run(text('#room-people-open')), '1/20');
       assert.equal(await run(hidden('#room-participants-less')), true, 'show less button hidden when roster fits');
       assert.equal(
@@ -226,7 +256,40 @@ async function main() {
         true,
         'Typing promotes an option in place and leaves a blank row',
       );
-      await run(pressId('poll-cancel'));
+      await run(choose('poll-question', 'Which title should we watch after the break?'));
+      await run(`(() => {
+        for (let i = 0; i < 6; i++) {
+          const input = document.querySelectorAll('#poll-options-inputs input')[i];
+          input.value = 'Option ' + i + ' with a long title wrapping across multiple lines on a small phone';
+          input.dispatchEvent(new Event('input', {bubbles:true}));
+        }
+      })()`);
+      await run(pressId('poll-submit'));
+      await until(shown('#poll-close-btn'), 'Host can close a six-choice poll');
+      await browser.viewport(host, 320, 568);
+      await until(
+        'innerWidth <= 320 && ' +
+          shown('#poll-scroll-hint') +
+          ' && ' +
+          reachable('poll-close-btn', 'poll-clear-btn', 'poll-minimize'),
+        'Long choices scroll separately from the poll actions',
+      );
+      await run('document.querySelector("#poll-card-options button:last-child").focus()');
+      await until(
+        byId('poll-card-options') + '.scrollTop > 0 && ' + reachable('poll-close-btn'),
+        'Reaching the last choice keeps the host action in view',
+      );
+      await run(pressId('poll-close-btn'));
+      await until(
+        hasText('#poll-card-meta', 'No votes') +
+          ' && ' +
+          count('#poll-card-options button[aria-disabled=false]') +
+          '===6',
+        'Closing without votes leaves all six choices available for a host pick',
+      );
+      await run(pressId('poll-clear-btn'));
+      await until(hidden('#poll-card'), 'Poll cleared');
+      await browser.viewport(host, 1360, 1000);
       await run(pressId('room-people-open'));
       await until(
         isOpen('#room-settings-dialog') +
@@ -278,7 +341,12 @@ async function main() {
       );
       await run(pressId('room-settings-refresh'));
       await until(
-        shown('#room-settings-content') + ' && ' + byId('room-member-limit') + '.value==="12"',
+        shown('#room-settings-content') +
+          ' && ' +
+          text('#room-settings-status') +
+          '==="" && ' +
+          byId('room-member-limit') +
+          '.value==="12"',
         'Saved capacity survives refresh',
       );
       await run(settingsSection('manage') + ';' + pressId('room-transfer-add-host'));
@@ -293,6 +361,23 @@ async function main() {
           shown('#room-invite-reroll'),
         'Roster shows host invite controls',
       );
+      await until(enabled('#room-person-search'), 'Host search ready after refresh');
+      await run(byId('room-person-search') + '.focus()');
+      // Measure the invite after switching panels and scrolling the search field into view.
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      const inviteBounds = await bounds('room-invite-url-input');
+      await run(choose('room-person-search', 'host'));
+      await until(shown('#room-person-results [role=option]'), 'Matching room host shown');
+      assert.equal(await bounds('room-invite-url-input'), inviteBounds, 'Host results leave Invite in place');
+      assert.equal(await run('document.activeElement.id'), 'room-person-search', 'Focus remains in host search');
+      await run(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, cancelable: true
+      }))`);
+      await until(
+        hidden('#room-person-results [role=option]') + ' && ' + isOpen('#room-settings-dialog'),
+        'Dismiss only host results',
+      );
+      assert.equal(await run('document.activeElement.value'), 'host', 'Dismissing results preserves the focused query');
       await run(press('#room-host-disclosure summary'));
       await run(pressId('room-settings-share'));
       await until(
@@ -417,11 +502,70 @@ async function main() {
       );
       await run(press('.telemetry-card-close'));
       await until('!document.querySelector(".viewer-telemetry-card")', 'Telemetry card closed');
+      const originalParticipants = app.watch.roomState.participants;
+      const longName = 'Alexandra Wellington Morgan Rosewood';
+      try {
+        app.watch.roomState.participants = function (...args) {
+          return originalParticipants.apply(this, args).map(person => ({ ...person, name: longName }));
+        };
+        await run('refreshState()');
+        await until(hasText('#room-participants .room-roster-name', longName), 'Long viewer name');
+        await run(press(icon));
+        await until(
+          hasText('.telemetry-user-name', longName) +
+            ' && ' +
+            '((n) => n.scrollWidth <= n.clientWidth + 1 && n.scrollHeight <= n.clientHeight + 1)(document.querySelector(".telemetry-user-name"))',
+          'Viewer details show the entire name beside role and sync status',
+        );
+        await run(press('.telemetry-card-close'));
+      } finally {
+        app.watch.roomState.participants = originalParticipants;
+      }
       quality(0.94);
       await run('refreshState()');
       await until(attr(icon, 'data-quality') + '==="excellent"', 'Excellent restored');
       await run(pressId('tracks-open') + ';' + pressId('settings-more'));
       await until(isOpen('#tracks-dialog') + ' && document.activeElement.id==="tracks-close"', 'Full Player settings');
+      await until(
+        hidden('#audio-track') +
+          ' && ' +
+          hidden('#audio-mode-group') +
+          ' && ' +
+          shown('#audio-track-status') +
+          ' && ' +
+          shown('#audio-output-group'),
+        'No available audio leaves the reason and working speaker preferences visible',
+      );
+      const sample = { id: 'en', language: 'en', codec: 'aac', channels: 2, available: true };
+      const originalTracks = hostPresence.media.tracks,
+        originalSelection = hostPresence.media.selection;
+      try {
+        hostPresence.media.tracks = { audio: [sample], subtitles: [] };
+        hostPresence.media.selection = { audio: sample };
+        await run('refreshState()');
+        await until(
+          shown('#audio-track') + ' && ' + enabled('#audio-track') + ' && ' + shown('#audio-mode-group'),
+          'Track discovery restores audio controls',
+        );
+      } finally {
+        hostPresence.media.tracks = originalTracks;
+        hostPresence.media.selection = originalSelection;
+        await run('refreshState()');
+      }
+      await until(hidden('#audio-track'), 'Track controls revert for unavailable media');
+      // A server quality downgrade can arrive while the viewer adjusts another setting.
+      const hdrTop = byId('hdr-mode-group') + '.getBoundingClientRect().top';
+      const beforeNotice = await run(hdrTop);
+      hostPresence.media.qualityNotice = 'Your requested quality is unavailable. Playing 720p.';
+      await run('refreshState()');
+      await until(shown('#quality-status'), 'Quality warning is available in player settings');
+      assert.ok(Math.abs((await run(hdrTop)) - beforeNotice) <= 1, 'Quality warning keeps HDR in place');
+      await run(pressId('quality-status'));
+      await until(shown('.quality-info:popover-open'), 'Quality details open');
+      delete hostPresence.media.qualityNotice;
+      await run('refreshState()');
+      await until(hidden('#quality-status') + ' && ' + hidden('.quality-info'), 'Recovered quality clears its notice');
+      assert.ok(Math.abs((await run(hdrTop)) - beforeNotice) <= 1, 'Quality recovery keeps HDR in place');
       await run(press('[data-player-section=subtitles]'));
       await run(byId('subtitle-brightness') + '.focus();refreshState()');
       await until(
@@ -487,13 +631,19 @@ async function main() {
       await until(shown('#queue-panel'), 'Queue panel visible');
       await until(count('#queue-upcoming-list .queue-entry') + '===0', 'Nothing queued');
       assert.equal(await run(hidden('#queue-up-next')), true, 'Nothing up next shows no count');
-      await run('queueUI.add({mediaId:"demo",title:"First queued item",subtitle:"Ep 1",duration:60})');
+      const firstTitle = 'First queued item in the extended anniversary collection, Part one';
+      await run('queueUI.add({mediaId:"demo",title:' + JSON.stringify(firstTitle) + ',duration:60})');
       await until(
         count('#queue-upcoming-list .queue-entry') + '===1 && ' + hasText('#queue-up-next', '1 up next'),
         'First queue item added',
       );
       assert.equal(queueOf(id).pendingCount, 1);
       assert.equal(await run(enabled('#next')), true);
+      const fullTitle = '#queue-upcoming-list .queue-title-info';
+      await until(shown(fullTitle), 'Clipped title has a full-title action');
+      await run(press(fullTitle));
+      await until(hasText('.queue-title-panel:popover-open', firstTitle), 'Full title distinguishes the episode');
+      await run(press(fullTitle));
       await run('queueUI.add({mediaId:"demo",title:"Second queued item",subtitle:"Ep 2",duration:60})');
       await until(
         count('#queue-upcoming-list .queue-entry') + '===2 && ' + hasText('#queue-up-next', '2 up next'),
@@ -507,7 +657,9 @@ async function main() {
       await run(pressId('room-poll-btn'));
       await run(pressId('poll-fill-queue'));
       await until(
-        'Array.from(document.querySelectorAll("#poll-options-inputs input[required]"), input => input.value).join(",") === "First queued item,Second queued item" && ' +
+        'Array.from(document.querySelectorAll("#poll-options-inputs input[required]"), input => input.value).join(",") === ' +
+          JSON.stringify(firstTitle + ',Second queued item') +
+          ' && ' +
           shown('#poll-on-close-group'),
         'Queue fills two media poll options in upcoming order',
       );
@@ -598,6 +750,14 @@ async function main() {
         true,
         'Show details fit the library',
       );
+      await until(
+        shown('.library-detail-art .library-art-fallback svg') +
+          ' && ' +
+          hidden('.library-detail-art .library-art-fallback > span') +
+          ' && ' +
+          hasText('.library-detail-copy', 'Queue fixture show'),
+        'Missing artwork keeps the series heading and shows a glyph in the thumbnail',
+      );
       await run(press('.library-detail-actions [data-queue]'));
       await until(isOpen('#queue-bulk-dialog'), 'Bulk options');
       assert.equal(await run(byId('queue-bulk-filter') + '.options[1].textContent'), 'Unfinished by this room');
@@ -673,6 +833,19 @@ async function main() {
       await browser.viewport(host, 390, 844);
       await until(shown('#section-tab-queue'), 'Phone section tabs');
       await run(pressId('section-tab-queue'));
+      if (name === 'chrome') {
+        await browser.forcedColors(host, true);
+        try {
+          await until(
+            `matchMedia('(forced-colors: active)').matches && [...document.querySelectorAll('#section-tabs button')].every(tab =>
+            getComputedStyle(tab).textDecorationLine.includes('underline') === (tab.id === 'section-tab-queue')
+          )`,
+            'Only the selected tab has a non-color cue in forced colors',
+          );
+        } finally {
+          await browser.forcedColors(host, false);
+        }
+      }
       await until(
         attr('#section-tab-queue', 'aria-selected') + '==="true" && ' + shown('#queue-autoplay'),
         'Phone queue tab',
@@ -817,6 +990,13 @@ async function main() {
         shown('#readiness-choice') + ' && ' + hasText('#readiness-message', 'Demo guest is preparing video'),
         'Preparation reason stays visible in the host choice',
       );
+      await browser.viewport(host, 320, 568);
+      await run('window.scrollTo(0,0)');
+      await until(
+        'innerWidth <= 320 && ' + reachable('ready-start', 'ready-wait', 'ready-cancel'),
+        'All timeout actions are reachable without scrolling on a small phone',
+      );
+      await browser.viewport(host, 1360, 1000);
       // Simulate a warm player whose local position has not caught up to the room yet.
       await browser.evaluate(
         guest,
@@ -893,10 +1073,33 @@ async function main() {
           '.match(/(\\d+):(\\d{2})$/);if(!m)return false;const s=Number(m[1])*60+Number(m[2]);return s<=900&&s>840;})()',
         'Guest pauses and sees the 15 min intermission countdown with Auto-resume',
       );
+      await until(
+        byId('break-ready') +
+          '.getBoundingClientRect().bottom <= ' +
+          byId('break-resume') +
+          '.getBoundingClientRect().top && ' +
+          hasText('#break-resume', 'for everyone'),
+        'Personal responses precede the separate room-wide resume action',
+      );
+      await run(pressId('break-ready'));
+      await until(
+        attr('#break-ready', 'aria-pressed') + '==="true" && ' + video + '.paused',
+        'Marking myself ready leaves playback paused',
+      );
       await run(pressId('break-end'));
       await until(hidden('#break-card'), 'Host ends intermission');
       await browser.until(guest, hidden('#break-card'), 'Guest clears intermission card');
       await until(attr('#player-play', 'aria-label') + '==="Play"', 'Two-viewer fixture paused');
+      await browser.viewport(host, 844, 390);
+      await run('window.scrollTo(0,0)');
+      await until(
+        'innerHeight <= 390 && ((r) => r.top >= 0 && r.bottom <= innerHeight && Math.abs(r.width - r.height * 16/9) < 2)(' +
+          byId('stage') +
+          '.getBoundingClientRect()) && ' +
+          reachable('player-play', 'tracks-open', 'fullscreen'),
+        'Landscape player preserves the picture and keeps the transport in view',
+      );
+      await browser.viewport(host, 1360, 1000);
       await run(seekTo(17));
       await until(pausedAt('0:17'), 'Two-viewer fixture restored to 0:17');
       await run(pressId('room-settings-open'));
@@ -965,6 +1168,16 @@ async function main() {
       await browser.viewport(host, 1360, 1000);
       await run(settingsSection('people') + ';' + pressId('room-transfer'));
       await until(isOpen('#room-confirm-dialog'), 'Transfer confirmation');
+      const recipient = await run(byId('room-transfer-target') + '.selectedOptions[0].textContent');
+      assert.ok(
+        recipient && (await run(text('#room-confirm-message'))).includes(recipient),
+        'Confirm the selected host before transferring',
+      );
+      await run(pressId('room-confirm-cancel'));
+      await until('!' + isOpen('#room-confirm-dialog'), 'Transfer dismissed');
+      assert.notEqual(app.watch.rooms.get(id).saved.creatorId, app.registry.identity('discord', subjects.guest).userId);
+      await run(pressId('room-transfer'));
+      await until(isOpen('#room-confirm-dialog'), 'Reopen transfer confirmation');
       await run(pressId('room-confirm-yes'));
       await until(shown('#room-current-people [aria-label=Host]'), 'Creator transferred');
       await waitFor(
@@ -1051,15 +1264,29 @@ async function main() {
       await browser.until(guest, '!' + isOpen('#room-settings-dialog'), 'Room deleted');
       assert.equal(app.watch.roomState.store.list(app.registry.identity('discord', subjects.guest).userId).total, 0);
       await browser.activate(host);
-      await run(
-        pressId('create') +
-          ';' +
-          choose('room-create-preset', 'queue') +
-          ';' +
-          byId('room-name') +
-          '.value="Full permissions";' +
-          pressId('room-create'),
+      await run(pressId('create'));
+      await until(shown('#room-create'), 'Room creation form ready');
+      await browser.viewport(host, 371, 740);
+      await until(
+        'innerWidth <= 371 && ' +
+          reachable('room-create-cancel', 'room-create-settings', 'room-create') +
+          ' && ' +
+          byId('room-dialog-footer') +
+          '.scrollWidth <= ' +
+          byId('room-dialog-footer') +
+          '.clientWidth',
+        'New room actions fit at the compact label breakpoint',
       );
+      await run(byId('room-create-cancel') + '.focus()');
+      for (const action of ['room-create-settings', 'room-create']) {
+        await browser.key(host, 'Tab');
+        assert.equal(await run('document.activeElement.id'), action);
+      }
+      const createBounds = await bounds('room-create');
+      await run(choose('room-create-preset', 'queue'));
+      assert.equal(await bounds('room-create'), createBounds, 'Changing permission hints keeps Create in place');
+      await browser.viewport(host, 1360, 1000);
+      await run(byId('room-name') + '.value="Full permissions";' + pressId('room-create'));
       await until(text('#options-title') + '==="Full permissions"', 'Full-permission creation');
       const largeRoom = roomByName('Full permissions');
       assert.equal(largeRoom.permissions.viewer.editQueue, true);
@@ -1224,6 +1451,52 @@ async function main() {
           hidden('#close-room'),
         'Leaving a room from the ending stage returns to the visible lobby',
       );
+      await run(pressId('lobby-schedule'));
+      await until(shown('#event-title'), 'Night scheduler');
+      await checkNightPreview(run, until);
+      await run(choose('event-title', 'Saturday matinee'));
+      await until(enabled('#event-save'), 'Night can be scheduled');
+      await run(pressId('event-save'));
+      await until(hasText('#lobby-event-list', 'Saturday matinee'), 'Scheduled night');
+      await run(press('#lobby-event-list .night-copy'));
+      await until(shown('#lounge-open'), 'Scheduled room opens in the lounge');
+      await browser.viewport(host, 320, 568);
+      await until(
+        `(() => {
+          if (innerWidth !== 320) return false;
+          const rect = id => document.getElementById(id).getBoundingClientRect();
+          const invite = rect('lobby-invite'), gear = rect('tracks-open'), open = rect('lounge-open');
+          return invite.width > 0 && gear.width > 0 && invite.right < gear.left &&
+            open.height > 0 && open.bottom <= rect('stage').bottom;
+        })()`,
+        'Lounge actions clear the gear and stay on the stage before scrolling',
+      );
+      await run(pressId('lounge-back'));
+      await browser.viewport(host, 1360, 1000);
+      await until(shown('#lobby-event-list .night-menu-button'), 'Return to scheduled nights');
+      for (const keep of [true, false]) {
+        await run(press('#lobby-event-list .night-menu-button'));
+        await until(shown('.night-menu:popover-open .night-menu-danger'), 'Night actions');
+        await run(press('.night-menu:popover-open .night-menu-danger'));
+        await until(
+          isOpen('#room-confirm-dialog') + ' && ' + hasText('#room-confirm-message', 'Saturday matinee'),
+          'Confirm the intended night',
+        );
+        if (keep) {
+          assert.equal(await run('document.activeElement.value'), 'cancel', 'Enter defaults to keeping the night');
+          await browser.key(host, 'Enter');
+          await until(
+            '!' + isOpen('#room-confirm-dialog') + ' && ' + shown('#lobby-event-list .night-menu-button'),
+            'Keeping a night leaves it available',
+          );
+        } else {
+          await run(pressId('room-confirm-yes'));
+          await until(
+            count('#lobby-event-list .night-menu-button') + '===0',
+            'Confirming cancellation removes the night',
+          );
+        }
+      }
       console.log(
         name +
           ': named create, queue add/reorder/remove/next/history/clear, bulk show/Specials, shuffle, autoplay toggle, real natural end/countdown/cancel/advance, viewer policy, host/creator transfer, private cohosts, Admin mode, close/reopen paused at 17s, delete, queue preset without deletion and rendered desktop/phone/theater passed',
@@ -1282,6 +1555,22 @@ async function main() {
     if (!playbackOnly && !activityOnly) await queueAcrossProviders(name);
     if (!playbackOnly && !activityOnly) await defaultRoomEntry(name);
   }
+}
+
+async function checkNightPreview(run, until) {
+  await run(pressId('event-lineup-browse'));
+  for (const title of ['TV Shows', 'Queue fixture show', 'Season 1', 'Episode 1']) {
+    const row = `Array.from(document.querySelectorAll('.event-browse-main')).find(b => b.querySelector('strong').textContent === ${JSON.stringify(title)})`;
+    await until('!!' + row, 'Browse ' + title);
+    await run(row + '.click();true');
+  }
+  await run(pressId('event-browse-done'));
+  await until(
+    hasText('#event-lineup-list', 'Queue fixture show') + ' && ' + hasText('#event-lineup-list', 'Episode 1'),
+    'A staged episode retains the series it was selected from',
+  );
+  await run(press('#event-lineup-list .event-lineup-actions button'));
+  await until(count('#event-lineup-list li') + '===0', 'Remove the staged episode before scheduling');
 }
 
 async function checkPlaybackReconnect(watch, id, run, until) {
@@ -1567,8 +1856,32 @@ async function queueAcrossProviders(name) {
     await until(shown('.library-tile .library-title'), 'Local library list', 45000);
     await run(dom.q('.library-tile .library-title') + '.click();true');
     await until(shown('.library-detail-actions .library-queue-add'), 'Local file details', 30000);
-    await run(dom.q('.library-detail-actions .library-queue-add') + '.click();true');
+    const add = dom.q('.library-detail-actions .library-queue-add');
+    await run(add + '.click();true');
     await until(poster('Local Film') + '!==undefined', 'Local file queued');
+    // The first copy becomes the current video in an empty room. A second copy changes the queue label.
+    await until(hasText('.library-detail-actions [data-play]', 'Now playing'), 'Local file is current');
+    await browser.viewport(page, 320, 568);
+    await until(shown('#section-tab-media'), 'Phone Media tab');
+    await run(pressId('section-tab-media'));
+    await until(shown('.library-detail-actions .library-queue-add'), 'Queue action on phone');
+    await run(`${add}.scrollIntoView({block:"center",behavior:"instant"});true`);
+    await run('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    await run(`{
+      const button = ${add}, rect = button.getBoundingClientRect();
+      window.queueTarget = () => {
+        const after = button.getBoundingClientRect();
+        return ["x","y","width","height"].every(key => Math.abs(rect[key] - after[key]) <= 1)
+          && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest("button") === button;
+      };
+      button.click();
+    }`);
+    await until(shown('.library-queue-position'), 'Local title has a queue position');
+    assert.equal(await run('window.queueTarget()'), true, 'Adding a title keeps the same action under the pointer');
+    await browser.viewport(page, 1360, 1000);
+    await until(shown('[data-toast="queue-undo"] .watch-toast-action'), 'Undo second copy');
+    await run(press('[data-toast="queue-undo"] .watch-toast-action'));
+    await until(hidden('.library-queue-position'), 'Second copy removed');
     await run(library('TV Shows'));
     await until(shown('.library-tile[data-item="100"] .library-title'), 'TV Shows');
     await run(dom.q('.library-tile[data-item="100"] .library-title') + '.click();true');
@@ -1639,6 +1952,7 @@ async function queueAcrossProviders(name) {
  */
 async function defaultRoomEntry(name) {
   const { app, config, subjects } = await startFixtureServer({
+    operator: true,
     settings: { defaultRoom: true, roomCreators: 'members' },
   });
   let browser, page;
@@ -1695,6 +2009,75 @@ async function defaultRoomEntry(name) {
     await navigatePage(browser, page, config.publicUrl + '/');
     await until(shown('#room-lobby') + ' && location.pathname==="/"', 'Someone watching elsewhere means a choice');
     assert.ok(app.watch.roomState.store.get(id), 'the default room is still there');
+    // Standalone entry pages also need a working route back when there is no provider to sign in with.
+    for (const route of ['/auth/handoff', '/auth/lan']) {
+      await navigatePage(browser, page, config.publicUrl + route);
+      await until(
+        'location.pathname===' + JSON.stringify(route) + ' && ' + shown('.handoff-login[href="/"]'),
+        'Failed handoff returns to this server',
+      );
+      assert.equal(await run(hidden('#handoff-switch') + ' && ' + hidden('#handoff-code')), true);
+    }
+    await navigatePage(browser, page, config.publicUrl + '/account/password');
+    await until(hidden('#password-form') + ' && ' + shown('#password-status'), 'Missing password link');
+    const { link } = app.localAccounts.create({ username: 'viewer', name: 'Viewer', actor: userId });
+    await run('window.initialForm=' + byId('password-form') + ';location.hash=' + JSON.stringify(link.token) + ';true');
+    await until(
+      shown('#password-new') + ' && !location.hash',
+      'Corrected link opens the form and retires its fragment',
+    );
+    assert.equal(await run('window.initialForm===' + byId('password-form')), true);
+    assert.equal(await run(byId('password-username') + '.value'), 'viewer');
+    await navigatePage(browser, page, config.publicUrl + '/?demo=host');
+    await until(shown('#server-settings-open') + ' && transport.ready', 'Operator ready');
+    await browser.viewport(page, 320, 568);
+    await run(pressId('server-settings-open'));
+    await until(shown('#server-rooms-max_open'), 'Saved operator settings');
+    await run('[...document.querySelectorAll("#server-settings-rooms tbody button:enabled")].at(-1).focus();true');
+    const visibleRoles = `(() => {
+        const roles = [...document.querySelectorAll('#server-settings-rooms th[data-permission-role]')];
+        return roles.length === 2 && document.activeElement.closest('tbody') && [...roles, document.activeElement].every(el => {
+          const r = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        });
+      })()`;
+    await until(visibleRoles, 'Both permission roles remain visible with focus on the last control');
+    await run('document.activeElement.click();true');
+    await until(
+      shown('#server-settings-save') + ' && ' + visibleRoles,
+      'Editing keeps the focused permission above Save',
+    );
+    await run(pressId('server-settings-cancel'));
+    await run(pressId('server-settings-tab-transcoding'));
+    await until(
+      `(() => {
+        const policy = document.querySelector('#server-settings-transcoding [aria-label="Conversion policy"]');
+        const box = policy.getBoundingClientRect();
+        const choices = [...policy.querySelectorAll('button')];
+        return choices.length > 1 && choices.every(button => {
+          const r = button.getBoundingClientRect();
+          return r.width >= 40 && r.height >= 40 && r.left >= box.left - 1 && r.right <= box.right + 1 &&
+            r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && button.scrollWidth <= button.clientWidth + 1;
+        });
+      })()`,
+      'Conversion choices fit the narrow panel',
+    );
+    await run(pressId('server-settings-tab-downloads'));
+    await run(byId('server-downloads-enabled') + '.focus();' + pressId('server-downloads-enabled'));
+    await until(
+      reachable(
+        'server-downloads-enabled',
+        'server-settings-cancel',
+        'server-settings-save',
+        'server-settings-save-restart',
+      ),
+      'Pending changes keep both the edited control and all footer actions in reach',
+    );
+    await browser.viewport(page, 640, 360);
+    await until(
+      reachable('server-downloads-enabled', 'server-settings-save-restart'),
+      'Landscape leaves the field visible above the save actions',
+    );
     console.log(name + ': default room entry passed');
   } catch (error) {
     if (browser && page) {

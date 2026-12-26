@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { PlaybackTracking } = require('../server/playback-tracking');
 const { Accounts, credentialVault } = require('../server/accounts');
 const { observePlaybackEnd, clearPlaybackEnd } = require('../server/playback-end');
+const { nativeEndPosition } = require('../web/playback-policy');
 
 function fixture() {
   let now = 100000,
@@ -66,6 +67,26 @@ test('natural ending requires recent sequential decoded playback; clamped room c
     f.room.state.paused = true;
     assert.equal(f.send(100, 'ended'), true);
     assert.equal(f.send(100, 'ended'), false, 'the same ending cannot be consumed twice');
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('native EOF overshoot is corrected only with matching buffer evidence and still needs decoded progress', () => {
+  const f = fixture();
+  try {
+    const end = nativeEndPosition(101.016, 101.016, 100, 100);
+    assert.equal(end, 100);
+    assert.equal(nativeEndPosition(81.029569, 81.029569, 80, 80.021769), 80.021769);
+    assert.equal(nativeEndPosition(101, 101, 99, 100), 101, 'incomplete buffer');
+    assert.equal(nativeEndPosition(101, 101, 101, 100), 101, 'genuinely longer stream');
+    assert.equal(nativeEndPosition(101, 105, 100, 100), 101, 'position is not at the player endpoint');
+    assert.equal(nativeEndPosition(105, 105, 100, 100), 105, 'unrelated duration mismatch');
+    assert.equal(nativeEndPosition(99, 99, 100, 100), 99, 'no early completion');
+    assert.throws(() => f.send(101.016, 'ended'), { rejection: 'invalid-position' });
+    assert.equal(f.send(end, 'ended'), false, 'a corrected position alone cannot complete a video');
+    f.tail();
+    assert.equal(f.send(end, 'ended'), true);
   } finally {
     f.registry.close();
   }

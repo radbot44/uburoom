@@ -5,6 +5,7 @@ import { uburoomAV1 } from '../watch-av1.js';
 import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
+import { panelFor } from '../watch-menu.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { $ } from './page.js';
@@ -12,6 +13,15 @@ import { store } from './store.js';
 
 /* The room as shown: applying each new view of the room, the stage and panels that follow it, viewers who are buffering, invites and room notices. */
 export function mount(host, deps) {
+  const qualityStatus = $('quality-status');
+  const qualityInfo = panelFor(qualityStatus, 'Playback quality');
+  qualityInfo.classList.add('quality-info');
+  function showQualityNotice(message = '') {
+    if (qualityInfo.textContent === message) return;
+    if (!message && qualityInfo.matches(':popover-open')) qualityInfo.hidePopover();
+    qualityStatus.hidden = !message;
+    qualityInfo.textContent = $('quality-notice').textContent = message;
+  }
   // The viewer's HDR choice in Player settings (web/watch/preferences.js).
   const hdrMode = () => store.preferences.playerPreferences?.hdrMode;
   /** Derive mutually exclusive stage overlay visibility (playing, ending, or empty/lobby) from current state. */
@@ -1113,7 +1123,7 @@ export function mount(host, deps) {
         if (!opt.parentNode) chaptersSelect.append(opt);
       });
     }
-    $('quality-notice').textContent = next.qualityNotice || '';
+    showQualityNotice(next.qualityNotice || '');
     deps.renderMediaInformation(next);
     const maximum = !next.fallbackActive && uburoomPlayback.convertedOriginal(next);
     const maxMbps =
@@ -1214,20 +1224,14 @@ export function mount(host, deps) {
     const myAnswer = selfId ? answers[selfId] : undefined;
     const answering = admitted.some(person => person.id === selfId) && check.askedBy !== selfId;
     const busy = !!store.room.pending;
-    setActivityText(
-      'human-check-prompt-title',
-      everyone
-        ? 'Everyone is ready'
-        : check.askedByName
-          ? check.askedByName + ' asks: Ready to play?'
-          : 'Ready to play?',
-    );
+    setActivityText('human-check-prompt-title', everyone ? 'Everyone is ready' : 'Ready to play?');
     setActivityText(
       'human-check-prompt-meta',
       [
         ready.length + ' of ' + admitted.length + ' ready',
         holding.length ? names(holding) + (holding.length === 1 ? ' needs' : ' need') + ' a moment' : '',
         waiting.length ? 'Waiting for ' + names(waiting) : '',
+        check.askedByName ? 'Asked by ' + check.askedByName : '',
       ]
         .filter(Boolean)
         .join(' · '),
@@ -1307,6 +1311,12 @@ export function mount(host, deps) {
   }
   /** @type {Map<string, HTMLButtonElement>} */
   const pollTileNodes = new Map();
+  const optionsEl = $('poll-card-options');
+  // Mobile scrollbars disappear between gestures. Show the cue only when
+  // choices extend beyond the visible list, without moving the actions.
+  new ResizeObserver(() => {
+    $('poll-scroll-hint').hidden = optionsEl.scrollHeight <= optionsEl.clientHeight + 1;
+  }).observe(optionsEl);
   let renderedPollId = '';
   let pollTooltip;
   function hidePollTooltip(tile = pollTooltip?.tile) {
@@ -1316,7 +1326,6 @@ export function mount(host, deps) {
   }
   function renderPollCard(state, poll) {
     const now = deps.time.serverNow();
-    const optionsEl = $('poll-card-options');
     const closeBtn = $('poll-close-btn');
     const clearBtn = $('poll-clear-btn');
     const errorEl = $('poll-card-error');
@@ -1330,14 +1339,15 @@ export function mount(host, deps) {
     if (poll.status === 'open') {
       metaParts.push(poll.closesAt && poll.closesAt > now ? `${fmt(poll.closesAt - now)} left` : 'Open');
     } else if (poll.status === 'tie') {
-      metaParts.push('Tie — host chooses winner');
+      metaParts.push(total ? 'Tie · Host picks' : 'No votes · Host picks');
     } else {
       const winner = poll.options.find(o => o.id === poll.winnerOptionId);
       metaParts.push(winner ? `Winner: ${winner.label}` : 'Closed');
-      if (poll.tieBrokenBy === 'random') metaParts.push('tie → random');
+      if (poll.tieBrokenBy === 'random') metaParts.push(total ? 'Random tie-break' : 'Random pick');
     }
-    metaParts.push(`${total} ${total === 1 ? 'vote' : 'votes'}`);
-    setActivityText('poll-card-meta', metaParts.join(' · '));
+    if (total || poll.status !== 'tie') metaParts.push(`${total} ${total === 1 ? 'vote' : 'votes'}`);
+    metaParts.push(`${poll.options.length} options`);
+    setActivityText('poll-card-summary', metaParts.join(' · '));
 
     if (errorEl) {
       setActivityText('poll-card-error', poll.actionError || '');
@@ -1350,6 +1360,7 @@ export function mount(host, deps) {
       renderedPollId = poll.id;
       pollTileNodes.clear();
       optionsEl.replaceChildren();
+      optionsEl.scrollTop = 0;
     }
     const canManage = !!poll.can?.close;
     const isTiePick = poll.status === 'tie' && canManage;
@@ -1414,7 +1425,11 @@ export function mount(host, deps) {
       }
       if (countEl) {
         const countText =
-          isTiePick && poll.tiedOptionIds?.includes(opt.id) ? `Pick (${list.length})` : `${list.length}`;
+          isTiePick && poll.tiedOptionIds?.includes(opt.id)
+            ? total
+              ? `Pick (${list.length})`
+              : 'Pick'
+            : `${list.length}`;
         if (countEl.textContent !== countText) countEl.textContent = countText;
       }
       const names = list.map(voter => voter.name).join(', ');

@@ -801,6 +801,7 @@ export function mount(host, deps) {
         element.dataset.options = signature;
       }
       const hasTracks = rows?.some(row => row.available);
+      element.hidden = !hasTracks;
       element.value = value || 'auto';
       if (element.selectedIndex < 0) element.value = 'auto';
       element.disabled = !available || !hasTracks || store.room.pending || store.stream.qualityPending;
@@ -808,6 +809,11 @@ export function mount(host, deps) {
     };
     const audioAvailable = tracks?.audio.some(row => row.available),
       subtitlesAvailable = tracks?.subtitles.some(row => row.available);
+    const isEmbed = store.room.state?.format === 'youtube-embed';
+    // File subtitles and speaker preferences still work without selectable tracks.
+    $('audio-mode').closest('.settings-field').hidden = !audioAvailable || isEmbed;
+    subtitleMode.closest('.settings-field').hidden = !subtitlesAvailable;
+    $('subtitle-offset').closest('.settings-field').hidden = !subtitlesAvailable;
     render('audio-track', tracks?.audio, [{ id: 'auto', label: 'Automatic' }], tracks?.audioChoice);
     render(
       'subtitle-track',
@@ -854,7 +860,11 @@ export function mount(host, deps) {
     const audioStatus =
       change ||
       (!audioAvailable
-        ? 'No audio available'
+        ? isEmbed
+          ? 'YouTube controls the audio for this video.'
+          : !store.room.state?.mediaId
+            ? 'Choose a video to see its audio tracks.'
+            : 'No audio tracks available to select.'
         : audio
           ? [
               uburoomPlayerUI.trackLabel(audio),
@@ -867,16 +877,19 @@ export function mount(host, deps) {
               .join(' · ')
           : '');
     if ($('audio-track-status').textContent !== audioStatus) $('audio-track-status').textContent = audioStatus;
-    for (const [id, track] of [
-      ['audio-track-name', audio],
-      ['subtitle-track-name', subtitle],
+    const subtitleInfo = subtitlesAvailable
+      ? subtitle?.title
+      : isEmbed
+        ? 'Use YouTube to choose captions.'
+        : !store.room.state?.mediaId
+          ? 'Choose a video to see its subtitles.'
+          : tracks?.subtitles.find(row => row.reason)?.reason || 'No subtitles available for this video.';
+    for (const [id, info] of [
+      ['audio-track-name', audio?.title],
+      ['subtitle-track-name', subtitleInfo],
     ]) {
-      $(id).textContent = track?.title || '';
-      $(id).hidden = !track?.title;
-    }
-    if (!subtitlesAvailable) {
-      $('subtitle-track-name').textContent = 'No subtitles available';
-      $('subtitle-track-name').hidden = false;
+      if ($(id).textContent !== (info || '')) $(id).textContent = info || '';
+      $(id).hidden = !info;
     }
     const offsetValue = burned || !subtitle ? 0 : captions.offset || 0;
     const offsetInput = $('subtitle-offset');
@@ -932,7 +945,6 @@ export function mount(host, deps) {
     deps.renderUbuPlayerSetting?.();
     renderRichPresence();
     renderLocalSourceControls();
-    const isEmbed = store.room.state?.format === 'youtube-embed';
     const audioModeDisabled = isEmbed || !available || !audioAvailable;
     const audioModeSelect = $('audio-mode');
     if (audioModeSelect) {
@@ -942,19 +954,14 @@ export function mount(host, deps) {
         for (const btn of group.querySelectorAll('button')) btn.disabled = audioModeDisabled;
       }
       const hint = $('audio-mode-hint');
-      if (hint) {
-        if (isEmbed) hint.textContent = 'Audio mode is unavailable for YouTube embeds.';
-        else if (!store.room.state?.mediaId) hint.textContent = 'Choose a video to adjust audio mode.';
-        else if (!audioAvailable) hint.textContent = 'No audio track available for this video.';
-        else {
-          const mode = store.preferences.playerPreferences?.audioMode || 'normal';
-          hint.textContent =
-            mode === 'dialogue'
-              ? 'Brings voices forward.'
-              : mode === 'night'
-                ? 'Softens loud sounds and lifts quiet ones.'
-                : 'Original mix.';
-        }
+      if (hint && !audioModeDisabled) {
+        const mode = store.preferences.playerPreferences?.audioMode || 'normal';
+        hint.textContent =
+          mode === 'dialogue'
+            ? 'Brings voices forward.'
+            : mode === 'night'
+              ? 'Softens loud sounds and lifts quiet ones.'
+              : 'Original mix.';
       }
     }
     store.player.playerUI?.render();

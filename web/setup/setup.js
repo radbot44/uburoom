@@ -2076,6 +2076,10 @@ $('check-finish').addEventListener('click', () => {
     try {
       const result = await api('/setup/api/finish', {});
       lastReadyResult = result;
+      $('ready-subtitle').textContent = result.defaultRoom
+        ? 'Open uburoom to finish signing in and watch in the default room.'
+        : 'Open uburoom to finish signing in and create a room.';
+      $('ready-computer').hidden = result.where !== 'computer';
       $('ready-open').href = result.url;
       $('ready-open').textContent = 'Open uburoom';
       $('ready-local').hidden = !result.localUrl;

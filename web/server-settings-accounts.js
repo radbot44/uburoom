@@ -2,6 +2,7 @@
  * which gives it a panel. Unlike the other sections nothing here waits for Save or a restart: each
  * action applies at once. A one-time link is shown only in the answer that created it. */
 import * as uburoomControls from './watch-controls.js';
+import * as uburoomPopover from './watch-popover.js';
 
 const dateTime = value => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -41,6 +42,17 @@ export function mount(panel, { request, onOpenAccess }) {
     title: 'Letters, digits, dots, dashes or underscores',
   });
   const name = field('Display name', 'server-account-name', { maxLength: 80, placeholder: 'Same as username' });
+  const usernameError = node('span', form, null, 'visually-hidden');
+  usernameError.id = 'server-account-username-error';
+  username.setAttribute('aria-describedby', usernameError.id);
+  let usernameFeedback;
+  function clearUsernameError() {
+    usernameFeedback?.dismiss();
+    usernameFeedback = undefined;
+    usernameError.textContent = '';
+    username.removeAttribute('aria-invalid');
+  }
+  username.addEventListener('input', clearUsernameError);
   const create = node('button', form, 'Add account', 'quiet');
   create.type = 'submit';
   create.id = 'server-account-create';
@@ -64,11 +76,12 @@ export function mount(panel, { request, onOpenAccess }) {
   /** The link from the answer that made it; the server never shows it again. */
   function showLink(account, link) {
     linkBox.replaceChildren();
-    node(
-      'p',
-      linkBox,
-      `Send this link to ${account.name}. It works once, until ${dateTime(link.expires)}. It won’t be shown again.`,
-    );
+    const host = new URL(link.url).hostname;
+    const local = host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host);
+    const instruction = local
+      ? `${account.name} must open this link on this computer.`
+      : `Send this link to ${account.name}.`;
+    node('p', linkBox, `${instruction} It works once, until ${dateTime(link.expires)}. It won’t be shown again.`);
     const row = node('div', linkBox, null, 'server-account-link-row');
     const input = node('input', row);
     Object.assign(input, { type: 'text', readOnly: true, value: link.url, id: 'server-account-link-url' });
@@ -87,17 +100,14 @@ export function mount(panel, { request, onOpenAccess }) {
     });
     copy.classList.add('quiet');
     row.append(copy);
-    try {
-      const host = new URL(link.url).hostname;
-      if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
-        node(
-          'p',
-          linkBox,
-          'This link uses localhost and only works on this computer. Switch to Home network or The internet in Server settings to invite someone on another device.',
-          'hint',
-        );
-      }
-    } catch {}
+    if (local) {
+      node(
+        'p',
+        linkBox,
+        'For another device, configure server.host and server.public_url in config.yaml, restart uburoom, then choose New link.',
+        'hint',
+      );
+    }
     linkBox.hidden = false;
     input.select();
   }
@@ -158,6 +168,7 @@ export function mount(panel, { request, onOpenAccess }) {
     event.preventDefault();
     if (busy || !form.reportValidity()) return;
     const id = generation;
+    clearUsernameError();
     setBusy(true);
     error.textContent = '';
     try {
@@ -168,9 +179,23 @@ export function mount(panel, { request, onOpenAccess }) {
       render();
       showLink(result.account, result.link);
     } catch (failure) {
-      if (id === generation) error.textContent = failure.message;
+      if (id !== generation) return;
+      if (failure.response?.code === 'ACCOUNT_TAKEN') {
+        usernameError.textContent = failure.message;
+        username.setAttribute('aria-invalid', 'true');
+      } else error.textContent = failure.message;
     } finally {
-      if (id === generation) setBusy(false);
+      if (id === generation) {
+        setBusy(false);
+        if (usernameError.textContent && username.getClientRects().length) {
+          username.focus();
+          usernameFeedback = uburoomPopover.show(username, {
+            text: usernameError.textContent,
+            state: 'error',
+            verticalAnchor: username.parentElement,
+          });
+        }
+      }
     }
   });
   return {
@@ -231,6 +256,7 @@ export function mount(panel, { request, onOpenAccess }) {
       generation++;
       busy = false;
       rows = [];
+      clearUsernameError();
       accessNotice.hidden = true;
       accessNotice.replaceChildren();
       linkBox.hidden = true;

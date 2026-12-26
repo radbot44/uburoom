@@ -43,6 +43,15 @@
     --primary: var(--text);
     --muted: var(--text);
   }
+  .watch-toast.error.persistent {
+    min-height: 40px;
+    height: auto;
+    padding-block: var(--space-8);
+  }
+  .watch-toast.error.persistent .watch-toast-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .watch-toast-symbol {
     display: flex;
     flex: none;

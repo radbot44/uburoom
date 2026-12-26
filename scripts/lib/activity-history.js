@@ -87,8 +87,14 @@ async function exerciseHistory(compact) {
 
     const nearEnd = readFrom(30);
     const endOffset = offset(nearEnd);
+    const beforeUpdate = viewport.getBoundingClientRect().top;
     append([entry(511)]);
     stays(nearEnd, endOffset);
+    assert(
+      pill.getBoundingClientRect().bottom <= beforeUpdate &&
+        Math.abs(viewport.getBoundingClientRect().top - beforeUpdate) < 1,
+      'New activity must not cover or displace the history viewport',
+    );
     assert(
       pill.textContent === '1 new' && !pill.hidden && !row(11),
       'Append did not count one new row and evict the tail',

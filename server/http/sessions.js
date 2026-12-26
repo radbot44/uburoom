@@ -27,7 +27,13 @@ function createSessions({ config, logger, registry, accounts, oauthFetch, onRepl
     limits = new Map();
   function discordIdentity(identity) {
     const account = registry.resolve('discord', identity.userId, identity.name);
-    return { ...identity, name: account.name, userId: account.id, accountRevision: account.revision };
+    return {
+      ...identity,
+      name: account.name,
+      userId: account.id,
+      accountRevision: account.revision,
+      signedInWith: 'discord',
+    };
   }
   function validIdentity(identity) {
     const account = registry.canonical(identity.userId);
@@ -77,6 +83,7 @@ function createSessions({ config, logger, registry, accounts, oauthFetch, onRepl
       {
         userId: identity.userId,
         name: identity.name,
+        signedInWith: 'discord',
         accountRevision: identity.accountRevision,
         csrf: randomBytes(32).toString('hex'),
         expires,

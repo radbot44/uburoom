@@ -13,6 +13,9 @@
   const stop = message => {
     stopped = true;
     clearTimeout(timer);
+    $('handoff-title').textContent = 'Sign-in failed';
+    $('handoff-message').textContent = '';
+    $('handoff-message').hidden = true;
     $('error').textContent = message;
     $('handoff-switch').hidden = true;
     $('handoff-code').hidden = $('handoff-instruction').hidden = true;

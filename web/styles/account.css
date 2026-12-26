@@ -61,8 +61,8 @@
       gap: var(--space-6);
       font-size: var(--font-size-14);
     }
-    /* Beside tonight's watch night the name needs the icon's room. */
-    .nights-open-soon:not([hidden]) ~ .identity-group .identity-icon {
+    /* Reserve the same space for the name throughout the room. */
+    &:not(.outside-room) .identity-icon {
       display: none;
     }
   }
@@ -91,6 +91,7 @@
   }
   .account-identities {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-12);
   }
   .provider-row {
@@ -153,11 +154,19 @@
     background: var(--elevated);
     color: var(--text);
   }
+  #account-current {
+    white-space: pre-line;
+  }
+  #account-current,
   .account-merge-details p {
     overflow-wrap: anywhere;
   }
-  .account-admin,
   .account-merge {
+    border-bottom: 1px solid var(--border);
+    margin-bottom: var(--space-20);
+    padding-bottom: var(--space-20);
+  }
+  .account-admin {
     border-top: 1px solid var(--border);
     margin-top: var(--space-20);
     padding-top: var(--space-20);
@@ -223,6 +232,14 @@
     }
     .provider-details h3 {
       gap: var(--space-6);
+    }
+  }
+  @media (max-width: 360px) {
+    .provider-row {
+      flex-wrap: wrap;
+    }
+    .provider-details {
+      flex-basis: 100%;
     }
   }
   #account-display-name {

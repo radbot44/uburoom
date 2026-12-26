@@ -14,6 +14,22 @@ const { loadConfig } = require('../server/config');
 const tls = { skip: !fs.existsSync(path.join(__dirname, '../certs/server-cert.pem')) };
 const SECRETS = /fixture-owner|fixture-cabin-token|fixture-user-|jf-admin-token|jf-new-key|jf-password/;
 
+test('Sources protects pending edits and sign-in, but allows dismissal after reverting', () => {
+  const { hasSourceChanges } = require('../web/server-settings-sources.js');
+  const source = { name: 'Films', folders: [{ name: 'Library', paths: ['a', 'b'] }] };
+  const edit = { name: 'edit', source, sourceName: source.name, libraries: structuredClone(source.folders) };
+  assert.equal(hasSourceChanges(edit), false);
+  assert.equal(hasSourceChanges({ ...edit, sourceName: '' }), true);
+  assert.equal(hasSourceChanges({ ...edit, picking: 0 }), true);
+  edit.libraries[0].paths.reverse();
+  assert.equal(hasSourceChanges(edit), true);
+  edit.libraries[0].paths.reverse();
+  assert.equal(hasSourceChanges(edit), false);
+  assert.equal(hasSourceChanges({ name: 'add', phase: 'waiting' }), true);
+  assert.equal(hasSourceChanges({ name: 'add', modified: () => true }), true);
+  assert.equal(hasSourceChanges({ name: 'list' }), false);
+});
+
 /** plex.tv lists two servers for Alice: Cabin answers on its local address; Away never answers; relays are never tried. */
 function plexFetch(input, options, provider, seen) {
   const url = new URL(input),

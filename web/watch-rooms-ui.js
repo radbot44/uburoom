@@ -65,6 +65,7 @@ function sortPeople(people, selfId) {
   );
 }
 function mount({
+  toasts,
   request,
   every,
   getState,
@@ -83,6 +84,29 @@ function mount({
   const $ = id => document.getElementById(id),
     dialog = $('room-settings-dialog');
   const controls = uburoomControls;
+  controls.keepFocusVisible($('room-settings-panels'));
+  const visibilityHints = {
+    private: 'Hosts and invited viewers can join.',
+    public: 'Eligible viewers can find and join this room.',
+  };
+  controls.reserveHint($('room-visibility-details'), visibilityHints);
+  // Room snapshots repeat while playback advances. A dismissed warning stays
+  // dismissed until the problem changes, but the settings badge survives.
+  let warningRoom,
+    saveWarning = '';
+  function renderSaveWarning(state) {
+    const message = state?.saveError || '';
+    if (message === saveWarning && (!message || warningRoom === state.id)) return;
+    warningRoom = state?.id;
+    saveWarning = message;
+    const settings = $('room-settings-open');
+    settings.classList.toggle('room-save-warning', !!message);
+    settings.title = message ? 'Room settings · ' + message : 'Room settings';
+    settings.setAttribute('aria-label', settings.title);
+    if (message)
+      toasts.show('room-save', { type: 'error', title: message, symbol: 'alert-triangle', persistent: true });
+    else toasts.dismiss('room-save');
+  }
   const roomSync = mountRoomSync({ request, every, getState });
   controls.content($('refresh'), { label: 'Refresh rooms', icon: 'refresh', iconOnly: true });
   let details,
@@ -448,7 +472,7 @@ function mount({
       top = rect.top - cardRect.height - 6;
     }
     card.style.setProperty('--x', Math.round(left) + 'px');
-    card.style.setProperty('--y', Math.round(top) + 'px');
+    card.style.setProperty('--y', Math.max(10, Math.round(top)) + 'px');
     card.onkeydown = event => {
       if (event.key !== 'Tab') return;
       const focusables = [...card.querySelectorAll('button:not(:disabled)')];
@@ -596,6 +620,7 @@ function mount({
         'Make ' +
           name +
           ' a host? You cannot remove their host role afterward. Only the room’s creator or an administrator can remove it.',
+        { title: 'Add a host?', confirmLabel: 'Make host' },
       ))
     );
   }
@@ -607,7 +632,15 @@ function mount({
     }
     const self = person.id === (value.actorId || getMe()?.account?.id);
     if (!kick && !person.explicitHost && !(await confirmHostAddition(person.name, value))) return;
-    if (kick && !(await confirm('Remove ' + person.name + ' from this room? They may rejoin.'))) return;
+    if (
+      kick &&
+      !(await confirm('Remove ' + person.name + ' from this room? They may rejoin.', {
+        title: 'Remove viewer?',
+        confirmLabel: 'Remove viewer',
+        destructive: true,
+      }))
+    )
+      return;
     if (
       !kick &&
       self &&
@@ -616,6 +649,7 @@ function mount({
         value.permissions?.allHosts || value.allHosts
           ? 'Remove your explicit host assignment? You will remain a host while All hosts is on.'
           : 'Give up your host role? You may lose access to this room if it is private or closed.',
+        { title: 'Remove host assignment?', confirmLabel: 'Remove assignment' },
       ))
     )
       return;
@@ -1447,7 +1481,43 @@ function mount({
       },
     });
   }
+  const hostSearch = $('room-person-search');
+  const hostPopup = $('room-person-popup');
+  function placeHostResults() {
+    const anchor = hostSearch.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop || 0;
+    const above = anchor.top - top - 14;
+    const below = top + (viewport?.height || innerHeight) - anchor.bottom - 14;
+    // Prefer the space above the field so Invite remains available below.
+    const up = above >= 180 || above > below;
+    hostPopup.style.setProperty('--x', anchor.left + 'px');
+    hostPopup.style.setProperty('--y', (up ? anchor.top - 6 : anchor.bottom + 6) + 'px');
+    hostPopup.style.setProperty('--field-width', anchor.width + 'px');
+    hostPopup.style.setProperty('--available', Math.max(0, up ? above : below) + 'px');
+    hostPopup.classList.toggle('above', up);
+  }
+  function dismissHostResults(event) {
+    if (event.target !== hostSearch && !hostPopup.contains(event.target)) clearSearch();
+  }
+  let searchListeners;
+  function showHostResults() {
+    // Only the active suggestion list should handle Escape.
+    uburoomPopover.dismiss();
+    placeHostResults();
+    hostPopup.showPopover();
+    searchListeners = new AbortController();
+    const { signal } = searchListeners;
+    document.addEventListener('pointerdown', dismissHostResults, { capture: true, signal });
+    document.addEventListener('focusin', dismissHostResults, { signal });
+    $('room-settings-panels').addEventListener('scroll', clearSearch, { signal });
+    window.addEventListener('resize', placeHostResults, { signal });
+    window.visualViewport?.addEventListener('resize', placeHostResults, { signal });
+    window.visualViewport?.addEventListener('scroll', placeHostResults, { signal });
+  }
   function clearSearch() {
+    searchListeners?.abort();
+    if (hostPopup.matches(':popover-open')) hostPopup.hidePopover();
     clearTimeout(searchTimer);
     searchGeneration++;
     searchIndex = -1;
@@ -1464,12 +1534,13 @@ function mount({
       searchButtons[index].scrollIntoView({ block: 'nearest' });
     } else $('room-person-search').removeAttribute('aria-activedescendant');
   }
-  $('room-person-search').addEventListener('input', () => {
+  function searchHosts() {
     clearSearch();
     const query = $('room-person-search').value.trim(),
       target = details,
       ticket = searchGeneration;
     if (!query || !target?.capabilities.addHosts || target.draft) return;
+    showHostResults();
     $('room-person-search-status').textContent = 'Searching…';
     searchTimer = setTimeout(async () => {
       try {
@@ -1490,12 +1561,19 @@ function mount({
         if (ticket === searchGeneration) $('room-person-search-status').textContent = error.message;
       }
     }, 250);
+  }
+  hostSearch.addEventListener('input', searchHosts);
+  hostSearch.addEventListener('click', () => {
+    if (!hostPopup.matches(':popover-open')) searchHosts();
   });
-  $('room-person-search').addEventListener('keydown', event => {
-    if (event.key === 'Escape' && searchButtons.length) {
+  hostSearch.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && hostPopup.matches(':popover-open')) {
       event.preventDefault();
       event.stopPropagation();
       clearSearch();
+    } else if (event.key === 'ArrowDown' && !hostPopup.matches(':popover-open') && hostSearch.value) {
+      event.preventDefault();
+      searchHosts();
     } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && searchButtons.length) {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
@@ -1628,10 +1706,7 @@ function mount({
     $('room-capacity-details').textContent = 'Server maximum ' + $('room-member-limit').max;
     $('room-visibility-row').hidden = !!value.defaultRoom;
     const shownVisibility = visibilityDraft ?? value.visibility;
-    $('room-visibility-details').textContent =
-      shownVisibility === 'private'
-        ? 'Hosts and invited viewers can join.'
-        : 'Eligible viewers can find and join this room.';
+    $('room-visibility-details').textContent = visibilityHints[shownVisibility] || visibilityHints.public;
     updateFieldActions();
     if ($('room-rename').value !== renameDraft) $('room-rename').value = renameDraft;
     $('room-settings-visibility').value = shownVisibility;
@@ -1925,7 +2000,7 @@ function mount({
           if (
             await confirm(
               'Remove all guests? Everyone in this room as a guest is removed now, and the room gets a new invite code, so the old link stops working for everyone.',
-              { destructive: true },
+              { title: 'Remove all guests?', confirmLabel: 'Remove guests', destructive: true },
             )
           )
             void edit({ action: 'guests.removeAll' });
@@ -1953,7 +2028,7 @@ function mount({
               'Revoke ' +
                 person.name +
                 '’s invite? They’re removed from the room and can’t use the invite again until the code changes.',
-              { destructive: true },
+              { title: 'Revoke invite?', confirmLabel: 'Revoke invite', destructive: true },
             )
           )
             void edit({ action: 'invite.revoke', userId: person.id });
@@ -2022,7 +2097,7 @@ function mount({
       !enabled &&
       !(await confirm(
         'When everyone leaves and there is no unfinished video or upcoming queue, this room and its hosts, permissions and history will be deleted. Allow this?',
-        { destructive: true },
+        { title: 'Allow automatic deletion?', confirmLabel: 'Allow deletion', destructive: true },
       ))
     ) {
       $('room-keep-empty').checked = true;
@@ -2097,7 +2172,14 @@ function mount({
 
   $('room-transfer').addEventListener('click', async () => {
     const userId = $('room-transfer-target').value;
-    if (await confirm('Transfer this room to this host? You will remain a host.'))
+    const host = details?.hosts.find(person => person.id === userId);
+    if (!host || busy) return;
+    const roomId = details.id;
+    const confirmed = await confirm('Transfer “' + details.name + '” to ' + host.name + '? You will remain a host.', {
+      title: 'Transfer room?',
+      confirmLabel: 'Transfer room',
+    });
+    if (confirmed && details?.id === roomId && details.hosts.some(person => person.id === userId))
       await edit({ action: 'creator.transfer', userId });
   });
   $('room-permission-preset').addEventListener('change', () => {
@@ -2138,7 +2220,11 @@ function mount({
         single
           ? 'Reset this room? Playback, queue and room history will be cleared and permissions reset to server defaults. Accounts and its creator are preserved.'
           : 'Permanently delete this room? This cannot be undone.',
-        { destructive: true },
+        {
+          title: single ? 'Reset room?' : 'Delete room?',
+          confirmLabel: single ? 'Reset room' : 'Delete room',
+          destructive: true,
+        },
       )
     )
       await edit({ action: single ? 'reset' : 'delete' });
@@ -2146,6 +2232,8 @@ function mount({
   $('room-clear-video').addEventListener('click', async () => {
     if (
       await confirm('Clear this saved video and its position? The room and hosts will be kept.', {
+        title: 'Clear saved video?',
+        confirmLabel: 'Clear video',
         destructive: true,
       })
     )
@@ -2154,18 +2242,17 @@ function mount({
   $('room-settings-close-live').addEventListener('click', async () => {
     if (!details || busy) return;
     const activeNight = getState()?.night;
-    let completeEvent = false;
-    if (activeNight) {
-      const outcome = await uburoomDialogs.confirmWithOption(
-        'Close this room for everyone and save progress? Viewers will be returned to the lobby.',
-        { checkboxLabel: 'Mark tonight’s watch night complete' },
-      );
-      if (!outcome.confirmed) return;
-      completeEvent = outcome.checked;
-    } else if (
-      !(await confirm('Close this room for everyone and save progress? Viewers will be returned to the lobby.'))
-    )
-      return;
+    const roomId = details.id;
+    const outcome = await uburoomDialogs.confirmWithOption(
+      'Closing “' + details.name + '” saves progress and returns everyone to the lobby.',
+      {
+        title: 'Close room?',
+        confirmLabel: 'Close room',
+        checkboxLabel: activeNight ? 'Mark tonight’s watch night complete' : '',
+      },
+    );
+    if (!outcome.confirmed || details?.id !== roomId) return;
+    const completeEvent = outcome.checked;
     const value = details;
     busy = true;
     renderSettings();
@@ -2224,7 +2311,7 @@ function mount({
           !getMe()?.durableRooms;
       $('room-people-open').disabled = !getState()?.durable;
       $('room-settings-open').hidden = !getState()?.durable;
-      $('room-save-error').textContent = getState()?.saveError || '';
+      renderSaveWarning(getState());
     },
   };
 }

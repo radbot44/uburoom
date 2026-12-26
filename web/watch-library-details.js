@@ -10,12 +10,14 @@ import { deleteUploadMessage } from './upload-client.js';
  *   actions: {play: Function, resume: Function, queue: Function, suggest: Function, bulk: Function, auto: Function,
  *     schedule?: Function},
  *   can: {queue: boolean, suggest: boolean, bulk: boolean, auto: boolean, schedule?: () => boolean},
- *   openItem: Function, openParent: Function}} ui
+ *   openItem: Function, openParent: Function, uploadUsage: Function}} ui
  */
 export function libraryDetails(ui) {
   const { doc, overview, node, button, picture, art, metadata, extras, runtime, playable, actions, can } = ui;
   const { openItem, openParent } = ui;
+  let updateDeleteWarning;
   function render(item) {
+    updateDeleteWarning = undefined;
     overview.replaceChildren();
     overview.hidden = !item;
     if (!item) return;
@@ -32,15 +34,18 @@ export function libraryDetails(ui) {
     const pictures = node('div', top, undefined, 'library-detail-art');
     art(pictures, item, episode);
     const copy = node('div', top, undefined, 'library-detail-copy');
-    parentLine(copy, item);
-    const heading = node('h3', copy);
+    // On narrow screens the series heading stays beside the art while its actions span both columns.
+    const header = ['show', 'season'].includes(item.type)
+      ? node('div', copy, undefined, 'library-series-heading')
+      : copy;
+    parentLine(header, item);
+    const heading = node('h3', header);
     // A movie or show with a title logo shows it in place of the text once it loads; the logo carries the title.
     if (item.hasLogo) picture(node('span', heading, undefined, 'library-detail-logo'), item, 'logo').alt = item.title;
     node('span', heading, item.title, 'library-detail-title');
-    const meta = node('p', copy, undefined, 'library-meta');
+    const meta = node('p', header, undefined, 'library-meta');
     node('span', meta, metadata(item));
-    extras(copy, item, true);
-    let deleteConfirm = null;
+    extras(header, item, true);
     let promoteConfirm = null;
     if (playable(item)) {
       if (can.queue) {
@@ -49,10 +54,7 @@ export function libraryDetails(ui) {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       actions.play(actionRow, item, true);
       actions.resume(actionRow, item);
-      if (can.queue) {
-        actions.queue(actionRow, item, { large: true });
-        actions.queue(actionRow, item, { large: true, playNext: true });
-      }
+      if (can.queue) actions.queue(actionRow, item, { large: true });
       if (can.suggest && item.id !== 'demo') actions.suggest(actionRow, item, true);
       if (actions.schedule && can.schedule?.()) actions.schedule(actionRow, item);
       if (actions.download && item.id !== 'demo') actions.download(actionRow, item);
@@ -112,27 +114,39 @@ export function libraryDetails(ui) {
         const delBtn = button(actionRow, 'Delete upload', 'trash', 'quiet library-detail-delete');
         delBtn.id = 'library-detail-delete';
         node('span', delBtn, 'Delete upload');
-        delBtn.addEventListener('click', () => {
-          if (!deleteConfirm) return;
-          deleteConfirm.hidden = false;
-          delBtn.hidden = true;
-          deleteConfirm.querySelector('button[data-action="confirm-delete"]')?.focus();
-        });
-
-        deleteConfirm = node('div', copy, undefined, 'library-delete-confirm');
+        const deleteConfirm = node('div', copy, undefined, 'library-delete-confirm');
         deleteConfirm.id = 'library-delete-confirm';
         deleteConfirm.hidden = true;
         // Deleting outranks room permissions: it says which rooms it will stop.
-        node('p', deleteConfirm, deleteUploadMessage(item.title, item.usage), 'library-delete-confirm-text');
+        const warning = node('p', deleteConfirm, '', 'library-delete-confirm-text');
+        warning.id = 'library-delete-warning';
+        warning.setAttribute('aria-live', 'polite');
+        updateDeleteWarning = () => {
+          if (deleteConfirm.hidden) return;
+          const message = deleteUploadMessage(item.title, ui.uploadUsage(item));
+          if (warning.textContent !== message) warning.textContent = message;
+        };
         const delError = node('p', deleteConfirm, '', 'library-delete-error');
         delError.setAttribute('role', 'alert');
         delError.hidden = true;
         const delActions = node('div', deleteConfirm, undefined, 'library-delete-confirm-actions');
         const cancelDel = node('button', delActions, 'Cancel', 'quiet');
         cancelDel.type = 'button';
-        const confirmDel = node('button', delActions, 'Delete permanently', 'danger');
+        cancelDel.setAttribute('aria-describedby', warning.id);
+        const confirmDel = node('button', delActions, 'Delete permanently', 'danger-button');
         confirmDel.type = 'button';
         confirmDel.dataset.action = 'confirm-delete';
+        confirmDel.setAttribute('aria-describedby', warning.id);
+        delBtn.addEventListener('click', () => {
+          deleteConfirm.hidden = false;
+          updateDeleteWarning();
+          delBtn.hidden = true;
+          cancelDel.focus();
+        });
+        // A held key must not answer the prompt, even if focus moves before keyup.
+        delActions.addEventListener('keydown', event => {
+          if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+        });
         cancelDel.addEventListener('click', () => {
           delError.textContent = '';
           delError.hidden = true;
@@ -156,6 +170,8 @@ export function libraryDetails(ui) {
           }
         });
       }
+      // Play next comes and goes as other viewers edit the queue. Keep the remaining targets in place.
+      if (can.queue) actions.queue(actionRow, item, { large: true, playNext: true });
     } else {
       const actionRow = node('div', copy, undefined, 'library-detail-actions');
       if (can.bulk && ['show', 'season'].includes(item.type)) actions.bulk(actionRow, item);
@@ -267,5 +283,5 @@ export function libraryDetails(ui) {
         });
     });
   }
-  return { render };
+  return { render, syncDeleteWarning: () => updateDeleteWarning?.() };
 }

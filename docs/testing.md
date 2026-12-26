@@ -230,6 +230,28 @@ The update fixture migrated populated schema 22, recovered the original state an
 
 Record date/revision, scope/environment, command/procedure, actual outcome and failures/skips, remaining methods, and sanitized evidence. Label each required method pass/fail/blocked/not run. API success, capability hints, and advancing clocks are not decoded playback, persisted history, or physical synchronization. Unexpected skips invalidate a full-suite pass. C integration and production/history changes require explicit authorization.
 
+## Track settings, room activity, media, accounts and offline access
+
+2026-12-26, working tree based on `5859ea7`. A and B passed. `node scripts/room-ui-smoke.js` passed in Chrome 159 and Firefox 162, including track availability, scrolling a six-choice poll, closing without votes, reading history while an entry arrives, narrow lounge actions, staged episodes and missing art. The Chrome smoke emulates forced colors. Separate Chrome 159 and Playwright Firefox 157 comparisons verified all three tabs in forced colors, including a 683×384 layout equivalent to 200% zoom at 1366×768. A long poll initially wrapped horizontally. The corrected layout kept the last choice and actions reachable.
+
+Browser fixtures checked Uploads focus in both themes and local, linked and merging accounts. The name field has 14 px of clearance before Storage folder. Account checks waited for Firefox to finish reloading before verifying the merged identity. `node scripts/room-upload-smoke.js --offline --browsers=chrome,firefox` passed with saved media, Queue, downloaded playback and reconnect. Comparisons covered widths from 320 to 1440 CSS pixels. C and D were not run. No live provider, physical phone or installer VM acceptance is implied.
+
+`node --test --test-concurrency=6 --test-reporter=spec tests/*.test.js` passed 972 tests with zero skips. `npm run format:check`, `npm run lint`, `npm run typecheck` and `git diff --check` passed.
+
+## Responsive setup, settings and room confirmations
+
+2026-12-26, local working tree based on `5859ea7`. A and B passed. `node scripts/room-ui-smoke.js` passed in Chrome and Firefox. The checks include the Create room footer at 371 px, the transfer recipient, keyboard dismissal and cancellation of a scheduled night, and visible permission headings after editing the last row. The operator test uses an isolated temporary config. Early runs needed normalized operator settings in that fixture and a wait for the refreshed room settings and scroll position before host search.
+
+Isolated browser comparisons covered the setup source list, connection routes, desktop-only sign-in links, the conversion policy and short settings panels. With changes pending, Downloads had 247 px of editing space at 320×568 and 193 px at 640×360. All seven settings sections were checked at nine sizes per browser. `node --test tests/setup.test.js` passed 16 tests. The installer smoke script gained narrow-screen assertions. The installer VM, real providers and physical mobile devices were outside this run. No C or D claim.
+
+`node --test --test-concurrency=6 --test-reporter=spec tests/*.test.js` passed 972 tests with zero skips. `npm run format:check`, `npm run lint`, `npm run typecheck` and `git diff --check` passed.
+
+## Room controls, natural endings and entry
+
+2026-12-26, local working tree based on `5859ea7`. A and B passed. `node scripts/room-ui-smoke.js` passed in Chrome and Firefox, covering readable viewer details, full queue titles, personal responses during a break, reachable timeout actions at 320×568, a 16∶9 player at 844×390 and failed or corrected entry links. A first draft used an unsupported queue subtitle fixture. A separate run stopped at the storage warning assertion. The complete rerun passed with a long title and the existing warning assertion.
+
+Additional isolated browser checks exercised source draft dismissal, one-time handoffs, stale password requests, landscape playback, touch and keyboard access, and the Firefox terminal time jump on a local film and the sync test clip. Both clips reached the ending stage and decoded again on replay. `npm test` passed and `node --test --test-reporter=spec tests/*.test.js` confirmed 972 passed, zero skipped. `npm run format:check`, `npm run lint`, `npm run typecheck` and `git diff --check` passed. C and D were outside this run. Phone dimensions were simulated in desktop browsers.
+
 ## Lobby redesign
 
 **A/B, December 10, Windows, uncommitted tree on `6aec360`.** `npm test` and `npm run smoke` passed in full, the smoke in Chrome and Firefox. `tests/watch-page.test.js` covers what the lobby features and its first paint; `tests/watch-night-curation.test.js` covers a Mystery night's titles staying out of the lobby. A one-off script (not committed) rendered the lobby, lounge and in-room header at 320 to 1920 px in Chrome and Firefox with fixture artwork: no controls overlapped, focus stayed through an update, and opening a room from its lounge no longer showed "Wait for the room to open." with one viewer waiting. A second review in both browsers also covered a room guest (lounge, back to the lobby, brought in on opening, leaving, rejoining, removal), long titles at 320 and 390 px, a 680×450 viewport (as at 200% zoom), canceling the last night from inside a room and a night that can no longer be opened.

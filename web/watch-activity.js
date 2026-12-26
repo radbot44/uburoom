@@ -278,7 +278,8 @@ export function mountActivityHub({
 
   const history = document.createElement('div');
   history.className = 'activity-history';
-  history.append(newPill, viewport, emptyEl);
+  closeBtn.before(newPill);
+  history.append(viewport, emptyEl);
   body.append(nowSection, filterBar, history);
 
   function matchesFilter(entry) {

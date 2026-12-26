@@ -120,6 +120,19 @@
     gap: var(--space-8);
     white-space: nowrap;
   }
+  /* Keep Add again in the same slot as Add to queue, even across a flex wrap. */
+  .library-detail-actions > .library-queue-add[data-full-label]:not([hidden]) {
+    display: inline-grid;
+    justify-items: center;
+    > span,
+    &::after {
+      grid-area: 1 / 2;
+    }
+    &::after {
+      content: attr(data-full-label);
+      visibility: hidden;
+    }
+  }
   .library-delete-confirm {
     display: flex;
     flex-direction: column;
@@ -752,6 +765,13 @@
   .library-art.loaded .library-art-fallback {
     visibility: hidden;
   }
+  /* The full title is already next to these small thumbnails. */
+  :is(.library-row, .library-detail-art, [data-view='cards']) .library-art-fallback {
+    padding: var(--space-6);
+  }
+  :is(.library-row, .library-detail-art, [data-view='cards']) .library-art-fallback > span {
+    display: none;
+  }
   .library-art:after {
     content: '';
     position: absolute;
@@ -804,19 +824,29 @@
     margin: var(--space-4) 0 0;
     overflow-wrap: anywhere;
   }
-  .library-queue-positions:not([hidden]) {
-    display: inline-flex;
+  /* Multiple copies can arrive while the viewer is interacting with the actions below. */
+  .library-meta:has(> .library-queue-positions) {
+    display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    min-height: var(--watch-control-height);
+    gap: var(--space-4);
+    > span:first-child {
+      flex: none;
+      max-width: calc(100% - 96px);
+    }
+  }
+  .library-queue-positions:not([hidden]) {
+    display: flex;
+    align-items: center;
+    overflow-x: auto;
+    scrollbar-width: none;
     gap: 0 var(--space-4);
     max-width: 100%;
-    vertical-align: middle;
   }
   .library-queue-position {
     background: transparent;
     padding: 0 var(--space-4);
     min-height: var(--watch-control-height);
-    margin-block: calc((1.6em - var(--watch-control-height)) / 2);
     font: inherit;
     font-weight: 600;
     color: var(--accent-text);
@@ -827,13 +857,9 @@
   }
   .library-queue-position:not(:only-child) {
     min-width: var(--watch-control-height);
-    margin-block: 0;
   }
   .library-queue-position:hover {
     text-decoration-color: currentColor;
-  }
-  .library-meta > span:not(:empty):has(+ .library-queue-positions:not([hidden]))::after {
-    content: ' ·';
   }
   .library-extras {
     display: flex;
@@ -1668,7 +1694,7 @@
   }
   /* Media Home on phones: search stands in the header row, where a library's buttons will be. It stays its
      own element after the header, lifted over the header's empty end, so focus and typing are untouched. */
-  body[data-layout='phone'] .library-at-home:has(> .library-offline[hidden]) {
+  body[data-layout='phone']:not(.offline-shell) .library-at-home {
     --home-nav: calc(3 * var(--watch-control-height) + 2 * var(--watch-icon-gap) + var(--space-8));
     .library-content > .library-tools {
       position: sticky;
@@ -1693,6 +1719,28 @@
   }
   body[data-layout='phone'] .library-at-home.library-scrolled .library-tools .search-field {
     margin-right: calc(var(--watch-control-height) + var(--space-8));
+  }
+  /* Keep a single Browse button inline. Multiple actions belong below the title
+     before their combined width squeezes ordinary words down to a few letters. */
+  @container plex-library (max-width:520px) {
+    .library-row:has(.library-row-actions > :nth-child(2)) {
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: start;
+      > .library-art {
+        grid-row: span 2;
+      }
+      .library-row-actions {
+        justify-self: start;
+        flex-wrap: wrap;
+        max-width: 100%;
+      }
+      .library-row-actions > button {
+        width: auto;
+        min-width: 48px;
+        height: 48px;
+        padding-inline: var(--space-6);
+      }
+    }
   }
   @container plex-library (max-width:440px) {
     .tool-controls {
@@ -1731,6 +1779,22 @@
     .library-detail-copy h3 {
       font-size: var(--font-size-20);
     }
+    .library-detail-copy:has(> .library-series-heading) {
+      display: contents;
+    }
+    .library-series-heading {
+      min-width: 0;
+    }
+    .library-series-heading ~ :is(.library-detail-actions, .library-detail-body) {
+      grid-column: 1 / -1;
+      margin-top: 0;
+    }
+    .library-series-heading ~ .library-detail-body:empty {
+      display: none;
+    }
+    .library-detail-actions > button {
+      white-space: normal;
+    }
     [data-view='list'] .library-tile,
     .library-tile.episode {
       grid-template-columns: 64px minmax(0, 1fr) auto;
@@ -1750,6 +1814,9 @@
     }
   }
   @container plex-library (max-width:310px) {
+    .library-detail-actions > button {
+      padding-inline: var(--space-12);
+    }
     .tool-controls {
       flex-wrap: wrap;
       justify-content: flex-end;
@@ -1812,7 +1879,6 @@
     align-items: center;
     gap: var(--space-8);
     margin: 0 0 var(--space-12);
-    padding: var(--space-8) var(--space-12);
     border-radius: var(--radius-6);
     background: color-mix(in srgb, var(--warning) 14%, transparent);
     color: var(--warning);
@@ -1824,5 +1890,59 @@
     width: 18px;
     height: 18px;
     flex: none;
+  }
+  #library-offline-info {
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    padding: 0 var(--space-8);
+    color: inherit;
+    background: transparent;
+    height: var(--watch-control-height);
+    font-size: var(--font-size-14);
+  }
+  .search-field .library-offline {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    border-radius: var(--radius-10);
+    background: var(--elevated);
+  }
+  .search-field #library-offline-info {
+    width: 100%;
+    justify-content: center;
+  }
+  .search-field:has(input:not(:placeholder-shown)) .library-offline {
+    right: auto;
+    background: transparent;
+  }
+  .search-field:has(.library-offline:not([hidden])) > svg,
+  .search-field:has(input:not(:placeholder-shown)) #library-offline-info span,
+  .search-field:has(.library-offline:not([hidden])) kbd {
+    display: none;
+  }
+  .search-field #library-offline-text {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  @container (max-width: 90px) {
+    .search-field #library-offline-info span {
+      display: none;
+    }
+  }
+  .library-offline-panel.room-tools-menu {
+    width: 18rem;
+    padding: var(--space-12);
+    line-height: 1.5;
+  }
+  .offline-shell #library-offline-text {
+    flex: 1;
+    font-size: var(--font-size-12);
+  }
+  .offline-shell #library-offline-info span {
+    display: none;
   }
 }

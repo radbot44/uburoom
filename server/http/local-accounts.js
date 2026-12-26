@@ -61,6 +61,7 @@ function localAccountRoutes({
     const account = registry.canonical(userId);
     await replaceBrowserSession(req, res, {
       userId: account.id,
+      signedInWith: 'local',
       accountRevision: account.revision,
       name: account.name,
       csrf: randomBytes(32).toString('hex'),
@@ -102,6 +103,7 @@ function localAccountRoutes({
       await registry.flush();
       json(res, 200, result);
     } catch (error) {
+      if (error.code === 'ACCOUNT_TAKEN') return json(res, 400, { error: error.message, code: error.code });
       if (error.code?.startsWith?.('ACCOUNT_') || error.message?.startsWith('Use a display name'))
         return json(res, error.code === 'ACCOUNT_MISSING' ? 404 : 400, { error: error.message });
       json(res, error instanceof SyntaxError ? 400 : 503, { error: 'Account request failed; check storage' });

@@ -1030,6 +1030,7 @@ test(
     await plex.discord('guest', true);
     let preview = (await plex.request('/api/account')).body.merge;
     assert.ok(preview);
+    assert.equal(preview.provider, 'discord');
     assert.equal(preview.accounts.length, 2);
     assert.equal(
       (await discord.post('/api/account/merge', { id: preview.id })).status,
@@ -1054,7 +1055,12 @@ test(
     await discord.post('/api/watch/rooms/' + roomId + '/close', { epoch: f.app.watch.rooms.get(roomId).epoch });
     assert.equal((await plex.post('/api/account/merge', { id: preview.id })).status, 200);
     assert.equal((await discord.request('/api/watch/me')).status, 401);
-    assert.equal((await plex.request('/api/account')).body.account.id, oldP);
+    const merged = (await plex.request('/api/account')).body.account;
+    assert.equal(merged.id, oldP);
+    assert.deepEqual(
+      merged.identities.filter(i => i.current).map(i => i.provider),
+      ['plex'],
+    );
     const again = f.browser();
     await again.discord('guest');
     assert.equal((await again.request('/api/account')).body.account.id, oldP);
