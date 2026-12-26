@@ -3,6 +3,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import { QUEUE_UNDO_MS, queueRemainingSeconds } from '../shared/queue-rules.mjs';
@@ -786,7 +787,28 @@ function mount(
   }
 
   function createTitle(parent, className, getItem) {
-    return { parent, className, getItem, target: null, subtitleEl: null, isLink: null };
+    const line = doc.createElement('div');
+    line.className = 'queue-title-line';
+    parent.prepend(line);
+    const info = node('button', line, undefined, 'queue-title-info');
+    info.hidden = true;
+    info.setAttribute('aria-label', 'Show full title');
+    info.append(uburoomIcons.icon(doc, 'info-circle'));
+    const panel = panelFor(info, 'Full title');
+    panel.classList.add('queue-title-panel');
+    const refs = { line, className, getItem, target: null, subtitleEl: null, isLink: null, info, panel };
+    // Compare with the whole line, including the button's space. Measuring just
+    // the shortened label would leave the button visible after resizing wider.
+    refs.fit = () => {
+      if (!line.clientWidth || !refs.target) return;
+      const clipped =
+        refs.target.scrollWidth > line.clientWidth ||
+        (refs.subtitleEl && refs.subtitleEl.scrollWidth > line.clientWidth);
+      if (!clipped && panel.matches(':popover-open')) panel.hidePopover();
+      info.hidden = !clipped;
+    };
+    new ResizeObserver(refs.fit).observe(line);
+    return refs;
   }
 
   function patchTitle(refs, item) {
@@ -803,7 +825,7 @@ function mount(
         });
       }
       if (refs.target) refs.target.replaceWith(nextTarget);
-      else refs.parent.prepend(nextTarget);
+      else refs.line.prepend(nextTarget);
       refs.target = nextTarget;
       refs.isLink = wantLink;
     }
@@ -818,12 +840,18 @@ function mount(
       if (!refs.subtitleEl) {
         refs.subtitleEl = doc.createElement('p');
         refs.subtitleEl.className = 'hint queue-entry-subtitle';
-        refs.target.after(refs.subtitleEl);
+        refs.line.after(refs.subtitleEl);
       }
       if (refs.subtitleEl.textContent !== subtitle) refs.subtitleEl.textContent = subtitle;
     } else if (refs.subtitleEl) {
       refs.subtitleEl.remove();
       refs.subtitleEl = null;
+    }
+    const full = subtitle ? text + '\n' + subtitle : text;
+    if (refs.panel.textContent !== full) {
+      refs.panel.textContent = full;
+      refs.info.setAttribute('aria-label', 'Show full title: ' + text);
+      refs.fit();
     }
   }
 
