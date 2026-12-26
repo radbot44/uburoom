@@ -1,5 +1,6 @@
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomIcons from '../icons.js';
+import { closePictureInPicture } from '../watch-player-ui.js';
 import { $ } from './page.js';
 import { PHONE_LAYOUT, SINGLE_COLUMN_LAYOUT } from './breakpoints.js';
 import { store } from './store.js';
@@ -188,8 +189,7 @@ export function mount(host, deps) {
     }
   }
   function updatePipVisibility() {
-    const noDocPipUbu =
-      Boolean(deps.surface?.isUbuPlayer?.()) && typeof window.documentPictureInPicture === 'undefined';
+    const noDocPipUbu = deps.surface.isUbuPlayer() && !deps.supportsDocPiP;
     $('pip').hidden = deps.activity || !deps.supportsPiP || noDocPipUbu;
   }
   function updateActivityLayout(event) {
@@ -241,50 +241,50 @@ export function mount(host, deps) {
     }
   });
 
+  let openingPiP = false;
+  let restoreStage;
+  function closeDocumentPiP() {
+    const win = store.player.pipWindow;
+    if (!win) return;
+    restoreStage();
+    closePictureInPicture(win);
+  }
   async function togglePictureInPicture() {
-    if (deps.activity || !deps.supportsPiP) return;
-    if (store.player.pipWindow) {
-      store.player.pipWindow.close();
-      return;
-    }
+    if (deps.activity || !deps.supportsPiP || openingPiP) return;
+    if (store.player.pipWindow) return closeDocumentPiP();
     if (document.pictureInPictureElement) {
       await document.exitPictureInPicture();
       return;
     }
-    if (!store.room.state?.mediaUrl) return;
+    if (!store.room.state?.mediaUrl || $('pip').disabled) return;
 
     if (deps.supportsDocPiP) {
       const stage = $('stage'),
-        viewingSection = $('viewing-section'),
-        placeholder = $('pip-placeholder');
+        placeholder = $('pip-placeholder'),
+        room = store.room.selected;
       const width = Math.min(Math.max(deps.surface.width() || stage.clientWidth || 640, 320), 1920);
       const height = Math.min(Math.max(deps.surface.height() || stage.clientHeight || 360, 180), 1080);
-      const win = await window.documentPictureInPicture.requestWindow({
-        width,
-        height,
-        preferInitialWindowPlacement: true,
-      });
-      for (const sheet of document.styleSheets) {
-        try {
-          if (sheet.href) {
-            const link = document.createElement('link');
-            link.rel = 'stylesheet';
-            link.href = sheet.href;
-            win.document.head.append(link);
-          } else if (sheet.cssRules) {
-            const rules = [...sheet.cssRules].map(r => r.cssText).join('\n');
-            const style = document.createElement('style');
-            style.textContent = rules;
-            win.document.head.append(style);
-          }
-        } catch {
-          if (sheet.href) {
-            const link = document.createElement('link');
-            link.rel = 'stylesheet';
-            link.href = sheet.href;
-            win.document.head.append(link);
-          }
-        }
+      openingPiP = true;
+      let win;
+      try {
+        win = await window.documentPictureInPicture.requestWindow({
+          width,
+          height,
+          preferInitialWindowPlacement: true,
+        });
+        if (document.fullscreenElement === stage) await document.exitFullscreen();
+      } catch (error) {
+        win?.close();
+        throw error;
+      } finally {
+        openingPiP = false;
+      }
+      if (win.closed || room !== store.room.selected || !store.room.state?.mediaUrl || $('pip').disabled) {
+        win.close();
+        return;
+      }
+      for (const sheet of document.querySelectorAll('link[rel="stylesheet"], style')) {
+        win.document.head.append(sheet.cloneNode(true));
       }
       win.document.title = document.title || 'uburoom';
       const syncPipTheme = event => {
@@ -297,27 +297,26 @@ export function mount(host, deps) {
       const sprite = document.getElementById('icon-sprite');
       if (sprite && !win.document.getElementById('icon-sprite'))
         win.document.body.append(win.document.importNode(sprite, true));
+      win.document.addEventListener('keydown', deps.handleStageKeydown);
+      restoreStage = () => {
+        if (store.player.pipWindow !== win) return;
+        window.removeEventListener('uburoom-theme', syncPipTheme);
+        win.document.removeEventListener('keydown', deps.handleStageKeydown);
+        win.removeEventListener('pagehide', restoreStage);
+        restoreStage = undefined;
+        store.player.playerUI.reset();
+        placeholder.before(stage);
+        store.player.pipWindow = null;
+        placeholder.hidden = true;
+        deps.renderTransport();
+        if (store.room.state?.ending) deps.renderEnding(store.room.state);
+        stage.focus({ preventScroll: true });
+      };
+      win.addEventListener('pagehide', restoreStage);
+      store.player.playerUI.reset();
+      store.player.pipWindow = win;
       placeholder.hidden = false;
       win.document.body.append(stage);
-      store.player.pipWindow = win;
-
-      if (deps.handleStageKeydown) win.document.addEventListener('keydown', deps.handleStageKeydown);
-
-      win.addEventListener(
-        'pagehide',
-        () => {
-          window.removeEventListener('uburoom-theme', syncPipTheme);
-          if (deps.handleStageKeydown) win.document.removeEventListener('keydown', deps.handleStageKeydown);
-          if (store.player.pipWindow === win) {
-            store.player.pipWindow = null;
-            viewingSection.insertBefore(stage, placeholder);
-            placeholder.hidden = true;
-            deps.renderTransport();
-            stage.focus({ preventScroll: true });
-          }
-        },
-        { once: true },
-      );
       deps.renderTransport();
     } else if (deps.supportsVideoPiP && deps.surface.canRequestVideoPiP()) {
       await deps.video.requestPictureInPicture();
@@ -345,9 +344,7 @@ export function mount(host, deps) {
   $('pip').addEventListener('click', () => {
     togglePictureInPicture().catch(error => deps.fail(error.message));
   });
-  $('pip-return').addEventListener('click', () => {
-    togglePictureInPicture().catch(error => deps.fail(error.message));
-  });
+  $('pip-return').addEventListener('click', closeDocumentPiP);
   deps.surface.addEventListener('enterpictureinpicture', () => {
     deps.renderTransport();
   });
@@ -407,6 +404,7 @@ export function mount(host, deps) {
     $('fullscreen').ariaLabel = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen';
   });
   return {
+    closeDocumentPiP,
     drawer,
     placeRoomBar,
     returnToVideo,

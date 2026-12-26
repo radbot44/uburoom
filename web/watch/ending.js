@@ -5,6 +5,7 @@ import { store } from './store.js';
 /* The ending interstitial that takes over the stage when a video ends: artwork, what plays next, the countdown ring and its actions. */
 export function mount(host, deps) {
   let endingTicker = null;
+  let tickerWindow;
   let endingArtController = null;
   const endingArtUrls = new Map();
 
@@ -176,10 +177,16 @@ export function mount(host, deps) {
   }
 
   function renderEnding(next) {
+    const view = store.player.pipWindow || window;
+    if (tickerWindow !== view) {
+      if (endingTicker) tickerWindow.cancelAnimationFrame(endingTicker);
+      endingTicker = null;
+      tickerWindow = view;
+    }
     const ending = next.ending;
     if (!ending || next.mediaUrl) {
       if (endingTicker) {
-        cancelAnimationFrame(endingTicker);
+        view.cancelAnimationFrame(endingTicker);
         endingTicker = null;
       }
       return;
@@ -338,7 +345,7 @@ export function mount(host, deps) {
         const now = deps.time.serverNow();
         if (now === undefined) {
           // No usable room clock: keep the last countdown on screen until there is one.
-          endingTicker = requestAnimationFrame(updateCountdown);
+          endingTicker = view.requestAnimationFrame(updateCountdown);
           return;
         }
         const remaining = Math.max(0, store.room.state.ending.countdown.endsAt - now);
@@ -351,14 +358,14 @@ export function mount(host, deps) {
           const circumference = 215.199;
           progressEl.style.strokeDashoffset = String(circumference * (1 - fraction));
         }
-        endingTicker = requestAnimationFrame(updateCountdown);
+        endingTicker = view.requestAnimationFrame(updateCountdown);
       };
       if (!endingTicker) {
-        endingTicker = requestAnimationFrame(updateCountdown);
+        endingTicker = view.requestAnimationFrame(updateCountdown);
       }
     } else {
       if (endingTicker) {
-        cancelAnimationFrame(endingTicker);
+        view.cancelAnimationFrame(endingTicker);
         endingTicker = null;
       }
     }

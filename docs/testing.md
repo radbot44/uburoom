@@ -4,6 +4,10 @@
 
 ---
 
+### Document Picture-in-Picture, December 26, 2026
+
+**B, isolated Windows Chrome 159 and Firefox 162, starting at `f361934`.** With the synchronization video in a real Document PiP window, `node scripts/room-ui-smoke.js --browsers=chrome,firefox --playback-only` checked playback, the room clock against native frame timestamps, controls, keyboard shortcuts, settings focus through a room refresh and return with a dialog open. Both browsers delivered new frame callbacks after each of nine rapid returns. Separate Chrome checks covered local text captions, seeking, volume, fullscreen and phone layouts, reconnecting and leaving while floating, and native video PiP with Document PiP disabled. Live room and physical desktop acceptance remain open.
+
 ### UbuPlayer screen wake lock, December 23, 2026
 
 **B, isolated Linux Chromium 158 and generated VP9 canvas playback, starting at `8c77a43`.** Focused tests cover visible-video eligibility, stale grants, owner changes, denial and revocation without retry loops. A native API request was attempted but denied in headless Chromium without interrupting playback. With only the API boundary substituted, real decoded video exercised acquire, pause/release, resume, muted small/large canvas, retained seek lease, source replacement, document adoption in both directions and destruction. No physical display, Firefox, live Discord Activity or actual Document Picture-in-Picture acceptance is claimed. Verify on Windows past the configured display idle timeout (C/D).

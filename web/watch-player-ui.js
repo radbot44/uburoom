@@ -6,6 +6,19 @@ import * as uburoomPopover from './watch-popover.js';
 import { formatSubtitleOffset } from './watch-subtitles.js';
 
 /* Player menus and pointer interaction; playback still uses the shared command engine. */
+// After moving the stage back, let Chromium finish the floating document's
+// pending video frame callbacks. Destroying it immediately can permanently
+// stall requestVideoFrameCallback on the otherwise playing inline video.
+export function closePictureInPicture(win) {
+  if (win.closed) return;
+  const close = () => {
+    clearTimeout(timer);
+    win.close();
+  };
+  const timer = setTimeout(close, 200);
+  win.requestAnimationFrame(() => win.requestAnimationFrame(close));
+}
+
 function trackLanguage(track) {
   let language = ['und', 'unknown'].includes(track.languageName?.toLowerCase()) ? undefined : track.languageName;
   const code =
@@ -681,6 +694,9 @@ function mount({
   };
   const onHostResize = () => {
     hideShortcut();
+    // The original document's ResizeObserver can miss a PiP-only resize.
+    captions.place();
+    scheduleCaptionLayout();
     if (opened && mobile()) closeSettings();
     else placeMenu();
   };
@@ -691,6 +707,7 @@ function mount({
     if (doc === boundDoc && win === boundWin) return;
     hideShortcut();
     if (boundDoc) {
+      phone.removeEventListener('change', mirrorSpeaker);
       boundDoc.removeEventListener?.('pointerdown', onHostPointerDown);
       boundDoc.removeEventListener?.('focusin', onHostFocusIn);
       boundDoc.removeEventListener?.('keydown', onHostKeyDownCapture, true);
@@ -704,6 +721,10 @@ function mount({
     if (boundWin) boundWin.removeEventListener?.('resize', onHostResize);
     boundDoc = doc;
     boundWin = win;
+    captions.place();
+    phone = win.matchMedia('(max-width: 600px)');
+    phone.addEventListener('change', mirrorSpeaker);
+    mirrorSpeaker();
     doc.addEventListener?.('pointerdown', onHostPointerDown);
     doc.addEventListener?.('focusin', onHostFocusIn);
     doc.addEventListener?.('keydown', onHostKeyDownCapture, true);
@@ -807,7 +828,7 @@ function mount({
   // Phone transport (600px wide and below): Notifications and Picture-in-Picture move into Player settings,
   // and the speaker button opens a vertical volume panel. The bar buttons stay the single source of truth;
   // the settings entries mirror them and act through them.
-  const phone = matchMedia('(max-width: 600px)');
+  let phone;
   const extras = document.createElement('section');
   extras.id = 'player-extras';
   extras.className = 'settings-group settings-panel player-extras';
@@ -952,7 +973,7 @@ function mount({
   for (const type of ['pointerdown', 'pointermove', 'input', 'keydown', 'focusin'])
     volumePanel.addEventListener(type, () => volumeOpen && idleVolume());
   volumePanel.addEventListener('focusout', () => {
-    requestAnimationFrame(() => {
+    boundWin.requestAnimationFrame(() => {
       if (volumeOpen && !volumePanel.contains(activeElement())) idleVolume();
     });
   });
@@ -961,8 +982,6 @@ function mount({
     attributeFilter: ['aria-label', 'title', 'aria-pressed', 'disabled'],
     childList: true,
   });
-  phone.addEventListener('change', mirrorSpeaker);
-  mirrorSpeaker();
   syncHostListeners();
 
   const reset = () => {
@@ -973,6 +992,9 @@ function mount({
     closeSettings();
     closeVolume();
     if (dialog.open) dialog.close();
+    // Opening a modal moves it to the document body. Keep its controls and
+    // listeners with the stage when it moves into or out of Document PiP.
+    if (dialog.parentElement !== stage) stage.append(dialog);
   };
   return { render, closeSettings, openDialog, reset, settingsOpen: () => opened || dialog.open, showChrome };
 }

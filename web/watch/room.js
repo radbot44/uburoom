@@ -626,6 +626,9 @@ export function mount(host, deps) {
       previousRevision = store.room.state?.revision,
       previousMediaVersion = store.room.state?.mediaVersion,
       previousReadinessVersion = store.room.state?.readinessVersion;
+    // Return before attaching an embed: adopting a running iframe reloads it.
+    if (store.player.pipWindow && (next.format === 'youtube-embed' || (!next.mediaUrl && !next.ending)))
+      deps.closeDocumentPiP();
     if (store.player.trackContext && store.player.trackContext.mediaVersion !== next.mediaVersion) {
       store.player.playerUI.reset();
       $('tracks-dialog').close();
@@ -1168,10 +1171,16 @@ export function mount(host, deps) {
       }
       if (choices.some(q => q.id === previous)) qualitySelect.value = previous;
     }
-    if (next.mediaUrl && !store.room.pending && !store.stream.qualityPending && document.activeElement !== $('quality'))
-      $('quality').value = uburoom.qualityId(next.quality);
+    if (
+      next.mediaUrl &&
+      !store.room.pending &&
+      !store.stream.qualityPending &&
+      qualitySelect.ownerDocument.activeElement !== qualitySelect
+    )
+      qualitySelect.value = uburoom.qualityId(next.quality);
     deps.renderBrowsing();
     document.title = next.title + ' · uburoom';
+    if (store.player.pipWindow) store.player.pipWindow.document.title = document.title;
     renderVisibility();
     deps.renderTransport();
     deps.updatePipVisibility?.();

@@ -1,6 +1,7 @@
 import * as uburoomSyncQuality from '../../shared/sync/quality.mjs';
 import * as uburoomTiming from '../../shared/sync/timing.mjs';
 import { store } from './store.js';
+import { playerVisibility } from './page.js';
 
 /* Sync quality this viewer measures and reports: when a sample counts, presentation or position error, buffering time, and the periodic report with this player's health. */
 export function mount(host, deps) {
@@ -123,7 +124,7 @@ export function mount(host, deps) {
       !store.player.autoplayBlocked &&
       store.stream.readyVersion === store.room.state.mediaVersion &&
       (forBuffer || active.readyState() >= 3) &&
-      document.visibilityState === 'visible' &&
+      playerVisibility() === 'visible' &&
       syncQualityClockUsable(timing) &&
       !(Number.isFinite(store.room.state.startAt) && timing.serverTime < store.room.state.startAt)
     );
@@ -144,7 +145,7 @@ export function mount(host, deps) {
       !hasError &&
       !store.player.autoplayBlocked &&
       store.stream.readyVersion === store.room.state.mediaVersion &&
-      document.visibilityState === 'visible' &&
+      playerVisibility() === 'visible' &&
       at - store.player.lastPresentationBreak >= 2000 &&
       at >= store.player.syncQualitySettleUntil &&
       !store.player.sync?.timelinePending &&
@@ -185,7 +186,7 @@ export function mount(host, deps) {
       currentTime: deps.activePlayer.currentTime(),
       presentation: presentationSample,
       clockValid: syncQualityClockUsable(timing),
-      visible: document.visibilityState === 'visible',
+      visible: playerVisibility() === 'visible',
       eligible,
       maxAgeMs: 2500,
     });

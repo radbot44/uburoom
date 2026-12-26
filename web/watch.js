@@ -124,11 +124,11 @@ store.identity.directRoomEntry = Boolean(
 
 if (store.identity.directRoomEntry && store.identity.me) deps.startup.expectRoom();
 store.player.theater = document.body.classList.contains('theater');
-const supportsDocPiP = typeof window !== 'undefined' && 'documentPictureInPicture' in window;
+const supportsDocPiP = typeof window.documentPictureInPicture?.requestWindow === 'function';
 deps.supportsDocPiP = supportsDocPiP;
 const supportsVideoPiP =
   typeof document !== 'undefined' &&
-  'pictureInPictureEnabled' in document &&
+  !!document.pictureInPictureEnabled &&
   typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function';
 deps.supportsVideoPiP = supportsVideoPiP;
 const supportsPiP = supportsDocPiP || supportsVideoPiP;
@@ -668,13 +668,13 @@ function fail(message, action) {
   $('error').textContent = message;
   // The error line clears whenever a command starts; a toast stays its full time so it can be read.
   if (!message || !changed) return;
-  if (document.fullscreenElement === $('stage')) {
+  if (store.player.pipWindow || document.fullscreenElement === $('stage')) {
     toasts.show('player-error', {
       type: 'error',
       title: message,
       symbol: 'alert-triangle',
       duration: 12000,
-      action: action || { label: 'Open menu', run: () => deps.toggleDrawer(true) },
+      action: action || (!store.player.pipWindow && { label: 'Open menu', run: () => deps.toggleDrawer(true) }),
     });
   } else if (store.player.immersive && !document.body.classList.contains('activity-pip')) deps.toggleDrawer(true);
 }

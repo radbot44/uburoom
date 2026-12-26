@@ -7,6 +7,7 @@
  *   queueUI.add()    - queue an item without a library entry for the synchronization video
  *   execute()        - send a seek the viewer's disabled timeline cannot, to prove the server refuses it
  *   decodedFrames()  - verify the player has actually decoded video on startup and after reconnect
+ *   surface          - compare native PiP frame timestamps with the room page's clock
  */
 'use strict';
 const { EVIDENCE } = require('./lib/evidence');
@@ -98,7 +99,8 @@ async function main() {
       assert.deepEqual(app.watch.roomState.store.get(id).permissions, defaults);
       if (playbackOnly) {
         await checkPlaybackReconnect(app.watch, id, run, until);
-        console.log(name + ': first decoded playback and same-tab reconnect passed');
+        await checkPictureInPicture(browser, host, run, until);
+        console.log(name + ': first decoded playback, same-tab reconnect and Picture-in-Picture checks passed');
         continue;
       }
       await checkActivityHistory(browser, host);
@@ -403,6 +405,7 @@ async function main() {
       await closeSettings();
 
       await checkPlaybackReconnect(app.watch, id, run, until);
+      await checkPictureInPicture(browser, host, run, until);
       await run(pressId('identity'));
       await until(shown('#account-content') + ' && ' + shown('#admin-mode'), 'Account dialog for Admin mode off');
       await run(pressId('admin-mode'));
@@ -1601,6 +1604,94 @@ async function checkPlaybackReconnect(watch, id, run, until) {
     return socket && socket !== originalSocket && socket.readyState === 1;
   }, 'The same tab rejoins on a new socket');
   await until('!reconnecting && ' + playingVideo + (lastPosition + 0.25), 'Video advances after reconnect');
+}
+
+async function checkPictureInPicture(browser, host, run, until) {
+  if (!(await run('!!window.documentPictureInPicture?.requestWindow'))) {
+    if (!(await run('!!document.pictureInPictureEnabled')))
+      assert.ok(await run(hidden('#pip')), 'No unavailable PiP control');
+    return;
+  }
+  // A browser can drop pending frame callbacks when their window closes.
+  // Count the native video's frames directly on both sides of the move.
+  const frames =
+    '((q) => q.totalVideoFrames - q.droppedVideoFrames)(document.getElementById("video").getVideoPlaybackQuality())';
+  const enter = async () => {
+    await until('!!documentPictureInPicture.window?.document.getElementById("stage")', 'Player moved into PiP');
+    assert.ok(await run(reachable('pip-return')), 'Return video stays on the room page');
+    const pip = await browser.pictureInPicture(host);
+    await browser.until(pip, shown('#video') + ' && ' + attr('#pip', 'aria-pressed') + '==="true"', 'PiP video');
+    return pip;
+  };
+  const returned = async () => {
+    await until(
+      '!documentPictureInPicture.window && ' +
+        shown('#video') +
+        ' && ' +
+        hidden('#pip-placeholder') +
+        ' && ' +
+        attr('#pip', 'aria-pressed') +
+        '==="false" && ' +
+        byId('tracks-dialog') +
+        '?.open===false',
+      'Inline player restored without a stale settings dialog',
+    );
+    await until(
+      'transport.ready && !reconnecting && ' + frames + '>' + (await run(frames)),
+      'Playing in the room after PiP',
+    );
+  };
+  const moreSettings = async pip => {
+    await browser.click(pip, 'tracks-open');
+    await browser.until(pip, shown('#player-settings-menu'), 'Floating player menu');
+    await browser.key(pip, 'End');
+    await browser.key(pip, 'Enter');
+    await browser.until(pip, isOpen('#tracks-dialog') + ' && ' + reachable('tracks-close'), 'Floating settings');
+  };
+
+  await run(byId('stage') + '.scrollIntoView({block:"nearest",behavior:"instant"})');
+  await browser.click(host, 'pip');
+  const pip = await enter();
+  await browser.until(pip, frames + '>' + (await browser.evaluate(pip, frames)), 'Video advances in PiP');
+  const timing = await run(`new Promise(resolve => {
+    const timer = setTimeout(() => { surface.cancelFrame(handle); resolve(null); }, 5000);
+    const handle = surface.requestFrame((at, metadata) => {
+      clearTimeout(timer);
+      resolve({ at, expected: metadata.expectedDisplayTime, now: performance.now() });
+    });
+  })`);
+  assert.ok(timing, 'PiP presents a frame to the sync clock');
+  assert.ok(
+    Math.abs(timing.at - timing.now) < 1000 && Math.abs(timing.expected - timing.now) < 1000,
+    'PiP frame and display times use the room page clock: ' + JSON.stringify(timing),
+  );
+  await browser.move(pip, 100, 100);
+  await browser.until(pip, enabled('#player-play') + ' && ' + reachable('player-play'), 'PiP controls ready');
+  await browser.click(pip, 'player-play');
+  await browser.until(pip, pauseSettled + ' && ' + byId('video') + '.paused', 'Pause from PiP');
+  assert.ok(
+    await browser.evaluate(pip, reachable('pip', 'player-play', 'player-mute', 'tracks-open')),
+    'PiP controls fit',
+  );
+  await browser.evaluate(pip, byId('stage') + '.focus()');
+  await browser.key(pip, ' ');
+  await browser.until(pip, '!' + byId('video') + '.paused', 'Resume with Space inside PiP');
+  await moreSettings(pip);
+  await run('refreshState()');
+  assert.ok(await browser.evaluate(pip, 'document.activeElement.id==="tracks-close"'), 'PiP keeps settings focus');
+  await browser.key(pip, 'Escape');
+  await browser.until(pip, '!' + isOpen('#tracks-dialog'), 'Escape closes PiP settings');
+  await moreSettings(pip);
+  await browser.click(host, 'pip-return');
+  await returned();
+
+  await browser.key(host, 'p');
+  await enter();
+  // Dispatch from the opener: the PiP target closes on keydown, before automation can release P.
+  await run(
+    'documentPictureInPicture.window.document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"p",code:"KeyP",bubbles:true}))',
+  );
+  await returned();
 }
 
 /** Exercise the mounted Queue with controlled revisions and a late reply through the real transport interface. */

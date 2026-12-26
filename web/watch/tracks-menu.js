@@ -893,7 +893,7 @@ export function mount(host, deps) {
     }
     const offsetValue = burned || !subtitle ? 0 : captions.offset || 0;
     const offsetInput = $('subtitle-offset');
-    if (document.activeElement !== offsetInput) offsetInput.value = String(offsetValue);
+    if (offsetInput.ownerDocument.activeElement !== offsetInput) offsetInput.value = String(offsetValue);
     const offsetDisabled = !available || !subtitle || burned;
     offsetInput.disabled = offsetDisabled;
     if ($('subtitle-offset-back')) $('subtitle-offset-back').disabled = offsetDisabled;
@@ -1110,8 +1110,8 @@ export function mount(host, deps) {
   $('subtitle-offset-forward')?.addEventListener('click', () => {
     applySubtitleOffset((captions.offset || 0) + 0.5, { persist: true });
   });
-  $('subtitle-offset-reset')?.addEventListener('click', () => {
-    const wasFocused = document.activeElement === $('subtitle-offset-reset');
+  $('subtitle-offset-reset')?.addEventListener('click', event => {
+    const wasFocused = event.currentTarget.ownerDocument.activeElement === event.currentTarget;
     applySubtitleOffset(0, { persist: true });
     if (wasFocused && $('subtitle-offset-reset')?.disabled) $('subtitle-offset')?.focus();
   });

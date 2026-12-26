@@ -45,8 +45,9 @@ export function mount(host, deps) {
       store.room.pending ||
       store.stream.qualityPending;
     const canPiP = deps.supportsDocPiP || (deps.supportsVideoPiP && deps.surface.canRequestVideoPiP());
-    $('pip').disabled = !available || isEmbed || !canPiP;
     const inPiP = !!store.player.pipWindow || document.pictureInPictureElement === deps.video;
+    $('pip').disabled = !inPiP && (!available || isEmbed || !canPiP);
+    $('fullscreen').disabled = $('theater').disabled = !!store.player.pipWindow;
     $('pip').setAttribute('aria-pressed', inPiP ? 'true' : 'false');
     $('pip').ariaLabel = isEmbed
       ? 'Picture-in-Picture is unavailable for YouTube embeds'
@@ -388,7 +389,7 @@ export function mount(host, deps) {
     if (
       event.defaultPrevented ||
       document.body.classList.contains('activity-pip') ||
-      document.querySelector('dialog:modal')
+      event.currentTarget.querySelector('dialog:modal')
     )
       return;
     if (shortcutHelp(event, { pip: true, subtitleTiming: true })) return;
@@ -404,23 +405,24 @@ export function mount(host, deps) {
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      (typeof event.target?.closest === 'function' &&
-        event.target.closest('button,input,select,textarea,[contenteditable=true]'))
+      event.isComposing ||
+      event.target.closest?.('input,select,textarea,[contenteditable=true],[role=menu]')
     )
       return;
-    if (event.code === 'KeyF') {
+    if (event.code === 'KeyP' && !$('pip').disabled && !$('pip').hidden) {
+      event.preventDefault();
+      $('pip').click();
+      return;
+    }
+    if (event.target.closest?.('button')) return;
+    if (event.code === 'KeyF' && !store.player.pipWindow) {
       event.preventDefault();
       $('fullscreen')?.click();
       return;
     }
-    if (event.code === 'KeyT' && store.player.layout !== 'phone') {
+    if (event.code === 'KeyT' && !store.player.pipWindow && store.player.layout !== 'phone') {
       event.preventDefault();
       $('theater')?.click();
-      return;
-    }
-    if (event.code === 'KeyP' && store.room.state?.mediaUrl && !$('pip')?.disabled && !$('pip')?.hidden) {
-      event.preventDefault();
-      $('pip')?.click();
       return;
     }
     if (event.code === 'KeyC' && store.room.state?.mediaUrl) {

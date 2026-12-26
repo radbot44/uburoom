@@ -493,6 +493,34 @@
       row-gap: var(--space-12);
     }
   }
+  /* Preserve space for scrolling the controls in a short floating window. */
+  @media (max-height: 360px) {
+    .pip-window #tracks-dialog {
+      padding: var(--space-6);
+      max-height: calc(100dvh - 8px);
+    }
+    .pip-window #tracks-dialog > header {
+      margin-bottom: 0;
+      padding-left: var(--space-6);
+    }
+    .pip-window #tracks-dialog > header h2 {
+      font-size: var(--font-size-16);
+    }
+    .pip-window .player-settings-nav {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      flex: none;
+    }
+    .pip-window .player-settings-nav button {
+      padding: var(--space-4) var(--space-6);
+      min-height: 32px;
+      white-space: nowrap;
+      font-size: var(--font-size-12);
+    }
+    .pip-window .player-settings-body {
+      padding-top: var(--space-4);
+    }
+  }
   .player-settings-menu {
     position: fixed;
     inset: auto;

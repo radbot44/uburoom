@@ -58,11 +58,13 @@ export function shortcutHelp(
     row('Adjust by 0.1s', 'Shift + G', 'Shift + H');
     row('Reset subtitle timing', '\\');
   }
-  if (doc === document) {
+  if (doc === document && doc.getElementById('stage')) {
     if (doc.body.dataset.layout !== 'phone' && !doc.getElementById('theater')?.hidden) row('Theater mode', 'T');
     if (!doc.getElementById('fullscreen')?.hidden) row('Fullscreen', 'F');
-    if (pip && !doc.getElementById('pip')?.hidden) row('Picture in picture', 'P');
   }
+  const pipControl =
+    doc.getElementById('pip') || window.documentPictureInPicture?.window?.document.getElementById('pip');
+  if (pip && pipControl && !pipControl.hidden && !pipControl.disabled) row('Picture in picture', 'P');
   if (doc === document && doc.getElementById('queue-content'))
     row('Undo last queue edit', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + Z' : 'Ctrl + Z');
   row('Keyboard shortcuts', '?');

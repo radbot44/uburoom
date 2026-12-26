@@ -5,6 +5,8 @@
  * and replaces `#ubuplayer-canvas` cleanly before every `transferControlToOffscreen()` session.
  */
 
+import { frameTimeOffset } from '../shared/sync/player-adapter.mjs';
+
 const FORWARDED_EVENTS = [
   'play',
   'playing',
@@ -79,6 +81,12 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
 
   /** Promote a running native decoder without detaching its MediaSource. */
   function replaceVideo(next) {
+    // Chromium binds the native frame callback queue to the first requesting
+    // document. Initialize it in the opener before promoting a decoder into
+    // PiP, or closing that window can strand all subsequent callbacks.
+    if (next.ownerDocument !== video.ownerDocument && next.requestVideoFrameCallback) {
+      next.cancelVideoFrameCallback(next.requestVideoFrameCallback(() => {}));
+    }
     // Subtitle renderers also own frame loops. Keep their public handles live.
     for (const entry of frameHandles.values()) {
       if (entry.kind !== 'video' || !entry.callback) continue;
@@ -250,7 +258,15 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
         const frame = (now, meta) => {
           frameHandles.delete(handle);
           const origin = videoOrigin();
-          callback(now, origin ? { ...meta, mediaTime: Math.max(0, meta.mediaTime - origin) } : meta);
+          const offset = frameTimeOffset(video);
+          if (offset) {
+            meta = {
+              ...meta,
+              presentationTime: meta.presentationTime + offset,
+              expectedDisplayTime: meta.expectedDisplayTime + offset,
+            };
+          }
+          callback(now + offset, origin ? { ...meta, mediaTime: Math.max(0, meta.mediaTime - origin) } : meta);
         };
         const rawId = video.requestVideoFrameCallback(frame);
         frameHandles.set(handle, { kind: 'video', rawId, callback: frame });

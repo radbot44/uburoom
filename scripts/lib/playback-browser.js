@@ -203,6 +203,22 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       );
       return sessionId;
     };
+    // Attach after the opener reports that the player has moved, so clicks and
+    // key presses go to the real floating window rather than the original tab.
+    const pictureInPicture = async page => {
+      if (firefox) {
+        const { contexts } = await command('browsingContext.getTree');
+        const popup = contexts.find(context => context.originalOpener === page);
+        if (!popup) throw new Error('Missing Document Picture-in-Picture context');
+        return popup.context;
+      }
+      const { targetInfo } = await command('Target.getTargetInfo', {}, page);
+      const { targetInfos } = await command('Target.getTargets');
+      const target = targetInfos.find(t => t.type === 'page' && t.openerId === targetInfo.targetId);
+      if (!target) throw new Error('Missing Document Picture-in-Picture target');
+      const { sessionId } = await command('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+      return sessionId;
+    };
     const viewport = (page, width, height) =>
       firefox
         ? command('browsingContext.setViewport', { context: page, viewport: { width, height } })
@@ -273,11 +289,12 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
         Escape: ['\uE00C', 27],
         Tab: ['\uE004', 9],
         Enter: ['\uE007', 13],
-        ' ': ['\uE00D', 32],
+        ' ': ['\uE00D', 32, 'Space'],
         ArrowLeft: ['\uE012', 37],
         ArrowRight: ['\uE014', 39],
         End: ['\uE010', 35],
         Home: ['\uE011', 36],
+        p: ['p', 80, 'KeyP'],
       };
       if (!keys[value]) throw new Error('Unsupported fixture key');
       await activate(page);
@@ -302,7 +319,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
             {
               type,
               key: value,
-              code: value === ' ' ? 'Space' : value,
+              code: keys[value][2] || value,
               windowsVirtualKeyCode: keys[value][1],
               ...(type === 'keyDown' && ['Enter', ' '].includes(value)
                 ? { text: value === 'Enter' ? '\r' : ' ', unmodifiedText: value === 'Enter' ? '\r' : ' ' }
@@ -359,6 +376,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       evaluate,
       until,
       page,
+      pictureInPicture,
       traverseHistory,
       viewport,
       forcedColors,

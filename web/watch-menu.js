@@ -39,13 +39,13 @@ export function appendAction(panel, label, symbol, run) {
  *   focuses the first on opening and closes it once one is used
  */
 export function attach(button, popover, { menu = false, align = 'start' } = {}) {
-  const view = popover.ownerDocument.defaultView;
   const isOpen = () => popover.matches(':popover-open');
   const items = () => [
     ...popover.querySelectorAll('button:not([hidden],:disabled), input[role=menuitemcheckbox]:enabled'),
   ];
   function place() {
-    const anchor = button.getBoundingClientRect(),
+    const view = popover.ownerDocument.defaultView,
+      anchor = button.getBoundingClientRect(),
       width = popover.offsetWidth || parseFloat(view.getComputedStyle(popover).width) || 220,
       height = popover.offsetHeight || 220;
     const left = align === 'end' ? anchor.right - width : anchor.left;
@@ -65,6 +65,7 @@ export function attach(button, popover, { menu = false, align = 'start' } = {}) 
     following = open ? new AbortController() : undefined;
     if (!following) return;
     const { signal } = following;
+    const view = popover.ownerDocument.defaultView;
     // One removed with its row closes without saying so.
     view.document.addEventListener('scroll', () => (isOpen() ? place() : follow(false)), {
       capture: true,

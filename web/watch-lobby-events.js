@@ -23,6 +23,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     icons = uburoomIcons,
     dialogs = uburoomDialogs;
   const section = $('lobby-events'),
+    lobby = $('room-lobby'),
     list = $('lobby-event-list'),
     empty = $('lobby-events-empty'),
     more = $('lobby-events-more'),
@@ -301,7 +302,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     if (next === Infinity) return;
     timer = setTimeout(
       () => {
-        if (room || !$('room-lobby').hidden) void refresh();
+        if (room || !lobby.hidden) void refresh();
       },
       Math.min(Math.max(next - now + 250, 1000), LONGEST_WAIT),
     );

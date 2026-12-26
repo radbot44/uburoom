@@ -1,7 +1,7 @@
 import * as uburoom from '../../shared/engine.mjs';
 import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomTiming from '../../shared/sync/timing.mjs';
-import { $ } from './page.js';
+import { $, playerVisibility } from './page.js';
 import { store } from './store.js';
 
 /* Player lifecycle: frame counting, playback health and choppiness warnings, capability probes, clearing the player, hls.js configuration and the local unlock before shared play. */
@@ -109,7 +109,7 @@ export function mount(host, deps) {
             rate: active.playbackRate(),
             syncMode: store.preferences.syncCorrectionMode,
             settling: deps.time.mono() - store.player.lastPresentationBreak < 2000,
-            visibility: document.visibilityState,
+            visibility: playerVisibility(),
             bufferAhead: active.bufferedAhead(position),
           });
         }
@@ -204,7 +204,7 @@ export function mount(host, deps) {
       paused: active.paused() || !!store.room.state?.state?.paused,
       seeking: active.seeking() || store.player.seekDragging || store.player.sync?.timelinePending,
       waiting: store.player.playerWaiting || active.readyState() < 3,
-      visible: document.visibilityState === 'visible',
+      visible: playerVisibility() === 'visible',
       active: !store.room.pending && !store.stream.qualityPending && active.currentTime() > 1,
     };
     const result = choppyDetector.update(deps.time.mono(), quality, conditions);
@@ -278,7 +278,7 @@ export function mount(host, deps) {
       store.room.pending ||
       store.stream.qualityPending ||
       !!store.stream.heldStream ||
-      document.visibilityState !== 'visible';
+      playerVisibility() !== 'visible';
     store.player.playbackHealth = playbackHealthTracker.update(deps.time.mono(), surface.playbackQuality(), {
       stalled:
         !!store.room.state?.mediaUrl && (store.player.playerWaiting || (!active.paused() && active.readyState() < 3)),
@@ -299,7 +299,7 @@ export function mount(host, deps) {
       store.player.autoplayBlocked ||
       store.player.playbackError ||
       store.stream.fallbackPending ||
-      document.visibilityState !== 'visible'
+      playerVisibility() !== 'visible'
     ) {
       store.player.frameStartedAt = undefined;
       store.player.noFramePlayingMs = 0;
@@ -365,11 +365,7 @@ export function mount(host, deps) {
     store.player.sync.reset();
     deps.resetSyncQuality();
     deps.diagnosticSample('player-clear', { reason });
-    if (store.player.pipWindow && reason !== 'state-change') {
-      try {
-        store.player.pipWindow.close();
-      } catch {}
-    }
+    if (store.player.pipWindow && reason !== 'state-change') deps.closeDocumentPiP();
     if (document.pictureInPictureElement && reason !== 'state-change') {
       try {
         document.exitPictureInPicture().catch(() => {});
@@ -558,7 +554,7 @@ export function mount(host, deps) {
       }
       if (store.room.state?.mediaVersion !== version || store.stream.mediaSource !== source) return false;
       const hasDecodedFrame = decodedFrames() > 0 && surface.width() > 0;
-      if (!hasDecodedFrame && document.visibilityState === 'visible') {
+      if (!hasDecodedFrame && playerVisibility() === 'visible') {
         void deps.compatibleFallback('No video frames were decoded.');
         return false;
       }

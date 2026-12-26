@@ -50,6 +50,14 @@ import { bufferedAhead as computeBufferedAhead } from './timing.mjs';
  * @property {(type:string, listener:()=>void)=>void} [removeEventListener]
  */
 
+// Native video timestamps follow the element's current document, which may
+// have changed since the request. The sync clock stays in the opener.
+/** @param {any} target */
+export function frameTimeOffset(target) {
+  const view = target.ownerDocument?.defaultView;
+  return view && view !== globalThis ? view.performance.timeOrigin - globalThis.performance.timeOrigin : 0;
+}
+
 function measureFirstFrame(target, getCurrentTime, isSeeking) {
   if (!target || typeof target.requestVideoFrameCallback !== 'function') return Promise.resolve(undefined);
   const began = globalThis.performance.now(),
@@ -73,7 +81,7 @@ function measureFirstFrame(target, getCurrentTime, isSeeking) {
           : Number.isFinite(metadata.presentationTime)
             ? metadata.presentationTime
             : at;
-        finish(Math.max(0, shown - began));
+        finish(Math.max(0, shown + frameTimeOffset(target) - began));
       } else id = target.requestVideoFrameCallback(frame);
     };
     target.addEventListener?.('pause', interrupt);

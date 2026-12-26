@@ -82,7 +82,9 @@ function mount({
   onClearHumanCheck,
 }) {
   const $ = id => document.getElementById(id),
-    dialog = $('room-settings-dialog');
+    dialog = $('room-settings-dialog'),
+    // The lobby travels with the stage into Document Picture-in-Picture.
+    lobbyReopen = $('lobby-reopen');
   const controls = uburoomControls;
   controls.keepFocusVisible($('room-settings-panels'));
   const visibilityHints = {
@@ -2303,7 +2305,7 @@ function mount({
     render() {
       const reopenable = getMe()?.durableRooms && !getMe()?.guestRoomId && getMe()?.canCreateRooms !== false;
       $('reopen').hidden = !!getState() || !reopenable;
-      $('lobby-reopen').hidden = !reopenable;
+      lobbyReopen.hidden = !reopenable;
       renderLivePeople();
       $('room-create-details').hidden =
         $('room-create-policy').hidden =

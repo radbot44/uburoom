@@ -131,6 +131,7 @@ export function mount(host, deps) {
         quality = ytActive ? undefined : surface.playbackQuality(),
         tracks = store.room.state?.tracks,
         activeEl = ytActive ? $('youtube-stage') || surface.activeElement() : surface.activeElement(),
+        { innerWidth, innerHeight, document: playerDocument } = store.player.pipWindow || window,
         rect = activeEl.getBoundingClientRect(),
         timing = deps.time.clock.read(),
         buffered = ytActive ? deps.youtube.bufferedRanges() : surface.buffered(),
@@ -169,7 +170,7 @@ export function mount(host, deps) {
         height: surface.height(),
         mediaError: ytActive ? deps.youtube.errorCode() || undefined : surface.errorCode(),
         online: navigator.onLine,
-        visibility: document.visibilityState,
+        visibility: playerDocument.visibilityState,
         inViewport:
           rect.width > 0 &&
           rect.height > 0 &&

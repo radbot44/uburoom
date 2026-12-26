@@ -1832,6 +1832,7 @@ export class UbuPlayer {
     this.clockSyncTimer = setInterval(() => {
       if (this.destroyed || this._paused) return;
       this.screenWakeLock?.checkDocument();
+      if (this.canvasElement?.ownerDocument !== this.viewportDocument) this.startViewportObserver();
       this.sendClockSync();
       const usingWallClock = !this.hasAudioTrack || !this.audioContext || this.audioContext.state !== 'running';
       if (usingWallClock) {
@@ -2137,7 +2138,7 @@ export class UbuPlayer {
     const el = this.canvasElement;
     if (!el || typeof el.getBoundingClientRect !== 'function') return { width: 0, height: 0 };
     const rect = el.getBoundingClientRect();
-    const dpr = Number(globalThis.devicePixelRatio) > 0 ? Number(globalThis.devicePixelRatio) : 1;
+    const dpr = el.ownerDocument?.defaultView?.devicePixelRatio || globalThis.devicePixelRatio || 1;
     const width = Math.round(Math.max(0, Number(rect?.width) || 0) * dpr);
     const height = Math.round(Math.max(0, Number(rect?.height) || 0) * dpr);
     return { width, height };
@@ -2155,9 +2156,15 @@ export class UbuPlayer {
   }
 
   startViewportObserver() {
-    if (this.viewportObserver || !this.canvasElement || typeof globalThis.ResizeObserver !== 'function') return;
+    // An observer created in the opener can miss resizes in the PiP window.
+    const doc = this.canvasElement?.ownerDocument;
+    if (this.viewportObserver && doc === this.viewportDocument) return;
+    this.viewportDocument = doc;
     try {
-      this.viewportObserver = new globalThis.ResizeObserver(() => this.syncViewportSize());
+      this.viewportObserver?.disconnect();
+      const Observer = doc?.defaultView?.ResizeObserver || globalThis.ResizeObserver;
+      if (!this.canvasElement || !Observer) return;
+      this.viewportObserver = new Observer(() => this.syncViewportSize());
       this.viewportObserver.observe(this.canvasElement);
     } catch {
       this.viewportObserver = null;
@@ -2225,6 +2232,7 @@ export class UbuPlayer {
       } catch {}
       this.viewportObserver = null;
     }
+    this.viewportDocument = null;
     if (this.audioSwitchPlayTimer) {
       clearTimeout(this.audioSwitchPlayTimer);
       this.audioSwitchPlayTimer = null;

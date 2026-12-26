@@ -341,7 +341,7 @@ export function mount(host, deps) {
     const bgSelect = $('subtitle-bg');
     const brightnessInput = $('subtitle-brightness');
     const brightnessValue = $('subtitle-brightness-value');
-    if (hex && document.activeElement !== hex) hex.value = color;
+    if (hex && hex.ownerDocument.activeElement !== hex) hex.value = color;
     if (picker) picker.value = color;
     if (preset) {
       const match = [...preset.options].find(o => o.value.toLowerCase() === color.toLowerCase());
@@ -353,7 +353,8 @@ export function mount(host, deps) {
       ['subtitle-position', store.preferences.playerPreferences.subtitlePosition],
     ])
       if ($(id).value !== value) $(id).value = value;
-    if (brightnessInput && document.activeElement !== brightnessInput) brightnessInput.value = brightness;
+    if (brightnessInput && brightnessInput.ownerDocument.activeElement !== brightnessInput)
+      brightnessInput.value = brightness;
     if (brightnessValue) brightnessValue.textContent = brightness + '%';
     const preview = $('subtitle-preview');
     if (preview) {

@@ -2,10 +2,10 @@
 import * as uburoomIcons from './icons.js';
 
 function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, cancel = clearTimeout } = {}) {
-  const doc = host.ownerDocument,
-    entries = new Map();
-  const view = doc.defaultView,
+  const entries = new Map(),
     controls = stage?.querySelector('.transport');
+  let doc = host.ownerDocument,
+    view = doc.defaultView;
   const reducedMotion = view.matchMedia('(prefers-reduced-motion: reduce)');
   let layoutFrame,
     animateLayout = false,
@@ -34,6 +34,9 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     host.style.setProperty?.('--max-width', Math.max(0, Math.min(rect.width, width) - inset * 2) + 'px');
     const stack = host.getBoundingClientRect();
     let bottom = rect.bottom - inset;
+    const subtitles = stage.querySelector('.subtitle-text-lines:not(.top):not(:empty)');
+    if (doc.body.classList.contains('pip-window') && subtitles)
+      bottom = Math.min(bottom, subtitles.getBoundingClientRect().top - inset);
     if (controls && view.getComputedStyle(controls).pointerEvents !== 'none') {
       for (const element of controls.querySelectorAll('[data-media-controls]')) {
         const controlRect = element.getBoundingClientRect();
@@ -66,14 +69,32 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     doc.body.append(host);
     const anchor = () => requestLayout(false),
       move = () => requestLayout();
-    view.addEventListener('scroll', anchor, { capture: true, passive: true });
-    view.addEventListener('resize', anchor);
-    view.visualViewport?.addEventListener('resize', anchor);
-    view.visualViewport?.addEventListener('scroll', anchor);
-    doc.addEventListener('fullscreenchange', anchor);
+    let listeners;
+    function followStage() {
+      if (listeners && stage.ownerDocument === doc) return;
+      listeners?.abort();
+      if (layoutFrame !== undefined) view.cancelAnimationFrame(layoutFrame);
+      layoutFrame = undefined;
+      positioned = false;
+      doc = stage.ownerDocument;
+      view = doc.defaultView;
+      listeners = new AbortController();
+      const { signal } = listeners;
+      view.addEventListener('scroll', anchor, { capture: true, passive: true, signal });
+      view.addEventListener('resize', anchor, { signal });
+      view.visualViewport?.addEventListener('resize', anchor, { signal });
+      view.visualViewport?.addEventListener('scroll', anchor, { signal });
+      doc.addEventListener('fullscreenchange', anchor, { signal });
+      if (host.ownerDocument !== doc) doc.body.append(host);
+      anchor();
+    }
+    followStage();
+    // The stage leaves and returns to this same section for Document PiP.
+    new view.MutationObserver(followStage).observe(stage.parentElement, { childList: true });
     for (const event of ['pointerenter', 'pointerleave', 'focusin', 'focusout']) stage.addEventListener(event, move);
     const sizes = new view.ResizeObserver(move);
-    for (const element of [host, stage, controls]) if (element) sizes.observe(element);
+    for (const element of [host, stage, controls, stage.querySelector('.subtitle-text-lines:not(.top)')])
+      if (element) sizes.observe(element);
     const attributes = new view.MutationObserver(move);
     for (const element of [stage, doc.body, controls])
       if (element) attributes.observe(element, { attributes: true, attributeFilter: ['class', 'style', 'hidden'] });

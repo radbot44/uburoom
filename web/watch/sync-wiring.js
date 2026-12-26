@@ -2,6 +2,7 @@ import * as uburoomPlayback from '../playback-policy.js';
 import { createSync } from '../../shared/sync/client-sync.mjs';
 import * as uburoomTiming from '../../shared/sync/timing.mjs';
 import { store } from './store.js';
+import { playerVisibility } from './page.js';
 
 /* Sync controller wiring: the shared client-sync controller on this page's player, the sync-quality measurements this viewer reports, playback observations and readiness. */
 export function mount(host, deps) {
@@ -49,7 +50,7 @@ export function mount(host, deps) {
         if (version !== undefined) store.stream.readyVersion = version;
         store.player.autoplayBlocked = blocked;
       },
-      visibility: () => document.visibilityState,
+      visibility: playerVisibility,
       online: () => navigator.onLine,
       repeat: (callback, delay) => deps.every(delay, callback),
       cancelRepeat: stop => stop(),

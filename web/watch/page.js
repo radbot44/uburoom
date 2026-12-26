@@ -4,3 +4,6 @@ import { store } from './store.js';
 /** @param {string} id */
 export const $ = id =>
   /** @type {any} */ (document.getElementById(id) || store.player.pipWindow?.document?.getElementById(id));
+
+// The opener can be hidden while the viewer is still watching in Document PiP.
+export const playerVisibility = () => (store.player.pipWindow?.document || document).visibilityState;

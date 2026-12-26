@@ -253,16 +253,22 @@
   .pip-placeholder[hidden] {
     display: none;
   }
-  body.pip-window :is(.theater, .drawer-open) {
+  body.pip-window :is(.theater, .drawer-open, .fullscreen) {
     display: none;
   }
   @media (max-width: 600px) {
-    .player-tools > :is(.notifications-toggle, .pip, .theater) {
+    .player-tools > :is(.notifications-toggle, .theater),
+    body:not(.pip-window) .player-tools > .pip {
       display: none;
     }
     /* In the lobby the gear stays and Player settings holds only the Player group (Notifications). */
     body.outside-room .tracks-open {
       display: inline-grid;
+    }
+  }
+  @media (max-width: 440px) {
+    body.pip-window :is(.seek-back, .seek-forward) {
+      display: none;
     }
   }
   .player-extras[hidden],

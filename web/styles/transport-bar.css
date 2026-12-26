@@ -583,6 +583,26 @@
     display: none;
   }
   @media (max-width: 600px) {
+    .pip-window .transport {
+      padding: var(--space-6);
+      gap: 0;
+    }
+    .pip-window :is(.transport-row, .playback-buttons, .player-tools) {
+      gap: var(--space-2);
+    }
+    .pip-window .player-button {
+      width: clamp(28px, calc((100vw - 28px) / 7), 40px);
+      min-width: 0;
+    }
+    .pip-window .center-play {
+      width: 48px;
+      height: 48px;
+      top: 39%;
+    }
+    .pip-window .center-play svg {
+      width: 28px;
+      height: 28px;
+    }
     .volume-control {
       position: relative;
     }
@@ -612,6 +632,9 @@
       height: 96px;
       margin: 0;
     }
+    .pip-window .stage .volume-control .volume-panel .player-volume {
+      height: clamp(32px, 100dvh - 124px, 96px);
+    }
     .volume-panel .volume-panel-mute {
       display: inline-grid;
       place-items: center;
@@ -619,6 +642,23 @@
     .volume-control.volume-open .player-mute {
       color: var(--chrome-text);
       background: var(--chrome-elevated);
+    }
+  }
+  /* Leave two lines between the center button and timeline in short PiP windows. */
+  @media (max-height: 260px) {
+    .pip-window .stage:has(.captions-toggle[aria-pressed='true']) .center-play {
+      top: clamp(24px, 100% - 137px, 39%);
+      width: 40px;
+      height: 40px;
+    }
+    .pip-window .center-play svg {
+      width: 24px;
+      height: 24px;
+    }
+  }
+  @media (max-height: 190px) {
+    .pip-window .stage:has(.captions-toggle[aria-pressed='true']) .media-heading {
+      max-width: calc(50% - 24px);
     }
   }
 }

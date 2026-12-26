@@ -5,8 +5,8 @@
   const mobile = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 700px)').matches;
   const activity = new URLSearchParams(location.search).has('frame_id');
   const supportsPiP =
-    'documentPictureInPicture' in window ||
-    ('pictureInPictureEnabled' in document &&
+    typeof window.documentPictureInPicture?.requestWindow === 'function' ||
+    (document.pictureInPictureEnabled &&
       typeof HTMLVideoElement !== 'undefined' &&
       typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function');
   document.body.dataset.layout = mobile ? 'phone' : 'wide';
