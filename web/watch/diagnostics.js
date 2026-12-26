@@ -234,11 +234,6 @@ export function mount(host, deps) {
       store.player.sync?.event(event);
       diagnosticSample(event);
     });
-  document.addEventListener('visibilitychange', () => {
-    deps.choppyDetector.interrupt();
-    store.player.sync?.event('visibilitychange');
-    diagnosticSample('visibilitychange');
-  });
   deps.every(1000, () => {
     if (probeRunning && !controlProbe.active()) {
       probeRunning = false;

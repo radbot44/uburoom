@@ -6,6 +6,7 @@ const syncWiring = require('../web/watch/sync-wiring.js');
 const syncQualityReport = require('../web/watch/sync-quality.js');
 const commands = require('../web/watch/commands.js');
 const roomResync = require('../web/watch/room-resync.js');
+const { createScheduler } = require('../web/watch/scheduler.js');
 const { clock, target, presentation, controlSignal } = require('../shared/sync/timing.mjs');
 function fixture() {
   let mono = 0,
@@ -122,6 +123,28 @@ test('shared target removes response-arrival bias and follows pause, seek, repla
   assert.equal(target({ ...state, state: { position: 0, duration: 5, paused: true } }, 101000), 0);
   assert.equal(target(state, undefined), undefined);
 });
+test('throttled page ticks run due playback work once without replaying a backlog', () => {
+  let time = 0;
+  const calls = [];
+  const { every, tick } = createScheduler({ now: () => time, set: () => 1, clear() {} });
+  const stop = every(500, () => calls.push('sync'));
+  every(1000, () => calls.push('observe'));
+  for (time of [250, 500, 750, 1000]) tick();
+  assert.deepEqual(calls.splice(0), ['sync', 'sync', 'observe']);
+  // One browser wakeup per second and then a long suspension.
+  for (time of [2000, 3000, 43100]) {
+    tick();
+    tick();
+    assert.deepEqual(calls.splice(0), ['sync', 'observe']);
+  }
+  time = 43500;
+  tick();
+  assert.deepEqual(calls.splice(0), ['sync']);
+  stop();
+  time = 44000;
+  tick();
+  assert.deepEqual(calls, ['observe']);
+});
 test('watch sync starts playback with the mounted player and reacquires the target after clock loss', async t => {
   let valid = true,
     renders = 0;
@@ -177,8 +200,68 @@ test('watch sync starts playback with the mounted player and reacquires the targ
   assert.equal(ctx.video.currentTime, 5);
   assert.equal(ctx.video.playbackRate, 1);
   valid = true;
+  ctx.reconnecting = true;
+  await ctx.sync.synchronize();
+  assert.equal(ctx.video.currentTime, 5, 'the new socket clock cannot authorize the previous room snapshot');
+  ctx.reconnecting = false;
   await ctx.sync.synchronize();
   assert.equal(ctx.video.currentTime, 10.3, 'fresh clock permits meaningful catch-up');
+});
+test('a wake-up clock cannot seek to a stale pause while the refreshed room snapshot is pending', async t => {
+  let valid = false;
+  const socket = { readyState: 1 };
+  const clock = t.mock.fn();
+  const refresh = Promise.withResolvers();
+  const { view, restore } = mountModule(syncWiring, {
+    selected: 'room',
+    viewerId: 'viewer',
+    roomLanes: { roomId: 'room', viewerId: 'viewer', socket },
+    transport: { ready: true, socket, clock },
+    receivedAt: 0,
+    mediaSource: 'fixture',
+    state: {
+      id: 'room',
+      mediaUrl: 'fixture',
+      mediaVersion: 'media',
+      state: { position: 5, duration: 60, paused: true, volume: 50, muted: false },
+    },
+    time: {
+      mono: () => 6500,
+      clock: { read: () => ({ valid }) },
+      presentation: presentation(),
+      target: state => state.state.position,
+    },
+    video: {
+      currentTime: 10,
+      duration: 60,
+      readyState: 4,
+      paused: true,
+      pause() {},
+      playbackRate: 1,
+      buffered: { length: 0 },
+    },
+    refreshState: () => refresh.promise,
+    syncQuality: { breakSample() {} },
+    choppyDetector: { interrupt() {} },
+    document: { visibilityState: 'hidden' },
+  });
+  t.after(() => {
+    view.sync.close();
+    restore();
+  });
+  view.initializeSync();
+  // Moving to an already visible PiP document has no visibilitychange event.
+  view.pipWindow = { document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) };
+  view.observePlayerVisibility();
+  assert.deepEqual(clock.mock.calls[0].arguments, [{ refresh: true }]);
+  valid = true;
+  view.clockRecovered();
+  await view.sync.synchronize();
+  assert.equal(view.video.currentTime, 10);
+  view.state.state.position = 25;
+  refresh.resolve({ ok: true });
+  await refresh.promise;
+  assert.equal(view.video.currentTime, 25);
 });
 test('late rejoins and failures cannot overwrite a newer authorized state', async () => {
   const pending = [],

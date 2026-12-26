@@ -57,8 +57,8 @@ import * as sidebar from './watch-sidebar.js';
 
 scrollbars.mount();
 sidebar.mount();
-const scheduler = createScheduler();
 const time = createTime();
+const scheduler = createScheduler({ now: time.mono });
 // The recorder behind this viewer's sync-quality reports (shared/sync/quality.mjs).
 const syncQuality = uburoomSyncQuality.create();
 const deps = {

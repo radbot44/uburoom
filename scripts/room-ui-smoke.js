@@ -3,6 +3,7 @@
  * fixture server. Page globals still used, for want of an on-screen signal:
  *   transport.ready  - socket readiness before a command (the UI can appear ready earlier)
  *   playbackClock    - command timing after a reconnect
+ *   expected()       - room target for a playing viewer during tab changes
  *   refreshState()   - re-read room state after the runner changes server-side presence
  *   queueUI.add()    - queue an item without a library entry for the synchronization video
  *   execute()        - send a seek the viewer's disabled timeline cannot, to prove the server refuses it
@@ -1723,12 +1724,46 @@ async function checkPictureInPicture(browser, host, run, until) {
     assert.ok(Number.isFinite((await readFrame())?.expected), 'Native frame timing resumes');
   }
 
+  // Switch real tabs. A visible PiP must still follow the room while the
+  // opener is hidden. Closing it leaves the player in a background tab.
+  const synced =
+    'playbackClock.read().valid && !state.state.paused && !surface.paused() && Math.abs(surface.currentTime()-expected())<0.25';
+  const other = await browser.page('about:blank');
+  await browser.activate(other);
+  await until('document.hidden', 'Room tab is in the background');
+  await browser.activate(host);
+  await until('!document.hidden && ' + synced, 'Inline playback follows the room after switching tabs');
   await browser.key(host, 'p');
   // Leave this window unattached so automation doesn't change close timing.
   await until('!!documentPictureInPicture.window?.document.getElementById("stage")', 'Player moved back into PiP');
-  await until('videoFrames>' + (await run('videoFrames')), 'Floating player is reporting frames before external close');
   await run(byId('identity') + '.focus({preventScroll:true})');
-  await browser.closePictureInPicture(host);
+  // Firefox reports the opener as visible during PiP and BiDi can wait for
+  // it to become hidden before acknowledging an already completed tab switch.
+  const watchFromOtherTab = async () => {
+    await browser.until(other, '!document.hidden && document.hasFocus()', 'Other tab is in front');
+    const background = browser.name === 'firefox' ? '!document.hasFocus()' : 'document.hidden';
+    const floating = background + ' && documentPictureInPicture.window?.document.visibilityState==="visible"';
+    await until(floating, 'PiP stays visible after switching tabs');
+    const [position, callbacks] = await run('[surface.currentTime(),videoFrames]');
+    await until(
+      floating +
+        ' && ' +
+        synced +
+        ' && surface.currentTime()>' +
+        (position + 0.3) +
+        ' && videoFrames>=' +
+        (callbacks + 2),
+      'PiP presents fresh frames in sync with the room while another tab is active',
+    );
+    await browser.closePictureInPicture(host);
+  };
+  await Promise.all([browser.activate(other), watchFromOtherTab()]);
+  await until(
+    'document.hidden && !documentPictureInPicture.window && !!document.getElementById("video")',
+    'PiP returns to the hidden room tab',
+  );
+  await browser.activate(host);
+  await until('!document.hidden && ' + synced, 'Foreground video plays in sync after closing PiP');
   await returned();
   assert.equal(await run('document.activeElement.id'), 'identity', 'Closing PiP preserves focus in the room');
 }

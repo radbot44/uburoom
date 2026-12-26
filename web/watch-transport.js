@@ -61,6 +61,9 @@ class WatchTransport {
     this.closeInitiator = undefined;
   }
   connect() {
+    // A page can be restored from the back/forward cache before the old
+    // socket delivers close. Settle its requests before accepting a new hello.
+    if (this.socket?.readyState >= 2) this.finishClose?.();
     if (this.ready && this.socket?.readyState === 1) return Promise.resolve();
     if (this.connecting) return this.connecting;
     // A manual reconnect supersedes any pending automatic retry. Otherwise
@@ -83,7 +86,9 @@ class WatchTransport {
             socket.close();
           }
         }, 5000);
-        socket.onopen = () => this.hello(socket);
+        socket.onopen = () => {
+          if (socket === this.socket && !this.stopped) this.hello(socket);
+        };
         socket.onerror = () => {};
         socket.onmessage = event => {
           if (socket !== this.socket) return;
@@ -142,8 +147,10 @@ class WatchTransport {
             socket.close(4002, 'Invalid server message');
           }
         };
-        socket.onclose = event => {
+        const finishClose = (event = undefined) => {
           if (socket !== this.socket) return;
+          this.socket = undefined;
+          this.finishClose = undefined;
           const wasReady = this.ready;
           this.ready = false;
           this.connecting = undefined;
@@ -187,6 +194,8 @@ class WatchTransport {
             }, delay);
           }
         };
+        this.finishClose = finishClose;
+        socket.onclose = finishClose;
       })
     );
     return this.connecting;
@@ -226,11 +235,16 @@ class WatchTransport {
       this.scheduleClock();
     }, delay);
   }
-  clock() {
+  clock({ refresh = false } = {}) {
     if (!this.ready || this.socket?.readyState !== 1) return;
     // One outstanding sample is enough. Keep clock exchange separate from
     // request capacity so clock maintenance never stalls behind commands.
-    if (this.clockPending) return;
+    if (this.clockPending) {
+      if (!refresh) return;
+      // A pre-sleep exchange can outlive its timeout while the page is frozen.
+      // Replacing its ID also fences an old reply queued by the browser.
+      clearTimeout(this.clockPending.timer);
+    }
     const id = ++this.sequence,
       exchange = this.beginClock();
     const timer = setTimeout(() => {

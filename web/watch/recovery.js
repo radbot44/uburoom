@@ -524,7 +524,10 @@ export function mount(host, deps) {
     if (store.connection.reconnecting) return;
     store.connection.reconnecting = true;
     store.connection.stateRequestSequence++;
-    deps.time.clock.reset();
+    // Also cancel scheduled play/pause alarms and return a temporary rate
+    // correction to normal while the authorized room snapshot is unavailable.
+    if (store.player.sync) store.player.sync.event('offline');
+    else deps.time.clock.reset();
     deps.resetSyncQuality();
     deps.queueUI.rememberPosition();
 

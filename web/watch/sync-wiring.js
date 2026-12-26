@@ -6,6 +6,13 @@ import { playerVisibility } from './page.js';
 
 /* Sync controller wiring: the shared client-sync controller on this page's player, the sync-quality measurements this viewer reports, playback observations and readiness. */
 export function mount(host, deps) {
+  // Clock replies can precede a rejoin or resync snapshot. Keep buffered
+  // playback running, but don't correct against the previous timeline.
+  let refreshingLanes;
+  function awaitingSnapshot() {
+    return store.connection.reconnecting || (!!refreshingLanes && refreshingLanes === store.connection.roomLanes);
+  }
+
   function initializeSync() {
     store.player.sync = createSync({
       player: deps.activePlayer,
@@ -18,7 +25,7 @@ export function mount(host, deps) {
         selected: store.room.selected,
         mediaSource: store.stream.mediaSource,
         receivedAt: store.room.receivedAt,
-        probing: store.stream.probing,
+        probing: store.stream.probing || awaitingSnapshot(),
         playbackError: store.player.playbackError,
         playerWaiting: store.player.playerWaiting,
         hlsNetworkFailure: store.stream.hlsNetworkFailure,
@@ -55,6 +62,64 @@ export function mount(host, deps) {
       repeat: (callback, delay) => deps.every(delay, callback),
       cancelRepeat: stop => stop(),
     });
+    observePlayerVisibility();
+  }
+
+  let playerDocument, lastVisibility;
+  function observePlayerVisibility() {
+    const doc = store.player.pipWindow?.document || document;
+    if (doc === playerDocument) return;
+    playerDocument?.removeEventListener('visibilitychange', visibilityChanged);
+    playerDocument = doc;
+    doc.addEventListener('visibilitychange', visibilityChanged);
+    // Moving the stage to an already hidden tab need not fire another event.
+    lastVisibility ??= playerVisibility();
+    visibilityChanged();
+  }
+
+  function canResume() {
+    const { transport, roomLanes, reconnecting } = store.connection;
+    return (
+      store.room.selected &&
+      store.room.state?.id === store.room.selected &&
+      store.room.state.mediaUrl &&
+      !reconnecting &&
+      transport?.ready &&
+      transport.socket?.readyState === 1 &&
+      roomLanes?.socket === transport.socket &&
+      roomLanes.roomId === store.room.selected &&
+      roomLanes.viewerId === store.identity.viewerId &&
+      playerVisibility() === 'visible'
+    );
+  }
+
+  function visibilityChanged() {
+    const visibility = playerVisibility();
+    if (lastVisibility === visibility) return;
+    lastVisibility = visibility;
+    store.player.sync.event('visibilitychange');
+    store.player.lastPresentationBreak = deps.time.mono();
+    deps.syncQuality.breakSample();
+    deps.choppyDetector.interrupt();
+    deps.diagnosticSample('visibilitychange');
+    if (!canResume()) return;
+    const timing = deps.time.clock.read();
+    store.connection.transport.clock({ refresh: true });
+    if (awaitingSnapshot()) return;
+    if (!timing.valid && deps.time.mono() - store.room.receivedAt > uburoomTiming.CLOCK_DISCONTINUITY_MS) {
+      const lanes = (refreshingLanes = store.connection.roomLanes);
+      void deps.refreshState().then(({ ok }) => {
+        if (refreshingLanes !== lanes) return;
+        refreshingLanes = undefined;
+        if (ok && lanes === store.connection.roomLanes && canResume()) void store.player.sync.synchronize();
+      });
+      return;
+    }
+    if (timing.valid || store.room.state.state.paused) void store.player.sync.synchronize();
+  }
+
+  function clockRecovered() {
+    if (!awaitingSnapshot() && canResume()) void store.player.sync.synchronize();
   }
   // Where the room's timeline is now, from the one time base. Undefined while the room clock is unusable and
   // the timeline moves: the player holds instead of guessing from when the last state arrived.
@@ -72,6 +137,7 @@ export function mount(host, deps) {
     // has already replaced, so the server would reject every report about it.
     if (
       !store.player.observing ||
+      awaitingSnapshot() ||
       !store.room.selected ||
       !store.room.state?.mediaUrl ||
       !store.room.state.streamVersion ||
@@ -192,7 +258,7 @@ export function mount(host, deps) {
   });
 
   async function reportReadiness() {
-    if (!store.room.selected || !store.room.state?.mediaUrl) return;
+    if (awaitingSnapshot() || !store.room.selected || !store.room.state?.mediaUrl) return;
     if (store.stream.readyPending) {
       store.stream.readyQueued = true;
       return;
@@ -264,5 +330,5 @@ export function mount(host, deps) {
       }
     }
   }
-  return { expected, reportObservation, reportReadiness, initializeSync };
+  return { expected, reportObservation, reportReadiness, initializeSync, observePlayerVisibility, clockRecovered };
 }

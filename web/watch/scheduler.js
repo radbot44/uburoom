@@ -5,16 +5,20 @@
 export const TICK_MS = 250;
 
 /**
- * @param {{set?: (run: () => void, ms: number) => any, clear?: (timer: any) => void}} [timers]
+ * @param {{set?: (run: () => void, ms: number) => any, clear?: (timer: any) => void, now?: () => number}} [timers]
  */
-export function createScheduler({ set = setInterval, clear = clearInterval } = {}) {
-  /** @type {Set<{ticks: number, left: number, run: () => void}>} */
+export function createScheduler({ set = setInterval, clear = clearInterval, now = () => performance.now() } = {}) {
+  /** @type {Set<{period: number, due: number, run: () => void}>} */
   const jobs = new Set();
   let timer;
   function tick() {
+    // A background tab may get only one wakeup per second. Run each due job
+    // once and skip missed periods, even after a long freeze. Allow 1 ms for
+    // timer rounding so a slightly early tick doesn't cost another 250 ms.
+    const at = now() + 1;
     for (const job of [...jobs]) {
-      if (!jobs.has(job) || --job.left > 0) continue;
-      job.left = job.ticks;
+      if (!jobs.has(job) || at < job.due) continue;
+      job.due += (1 + Math.floor((at - job.due) / job.period)) * job.period;
       try {
         job.run();
       } catch (error) {
@@ -31,8 +35,8 @@ export function createScheduler({ set = setInterval, clear = clearInterval } = {
    * @returns {() => void} stops the job
    */
   function every(ms, run) {
-    const ticks = Math.max(1, Math.round(ms / TICK_MS));
-    const job = { ticks, left: ticks, run };
+    const period = Math.max(1, Math.round(ms / TICK_MS)) * TICK_MS;
+    const job = { period, due: now() + period, run };
     jobs.add(job);
     timer ??= set(tick, TICK_MS);
     return () => {

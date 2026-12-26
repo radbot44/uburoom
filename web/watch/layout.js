@@ -309,6 +309,7 @@ export function mount(host, deps) {
         placeholder.before(stage);
         store.player.pipWindow = null;
         placeholder.hidden = true;
+        deps.observePlayerVisibility();
         deps.renderTransport();
         if (store.room.state?.ending) deps.renderEnding(store.room.state);
         if (document.activeElement === document.body || document.activeElement === $('pip-return'))
@@ -320,6 +321,7 @@ export function mount(host, deps) {
       placeholder.hidden = false;
       deps.surface.beforeStageMove(win);
       win.document.body.append(stage);
+      deps.observePlayerVisibility();
       deps.renderTransport();
     } else if (deps.supportsVideoPiP && deps.surface.canRequestVideoPiP()) {
       await deps.video.requestPictureInPicture();

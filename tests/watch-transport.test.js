@@ -176,6 +176,47 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
   assert.equal(mounted.view.roomLanes.viewer.state.volume, 55);
 });
 
+test('restoring a page before socket close settles old work and joins exactly once on the new socket', async t => {
+  const ready = t.mock.fn();
+  const transport = new WatchTransport({ WebSocket: MockSocket, onReady: ready });
+  t.after(() => transport.close());
+  await transport.connect();
+  const first = transport.socket;
+  const stale = assert.rejects(transport.request({ type: 'command' }), /connection lost/);
+  first.close = () => {
+    first.readyState = 2;
+  };
+  transport.close();
+  await transport.connect();
+  await stale;
+  first.onclose({ code: 1000 });
+  assert.equal(ready.mock.callCount(), 2);
+  assert.equal(transport.ready, true);
+  assert.deepEqual(
+    transport.socket.sent.map(m => m.type),
+    ['hello', 'clock'],
+  );
+  assert.equal(transport.pending.size, 0);
+  assert.equal(transport.retry, undefined);
+});
+
+test('a foreground clock refresh supersedes a pending sample and ignores the delayed reply', async t => {
+  const samples = [];
+  const transport = new WatchTransport({ WebSocket: MockSocket, onClock: message => samples.push(message.id) });
+  t.after(() => transport.close());
+  await transport.connect();
+  const socket = transport.socket;
+  const old = socket.sent.at(-1);
+  transport.clock({ refresh: true });
+  const fresh = socket.sent.at(-1);
+  assert.notEqual(old.id, fresh.id);
+  socket.receive({ type: 'clock', id: old.id });
+  transport.clock();
+  assert.equal(socket.sent.at(-1), fresh, 'the delayed reply must not release the new exchange');
+  socket.receive({ type: 'clock', id: fresh.id });
+  assert.deepEqual(samples, [fresh.id]);
+});
+
 test('socket diagnostics distinguish an abnormal loss from an intentional reconnect', async () => {
   const closes = [];
   const transport = new WatchTransport({

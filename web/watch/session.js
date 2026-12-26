@@ -663,8 +663,9 @@ export function mount(host, deps) {
       beginClock: () => ({ exchange: deps.time.clock.begin(), sent: deps.time.mono() }),
       onClock: (message, sample) => {
         deps.direct?.heartbeat();
+        const hadClock = deps.time.clock.read().valid;
         deps.time.clock.add(sample.exchange, message.timing);
-        if (store.room.state) {
+        if (store.room.state && !store.connection.reconnecting) {
           const revision = deps.time.observation.update(
             store.room.state.observationEpoch,
             message.serverNow,
@@ -675,6 +676,7 @@ export function mount(host, deps) {
             store.player.observationBreak++;
             store.player.observationClockRevision = revision;
           }
+          if (!hadClock && deps.time.clock.read().valid) deps.clockRecovered();
         }
       },
       onMessage: message => {
