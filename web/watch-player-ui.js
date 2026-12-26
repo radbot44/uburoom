@@ -239,7 +239,10 @@ function mount({
   playbackSourceValue.className = 'settings-value';
   playbackSource.append(playbackSourceValue, uburoomIcons.icon(document, 'right'));
   playbackSource.onclick = () => {
-    if (!playbackSource.disabled) openDialog(getState()?.format === 'local' ? 'local-file-clear' : 'local-file-choose');
+    if (!playbackSource.disabled) {
+      const clear = getState()?.format === 'local' && !$('local-file-clear').hidden;
+      openDialog(clear ? 'local-file-clear' : 'local-file-choose');
+    }
   };
   const subtitleSync = button(mainMenu, 'Subtitle sync');
   subtitleSync.id = 'settings-subtitle-sync';
@@ -468,7 +471,7 @@ function mount({
     cog.setAttribute('aria-controls', mobile() ? dialog.id : menu.id);
     badge.textContent =
       state?.format === 'local'
-        ? 'LOC'
+        ? state.localFileSource?.badge || 'LOC'
         : state?.fallbackActive
           ? 'FB'
           : state?.quality === 'direct'
@@ -579,7 +582,7 @@ function mount({
     playbackSourceValue.textContent = !canPickLocal
       ? 'Unavailable'
       : state?.format === 'local'
-        ? 'Local file'
+        ? state.localFileSource?.label || 'Local file'
         : 'Room stream';
     if (state?.format === 'local' && state?.localFileName) {
       const caption = document.createElement('span');
