@@ -1,26 +1,47 @@
 /* Ending interstitial. Owned by web/watch/ending.js. */
 @layer components {
+  /* Let the ending grow a regular stage when its actions wrap. In a fixed
+     player (fullscreen, theater or PiP), keep the entire card scrollable. */
+  .stage.ending-active {
+    aspect-ratio: auto;
+  }
+  .stage.ending-active::before {
+    content: '';
+    grid-area: 1 / 1;
+    width: 100%;
+    min-height: 0;
+    max-height: calc(100dvh - var(--watch-header-height, 95px));
+    aspect-ratio: 16 / 9;
+  }
   .ending-stage {
-    position: absolute;
-    inset: 0;
+    position: relative;
+    place-self: stretch;
+    grid-area: 1 / 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: safe center;
     z-index: var(--z-ending);
     isolation: isolate;
-    overflow: hidden;
+    overflow: auto;
     background: var(--black);
     --text: var(--chrome-text);
     --muted: var(--chrome-muted);
+    --elevated: var(--chrome-elevated);
+    --hover: color-mix(in srgb, var(--elevated), var(--text) 8%);
+    --accent-text: var(--primary);
     color: var(--text);
     box-sizing: border-box;
     padding: var(--space-24);
   }
+  .ending-stage > :not(.ending-backdrop) {
+    flex: none;
+  }
   .ending-backdrop {
     display: block;
     position: absolute;
-    inset: -20px;
+    inset: 0;
     background-position: center;
     background-size: cover;
     filter: blur(22px) brightness(0.24);
@@ -29,10 +50,9 @@
     pointer-events: none;
   }
   .ending-header {
-    position: absolute;
-    top: 20px;
-    left: 24px;
-    right: 24px;
+    position: relative;
+    max-width: 100%;
+    margin-bottom: var(--space-16);
     z-index: var(--z-local-2);
     font-size: var(--font-size-14);
     color: var(--muted);
@@ -120,7 +140,8 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    max-width: 580px;
+    max-width: min(100%, 580px);
+    overflow-wrap: anywhere;
     gap: var(--space-8);
   }
   .ending-kicker {
@@ -212,7 +233,20 @@
       font-size: var(--font-size-16);
     }
     .ending-stage {
-      padding: var(--space-16);
+      padding: var(--space-12);
+    }
+    .ending-play-wrap {
+      margin-bottom: var(--space-8);
+    }
+    .ending-body {
+      gap: var(--space-4);
+    }
+    .ending-actions {
+      gap: var(--space-8);
+      margin-top: var(--space-8);
+    }
+    .ending-actions button {
+      padding-inline: var(--space-10);
     }
   }
 }

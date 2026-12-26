@@ -3,6 +3,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import { QUEUE_UNDO_MS, queueRemainingSeconds } from '../shared/queue-rules.mjs';
@@ -59,6 +60,7 @@ function mount(
     changed,
     execute,
     openLibraryItem,
+    itemAction,
     onQueuePage,
     artwork,
     openRoomUploads,
@@ -709,9 +711,15 @@ function mount(
   const isRoomFile = item =>
     typeof item?.serverId === 'string' && (item.serverId.startsWith('room-upload:') || isPeerFile(item));
 
-  // Opens a queued video's page in Media.
+  // File rooms can offer a copy chooser instead of a library page.
+  function itemActionLabel(item) {
+    if (!openLibraryItem || isRoomFile(item) || !(item.mediaId || item.id)) return '';
+    const action = itemAction?.(item) ?? 'View in library';
+    return action ? action + ': ' + (item.title || 'Unknown title') : '';
+  }
+
   function openInMedia(item) {
-    if (isRoomFile(item)) return;
+    if (!itemActionLabel(item)) return;
     openLibraryItem({
       id: item.mediaId || item.id,
       type: item.type || 'movie',
@@ -726,21 +734,17 @@ function mount(
     const box = node('div', parent, undefined, 'queue-art');
     box.addEventListener('click', () => {
       const item = getItem();
-      if (item && openLibraryItem && !isRoomFile(item) && (item.mediaId || item.id)) openInMedia(item);
+      if (item) openInMedia(item);
     });
     return { backdrop, box, artKey: '', img: null };
   }
 
   function patchArt(refs, item) {
     const roomFile = isRoomFile(item);
-    const canLink = Boolean(openLibraryItem && !roomFile && (item.mediaId || item.id));
-    refs.box.classList.toggle('queue-art-link', canLink);
-    if (canLink) {
-      const nextTitle = 'View in library: ' + item.title;
-      if (refs.box.title !== nextTitle) refs.box.title = nextTitle;
-    } else if (refs.box.title.startsWith('View in library:')) {
-      refs.box.removeAttribute('title');
-    }
+    const action = itemActionLabel(item);
+    refs.box.classList.toggle('queue-art-link', Boolean(action));
+    if (action && refs.box.title !== action) refs.box.title = action;
+    else if (!action && refs.box.title) refs.box.removeAttribute('title');
     const artKey = JSON.stringify([
       artworkGeneration,
       item.mediaId || item.id || '',
@@ -786,12 +790,33 @@ function mount(
   }
 
   function createTitle(parent, className, getItem) {
-    return { parent, className, getItem, target: null, subtitleEl: null, isLink: null };
+    const line = doc.createElement('div');
+    line.className = 'queue-title-line';
+    parent.prepend(line);
+    const info = node('button', line, undefined, 'queue-title-info');
+    info.hidden = true;
+    info.setAttribute('aria-label', 'Show full title');
+    info.append(uburoomIcons.icon(doc, 'info-circle'));
+    const panel = panelFor(info, 'Full title');
+    panel.classList.add('queue-title-panel');
+    const refs = { line, className, getItem, target: null, subtitleEl: null, isLink: null, info, panel };
+    // Compare with the whole line, including the button's space. Measuring just
+    // the shortened label would leave the button visible after resizing wider.
+    refs.fit = () => {
+      if (!line.clientWidth || !refs.target) return;
+      const clipped =
+        refs.target.scrollWidth > line.clientWidth ||
+        (refs.subtitleEl && refs.subtitleEl.scrollWidth > line.clientWidth);
+      if (!clipped && panel.matches(':popover-open')) panel.hidePopover();
+      info.hidden = !clipped;
+    };
+    new ResizeObserver(refs.fit).observe(line);
+    return refs;
   }
 
   function patchTitle(refs, item) {
-    const targetId = item.mediaId || item.id;
-    const wantLink = Boolean(openLibraryItem && targetId && !isRoomFile(item));
+    const action = itemActionLabel(item);
+    const wantLink = Boolean(action);
     if (!refs.target || refs.isLink !== wantLink) {
       const nextTarget = doc.createElement(wantLink ? 'button' : 'strong');
       nextTarget.className = 'queue-title-link ' + refs.className;
@@ -803,27 +828,33 @@ function mount(
         });
       }
       if (refs.target) refs.target.replaceWith(nextTarget);
-      else refs.parent.prepend(nextTarget);
+      else refs.line.prepend(nextTarget);
       refs.target = nextTarget;
       refs.isLink = wantLink;
     }
     const text = item.title || 'Unknown title';
     if (refs.target.textContent !== text) refs.target.textContent = text;
-    if (wantLink) {
-      const nextTitle = 'View in library: ' + item.title;
-      if (refs.target.title !== nextTitle) refs.target.title = nextTitle;
+    if (wantLink && refs.target.title !== action) {
+      refs.target.title = action;
+      if (itemAction) refs.target.setAttribute('aria-label', action);
     }
     const subtitle = formatSubtitle(item);
     if (subtitle) {
       if (!refs.subtitleEl) {
         refs.subtitleEl = doc.createElement('p');
         refs.subtitleEl.className = 'hint queue-entry-subtitle';
-        refs.target.after(refs.subtitleEl);
+        refs.line.after(refs.subtitleEl);
       }
       if (refs.subtitleEl.textContent !== subtitle) refs.subtitleEl.textContent = subtitle;
     } else if (refs.subtitleEl) {
       refs.subtitleEl.remove();
       refs.subtitleEl = null;
+    }
+    const full = subtitle ? text + '\n' + subtitle : text;
+    if (refs.panel.textContent !== full) {
+      refs.panel.textContent = full;
+      refs.info.setAttribute('aria-label', 'Show full title: ' + text);
+      refs.fit();
     }
   }
 

@@ -317,7 +317,44 @@
   .queue-art.poster-fill img {
     object-fit: contain;
   }
+  .queue-title-line {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    min-width: 0;
+  }
+  .queue-title-info:not([hidden]) {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 24px;
+    padding: 0;
+    color: var(--muted);
+    background: transparent;
+    border-radius: var(--radius-8);
+  }
+  .queue-title-info svg {
+    width: 16px;
+    height: 16px;
+  }
+  .queue-title-info:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+  .room-tools-menu.queue-title-panel {
+    width: max-content;
+    max-width: min(360px, calc(100vw - 16px));
+    max-height: min(50dvh, 280px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+    padding: var(--space-12);
+    font-size: var(--font-size-14);
+  }
   .queue-title-link {
+    min-width: 0;
+    max-width: 100%;
     display: block;
     border: 0;
     padding: 0;

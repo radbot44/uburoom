@@ -4,7 +4,7 @@ import * as dialogs from './watch-dialogs.js';
 // Both hosts share the transport keys. Each supplies its own extra bindings.
 export function shortcutHelp(
   event,
-  { search = true, alternatePlayback = false, pip = false, subtitleTiming = false } = {},
+  { search = true, playback = true, alternatePlayback = false, pip = false, subtitleTiming = false } = {},
 ) {
   if (
     event.key !== '?' ||
@@ -46,9 +46,11 @@ export function shortcutHelp(
     for (const key of keys) make('kbd', values, key);
   }
   if (search && doc === document) row('Search Media', '/');
-  row('Play or pause', 'Space', ...(alternatePlayback ? ['K'] : []));
-  row('Back or forward 15 seconds', '←', '→');
-  if (alternatePlayback) row('Back or forward 10 seconds', 'J', 'L');
+  if (playback) {
+    row('Play or pause', 'Space', ...(alternatePlayback ? ['K'] : []));
+    row('Back or forward 15 seconds', '←', '→');
+    if (alternatePlayback) row('Back or forward 10 seconds', 'J', 'L');
+  }
   row('Mute or unmute', 'M');
   row('Toggle captions', 'C');
   if (subtitleTiming) {
