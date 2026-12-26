@@ -29,6 +29,7 @@
     --text: var(--chrome-text);
     --muted: var(--chrome-muted);
     --elevated: var(--chrome-elevated);
+    --hover: color-mix(in srgb, var(--elevated), var(--text) 8%);
     --accent-text: var(--primary);
     color: var(--text);
     box-sizing: border-box;
