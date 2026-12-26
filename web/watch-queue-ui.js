@@ -60,6 +60,7 @@ function mount(
     changed,
     execute,
     openLibraryItem,
+    itemAction,
     onQueuePage,
     artwork,
     openRoomUploads,
@@ -710,9 +711,15 @@ function mount(
   const isRoomFile = item =>
     typeof item?.serverId === 'string' && (item.serverId.startsWith('room-upload:') || isPeerFile(item));
 
-  // Opens a queued video's page in Media.
+  // File rooms can offer a copy chooser instead of a library page.
+  function itemActionLabel(item) {
+    if (!openLibraryItem || isRoomFile(item) || !(item.mediaId || item.id)) return '';
+    const action = itemAction?.(item) ?? 'View in library';
+    return action ? action + ': ' + (item.title || 'Unknown title') : '';
+  }
+
   function openInMedia(item) {
-    if (isRoomFile(item)) return;
+    if (!itemActionLabel(item)) return;
     openLibraryItem({
       id: item.mediaId || item.id,
       type: item.type || 'movie',
@@ -727,21 +734,17 @@ function mount(
     const box = node('div', parent, undefined, 'queue-art');
     box.addEventListener('click', () => {
       const item = getItem();
-      if (item && openLibraryItem && !isRoomFile(item) && (item.mediaId || item.id)) openInMedia(item);
+      if (item) openInMedia(item);
     });
     return { backdrop, box, artKey: '', img: null };
   }
 
   function patchArt(refs, item) {
     const roomFile = isRoomFile(item);
-    const canLink = Boolean(openLibraryItem && !roomFile && (item.mediaId || item.id));
-    refs.box.classList.toggle('queue-art-link', canLink);
-    if (canLink) {
-      const nextTitle = 'View in library: ' + item.title;
-      if (refs.box.title !== nextTitle) refs.box.title = nextTitle;
-    } else if (refs.box.title.startsWith('View in library:')) {
-      refs.box.removeAttribute('title');
-    }
+    const action = itemActionLabel(item);
+    refs.box.classList.toggle('queue-art-link', Boolean(action));
+    if (action && refs.box.title !== action) refs.box.title = action;
+    else if (!action && refs.box.title) refs.box.removeAttribute('title');
     const artKey = JSON.stringify([
       artworkGeneration,
       item.mediaId || item.id || '',
@@ -812,8 +815,8 @@ function mount(
   }
 
   function patchTitle(refs, item) {
-    const targetId = item.mediaId || item.id;
-    const wantLink = Boolean(openLibraryItem && targetId && !isRoomFile(item));
+    const action = itemActionLabel(item);
+    const wantLink = Boolean(action);
     if (!refs.target || refs.isLink !== wantLink) {
       const nextTarget = doc.createElement(wantLink ? 'button' : 'strong');
       nextTarget.className = 'queue-title-link ' + refs.className;
@@ -831,9 +834,9 @@ function mount(
     }
     const text = item.title || 'Unknown title';
     if (refs.target.textContent !== text) refs.target.textContent = text;
-    if (wantLink) {
-      const nextTitle = 'View in library: ' + item.title;
-      if (refs.target.title !== nextTitle) refs.target.title = nextTitle;
+    if (wantLink && refs.target.title !== action) {
+      refs.target.title = action;
+      if (itemAction) refs.target.setAttribute('aria-label', action);
     }
     const subtitle = formatSubtitle(item);
     if (subtitle) {
