@@ -310,7 +310,8 @@ export function mount(host, deps) {
         placeholder.hidden = true;
         deps.renderTransport();
         if (store.room.state?.ending) deps.renderEnding(store.room.state);
-        stage.focus({ preventScroll: true });
+        if (document.activeElement === document.body || document.activeElement === $('pip-return'))
+          stage.focus({ preventScroll: true });
       };
       win.addEventListener('pagehide', restoreStage);
       store.player.playerUI.reset();

@@ -1692,6 +1692,12 @@ async function checkPictureInPicture(browser, host, run, until) {
     'documentPictureInPicture.window.document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"p",code:"KeyP",bubbles:true}))',
   );
   await returned();
+
+  await browser.key(host, 'p');
+  await enter();
+  await run(byId('identity') + '.focus({preventScroll:true}); documentPictureInPicture.window.close()');
+  await returned();
+  assert.equal(await run('document.activeElement.id'), 'identity', 'Closing PiP preserves focus in the room');
 }
 
 /** Exercise the mounted Queue with controlled revisions and a late reply through the real transport interface. */

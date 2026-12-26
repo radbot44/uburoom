@@ -77,6 +77,7 @@ export const subtitleRenderers = {
     let renderer,
       renderAssFrame,
       frameHandle,
+      lastFrameAt = 0,
       proxyCleanup,
       disposed = false,
       renderError;
@@ -106,38 +107,42 @@ export const subtitleRenderers = {
       } catch {}
     };
     signal.addEventListener('abort', dispose, { once: true });
+    const drawAss = (now, meta, force) => {
+      const width = meta?.width || surface.width(),
+        height = meta?.height || surface.height();
+      if (manualAssMode) placeContentBoxCanvas(canvas, stageEl, width, height);
+      if (!width || !height) return;
+      void renderAssFrame(
+        {
+          expectedDisplayTime: Number.isFinite(meta?.expectedDisplayTime) ? meta.expectedDisplayTime : now,
+          width,
+          height,
+          mediaTime: currentMediaTime(meta?.mediaTime),
+        },
+        force,
+      )?.catch(() => {});
+    };
+    // Closing Document PiP from Chrome's title bar can strand native frame
+    // callbacks while the video keeps playing. Only advance the ASS overlay.
+    const onTimeUpdate = () => {
+      if (disposed || surface.isUbuPlayer() || surface.paused() || surface.seeking()) return;
+      const now = performance.now();
+      if (now - lastFrameAt > 300) drawAss(now, undefined, false);
+    };
     const repaint = () => {
       if (disposed || !renderer) return;
-      const mediaTime = currentMediaTime();
       if (format === 'ass') {
-        const w = surface.width(),
-          h = surface.height();
-        if (manualAssMode) {
-          placeContentBoxCanvas(canvas, stageEl, w, h);
-          if (surface.supportsFrameCallback()) {
-            if (frameHandle !== undefined) {
-              surface.cancelFrame(frameHandle);
-              frameHandle = undefined;
-            }
-            scheduleSurfaceFrameLoop();
+        if (manualAssMode && surface.supportsFrameCallback()) {
+          if (frameHandle !== undefined) {
+            surface.cancelFrame(frameHandle);
+            frameHandle = undefined;
           }
+          scheduleSurfaceFrameLoop();
         }
-        if (!w || !h) return;
-        void (renderAssFrame || renderer.manualRender)
-          .call(
-            renderer,
-            {
-              expectedDisplayTime: performance.now(),
-              width: w,
-              height: h,
-              mediaTime,
-            },
-            true,
-          )
-          ?.catch(() => {});
+        drawAss(performance.now(), undefined, true);
       } else {
         renderer.updateCanvasSize?.();
-        renderer.renderAtMediaTime(mediaTime, true);
+        renderer.renderAtMediaTime(currentMediaTime(), true);
       }
     };
     const scheduleSurfaceFrameLoop = () => {
@@ -145,23 +150,8 @@ export const subtitleRenderers = {
       frameHandle = surface.requestFrame((now, meta) => {
         frameHandle = undefined;
         if (disposed || !renderer) return;
-        const w = meta?.width || surface.width(),
-          h = meta?.height || surface.height();
-        placeContentBoxCanvas(canvas, stageEl, w, h);
-        if (w > 0 && h > 0) {
-          void (renderAssFrame || renderer.manualRender)
-            .call(
-              renderer,
-              {
-                expectedDisplayTime: Number.isFinite(meta?.expectedDisplayTime) ? meta.expectedDisplayTime : now,
-                width: w,
-                height: h,
-                mediaTime: currentMediaTime(meta?.mediaTime),
-              },
-              false,
-            )
-            ?.catch(() => {});
-        }
+        lastFrameAt = performance.now();
+        drawAss(now, meta, false);
         scheduleSurfaceFrameLoop();
       });
     };
@@ -291,10 +281,12 @@ export const subtitleRenderers = {
       const resizeObserver =
         typeof ResizeObserver === 'function' && stageEl ? new ResizeObserver(() => repaint()) : undefined;
       resizeObserver?.observe(stageEl);
+      if (manualAssMode) surface.addEventListener('timeupdate', onTimeUpdate);
       for (const event of ['seeked', 'loadedmetadata', 'resize', 'pause', 'playing', 'ratechange'])
         surface.addEventListener(event, repaint);
       const cleanup = () => {
         resizeObserver?.disconnect();
+        if (manualAssMode) surface.removeEventListener('timeupdate', onTimeUpdate);
         signal.removeEventListener('abort', dispose);
         for (const event of ['seeked', 'loadedmetadata', 'resize', 'pause', 'playing', 'ratechange'])
           surface.removeEventListener(event, repaint);

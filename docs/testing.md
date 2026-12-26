@@ -6,7 +6,9 @@
 
 ### Document Picture-in-Picture, December 26, 2026
 
-**B, isolated Windows Chrome 159 and Firefox 162, starting at `f361934`.** With the synchronization video in a real Document PiP window, `node scripts/room-ui-smoke.js --browsers=chrome,firefox --playback-only` checked playback, the room clock against native frame timestamps, controls, keyboard shortcuts, settings focus through a room refresh and return with a dialog open. Both browsers delivered new frame callbacks after each of nine rapid returns. Separate Chrome checks covered local text captions, seeking, volume, fullscreen and phone layouts, reconnecting and leaving while floating, and native video PiP with Document PiP disabled. Live room and physical desktop acceptance remain open.
+**B, isolated Windows Chrome 159 and Firefox 162, starting at `f361934`.** With the synchronization video in a real Document PiP window, `node scripts/room-ui-smoke.js --browsers=chrome,firefox --playback-only` checked playback, the room clock against native frame timestamps, controls, keyboard shortcuts, settings focus through a room refresh, return with a dialog open and room focus after an external close. Both browsers delivered new frame callbacks after each of nine rapid in-app returns. Separate Chrome checks covered local text captions, seeking, volume, fullscreen and phone layouts, reconnecting and leaving while floating, the up-next countdown and native video PiP with Document PiP disabled. Live room and physical desktop acceptance remain open.
+
+In Chrome, closing the floating window directly can stop native video frame callbacks even as video continues. This also reproduced on a plain video element. With callbacks stalled, a timed ASS track continued to show the correct cue using playback time. This fallback only paints captions. Use **P** or **Return video** to preserve native frame timing.
 
 ### UbuPlayer screen wake lock, December 23, 2026
 
