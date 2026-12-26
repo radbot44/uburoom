@@ -74,7 +74,7 @@
   }
   .ending-secondary-primary {
     background: var(--secondary);
-    color: var(--white);
+    color: var(--on-primary);
     border: 0;
   }
   .ending-status:empty,
