@@ -40,8 +40,8 @@ export {
  */
 
 const DEFAULT_BLOCK_SIZE = 1024 * 1024;
-// Give the peer reader and the seek queue a turn between short demux batches.
-const PEER_STEP_BYTES = 64 * 1024;
+// Yield to audio and queued seeks between short demux batches on peers and small HTTP ranges.
+const SMALL_STEP_BYTES = 64 * 1024;
 const DEFAULT_MAX_CACHED_BLOCKS = 32;
 const DEFAULT_HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const OUT_SAMPLE_RATE = 48000;
@@ -351,6 +351,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let held = false;
   let fileSize = 0;
   let blockSize = DEFAULT_BLOCK_SIZE;
+  let peer = false;
+  let blocksPerMiB = 1;
   let duration = 0;
   let formatOriginSec = 0;
   let nextReadId = 1;
@@ -514,7 +516,11 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   function cacheBlock(blockIndex, bytes) {
     if (blockCache.has(blockIndex)) blockCache.delete(blockIndex);
     blockCache.set(blockIndex, bytes);
-    while (blockCache.size > maxCachedBlocks) {
+    trimBlockCache();
+  }
+
+  function trimBlockCache() {
+    while (blockCache.size > maxCachedBlocks * blocksPerMiB) {
       const oldest = blockCache.keys().next().value;
       blockCache.delete(oldest);
     }
@@ -1313,9 +1319,14 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     // A peer verifies pieces independently. Waiting for a whole MiB before
     // returning to libav held up seeks even when their target was cached.
     blockSize =
-      Number.isInteger(msg.peerPieceBytes) && msg.peerPieceBytes >= PEER_STEP_BYTES
+      Number.isInteger(msg.peerPieceBytes) && msg.peerPieceBytes >= SMALL_STEP_BYTES
         ? Math.min(msg.peerPieceBytes, DEFAULT_BLOCK_SIZE)
         : DEFAULT_BLOCK_SIZE;
+    peer = blockSize < DEFAULT_BLOCK_SIZE;
+    // Short HTTP ranges arrive progressively. Return to libav every 128 KiB so a
+    // seek and its audio preroll need not wait on a whole MiB of interleaved video.
+    blocksPerMiB = !peer && msg.httpRangeBytes > 0 && msg.httpRangeBytes < DEFAULT_HTTP_CHUNK_BYTES ? 8 : 1;
+    if (blocksPerMiB > 1) blockSize = DEFAULT_BLOCK_SIZE / blocksPerMiB;
     blockCache.clear();
     if (msg.initialBytes) {
       const initView = msg.initialBytes instanceof Uint8Array ? msg.initialBytes : new Uint8Array(msg.initialBytes);
@@ -1630,7 +1641,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     const curSeekGen = seekGen;
     vStepMinChunk = Infinity;
     vStepMaxChunk = -1;
-    const limit = blockSize < DEFAULT_BLOCK_SIZE ? PEER_STEP_BYTES : 524288;
+    const limit = blockSize < DEFAULT_BLOCK_SIZE ? SMALL_STEP_BYTES : 524288;
     const [readRes, packetsByStream] = await libav.ff_read_frame_multi(vFmtCtx, vReadPkt, { limit });
     if (closed || curSeekGen !== seekGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
@@ -1778,7 +1789,6 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     const curAudioGen = audioGen;
     // The limit counts only selected audio packets. A few KiB of low bitrate
     // audio may already span a whole peer piece of interleaved video.
-    const peer = blockSize < DEFAULT_BLOCK_SIZE;
     // When video is only a few frames ahead, read just the catch-up interval, with a
     // 150 ms minimum to keep the worklet fed. A full queue or EOF still permits audio alone.
     const videoLead = videoDemuxUntil - audioDemuxUntil;
@@ -2105,7 +2115,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           // After a seek or track change, decode sound from the buffered interval first.
           // A full-size range can take several seconds on slower links. Keep the shorter
           // refill for peers, which read smaller pieces and must yield to video sooner.
-          const refillSeconds = blockSize < DEFAULT_BLOCK_SIZE ? 2 : 4;
+          const refillSeconds = peer ? 2 : 4;
           const refillAudio =
             firstFramePresented &&
             activeAudioStream &&
@@ -2115,7 +2125,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           // A seek or audio switch can arrive during that read. Never decode
           // the old track with the newly requested generation.
           const moreAudio = !waitingOps && (await pumpAudioStep(moreVideo));
-          const moreSub = !refillAudio && !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpSubtitleStep());
+          const moreSub = !refillAudio && !(waitingOps && peer) && (await pumpSubtitleStep());
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;
           // A seek, track switch or source change is waiting: let it run, then resume reading. Without
@@ -2449,10 +2459,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     if (msg.type === 'setBufferBudget') {
       if (Number(msg.maxCachedBlocks) > 0) {
         maxCachedBlocks = Math.max(8, Math.floor(Number(msg.maxCachedBlocks)));
-        while (blockCache.size > maxCachedBlocks) {
-          const oldest = blockCache.keys().next().value;
-          blockCache.delete(oldest);
-        }
+        trimBlockCache();
       }
       if (Number(msg.maxVideoPacketBytes) > 0) {
         maxVideoPacketBytes = Math.max(16 * 1024 * 1024, Math.floor(Number(msg.maxVideoPacketBytes)));

@@ -202,6 +202,7 @@ export class HybridRangeReader {
     this.readLocal = readLocal;
     this.getLocalBytes = getLocalBytes;
     this.fallback = fallback;
+    this.rangeBytes = fallback?.rangeBytes;
     this.size = Number(fileSize) > 0 ? Number(fileSize) : fallback?.size;
   }
   hasChunk(chunkIdx) {
@@ -303,12 +304,22 @@ async function readBodyInto(body, expected, progress) {
 export class HttpRangeReader {
   /**
    * @param {string} url
-   * @param {{ direct?: boolean, fileSize?: number, signal?: AbortSignal, maxChunks?: number, onEvict?: (evicted: number[]) => void }} [options]
+   * @param {{ direct?: boolean, fileSize?: number, duration?: number, signal?: AbortSignal, maxChunks?: number, onEvict?: (evicted: number[]) => void }} [options]
    */
-  constructor(url, { direct = false, fileSize, signal, maxChunks, onEvict } = {}) {
+  constructor(url, { direct = false, fileSize, duration, signal, maxChunks, onEvict } = {}) {
     this.url = url;
     this.direct = direct;
     this.size = Number(fileSize) > 0 ? Number(fileSize) : undefined;
+    // When a chunk spans over four seconds of media, a cold seek can spend seconds
+    // downloading an unused prefix. Keep the same cache coordinates and byte budget.
+    this.rangeBytes =
+      this.size > HTTP_CHUNK_BYTES &&
+      Number.isFinite(duration) &&
+      duration > 0 &&
+      this.size / duration < HTTP_CHUNK_BYTES / 4
+        ? PROBE_BYTES
+        : HTTP_CHUNK_BYTES;
+    this.rangesPerChunk = HTTP_CHUNK_BYTES / this.rangeBytes;
     this.signal = signal;
     this.maxChunks = Math.max(1, Math.floor(Number(maxChunks) || ubuPlayerBufferBudget().maxHttpChunks));
     this.onEvict = typeof onEvict === 'function' ? onEvict : null;
@@ -318,21 +329,29 @@ export class HttpRangeReader {
     this.inflightControllers = new Set();
   }
   setMaxChunks(maxChunks) {
-    const next = Math.max(1, Math.floor(Number(maxChunks) || ubuPlayerBufferBudget().maxHttpChunks));
-    this.maxChunks = next;
+    this.maxChunks = Math.max(1, Math.floor(Number(maxChunks) || ubuPlayerBufferBudget().maxHttpChunks));
+    this.trimCache();
+  }
+  trimCache() {
     /** @type {number[]} */
     const evicted = [];
-    while (this.chunks.size > this.maxChunks) {
+    while (this.chunks.size > this.maxChunks * this.rangesPerChunk) {
       const oldest = this.chunks.keys().next().value;
       this.chunks.delete(oldest);
-      evicted.push(oldest);
+      evicted.push(Math.floor(oldest / this.rangesPerChunk));
     }
     if (evicted.length > 0 && typeof this.onEvict === 'function') {
       this.onEvict(evicted);
     }
   }
   hasChunk(chunkIdx) {
-    return this.chunks.has(chunkIdx);
+    if (this.rangesPerChunk === 1) return this.chunks.has(chunkIdx);
+    const first = chunkIdx * this.rangesPerChunk;
+    const end = Math.min(first + this.rangesPerChunk, Math.ceil(this.size / this.rangeBytes));
+    for (let i = first; i < end; i++) {
+      if (this.chunks.get(i)?.length !== Math.min(this.rangeBytes, this.size - i * this.rangeBytes)) return false;
+    }
+    return first < end;
   }
   /**
    * @param {string} rangeHeader
@@ -459,9 +478,8 @@ export class HttpRangeReader {
     return { fileSize: this.size, initialBytes: initial };
   }
   /**
-   * Chunk chunkIdx once its first `need` bytes have arrived: a read uses a chunk while the rest
-   * of it is still downloading, as a media element does, instead of waiting for all
-   * HTTP_CHUNK_BYTES (about 0.65 s at 50 Mbit/s). Bytes past `need` may not have arrived yet.
+   * Serve the first `need` bytes of a range while the rest is still downloading.
+   * Bytes past `need` may not have arrived yet.
    * @param {number} chunkIdx
    * @param {number} need
    * @returns {Promise<Uint8Array>}
@@ -489,16 +507,7 @@ export class HttpRangeReader {
   storeChunk(chunkIdx, bytes) {
     if (this.chunks.has(chunkIdx)) this.chunks.delete(chunkIdx);
     this.chunks.set(chunkIdx, bytes);
-    /** @type {number[]} */
-    const evicted = [];
-    while (this.chunks.size > this.maxChunks) {
-      const oldest = this.chunks.keys().next().value;
-      this.chunks.delete(oldest);
-      evicted.push(oldest);
-    }
-    if (evicted.length > 0 && typeof this.onEvict === 'function') {
-      this.onEvict(evicted);
-    }
+    this.trimCache();
   }
   async getChunk(chunkIdx, { speculative = false } = {}) {
     if (this.chunks.has(chunkIdx)) {
@@ -515,11 +524,9 @@ export class HttpRangeReader {
       }
       return existing.promise;
     }
-    const start = chunkIdx * HTTP_CHUNK_BYTES;
+    const start = chunkIdx * this.rangeBytes;
     if (this.size && start >= this.size) return new Uint8Array(0);
-    const endInclusive = this.size
-      ? Math.min(this.size - 1, start + HTTP_CHUNK_BYTES - 1)
-      : start + HTTP_CHUNK_BYTES - 1;
+    const endInclusive = this.size ? Math.min(this.size - 1, start + this.rangeBytes - 1) : start + this.rangeBytes - 1;
     const controller = speculative && typeof AbortController === 'function' ? new AbortController() : null;
     const entry = { promise: null, controller, speculative: Boolean(speculative), progress: chunkProgress() };
     if (controller && entry.speculative) this.inflightControllers.add(controller);
@@ -540,13 +547,13 @@ export class HttpRangeReader {
     if (this.size && start >= this.size) return new Uint8Array(0);
     const clampedEnd = this.size ? Math.min(this.size, end) : end;
     if (clampedEnd <= start) return new Uint8Array(0);
-    const firstChunk = Math.floor(start / HTTP_CHUNK_BYTES);
-    const lastChunk = Math.floor((clampedEnd - 1) / HTTP_CHUNK_BYTES);
+    const firstChunk = Math.floor(start / this.rangeBytes);
+    const lastChunk = Math.floor((clampedEnd - 1) / this.rangeBytes);
     const parts = [];
     let total = 0;
     for (let idx = firstChunk; idx <= lastChunk; idx++) {
-      const chunkStart = idx * HTTP_CHUNK_BYTES;
-      const chunk = await this.bytesUpTo(idx, Math.min(HTTP_CHUNK_BYTES, clampedEnd - chunkStart));
+      const chunkStart = idx * this.rangeBytes;
+      const chunk = await this.bytesUpTo(idx, Math.min(this.rangeBytes, clampedEnd - chunkStart));
       const relStart = Math.max(0, start - chunkStart);
       const relEnd = Math.min(chunk.length, clampedEnd - chunkStart);
       if (relEnd > relStart) {
@@ -555,7 +562,13 @@ export class HttpRangeReader {
         total += sub.length;
       }
     }
-    if (firstChunk === lastChunk && this.size && (lastChunk + 1) * HTTP_CHUNK_BYTES < this.size) {
+    // Don't compete with the bytes needed to resume on a slower stream.
+    if (
+      this.rangesPerChunk === 1 &&
+      firstChunk === lastChunk &&
+      this.size &&
+      (lastChunk + 1) * HTTP_CHUNK_BYTES < this.size
+    ) {
       if (!this.chunks.has(lastChunk + 1) && !this.inflight.has(lastChunk + 1)) {
         void this.getChunk(lastChunk + 1, { speculative: true }).catch(() => {});
       }
@@ -975,6 +988,7 @@ export class UbuPlayer {
     return new HttpRangeReader(input.url, {
       direct: !!input.direct,
       fileSize: input.fileSize,
+      duration: this._duration,
       signal: this.abort.signal,
       maxChunks: this.bufferBudget.maxHttpChunks,
       onEvict: () => {
@@ -1078,6 +1092,7 @@ export class UbuPlayer {
         subGen: this.subGen,
         fileSize: probed.fileSize,
         peerPieceBytes: this.reader.peerPieceBytes,
+        httpRangeBytes: this.reader.rangeBytes,
         initialBytes: initialBytes ? initialBytes.buffer : null,
         duration: Number.isFinite(this._duration) ? this._duration : 0,
         audioMode: this.audioMode,
@@ -1496,6 +1511,7 @@ export class UbuPlayer {
         type: claimed ? 'activate' : 'init',
         ...(claimed ? {} : { fileSize, initialBytes: initialBytes.buffer }),
         peerPieceBytes: this.reader.peerPieceBytes,
+        httpRangeBytes: this.reader.rangeBytes,
         seekGen: this.seekGen,
         audioGen: this.audioGen,
         subGen: this.subGen,

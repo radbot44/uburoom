@@ -762,6 +762,7 @@ export function mount(host, deps) {
             const http = new HttpRangeReader(view.mediaUrl, {
               direct: !!view.directDelivery,
               fileSize: view.deliveryInfo?.fileSize,
+              duration: view.state?.duration,
               signal,
             });
             if (!serverId || !mediaId || typeof deps.downloads?.readOriginalRange !== 'function') return http;

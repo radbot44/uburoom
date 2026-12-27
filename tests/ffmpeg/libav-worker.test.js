@@ -1431,6 +1431,68 @@ function describeWasmSuite() {
         assert.ok(Math.max(...batches) < 3, `AAC refill occupied a single batch for ${Math.max(...batches)}s`);
       });
 
+      await t.test('a short HTTP range seek reuses the probe and reads the target in small blocks', async t => {
+        const range = 1024 * 1024;
+        const target = 100;
+        const reads = [];
+        let playing = false;
+        let audioStarted = false;
+        let seekAt, picture, audioStart;
+        let audioEnd = 0;
+        await new Promise((resolve, reject) => {
+          const worker = createWorkerEngine(msg => {
+            if (msg.type === 'read') {
+              reads.push({ start: msg.start, size: msg.end - msg.start });
+              if (playing && audioStarted && seekAt === undefined) {
+                // Seek with a read outstanding. Freeze the clock at the requested
+                // position so machine speed cannot change which picture is due.
+                seekAt = reads.length;
+                queueMicrotask(() => {
+                  worker.onMessage({ type: 'seek', seekGen: 2, time: target, aheadSeconds: 30 });
+                  worker.onMessage({ type: 'clockSync', mediaTime: target, paused: true });
+                });
+              }
+              const part = new Uint8Array(buf.subarray(msg.start, msg.end));
+              setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: part.buffer }));
+            } else if (msg.type === 'framePresented' && msg.seekGen === 1 && !playing) {
+              playing = true;
+              worker.onMessage({ type: 'clockSync', mediaTime: msg.mediaTime, paused: false });
+            } else if (msg.type === 'framePresented' && msg.seekGen === 2) {
+              picture ??= msg.mediaTime;
+            } else if (msg.type === 'audioPcm' && msg.samples) {
+              if (msg.seekGen === 1) audioStarted = true;
+              if (msg.seekGen === 2) {
+                audioStart ??= msg.startSample / msg.sampleRate;
+                audioEnd = msg.bufferedUntil;
+              }
+            } else if (msg.type === 'error') reject(new Error(msg.message));
+            if (picture !== undefined && audioEnd >= target + 0.15) resolve();
+          }, createMockWebCodecs());
+          t.after(() => worker.cleanup());
+          worker.onMessage({
+            type: 'init',
+            fileSize: buf.length,
+            aheadSeconds: 60,
+            canvas: {},
+            seekGen: 1,
+            httpRangeBytes: range,
+            initialBytes: new Uint8Array(buf.subarray(0, range)),
+          });
+        });
+        assert.ok(
+          reads.every(r => r.start >= range),
+          'reuse the entire 1 MiB probe',
+        );
+        assert.ok(
+          reads.every(r => r.size <= 128 * 1024),
+          'no read waits for more than 128 KiB',
+        );
+        assert.ok(Math.abs(picture - target) < 0.06, 'the first picture belongs to the seek target');
+        assert.ok(Math.abs(audioStart - target) < 0.025, 'sound starts at the seek target');
+        const bytesRead = reads.slice(seekAt).reduce((sum, r) => sum + r.size, 0);
+        assert.ok(bytesRead <= 2 * range, `read ${bytesRead} bytes for the picture and 150 ms of sound`);
+      });
+
       await t.test('a peer seek reads in verified pieces and brings audio along with the first picture', async t => {
         const piece = 256 * 1024;
         const reads = [];

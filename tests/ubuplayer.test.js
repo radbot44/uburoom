@@ -2017,6 +2017,29 @@ test('UbuPlayerAudioCore keeps 5.1 channels discrete through WSOLA stretching an
   assert.ok(Math.abs(out[5][i] / out[2][i] - 0.25) < 1e-6, 'surround keeps its level relative to the centre');
 });
 
+test('a late track switch keeps playing buffered sound when only a few new samples remain', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const core = new UbuPlayerAudioCore({ channels: 1, capacityFrames: 8192 });
+  const out = new Float32Array(1024);
+  core.reset(0, { seekGen: 1, audioGen: 1 });
+  core.push([new Float32Array(4096).fill(0.25)], 0);
+  core.playing = true;
+  core.render([out]);
+  core.switchTrack(1, 2);
+  // Only 32 samples of this batch are still ahead of the output head.
+  core.push([new Float32Array(1056).fill(0.5)], 0);
+  assert.equal(core.render([out]).underrun, false);
+  assert.ok(out.every(x => x === 0.25));
+  core.push([new Float32Array(4096).fill(0.5)], 1056);
+  assert.equal(core.render([out]).underrun, false);
+  assert.equal(out.at(-1), 0.5);
+  assert.equal(core.currentMediaSample, 3072 - core.limiterDelayFrames);
+  core.switchTrack(1, 3);
+  core.push([new Float32Array(256).fill(0.75)], 3072, true);
+  assert.equal(core.trackPending, false, 'the last batch has no successor to wait for');
+  assert.equal(core.availableFrames, 256);
+});
+
 test('a live track handoff retains queued sound until the replacement catches the running output head', async () => {
   const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const core = new UbuPlayerAudioCore({ channels: 1, capacityFrames: 4096 });
@@ -2956,6 +2979,57 @@ test('HttpRangeReader serves probes and reads from a chunk that is still downloa
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test('low-bitrate HTTP seeks fetch only the needed ranges and keep cache coverage truthful', async t => {
+  const { HttpRangeReader, HTTP_CHUNK_BYTES } = await import(
+    pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href
+  );
+  const MiB = 1024 * 1024;
+  const size = 20 * MiB + 91;
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range);
+    const start = Number(a);
+    const end = Number(b) + 1;
+    requests.push([start, end]);
+    const bytes = new Uint8Array(end - start);
+    for (let offset = start; offset < end; offset += MiB) {
+      bytes.fill(offset / MiB, offset - start, offset - start + MiB);
+    }
+    return new Response(bytes, {
+      status: 206,
+      headers: { 'content-range': `bytes ${a}-${b}/${size}`, 'content-length': String(bytes.length) },
+    });
+  });
+  const slow = new HttpRangeReader('/low', { fileSize: size, duration: 60, maxChunks: 1 });
+  assert.equal((await slow.probe()).initialBytes.length, MiB);
+  const target = await slow.read(7 * MiB, 7 * MiB + 128 * 1024);
+  assert.equal(target.length, 128 * 1024);
+  assert.equal(target[0], 7);
+  assert.deepEqual(
+    requests,
+    [
+      [0, MiB],
+      [7 * MiB, 8 * MiB],
+    ],
+    'no unused prefix or competing prefetch',
+  );
+  assert.equal(slow.hasChunk(1), false, 'one range cannot establish coverage of a whole cache chunk');
+  assert.deepEqual([...(await slow.read(7 * MiB - 2, 7 * MiB + 2))], [6, 6, 7, 7]);
+  await slow.read(4 * MiB, 6 * MiB);
+  // A streaming read may resolve just before the response closes and joins the cache.
+  await new Promise(setImmediate);
+  assert.equal(slow.hasChunk(1), true);
+  assert.equal(requests.length, 5, 'reuse the target bytes across an adjacent read');
+  assert.equal((await slow.read(20 * MiB, size)).length, 91);
+  await new Promise(setImmediate);
+  assert.equal(slow.hasChunk(5), true, 'short final chunk is complete at EOF');
+  assert.equal(slow.hasChunk(1), false, 'the byte budget still evicts the oldest range');
+
+  const large = new HttpRangeReader('/remux', { fileSize: size, duration: 2 });
+  await large.probe();
+  assert.deepEqual(requests.at(-1), [0, HTTP_CHUNK_BYTES], 'high bitrate playback retains full-size requests');
 });
 
 test('probeLocalFile keepPrepared enforces one-shot same-File promotion, TTL fallback, abort, and watch cleanup', async () => {
