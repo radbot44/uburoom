@@ -1255,6 +1255,88 @@ test('speculative ASS preparation verifies the complete native packet timeline b
   assert.equal(store.stats().burnPrepared, 1, 'cancelled preparation did not count');
 });
 
+test('countdown ASS preparation respects pressure, cancellation and browser font requirements', async t => {
+  const { prepareStream } = require('../server/media-delivery');
+  const { store, source, track } = preparedAss(t);
+  const browser = { ...track, delivery: 'ass' };
+  const data = Buffer.from('Dialogue: 0,0:00:01.00,0:00:06.00,Default,,0,0,0,,Ready\n');
+  const facts = {
+    originSeconds: 0,
+    fontAttachments: [],
+    probeStats: { slowest: 0.001 },
+    frameGridInfo: {
+      streams: [{ codec_type: 'subtitle', codec_name: 'ass', index: 2 }],
+      format: { start_time: 0, duration: 10 },
+    },
+  };
+  const gate = { active: 0, limit: 4, waiters: [] };
+  let factsRead = 0,
+    passes = 0;
+  let started;
+  const av1 = {
+    processGate: gate,
+    ffmpeg: 'fixture',
+    ffprobe: 'fixture',
+    mediaFacts: {
+      inspect: async () => {
+        factsRead++;
+        return facts;
+      },
+    },
+    logger: { info() {} },
+    input: (resolve, signal, action) => action('loopback', {}),
+    async run(binary, args, signal, timeout, limit, diagnostic, options) {
+      passes++;
+      if (started) {
+        started.resolve();
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        signal.throwIfAborted();
+      }
+      options.packetComplete(
+        Buffer.from(
+          '#tb 0: 1/1000\n#media_type 0: video\n#tb 1: 1/1000\n#media_type 1: subtitle\n#codec_id 1: ass\n' +
+            '0, 0, 0, 40, 31, 0x1234abcd\n1, 1000, 1000, 5000, 31, 0x1234abcd\n0, 9960, 9960, 40, 31, 0x1234abcd\n',
+        ),
+      );
+      options.outputComplete(data);
+      return data;
+    },
+  };
+  const provider = source().provider;
+  Object.assign(provider.pipeline, { av1, qualityOptions: [{ id: 'direct' }] });
+  provider.source = async () => ({
+    media: { ...source(), tracks: { audio: [], subtitles: [browser] }, selection: { subtitle: browser } },
+  });
+  const prepare = signal =>
+    prepareStream(provider, 'film', 'direct', false, undefined, undefined, {
+      subtitlePreload: signal,
+      authorized: async () => true,
+    });
+  const cancel = new AbortController();
+  await prepare();
+  gate.active = 3;
+  await prepare(cancel.signal);
+  assert.equal(factsRead, 0, 'ordinary playback and a busy process pool do not start a full pass');
+  gate.active = 0;
+  facts.fontAttachments.push(9);
+  await prepare(cancel.signal);
+  await store.selection?.done;
+  assert.equal(passes, 0, 'a browser track with fonts still needs its original asset bundle');
+  facts.fontAttachments.length = 0;
+  started = Promise.withResolvers();
+  await prepare(cancel.signal);
+  await started.promise;
+  cancel.abort();
+  await store.selection?.done;
+  assert.equal(store.stats().fullTracks, 0);
+  started = undefined;
+  const next = await prepare(AbortSignal.timeout(3000));
+  await store.selection?.done;
+  assert.deepEqual((await store.load(av1, next)).assets.get('data'), data);
+  assert.equal(passes, 2, 'adoption needs no additional extraction');
+  assert.equal(store.stats().fullHits, 1);
+});
+
 test('whole-track subtitle load clears failed job after slot-wait timeout so Retry succeeds once capacity frees up', async () => {
   const gate = Promise.withResolvers();
   const makeMedia = (id, block) => ({

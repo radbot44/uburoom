@@ -60,6 +60,19 @@ class BurnWindows {
     this.entries = new Set();
     this.bytes = 0;
   }
+  // Plan around the work already in flight. A pending window is only
+  // a scheduling hint. get() still checks ownership and retries a miss.
+  coverage(key) {
+    let end = key.start;
+    const pending = this.pending;
+    if (pending && !pending.controller.signal.aborted && matches(pending, key) && pending.start === key.start)
+      end = pending.end;
+    const now = performance.now();
+    for (const entry of this.entries) {
+      if (now - entry.at <= MAX_AGE && matches(entry, key) && entry.start <= key.start) end = Math.max(end, entry.end);
+    }
+    return end;
+  }
   drop(entry) {
     if (this.entries.delete(entry)) this.bytes -= entry.data.length;
   }
@@ -97,6 +110,7 @@ class BurnWindows {
       .finally(() => {
         if (this.pending === job) this.pending = undefined;
       });
+    return job;
   }
   async get(key, signal, read, valid, ahead = false) {
     const pending = this.pending;

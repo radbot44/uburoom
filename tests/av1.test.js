@@ -2542,6 +2542,163 @@ test('a fast seek with two distinct sound choices primes both copies in one vide
   }
 });
 
+test('a second viewer crossing the ASS window boundary cannot cancel the last pending sound', async t => {
+  const runs = fakeRuns(),
+    info = { ...TEXT_INFO, format: { bit_rate: 40000000, start_time: '0' } };
+  const entered = Promise.withResolvers(),
+    finish = Promise.withResolvers();
+  let calls = 0;
+  const manager = manage(
+    { transcoding: { encoder: 'nvenc' } },
+    fakeTools(info, {
+      audio: async () => {
+        if (!calls++) {
+          entered.resolve();
+          await finish.promise;
+        }
+      },
+    }),
+    runs,
+  );
+  manager.processGate = new (require('../server/transcoding-policy').ProcessGate)(6);
+  t.mock.method(require('../server/subtitle-resources'), 'burnText', async () => Buffer.alloc(0));
+  const src = { ...TEXT_SOURCE, provider: {}, audioIndex: 1 };
+  const first = manager.acquire(src, '1080p8'),
+    other = manager.acquire({ ...src }, '1080p8');
+  first.group.slowReads = true;
+  const signal = AbortSignal.timeout(4000);
+  try {
+    const a = manager.chunk(first, 0, signal);
+    await entered.promise;
+    assert.equal(first.group.run.next, 1);
+    const b = manager.chunk(other, 1, signal);
+    finish.resolve();
+    for (const chunk of await Promise.all([a, b])) assert.ok(chunk.video.length && chunk.audio.length);
+    assert.equal(runs.started.length, 2);
+  } finally {
+    finish.resolve();
+    manager.release(first);
+    manager.release(other);
+    await manager.close();
+  }
+});
+
+test('slow ASS can encode the first six seconds while the next verified window is still loading', async t => {
+  const runs = fakeRuns();
+  const info = { ...TEXT_INFO, format: { bit_rate: 40000000, start_time: '0' } };
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(info), runs);
+  const { ProcessGate } = require('../server/transcoding-policy');
+  manager.processGate = new ProcessGate(6);
+  const ready = Promise.withResolvers(),
+    release = Promise.withResolvers(),
+    reads = [];
+  const signal = AbortSignal.timeout(4000);
+  t.mock.method(
+    require('../server/subtitle-resources'),
+    'burnText',
+    async (_av1, _url, _track, _origin, start, span, lookback) => {
+      reads.push([start, span, lookback]);
+      if (start === 24) {
+        ready.resolve();
+        await release.promise;
+      }
+      return Buffer.alloc(0);
+    },
+  );
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {}, audioIndex: 1 }, '1080p8');
+  lease.group.slowReads = true;
+  try {
+    const first = manager.chunk(lease, 3, signal);
+    const picture = await first;
+    assert.ok(picture.video.length);
+    assert.equal(runs.started.length, 1);
+    assert.equal(runs.started[0][runs.started[0].indexOf('-t') + 1], '6');
+    assert.deepEqual(reads[0], [18, 6, 15]);
+    assert.equal(reads[1][0], 24);
+    assert.equal(reads[1][2], 0);
+    await ready.promise;
+    const next = manager.chunk(lease, 4, signal);
+    release.resolve();
+    assert.ok((await next).video.length);
+    assert.equal(reads.filter(r => r[0] === 24).length, 1);
+    assert.equal(runs.started.length, 2);
+    assert.equal(Number(runs.started[1][runs.started[1].indexOf('-t') + 1]), reads[1][1]);
+    assert.ok(reads[1][1] > 6);
+  } finally {
+    release.resolve();
+    manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a seek abandons speculative ASS and restores full lookback on the new range', async t => {
+  const runs = fakeRuns(),
+    info = { ...TEXT_INFO, format: { bit_rate: 40000000, start_time: '0' } };
+  const manager = manage({ transcoding: { encoder: 'qsv' } }, fakeTools(info), runs);
+  const { ProcessGate } = require('../server/transcoding-policy');
+  manager.processGate = new ProcessGate(6);
+  const reads = [];
+  let ahead;
+  t.mock.method(
+    require('../server/subtitle-resources'),
+    'burnText',
+    async (_av1, _url, _track, _origin, start, span, lookback, signal) => {
+      reads.push([start, span, lookback]);
+      if (start === 6) {
+        ahead = signal;
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      }
+      return Buffer.alloc(0);
+    },
+  );
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {}, audioIndex: 1 }, '1080p8');
+  lease.group.slowReads = true;
+  try {
+    await manager.chunk(lease, 0, AbortSignal.timeout(3000));
+    assert.equal(ahead.aborted, false);
+    await manager.chunk(lease, 7, AbortSignal.timeout(3000));
+    assert.equal(ahead.aborted, true);
+    assert.deepEqual(reads.slice(2), [[42, 6, 15]]);
+    assert.equal(runs.started.length, 2);
+    await manager.chunk(lease, 3, AbortSignal.timeout(3000));
+    assert.deepEqual(reads.slice(3), [[18, 6, 15]]);
+    await manager.chunk(lease, 4, AbortSignal.timeout(3000));
+    assert.equal(reads[4][0], 24);
+    assert.equal(reads[4][2], 0);
+    assert.ok(reads[5][0] > 24, 'contiguous playback restarts preparation');
+  } finally {
+    manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a busy converter keeps the two-chunk ASS fallback without reserving another process', async t => {
+  const runs = fakeRuns(),
+    info = { ...TEXT_INFO, format: { bit_rate: 40000000, start_time: '0' } };
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(info), runs);
+  const { ProcessGate } = require('../server/transcoding-policy');
+  manager.processGate = new ProcessGate(1);
+  const reads = [];
+  t.mock.method(
+    require('../server/subtitle-resources'),
+    'burnText',
+    async (_av1, _url, _track, _origin, start, span, lookback) => {
+      reads.push([start, span, lookback]);
+      return Buffer.alloc(0);
+    },
+  );
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {}, audioIndex: 1 }, '1080p8');
+  lease.group.slowReads = true;
+  try {
+    await manager.chunk(lease, 0, AbortSignal.timeout(3000));
+    assert.deepEqual(reads, [[0, 12, 15]]);
+    assert.equal(manager.burnWindows.pending, undefined);
+  } finally {
+    manager.release(lease);
+    await manager.close();
+  }
+});
+
 test('slow high-rate ASS reads two chunks at a time and restores lookback after a seek', async t => {
   const runs = fakeRuns();
   const info = { ...TEXT_INFO, format: { bit_rate: 12000000, start_time: '0' } };
@@ -2774,13 +2931,157 @@ test('waiting for an ASS preview counts against the foreground extraction deadli
   }
 });
 
+test('subtitle inventory combines only continuous windows of one verified revision across current leases', () => {
+  const { AssInventory } = require('../server/ass-inventory');
+  let now = 0;
+  const cache = new AssInventory(() => now);
+  const provider = {};
+  const path = 'movie?secret-access-key';
+  const key = (principal, shareKey, access = provider) => {
+    const source = {
+      start: path,
+      sourceStart: path,
+      sourceKey: 'secret-source-key',
+      fileSize: 50000,
+      principal,
+      provider: access,
+      shareKey,
+      lifecycleAbort: new AbortController(),
+      subtitleAbort: new AbortController(),
+    };
+    return {
+      source,
+      provider: access,
+      group: {},
+      path,
+      version: source.sourceKey,
+      principal,
+      origin: 0,
+      start: 30,
+      end: 42,
+      index: 3,
+    };
+  };
+  const first = key('secret-viewer', ['secret-room', 1]);
+  const other = key('viewer2', ['later', 1]);
+  const standalone = key('viewer3');
+  const packet = (pts_time, size) => ({
+    pts_time,
+    duration_time: 2,
+    size,
+    checksum: '0x12345678',
+    text: 'secret-subtitle',
+  });
+  const remember = (item, lookback, events, tag = '"secret-revision"') => {
+    const capture = cache.begin(item);
+    capture.verified = new Map([[3, events]]);
+    cache.remember(item, lookback, { file: { size: 50000, etag: tag } }, capture);
+  };
+  remember({ ...first, end: 36 }, 15, [packet(22, 15), packet(34, 20)]);
+  remember({ ...first, start: 36.001 }, 0, [packet(40, 30)]);
+  assert.equal(cache.covers(other, 15), false, 'a millisecond gap needs a demux');
+  remember({ ...first, start: 36 }, 0, [packet(36, 21), packet(36, 22), packet(40, 30)]);
+  first.source.lifecycleAbort.abort();
+  now = 60 * 60000;
+  assert.equal(cache.covers(first, 15), false);
+  assert.equal(cache.covers(other, 15), true);
+  assert.equal(cache.covers(standalone, 15), true);
+  assert.equal(cache.covers(key('viewer3', undefined, {}), 15), false, 'same URL on a different provider');
+  assert.equal(cache.covers({ ...other, start: 29 }, 15), false);
+  assert.equal(cache.covers({ ...other, index: 4 }, 15), false);
+  assert.deepEqual(
+    cache.candidate(other, 15).packets.map(p => p.size),
+    [15, 20, 21, 22, 30],
+  );
+  remember({ ...standalone, start: 36 }, 3, [packet(34, 20), packet(36, 21), packet(36, 22), packet(40, 30)]);
+  const candidate = cache.candidate(other, 15);
+  assert.deepEqual(
+    candidate.packets.map(p => p.size),
+    [15, 20, 21, 22, 30],
+    'overlap does not duplicate cues',
+  );
+  assert.doesNotMatch(JSON.stringify([cache.windows, candidate.packets]), /secret-/);
+  now = 120 * 60000;
+  assert.equal(cache.covers(other, 15), false, 'using a window does not extend its lifetime');
+  assert.equal(cache.covers({ ...other, start: 36 }, 3), true);
+  remember({ ...other, end: 36 }, 15, [], '"new-revision"');
+  assert.equal(cache.covers(other, 15), false, 'never combine different ETags');
+  assert.equal(cache.covers({ ...other, start: 36 }, 3), false, 'the old revision was retired');
+  standalone.source.subtitleAbort.abort();
+  assert.equal(cache.covers({ ...standalone, end: 36 }, 15), false);
+  cache.close();
+  assert.equal(cache.covers({ ...other, end: 36 }, 15), false);
+});
+
+test('subtitle inventory confines weak validators to a short-lived room and bounds retained packet metadata', () => {
+  const { AssInventory } = require('../server/ass-inventory');
+  let now = 0;
+  const cache = new AssInventory(() => now);
+  const provider = {};
+  const source = {
+    provider,
+    sourceStart: 'file',
+    start: 'file',
+    sourceKey: 'source',
+    principal: 'viewer',
+    fileSize: 50000,
+    shareKey: ['room', 1],
+    lifecycleAbort: new AbortController(),
+  };
+  const key = {
+    source,
+    provider,
+    group: {},
+    path: source.start,
+    version: source.sourceKey,
+    principal: source.principal,
+    origin: 0,
+    start: 0,
+    end: 12,
+    index: 3,
+  };
+  const standalone = { ...key, source: { ...source, shareKey: undefined } };
+  const remember = (item, etag, events = []) => {
+    const capture = cache.begin(item);
+    capture.verified = new Map([[3, events]]);
+    cache.remember(item, 0, { file: { size: 50000, etag, modified: 'Sun, 27 Dec 2026 00:00:00 GMT' } }, capture);
+  };
+  for (const tag of [null, 'W/"v1"', 'unquoted', '"v1", "v2"', '""']) {
+    remember(standalone, tag);
+    remember(key, tag);
+    assert.equal(cache.covers(key, 0), true);
+    assert.equal(cache.covers(standalone, 0), false);
+    assert.equal(cache.covers({ ...key, source: { ...source, shareKey: ['other', 1] } }, 0), false);
+    now += 5 * 60000;
+    assert.equal(cache.covers(key, 0), false);
+  }
+  for (let i = 0; i < 270; i++) remember({ ...key, start: i, end: i + 1 }, '"stable"');
+  assert.equal(cache.windows.length, 256);
+  assert.equal(cache.covers({ ...key, end: 1 }, 0), false);
+  for (let i = 0; i < 135; i++) {
+    const events = Array.from({ length: 64 }, () => ({
+      pts_time: i,
+      duration_time: 1,
+      size: 5,
+      checksum: '0x12345678',
+    }));
+    remember({ ...key, start: i, end: i + 1 }, '"dense"', events);
+  }
+  assert.equal(
+    cache.windows.reduce((n, w) => n + w.count, 0),
+    8192,
+  );
+  assert.equal(cache.covers({ ...key, start: 134, end: 135 }, 0), true);
+  assert.equal(cache.covers({ ...key, start: 133, end: 135 }, 0), false, 'respect the indexed reader packet cap');
+});
+
 test('subtitle inventory never extends its coverage or crosses source, access or response boundaries', async () => {
   const { AssInventory, observeRange } = require('../server/ass-inventory');
   const cache = new AssInventory();
   let calls = 0,
     cancelled = 0,
     revoking;
-  const response = (tag = '"v1"') =>
+  const response = (tag = 'W/"v1"') =>
     new Response(
       new ReadableStream({
         cancel() {
@@ -2808,6 +3109,10 @@ test('subtitle inventory never extends its coverage or crosses source, access or
   };
   const source = {
     sourceStart: 'movie',
+    start: 'movie',
+    sourceKey: 'film',
+    provider,
+    principal: 'owner',
     partId: 1,
     fileSize: 50000,
     shareKey: ['room', 1],
@@ -2868,6 +3173,214 @@ test('subtitle inventory never extends its coverage or crosses source, access or
   source.lifecycleAbort.abort();
   assert.equal(await get(key), undefined);
   assert.equal(calls, 2);
+});
+
+function readLease() {
+  const source = {
+    provider: {},
+    principal: 'one',
+    start: 'movie',
+    sourceKey: 'movie-v1',
+    lifecycleAbort: new AbortController(),
+  };
+  const group = { leases: new Set([{ source }]) };
+  return { group, source };
+}
+
+const readReply = (data, first, last, headers = {}) =>
+  new Response(data, {
+    status: 206,
+    headers: {
+      'content-range': `bytes ${first}-${last}/10`,
+      'content-length': String(last - first + 1),
+      ...headers,
+    },
+  });
+
+async function readSpan(reads, source, range, reply, resume = () => assert.fail('unexpected suffix')) {
+  const chunks = await Array.fromAsync(reads.read(source, range, reply, resume, AbortSignal.timeout(3000)));
+  return Buffer.concat(chunks).toString();
+}
+
+test('a contiguous ASS window reuses the preceding picture tail only after a fresh range grant', async () => {
+  const av1 = new AV1();
+  const pool = av1.readCache;
+  const { group, source } = readLease();
+  try {
+    const previous = pool.window(group, source, 0);
+    await readSpan(previous, source, 'bytes=3-7', readReply('defgh', 3, 7));
+    previous.close(2);
+    const next = pool.window(group, source, 2);
+    const first = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from('abcd'));
+      },
+    });
+    const resume = async range => {
+      assert.equal(range, 'bytes=8-9');
+      return readReply('ij', 8, 9);
+    };
+    const text = { ...source, subtitleWindow: true };
+    assert.equal(await readSpan(next, text, 'bytes=0-', readReply(first, 0, 9), resume), 'abcdefghij');
+    assert.equal(await readSpan(next, source, 'bytes=0-', new Response('denied', { status: 403 })), 'denied');
+    assert.equal(pool.bytes, 0);
+  } finally {
+    pool.close();
+    await av1.close();
+  }
+});
+
+test('an uncacheable ASS lookahead leaves an active picture prefix usable unless the revision changed', async () => {
+  const av1 = new AV1();
+  const pool = av1.readCache;
+  try {
+    for (const mode of ['initial', 'suffix', 'changed']) {
+      const { group, source } = readLease();
+      const text = { ...source, subtitleWindow: true };
+      const version = { etag: '"v1"' };
+      const reads = pool.window(group, source, 0);
+      await readSpan(reads, text, 'bytes=0-3', readReply('abcd', 0, 3, version));
+      const ahead = reads.ahead(2);
+      const head = () => readReply('abcdefghij', 0, 9, version);
+      const resume = async range => {
+        assert.equal(range, 'bytes=4-9');
+        return readReply('efghij', 4, 9, version);
+      };
+      const picture = reads.read(source, 'bytes=0-', head(), resume, AbortSignal.timeout(3000));
+      assert.equal((await picture.next()).value.toString(), 'abcd');
+      const unverified = readReply('efghij', 4, 9, mode === 'changed' ? { etag: '"v2"' } : version);
+      unverified.headers.delete('content-length');
+      const scan =
+        mode === 'suffix'
+          ? readSpan(ahead, text, 'bytes=0-', head(), async () => unverified)
+          : readSpan(ahead, text, 'bytes=4-', unverified);
+      await assert.rejects(scan, mode === 'changed' ? /changed/ : /Unverified/);
+      assert.ok(unverified.bodyUsed);
+      if (mode === 'changed') {
+        assert.equal(pool.bytes, 0);
+        await assert.rejects(picture.next(), /changed/);
+      } else {
+        assert.equal(reads.lookup(0, 3).toString(), 'abcd');
+        assert.equal(Buffer.concat(await Array.fromAsync(picture)).toString(), 'efghij');
+      }
+      reads.close();
+    }
+  } finally {
+    pool.close();
+    await av1.close();
+  }
+});
+
+test('a foreground window can take over an in-flight ASS scan without losing prepared bytes', async () => {
+  const av1 = new AV1();
+  const pool = av1.readCache;
+  const { group, source } = readLease();
+  const text = { ...source, subtitleWindow: true };
+  const version = { etag: '"v1"', 'last-modified': 'Wed, 16 Dec 2026 10:00:00 GMT' };
+  try {
+    const first = pool.window(group, source, 0);
+    const ahead = first.ahead(2);
+    await readSpan(ahead, text, 'bytes=4-6', readReply('efg', 4, 6, version));
+    const next = pool.window(group, source, 2);
+    first.close();
+    await readSpan(ahead, text, 'bytes=7-9', readReply('hij', 7, 9, version));
+    ahead.close(true);
+    let cancelled = false;
+    const body = new ReadableStream({ cancel: () => (cancelled = true) });
+    assert.equal(await readSpan(next, source, 'bytes=4-', readReply(body, 4, 9, version)), 'efghij');
+    assert.ok(cancelled);
+    next.close(4);
+    const fresh = pool.window(group, source, 4);
+    const changed = readReply('other!', 4, 9, { ...version, 'last-modified': 'Thu, 17 Dec 2026 10:00:00 GMT' });
+    assert.equal(await readSpan(fresh, source, 'bytes=4-', changed), 'other!');
+    assert.equal(pool.bytes, 0);
+  } finally {
+    pool.close();
+    await av1.close();
+  }
+});
+
+test('read tails are bounded per lease and discarded on seek, failed preparation, release and revocation', async () => {
+  const av1 = new AV1();
+  const pool = av1.readCache;
+  const { group, source } = readLease();
+  const page = 256 * 1024;
+  try {
+    const first = pool.window(group, source, 0);
+    for (let i = 0; i < 100; i++) first.save(i * page, Buffer.from([i]));
+    const ahead = first.ahead(2);
+    ahead.save(100 * page, Buffer.from('a'));
+    first.close(2);
+    ahead.close();
+    assert.equal(pool.bytes, 24 * 1024 * 1024);
+    const next = pool.window(group, source, 2);
+    assert.equal(next.lookup(0, 1), undefined);
+    assert.equal(next.lookup(99 * page, 99 * page)[0], 99);
+    assert.equal(next.lookup(100 * page, 100 * page), undefined);
+    next.close(4);
+    const seek = pool.window(group, source, 7);
+    assert.equal(pool.bytes, 0);
+    seek.save(0, Buffer.from('b'));
+    seek.close(9);
+    const other = { ...source };
+    group.leases.add({ source: other });
+    const replacement = pool.window(group, other, 9);
+    assert.equal(pool.bytes, 0, 'a different lease with identical fields cannot inherit bytes');
+    replacement.save(0, Buffer.from('c'));
+    replacement.close(11);
+    pool.release(other);
+    assert.equal(pool.bytes, 0);
+    const last = pool.window(group, source, 11);
+    last.save(0, Buffer.from('d'));
+    last.close(13);
+    source.lifecycleAbort.abort();
+    pool.window(group, source, 13);
+    assert.equal(pool.bytes, 0);
+  } finally {
+    pool.close();
+    await av1.close();
+  }
+});
+
+test('lookahead at capacity recycles only consumed video pages older than the preroll tail', async () => {
+  const av1 = new AV1();
+  const { group, source } = readLease();
+  const page = 256 * 1024;
+  av1.maxBytes = 99 * page;
+  const reads = av1.readCache.window(group, source, 0);
+  const read = (from, last, bytes) => {
+    const range = from + '-' + last;
+    const response = new Response(bytes, {
+      status: 206,
+      headers: { 'content-range': 'bytes ' + range + '/' + 110 * page, 'content-length': String(last - from + 1) },
+    });
+    return readSpan(reads, source, 'bytes=' + range, response);
+  };
+  try {
+    reads.save(0, Buffer.from('abc'));
+    assert.equal(await read(1, 2, 'bc'), 'bc');
+    reads.save(page, Buffer.from('d'));
+    for (let i = 2; i < 99; i++) await read(i * page, i * page, 'e');
+    assert.equal(av1.retainedBytes, av1.maxBytes);
+    const ahead = reads.ahead(2);
+    ahead.save(99 * page, Buffer.from('f'));
+    ahead.save(100 * page, Buffer.from('g'));
+    assert.equal(av1.retainedBytes, av1.maxBytes);
+    assert.equal(reads.lookup(0, 2).toString(), 'abc', 'a partially consumed page stays');
+    assert.equal(reads.lookup(page, page).toString(), 'd', 'unread subtitle bytes stay');
+    assert.equal(reads.lookup(2 * page, 2 * page), undefined, 'the oldest served page made room');
+    assert.equal(reads.lookup(3 * page, 3 * page).toString(), 'e');
+    assert.equal(ahead.lookup(99 * page, 99 * page).toString(), 'f');
+    assert.equal(ahead.lookup(100 * page, 100 * page), undefined, 'the protected tail cannot be recycled');
+    ahead.close(true);
+    reads.close(2);
+    av1.readCache.trim(av1.maxBytes);
+    assert.equal(av1.retainedBytes, 0);
+    av1.readCache.window(group, source, 2).close();
+  } finally {
+    av1.readCache.close();
+    await av1.close();
+  }
 });
 
 test('audio preroll can enter a cached subtitle range after a streamed prefix', async () => {

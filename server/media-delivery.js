@@ -244,6 +244,10 @@ async function deliver(provider, id, quality, compatible, source, fallback, choi
     }
     await provider.startTranscode(media, detail, { quality, compatible, burn, audio, directHls, choices });
   }
+  // Only the countdown owns a signal that outlives this preparation.
+  // Normal viewer work starts on adoption with the new stream's grant.
+  if (!choices.sourceOnly && choices.subtitlePreload)
+    pipeline.subtitleResources?.prepareSelection?.(pipeline.av1, media, choices.authorized, choices.subtitlePreload);
   return media;
 }
 

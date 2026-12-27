@@ -1301,6 +1301,7 @@ function createWebIngest({
       await job
         .publishQueue?.('ready', { item: { ...item, serverId: job.queueServerId || serverId } })
         ?.catch(() => {});
+      void store.prepareCaptions?.(entry, info, job.verifyAuth).catch(() => {});
     } catch (error) {
       if (movedMedia) {
         store.entries.delete(job.id);

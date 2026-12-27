@@ -854,6 +854,67 @@ function uploadStoreFixture(t) {
   return { store, directory, roomId: randomUUID(), alice: { userId: randomUUID() }, bob: { userId: randomUUID() } };
 }
 
+test('a verified upload prepares a native ASS default only for its own completed entry', async t => {
+  const { SubtitleResourceManager } = require('../server/subtitle-resources');
+  const { store, roomId, alice } = uploadStoreFixture(t);
+  const subtitles = (store.pipeline.subtitleResources = new SubtitleResourceManager());
+  t.after(() => subtitles.close());
+  const bytes = Buffer.from('media');
+  const text = Buffer.from('Dialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,Hello\n');
+  const streams = [
+    { index: 1, codec_type: 'subtitle', codec_name: 'ass' },
+    { index: 3, codec_type: 'subtitle', codec_name: 'ass', disposition: { default: 1 } },
+  ];
+  store.probe = async () => ({ duration: 10, startTime: 0, knownStartTime: true, video: {}, streams });
+  const release = Promise.withResolvers();
+  const acquired = [];
+  Object.assign(store.pipeline.av1, {
+    ffmpeg: 'fixture',
+    processGate: { active: 0, limit: 6, waiters: [] },
+    async input(resolve, signal, action) {
+      const source = resolve();
+      const response = await source.provider.request(source.start, { signal });
+      acquired.push(Buffer.from(await response.arrayBuffer()));
+      return action('loopback', {});
+    },
+    async run(binary, args, signal, timeout, limit, diagnostic, options) {
+      await release.promise;
+      options.packetComplete(
+        Buffer.from(
+          '#tb 0: 1/1000\n#media_type 0: video\n#tb 1: 1/1000\n#media_type 1: subtitle\n#codec_id 1: ass\n' +
+            '0, 0, 0, 40, 31, 0x1234abcd\n1, 1000, 1000, 4000, 31, 0x1234abcd\n0, 9960, 9960, 40, 31, 0x1234abcd\n',
+        ),
+      );
+      options.outputComplete(text);
+      return text;
+    },
+  });
+  const { uploadId } = await store.start(roomId, alice, { fileName: 'sample.mkv', sizeBytes: bytes.length });
+  await store.writeChunk(roomId, uploadId, alice, 0, bytes);
+  assert.equal(subtitles.preparation, undefined);
+  await store.complete(roomId, uploadId, alice, { verifyAuth: async () => true });
+  const done = subtitles.preparation.done;
+  const provider = store.providerForRoom(roomId).root;
+  const { media } = await provider.source(uploadId, undefined, { subtitleId: 's3', subtitleMode: 'burn' });
+  const playback = {
+    ...media,
+    start: media.sourceStart,
+    burn: media.selection.subtitle,
+    shareKey: [roomId, 12],
+    lifecycleAbort: new AbortController(),
+  };
+  assert.equal(subtitles.cachedBurn(playback, 3, 0), undefined);
+  release.resolve();
+  await done;
+  assert.deepEqual(acquired, [bytes]);
+  assert.deepEqual(subtitles.cachedBurn(playback, 3, 0), text);
+  assert.equal(subtitles.cachedBurn(playback, 1, 0), undefined);
+  const other = store.providerForRoom(randomUUID()).root;
+  assert.equal(subtitles.cachedBurn({ ...playback, provider: other }, 3, 0), undefined);
+  await store.deleteEntry(store.entries.get(uploadId));
+  assert.equal(subtitles.cachedBurn(playback, 3, 0), undefined, 'no access after withdrawal');
+});
+
 test('RoomUploads reserves one copy when two viewers start the same file together', async t => {
   const { store, roomId, alice, bob } = uploadStoreFixture(t);
   const file = {

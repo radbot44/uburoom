@@ -208,6 +208,25 @@ async function fixture(t, { fallback = false } = {}) {
   };
 }
 
+test('subtitle preparation follows the adopted viewer stream and loses access on replacement', async t => {
+  const { room, watch, creator } = await fixture(t, { fallback: true });
+  const id = creator.watchViewerId;
+  const original = room.viewers.get(id).media;
+  let transaction, grant;
+  t.mock.method(watch.pipeline.subtitleResources, 'prepareSelection', (_av1, media, authorized) => {
+    grant = authorized;
+  });
+  const replacement = await watch.replaceViewer(room, creator, id, async authorized => {
+    transaction = authorized;
+    return { ...original, requestAss() {} };
+  });
+  assert.equal(replacement.status, 'applied');
+  assert.equal(await transaction(), false, 'the original transaction no longer owns the viewer');
+  assert.equal(await grant(), true);
+  await watch.replaceViewer(room, creator, id, async () => ({ ...original }));
+  assert.equal(await grant(), false, 'a later stream cannot keep this request alive');
+});
+
 test('verified natural ending broadcasts one countdown, atomically archives completion and consumes one upcoming occurrence', async t => {
   const f = await fixture(t, { fallback: true }),
     before = f.queue.current(f.id),

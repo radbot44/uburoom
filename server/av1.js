@@ -880,7 +880,7 @@ class SoundMemory {
   }
 }
 
-const { SharedTask, runOperation } = require('./operation');
+const { SharedTask, runOperation, waitFor } = require('./operation');
 
 class AV1 {
   constructor(config = {}, execute = run, logger = silentLogger, runSegments = segments) {
@@ -1098,6 +1098,7 @@ class AV1 {
     const group = lease.group;
     group.leases?.delete(lease);
     this.burnWindows.release(lease.source);
+    this.readCache.release(lease.source);
     if (group.leases?.size) group.source = group.leases.values().next().value.source;
     if (--group.refs > 0) return;
     this.groups.delete(group.key);
@@ -1351,6 +1352,7 @@ class AV1 {
         return indexed;
       }
       key.method = 'demux';
+      const began = performance.now();
       const inventory = this.assInventory.begin(key);
       const data = await SubtitleResources.burnText(
         this,
@@ -1368,6 +1370,10 @@ class AV1 {
       );
       check();
       this.assInventory.remember(key, lookback, state, inventory);
+      if (valid() && key.group.slowReads) {
+        const seconds = key.end - Math.max(0, key.start - lookback);
+        key.group.readMsPerChunk = ((performance.now() - began) * CHUNK) / seconds;
+      }
       return data;
     };
     try {
@@ -1378,6 +1384,111 @@ class AV1 {
       if (budget.aborted && !request.aborted) throw new PlaybackError('Burn-in subtitle extraction timed out.');
       throw error;
     }
+  }
+  canPipeline(replacing) {
+    return (
+      this.processGate &&
+      this.processGate.active + 1 < this.processGate.limit &&
+      !this.processGate.waiters.length &&
+      !this.queue.length &&
+      !this.conversionPolicy?.waiters?.length &&
+      (!this.burnWindows.pending || this.burnWindows.pending.source === replacing)
+    );
+  }
+  // A cold seek keeps its full lookback, but only needs one complete
+  // chunk's cues before video can start. Honor any siblings already joined.
+  planCues(run, key) {
+    const { group, source, start, origin, index } = key;
+    if (
+      !group.slowReads ||
+      !(Number(group.info?.format?.bit_rate) >= 12000000) ||
+      SubtitleResources.cachedBurn(source, index, origin, true)
+    )
+      return;
+    const first = start / CHUNK;
+    const covered = this.burnWindows.coverage(key);
+    let end;
+    if (covered > start) end = Math.ceil(covered / CHUNK);
+    else if (this.assInventory.covers(key, key.lookback)) return;
+    else if (!this.queue.length && !this.processGate?.waiters?.length) {
+      const cold =
+        !run.continuous &&
+        !run.level &&
+        !run.fullAnalysis &&
+        !origin &&
+        run.priority.urgent &&
+        run.target > first &&
+        this.canPipeline(group.seekIndex === first ? source : undefined);
+      end = first + (cold ? 1 : 2);
+    } else return;
+    for (const [k, entries] of run.pending) if (entries.size) end = Math.max(end, k + 1);
+    run.end = Math.min(run.end, end);
+    key.end = Math.min(source.duration, run.end * CHUNK);
+  }
+  // Start the next subtitle pass while the GPU works on the verified
+  // picture. Only a contiguous lease may reuse its range pages. Limit the
+  // overlap by measured extraction cost, picture time, memory and demand.
+  pipelineCues(run, current, reads) {
+    const key = current.cueKey;
+    if (
+      !reads ||
+      !key ||
+      key.origin ||
+      !this.canPipeline() ||
+      !this.cueOwner(key) ||
+      key.method === 'prepared' ||
+      run.end > run.target ||
+      key.end >= key.source.duration ||
+      run.memoryWait ||
+      !run.gate.open ||
+      run.fullAnalysis ||
+      run.level
+    )
+      return;
+    const { group, source } = key;
+    // A viewer scrubbing through an existing stream may never ask for a
+    // second chunk here. Resume read-ahead once demand moves forward.
+    if (group.seekIndex === current.start && group.lastIndex === current.start) return;
+    // A longer window is already ahead of the player. Wait for demand at
+    // its penultimate chunk before opening another speculative source read.
+    if (run.end - current.start > 2 && !(group.lastIndex >= run.end - 2)) return;
+    const rate = Number(group.info?.format?.bit_rate);
+    if (!(rate >= 12000000)) return;
+    const readMs = group.readMsPerChunk;
+    if (!(readMs > 0)) return;
+    // Keep a short first handoff. Subsequent passes may take a little
+    // longer as the previous chunks have already built playback buffer.
+    const budget = run.continuous ? Math.min(10000, 6000 + (group.pictureMsPerChunk || 0) * 2) : 5000;
+    const byTime = Math.max(1, Math.floor(budget / readMs));
+    const bySize = Math.max(1, Math.floor((100 * 1024 * 1024 * 8) / (rate * CHUNK)));
+    const count = Math.min(TEXT_BURN_CHUNKS, byTime, bySize, run.target - run.end + 1);
+    const end = Math.min(source.duration, (run.end + count) * CHUNK);
+    const next = { ...key, start: key.end, end };
+    if (this.burnWindows.coverage(next) >= end || this.assInventory.covers(next, 0)) return;
+    const ahead = reads.ahead(run.end);
+    if (!ahead) return;
+    let keep = false;
+    const job = this.burnWindows.prepare(next, signal => {
+      const gate = {
+        wait: () => {
+          signal.throwIfAborted();
+          if (!this.cueOwner(next) || this.processGate.waiters.length || this.queue.length)
+            throw new PlaybackError('Subtitle preparation interrupted.');
+        },
+      };
+      return this.input(
+        () => (this.cueOwner(next) ? { ...source, subtitleWindow: true } : undefined),
+        signal,
+        async (url, state) => {
+          await this.cues(next, url, state, signal, true);
+          keep = !state.upstreamFailed && !state.sourceChanged && this.cueOwner(next);
+        },
+        gate,
+        ahead,
+      );
+    });
+    if (job) job.done.then(() => ahead.close(keep));
+    else ahead.close();
   }
   // Prepare one more window only after the player requested the penultimate
   // chunk and the current video has progressed that far. Leave process capacity
@@ -1539,8 +1650,25 @@ class AV1 {
     }
     if (!background) {
       group.viewerDemandAt = performance.now();
+      if (index !== group.lastIndex) group.seekIndex = Math.abs(index - group.lastIndex) > 1 ? index : undefined;
       group.lastIndex = index;
       this.wakeMemoryWaiters();
+    }
+    // The last picture can arrive before its independent sound. A second
+    // viewer requesting the next window must not detach the old run and
+    // cancel that pending chunk. A distant seek still moves immediately.
+    const previous = source.burn && this.liveRun(group);
+    if (previous && !group.chunks.has(index) && index >= previous.end && index < previous.end + JOIN_URGENT) {
+      const pending = previous.pending.get(previous.end - 1)?.get(group);
+      if (pending?.users) {
+        await waitFor(
+          pending.promise.catch(() => {}),
+          signal,
+        ).catch(() => {
+          throw new PlaybackError('WebM client disconnected.');
+        });
+        if (lease.released || this.closed) throw new PlaybackError('WebM stream was replaced.');
+      }
     }
     let entry = group.chunks.get(index);
     if (entry?.controller.signal.aborted && !entry.error) {
@@ -1740,6 +1868,7 @@ class AV1 {
       members: [],
       start,
       next: start,
+      continuous: !priority.background && first.group.nextCues === start,
       // Text cues are read for a window, so a burned text run is bounded.
       end: textBurn ? this.textEnd(first.group, start, !priority.background && first.group.nextCues === start) : count,
       target: priority.urgent ? index + AHEAD : index,
@@ -1991,7 +2120,10 @@ class AV1 {
     // run, a changing upload, separate audio/video files or a fallback attempt.
     const stable =
       first.source.sourceKey && !first.source.ingest && !first.source.audioSourceStart && !run.priority.background;
-    const reads = stable && first.group.slowReads && checkingText ? this.readCache.window() : undefined;
+    const reads =
+      stable && first.group.slowReads && checkingText
+        ? this.readCache.window(first.group, first.source, start)
+        : undefined;
     try {
       return await this.inputPair(
         () => {
@@ -2044,24 +2176,13 @@ class AV1 {
             ) &&
             this.runSource(run) === first.source;
           const origin = Number(info.format?.start_time);
-          // On slow high-bitrate files, read two chunks of ASS before starting
-          // video. Never strand a sibling that joined while the probe was open.
-          if (
-            windowed &&
-            first.group.slowReads &&
-            !this.processGate?.waiters?.length &&
-            !this.queue.length &&
-            run.end > start + 2 &&
-            Number(info.format?.bit_rate) >= 12000000 &&
-            Number.isFinite(origin) &&
-            !SubtitleResources.cachedBurn(first.source, chosen.burn.index, origin, true)
-          ) {
-            let end = start + 2;
-            for (const [k, entries] of run.pending) if (entries.size) end = Math.max(end, k + 1);
-            run.end = Math.min(run.end, end);
-          }
-          const span = Math.min((run.end - start) * CHUNK, first.source.duration - start * CHUNK);
-          const cueKey = windowed ? this.cueKey(first, chosen.burn.index, origin || 0, start * CHUNK, span) : undefined;
+          const duration = Math.min((run.end - start) * CHUNK, first.source.duration - start * CHUNK);
+          const cueKey = windowed
+            ? this.cueKey(first, chosen.burn.index, origin || 0, start * CHUNK, duration)
+            : undefined;
+          if (cueKey && Number.isFinite(origin)) this.planCues(run, cueKey);
+          reads?.expect(run.end);
+          const span = cueKey ? cueKey.end - cueKey.start : duration;
           const burned = chosen.burn
             ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText, cueKey, state, run)
             : undefined;
@@ -2178,6 +2299,9 @@ class AV1 {
                 memory.opus = new OpusEncoder(this.ffmpeg, run.controller.signal, this.processGate, this.jobs);
             }
             this.begin(run, start);
+            current.pictureBegan = performance.now();
+            if (run.end - start <= 2) this.pipelineCues(run, current, reads);
+            else current.reads = reads;
             await this.segments(this.ffmpeg, args, signal, {
               onSegment: (output, n, bytes) => this.deliver(run, current, output, n, bytes),
               ended: () => !state?.upstreamFailed,
@@ -2217,7 +2341,8 @@ class AV1 {
       if (limited && error.exitFailure && !bridge?.sourceChanged) return { retryAnalysis: true };
       return { error, routes, spec: lead, sourceChanged: bridge?.sourceChanged };
     } finally {
-      reads?.close();
+      const complete = run.next >= run.end && !bridge?.upstreamFailed && !bridge?.sourceChanged;
+      reads?.close(complete && run.end * CHUNK < first.source.duration ? run.end : undefined);
       run.controller.signal.removeEventListener('abort', abort);
     }
   }
@@ -2509,13 +2634,19 @@ class AV1 {
     if (!run.pending.has(k)) this.forget(current, k);
     run.next = Math.max(run.next, k + 1);
     if (current.cueKey && k + 1 === run.end) {
-      for (const { group } of this.members(run)) group.nextCues = run.end;
+      for (const { group } of this.members(run)) {
+        group.nextCues = run.end;
+        group.pictureMsPerChunk = (performance.now() - current.pictureBegan) / (run.end - current.start);
+      }
       const span = current.cueKey.end - current.cueKey.start;
       if (span === 2 * CHUNK && Date.now() - current.spawned > span * 1000)
         this.logger.info('Conversion', 'Subtitle window took longer than its ' + span + 's of video.');
     }
     this.begin(run, k + 1);
-    if (k + 2 === run.end && !run.memoryWait && run.gate.open) this.prepareCues(run, current);
+    if (k + 2 === run.end && !run.memoryWait && run.gate.open) {
+      if (current.reads) this.pipelineCues(run, current, current.reads);
+      this.prepareCues(run, current);
+    }
   }
   // Picture and sound are kept by the process, not the request, so a request that replaced
   // a cancelled one still gets both.
@@ -2781,6 +2912,7 @@ class AV1 {
     for (const controller of this.controllers) controller.abort();
     for (const group of this.groups.values()) group.infoTask?.abort();
     this.burnWindows.close();
+    this.readCache.close();
     this.assInventory.close();
     this.groups.clear();
     this.inputs.clear();

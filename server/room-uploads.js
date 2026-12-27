@@ -293,6 +293,16 @@ class RoomUploadScope {
   prepare(id, quality, compatible = false, source, fallback, choices = {}) {
     return prepareStream(this, id, quality, compatible, source, fallback, choices);
   }
+  // Only a current, authorized source for this exact immutable upload can
+  // use preparation that predates playback. Never follow a promotion or a
+  // growing session to a different scope.
+  preparedAssSource(media) {
+    if (this.store.closed || media.provider !== this || media.ingest) return;
+    const entry = this.store.readyEntry(this.roomId, media.id);
+    if (!entry || entry.roomId !== this.roomId) return;
+    const prepared = this.store.preparedCaptions.get(entry);
+    if (prepared && prepared !== media && prepared.provider.serverId === this.serverId) return prepared;
+  }
   async source(id, _previous, choices = {}) {
     const entry = this.configured && this.store.playableEntry(this.roomId, id, { allowInUseExpired: true });
     if (!entry || entry.deleting) throw new PlaybackError(this.unavailable);
@@ -500,6 +510,8 @@ class RoomUploads {
     this.inProgress = new Map();
     /** @type {Map<string, any>} Cached room-scoped MediaProvider wrappers keyed by roomId */
     this.providers = new Map();
+    /** Only completed entries. Never persist temporary capabilities or subtitle data. @type {WeakMap<object, any>} */
+    this.preparedCaptions = new WeakMap();
     this.lastSweepAt = 0;
     this.closed = false;
     if (persistence) {
@@ -1178,6 +1190,7 @@ class RoomUploads {
       } catch {
         this.logger?.warn?.('Uploads', 'Could not update an upload queue entry after saving the file');
       }
+      void this.prepareCaptions(entry, info, verifyAuth).catch(() => {});
       return { item, limits: this.limits() };
     } catch (error) {
       if (movedDest) {
@@ -1198,9 +1211,49 @@ class RoomUploads {
     }
   }
 
+  // There is no viewer choice at publication. A unique native ASS track
+  // or an unambiguous default is worth preparing, without selecting it.
+  async prepareCaptions(entry, info, verifyAuth) {
+    const manager = this.pipeline?.subtitleResources;
+    if (!manager?.prepareBurn || !info.knownStartTime || this.closed) return;
+    const { roomId, id } = entry;
+    const live = () => !this.closed && entry.roomId === roomId && this.readyEntry(roomId, id) === entry;
+    if (!live()) return;
+    const tracks = info.streams.filter(s => s.codec_type === 'subtitle' && s.codec_name === 'ass');
+    const choices = tracks.length === 1 ? tracks : tracks.filter(s => s.disposition?.default === 1);
+    if (choices.length !== 1 || !Number.isSafeInteger(choices[0].index)) return;
+    const index = choices[0].index;
+    const burn = { id: 's' + index, index, delivery: 'burn', codec: 'ass', available: true };
+    const provider = new RoomUploadScope(this, roomId, { serverId: entry.serverId });
+    const start = `${ORIGIN}/file/${roomId}/${id}`;
+    const media = {
+      id,
+      provider,
+      principal: provider.principal,
+      start,
+      sourceStart: start,
+      sourceKey: JSON.stringify([provider.serverId, id]),
+      fileSize: entry.sizeBytes,
+      burn,
+      selection: { subtitle: burn },
+      tracks: { subtitles: [burn] },
+      lifecycleAbort: new AbortController(),
+      subtitleAbort: new AbortController(),
+    };
+    const facts = { streams: info.streams, format: { start_time: info.startTime, duration: info.duration } };
+    const authorized = async () => live() && (!verifyAuth || (await verifyAuth())) && live();
+    const job = manager.prepareBurn(this.pipeline.av1, media, index, facts, { authorized });
+    if (job) {
+      this.preparedCaptions.set(entry, media);
+      await job;
+    }
+  }
+
   /** @param {any} entry @param {{force?: boolean}} [options] */
   async deleteEntry(entry, { force = false } = {}) {
     if (!entry) return false;
+    this.preparedCaptions.get(entry)?.lifecycleAbort.abort();
+    this.preparedCaptions.delete(entry);
     if (!force && this.isInUse(entry)) {
       entry.expiredPendingDelete = true;
       return false;
@@ -1296,6 +1349,7 @@ class RoomUploads {
 
   async close() {
     this.closed = true;
+    for (const entry of this.entries.values()) this.preparedCaptions.get(entry)?.lifecycleAbort.abort();
     await Promise.allSettled([
       ...[...this.inProgress.values()].map(upload => this.abortPartial(upload)),
       this.art?.close(),

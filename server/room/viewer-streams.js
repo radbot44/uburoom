@@ -121,7 +121,7 @@ module.exports = {
           viewer.compatible,
           viewer.fallback,
           authorized,
-          { shareKey: [room.roomId, 'next', preload.countdown] },
+          { shareKey: [room.roomId, 'next', preload.countdown], subtitlePreload: work.signal },
         ).catch(async error => {
           await this.discardFailed(error);
           throw error;
@@ -661,6 +661,20 @@ module.exports = {
         if (current && current !== media) {
           SubtitleResources.transfer(current, media);
           void this.providers.stop(current);
+        }
+        if (media.requestAss && !media.unavailable) {
+          // The transaction grant names the previous stream. An export can
+          // outlive that transaction, so recheck the adopted stream itself.
+          const active = () =>
+            !this.shuttingDown &&
+            !room.closed &&
+            this.rooms.get(room.roomId) === room &&
+            room.mediaVersion === version &&
+            room.viewers.get(viewerId) === viewer &&
+            viewer.media === media;
+          const canRead = async () =>
+            active() && (await this.canView(room, actor)) && (!viewer.alive || (await viewer.alive())) && active();
+          this.pipeline?.subtitleResources?.prepareSelection?.(this.pipeline.av1, media, canRead);
         }
         return { status: 'applied' };
       });

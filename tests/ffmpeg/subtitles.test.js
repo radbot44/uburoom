@@ -227,6 +227,7 @@ test(
         'Content-Type': 'video/x-matroska',
         'Content-Length': end - start + 1,
         'Accept-Ranges': 'bytes',
+        ETag: '"' + path.basename(file) + '"',
         ...(match && !ignoreRanges ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + stat.size } : {}),
       });
       try {
@@ -357,15 +358,17 @@ test(
         };
         const streams = [3, 4].map(index => ({ index, codec_type: 'subtitle', codec_name: 'ass' }));
         const key = av1.cueKey({ source, group: { info: { streams } } }, 3, origin, 3600, 30);
-        const burn = (start, codec, lookback = 15, inventory) => {
+        const burn = (start, codec, lookback = 15, capture) => {
           delivered = 0;
           const signal = AbortSignal.timeout(20000);
+          const inventory = capture && av1.assInventory.begin(capture);
+          if (capture) assert.deepEqual(inventory.siblings, [4]);
           return av1.input(source, signal, async (url, state) => {
             const data = await SubtitleResources.burnText(av1, url, 3, origin, start, 30, lookback, signal, {
               codec,
               inventory,
             });
-            if (inventory) av1.assInventory.remember(key, lookback, state, inventory);
+            if (inventory) av1.assInventory.remember(capture, lookback, state, inventory);
             return data;
           });
         };
@@ -388,16 +391,18 @@ test(
           return original(binary, args, ...rest);
         };
         try {
-          const capture = av1.assInventory.begin(key);
-          assert.deepEqual(capture.siblings, [4]);
-          assert.equal(
-            (await burn(3600, 'ass', 15, capture)).toString(),
-            text,
-            'a single read preserves exact ASS bytes',
-          );
+          assert.equal((await burn(3600, 'ass')).toString(), text, 'a single read preserves exact ASS bytes');
           assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a sparse ASS window stays bounded');
-          // Reopen the same authorized ranges using only the real packet
-          // inventory from that run. The other track was never rendered.
+          assert.equal((await burn(100, 'ass')).length, 0, 'video alone verifies a quiet window');
+          assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a quiet window also stays bounded');
+          assert.deepEqual(await burn(7170, 'ass'), last, 'last video frame proves coverage through EOF');
+          const before = (await burn(3570, 'ass', 15, { ...key, start: 3570, end: 3600 })).toString();
+          assert.ok(before.includes(origin ? '1:01:58.00,1:02:03.00' : '0:59:58.00,1:00:03.00'));
+          const after = (await burn(3600, 'ass', 0, key)).toString();
+          assert.ok(after.includes('{\\an8}Sign'));
+          assert.match(after, /,,Dialogue\r?$/m);
+          // The seek spans two inventories. Neither alone covers both
+          // the crossing cue and the simultaneous layers after the cut.
           for (const index of [3, 4]) {
             requests = [];
             const signal = AbortSignal.timeout(5000);
@@ -405,14 +410,49 @@ test(
             assert.equal(data?.toString(), index === 3 ? text : text.replace('{\\an8}Sign', '{\\an8}字幕'));
             assert.ok(requests.length >= 2 && requests.length <= 8 && requests.some(offset => offset > 0));
           }
-          assert.equal((await burn(100, 'ass')).length, 0, 'video alone verifies a quiet window');
-          assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a quiet window also stays bounded');
-          assert.deepEqual(await burn(7170, 'ass'), last, 'last video frame proves coverage through EOF');
-          const before = (await burn(3570, 'ass')).toString();
-          assert.ok(before.includes(origin ? '1:01:58.00,1:02:03.00' : '0:59:58.00,1:00:03.00'));
-          const after = (await burn(3600, 'ass', 0)).toString();
-          assert.ok(after.includes('{\\an8}Sign'));
-          assert.match(after, /,,Dialogue\r?$/m);
+          source.lifecycleAbort.abort();
+          // The active viewer still opens every range through their own
+          // lease, even after the room that demuxed the track has gone.
+          for (const shareKey of [['later-room', 2], undefined]) {
+            const track = { id: 'alt', codec: 'ass', delivery: 'burn', available: true, index: 4 };
+            const next = {
+              ...source,
+              principal: 'another-viewer',
+              lifecycleAbort: new AbortController(),
+              subtitleAbort: new AbortController(),
+              shareKey,
+              duration: 7200,
+              selection: { subtitle: track },
+              burn: track,
+            };
+            const lease = av1.acquire(next, '720p4');
+            try {
+              const target = av1.cueKey(lease, 4, origin, 3600, 30);
+              requests = [];
+              delivered = 0;
+              const started = performance.now();
+              assert.equal(av1.assInventory.covers(target, 15), true);
+              assert.equal(requests.length, 0, 'a scheduling hint reads no bytes');
+              const signal = AbortSignal.timeout(5000);
+              const data = await av1.assInventory.lookup(target, 15, signal, () => {
+                signal.throwIfAborted();
+                assert.ok(av1.cueOwner(target));
+              });
+              assert.equal(data?.toString(), text.replace('{\\an8}Sign', '{\\an8}字幕'));
+              assert.ok(requests.length >= 2 && requests.length <= 8 && delivered > 0 && delivered < 128 * 1024);
+              t.diagnostic(
+                JSON.stringify({
+                  indexed: shareKey ? 'new room' : 'standalone',
+                  origin,
+                  ms: Math.round(performance.now() - started),
+                  ranges: requests.length,
+                  sourceBytes: delivered,
+                }),
+              );
+            } finally {
+              av1.release(lease);
+            }
+          }
           assert.deepEqual(tools, Array(5).fill('packet pass'));
         } finally {
           av1.run = original;

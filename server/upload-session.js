@@ -159,6 +159,7 @@ async function probeUploadedVideo(
     streams,
     container: String(data.format?.format_name || '').split(',')[0],
     startTime: Number(data.format?.start_time) || 0,
+    knownStartTime: data.format?.start_time != null && Number.isFinite(Number(data.format.start_time)),
     chapters: (Array.isArray(data.chapters) ? data.chapters : [])
       .map((chapter, index) => {
         const start = seconds(chapter.start_time),

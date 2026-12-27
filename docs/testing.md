@@ -4,6 +4,29 @@
 
 ---
 
+### Overlapping ASS reads and conversion, December 27, 2026
+
+**B, isolated Windows runs with FFmpeg 9.0.2.** Compared with `e3b6542` on an RTX 4090 and Arc A380, using 34 matched pairs. Generated 30 fps material with embedded ASS was converted to 1080p AV1 and Opus. For the paced tests, the simulated provider added 45 ms per request and paced 256 KiB transfers at a nominal 200 Mbps. Times exclude source and encoder probes, previous playback and preparation. Play and cold seek are means of two runs per build and device. Other rows are single pairs.
+
+| Server time in seconds | NVENC before | NVENC after | QSV before | QSV after |
+| --- | ---: | ---: | ---: | ---: |
+| Play from the beginning | 6.31 | 4.98 | 7.26 | 5.50 |
+| Seek to 18 seconds | 11.45 | 10.30 | 12.16 | 10.38 |
+| Cold seek to 30 seconds | 11.23 | 9.86 | 12.23 | 10.32 |
+| Same interval in a new room, strong ETag | 11.40 | 4.55 | 12.22 | 4.33 |
+| Prepared native ASS export | 11.69 | 4.07 | 12.19 | 4.03 |
+| Prepared during countdown | 11.68 | 3.97 | 12.12 | 3.94 |
+| First 30 seconds | 22.05 | 15.58 | 26.52 | 16.95 |
+| Five jumps | 50.30 | 44.31 | 56.07 | 47.45 |
+| Two minutes of 4K HDR10 | 77.02 | 61.55 | 96.52 | 70.70 |
+| Ten minutes of 1080p SDR | 202.93 | 149.71 | 218.53 | 154.19 |
+
+The first six rows measure time to the first complete six-second audio and video chunk. The remaining rows measure total conversion time. The five requests were at 0, 72, 24, 102 and 48 seconds. Waiting for forward demand after a jump reduced those reads from 651 MB on each device to 562 MB on NVENC and 572 MB on QSV. Over two minutes, both GPUs started eight video processes instead of ten and read about 641 MB instead of 802 MB. Over ten minutes, video starts fell from 50 to 21 on each GPU.
+
+All sequential runs on the updated build stayed ahead of playback once the first chunk was available. The smallest modeled buffer on the two-minute run fell from 3.78 to 1.78 seconds on NVENC and 2.38 to 1.80 seconds on QSV. Range caching reached the shared 160 MiB cap. NVENC delivered the first cold seek chunk sooner but took 13.13 seconds for both chunks, up from 12.35. The single uncapped NVENC run also took 6.13 seconds for 30 seconds of video, up from 5.29.
+
+The 656 chunks used hardware encoding with no fallback. Comparing each updated burn with the active source dialogue produced 964 matching event checks. Two-hour MKV fixtures exercised crossing cues, simultaneous layers and fresh authorized reads on a new lease with zero and 120-second origins. Provider export and countdown timings used fixtures. Live provider timing and human visual acceptance remain open.
+
 ### Verified ASS startup, December 27, 2026
 
 **B, isolated Windows runs with FFmpeg 9.0.2.** The comparison with `2749da1` covered 28 pairs across an RTX 4090 and an Arc A380. A generated 42-second 4K HEVC HDR10 clip at 30 fps was converted to 1080p AV1 with Opus and embedded ASS. The provider added 45 ms per request and paced 256 KiB reads at a nominal 200 Mbps. Timing starts after source and encoder probes and excludes any earlier request. The table gives seconds to the first complete six-second audio and video chunk. Play and cold seek are means of two runs per build and device. Each other row is one run.

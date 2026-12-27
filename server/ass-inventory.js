@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { indexedAss } = require('./ass-index');
 const { rangeInfo } = require('./conversion-reads');
 const { read } = require('./subtitle-resources');
@@ -7,8 +8,21 @@ const { read } = require('./subtitle-resources');
 // A Cue table is a seek hint, not proof of coverage. Keep only bounded
 // framecrc metadata, never credentials, subtitle text or a source lease.
 // Every hit needs new authorized range responses from the current provider.
-const MAX_WINDOWS = 16;
-const TTL = 5 * 60000;
+const MAX_WINDOWS = 256;
+const MAX_ROOM_WINDOWS = 16;
+const MAX_PACKETS = 8192;
+const REVISION_TTL = 2 * 60 * 60000;
+const ROOM_TTL = 5 * 60000;
+
+// Paths, validators and even provider-specific source keys may contain
+// credentials. Keep none of them in the inventory.
+function digest(fields) {
+  return createHash('sha256').update(JSON.stringify(fields)).digest('base64url');
+}
+
+function revision(file) {
+  return digest([file.size, file.etag, file.modified]);
+}
 
 function sameFile(a, b) {
   return a && b && a.size === b.size && a.etag === b.etag && a.modified === b.modified;
@@ -20,35 +34,108 @@ function observeRange(state, range, response) {
   else state.file = file;
 }
 
-function scope(key) {
-  const { source, provider, path, version, origin, principal } = key;
-  if (
-    !provider ||
-    !version ||
-    !path ||
-    principal == null ||
-    !source.shareKey ||
-    !Number.isSafeInteger(source.fileSize) ||
-    source.fileSize <= 0 ||
-    source.sourceStart !== path ||
-    !source.lifecycleAbort ||
-    source.lifecycleAbort.signal.aborted ||
-    source.subtitleAbort?.signal.aborted ||
-    source.ingest ||
-    source.audioSourceStart
-  )
-    return;
-  return JSON.stringify([version, path, principal, source.shareKey, source.partId, source.fileSize, origin]);
+function validWindow(key, lookback) {
+  return (
+    Number.isFinite(lookback) &&
+    lookback >= 0 &&
+    lookback <= 60 &&
+    Number.isFinite(key.start) &&
+    key.start >= 0 &&
+    Number.isFinite(key.end) &&
+    key.end > key.start &&
+    key.end - key.start <= 120
+  );
+}
+
+// Copy only verified framecrc fields. In particular, never retain the
+// capture object, an input URL, subtitle text or a reference to its owner.
+function packetsFor(capture, index) {
+  const packets = new Map();
+  let count = 0;
+  for (const stream of [index, ...capture.siblings]) {
+    const records = capture.verified.get(stream);
+    if (!Array.isArray(records) || records.length > 64) continue;
+    const track = [];
+    for (const { pts_time, duration_time, size, checksum } of records) {
+      if (
+        !Number.isFinite(pts_time) ||
+        !Number.isFinite(duration_time) ||
+        duration_time <= 0 ||
+        !Number.isSafeInteger(size) ||
+        size <= 0 ||
+        size > 65536 ||
+        typeof checksum !== 'string' ||
+        !/^0x[\da-f]{8}$/i.test(checksum)
+      )
+        break;
+      track.push({ pts_time, duration_time, size, checksum });
+    }
+    if (track.length !== records.length) continue;
+    count += track.length;
+    packets.set(stream, track);
+  }
+  return { packets, count };
 }
 
 class AssInventory {
-  constructor() {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.providers = new WeakMap();
+    this.nextProvider = 1;
     this.windows = [];
   }
 
+  scope(key) {
+    if (!key?.source) return;
+    const { source, provider, path, version, origin, principal } = key;
+    if (
+      this.closed ||
+      !provider ||
+      source.provider !== provider ||
+      typeof version !== 'string' ||
+      !version ||
+      source.sourceKey !== version ||
+      typeof path !== 'string' ||
+      !path ||
+      source.start !== path ||
+      source.sourceStart !== path ||
+      !principal ||
+      source.principal !== principal ||
+      (provider.principal != null && provider.principal !== principal) ||
+      !Number.isFinite(origin) ||
+      !Number.isSafeInteger(key.index) ||
+      key.index < 0 ||
+      !Number.isSafeInteger(source.fileSize) ||
+      source.fileSize <= 0 ||
+      !source.lifecycleAbort ||
+      source.lifecycleAbort.signal.aborted ||
+      source.subtitleAbort?.signal.aborted ||
+      source.ingest ||
+      source.audioSourceStart
+    )
+      return;
+    // A provider is an access scope. Two independent providers may use
+    // identical URLs and ETags. Never join their inventories.
+    if (!this.providers.has(provider)) this.providers.set(provider, this.nextProvider++);
+    const file = digest([this.providers.get(provider), version, path, source.partId, source.fileSize, origin]);
+    return { file, id: digest([file, principal, source.shareKey]) };
+  }
+
+  trim() {
+    const now = this.now();
+    let packets = 0,
+      scoped = 0;
+    this.windows = this.windows.filter(item => {
+      if (item.expires <= now || (item.room && ++scoped > MAX_ROOM_WINDOWS)) return false;
+      packets += item.count;
+      return packets <= MAX_PACKETS;
+    });
+    if (this.windows.length > MAX_WINDOWS) this.windows.length = MAX_WINDOWS;
+  }
+
   begin(key) {
-    const id = scope(key);
-    if (!id) return;
+    const scope = this.scope(key);
+    if (!scope) return;
     const siblings = (key.group.info?.streams || [])
       .filter(
         s =>
@@ -60,50 +147,118 @@ class AssInventory {
       )
       .slice(0, 3)
       .map(s => s.index);
-    return { id, siblings };
+    return { id: scope.id, index: key.index, start: key.start, end: key.end, siblings };
   }
 
   remember(key, lookback, state, capture) {
+    const scope = this.scope(key);
     if (
+      !scope ||
+      !validWindow(key, lookback) ||
       !capture?.verified?.size ||
       state?.unverified ||
       state?.upstreamFailed ||
       state?.sourceChanged ||
       state?.file?.size !== key.source.fileSize ||
-      scope(key) !== capture.id
+      scope.id !== capture.id ||
+      key.index !== capture.index ||
+      key.start !== capture.start ||
+      key.end !== capture.end
     )
       return;
-    this.windows.unshift({
-      id: capture.id,
-      provider: new WeakRef(key.provider),
-      file: state.file,
-      packets: capture.verified,
-      start: Math.max(0, key.start - lookback),
-      end: key.end,
-      at: performance.now(),
+    // Size, Last-Modified and weak ETags cannot establish a revision across
+    // viewers. Keep the original short room scope for those responses.
+    const strong = /^"[\x21\x23-\x7e]{1,256}"$/.test(state.file.etag);
+    const version = revision(state.file);
+    this.windows = this.windows.filter(w => w.file !== scope.file || w.version === version);
+    if (!strong && !key.source.shareKey) return;
+    const { packets, count } = packetsFor(capture, key.index);
+    if (!packets.size) return;
+    const room = strong ? undefined : scope.id;
+    const start = Math.max(0, key.start - lookback);
+    // Avoid duplicates displacing other seeks.
+    this.windows = this.windows.filter(w => {
+      if (w.file !== scope.file) return true;
+      if (w.room !== room || w.start !== start || w.end !== key.end) return true;
+      return [...w.packets.keys()].some(index => !packets.has(index));
     });
-    if (this.windows.length > MAX_WINDOWS) this.windows.pop();
+    this.windows.unshift({
+      file: scope.file,
+      version,
+      room,
+      packets,
+      count,
+      start,
+      end: key.end,
+      expires: this.now() + (strong ? REVISION_TTL : ROOM_TTL),
+    });
+    this.trim();
+  }
+
+  // Choose a continuous set of intervals. Overlapping lookbacks contribute
+  // only the portion after the previous cut. Keep every layer at the cut.
+  candidate(key, lookback) {
+    const scope = this.scope(key);
+    if (!scope || !validWindow(key, lookback)) return;
+    this.trim();
+    const candidates = this.windows.filter(
+      w => w.file === scope.file && (!w.room || w.room === scope.id) && w.packets.has(key.index),
+    );
+    const items = new Set(),
+      packets = [];
+    const us = seconds => Math.round((key.origin + seconds) * 1e6);
+    let version;
+    for (let at = Math.max(0, key.start - lookback); at < key.end;) {
+      let best;
+      for (const w of candidates) {
+        if (w.start > at || w.end <= at || (version && w.version !== version)) continue;
+        if (w.room && (items.size || w.end < key.end)) continue;
+        if (!best || w.end > best.end) best = w;
+      }
+      if (!best) return;
+      const first = us(at),
+        end = us(Math.min(best.end, key.end));
+      for (const packet of best.packets.get(key.index)) {
+        const time = Math.round(packet.pts_time * 1e6);
+        if (time >= first && time < end) packets.push(packet);
+      }
+      if (packets.length > 64) return;
+      items.add(best);
+      version = best.version;
+      at = best.end;
+    }
+    return { scope, items, version, packets };
+  }
+
+  // Scheduling hint only. The lookup still needs current grants and bytes.
+  covers(key, lookback) {
+    return !!this.candidate(key, lookback);
   }
 
   async lookup(key, lookback, request, check) {
-    const id = scope(key);
-    if (!id) return;
-    const now = performance.now();
-    const item = this.windows.find(
-      w =>
-        w.id === id &&
-        w.provider.deref() === key.provider &&
-        now - w.at < TTL &&
-        w.start <= Math.max(0, key.start - lookback) &&
-        w.end >= key.end &&
-        w.packets.has(key.index),
-    );
-    if (!item) return;
+    const candidate = this.candidate(key, lookback);
+    if (!candidate) return;
+    const { scope, items, version, packets } = candidate;
+    const { source, index, start: from, end: until } = key;
+    const { lifecycleAbort, subtitleAbort } = source;
     // Limit speculation independently, within the normal extraction deadline.
     const signal = AbortSignal.any([request, AbortSignal.timeout(2000)]);
-    const range = async (start, end) => {
+    const live = () => {
       check();
-      if (scope(key) !== id) return;
+      return (
+        !signal.aborted &&
+        key.source === source &&
+        key.index === index &&
+        key.start === from &&
+        key.end === until &&
+        source.lifecycleAbort === lifecycleAbort &&
+        source.subtitleAbort === subtitleAbort &&
+        this.scope(key)?.id === scope.id &&
+        [...items].every(w => this.windows.includes(w))
+      );
+    };
+    const range = async (start, end) => {
+      if (!live()) return;
       const Range = 'bytes=' + start + '-' + (end - 1);
       const response = await key.provider.request(key.path, {
         method: 'GET',
@@ -111,13 +266,18 @@ class AssInventory {
         signal,
         headers: { Accept: '*/*', Range },
       });
-      if (signal.aborted || scope(key) !== id || !sameFile(item.file, rangeInfo(Range, response))) {
-        await response.body?.cancel().catch(() => {});
-        return;
+      try {
+        if (!live()) return;
+        const file = rangeInfo(Range, response);
+        if (!file || revision(file) !== version) {
+          this.windows = this.windows.filter(w => w.file !== scope.file || w.version !== version);
+          return;
+        }
+        const data = await read(response, signal, end - start);
+        if (live()) return data;
+      } finally {
+        if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
       }
-      const data = await read(response, signal, end - start);
-      check();
-      if (scope(key) === id) return data;
     };
     let data;
     try {
@@ -128,21 +288,25 @@ class AssInventory {
         start: key.start,
         duration: key.end - key.start,
         lookback,
-        size: item.file.size,
+        size: key.source.fileSize,
         signal,
-        packets: item.packets.get(key.index),
+        packets,
       });
     } catch {
       // A transport failure or local timeout may still permit normal demux.
       // Never use stale bytes or swallow a revoked lease or caller abort.
       check();
     }
-    check();
-    if (data && scope(key) === id) return data;
-    this.windows = this.windows.filter(w => w !== item);
+    if (!live()) return;
+    this.windows = this.windows.filter(w => !items.has(w));
+    if (data) {
+      this.windows.unshift(...items);
+      return data;
+    }
   }
 
   close() {
+    this.closed = true;
     this.windows.length = 0;
   }
 }

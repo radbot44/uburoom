@@ -824,6 +824,24 @@ class Jellyfin {
     media.selection = Tracks.select(media.tracks, choices);
     media.sourceStart = this.path(`Videos/${itemId}/stream`, { static: true, mediaSourceId: source.Id });
     media.sourceKey = JSON.stringify([this.base.href, itemId, source.Id, source.Size, source.ETag]);
+    // Keep an embedded track embedded. The native export is an optional
+    // shortcut for this exact version and track, never a client-supplied URL.
+    const selected = media.selection.subtitle;
+    if (
+      selected?.codec === 'ass' &&
+      !selected.external &&
+      Number.isSafeInteger(selected.index) &&
+      streams.some(s => s.Type === 'Subtitle' && s.Index === selected.index && s.IsExternal !== true)
+    ) {
+      const index = selected.index;
+      const route = this.path(`Videos/${itemId}/${encodeURIComponent(source.Id)}/Subtitles/${index}/Stream.ass`, {
+        copyTimestamps: true,
+      });
+      media.requestAss = (stream, signal) => {
+        if (stream !== index) return;
+        return this.request(route, { signal, headers: { Accept: '*/*', 'Accept-Encoding': 'identity' } });
+      };
+    }
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };

@@ -3,6 +3,88 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Jellyfin } = require('../server/sources/jellyfin/provider');
 
+test('Jellyfin prepares only the selected embedded ASS from the authorized version without blocking playback', async t => {
+  const { SubtitleResourceManager } = require('../server/subtitle-resources');
+  const { ass } = require('../scripts/lib/subtitle-fixtures');
+  const id = 'a'.repeat(32);
+  const streams = [{ index: 2, codec_type: 'subtitle', codec_name: 'ass' }];
+  const metadata = { frameGridInfo: { format: { start_time: 0, duration: 60 }, streams } };
+  const store = new SubtitleResourceManager({ mediaFacts: { inspect: async () => metadata } });
+  t.after(() => store.close());
+  const pipeline = {
+    subtitleResources: store,
+    av1: {
+      ffmpeg: 'fixture',
+      processGate: { active: 0, limit: 4, waiters: [] },
+      acquire: source => ({ source }),
+      logger: { info() {} },
+    },
+    conversionPolicy: { video() {} },
+    usableOutputs: () => ['av1'],
+    qualityOptions: [{ id: 'direct' }],
+    maxTranscodeQuality: () => ({ bitrate: 4000 }),
+  };
+  const requests = [];
+  let pending, allowed;
+  const jellyfin = new Jellyfin(
+    { url: 'http://jellyfin.invalid:8096/base', apiKey: 'private-fixture', user: 'Viewer' },
+    {
+      pipeline,
+      fetcher: async (url, options) => {
+        requests.push({ url, options });
+        return pending.promise;
+      },
+    },
+  );
+  t.after(() => jellyfin.close());
+  jellyfin.one = async () => ({
+    Id: id,
+    Name: 'Film',
+    Type: 'Movie',
+    RunTimeTicks: 600000000,
+    MediaSources: ['first', 'second'].map(Id => ({
+      Id,
+      Container: 'mkv',
+      Size: 4 * 1024 ** 3,
+      MediaStreams: [
+        { Type: 'Video', Codec: 'hevc', Index: 0 },
+        { Type: 'Subtitle', Codec: 'ass', Index: 1 },
+        { Type: 'Subtitle', Codec: 'ass', Index: 2 },
+      ],
+    })),
+  });
+  for (const mode of ['malformed', 'revoked', 'partial', 'ok']) {
+    pending = Promise.withResolvers();
+    allowed = true;
+    const media = await jellyfin.prepare(id + ':second', 'direct', false, undefined, undefined, {
+      subtitleId: 's2',
+      subtitleMode: 'burn',
+      subtitlePreload: AbortSignal.timeout(3000),
+      authorized: () => allowed,
+    });
+    const done = store.selection.done;
+    await new Promise(resolve => setImmediate(resolve));
+    const source = media.av1Lease.source;
+    assert.equal(source.burn.external, false);
+    assert.equal(store.cachedBurn(source, 2, 0), undefined);
+    const { url, options } = requests.at(-1);
+    assert.equal(url.pathname, '/base/Videos/' + id + '/second/Subtitles/2/Stream.ass');
+    assert.equal(url.search, '?copyTimestamps=true');
+    assert.match(new Headers(options.headers).get('authorization'), /Token="private-fixture"/);
+    assert.equal(options.redirect, 'manual');
+    if (mode === 'revoked') allowed = false;
+    pending.resolve(
+      new Response(mode === 'malformed' ? '<html>Error</html>' : ass(), { status: mode === 'partial' ? 206 : 200 }),
+    );
+    await done;
+    assert.deepEqual(store.cachedBurn(source, 2, 0), mode === 'ok' ? ass() : undefined);
+    assert.equal(store.cachedBurn(source, 1, 0), undefined);
+    assert.equal(store.stats().activeSlots, 0);
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(store.stats().burnPrepared, 1);
+});
+
 test('Jellyfin requests stay on the configured server, carry the key only as a header and act as the configured user', async () => {
   const user = 'a'.repeat(32),
     item = 'b'.repeat(32),
