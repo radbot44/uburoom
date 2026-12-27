@@ -234,6 +234,116 @@ test('converted chunks come from one read of the source and join on one sound ti
 for (const encoder of ['qsv', 'nvenc']) {
   const name = encoder.toUpperCase();
   if (process.env['UBUROOM_TEST_' + name] !== '1') continue;
+  test(`${name} keeps tagged SDR on the GPU across a seek and multiple output sizes`, { timeout: 90000 }, async t => {
+    assert.ok(ffmpeg && ffprobe, name + ' tests need FFmpeg and FFprobe');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), `uburoom-sdr-${encoder}-`));
+    const film = path.join(directory, 'film.mkv'),
+      limits = { windowsHide: true, timeout: 15000, maxBuffer: 4 << 20 },
+      runs = [];
+    const av1 = new AV1(
+      { ffmpegPath: ffmpeg, ffprobePath: ffprobe, transcoding: { encoder, cpuFallback: false } },
+      run,
+      undefined,
+      (binary, args, ...rest) => {
+        runs.push(args);
+        return segments(binary, args, ...rest);
+      },
+    );
+    t.after(async () => {
+      await av1.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+    // Put the color description in the H.264 stream as well as the container.
+    execFileSync(
+      ffmpeg,
+      [
+        ...['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24:d=12'],
+        ...['-f', 'lavfi', '-i', `sine=frequency=${TONE}:sample_rate=${RATE}:duration=12`],
+        ...['-c:v', 'libx264', '-preset', 'ultrafast', '-threads:v', '4', '-g', '48', '-c:a', 'ac3'],
+        '-vf',
+        'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+        '-x264-params',
+        'colorprim=bt709:transfer=bt709:colormatrix=bt709',
+        film,
+      ],
+      limits,
+    );
+    // Compare decoded luma and chroma at a common thumbnail size. Area averaging keeps
+    // the comparison tolerant of different GPU resamplers and AV1 quantization.
+    const pixels = input =>
+      execFileSync(
+        ffmpeg,
+        [
+          '-v',
+          'error',
+          ...(input ? ['-i', 'pipe:0'] : ['-ss', String(CHUNK), '-i', film]),
+          ...[
+            '-an',
+            '-vf',
+            'scale=96:54:flags=area,format=yuv420p',
+            '-fps_mode',
+            'passthrough',
+            '-f',
+            'rawvideo',
+            'pipe:1',
+          ],
+        ],
+        { ...limits, input },
+      );
+    const reference = pixels();
+    assert.equal(reference.length, CHUNK * 24 * 96 * 54 * 1.5);
+    const source = { id: 'film', duration: 12, start: 'film', provider: provider(film), principal: 'fixture' };
+    const qualities = ['720p4', '1080p8', '720p2'];
+    const leases = qualities.map(quality => av1.acquire(source, quality));
+    try {
+      const chunks = await Promise.all(leases.map(lease => av1.chunk(lease, 1, AbortSignal.timeout(30000))));
+      assert.equal(runs.length, 1, 'one hardware process serves all renditions');
+      const [args] = runs;
+      assert.ok(args.includes('-hwaccel') && args.includes('av1_' + encoder));
+      assert.doesNotMatch(args[args.indexOf('-filter_complex') + 1], /hwdownload/);
+      assert.ok(
+        leases.every(lease => lease.group.decodeLevel === 0),
+        'no fallback',
+      );
+      for (const [i, { video }] of chunks.entries()) {
+        const quality = qualities[i];
+        const probe = execFileSync(
+          ffprobe,
+          [
+            '-v',
+            'error',
+            '-show_entries',
+            'stream=codec_name,width,height,color_range,color_space,color_primaries,color_transfer:frame=key_frame,pts_time',
+            ...['-of', 'json', 'pipe:0'],
+          ],
+          { ...limits, input: video },
+        );
+        const { frames, streams } = JSON.parse(probe.toString());
+        const [stream] = streams;
+        assert.equal(stream.codec_name, 'av1');
+        assert.deepEqual([stream.width, stream.height], i === 1 ? [1920, 1080] : [1280, 720], quality);
+        assert.deepEqual(
+          [stream.color_range, stream.color_space, stream.color_primaries, stream.color_transfer],
+          ['tv', 'bt709', 'bt709', 'bt709'],
+          quality,
+        );
+        assert.equal(frames.length, CHUNK * 24, quality);
+        assert.equal(frames[0].key_frame, 1, quality);
+        assert.ok(
+          frames.every((frame, n) => Math.abs(Number(frame.pts_time) - n / 24) < 0.002),
+          quality,
+        );
+        const decoded = pixels(video);
+        assert.equal(decoded.length, reference.length, quality);
+        let error = 0;
+        for (let j = 0; j < decoded.length; j++) error += Math.abs(decoded[j] - reference[j]);
+        assert.ok(error / decoded.length < 3, `${quality} decoded YUV error ${error / decoded.length}`);
+      }
+    } finally {
+      for (const lease of leases) av1.release(lease);
+    }
+  });
+
   for (const rate of ['24', '24000/1001', '30']) {
     test(`${name} shared ASS burn keeps independent six-second chunks at ${rate} fps`, { timeout: 90000 }, async t => {
       assert.ok(ffmpeg && ffprobe, name + ' tests need FFmpeg and FFprobe');

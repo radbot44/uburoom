@@ -11,6 +11,7 @@ const { createApp } = require('../server/app');
 const { CircuitBreaker, resilientFetch } = require('../server/resilience');
 const { Plex } = require('../server/sources/plex/plex');
 const { run } = require('../server/media-tools');
+const { processMemory, windowsMemory } = require('../server/process-memory');
 const { runOperation, currentSignal, SharedTask } = require('../server/operation');
 
 test('work armed by a finished operation outlives that operation and its cancellation', async () => {
@@ -292,6 +293,31 @@ test('streaming responses manage continuous bodies, idle stalls, backpressure, c
   assert.equal(headRes.status, 200);
 });
 
+test('discarding a streaming range cancels its upstream body and releases the reader', async () => {
+  for (const buffered of [false, true]) {
+    const cancelled = [];
+    const upstream = new ReadableStream({
+      start(controller) {
+        if (buffered) controller.enqueue(new Uint8Array([1]));
+      },
+      cancel(reason) {
+        cancelled.push(reason);
+      },
+    });
+    let signal;
+    const request = resilientFetch(async (url, options) => {
+      signal = options.signal;
+      return new Response(upstream, { status: 206 });
+    });
+    const response = await request('https://stream.invalid', { streaming: true });
+    const reason = new Error('Range no longer needed');
+    await response.body.cancel(reason);
+    assert.deepEqual(cancelled, [reason]);
+    assert.equal(upstream.locked, false);
+    assert.equal(signal.reason, reason);
+  }
+});
+
 test('tool runner drains stderr, bounds output and kills timed-out or over-budget processes', async () => {
   const binary = process.execPath;
   assert.equal(
@@ -347,10 +373,110 @@ test('tool runner drains stderr, bounds output and kills timed-out or over-budge
     }),
     /Invalid subtitle packets/,
   );
-  assert.ok(
-    (await require('../server/process-memory').processMemory(process.pid)) > 0,
-    'native process inspection reports actual memory',
+  assert.ok((await processMemory(process.pid)) > 0, 'native process inspection reports actual memory');
+});
+
+function memoryWorker() {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  return Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    unref() {},
+    kill() {
+      this.killed = true;
+    },
+  });
+}
+
+test('Windows memory checks reuse a worker, isolate missing PIDs and retire the idle worker', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const workers = [];
+  const memory = windowsMemory(
+    () => {
+      const child = memoryWorker();
+      workers.push(child);
+      return child;
+    },
+    () => assert.fail('unexpected fallback'),
   );
+  await assert.rejects(memory(-1), /Invalid process id/);
+  assert.equal(workers.length, 0);
+  const first = memory(42),
+    second = memory(43);
+  assert.equal(workers.length, 1);
+  const [child] = workers;
+  assert.equal(child.stdin.read().toString(), '1 42\n2 43\n');
+  child.stdout.write('2 8000');
+  child.stdout.write('000000\r\n1 0\r\n');
+  await assert.rejects(first, /memory unavailable/);
+  assert.equal(await second, 8000000000);
+  t.mock.timers.tick(9000);
+  const fresh = memory(43);
+  t.mock.timers.tick(1000);
+  assert.ok(!child.killed, 'the idle deadline cannot kill an active check');
+  child.stdout.write('3 1200\n');
+  assert.equal(await fresh, 1200);
+  t.mock.timers.tick(10000);
+  assert.equal(child.killed, true);
+  const next = memory(44);
+  assert.equal(workers.length, 2);
+  child.emit('close');
+  workers[1].stdout.write('4 2400\n');
+  assert.equal(await next, 2400);
+});
+
+test('a stuck memory worker gives all its checks a bounded fallback and backs off before restarting', async t => {
+  let now = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => now);
+  const workers = [],
+    attempts = [];
+  const memory = windowsMemory(
+    () => {
+      const child = memoryWorker();
+      workers.push(child);
+      return child;
+    },
+    async (pid, timeout) => {
+      attempts.push({ pid, timeout });
+      if (pid === 8) throw new Error('Unavailable');
+      return 32768;
+    },
+  );
+  const first = memory(7),
+    second = memory(8);
+  now = 3000;
+  t.mock.timers.tick(3000);
+  await assert.rejects(second, /Unavailable/);
+  assert.equal(await first, 32768);
+  assert.equal(workers[0].killed, true);
+  assert.deepEqual(attempts, [
+    { pid: 7, timeout: 2000 },
+    { pid: 8, timeout: 2000 },
+  ]);
+  assert.equal(await memory(9), 32768);
+  assert.equal(workers.length, 1);
+  now += 30000;
+  const restarted = memory(10);
+  workers[0].emit('close');
+  workers[1].emit('error', new Error('broken pipe'));
+  assert.equal(await restarted, 32768);
+  assert.equal(workers[1].killed, true);
+});
+
+test('malformed worker output cannot be treated as a memory sample', async () => {
+  const child = memoryWorker();
+  const memory = windowsMemory(
+    () => child,
+    async () => {
+      throw new Error('Unavailable');
+    },
+  );
+  const check = memory(123);
+  child.stdout.write('1 unavailable\n');
+  await assert.rejects(check, /Unavailable/);
+  assert.equal(child.killed, true);
 });
 
 test('app.close closes idle HTTPS keep-alive sockets promptly and checkpoints SQLite WAL', async t => {

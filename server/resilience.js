@@ -94,6 +94,7 @@ function resilientFetch(fetcher, { timeoutMs = 12000, idleTimeoutMs = 12000 } = 
           const idle = options.idleTimeoutMs || idleTimeoutMs;
           const reader = response.body.getReader();
           let idleTimer;
+          let cancelled = false;
           const clearIdle = () => {
             clearTimeout(idleTimer);
           };
@@ -110,6 +111,7 @@ function resilientFetch(fetcher, { timeoutMs = 12000, idleTimeoutMs = 12000 } = 
               }, idle);
               try {
                 const { done, value } = await reader.read();
+                if (cancelled) return;
                 clearIdle();
                 if (done) {
                   reader.releaseLock();
@@ -119,6 +121,7 @@ function resilientFetch(fetcher, { timeoutMs = 12000, idleTimeoutMs = 12000 } = 
                   controller.enqueue(value);
                 }
               } catch (err) {
+                if (cancelled) return;
                 clearIdle();
                 reader.releaseLock();
                 cleanupCallerAbort();
@@ -128,11 +131,13 @@ function resilientFetch(fetcher, { timeoutMs = 12000, idleTimeoutMs = 12000 } = 
               }
             },
             cancel(reason) {
+              cancelled = true;
               clearIdle();
+              const cancellation = reader.cancel(reason);
               reader.releaseLock();
               cleanupCallerAbort();
               internalAbort.abort(reason);
-              return reader.cancel(reason);
+              return cancellation;
             },
           });
           response = new Response(stream, {

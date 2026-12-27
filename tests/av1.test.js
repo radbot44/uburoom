@@ -228,6 +228,107 @@ test('NVENC decodes HDR on Vulkan first and steps down to CUDA when Vulkan fails
   }
 });
 
+const SDR709 = {
+  index: 0,
+  codec_type: 'video',
+  codec_name: 'h264',
+  width: 1920,
+  height: 1080,
+  pix_fmt: 'yuv420p',
+  color_range: 'tv',
+  color_space: 'bt709',
+  color_primaries: 'bt709',
+  color_transfer: 'bt709',
+  r_frame_rate: '60/1',
+};
+
+test('SDR frames bypass color conversion only for matching limited-range 8-bit BT.709', () => {
+  const spec = changes => outputSpec({ streams: [{ ...SDR709, ...changes }] }, '720p4');
+  for (const encoder of ['nvenc', 'qsv']) {
+    for (const changes of [
+      { color_range: 'pc' },
+      { color_range: undefined },
+      { color_space: 'smpte170m' },
+      { color_space: undefined },
+      { color_primaries: 'unknown' },
+      { color_transfer: undefined },
+      { pix_fmt: 'yuv420p10le' },
+      { side_data_list: [{ dv_profile: 8, bl_signal_compatibility_id: 2 }] },
+    ]) {
+      const routes = decodeRoutes(spec(changes), encoder);
+      assert.match(routes[0].filter, /hwdownload.*out_color_matrix=bt709/);
+      assert.ok(!routes.some(route => route?.gpuFrames));
+    }
+    assert.deepEqual(decodeRoutes(spec(), encoder, false), [undefined]);
+    assert.ok(decodeRoutes(spec({ codec_name: 'av1' }), encoder)[0].gpuFrames);
+  }
+});
+
+for (const encoder of ['nvenc', 'qsv']) {
+  test(`${encoder} keeps clean SDR frames on the GPU and retries via download on the same device`, async () => {
+    const warnings = [];
+    const runs = fakeRuns({
+      duration: 12,
+      chunk: args => {
+        if (!graph(args).includes('hwdownload'))
+          throw Object.assign(new PlaybackError('GPU frame rejected'), { exitFailure: true });
+      },
+    });
+    const info = { streams: [{ ...SDR709, width: 3840, height: 2160 }] };
+    const manager = manage({ transcoding: { encoder, cpuFallback: false } }, fakeTools(info), runs, {
+      warn: (_, message) => warnings.push(message),
+    });
+    const source = { id: '1', duration: 12, start: 'http://fixture' };
+    const leases = ['720p4', '1080p8', '720p2'].map(q => manager.acquire(source, q));
+    try {
+      const chunks = await Promise.all(leases.map(lease => manager.chunk(lease, 1, AbortSignal.timeout(3000))));
+      assert.deepEqual(
+        chunks.map(c => c.video.length),
+        [200, 201, 202],
+      );
+      assert.equal(runs.started.length, 2);
+      const [gpu, retry] = runs.started;
+      assert.ok(gpu.includes('-hwaccel'));
+      assert.ok(!gpu.includes('-pix_fmt'));
+      assert.equal(gpu.filter(arg => arg === '60/1').length, 3);
+      const scale = encoder === 'nvenc' ? /scale_cuda=1280:720/g : /vpp_qsv=w=1280:h=720/g;
+      assert.equal(graph(gpu).match(scale)?.length, 1, 'scale once for both 720p bitrates');
+      assert.doesNotMatch(graph(gpu).split(';')[0], /scale_cuda=|vpp_qsv=/, 'split before scaling the 4K input');
+      assert.match(graph(gpu), /(?:scale_cuda=1920:1080|vpp_qsv=w=1920:h=1080):format=nv12\[v1\]/);
+      assert.match(graph(gpu), /split=2\[v0\]\[v2\]/);
+      assert.equal(retry[retry.indexOf('-hwaccel') + 1], gpu[gpu.indexOf('-hwaccel') + 1]);
+      assert.match(graph(retry), /hwdownload/);
+      assert.ok(retry.includes('-pix_fmt'));
+      assert.ok(leases.every(lease => lease.group.decodeLevel === 1 && lease.group.encoder === encoder));
+      assert.match(warnings[0], /^GPU scaling failed/);
+    } finally {
+      for (const lease of leases) manager.release(lease);
+      await manager.close();
+    }
+  });
+}
+
+test('tagged SDR still downloads for text overlays and VP9', async t => {
+  const runs = fakeRuns({ duration: 6 });
+  const info = { streams: [SDR709, { index: 1, codec_type: 'subtitle', codec_name: 'ass' }] };
+  const manager = manage({ transcoding: { encoder: 'qsv' } }, fakeTools(info), runs);
+  t.mock.method(manager, 'burnInput', async () => ({ file: 'cues.ass', offset: 0 }));
+  const source = { id: 'film', duration: 6, start: 'http://fixture' };
+  const burn = manager.acquire({ ...source, burn: { id: 'sub', codec: 'ass', index: 1 } }, '720p4');
+  const vp9 = manager.acquire(source, '720p4', false, 'vp9');
+  try {
+    await manager.chunk(burn, 0, AbortSignal.timeout(3000));
+    await manager.chunk(vp9, 0, AbortSignal.timeout(3000));
+    assert.match(graph(runs.started[0]), /hwdownload.*subtitles=/);
+    assert.match(graph(runs.started[1]), /hwdownload/);
+    assert.ok(runs.started[1].includes('vp9_qsv'));
+  } finally {
+    manager.release(burn);
+    manager.release(vp9);
+    await manager.close();
+  }
+});
+
 test('quality tiers respect source bitrate/resolution; AV1 clamps Original to the highest configured quality and tonemaps PQ/HLG', async () => {
   const plex = new Plex({});
   assert.deepEqual(
@@ -1153,6 +1254,261 @@ test('NVENC splits stale track mappings and keeps the selected subtitle on each 
   }
 });
 
+test('the conversion bridge reauthorizes cached subtitle ranges and resumes at the first missing byte', async () => {
+  const { resilientFetch } = require('../server/resilience');
+  const manager = new AV1(),
+    reads = manager.readCache.window(),
+    requests = [];
+  const file = Buffer.from('0123456789abcdefghijklmnop');
+  let allowed = true;
+  const provider = {
+    request: resilientFetch(async (_, { headers }) => {
+      requests.push(headers.Range);
+      if (!allowed) return new Response(null, { status: 403 });
+      const [, start, end] = /^bytes=(\d+)-(\d*)$/.exec(headers.Range);
+      const from = Number(start),
+        last = end ? Number(end) : file.length - 1;
+      return new Response(file.subarray(from, last + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': 'bytes ' + from + '-' + last + '/' + file.length,
+          'Content-Length': String(last + 1 - from),
+          ETag: '"first"',
+        },
+      });
+    }),
+  };
+  const source = { provider, sourceKey: 'one', start: 'movie', subtitleWindow: true };
+  try {
+    await manager.input(
+      source,
+      AbortSignal.timeout(5000),
+      async (url, state) => {
+        const get = range => fetch(url, { headers: { Range: range } });
+        assert.equal(await (await get('bytes=3-9')).text(), '3456789');
+        assert.ok(manager.retainedBytes > 0);
+        source.subtitleWindow = false;
+        assert.equal(await (await get('bytes=4-15')).text(), '456789abcdef');
+        assert.deepEqual(requests, ['bytes=3-9', 'bytes=4-15', 'bytes=10-15']);
+        assert.equal(await (await get('bytes=3-6')).text(), '3456');
+        allowed = false;
+        assert.equal((await get('bytes=3-6')).status, 403, 'a cached prefix cannot hide revoked access');
+        assert.equal(requests.length, 5);
+        assert.equal(state.requests, 5);
+      },
+      { wait: async () => {} },
+      reads,
+    );
+  } finally {
+    reads.close();
+    assert.equal(manager.retainedBytes, 0);
+    await manager.close();
+  }
+});
+
+test('source reads use only spare conversion bytes and cannot cross holes, windows or file versions', async () => {
+  const manager = new AV1();
+  const page = 256 * 1024;
+  manager.maxBytes = 2 * page;
+  const a = manager.readCache.window(),
+    b = manager.readCache.window();
+  try {
+    a.save(page - 2, Buffer.from('abcdef'));
+    assert.equal(manager.retainedBytes, manager.maxBytes);
+    assert.equal(a.lookup(page - 3, page), undefined);
+    assert.equal(a.lookup(page - 2, page + 4).toString(), 'ab');
+    assert.equal(a.lookup(page, page + 4).toString(), 'cdef');
+    assert.equal(b.lookup(page, page + 4), undefined);
+    b.save(0, Buffer.from('xy'));
+    assert.equal(b.lookup(0, 1), undefined);
+    manager.pruneAll(page);
+    assert.equal(manager.retainedBytes, page);
+    manager.pruneAll(2 * page);
+    assert.equal(manager.retainedBytes, 0);
+    assert.equal(a.lookup(page, page + 4), undefined);
+    const response = (text, tag) =>
+      new Response(text, {
+        status: 206,
+        headers: { ETag: tag, 'Content-Range': 'bytes 0-2/3', 'Content-Length': '3' },
+      });
+    const source = { start: 'one', sourceKey: 'one', provider: {}, subtitleWindow: true };
+    const fetchBytes = async body => {
+      const chunks = [];
+      for await (const chunk of b.read(
+        source,
+        'bytes=0-',
+        body,
+        () => assert.fail('no suffix'),
+        AbortSignal.timeout(3000),
+      ))
+        chunks.push(chunk);
+      return Buffer.concat(chunks).toString();
+    };
+    assert.equal(await fetchBytes(response('abc', '"v1"')), 'abc');
+    assert.equal(await fetchBytes(response('xyz', '"v2"')), 'xyz');
+    assert.equal(manager.retainedBytes, 0);
+  } finally {
+    a.close();
+    b.close();
+    await manager.close();
+  }
+});
+
+test('a cached prefix cannot be joined to a changed, ignored or incomplete suffix', async () => {
+  const manager = new AV1();
+  const source = { start: 'movie', sourceKey: 'part', provider: {}, subtitleWindow: true };
+  const reply = (from, last, bytes, etag = '"v1"') =>
+    new Response(bytes, {
+      status: 206,
+      headers: {
+        ETag: etag,
+        'Content-Range': 'bytes ' + from + '-' + last + '/5',
+        'Content-Length': String(last - from + 1),
+      },
+    });
+  try {
+    for (const suffix of [reply(2, 4, 'abc', '"v2"'), new Response('abcde'), reply(2, 4, 'ab')]) {
+      const reads = manager.readCache.window();
+      const resume = async range => {
+        assert.equal(range, 'bytes=2-4');
+        return suffix;
+      };
+      const read = (range, response) =>
+        Array.fromAsync(reads.read(source, range, response, resume, AbortSignal.timeout(3000)));
+      try {
+        await read('bytes=0-1', reply(0, 1, 'ab'));
+        await assert.rejects(read('bytes=0-', reply(0, 4, 'abcde')), /changed|Incomplete/);
+      } finally {
+        reads.close();
+      }
+    }
+  } finally {
+    await manager.close();
+  }
+});
+
+test('a cached conversion stops if the active authority changes before a held write', async () => {
+  const manager = new AV1(),
+    reads = manager.readCache.window();
+  let source = {
+    sourceKey: 'key',
+    start: 'part',
+    principal: 'a',
+    subtitleWindow: true,
+    provider: {
+      request: async () =>
+        new Response('abc', { status: 206, headers: { 'Content-Range': 'bytes 0-2/3', 'Content-Length': '3' } }),
+    },
+  };
+  try {
+    await manager.input(
+      () => source,
+      AbortSignal.timeout(3000),
+      async (url, state) => {
+        const get = async () => (await fetch(url, { headers: { Range: 'bytes=0-' } })).text();
+        assert.equal(await get(), 'abc');
+        source.subtitleWindow = false;
+        await assert.rejects(get());
+        assert.equal(state.upstreamFailed, true);
+      },
+      {
+        wait: async () => {
+          if (!source.subtitleWindow) source = { ...source, principal: 'b' };
+        },
+      },
+      reads,
+    );
+  } finally {
+    reads.close();
+    await manager.close();
+  }
+});
+
+test('a costly muxed seek primes the copied sound across windows without shifting the subtitle clock', async t => {
+  const runs = fakeRuns({ copyLead: 0, duration: 60 });
+  const info = {
+    format: { bit_rate: 40000000, start_time: '0' },
+    streams: [
+      { ...TEXT_INFO.streams[0], r_frame_rate: '30/1' },
+      { index: 1, codec_type: 'audio', codec_name: 'ac3', sample_rate: '48000' },
+      TEXT_INFO.streams[3],
+    ],
+  };
+  const audio = [];
+  const manager = manage(
+    { transcoding: { encoder: 'nvenc' } },
+    fakeTools(info, { audio: args => audio.push(args) }),
+    runs,
+  );
+  t.mock.method(manager, 'burnInput', async (_source, _url, start) => ({ file: 'cues.ass', offset: start }));
+  const lease = manager.acquire({ ...TEXT_SOURCE, audioIndex: 1 }, '1080p8');
+  try {
+    await manager.sourceInfo(lease.group, lease.group.source, AbortSignal.timeout(3000));
+    lease.group.probed = { seconds: 0.1, slowest: 0.05 };
+    for (let i = 1; i <= 6; i++) await manager.chunk(lease, i, AbortSignal.timeout(3000));
+    assert.equal(runs.started.length, 2);
+    for (const [i, start] of [6, 36].entries()) {
+      const args = runs.started[i];
+      assert.equal(args[args.indexOf('-ss') + 1], String(start - 1));
+      assert.equal(args[args.indexOf('-output_ts_offset') + 1], String(start - 1));
+      assert.ok(graph(args).startsWith('[0:v:0]trim=start=1,setpts=PTS-STARTPTS,'));
+      assert.ok(graph(args).includes('setpts=PTS+' + start + '/TB,subtitles='));
+    }
+    assert.ok(audio.length >= 6 && audio.every(args => args.includes('pipe:0')));
+    assert.equal(runs.started[0][runs.started[0].lastIndexOf('-t') + 1], '32', 'copy includes the lead and tail');
+  } finally {
+    manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('audio pre-roll is selective and a late copy still reads the source for the first chunk', async () => {
+  for (const [options, seek, reread] of [
+    [{}, 5, false],
+    [{ codec: 'eac3' }, 5, false],
+    [{ late: true }, 5, true],
+    [{ fast: true }, 6, true],
+    [{ split: true }, 6, true],
+    [{ origin: '0.125' }, 6, true],
+    [{ bitrate: 8000000 }, 6, true],
+    [{ codec: 'dts' }, 6, true],
+    [{ rate: 44100 }, 6, true],
+  ]) {
+    const runs = fakeRuns({ copyLead: options.late ? -1 : 0, duration: 12 });
+    const info = {
+      format: { bit_rate: options.bitrate ?? 40000000, start_time: options.origin ?? '0' },
+      streams: [
+        { ...TEXT_INFO.streams[0], r_frame_rate: '30/1' },
+        { index: 1, codec_type: 'audio', codec_name: options.codec || 'aac', sample_rate: options.rate || 48000 },
+      ],
+    };
+    const audio = [];
+    const manager = manage(
+      { transcoding: { encoder: 'qsv' } },
+      fakeTools(info, { audio: args => audio.push(args) }),
+      runs,
+    );
+    const source = { id: 'film', start: 'picture', sourceKey: 'film', duration: 12, audioIndex: 1 };
+    if (options.split) source.audioSourceStart = 'sound';
+    const lease = manager.acquire(source, '1080p8');
+    lease.group.info = info;
+    lease.group.probed = { seconds: 0.1, slowest: options.fast ? 0.002 : 0.05 };
+    try {
+      await manager.chunk(lease, 1, AbortSignal.timeout(3000));
+      const [args] = runs.started;
+      assert.equal(args[args.indexOf('-ss') + 1], String(seek), JSON.stringify(options));
+      assert.equal(
+        audio.some(args => !args.includes('pipe:0')),
+        reread,
+        JSON.stringify(options),
+      );
+    } finally {
+      manager.release(lease);
+      await manager.close();
+    }
+  }
+});
+
 test('NVENC refuses a shared picture when the provider ignored the subtitle range', async () => {
   const runs = fakeRuns({ duration: 6 }),
     tools = fakeTools(TEXT_INFO);
@@ -1183,6 +1539,51 @@ test('NVENC refuses a shared picture when the provider ignored the subtitle rang
     assert.equal(runs.started.length, 0, 'an unverified empty window must never produce clean video');
   } finally {
     for (const lease of leases) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a shared burn retries the same chunk with the surviving lease when a cached read loses its owner', async t => {
+  const runs = fakeRuns({ duration: 6 });
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), runs);
+  const stop = new AbortController(),
+    seen = [],
+    requests = [];
+  const provider = {
+    async request(start) {
+      requests.push(start);
+      if (requests.length === 2) {
+        // The first read filled the window. Its owner leaves during reauthorization.
+        stop.abort();
+        manager.release(first);
+      }
+      return new Response(start, { status: 206, headers: { 'Content-Range': 'bytes 0-2/3', 'Content-Length': '3' } });
+    },
+  };
+  t.mock.method(manager, 'burnInput', async (_source, url) => {
+    for (let i = 0; i < 2; i++) {
+      const response = await fetch(url, { headers: { Range: 'bytes=0-' } });
+      seen.push(await response.text());
+    }
+    return { file: 'cues.ass', offset: 0 };
+  });
+  const lease = (start, quality) =>
+    manager.acquire({ ...TEXT_SOURCE, duration: 6, provider, principal: start, start }, quality);
+  const first = lease('old', '1080p8'),
+    second = lease('new', '720p4');
+  first.group.slowReads = true;
+  try {
+    const left = assert.rejects(manager.chunk(first, 0, stop.signal), /disconnected/);
+    const kept = await manager.chunk(second, 0, AbortSignal.timeout(3000));
+    await left;
+    assert.ok(kept.video.length);
+    assert.deepEqual(requests, ['old', 'old', 'new', 'new']);
+    assert.deepEqual(seen, ['old', 'new', 'new']);
+    assert.equal(runs.started.length, 1);
+    assert.match(graph(runs.started[0]), /subtitles=/);
+  } finally {
+    manager.release(first);
+    manager.release(second);
     await manager.close();
   }
 });
@@ -1749,4 +2150,160 @@ test('a shared run keeps one of the slots its qualities waited for and returns t
     await manager.close();
   }
   assert.equal(held, 0, 'no slot is returned twice');
+});
+
+test('matching pictures across audio choices share one video encode and cache buffer per quality', async () => {
+  const runs = fakeRuns({ duration: 12 });
+  const manager = manage({}, fakeTools(SHARED), runs);
+  const source = { ...TEXT_SOURCE, burn: undefined, duration: 12 };
+  const a = manager.acquire({ ...source, audioIndex: 1 }, '1080p8'),
+    b = manager.acquire({ ...source, audioIndex: 2 }, '1080p8'),
+    c = manager.acquire({ ...source, audioIndex: 2 }, '1080p12'),
+    other = manager.acquire({ ...source, audioIndex: 2, duration: 18 }, '1080p8');
+  const get = (lease, k) => manager.chunk(lease, k, AbortSignal.timeout(3000));
+  try {
+    assert.notEqual(a.group, b.group);
+    assert.notEqual(other.group.batchKey, b.group.batchKey, 'a different timeline cannot reuse the picture');
+    for (const k of [0, 1]) {
+      const [first, second, third] = await Promise.all([get(a, k), get(b, k), get(c, k)]);
+      assert.equal(first.video, second.video);
+      assert.notEqual(first.audio, second.audio);
+      assert.notEqual(second.video, third.video);
+      assert.equal(second.audio, third.audio);
+      assert.equal(await get(b, k), second);
+    }
+    assert.equal(runs.started.length, 1);
+    const [args] = runs.started;
+    assert.deepEqual(
+      args.filter((_, i) => args[i - 1] === '-map'),
+      ['[v0]', '[v1]', '0:1', '0:2'],
+    );
+    assert.equal(runs.decoders[0].length, 2);
+    assert.equal(manager.pendingBytes, 0);
+    assert.equal(manager.retainedBytes, 2 * (200 + 201 + 50 + 50));
+    manager.release(b);
+    assert.equal(manager.retainedBytes, 2 * (200 + 201 + 50 + 50), 'both buffers still have other consumers');
+    manager.release(a);
+    assert.equal(manager.retainedBytes, 2 * (201 + 50));
+    manager.release(c);
+    assert.equal(manager.retainedBytes, 0);
+  } finally {
+    for (const lease of [a, b, c, other]) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('one text picture stays reserved for the slow audio track after the first viewer leaves', async t => {
+  const runs = fakeRuns({ duration: 6 });
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), runs);
+  t.mock.method(manager, 'burnInput', async () => ({ file: 'cues.ass', offset: 0 }));
+  const slow = Promise.withResolvers(),
+    decoded = manager.decoded.bind(manager);
+  t.mock.method(manager, 'decoded', async (run, memory, k, duration) => {
+    const wait = memory === run.current.memory.get('0:2');
+    const bytes = await decoded(run, memory, k, duration);
+    if (wait) await slow.promise;
+    return bytes;
+  });
+  const a = manager.acquire({ ...TEXT_SOURCE, duration: 6, audioIndex: 1 }, '1080p8'),
+    b = manager.acquire({ ...TEXT_SOURCE, duration: 6, audioIndex: 2 }, '1080p8');
+  manager.maxBytes = manager.chunkBytes(a.group) + 256 * 1024;
+  const get = lease => manager.chunk(lease, 0, AbortSignal.timeout(3000));
+  try {
+    const ready = get(a),
+      waiting = get(b),
+      first = await ready;
+    assert.equal(runs.started.length, 1);
+    assert.equal(runs.started[0].filter(arg => arg === 'av1_nvenc').length, 1);
+    assert.equal(graph(runs.started[0]).match(/subtitles=/g)?.length, 1);
+    const held = manager.pendingBytes + manager.retainedBytes;
+    assert.ok(manager.pendingBytes > 0 && manager.pendingBytes < 256 * 1024, 'only the second audio is outstanding');
+    manager.release(a);
+    assert.equal(manager.retainedBytes, 0);
+    assert.equal(manager.pendingBytes, held - first.audio.length, 'the pending viewer retains the encoded picture');
+    slow.resolve();
+    const second = await waiting;
+    assert.equal(second.video, first.video);
+    assert.notEqual(second.audio, first.audio);
+    assert.equal(manager.pendingBytes, 0);
+    assert.equal(manager.retainedBytes, second.video.length + second.audio.length);
+  } finally {
+    slow.resolve();
+    for (const lease of [a, b]) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a missing or failed audio selection cannot take down another audio choice sharing the picture', async () => {
+  for (const audioIndex of [2, 9]) {
+    const runs = fakeRuns({ duration: 6, decoded: () => false });
+    const manager = manage(
+      {},
+      fakeTools(SHARED, {
+        audio(args) {
+          if (args.includes('0:2')) throw new PlaybackError('Audio encode failed');
+        },
+      }),
+      runs,
+    );
+    const source = { ...TEXT_SOURCE, burn: undefined, duration: 6 };
+    const bad = manager.acquire({ ...source, audioIndex }, '1080p8'),
+      good = manager.acquire({ ...source, audioIndex: 1 }, '1080p8');
+    const get = lease => manager.chunk(lease, 0, AbortSignal.timeout(3000));
+    try {
+      const [, chunk] = await Promise.all([
+        assert.rejects(get(bad), audioIndex === 2 ? /Audio encode failed/ : /selected audio track/),
+        get(good),
+      ]);
+      assert.equal(await get(good), chunk);
+      assert.ok(chunk.video.length && chunk.audio.length);
+      assert.equal(manager.pendingBytes, 0);
+      assert.equal(manager.retainedBytes, chunk.video.length + chunk.audio.length);
+      assert.equal(runs.started.length, 1);
+      assert.equal(runs.started[0].filter(arg => /^segments:/.test(arg)).length, 1);
+    } finally {
+      for (const lease of [bad, good]) manager.release(lease);
+      await manager.close();
+    }
+  }
+});
+
+test('cancelling the first audio group leaves its sibling with one reserved picture and a live encode', async () => {
+  const entered = Promise.withResolvers(),
+    finish = Promise.withResolvers();
+  const runs = fakeRuns({
+    duration: 6,
+    chunk: () => {
+      entered.resolve();
+      return finish.promise;
+    },
+  });
+  const manager = manage({}, fakeTools(SHARED), runs);
+  const source = { ...TEXT_SOURCE, shareKey: undefined, principal: 'alice', duration: 6, burn: undefined };
+  const a = manager.acquire({ ...source, audioIndex: 1 }, '720p4'),
+    b = manager.acquire({ ...source, audioIndex: 2 }, '720p4'),
+    other = manager.acquire({ ...source, sourceKey: 'replacement', audioIndex: 2 }, '720p4');
+  const cancelled = new AbortController();
+  try {
+    assert.notEqual(b.group.batchKey, other.group.batchKey, 'an unshared principal still requires the same file');
+    const left = assert.rejects(manager.chunk(a, 0, cancelled.signal), /disconnected/),
+      kept = manager.chunk(b, 0, AbortSignal.timeout(3000));
+    await entered.promise;
+    const before = manager.pendingBytes;
+    cancelled.abort();
+    manager.release(a);
+    await left;
+    assert.ok(before > manager.pendingBytes);
+    assert.equal(manager.pendingBytes, manager.chunkBytes(b.group));
+    finish.resolve();
+    const bytes = await kept;
+    assert.equal(runs.started.length, 1);
+    assert.ok(!runs.aborted[0]);
+    assert.equal(manager.retainedBytes, bytes.video.length + bytes.audio.length);
+    assert.equal(manager.pendingBytes, 0);
+  } finally {
+    finish.resolve();
+    for (const lease of [a, b, other]) manager.release(lease);
+    await manager.close();
+  }
 });

@@ -4,6 +4,23 @@
 
 ---
 
+### Local AV1 conversion, December 27, 2026
+
+**B, isolated Windows runs on an RTX 4090 and an Arc A380 with FFmpeg 9.0.2.** The comparison with `1ce815a` used 29 trials per build per device, with identical generated inputs and no software fallback. All 116 trials completed. The main comparisons below are medians of two trials after the encoder and media probes. Unrelated CPU load reached 100% during NVENC testing, so the wall times are indicative.
+
+| Measurement | RTX 4090 before → after | Arc A380 before → after |
+| --- | ---: | ---: |
+| Five qualities, 18 s of limited BT.709 H.264 at 30 fps | 6.59 → 5.64 s | 5.71 → 3.09 s |
+| Five qualities, 18 s of limited BT.709 H.264 at 60 fps | 10.68 → 7.14 s | 9.71 → 5.01 s |
+| First clean chunk after seeking, 100 Mbps | 11.49 → 6.70 s | 11.09 → 6.41 s |
+| First burned ASS chunk after seeking, 200 Mbps | 23.91 → 12.17 s | 23.54 → 12.71 s |
+
+The simulated links added 45 ms per response. Upstream reads for the final 12 s of 4K HDR dropped from about 128 to 79 MB clean and 414 to 151 MB with ASS. The burned case still took longer than real time. Matching video with two audio tracks used one picture encode. Over the 29 trials, Windows monitor launches fell from 506 to 3 on NVENC and 579 to 3 on QSV. The 18 s five-quality HDR ASS case on NVENC went from 8.20 to 9.81 s in the main run and from 12.50 to 11.13 s in six additional interleaved trials. Treat its speed change as inconclusive.
+
+All 344 captured chunks started on keyframes with the expected sound. Timing checks covered 64,080 frames. All 42 paired cue masks with clean references matched. The only sampled luma differences in 172 comparisons came from 12 GPU-scaled 720p outputs. Across 30 tagged SDR comparisons the range and BT.709 fields were preserved. Against a bicubic reference, 720p PSNR fell 0.36–3.65 dB and aggregate SSIM changed by less than 0.001. Natural HD footage and live remote providers remain unverified.
+
+The opt-in converter suite passed four tests each on NVENC and QSV, with no skips. Run `node --test --test-name-pattern=NVENC tests/ffmpeg/converter.test.js` with `UBUROOM_TEST_NVENC=1`, or replace both occurrences of `NVENC` with `QSV`.
+
 ### QSV subtitle burn-in, December 26, 2026
 
 **B, isolated Windows conversion on an Intel Arc A380, driver 32.0.101.9175, FFmpeg 9.0.2.** The benchmark compared separate burns with an isolated build of the shared embedded text path on QSV with NV12 output. Both QSV variants used D3D11VA decode, QSV scaling, libplacebo tone mapping and AV1 hardware encoding. The 30-second 4K HDR fixture and five qualities were the same as in the NVENC test below.

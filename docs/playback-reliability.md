@@ -119,6 +119,14 @@ Match output-affecting source, quality, audio, burned subtitles, color/timing, d
 
 Proxy HLS uses a bounded timestamp-anchor cache; direct HLS anchors in the browser. A slow first segment never fails a lone viewer: they keep the private output, while viewers already waiting stay on one encoder for a bounded time and then get a retryable error instead of each starting another. Local WebM output can share chunks. Release on last reference, preserve other viewers on departure/replacement and fence producer credential failure. Local WebM reserves encoded bytes against an aggregate budget, serves work near the shared position ahead of speculation, keeps a learned software fallback for that output, and kicks its pump from `timeupdate` (throttled `>= 200 ms`) plus `waiting`/`stalled` events so backgrounded muted Chromium tabs keep appending chunks when timers throttle. Client sync and readiness checks clamp slight container-vs-catalog duration shortfalls (up to `2 s`) to the decoded player duration without treating heavily truncated files as natural endings. Real cross-account behavior and hardware throughput require their own evidence.
 
+Within one conversion batch, viewers who request the same picture and different audio tracks share one video encode. Each audio choice keeps its own samples, and releasing one viewer leaves the others running. The aggregate cache counts the shared buffers once.
+
+QSV and NVENC can keep clean 8-bit H.264, HEVC and AV1 video on the GPU through AV1 encoding when the source explicitly signals limited-range BT.709 throughout. Each output size scales from the decoded frame. Other color descriptions and burned subtitles retain their existing conversion paths. A GPU scaling failure retries the previous hardware decode path.
+
+On slow sources, a foreground conversion can reuse ranges already read to inspect and extract embedded text. Each request still checks provider access. The bytes expire with the attempt, use up to 160 MiB of the shared 256 MiB budget and yield to output chunks. A seek into a high-bitrate file with suitable audio can start one second early to prime the sound decoder. The video and subtitle clocks stay at the requested position. Missing audio coverage still triggers a separate read.
+
+On Windows a single on-demand helper checks memory for active conversion processes. It exits after ten idle seconds. A failed helper falls back to individual checks within the existing deadline.
+
 ## Content fidelity and playback UX
 
 Preserve source cadence, VFR/interlacing handling, aspect ratio, anamorphic pixels, rotation and color. HDR10/HLG/Dolby Vision need distinct verified paths; HDR expansion is future scope, not implied by SDR success.
