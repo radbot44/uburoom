@@ -112,6 +112,12 @@ async function main() {
       const toolsBounds = await bounds('room-tools-btn');
       const warning = 'Room progress could not be saved. Check server storage.';
       const current = app.watch.rooms.get(id);
+      // A successful five-second checkpoint clears saveError. Leave enough time
+      // to deliver both warning snapshots before the next automatic recovery.
+      await waitFor(
+        () => !current.saving && current.checkpointAt - app.watch.clock.now() > 2500,
+        'Room checkpoint settled before simulating a storage failure',
+      );
       current.saveError = warning;
       await run('refreshState()');
       await until(hasText('.watch-toast.error', warning), 'Save warning visible');

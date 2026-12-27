@@ -30,7 +30,7 @@ async function main(name) {
       { id: 'cabin', type: 'plex', name: 'Cabin Plex', url: 'http://cabin.invalid:32400', token: 'fixture-cabin' },
     ]),
   };
-  let failNext = false;
+  let failNext;
   let failCabinSearch = false;
   let historySearchReads = 0;
   let shelfReads = 0;
@@ -199,8 +199,8 @@ async function main(name) {
     if (url.origin !== new URL(config.sources[0].url).origin) return fixture.fetch(input, options);
     // The server root names the machine; the server pins it as this provider's identity.
     if (p === '/') return new Response(JSON.stringify({ MediaContainer: { machineIdentifier: 'library-fixture' } }));
-    if (failNext && p.endsWith('/all')) {
-      failNext = false;
+    if (failNext?.(p, query)) {
+      failNext = undefined;
       return new Response('fixture failure', { status: 503 });
     }
     let data;
@@ -510,6 +510,9 @@ async function main(name) {
       libraryChoices[1][0],
       'Focused library choice survives rerender',
     );
+    // Restoring the movie grid can expose its sentinel before the explicit scroll.
+    // Fail the second movie page even if the first request comes from that observer.
+    failNext = (path, query) => path === '/library/sections/1/all' && query.get('X-Plex-Container-Start') === '48';
     await evaluate(
       context,
       'document.querySelector(".library-choices button:first-child").click();document.querySelector(".library-views [data-view=cards]").click()',
@@ -526,7 +529,6 @@ async function main(name) {
       ),
       true,
     );
-    failNext = true;
     await evaluate(context, 'document.querySelector(".library-sentinel").scrollIntoView({block:"end"})');
     await until(
       context,
@@ -897,7 +899,7 @@ async function main(name) {
     await evaluate(context, 'document.querySelector(".library-filter-chip").click()');
     await until(context, 'document.querySelector(".library-count").textContent.includes("250")', 'remove filter');
     await evaluate(context, 'document.getElementById("library-filters-toggle").click()');
-    failNext = true;
+    failNext = path => path.endsWith('/all');
     await evaluate(context, 'search.value="Temporary failure";search.dispatchEvent(new Event("input"))');
     await until(
       context,
