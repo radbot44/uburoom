@@ -122,8 +122,28 @@ class ReadWindow {
     let at = info.from;
     const last = info.last;
     let piece = this.lookup(at, last);
-    if (piece) {
-      await response.body.cancel().catch(() => {});
+    if (piece) await response.body.cancel().catch(() => {});
+    for (let joins = 0; ; joins++) {
+      if (!piece) {
+        for await (const bytes of Readable.fromWeb(response.body)) {
+          signal.throwIfAborted();
+          if (at + bytes.length > last + 1) throw new Error('Source exceeded requested range');
+          if (source.subtitleWindow) this.save(at, bytes);
+          at += bytes.length;
+          yield bytes;
+          // Audio preroll can start the picture read just before a cached
+          // subtitle interval. Stop streaming at the overlap. Limit rejoins
+          // even if memory pressure fragments the cache into many islands.
+          if (!source.subtitleWindow && joins < 2 && at <= last) {
+            piece = this.lookup(at, last);
+            if (piece) break;
+          }
+        }
+        if (!piece) {
+          if (at !== last + 1) throw new Error('Incomplete source range');
+          return;
+        }
+      }
       while (piece) {
         signal.throwIfAborted();
         yield piece;
@@ -141,15 +161,7 @@ class ReadWindow {
         throw new Error('Source range changed during conversion');
       }
     }
-    for await (const bytes of Readable.fromWeb(response.body)) {
-      signal.throwIfAborted();
-      if (at + bytes.length > last + 1) throw new Error('Source exceeded requested range');
-      if (source.subtitleWindow) this.save(at, bytes);
-      at += bytes.length;
-      yield bytes;
-    }
-    if (at !== last + 1) throw new Error('Incomplete source range');
   }
 }
 
-module.exports = { ConversionReads };
+module.exports = { ConversionReads, rangeInfo };

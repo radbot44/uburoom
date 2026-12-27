@@ -373,6 +373,114 @@ for (const encoder of ['nvenc', 'qsv']) {
   });
 }
 
+test('a short AV1 probe retries the same GPU route with normal analysis before falling back', async () => {
+  const info = { format: { start_time: '0' }, streams: [{ ...SDR709, avg_frame_rate: '60/1' }] };
+  for (const encoder of ['qsv', 'nvenc']) {
+    const runs = fakeRuns({
+      duration: 12,
+      chunk: args => {
+        if (args.includes('-probesize') && encoder === 'qsv') return false;
+        if (encoder === 'nvenc' && !graph(args).includes('hwdownload'))
+          throw Object.assign(new PlaybackError('stream discovery failed'), { exitFailure: true });
+      },
+    });
+    const manager = manage({ transcoding: { encoder, cpuFallback: false } }, fakeTools(info), runs);
+    const lease = manager.acquire({ id: 'film', duration: 12, start: 'http://fixture', sourceKey: 'v1' }, '720p4');
+    try {
+      await manager.chunk(lease, 1, AbortSignal.timeout(3000));
+      const [fast, normal, fallback] = runs.started;
+      assert.equal(fast[fast.indexOf('-analyzeduration') + 1], '1000000');
+      assert.equal(fast[fast.indexOf('-probesize') + 1], '1048576');
+      assert.ok(fast.indexOf('-probesize') < fast.indexOf('-i'));
+      assert.equal(graph(fast), graph(normal));
+      assert.equal(fast[fast.indexOf('-ss') + 1], normal[normal.indexOf('-ss') + 1]);
+      assert.ok(runs.started.slice(1).every(args => !args.includes('-probesize') && args.includes('-hwaccel')));
+      assert.equal(lease.group.decodeLevel, encoder === 'qsv' ? 0 : 1);
+      if (encoder === 'nvenc') assert.match(graph(fallback), /hwdownload/);
+      else {
+        assert.equal(runs.started.length, 2);
+        await manager.chunk(lease, 0, AbortSignal.timeout(3000));
+        assert.ok(!runs.started[2].includes('-probesize'), 'a proved full-probe requirement survives seeks');
+      }
+    } finally {
+      manager.release(lease);
+      await manager.close();
+    }
+  }
+});
+
+test('late audio from a failed probe cannot reject the replacement chunk', async () => {
+  const started = Promise.withResolvers(),
+    stale = Promise.withResolvers();
+  const runs = fakeRuns({
+    duration: 6,
+    chunk: async args => {
+      if (args.includes('-probesize')) {
+        await started.promise;
+        throw Object.assign(new PlaybackError('probe failed'), { exitFailure: true });
+      }
+      stale.reject(new PlaybackError('old audio failed'));
+      await new Promise(setImmediate);
+    },
+  });
+  const info = {
+    format: { start_time: '0' },
+    streams: [
+      { ...SDR709, avg_frame_rate: '60/1' },
+      { index: 1, codec_type: 'audio', codec_name: 'ac3', sample_rate: '48000' },
+    ],
+  };
+  const tools = fakeTools(info, {
+    audio: () => {
+      if (runs.started.length === 1) {
+        started.resolve();
+        return stale.promise;
+      }
+    },
+  });
+  const manager = manage({ transcoding: { encoder: 'qsv' } }, tools, runs);
+  const lease = manager.acquire({ id: 'film', duration: 6, start: 'http://fixture', sourceKey: 'v1' }, '720p4');
+  try {
+    const chunk = await manager.chunk(lease, 0, AbortSignal.timeout(3000));
+    assert.ok(chunk.audio.length && chunk.video.length);
+    assert.equal(runs.started.length, 2);
+  } finally {
+    manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('short analysis requires a stable, identified single input and an unambiguous clock', async t => {
+  const video = { ...SDR709, avg_frame_rate: '60/1' };
+  const burn = { id: 'sub', codec: 'ass', index: 1 };
+  const subtitle = { index: 1, codec_type: 'subtitle', codec_name: 'ass' };
+  for (const [changes, streams, expected] of [
+    [{ burn }, [video, subtitle], true],
+    [{ burn: { ...burn, external: true } }, [video, subtitle], false],
+    [{ burn: { ...burn, codec: 'pgs' } }, [video, { ...subtitle, codec_name: 'hdmv_pgs_subtitle' }], false],
+    [{ sourceKey: undefined }, [video], false],
+    [{ ingest: { live: true } }, [video], false],
+    [{ audioSourceStart: 'http://sound' }, [video], false],
+    [{}, [{ ...video, avg_frame_rate: '30/1' }], false],
+    [{}, [video, { ...video, index: 1 }], false],
+    [{}, [video, { index: 1, codec_type: 'audio' }], false],
+  ]) {
+    const runs = fakeRuns({ duration: 6 });
+    const info = { format: { start_time: '0' }, streams };
+    const manager = manage({ transcoding: { encoder: 'qsv' } }, fakeTools(info), runs);
+    t.mock.method(manager, 'burnInput', async () => ({ file: 'cues.ass', offset: 0 }));
+    const source = { id: 'film', duration: 6, start: 'http://fixture', sourceKey: 'v1', ...changes };
+    const lease = manager.acquire(source, '720p4');
+    try {
+      await manager.chunk(lease, 0, AbortSignal.timeout(3000));
+      assert.equal(runs.started[0].includes('-probesize'), expected);
+    } finally {
+      manager.release(lease);
+      await manager.close();
+    }
+  }
+});
+
 test('tagged SDR still downloads for text overlays and VP9', async t => {
   const runs = fakeRuns({ duration: 6 });
   const info = { streams: [SDR709, { index: 1, codec_type: 'subtitle', codec_name: 'ass' }] };
@@ -2434,6 +2542,76 @@ test('a fast seek with two distinct sound choices primes both copies in one vide
   }
 });
 
+test('slow high-rate ASS reads two chunks at a time and restores lookback after a seek', async t => {
+  const runs = fakeRuns();
+  const info = { ...TEXT_INFO, format: { bit_rate: 12000000, start_time: '0' } };
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(info), runs);
+  const reads = [];
+  t.mock.method(
+    require('../server/subtitle-resources'),
+    'burnText',
+    async (_manager, _url, _index, _origin, start, length, lead) => {
+      reads.push([start, length, lead]);
+      return Buffer.alloc(0);
+    },
+  );
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {}, audioIndex: 1 }, '1080p8');
+  lease.group.slowReads = true;
+  try {
+    for (const k of [1, 2, 3, 4, 7, 8]) await manager.chunk(lease, k, AbortSignal.timeout(3000));
+    assert.deepEqual(reads, [
+      [6, 12, 15],
+      [18, 12, 0],
+      [42, 12, 15],
+    ]);
+    assert.equal(runs.started.length, 3);
+  } finally {
+    manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a slow ASS window covers every chunk that joined during the probe', async t => {
+  const runs = fakeRuns();
+  const info = { ...TEXT_INFO, format: { bit_rate: 40000000, start_time: '0' } };
+  const manager = manage({ transcoding: { encoder: 'qsv' } }, fakeTools(info), runs);
+  t.mock.method(require('../server/subtitle-resources'), 'burnText', async () => Buffer.alloc(0));
+  const source = { ...TEXT_SOURCE, provider: {}, audioIndex: 1 };
+  const leases = ['1080p8', '720p4'].map(quality => manager.acquire(source, quality));
+  leases[0].group.slowReads = true;
+  try {
+    const chunks = await Promise.all(leases.map((lease, i) => manager.chunk(lease, i * 2, AbortSignal.timeout(3000))));
+    assert.ok(chunks.every(chunk => chunk.video.length));
+    assert.equal(runs.started.length, 1);
+    const [args] = runs.started;
+    assert.equal(args[args.indexOf('-t') + 1], '18');
+  } finally {
+    for (const lease of leases) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('fast, low-rate, prepared and background ASS keep the ordinary first window', async t => {
+  const resources = require('../server/subtitle-resources');
+  t.mock.method(resources, 'cachedBurn', source => (source.id === 'prepared' ? Buffer.alloc(0) : undefined));
+  t.mock.method(resources, 'burnText', async () => Buffer.alloc(0));
+  for (const id of ['fast', 'low', 'prepared', 'background']) {
+    const runs = fakeRuns();
+    const info = { ...TEXT_INFO, format: { bit_rate: id === 'low' ? 8000000 : 40000000, start_time: '0' } };
+    const manager = manage({ transcoding: { encoder: 'qsv' } }, fakeTools(info), runs);
+    const lease = manager.acquire({ ...TEXT_SOURCE, id, provider: {}, audioIndex: 1 }, '1080p8');
+    lease.group.slowReads = id !== 'fast';
+    try {
+      await manager.chunk(lease, 0, AbortSignal.timeout(3000), { background: id === 'background' });
+      const [args] = runs.started;
+      assert.equal(args[args.indexOf('-t') + 1], '30', id);
+    } finally {
+      manager.release(lease);
+      await manager.close();
+    }
+  }
+});
+
 test('only consecutive low-rate text runs grow and reuse their authorized cue window', async t => {
   const runs = fakeRuns({ duration: 120 });
   const manager = manage(
@@ -2592,6 +2770,200 @@ test('waiting for an ASS preview counts against the foreground extraction deadli
     resolve();
     await pending.done;
     manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('subtitle inventory never extends its coverage or crosses source, access or response boundaries', async () => {
+  const { AssInventory, observeRange } = require('../server/ass-inventory');
+  const cache = new AssInventory();
+  let calls = 0,
+    cancelled = 0,
+    revoking;
+  const response = (tag = '"v1"') =>
+    new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled++;
+        },
+      }),
+      {
+        status: 206,
+        headers: {
+          'content-type': 'video/x-matroska',
+          'content-range': 'bytes 0-16383/50000',
+          'content-length': '16384',
+          etag: tag,
+        },
+      },
+    );
+  const provider = {
+    request: async (path, options) => {
+      calls++;
+      assert.equal(path, 'movie');
+      assert.equal(options.headers.Range, 'bytes=0-16383');
+      revoking?.abort();
+      return response('"v2"');
+    },
+  };
+  const source = {
+    sourceStart: 'movie',
+    partId: 1,
+    fileSize: 50000,
+    shareKey: ['room', 1],
+    lifecycleAbort: new AbortController(),
+  };
+  const key = {
+    source,
+    provider,
+    group: {},
+    path: source.sourceStart,
+    version: 'film',
+    principal: 'owner',
+    origin: 0,
+    start: 30,
+    end: 42,
+    index: 3,
+  };
+  const capture = cache.begin(key);
+  capture.verified = new Map([[3, []]]);
+  const signal = AbortSignal.timeout(2000);
+  const get = (item, lookback = 15) => cache.lookup(item, lookback, signal, () => signal.throwIfAborted());
+  const state = {};
+  observeRange(state, 'bytes=0-16383', response());
+  const mixed = { ...state };
+  observeRange(mixed, 'bytes=0-16383', response('"v2"'));
+  for (const bad of [mixed, { ...state, upstreamFailed: true }, { ...state, sourceChanged: true }, {}])
+    cache.remember(key, 15, bad, capture);
+  assert.equal(await get(key), undefined);
+  cache.remember(key, 15, state, capture);
+  for (const changes of [
+    { index: 4 },
+    { origin: 1 },
+    { version: 'replacement' },
+    { principal: 'other' },
+    { provider: { ...provider } },
+    { start: 29 },
+    { end: 43 },
+    { source: { ...source, shareKey: ['room', 2] } },
+    { source: { ...source, partId: 2 } },
+    { source: { ...source, fileSize: 50001 } },
+  ]) {
+    assert.equal(await get({ ...key, ...changes }), undefined);
+  }
+  assert.equal(calls, 0);
+  // Same file identity, changed range validator. Cancel the body, demux
+  // afresh, and do not keep trying a stale index on every request.
+  assert.equal(await get(key), undefined);
+  assert.equal(await get(key), undefined);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, 1);
+  cache.remember(key, 15, state, capture);
+  revoking = new AbortController();
+  await assert.rejects(
+    cache.lookup(key, 15, revoking.signal, () => revoking.signal.throwIfAborted()),
+    { name: 'AbortError' },
+  );
+  assert.equal(cancelled, 2);
+  source.lifecycleAbort.abort();
+  assert.equal(await get(key), undefined);
+  assert.equal(calls, 2);
+});
+
+test('audio preroll can enter a cached subtitle range after a streamed prefix', async () => {
+  const av1 = new AV1(),
+    reads = av1.readCache.window();
+  const source = { start: 'movie', sourceKey: 'part', provider: {}, principal: 'owner' };
+  const reply = (body, from, last) =>
+    new Response(body, {
+      status: 206,
+      headers: {
+        'content-range': 'bytes ' + from + '-' + last + '/10',
+        'content-length': String(last - from + 1),
+        etag: '"movie"',
+      },
+    });
+  const signal = AbortSignal.timeout(2000);
+  const tails = [];
+  const resume = async range => {
+    tails.push(range);
+    return reply('ij', 8, 9);
+  };
+  try {
+    await Array.fromAsync(
+      reads.read({ ...source, subtitleWindow: true }, 'bytes=3-7', reply('defgh', 3, 7), resume, signal),
+    );
+    let cancelled = false;
+    const first = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from('abcd'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const out = await Array.fromAsync(reads.read(source, 'bytes=0-', reply(first, 0, 9), resume, signal));
+    assert.equal(Buffer.concat(out).toString(), 'abcdefghij');
+    assert.equal(cancelled, true);
+    assert.deepEqual(tails, ['bytes=8-9']);
+  } finally {
+    reads.close();
+    await av1.close();
+  }
+});
+
+test('a shared ASS sidecar reopens on the surviving lease if its first owner leaves mid-read', async () => {
+  const runs = fakeRuns({ duration: 6 });
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), runs);
+  const requests = [];
+  const burn = {
+    ...TEXT_SOURCE.burn,
+    external: true,
+    delivery: 'burn',
+    available: true,
+    resources: { data: 'sub.ass' },
+  };
+  const lease = principal =>
+    manager.acquire(
+      {
+        ...TEXT_SOURCE,
+        principal,
+        duration: 6,
+        shareKey: ['room', 1],
+        start: 'video',
+        sourceStart: 'video',
+        lifecycleAbort: new AbortController(),
+        subtitleAbort: new AbortController(),
+        selection: { subtitle: burn },
+        burn,
+        provider: {
+          async request(path, { signal }) {
+            assert.equal(path, 'sub.ass');
+            requests.push(principal);
+            if (principal === 'first') {
+              manager.release(first);
+              first.source.lifecycleAbort.abort();
+              signal.throwIfAborted();
+            }
+            return new Response('[Script Info]\\n');
+          },
+        },
+      },
+      '1080p8',
+    );
+  const first = lease('first'),
+    next = lease('second');
+  try {
+    assert.equal(first.group, next.group);
+    const signal = AbortSignal.timeout(3000);
+    const [, chunk] = await Promise.all([manager.chunk(first, 0, signal), manager.chunk(next, 0, signal)]);
+    assert.ok(chunk.video.length);
+    assert.deepEqual(requests, ['first', 'second']);
+    assert.equal(runs.started.length, 1);
+    assert.match(graph(runs.started[0]), /subtitles=/);
+  } finally {
+    manager.release(first);
+    manager.release(next);
     await manager.close();
   }
 });

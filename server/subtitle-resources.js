@@ -13,6 +13,8 @@ const { fileIndex } = require('./media-tools');
 const { StringDecoder } = require('node:string_decoder');
 
 const LIMIT = 64 * 1024 * 1024,
+  PREPARE_LIMIT = 256 * 1024 * 1024,
+  ASS_LIMIT = 4 * 1024 * 1024,
   FONTS = 16 * 1024 * 1024,
   TOTAL = 96 * 1024 * 1024,
   CUES_BUDGET = 8 * 1024 * 1024,
@@ -73,6 +75,46 @@ function buildCallerSignal(signal, media) {
     Boolean,
   );
   return signals.length === 1 ? signals[0] : signals.length > 1 ? AbortSignal.any(signals) : undefined;
+}
+
+function burnScope(media, index, origin, external = false) {
+  return {
+    index,
+    origin,
+    provider: new WeakRef(media.provider),
+    principal: media.principal,
+    start: media.sourceStart,
+    version: media.sourceKey,
+    share: JSON.stringify(media.shareKey),
+    // Providers can identify a sidecar by name even when the original
+    // video revision is unchanged. Recheck the file after a short handoff.
+    expires: external ? performance.now() + 30000 : Infinity,
+  };
+}
+
+function matchesBurn(scope, media, index, origin) {
+  return (
+    scope.index === index &&
+    scope.origin === origin &&
+    scope.provider.deref() === media.provider &&
+    scope.principal === media.principal &&
+    scope.start === media.start &&
+    scope.version === media.sourceKey &&
+    scope.share === JSON.stringify(media.shareKey)
+  );
+}
+
+// A provider-issued ASS sidecar is a complete track only after its full
+// response has been consumed. Never promote partial ranges to whole tracks.
+function completeSidecar(response, data) {
+  const length = response.headers?.get('content-length');
+  return (
+    response.status === 200 &&
+    data.length > 0 &&
+    !response.headers?.has('content-range') &&
+    !response.headers?.has('content-encoding') &&
+    (length == null || Number(length) === data.length)
+  );
 }
 
 async function read(response, signal, limit = LIMIT) {
@@ -153,7 +195,10 @@ function assEvents(consume) {
 // the same demux pass. The framecrc muxer interleaves the selected packets
 // with copied video timestamps, without decoding video or returning frames.
 // The pipes may race, so reconcile counts in either order before stopping.
-async function assPass(av1, url, index, first, start, end, from, signal) {
+async function assPass(av1, url, index, first, start, end, from, signal, inventory) {
+  const siblings = inventory?.siblings ?? [];
+  const streams = [undefined, index, ...siblings];
+  const captured = new Map();
   const balance = new Map(),
     ticks = [];
   let video = false,
@@ -178,23 +223,38 @@ async function assPass(av1, url, index, first, start, end, from, signal) {
   });
   const packets = lines(line => {
     if (line.startsWith('#')) {
-      const base = /^#tb ([01]): (\d+)\/(\d+)\s*$/.exec(line);
+      const base = /^#tb ([0-4]): (\d+)\/(\d+)\s*$/.exec(line);
       if (base) ticks[base[1]] = Number(base[2]) / Number(base[3]);
+      // Map up to three other native ASS tracks to metadata only. A
+      // later language switch still reads its own bytes from the provider.
+      const native = inventory && /^#codec_id ([1-4]): ass\s*$/.exec(line);
+      if (native && streams[native[1]] !== undefined) captured.set(streams[native[1]], []);
       if (/^#media_type 0: video\s*$/.test(line)) video = true;
       if (/^#media_type 1: subtitle\s*$/.test(line)) subtitle = true;
       if (/^#codec_id 1: ass\s*$/.test(line)) ass = true;
       return;
     }
     // stream, DTS, PTS, duration, size, checksum, optional flags and side data.
-    const fields = /^([01]),\s*(-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+),\s*0x[\da-f]{8}/i.exec(line);
+    const fields = /^([0-4]),\s*(-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+),\s*(0x[\da-f]{8})/i.exec(line);
     if (!fields || !video || !subtitle || !ass) throw unsupported;
     const [, stream, dts, pts, duration] = fields;
     const tick = ticks[stream];
     if (!(tick > 0 && tick <= 1) || !Number.isSafeInteger(Number(pts))) throw unsupported;
     const us = Math.round(Number(pts) * tick * 1000000);
     if (!Number.isSafeInteger(us)) throw unsupported;
-    if (stream === '1') {
-      if (us >= first && us < end) {
+    if (stream !== '0') {
+      const records = captured.get(streams[stream]);
+      if (records && us >= first && us < end) {
+        if (records.length === 64) captured.delete(streams[stream]);
+        else
+          records.push({
+            pts_time: us / 1000000,
+            duration_time: Number(duration) * tick,
+            size: Number(fields[5]),
+            checksum: fields[6],
+          });
+      }
+      if (stream === '1' && us >= first && us < end) {
         count(Math.round(us / 10000), 1);
         eventCount++;
       }
@@ -239,6 +299,7 @@ async function assPass(av1, url, index, first, start, end, from, signal) {
         '0:v:0',
         '-map',
         '0:' + index,
+        ...siblings.flatMap(i => ['-map', '0:' + i]),
         '-c',
         'copy',
         '-avoid_negative_ts',
@@ -273,6 +334,7 @@ async function assPass(av1, url, index, first, start, end, from, signal) {
     // A natural EOF may end just shy of catalog duration (fractional
     // frame rates and a slightly longer audio stream). Never trust preroll alone.
     if (!seen || balance.size || (!crossed && latest + 50000 < end)) return;
+    if (inventory) inventory.verified = captured;
     return eventCount ? data.subarray(0, data.lastIndexOf(10) + 1) : Buffer.alloc(0);
   } catch (error) {
     signal.throwIfAborted();
@@ -282,7 +344,7 @@ async function assPass(av1, url, index, first, start, end, from, signal) {
   }
 }
 
-async function burnText(av1, url, index, origin, start, duration, lookback, signal, { codec } = {}) {
+async function burnText(av1, url, index, origin, start, duration, lookback, signal, { codec, inventory } = {}) {
   const from = Math.max(0, start - lookback),
     end = start + duration,
     first = Math.round((origin + from) * 1000000),
@@ -291,7 +353,17 @@ async function burnText(av1, url, index, origin, start, duration, lookback, sign
     task = AbortSignal.any([signal, budget]);
   try {
     if (codec === 'ass') {
-      const data = await assPass(av1, url, index, first, Math.round((origin + start) * 1000000), last, from, task);
+      const data = await assPass(
+        av1,
+        url,
+        index,
+        first,
+        Math.round((origin + start) * 1000000),
+        last,
+        from,
+        task,
+        inventory,
+      );
       if (data) return data;
     }
     const { packets, stream } = await defaultManager.inspectWindow(
@@ -397,6 +469,7 @@ class SubtitleResourceManager {
     this.cuesBudget = new CacheBudget(CUES_BUDGET);
     this.tempDirs = new Set();
     this.mediaIds = new WeakMap();
+    this.preparationAttempts = new WeakSet();
     this.nextMediaId = 1;
     this.bytes = 0;
     this.active = 0;
@@ -405,6 +478,8 @@ class SubtitleResourceManager {
     this.counters = {
       fullHits: 0,
       fullMisses: 0,
+      burnHits: 0,
+      burnPrepared: 0,
       windowHits: 0,
       windowMisses: 0,
       cuesHits: 0,
@@ -755,15 +830,7 @@ class SubtitleResourceManager {
             liveMedia.provider &&
             liveMedia.lifecycleAbort &&
             sourceResolver()?.lifecycleAbort === liveMedia.lifecycleAbort;
-          const burn = reusable
-            ? {
-                index,
-                provider: new WeakRef(liveMedia.provider),
-                principal: liveMedia.principal,
-                start: liveMedia.sourceStart,
-                share: JSON.stringify(liveMedia.shareKey),
-              }
-            : undefined;
+          const burn = reusable ? burnScope(liveMedia, index, 0) : undefined;
           return {
             format: track.delivery,
             fileName: track.delivery === 'vobsub' ? 'track.mks' : undefined,
@@ -825,41 +892,200 @@ class SubtitleResourceManager {
     return entry;
   }
 
-  // Do not join browser jobs or attach this conversion to their owners.
-  // Use the catalog index in the cache key and verify the resolved file
-  // index independently (a provider can number its streams differently).
-  cachedBurn(media, index, origin) {
+  burnKey(media) {
     const track = media.selection?.subtitle;
     if (
       this.closed ||
-      origin !== 0 ||
       !media.sourceKey ||
+      !media.sourceStart ||
+      media.start !== media.sourceStart ||
       !media.provider ||
       media.ingest ||
-      media.lifecycleAbort?.signal.aborted ||
-      media.subtitleAbort?.signal.aborted ||
+      !media.lifecycleAbort ||
+      media.lifecycleAbort.signal.aborted ||
+      !media.subtitleAbort ||
+      media.subtitleAbort.signal.aborted ||
       !track?.available ||
-      track.external ||
+      !track.id ||
       track.delivery !== 'burn' ||
-      track.id !== media.burn?.id
+      !media.burn ||
+      trackKey(track) !== trackKey(media.burn)
     )
       return;
-    const fullKey = this.mediaScope(media) + '|track|' + trackKey({ ...track, delivery: 'ass' });
-    const entry = this.fullTracks.get(fullKey);
-    const burn = entry?.burn;
+    return this.mediaScope(media) + '|track|' + trackKey({ ...track, delivery: 'ass' });
+  }
+
+  // Never wait on a browser load. Check the resolved file stream separately
+  // because a provider can number streams differently from the container.
+  cachedBurn(media, index, origin, peek = false) {
+    const key = this.burnKey(media);
+    if (!key) return;
+    for (const name of [key, key + '|burn']) {
+      const entry = this.fullTracks.get(name);
+      if (!entry?.burn || !matchesBurn(entry.burn, media, index, origin)) continue;
+      if (entry.burn.expires <= performance.now()) continue;
+      if (!peek) {
+        this.counters.burnHits++;
+        this.fullTracks.delete(name);
+        this.fullTracks.set(name, entry);
+      }
+      return entry.assets.get('data');
+    }
+  }
+
+  // Burn-only results need neither a font bundle nor a browser owner. Keep
+  // them in the same LRU and byte budget without displacing a browser load.
+  retainBurn(key, scope, data) {
+    if (!data?.length || data.length > ASS_LIMIT || this.bytes + data.length > this.totalBytes) return;
+    const name = key + '|burn';
+    if (this.fullTracks.size >= MAX_FULL_TRACKS && !this.fullTracks.has(name)) {
+      const previous = [...this.fullTracks.keys()].find(k => k.endsWith('|burn'));
+      if (!previous) return;
+      this.dropFullTrack(previous);
+    }
+    return this.commitFullTrack(name, key, {
+      format: 'ass',
+      assets: new Map([['data', data]]),
+      burn: scope,
+    });
+  }
+
+  async externalBurn(media, signal) {
+    const track = media.burn;
+    const key = track.codec === 'ass' && track.external && this.burnKey(media);
+    const active = buildCallerSignal(signal, media) || AbortSignal.timeout(20000);
+    active.throwIfAborted();
+    if (key) {
+      const cached = this.cachedBurn(media, track.index, 0);
+      if (cached) return cached;
+    }
+    const scope = key && burnScope(media, track.index, 0, true);
+    const response = await media.provider.request(track.resources.data, {
+      signal: active,
+      headers: { Accept: '*/*' },
+    });
+    const data = await read(response, active, ASS_LIMIT);
+    active.throwIfAborted();
+    if (key) {
+      if (this.burnKey(media) !== key || !matchesBurn(scope, media, track.index, 0))
+        throw new PlaybackError('Subtitle selection changed.');
+      if (completeSidecar(response, data)) this.retainBurn(key, scope, data);
+    }
+    return data;
+  }
+
+  // One speculative demux at a time, only for bounded, stable files. Never
+  // join foreground jobs, queue behind playback, or retry a miss per chunk.
+  prepareBurn(av1, media, index, info) {
+    const key = this.burnKey(media);
+    const gate = av1.processGate;
+    const origin = Number(info?.format?.start_time);
+    const duration = Number(info?.format?.duration);
     if (
-      !burn ||
-      burn.index !== index ||
-      burn.provider.deref() !== media.provider ||
-      burn.principal !== media.principal ||
-      burn.start !== media.start ||
-      burn.share !== JSON.stringify(media.shareKey)
+      !key ||
+      this.preparation ||
+      this.preparationAttempts.has(media) ||
+      this.loadJobs.has(key) ||
+      (this.fullTracks.size >= MAX_FULL_TRACKS && ![...this.fullTracks.keys()].some(k => k.endsWith('|burn'))) ||
+      this.bytes >= this.totalBytes ||
+      this.active ||
+      this.slotWaiters.length ||
+      !gate ||
+      gate.active + 1 >= gate.limit ||
+      gate.waiters.length ||
+      av1.closed ||
+      !av1.ffmpeg ||
+      !Number.isSafeInteger(index) ||
+      media.burn.external ||
+      media.audioSourceStart ||
+      !Number.isSafeInteger(media.fileSize) ||
+      media.fileSize <= 0 ||
+      media.fileSize > PREPARE_LIMIT ||
+      info?.format?.start_time == null ||
+      !Number.isFinite(origin) ||
+      origin < 0 ||
+      !Number.isFinite(duration) ||
+      duration <= 0 ||
+      !info.streams?.some(s => s.index === index && s.codec_type === 'subtitle' && s.codec_name === 'ass') ||
+      this.cachedBurn(media, index, origin, true)
     )
       return;
-    this.counters.fullHits++;
-    this.fullTracks.delete(fullKey);
-    this.fullTracks.set(fullKey, entry);
-    return entry.assets.get('data');
+    try {
+      if (fileIndex(media.tracks?.subtitles, media.burn, info.streams, 'subtitle') !== index) return;
+    } catch {
+      return;
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      controller.signal,
+      media.lifecycleAbort.signal,
+      media.subtitleAbort.signal,
+      AbortSignal.timeout(20000),
+    ]);
+    const scope = burnScope(media, index, origin);
+    const live = () =>
+      !signal.aborted && !av1.closed && key === this.burnKey(media) && matchesBurn(scope, media, index, origin);
+    const resolve = () => (live() ? { ...media, subtitleWindow: true } : undefined);
+    // Bound actual traffic including FFmpeg's header and seek reads. Leave
+    // the last process slot for playback and stop when a foreground job waits.
+    let remaining = PREPARE_LIMIT;
+    const background = {
+      wait: () => {
+        if (gate.waiters.length || this.slotWaiters.length) controller.abort();
+        signal.throwIfAborted();
+      },
+      async *read(source, range, response) {
+        const size = range
+          ? Number(response.headers.get('content-range')?.split('/')[1])
+          : Number(response.headers.get('content-length'));
+        if (size !== media.fileSize || response.headers.has('content-encoding')) {
+          controller.abort();
+          await response.body.cancel().catch(() => {});
+          return;
+        }
+        for await (const piece of response.body) {
+          remaining -= piece.length;
+          if (remaining < 0) controller.abort();
+          signal.throwIfAborted();
+          yield piece;
+        }
+      },
+    };
+    this.preparationAttempts.add(media);
+    const job = (this.preparation = { controller, media });
+    job.done = runOperation(signal, async () => {
+      const release = await this.acquireSlot(signal);
+      try {
+        if (!live() || gate.waiters.length || gate.active + 1 >= gate.limit) return;
+        await av1.input(
+          resolve,
+          signal,
+          async (url, state) => {
+            if (!live() || gate.waiters.length || gate.active + 1 >= gate.limit) return;
+            const first = Math.round(origin * 1000000);
+            const end = Math.round((origin + duration) * 1000000);
+            const data = await assPass(av1, url, index, first, first, end, 0, signal);
+            if (
+              live() &&
+              !state?.upstreamFailed &&
+              !state?.sourceChanged &&
+              !this.cachedBurn(media, index, origin, true)
+            ) {
+              if (this.retainBurn(key, scope, data)) this.counters.burnPrepared++;
+            }
+          },
+          background,
+          background,
+        );
+      } finally {
+        release();
+      }
+    })
+      .catch(() => {})
+      .finally(() => {
+        this.preparation = undefined;
+      });
+    return job.done;
   }
 
   findCachedWindow(trackScopeKey, delivery, qStartMs, qEndMs, media) {
@@ -940,12 +1166,18 @@ class SubtitleResourceManager {
               if (!file || (track.delivery === 'vobsub' && !index))
                 throw new PlaybackError('Invalid subtitle resource.');
               const live = pickLiveSource(activeSources, media, { requireSubtitleAbort: true }) || media;
-              const data = await read(
-                await live.provider.request(file, { signal: taskSignal, headers: { Accept: '*/*' } }),
-                taskSignal,
-                track.delivery === 'ass' ? 4 * 1024 * 1024 : LIMIT,
-              );
+              const response = await live.provider.request(file, { signal: taskSignal, headers: { Accept: '*/*' } });
+              const data = await read(response, taskSignal, track.delivery === 'ass' ? ASS_LIMIT : LIMIT);
               result = { format: track.delivery, assets: new Map([['data', data]]) };
+              if (
+                track.delivery === 'ass' &&
+                track.codec === 'ass' &&
+                live.lifecycleAbort &&
+                !live.lifecycleAbort.signal.aborted &&
+                !live.subtitleAbort?.signal.aborted &&
+                completeSidecar(response, data)
+              )
+                result.burn = burnScope(live, track.index, 0, true);
               if (track.delivery === 'vobsub') {
                 const liveIdx = pickLiveSource(activeSources, media, { requireSubtitleAbort: true }) || media;
                 result.assets.set(
@@ -1698,6 +1930,7 @@ class SubtitleResourceManager {
 
   clear(media) {
     if (!media) return;
+    if (this.preparation?.media === media) this.preparation.controller.abort();
     for (const entry of media.windowCache?.values() || []) {
       entry.owners.delete(media);
       if (!media.shareKey) this.dropWindow(entry);
@@ -1711,7 +1944,10 @@ class SubtitleResourceManager {
       for (const [fullKey, entry] of this.fullTracks) {
         if (entry.assets === media.subtitleAssets) {
           entry.owners.delete(media);
-          if (!media.shareKey) this.dropFullTrack(fullKey);
+          if (!media.shareKey) {
+            this.dropFullTrack(fullKey);
+            if (entry.burn) this.retainBurn(fullKey, entry.burn, entry.assets.get('data'));
+          }
         }
       }
       media.subtitleAssets = undefined;
@@ -1793,6 +2029,7 @@ class SubtitleResourceManager {
 
   close() {
     this.closed = true;
+    this.preparation?.controller.abort();
     for (const flight of this.loadJobs.values()) flight.task.abort();
     this.loadJobs.clear();
     for (const flight of this.windowJobs.values()) flight.task.abort();
@@ -1815,6 +2052,7 @@ class SubtitleResourceManager {
     this.cuesBudget.clear();
     this.bytes = 0;
     const removals = [];
+    if (this.preparation) removals.push(this.preparation.done);
     for (const dir of [...this.tempDirs]) {
       this.tempDirs.delete(dir);
       removals.push(fs.rm(path.resolve(dir), { recursive: true, force: true }).catch(() => {}));
@@ -1828,8 +2066,12 @@ const defaultManager = new SubtitleResourceManager();
 module.exports = {
   SubtitleResourceManager,
   burnText,
-  cachedBurn: (media, index, origin) =>
-    (media.provider?.pipeline?.subtitleResources || defaultManager).cachedBurn?.(media, index, origin),
+  cachedBurn: (media, index, origin, peek = false) =>
+    (media.provider?.pipeline?.subtitleResources || defaultManager).cachedBurn?.(media, index, origin, peek),
+  prepareBurn: (av1, media, index, info) =>
+    (media.provider?.pipeline?.subtitleResources || defaultManager).prepareBurn?.(av1, media, index, info),
+  externalBurn: (media, signal) =>
+    (media.provider?.pipeline?.subtitleResources || defaultManager).externalBurn(media, signal),
   quantizeWindow,
   trackKey,
   load: (av1, media, signal) => defaultManager.load(av1, media, signal),

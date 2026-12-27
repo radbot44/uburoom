@@ -17,6 +17,7 @@ const { frameGrids, FRAME_GRID, FRAGMENT_INDEX_INPUT, MediaFacts } = require('./
 const SubtitleResources = require('./subtitle-resources');
 const { ConversionReads } = require('./conversion-reads');
 const { BurnWindows } = require('./burn-windows');
+const { AssInventory, observeRange } = require('./ass-inventory');
 const { OpusEncoder, opusOutput, encodeCommand } = require('./opus-encoder');
 const CHUNK = Playback.BUFFER.chunkSeconds;
 // Audio starts this early so Opus has settled before the chunk's first sample, and the
@@ -756,6 +757,31 @@ function copyStarts(bytes, tracks) {
   }
   return starts.size < tracks ? undefined : starts;
 }
+// Match the source probe's read budget only when it already identified the
+// selected streams and a single, unambiguous picture clock.
+function shortAnalysis(info, outputs) {
+  const videos = info.streams.filter(s => s.codec_type === 'video');
+  const video = videos[0];
+  if (videos.length !== 1 || !Number.isSafeInteger(video.index) || !GPU_FRAME_CODECS.includes(video.codec_name))
+    return false;
+  if (!outputs[0].spec.frameRate || video.r_frame_rate !== video.avg_frame_rate) return false;
+  const origin = info.format?.start_time;
+  if (origin == null || origin === '' || Number(origin) !== 0) return false;
+  const burn = outputs[0].audio.chosen.burn;
+  if (burn && !info.streams.some(s => s.index === burn.index && s.codec_type === 'subtitle' && s.codec_name === 'ass'))
+    return false;
+  return outputs.every(
+    ({ group, source, spec, audio }) =>
+      !group.fullAnalysis &&
+      source.sourceKey &&
+      !source.ingest &&
+      !source.audioSourceStart &&
+      (!spec.audio ||
+        (Number.isSafeInteger(audio.selected.index) &&
+          Number(audio.selected.sample_rate) > 0 &&
+          ['aac', 'ac3', 'eac3', 'opus', 'mp3', 'dts', 'flac'].includes(audio.selected.codec_name))),
+  );
+}
 // A seek on a keyframe can leave no samples to prime Opus. With expensive
 // reads or multiple audio maps this can mean reopening the same high-bitrate
 // video once per choice. Check the actual copy start for each track as usual.
@@ -870,6 +896,7 @@ class AV1 {
     const available = () => this.maxBytes - this.pendingBytes - this.chunkCacheBytes;
     this.readCache = new ConversionReads(() => available() - this.burnWindows.bytes);
     this.burnWindows = new BurnWindows(() => available() - this.readCache.bytes);
+    this.assInventory = new AssInventory();
     this.maxActive = Math.min(config.transcoding?.maxJobs || 2, Math.floor(this.maxBytes / this.jobBytes));
     this.run = (...args) => {
       const invoke = () => execute(...args);
@@ -1133,6 +1160,7 @@ class AV1 {
           });
           clearTimeout(timer);
           noteResponse(entry.state, asked);
+          if (source.subtitleWindow && req.method === 'GET') observeRange(entry.state, range, response);
           if (abort.signal.aborted || !current()) {
             await response.body?.cancel().catch(() => {});
             throw new PlaybackError('Source changed during conversion.');
@@ -1309,10 +1337,22 @@ class AV1 {
     };
     check();
     const cached = SubtitleResources.cachedBurn(key.source, key.index, key.origin);
-    if (cached) return cached;
-    const read = lookback => {
+    if (cached) {
+      key.method = 'prepared';
+      return cached;
+    }
+    key.method = 'window cache';
+    const read = async lookback => {
       check();
-      return SubtitleResources.burnText(
+      const indexed = await this.assInventory.lookup(key, lookback, signal, check);
+      check();
+      if (indexed) {
+        key.method = 'verified index';
+        return indexed;
+      }
+      key.method = 'demux';
+      const inventory = this.assInventory.begin(key);
+      const data = await SubtitleResources.burnText(
         this,
         url,
         key.index,
@@ -1323,8 +1363,12 @@ class AV1 {
         signal,
         {
           codec: 'ass',
+          inventory,
         },
       );
+      check();
+      this.assInventory.remember(key, lookback, state, inventory);
+      return data;
     };
     try {
       const data = await this.burnWindows.get(key, signal, read, valid, ahead);
@@ -1368,7 +1412,7 @@ class AV1 {
   }
   // Prepare what one run needs to burn the selected subtitle. Each process sees
   // only its own window, so cue timing comes from the same source position.
-  async burnInput(source, url, start, duration, signal, info, inspectText, cueKey, state) {
+  async burnInput(source, url, start, duration, signal, info, inspectText, cueKey, state, run) {
     const track = source.burn;
     if (!track) return;
     if (bitmapSubtitle(track)) {
@@ -1378,8 +1422,16 @@ class AV1 {
     const origin = track.external ? 0 : Number(info?.format?.start_time) || 0;
     let data;
     if (track.external) {
-      const response = await source.provider.request(track.resources.data, { signal, headers: { Accept: '*/*' } });
-      data = await SubtitleResources.read(response, signal, 4 * 1024 * 1024);
+      // A viewer may leave a shared picture during the probe or the
+      // sidecar read. Retry with the surviving lease's own provider.
+      const owner = run ? this.runSource(run) : source;
+      if (!owner) throw new PlaybackError('Source changed during conversion.');
+      try {
+        data = await SubtitleResources.externalBurn(owner, signal);
+      } finally {
+        if (run && owner !== this.runSource(run)) state.sourceChanged = true;
+      }
+      if (state?.sourceChanged) throw new PlaybackError('Source changed during conversion.');
     } else if (inspectText) {
       const codec = info?.streams.find(stream => stream.index === track.index)?.codec_name;
       data = cueKey
@@ -1679,7 +1731,8 @@ class AV1 {
     let start = index;
     for (const { group } of members) {
       const old = this.liveRun(group);
-      if (old && old.next <= index && old.next >= index - JOIN_URGENT) start = Math.min(start, old.next);
+      if (old && old.next < old.end && old.next <= index && old.next >= index - JOIN_URGENT)
+        start = Math.min(start, old.next);
     }
     const count = Math.ceil(first.source.duration / CHUNK),
       textBurn = first.source.burn && !bitmapSubtitle(first.source.burn);
@@ -1792,12 +1845,17 @@ class AV1 {
         // Freeze the output list before the bridge opens or subtitle extraction awaits I/O.
         run.spawned = true;
         const before = run.next;
-        const { error, stopped, routes, spec, sourceChanged } = await this.attempt(run, live, info);
+        const { error, stopped, routes, spec, sourceChanged, retryAnalysis } = await this.attempt(run, live, info);
         if (signal.aborted || this.closed) break;
         if (stopped) {
           if (stopped === 'yield') this.continueRun(run);
           else if (stopped === 'idle' && run.memoryWait) this.continueRun(run, false, { waitMemory: true });
           break;
+        }
+        if (retryAnalysis) {
+          // An incomplete input probe says nothing about GPU support.
+          run.fullAnalysis = true;
+          continue;
         }
         if (!error) {
           // The source ended before these chunks: there is no picture for them.
@@ -1927,7 +1985,7 @@ class AV1 {
       codec = first.group.codec,
       encoder = run.encoder,
       signal = controller.signal;
-    let routes, lead, bridge;
+    let routes, lead, bridge, limited;
     let checkingText = shareableText(codec, first.source.burn) && hardwareTextEncoder(encoder);
     // Use the source probe to identify expensive reads. Never cache across a
     // run, a changing upload, separate audio/video files or a fallback attempt.
@@ -1977,17 +2035,35 @@ class AV1 {
           routes = allRoutes.length;
           const level = Math.min(run.level, routes - 1),
             route = allRoutes[level];
-          const span = Math.min((run.end - start) * CHUNK, first.source.duration - start * CHUNK);
-          const cueKey =
+          const windowed =
             checkingText &&
             stable &&
             first.source.provider &&
-            info.streams.some(s => s.index === chosen.burn.index && s.codec_name === 'ass') &&
-            this.runSource(run) === first.source
-              ? this.cueKey(first, chosen.burn.index, Number(info.format?.start_time) || 0, start * CHUNK, span)
-              : undefined;
+            info.streams.some(
+              s => s.index === chosen.burn.index && s.codec_type === 'subtitle' && s.codec_name === 'ass',
+            ) &&
+            this.runSource(run) === first.source;
+          const origin = Number(info.format?.start_time);
+          // On slow high-bitrate files, read two chunks of ASS before starting
+          // video. Never strand a sibling that joined while the probe was open.
+          if (
+            windowed &&
+            first.group.slowReads &&
+            !this.processGate?.waiters?.length &&
+            !this.queue.length &&
+            run.end > start + 2 &&
+            Number(info.format?.bit_rate) >= 12000000 &&
+            Number.isFinite(origin) &&
+            !SubtitleResources.cachedBurn(first.source, chosen.burn.index, origin, true)
+          ) {
+            let end = start + 2;
+            for (const [k, entries] of run.pending) if (entries.size) end = Math.max(end, k + 1);
+            run.end = Math.min(run.end, end);
+          }
+          const span = Math.min((run.end - start) * CHUNK, first.source.duration - start * CHUNK);
+          const cueKey = windowed ? this.cueKey(first, chosen.burn.index, origin || 0, start * CHUNK, span) : undefined;
           const burned = chosen.burn
-            ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText, cueKey, state)
+            ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText, cueKey, state, run)
             : undefined;
           // Sound is decoded once from the process's own read. Silence, and a first chunk the
           // copy began too late for, still come from processes of their own.
@@ -2026,6 +2102,15 @@ class AV1 {
           try {
             if (checkingText && state?.upstreamFailed)
               throw new PlaybackError('The subtitle source stopped before the window was verified.');
+            limited =
+              stable &&
+              !run.fullAnalysis &&
+              !level &&
+              codec === 'av1' &&
+              hardwareTextEncoder(encoder) &&
+              route?.input.includes('-hwaccel') &&
+              (!chosen.burn || checkingText) &&
+              shortAnalysis(info, outputs);
             checkingText = false;
             const args = this.runCommand(
               url,
@@ -2040,6 +2125,7 @@ class AV1 {
               codec,
               sound,
               audioUrl,
+              limited,
             );
             current = run.current = {
               start,
@@ -2079,10 +2165,12 @@ class AV1 {
                   `${allRoutes[level - 1]?.label || 'Hardware decode'} failed for a ${lead.sourceFormat} source; using a slower path for this stream.`,
                 );
               for (const { group } of outputs) {
+                if (run.fullAnalysis && !level) group.fullAnalysis = true;
                 group.decodeLevel = Math.max(group.decodeLevel || 0, level);
                 group.encoder = encoder;
                 group.cpuFallback = encoder === 'software' && this.encoder !== 'software';
               }
+              limited = false;
               current.success = undefined;
             };
             if (codec === 'av1' && this.processGate && run.end - start > 1) {
@@ -2107,15 +2195,16 @@ class AV1 {
                 : undefined,
             });
             for (const memory of memories) memory.end(true);
-            return {};
+            return { retryAnalysis: limited };
           } finally {
             for (const memory of memories) memory.end(false);
             clearTimeout(run.stallTimer);
             run.current = undefined;
-            // A chunk whose picture this process made keeps its sound, which may still be
-            // encoding or reading the source: the run settles only after it.
-            const unfinished = [...(current?.audio || [])].filter(([k]) => k < run.next);
-            await Promise.allSettled(unfinished.flatMap(([, byChoice]) => [...byChoice.values()]));
+            // Only pictures completed by this attempt keep their sound. A late
+            // audio failure must not reject a replacement attempt's chunk.
+            for (const k of current?.audio.keys() || []) if (k >= run.next) current.audio.delete(k);
+            const unfinished = [...(current?.audio.values() || [])];
+            await Promise.allSettled(unfinished.flatMap(byChoice => [...byChoice.values()]));
             await Promise.all(memories.map(memory => memory.opus?.close()));
             await burned?.cleanup?.();
           }
@@ -2125,13 +2214,14 @@ class AV1 {
       );
     } catch (error) {
       if (typeof signal.reason === 'string') return { stopped: signal.reason };
+      if (limited && error.exitFailure && !bridge?.sourceChanged) return { retryAnalysis: true };
       return { error, routes, spec: lead, sourceChanged: bridge?.sourceChanged };
     } finally {
       reads?.close();
       run.controller.signal.removeEventListener('abort', abort);
     }
   }
-  runCommand(url, outputs, lead, route, start, run, burn, chosen, encoder, codec, sound, audioUrl) {
+  runCommand(url, outputs, lead, route, start, run, burn, chosen, encoder, codec, sound, audioUrl, limited) {
     // A single QSV output already uploads just once through its encoder.
     if (outputs.length === 1 && route?.single) route = route.single;
     const count = outputs.length,
@@ -2174,6 +2264,7 @@ class AV1 {
       '-threads',
       String(route ? 2 : this.cpuShare()),
       ...(route?.input || []),
+      ...(limited ? ['-analyzeduration', '1000000', '-probesize', '1048576'] : []),
       ...(audioUrl ? FRAGMENT_INDEX_INPUT : []),
       '-ss',
       String(start * CHUNK - runIn),
@@ -2350,6 +2441,7 @@ class AV1 {
       const memory = current.memory.get(output.sound);
       const job = memory
         ? this.decoded(run, memory, k, duration).then(audio => {
+            if (!current.audio.has(k)) return;
             if (!audio) return read();
             if (k === current.start) current.firstSound = { seconds: (Date.now() - asked) / 1000 };
             return audio;
@@ -2362,14 +2454,14 @@ class AV1 {
       .get(output.sound)
       .then(
         audio => {
-          if (!run.pending.has(k)) return;
+          if (!current.audio.has(k) || !run.pending.has(k)) return;
           current.sounds.set(`${k}:${output.sound}`, audio);
           current.arrived.set(`${k}:sound:${output.sound}`, Date.now());
           this.complete(run, current, k, output);
         },
         error => {
           const entry = run.pending.get(k)?.get(output.group);
-          if (!entry || run.controller.signal.aborted) return;
+          if (!entry || !current.audio.has(k) || run.controller.signal.aborted) return;
           this.finishMember(run, current, k, output);
           entry.reject(error);
         },
@@ -2416,7 +2508,12 @@ class AV1 {
     current.delivered.delete(k);
     if (!run.pending.has(k)) this.forget(current, k);
     run.next = Math.max(run.next, k + 1);
-    if (current.cueKey && k + 1 === run.end) for (const { group } of this.members(run)) group.nextCues = run.end;
+    if (current.cueKey && k + 1 === run.end) {
+      for (const { group } of this.members(run)) group.nextCues = run.end;
+      const span = current.cueKey.end - current.cueKey.start;
+      if (span === 2 * CHUNK && Date.now() - current.spawned > span * 1000)
+        this.logger.info('Conversion', 'Subtitle window took longer than its ' + span + 's of video.');
+    }
     this.begin(run, k + 1);
     if (k + 2 === run.end && !run.memoryWait && run.gate.open) this.prepareCues(run, current);
   }
@@ -2434,6 +2531,16 @@ class AV1 {
     if (k === current.start && !current.reported) {
       current.reported = true;
       this.logStart(current, k, entry);
+      const key = current.cueKey;
+      if (
+        key &&
+        !key.group.slowReads &&
+        this.cueOwner(key) &&
+        !this.queue.length &&
+        !this.conversionPolicy?.waiters?.length &&
+        key.end < key.source.duration
+      )
+        SubtitleResources.prepareBurn(this, key.source, key.index, key.group.info);
     }
   }
   finishMember(run, current, k, output) {
@@ -2457,6 +2564,7 @@ class AV1 {
       'Conversion',
       `Chunk ${k} of ${current.outputs.map(output => output.group.quality).join(', ')} ready ${seconds(now - entry.queued)} after it was asked for: ` +
         `process ${seconds(now - current.spawned)} (${requests(current.state)})` +
+        (current.cueKey ? `, ASS ${current.cueKey.method} ${current.cueKey.end - current.cueKey.start}s` : '') +
         (sound ? `, sound ${sound.seconds.toFixed(1)}s (${requests(sound)})` : '') +
         (probed ? `, probe ${probed.seconds.toFixed(1)}s (${requests(probed)})` : '') +
         '.',
@@ -2673,6 +2781,7 @@ class AV1 {
     for (const controller of this.controllers) controller.abort();
     for (const group of this.groups.values()) group.infoTask?.abort();
     this.burnWindows.close();
+    this.assInventory.close();
     this.groups.clear();
     this.inputs.clear();
     this.wakeMemoryWaiters();

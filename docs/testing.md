@@ -4,6 +4,21 @@
 
 ---
 
+### Verified ASS startup, December 27, 2026
+
+**B, isolated Windows runs with FFmpeg 9.0.2.** The comparison with `2749da1` covered 28 pairs across an RTX 4090 and an Arc A380. A generated 42-second 4K HEVC HDR10 clip at 30 fps was converted to 1080p AV1 with Opus and embedded ASS. The provider added 45 ms per request and paced 256 KiB reads at a nominal 200 Mbps. Timing starts after source and encoder probes and excludes any earlier request. The table gives seconds to the first complete six-second audio and video chunk. Play and cold seek are means of two runs per build and device. Each other row is one run.
+
+| Request | NVENC before | NVENC after | QSV before | QSV after |
+| --- | ---: | ---: | ---: | ---: |
+| Play from the beginning | 11.40 | 5.92 | 12.58 | 7.28 |
+| Seek to 18 seconds | 14.57 | 10.66 | 15.87 | 12.11 |
+| Cold seek to 30 seconds | 11.09 | 10.88 | 12.48 | 12.10 |
+| New lease for the same track and interval | 11.47 | 4.27 | 12.38 | 4.46 |
+| Switch ASS tracks for that interval | 11.32 | 4.26 | 12.28 | 4.32 |
+| Seek after earlier playback on a fast source | 10.93 | 3.61 | 12.38 | 4.01 |
+
+The first 30 seconds took 14.27 → 20.55 seconds on NVENC and 20.09 → 26.69 seconds on QSV. Rolling windows reduced traffic to the first chunk from about 156 to 65 MB but increased traffic through 30 seconds from 161 to 228 MB. A first seek near the end still needs its full 15-second lookback. A prior packet inventory reduced subtitle traffic for repeats and switches from about 144 MB to 20 kB. Tests with missing final cues, simultaneous layers, changed payloads and revoked access exercised rejection of unsafe indexed reads.
+
 ### AV1 subtitle windows, sound and Intel HDR, December 27, 2026
 
 **B, isolated Windows runs with FFmpeg 9.0.2.** Against `c2720a7`, all 88 timed trials completed on an RTX 4090 and an Arc A380 with hardware encoding and no decoder fallback. Each build ran 22 trials per device, after source and encoder probes. The times below are totals over a mixed workload or a single 120-second film clip. They exclude probe and setup time.

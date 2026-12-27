@@ -10,6 +10,7 @@ const { spawnSync } = require('node:child_process');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { AV1 } = require('../../server/av1');
+const { indexedAss } = require('../../server/ass-index');
 const SubtitleResources = require('../../server/subtitle-resources');
 
 function pgsAt(seconds = 0) {
@@ -31,6 +32,146 @@ function windowMedia() {
     selection: { subtitle: { id: '23', index: 1, delivery: 'pgs', available: true } },
     source: { Media: [{ Part: [{ Stream: [{ id: 23 }] }] }] },
   };
+}
+
+async function verifyAssIndex(file, tool, origin, text, last) {
+  const { packets } = JSON.parse(
+    tool('ffprobe', [
+      '-v',
+      'error',
+      '-select_streams',
+      '3',
+      '-show_entries',
+      'packet=stream_index,pts_time,duration_time,size,pos',
+      '-of',
+      'json',
+      file,
+    ]),
+  );
+  const checksums = tool('ffmpeg', [
+    '-v',
+    'error',
+    '-nostdin',
+    '-i',
+    file,
+    '-map',
+    '0:3',
+    '-c',
+    'copy',
+    '-f',
+    'framecrc',
+    'pipe:1',
+  ])
+    .toString()
+    .match(/^0,.*?0x[\da-f]{8}/gim);
+  assert.equal(checksums?.length, packets.length);
+  for (const [i, packet] of packets.entries()) packet.checksum = checksums[i].slice(-10);
+  const handle = await fsp.open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    let transferred = 0,
+      requests = 0;
+    const read = async (at, end) => {
+      requests++;
+      transferred += end - at;
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(end - at), 0, end - at, at);
+      return buffer.subarray(0, bytesRead);
+    };
+    const options = {
+      read,
+      packets,
+      index: 3,
+      size,
+      origin,
+      start: 3600,
+      duration: 30,
+      lookback: 15,
+      signal: AbortSignal.timeout(10000),
+    };
+    const indexed = await indexedAss(options);
+    assert.equal(indexed?.toString(), text, 'retains offset, overlapping cue, styles and both simultaneous layers');
+    assert.ok(transferred < 128 * 1024 && requests <= 8, 'bounded index, cluster and subtitle reads');
+    assert.deepEqual(await indexedAss({ ...options, start: 7170 }), last, 'last event is accounted for');
+    assert.equal(await indexedAss({ ...options, lookback: 1 }), undefined, 'active cue predates the verified lookback');
+    const adjacent = await indexedAss({ ...options, lookback: 0 });
+    assert.equal(adjacent?.toString().match(/^Dialogue:/gm)?.length, 2, 'stitching takes only the two new layers');
+    assert.deepEqual(await indexedAss({ ...options, start: 100, packets: [] }), Buffer.alloc(0));
+    const window = packets.filter(p => +p.pts_time >= origin + 3585 && +p.pts_time < origin + 3630);
+    assert.equal(window.length, 3);
+    const inventory = window.map(({ stream_index, pts_time, duration_time, size, checksum }) => ({
+      stream_index,
+      pts_time: +pts_time,
+      duration_time: +duration_time,
+      size: +size,
+      checksum,
+    }));
+    assert.deepEqual(
+      await indexedAss({ ...options, packets: inventory }),
+      indexed,
+      'window evidence needs no packet positions',
+    );
+    assert.equal(await indexedAss({ ...options, packets: undefined }), undefined);
+    assert.equal(await indexedAss({ ...options, packets: inventory.slice(0, -1) }), undefined, 'missing layer');
+    assert.equal(await indexedAss({ ...options, start: 7170, packets: [] }), undefined, 'unverified final cue');
+    // Hide the final CueTrack by changing its track number in the returned
+    // Cues only. An independent inventory still requires that final event.
+    const missingLast = async (at, end) => {
+      const data = await read(at, end);
+      if (end === size) {
+        const tag = data.lastIndexOf(Buffer.from([0xf7, 0x81, 4]));
+        assert.ok(tag >= 0);
+        data[tag + 2] = 3;
+      }
+      return data;
+    };
+    assert.equal(await indexedAss({ ...options, start: 7170, read: missingLast }), undefined, 'missing EOF cue');
+    assert.equal(await indexedAss({ ...options, index: 2, packets: [] }), undefined, 'bitmap stream');
+    for (const change of [
+      { stream_index: 2 },
+      { size: 1 },
+      { duration_time: 0.25 },
+      { pts_time: +window[2].pts_time + 0.001 },
+      { pos: 1 },
+    ]) {
+      const changed = [...window.slice(0, -1), { ...window[2], ...change }];
+      assert.equal(await indexedAss({ ...options, packets: changed }), undefined, 'disagreeing packet evidence');
+    }
+    const damaged = position => async (at, end) => {
+      const data = await read(at, end);
+      if (at <= position && position < end) data[position - at] ^= 2;
+      return data;
+    };
+    assert.equal(
+      await indexedAss({ ...options, read: damaged(+window[2].pos + 3) }),
+      undefined,
+      'a malformed last block invalidates the whole window',
+    );
+    assert.equal(
+      await indexedAss({ ...options, packets: inventory, read: damaged(+window[2].pos + 3 + +window[2].size) }),
+      undefined,
+      'same-size text damage disagrees with the packet checksum',
+    );
+    const denied = new Error('source revoked');
+    await assert.rejects(
+      indexedAss({
+        ...options,
+        read: async () => {
+          throw denied;
+        },
+      }),
+      denied,
+    );
+    assert.equal(await indexedAss({ ...options, read: async (a, b) => read(a, b - 1) }), undefined, 'short ranges');
+    const stop = new AbortController();
+    const cancelled = async (a, b) => {
+      const result = await read(a, b);
+      stop.abort();
+      return result;
+    };
+    await assert.rejects(indexedAss({ ...options, read: cancelled, signal: stop.signal }), { name: 'AbortError' });
+  } finally {
+    await handle.close();
+  }
 }
 
 test(
@@ -59,6 +200,8 @@ test(
         'Dialogue: 0,1:00:04.25,1:00:10.00,Default,,0,0,0,,Dialogue\n' +
         'Dialogue: 0,1:59:58.00,1:59:59.00,Default,,0,0,0,,Distant cue\n',
     );
+    const alternate = path.join(directory, 'alternate.ass');
+    await fsp.writeFile(alternate, (await fsp.readFile(styled, 'utf8')).replace('{\\an8}Sign', '{\\an8}字幕'));
     let file,
       requests = [],
       delivered = 0,
@@ -126,6 +269,8 @@ test(
           subtitle,
           '-i',
           styled,
+          '-i',
+          alternate,
           '-map',
           '0:v',
           '-map',
@@ -134,6 +279,8 @@ test(
           '2:s',
           '-map',
           '3:s',
+          '-map',
+          '4:s',
           '-t',
           '7200',
           '-c:v',
@@ -200,12 +347,27 @@ test(
 
         // A single output -to would read the whole hour up to the distant cue.
         // Retain the authored style, source offset and both simultaneous events.
-        const burn = (start, codec, lookback = 15) => {
+        const source = {
+          ...media,
+          start: media.sourceStart,
+          subtitleWindow: true,
+          lifecycleAbort: new AbortController(),
+          shareKey: ['fixture', 1],
+          fileSize: (await fsp.stat(file)).size,
+        };
+        const streams = [3, 4].map(index => ({ index, codec_type: 'subtitle', codec_name: 'ass' }));
+        const key = av1.cueKey({ source, group: { info: { streams } } }, 3, origin, 3600, 30);
+        const burn = (start, codec, lookback = 15, inventory) => {
           delivered = 0;
           const signal = AbortSignal.timeout(20000);
-          return av1.input({ ...media, start: media.sourceStart, subtitleWindow: true }, signal, url =>
-            SubtitleResources.burnText(av1, url, 3, origin, start, 30, lookback, signal, { codec }),
-          );
+          return av1.input(source, signal, async (url, state) => {
+            const data = await SubtitleResources.burnText(av1, url, 3, origin, start, 30, lookback, signal, {
+              codec,
+              inventory,
+            });
+            if (inventory) av1.assInventory.remember(key, lookback, state, inventory);
+            return data;
+          });
         };
         const text = (await burn(3600)).toString();
         assert.ok(delivered < (await fsp.stat(file)).size / 2, 'sparse ASS stops at the last expected event');
@@ -218,6 +380,7 @@ test(
         assert.equal((await burn(100)).length, 0, 'verified quiet coverage needs no ASS overlay');
         assert.ok(delivered < (await fsp.stat(file)).size / 2, 'quiet windows stop without a future subtitle');
         const last = await burn(7170);
+        await verifyAssIndex(file, tool, origin, text, last);
         const original = av1.run,
           tools = [];
         av1.run = (binary, args, ...rest) => {
@@ -225,8 +388,23 @@ test(
           return original(binary, args, ...rest);
         };
         try {
-          assert.equal((await burn(3600, 'ass')).toString(), text, 'a single read preserves exact ASS bytes');
+          const capture = av1.assInventory.begin(key);
+          assert.deepEqual(capture.siblings, [4]);
+          assert.equal(
+            (await burn(3600, 'ass', 15, capture)).toString(),
+            text,
+            'a single read preserves exact ASS bytes',
+          );
           assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a sparse ASS window stays bounded');
+          // Reopen the same authorized ranges using only the real packet
+          // inventory from that run. The other track was never rendered.
+          for (const index of [3, 4]) {
+            requests = [];
+            const signal = AbortSignal.timeout(5000);
+            const data = await av1.assInventory.lookup({ ...key, index }, 15, signal, () => signal.throwIfAborted());
+            assert.equal(data?.toString(), index === 3 ? text : text.replace('{\\an8}Sign', '{\\an8}字幕'));
+            assert.ok(requests.length >= 2 && requests.length <= 8 && requests.some(offset => offset > 0));
+          }
           assert.equal((await burn(100, 'ass')).length, 0, 'video alone verifies a quiet window');
           assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a quiet window also stays bounded');
           assert.deepEqual(await burn(7170, 'ass'), last, 'last video frame proves coverage through EOF');

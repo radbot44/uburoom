@@ -1113,6 +1113,146 @@ test('only completed native browser ASS with matching authority, clock and file 
   facts.format.startTime = '120.000000';
   await store.load(av1, browser);
   assert.equal(cachedBurn(source, 3, 0), undefined, 'rebased browser timestamps are ineligible');
+  assert.equal(store.stats().burnHits, 1, 'only the authorized lookup supplied bytes');
+  assert.equal(store.stats().fullHits, 0, 'burn reads are separate from browser hits');
+  assert.equal(store.stats().burnPrepared, 0, 'no background extraction');
+});
+
+function preparedAss(t, { sidecar, totalBytes } = {}) {
+  const store = new SubtitleResources.SubtitleResourceManager({ totalBytes });
+  t.after(() => store.close());
+  const provider = { pipeline: { subtitleResources: store }, request: sidecar };
+  const track = {
+    available: true,
+    id: 'sub',
+    index: 2,
+    codec: 'ass',
+    delivery: 'burn',
+    external: !!sidecar,
+    resources: sidecar && { data: '/captions.ass' },
+  };
+  const source = () => ({
+    provider,
+    principal: 'alice',
+    lifecycleAbort: new AbortController(),
+    subtitleAbort: new AbortController(),
+    sourceStart: 'film',
+    start: 'film',
+    sourceKey: 'film-v1',
+    fileSize: 1024,
+    tracks: { subtitles: [track] },
+    selection: { subtitle: track },
+    burn: track,
+  });
+  return { store, source, track };
+}
+
+test('a prepared ASS sidecar is reused only for its authorized provider, file and selected resource', async t => {
+  const requests = [];
+  const { store, source, track } = preparedAss(t, {
+    sidecar: async file => {
+      requests.push(file);
+      return new Response('sidecar ' + requests.length);
+    },
+  });
+  const read = media => SubtitleResources.externalBurn(media, AbortSignal.timeout(2000));
+  const browser = { ...source(), selection: { subtitle: { ...track, delivery: 'ass' } } };
+  const { assets } = await store.load({}, browser);
+  store.clear(browser);
+  browser.lifecycleAbort.abort();
+  assert.equal(await read(source()), assets.get('data'), 'a matching replacement can immediately reuse the track');
+  assert.equal(requests.length, 1);
+  const other = { ...track, resources: { data: '/another.ass' } };
+  const variant = () => ({ ...source(), selection: { subtitle: other }, burn: other });
+  assert.equal((await read(variant())).toString(), 'sidecar 2');
+  assert.equal((await read(variant())).toString(), 'sidecar 2');
+  assert.equal((await read({ ...variant(), sourceKey: 'film-v2' })).toString(), 'sidecar 3');
+  assert.equal((await read({ ...variant(), principal: 'bob' })).toString(), 'sidecar 4');
+  assert.deepEqual(requests, ['/captions.ass', '/another.ass', '/another.ass', '/another.ass']);
+  const later = performance.now() + 30001;
+  t.mock.method(performance, 'now', () => later);
+  assert.equal((await read(source())).toString(), 'sidecar 5', 'a sidecar can change independently of its video');
+  assert.equal(store.stats().burnHits, 2);
+  assert.equal(store.stats().burnPrepared, 0);
+});
+
+test('aborted and incomplete external ASS reads never populate the prepared-track cache', async t => {
+  let media;
+  const { store, source } = preparedAss(t, {
+    sidecar: async () => {
+      if (media.cancel) media.subtitleAbort.abort();
+      return new Response('part', { status: 206, headers: { 'content-range': 'bytes 0-3/40' } });
+    },
+  });
+  media = source();
+  await SubtitleResources.externalBurn(media, AbortSignal.timeout(2000));
+  assert.equal(store.stats().fullTracks, 0);
+  media.cancel = true;
+  await assert.rejects(SubtitleResources.externalBurn(media, AbortSignal.timeout(2000)), { name: 'AbortError' });
+  assert.equal(store.stats().fullTracks, 0);
+});
+
+test('speculative ASS preparation verifies the complete native packet timeline before a replacement can reuse it', async t => {
+  const { prepareBurn, cachedBurn } = SubtitleResources;
+  const { source, store } = preparedAss(t);
+  const info = {
+    format: { start_time: '2.000000', duration: '10.000000' },
+    streams: [{ index: 3, codec_type: 'subtitle', codec_name: 'ass' }],
+  };
+  const first = source();
+  const block = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const bytes = Buffer.from('Dialogue: 0,0:00:03.00,0:00:09.00,Default,,0,0,0,,Hello\n');
+  const av1 = {
+    ffmpeg: 'ffmpeg',
+    processGate: { active: 1, limit: 4, waiters: [] },
+    input: (resolve, signal, action) => action('url', {}),
+    async run(binary, args, signal, timeout, limit, diagnostic, options) {
+      entered.resolve();
+      await block.promise;
+      signal.throwIfAborted();
+      options.packetComplete(
+        Buffer.from(
+          '#tb 0: 1/1000\n#media_type 0: video\n#tb 1: 1/1000\n#media_type 1: subtitle\n#codec_id 1: ass\n' +
+            '0, 2000, 2000, 40, 31, 0x1234abcd\n1, 3000, 3000, 6000, 31, 0x1234abcd\n' +
+            '0, 11960, 11960, 40, 31, 0x1234abcd\n',
+        ),
+      );
+      options.outputComplete(bytes);
+      return bytes;
+    },
+  };
+  assert.equal(prepareBurn(av1, { ...first, fileSize: 1e10 }, 3, info), undefined);
+  assert.equal(prepareBurn(av1, first, 2, info), undefined);
+  av1.processGate.active = 3;
+  assert.equal(prepareBurn(av1, first, 3, info), undefined);
+  av1.processGate.active = 1;
+  const done = prepareBurn(av1, first, 3, info);
+  await entered.promise;
+  assert.equal(cachedBurn(source(), 3, 2), undefined);
+  assert.equal(prepareBurn(av1, source(), 3, info), undefined, 'a single background slot');
+  assert.equal(store.stats().activeSlots, 1);
+  block.resolve();
+  await done;
+  first.lifecycleAbort.abort();
+  assert.deepEqual(cachedBurn(source(), 3, 2, true), bytes);
+  assert.equal(store.stats().burnPrepared, 1);
+  assert.equal(store.stats().burnHits, 0, 'a scheduling decision is not a playback hit');
+  assert.deepEqual(cachedBurn(source(), 3, 2), bytes);
+  assert.equal(cachedBurn(source(), 3, 0), undefined, 'clock changed');
+  assert.equal(cachedBurn(source(), 2, 2), undefined, 'different file stream');
+  assert.equal(store.stats().bytes, bytes.length);
+  assert.equal(store.stats().activeSlots, 0);
+  store.reserve(store.totalBytes);
+  assert.equal(cachedBurn(source(), 3, 2), undefined);
+  const cancelled = source();
+  const pending = prepareBurn(av1, cancelled, 3, info);
+  cancelled.lifecycleAbort.abort();
+  await pending;
+  assert.equal(store.stats().fullTracks, 0);
+  assert.equal(store.stats().activeSlots, 0);
+  assert.equal(store.stats().burnHits, 1);
+  assert.equal(store.stats().burnPrepared, 1, 'cancelled preparation did not count');
 });
 
 test('whole-track subtitle load clears failed job after slot-wait timeout so Retry succeeds once capacity frees up', async () => {
