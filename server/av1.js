@@ -16,7 +16,8 @@ const { run, segments, stream, fileIndex, fileTrackOrder, classifyHdr, cpuTonema
 const { frameGrids, FRAME_GRID, FRAGMENT_INDEX_INPUT, MediaFacts } = require('./media-facts');
 const SubtitleResources = require('./subtitle-resources');
 const { ConversionReads } = require('./conversion-reads');
-const { BurnWindows } = require('./burn-windows');
+const { BurnWindows, matchesAssChunk } = require('./burn-windows');
+const retryCues = Symbol('Retry with verified ASS');
 const { AssInventory, observeRange } = require('./ass-inventory');
 const { OpusEncoder, opusOutput, encodeCommand } = require('./opus-encoder');
 const CHUNK = Playback.BUFFER.chunkSeconds;
@@ -1161,7 +1162,8 @@ class AV1 {
           });
           clearTimeout(timer);
           noteResponse(entry.state, asked);
-          if (source.subtitleWindow && req.method === 'GET') observeRange(entry.state, range, response);
+          if ((source.subtitleWindow || entry.state.predicting) && req.method === 'GET')
+            observeRange(entry.state, range, response);
           if (abort.signal.aborted || !current()) {
             await response.body?.cancel().catch(() => {});
             throw new PlaybackError('Source changed during conversion.');
@@ -1318,6 +1320,7 @@ class AV1 {
     return (
       this.groups.get(group.key) === group &&
       !source.lifecycleAbort?.signal.aborted &&
+      !source.subtitleAbort?.signal.aborted &&
       key.version === source.sourceKey &&
       key.provider === source.provider &&
       key.path === source.start &&
@@ -1325,11 +1328,11 @@ class AV1 {
       [...group.leases].some(lease => lease.source === source)
     );
   }
-  async cues(key, url, state, request, ahead = false) {
+  async cues(key, url, state, request, ahead = false, fresh) {
     // The pending read, adjacent cut and any full-lookback retry share a deadline.
     const budget = AbortSignal.timeout(20000);
     const signal = AbortSignal.any([request, budget]);
-    const valid = () => this.cueOwner(key) && !state?.upstreamFailed;
+    const valid = () => this.cueOwner(key) && !state?.upstreamFailed && !(fresh && state?.unverified);
     const check = () => {
       signal.throwIfAborted();
       if (this.cueOwner(key)) return;
@@ -1337,7 +1340,7 @@ class AV1 {
       throw new PlaybackError('Source changed during conversion.');
     };
     check();
-    const cached = SubtitleResources.cachedBurn(key.source, key.index, key.origin);
+    const cached = !fresh && SubtitleResources.cachedBurn(key.source, key.index, key.origin);
     if (cached) {
       key.method = 'prepared';
       return cached;
@@ -1345,7 +1348,7 @@ class AV1 {
     key.method = 'window cache';
     const read = async lookback => {
       check();
-      const indexed = await this.assInventory.lookup(key, lookback, signal, check);
+      const indexed = !fresh && (await this.assInventory.lookup(key, lookback, signal, check));
       check();
       if (indexed) {
         key.method = 'verified index';
@@ -1377,7 +1380,7 @@ class AV1 {
       return data;
     };
     try {
-      const data = await this.burnWindows.get(key, signal, read, valid, ahead);
+      const data = await this.burnWindows.get(key, signal, read, valid, ahead, fresh);
       check();
       return data;
     } catch (error) {
@@ -1407,11 +1410,11 @@ class AV1 {
       return;
     const first = start / CHUNK;
     const covered = this.burnWindows.coverage(key);
-    let end;
+    let end, cold;
     if (covered > start) end = Math.ceil(covered / CHUNK);
     else if (this.assInventory.covers(key, key.lookback)) return;
     else if (!this.queue.length && !this.processGate?.waiters?.length) {
-      const cold =
+      cold =
         !run.continuous &&
         !run.level &&
         !run.fullAnalysis &&
@@ -1424,6 +1427,106 @@ class AV1 {
     for (const [k, entries] of run.pending) if (entries.size) end = Math.max(end, k + 1);
     run.end = Math.min(run.end, end);
     key.end = Math.min(source.duration, run.end * CHUNK);
+    return cold && first > 0 && run.end === first + 1 && !run.triedPrediction;
+  }
+
+  // The index is only a prediction. Run the ordinary full-lookback demux
+  // alongside it. Neither the first nor any subsequent picture can enter
+  // deliver() before its own independently verified interval agrees.
+  async predictCues(run, key, url, state, request, limit) {
+    const { group, source, start } = key;
+    const scope = this.assInventory.scope(key);
+    if (!scope || this.assInventory.covers(key, key.lookback)) return;
+    run.triedPrediction = true;
+    const first = { ...key };
+    const length = group.seekIndex === start / CHUNK ? CHUNK : 2 * CHUNK;
+    const planned = { ...key, end: Math.min(limit, start + length) };
+    const controller = new AbortController();
+    const active = AbortSignal.any([
+      request,
+      controller.signal,
+      source.lifecycleAbort.signal,
+      ...(source.subtitleAbort ? [source.subtitleAbort.signal] : []),
+    ]);
+    const signal = AbortSignal.any([active, AbortSignal.timeout(20000)]);
+    const check = () => {
+      active.throwIfAborted();
+      if (!this.cueOwner(key) || this.runSource(run) !== source || this.assInventory.scope(key)?.id !== scope.id) {
+        state.sourceChanged = true;
+        throw new PlaybackError('Source changed during conversion.');
+      }
+    };
+    const pending = this.cues(first, url, state, signal, false, {});
+    // The verifier may fail while the range reader is still running.
+    pending.catch(() => {});
+    let last = pending,
+      revision;
+    const changed = () =>
+      state.unverified ||
+      (revision &&
+        (!state.file ||
+          state.file.etag !== revision.etag ||
+          state.file.size !== revision.size ||
+          state.file.modified !== revision.modified));
+    const close = async () => {
+      controller.abort();
+      await last.catch(() => {});
+      if (changed() || state.upstreamFailed || !this.cueOwner(key) || this.assInventory.scope(key)?.id !== scope.id)
+        this.burnWindows.release(source);
+    };
+    try {
+      const guess = await this.assInventory.predict(planned, key.lookback, signal, check);
+      check();
+      if (!guess || state.unverified || !matchesAssChunk(guess.data, guess.data, start, planned.end)) {
+        const data = await pending;
+        check();
+        if (state.revisionChanged) throw retryCues;
+        key.method = first.method;
+        await close();
+        return { data };
+      }
+
+      const { data } = guess;
+      revision = guess.file;
+      state.predicting = true;
+      key.end = planned.end;
+      key.method = 'checked prediction';
+      run.end = Math.ceil(key.end / CHUNK);
+      const verify = async (window, result) => {
+        const verified = await result;
+        check();
+        if (!matchesAssChunk(data, verified, window.start, window.end)) throw retryCues;
+        return verified;
+      };
+      const checks = [verify(first, pending)];
+      if (first.end < planned.end) {
+        const second = { ...planned, start: first.end };
+        checks.push(
+          checks[0].then(previous => verify(second, this.cues(second, url, state, signal, false, { previous }))),
+        );
+      }
+      last = checks.at(-1);
+      last.catch(() => {});
+      return {
+        data,
+        close,
+        verify: async n => {
+          if (!checks[n]) throw retryCues;
+          try {
+            await checks[n];
+          } catch (error) {
+            check();
+            if (signal.aborted || changed()) throw retryCues;
+            throw error;
+          }
+          check();
+          if (state.upstreamFailed || changed()) throw retryCues;
+        },
+      };
+    } catch (error) {
+      await close();
+      throw error;
+    }
   }
   // Start the next subtitle pass while the GPU works on the verified
   // picture. Only a contiguous lease may reuse its range pages. Limit the
@@ -1523,7 +1626,7 @@ class AV1 {
   }
   // Prepare what one run needs to burn the selected subtitle. Each process sees
   // only its own window, so cue timing comes from the same source position.
-  async burnInput(source, url, start, duration, signal, info, inspectText, cueKey, state, run) {
+  async burnInput(source, url, start, duration, signal, info, inspectText, cueKey, state, run, prediction) {
     const track = source.burn;
     if (!track) return;
     if (bitmapSubtitle(track)) {
@@ -1546,7 +1649,7 @@ class AV1 {
     } else if (inspectText) {
       const codec = info?.streams.find(stream => stream.index === track.index)?.codec_name;
       data = cueKey
-        ? await this.cues(cueKey, url, state, signal)
+        ? (prediction?.data ?? (await this.cues(cueKey, url, state, signal)))
         : await SubtitleResources.burnText(this, url, track.index, origin, start, duration, TEXT_RUN_IN, signal, {
             codec,
           });
@@ -1981,6 +2084,10 @@ class AV1 {
           else if (stopped === 'idle' && run.memoryWait) this.continueRun(run, false, { waitMemory: true });
           break;
         }
+        // An inaccurate prediction says nothing about decoder support.
+        // run.next advances only for released pictures. Retry that first
+        // unverified chunk once on the ordinary path, on the same GPU.
+        if (error === retryCues) continue;
         if (retryAnalysis) {
           // An incomplete input probe says nothing about GPU support.
           run.fullAnalysis = true;
@@ -2114,7 +2221,7 @@ class AV1 {
       codec = first.group.codec,
       encoder = run.encoder,
       signal = controller.signal;
-    let routes, lead, bridge, limited;
+    let routes, lead, bridge, limited, prediction, predicting;
     let checkingText = shareableText(codec, first.source.burn) && hardwareTextEncoder(encoder);
     // Use the source probe to identify expensive reads. Never cache across a
     // run, a changing upload, separate audio/video files or a fallback attempt.
@@ -2180,11 +2287,29 @@ class AV1 {
           const cueKey = windowed
             ? this.cueKey(first, chosen.burn.index, origin || 0, start * CHUNK, duration)
             : undefined;
-          if (cueKey && Number.isFinite(origin)) this.planCues(run, cueKey);
+          if (cueKey && Number.isFinite(origin)) {
+            const limit = cueKey.end;
+            if (this.planCues(run, cueKey) && reads && origin === 0) {
+              predicting = true;
+              prediction = await this.predictCues(run, cueKey, url, state, signal, limit);
+            }
+          }
           reads?.expect(run.end);
           const span = cueKey ? cueKey.end - cueKey.start : duration;
           const burned = chosen.burn
-            ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText, cueKey, state, run)
+            ? await this.burnInput(
+                chosen,
+                url,
+                start * CHUNK,
+                span,
+                signal,
+                info,
+                checkingText,
+                cueKey,
+                state,
+                run,
+                prediction,
+              )
             : undefined;
           // Sound is decoded once from the process's own read. Silence, and a first chunk the
           // copy began too late for, still come from processes of their own.
@@ -2300,10 +2425,24 @@ class AV1 {
             }
             this.begin(run, start);
             current.pictureBegan = performance.now();
-            if (run.end - start <= 2) this.pipelineCues(run, current, reads);
-            else current.reads = reads;
+            if (!prediction?.verify) {
+              if (run.end - start <= 2) this.pipelineCues(run, current, reads);
+              else current.reads = reads;
+            }
+            const deliver = (output, n, bytes) => this.deliver(run, current, output, n, bytes);
             await this.segments(this.ffmpeg, args, signal, {
-              onSegment: (output, n, bytes) => this.deliver(run, current, output, n, bytes),
+              onSegment: prediction?.verify
+                ? async (output, n, bytes) => {
+                    try {
+                      await prediction.verify(n);
+                    } catch (error) {
+                      // Decoder shutdown must not launch sound reads for rejected pictures.
+                      for (const k of current.audio.keys()) if (k >= run.next) current.audio.delete(k);
+                      throw error;
+                    }
+                    return deliver(output, n, bytes);
+                  }
+                : deliver,
               ended: () => !state?.upstreamFailed,
               memoryLimit: (burned?.bitmap ? 3 : 2 + 0.5 * (pictures.length - 1)) * 1024 * 1024 * 1024,
               failOn: route?.failOn,
@@ -2338,9 +2477,15 @@ class AV1 {
       );
     } catch (error) {
       if (typeof signal.reason === 'string') return { stopped: signal.reason };
+      // The first lease can leave while its verifier waits. A surviving
+      // viewer must reopen the input through their own authorization.
+      if (predicting && this.runSource(run) !== first.source) return { error, routes, spec: lead, sourceChanged: true };
+      if (prediction?.verify && !signal.aborted && !bridge?.sourceChanged && (error === retryCues || error.exitFailure))
+        return { error: retryCues };
       if (limited && error.exitFailure && !bridge?.sourceChanged) return { retryAnalysis: true };
       return { error, routes, spec: lead, sourceChanged: bridge?.sourceChanged };
     } finally {
+      if (prediction?.close) await prediction.close();
       const complete = run.next >= run.end && !bridge?.upstreamFailed && !bridge?.sourceChanged;
       reads?.close(complete && run.end * CHUNK < first.source.duration ? run.end : undefined);
       run.controller.signal.removeEventListener('abort', abort);

@@ -221,7 +221,8 @@ class OpusEncoder {
     if (!this.stopped) {
       this.stopped = true;
       clearTimeout(this.timer);
-      this.child?.kill('SIGKILL');
+      // A failed spawn can have a child object but no process to signal.
+      if (this.child?.pid) this.child.kill('SIGKILL');
       this.job?.resolve();
       this.job = undefined;
     }

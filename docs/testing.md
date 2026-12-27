@@ -4,6 +4,32 @@
 
 ---
 
+### Cold seeks with embedded ASS, December 27, 2026
+
+**B, isolated Windows runs.** Compared the updated converter with `8d553a8` in 36 matched pairs on an RTX 4090 and Arc A380 with FFmpeg 9.0.2. The 42-second generated 4K HEVC HDR10 clip at 30 fps included embedded ASS and AC-3. Output was 1080p AV1 with Opus. The simulated provider delayed requests by 45 ms and capped 256 KiB transfers at a nominal 200 Mbps. Windows timer drift reduced the effective rate. The separately paced rows compensate for drift.
+
+The 30-second cold seek uses medians of five runs per build and device. Other scenarios use one pair per device. Unless marked otherwise, times measure the first complete six-second video and audio chunk after probes and setup. The five jumps requested 0, 30, 12, 36 and 18 seconds. These are server measurements. Live provider latency and human visual acceptance remain open.
+
+| Seconds | NVENC before | NVENC after | QSV before | QSV after |
+| --- | ---: | ---: | ---: | ---: |
+| Seek to 30 s, first chunk | 9.22 | 6.01 | 10.42 | 5.96 |
+| Seek to 30 s, both chunks | 11.80 | 7.47 | 13.91 | 7.08 |
+| Seek to 18 s | 9.20 | 5.98 | 10.47 | 5.96 |
+| Long, overlapping dialogue | 9.22 | 6.02 | 10.46 | 5.89 |
+| Paced 100 Mbps | 11.55 | 10.78 | 12.38 | 11.07 |
+| Paced 200 Mbps | 6.88 | 4.97 | 8.23 | 5.04 |
+| Paced 500 Mbps | 4.36 | 2.87 | 5.22 | 3.91 |
+| Weak ETag | 9.26 | 9.47 | 10.40 | 10.48 |
+| Incomplete index for first chunk | 9.04 | 10.31 | 10.48 | 10.20 |
+| Incomplete index for second chunk | 9.14 | 6.02 | 10.50 | 6.03 |
+| Five jumps, total | 30.34 | 25.37 | 35.72 | 26.02 |
+
+On the 30-second seek, video encoding started after 0.46 seconds on NVENC and 0.45 on QSV, down from nearly seven seconds on each. The converter held the picture until verification finished. Across both chunks, median traffic fell from 150.4 to 146.5 MB on NVENC and from 150.9 to 147.3 MB on QSV. Median provider requests rose from 19 to 34 and 20 to 35 respectively. Five jumps consumed 455 MB on NVENC and 475 MB on QSV, up from 381 and 409 MB.
+
+All 164 chunks used hardware encoding and passed the keyframe, timestamp, color and decode checks. The updated runs matched 234 active dialogue events against the authored source, including crossing cues and simultaneous layers. Damaged indexes forced a rerender on both devices. A missing cue confined to the second chunk preserved the first.
+
+Of 82 paired chunks, 62 matched all 180 decoded picture hashes and 62 matched the decoded audio exactly. Audio sample counts agreed across every pair. The measured phase difference of the 440 Hz tone stayed below 0.001 ms. For 20 chunks with differing picture hashes we also compared three horizontal bands of 640×360 luma at 5 fps. No sampled pixel differed by more than 48 levels. Sampling can miss differences between frames.
+
 ### Overlapping ASS reads and conversion, December 27, 2026
 
 **B, isolated Windows runs with FFmpeg 9.0.2.** Compared with `e3b6542` on an RTX 4090 and Arc A380, using 34 matched pairs. Generated 30 fps material with embedded ASS was converted to 1080p AV1 and Opus. For the paced tests, the simulated provider added 45 ms per request and paced 256 KiB transfers at a nominal 200 Mbps. Times exclude source and encoder probes, previous playback and preparation. Play and cold seek are means of two runs per build and device. Other rows are single pairs.

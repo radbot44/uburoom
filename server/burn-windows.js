@@ -1,5 +1,6 @@
 'use strict';
 
+const { isUtf8 } = require('node:buffer');
 const { waitFor, runOperation } = require('./operation');
 
 // Keep verified, rendered ASS input for the lifetime of its exact authorized
@@ -7,6 +8,79 @@ const { waitFor, runOperation } = require('./operation');
 const LIMIT = 8 * 1024 * 1024;
 const MAX_WINDOWS = 16;
 const MAX_AGE = 90000;
+const MAX_ASS = 4 * 1024 * 1024;
+const STYLE_FORMAT =
+  'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, ' +
+  'Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding';
+const clock = (h, m, s, cs) => ((Number(h) * 60 + Number(m)) * 60 + Number(s)) * 100 + Number(cs);
+
+// Only compare the native layout emitted by the ASS muxer. A second format,
+// hidden section or retimed script could change how libass reads the same
+// bytes. Unsupported layouts still work through ordinary verified demux.
+function activeEvents(data, start, end) {
+  if (!Buffer.isBuffer(data) || data.length > MAX_ASS || !isUtf8(data)) return;
+  if (!data.length) return { header: '', lines: [] };
+  const raw = data.toString();
+  if (!raw.endsWith('\n') || /\r(?!\n)|(?![\r\n\t])\p{Cc}|\p{Zl}|\p{Zp}/u.test(raw)) return;
+  const format =
+    /^\[Events\]\r?\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r?\n/m.exec(
+      raw.slice(0, 16384),
+    );
+  if (!format) return;
+  const intro = raw
+    .slice(0, format.index)
+    .split(/\r?\n/)
+    .filter(line => line && !line.startsWith(';'));
+  const styles = intro.indexOf('[V4+ Styles]');
+  if (intro[0] !== '[Script Info]' || styles < 2 || styles + 2 >= intro.length) return;
+  let version = false;
+  for (const line of intro.slice(1, styles)) {
+    const key = /^([A-Za-z][A-Za-z0-9 ]*):/.exec(line)?.[1].trim();
+    if (!key || /^(Dialogue|Comment|Format|Style|Command|Movie|Picture|Sound)$/i.test(key)) return;
+    if (/^Timer$/i.test(key) && !/^Timer: 100(?:\.0+)?$/.test(line)) return;
+    if (/^ScriptType$/i.test(key)) {
+      if (version || line !== 'ScriptType: v4.00+') return;
+      version = true;
+    }
+  }
+  if (!version || intro[styles + 1] !== STYLE_FORMAT) return;
+  for (const row of intro.slice(styles + 2)) {
+    const fields = row.slice(7).split(',');
+    if (!row.startsWith('Style: ') || fields.length !== 23 || fields.some(field => !field.trim())) return;
+  }
+
+  const header = raw.slice(0, format.index + format[0].length);
+  const lines = [];
+  for (let at = header.length; at < raw.length;) {
+    const next = raw.indexOf('\n', at) + 1;
+    const line = raw.slice(at, next);
+    const event =
+      /^Dialogue: -?\d{1,10},(\d):([0-5]\d):([0-5]\d)\.(\d\d),(\d):([0-5]\d):([0-5]\d)\.(\d\d),[^,]+,[^,]*,(?:\d{1,10},){3}[^,]*,/.exec(
+        line,
+      );
+    if (!event) return;
+    const from = clock(...event.slice(1, 5)) / 100;
+    const until = clock(...event.slice(5, 9)) / 100;
+    if (from >= until) return;
+    if (from < end && until > start) lines.push(line);
+    at = next;
+  }
+  return { header, lines };
+}
+
+// Compare independently at each cut. Preserve the complete original lines
+// (including their endings), ordering, layers, overrides and exact timing.
+// A verified quiet window is an empty Buffer, with no header to compare.
+function matchesAssChunk(predicted, verified, startSeconds, endSeconds) {
+  if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || startSeconds < 0 || endSeconds <= startSeconds)
+    return false;
+  const a = activeEvents(predicted, startSeconds, endSeconds);
+  if (!a) return false;
+  if (predicted === verified) return true;
+  const b = activeEvents(verified, startSeconds, endSeconds);
+  if (!b || (a.header && b.header && a.header !== b.header)) return false;
+  return a.lines.length === b.lines.length && a.lines.every((line, i) => line === b.lines[i]);
+}
 
 // FFmpeg's ASS timestamps are centiseconds. Preserve the original bytes and
 // event order, including simultaneous layers and overrides. Unknown records
@@ -18,7 +92,6 @@ function events(data, boundary, before) {
   if (at < 0) return;
   const header = raw.slice(0, at),
     lines = [];
-  const clock = (h, m, s, cs) => ((Number(h) * 60 + Number(m)) * 60 + Number(s)) * 100 + Number(cs);
   for (const line of raw.slice(at).split('\n')) {
     if (!line.trim()) continue;
     const m = /^Dialogue:\s*[^,]*,(\d+):(\d\d):(\d\d)\.(\d\d),(\d+):(\d\d):(\d\d)\.(\d\d),/.exec(line);
@@ -38,7 +111,7 @@ function stitch(previous, next, boundary) {
   if (!b || (a.header && b.header && a.header !== b.header)) return;
   if (!a.lines.length && !b.lines.length) return Buffer.alloc(0);
   const data = Buffer.from((b.header || a.header) + [...a.lines, ...b.lines].join('\n') + '\n', 'latin1');
-  return data.length <= 4 * 1024 * 1024 ? data : undefined;
+  return data.length <= MAX_ASS ? data : undefined;
 }
 
 function matches(entry, key) {
@@ -112,30 +185,32 @@ class BurnWindows {
       });
     return job;
   }
-  async get(key, signal, read, valid, ahead = false) {
+  async get(key, signal, read, valid, ahead = false, fresh) {
     const pending = this.pending;
-    if (!ahead && pending && pending.source === key.source) {
-      if (matches(pending, key) && pending.start === key.start && pending.end >= key.end)
+    if ((!ahead || fresh) && pending && pending.source === key.source) {
+      if (!fresh && matches(pending, key) && pending.start === key.start && pending.end >= key.end)
         await waitFor(pending.done, signal);
       else pending.controller.abort();
     }
     signal.throwIfAborted();
-    let previous;
+    // An independent check must read its own packets. Only its just-verified
+    // predecessor may carry an overlapping line across the second cut.
+    let previous = key.origin === 0 ? fresh?.previous : undefined;
     const now = performance.now();
     for (const entry of this.entries) {
       if (now - entry.at > MAX_AGE) {
         this.drop(entry);
         continue;
       }
-      if (!matches(entry, key)) continue;
+      if (fresh || !matches(entry, key)) continue;
       if (entry.start <= key.start && entry.end >= key.end && valid()) return entry.data;
-      if (entry.end === key.start && key.origin === 0) previous = entry;
+      if (entry.end === key.start && key.origin === 0) previous = entry.data;
     }
     let data;
     if (previous && valid()) {
       const next = await read(0);
       signal.throwIfAborted();
-      if (valid()) data = stitch(previous.data, next, key.start * 100);
+      if (valid()) data = stitch(previous, next, key.start * 100);
     }
     data ??= await read(key.lookback);
     signal.throwIfAborted();
@@ -149,4 +224,4 @@ class BurnWindows {
   }
 }
 
-module.exports = { BurnWindows };
+module.exports = { BurnWindows, matchesAssChunk };

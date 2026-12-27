@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { AV1 } = require('../../server/av1');
-const { indexedAss } = require('../../server/ass-index');
+const { indexedAss, predictAss } = require('../../server/ass-index');
 const SubtitleResources = require('../../server/subtitle-resources');
 
 function pgsAt(seconds = 0) {
@@ -32,6 +32,35 @@ function windowMedia() {
     selection: { subtitle: { id: '23', index: 1, delivery: 'pgs', available: true } },
     source: { Media: [{ Part: [{ Stream: [{ id: 23 }] }] }] },
   };
+}
+
+async function verifyPredictionLease(inventory, key) {
+  for (const fault of ['weak', 'changed', 'modified', 'revoked', 'cancelled']) {
+    const stop = new AbortController();
+    let calls = 0,
+      response;
+    const provider = {
+      async request(path, options) {
+        const upstream = await key.provider.request(path, options);
+        if (++calls === 1 && fault !== 'weak') return upstream;
+        const headers = new Headers(upstream.headers);
+        if (fault === 'weak') headers.set('etag', 'W/' + headers.get('etag'));
+        if (fault === 'changed') headers.set('etag', '"replaced"');
+        if (fault === 'modified') headers.set('last-modified', 'Sat, 01 Jan 2000 00:00:00 GMT');
+        if (fault === 'revoked') source.lifecycleAbort.abort();
+        if (fault === 'cancelled') stop.abort();
+        response = new Response(upstream.body, { status: upstream.status, headers });
+        return response;
+      },
+    };
+    const source = { ...key.source, provider, lifecycleAbort: new AbortController() };
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]);
+    const result = inventory.predict({ ...key, provider, source }, 15, signal, () => signal.throwIfAborted());
+    if (fault === 'cancelled') await assert.rejects(result, { name: 'AbortError' });
+    else assert.equal(await result, undefined, fault);
+    assert.equal(calls, fault === 'weak' ? 1 : 2);
+    assert.ok(response.bodyUsed, 'rejected response released');
+  }
 }
 
 async function verifyAssIndex(file, tool, origin, text, last) {
@@ -91,6 +120,11 @@ async function verifyAssIndex(file, tool, origin, text, last) {
     const indexed = await indexedAss(options);
     assert.equal(indexed?.toString(), text, 'retains offset, overlapping cue, styles and both simultaneous layers');
     assert.ok(transferred < 128 * 1024 && requests <= 8, 'bounded index, cluster and subtitle reads');
+    const cold = { ...options, packets: undefined };
+    assert.deepEqual(await predictAss(cold), indexed);
+    assert.deepEqual(await predictAss({ ...cold, lookback: 1 }), indexed, 'prediction includes a long active cue');
+    assert.deepEqual(await predictAss({ ...cold, start: 100 }), Buffer.alloc(0), 'quiet prediction');
+    assert.equal(await predictAss({ ...cold, index: 2 }), undefined, 'no prediction for a bitmap track');
     assert.deepEqual(await indexedAss({ ...options, start: 7170 }), last, 'last event is accounted for');
     assert.equal(await indexedAss({ ...options, lookback: 1 }), undefined, 'active cue predates the verified lookback');
     const adjacent = await indexedAss({ ...options, lookback: 0 });
@@ -124,6 +158,10 @@ async function verifyAssIndex(file, tool, origin, text, last) {
       }
       return data;
     };
+    // The exact same damaged index can look like a quiet window on a
+    // cold seek. Only the verified path knows the last event is missing.
+    assert.deepEqual(await predictAss({ ...cold, start: 7170, read: missingLast }), Buffer.alloc(0));
+    assert.ok(last.length);
     assert.equal(await indexedAss({ ...options, start: 7170, read: missingLast }), undefined, 'missing EOF cue');
     assert.equal(await indexedAss({ ...options, index: 2, packets: [] }), undefined, 'bitmap stream');
     for (const change of [
@@ -146,6 +184,7 @@ async function verifyAssIndex(file, tool, origin, text, last) {
       undefined,
       'a malformed last block invalidates the whole window',
     );
+    assert.equal(await predictAss({ ...cold, read: damaged(+window[2].pos + 3) }), undefined);
     assert.equal(
       await indexedAss({ ...options, packets: inventory, read: damaged(+window[2].pos + 3 + +window[2].size) }),
       undefined,
@@ -384,6 +423,19 @@ test(
         assert.ok(delivered < (await fsp.stat(file)).size / 2, 'quiet windows stop without a future subtitle');
         const last = await burn(7170);
         await verifyAssIndex(file, tool, origin, text, last);
+        requests = [];
+        delivered = 0;
+        const request = AbortSignal.timeout(5000);
+        const predicted = await av1.assInventory.predict(key, 15, request, () => request.throwIfAborted());
+        assert.equal(predicted?.data.toString(), text, 'cold HTTP prediction retains the authored bytes and timing');
+        assert.deepEqual(predicted.file, {
+          size: source.fileSize,
+          etag: '"' + path.basename(file) + '"',
+          modified: null,
+        });
+        assert.ok(requests.length >= 2 && requests.length <= 8 && delivered > 0 && delivered < 128 * 1024);
+        assert.equal(av1.assInventory.covers(key, 15), false, 'a prediction never establishes coverage');
+        await verifyPredictionLease(av1.assInventory, key);
         const original = av1.run,
           tools = [];
         av1.run = (binary, args, ...rest) => {

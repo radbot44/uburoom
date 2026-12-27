@@ -9,6 +9,41 @@ const { Readable } = require('node:stream');
 const PAGE = 256 * 1024;
 const MAX_READ_BYTES = 160 * 1024 * 1024;
 const TAIL_PAGES = (24 * 1024 * 1024) / PAGE;
+const STRONG_ETAG = /^"[\x21\x23-\x7e]{1,256}"$/;
+const WAIT_MS = 115;
+const WAIT_BUDGET_MS = 2800;
+
+// Advertise only a live upstream read, never a consumer of cached pages.
+// Readers therefore cannot wait on each other in a cycle. Notifications
+// carry no bytes: each reader must still find its next page in the pool.
+function trackRange(owner, signal) {
+  const ranges = (owner.state.ranges ||= new Set());
+  if (owner.closed || owner.state.dead || signal.aborted || ranges.size >= 8) return;
+  const readers = new Map();
+  const range = {
+    owner,
+    readers,
+    advance(next) {
+      range.next = next;
+      for (const wake of readers.keys()) wake();
+    },
+    close() {
+      if (!ranges.delete(range)) return;
+      signal.removeEventListener('abort', range.close);
+      range.advance();
+    },
+  };
+  ranges.add(range);
+  signal.addEventListener('abort', range.close, { once: true });
+  return range;
+}
+
+function stopRanges(state, owner) {
+  for (const range of state.ranges || []) {
+    if (!owner || range.owner === owner) range.close();
+    else for (const [wake, reader] of range.readers) if (reader === owner) wake();
+  }
+}
 
 function sameSource(a, b) {
   return (
@@ -75,6 +110,7 @@ class ConversionReads {
   }
   drop(state) {
     state.dead = true;
+    stopRanges(state);
     clearTimeout(state.expiry);
     for (const page of state.pages.values()) this.pages.delete(page);
     state.pages.clear();
@@ -160,6 +196,7 @@ class ReadWindow {
     if (this.closed) return;
     this.closed = true;
     const state = this.state;
+    stopRanges(state, this);
     if (this.speculative) {
       // The next foreground reader may already have claimed this window.
       if (state.ahead !== this) return;
@@ -260,6 +297,25 @@ class ReadWindow {
     if (!this.speculative || page.window === this.start) this.touch(page);
     return page.data.subarray(offset, Math.min(page.to, offset + last - at + 1));
   }
+  waitFor(at, signal, remaining) {
+    if (!this.state.ranges?.size || this.closed || signal.aborted) return;
+    if (!this.pages.has(at - (at % PAGE)) && this.pool.bytes + PAGE > Math.min(MAX_READ_BYTES, this.pool.available()))
+      return;
+    for (const range of this.state.ranges) {
+      if (range.next !== at || range.readers.size >= 4) continue;
+      return new Promise(resolve => {
+        const wake = () => {
+          clearTimeout(timer);
+          range.readers.delete(wake);
+          signal.removeEventListener('abort', wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, Math.min(remaining, WAIT_MS));
+        range.readers.set(wake, this);
+        signal.addEventListener('abort', wake, { once: true });
+      });
+    }
+  }
   // A speculative reply without usable range headers cannot establish a
   // cache hit. Only conflicting evidence invalidates the active picture read.
   async stopAhead(source, response) {
@@ -297,24 +353,32 @@ class ReadWindow {
     }
     let at = info.from;
     const last = info.last;
+    const shared = this.state.group && STRONG_ETAG.test(info.etag);
+    let remaining = WAIT_BUDGET_MS;
     let piece = this.lookup(at, last);
     if (piece) await response.body.cancel().catch(() => {});
     for (let joins = 0; ; joins++) {
       if (!piece) {
-        for await (const bytes of Readable.fromWeb(response.body)) {
-          signal.throwIfAborted();
-          if (at + bytes.length > last + 1) throw new Error('Source exceeded requested range');
-          if (source.subtitleWindow || this.state.group) this.save(at, bytes);
-          at += bytes.length;
-          yield bytes;
-          if (this.state.group && !source.subtitleWindow) this.played(at - bytes.length, bytes.length);
-          // Audio preroll can start the picture read just before a cached
-          // subtitle interval. Stop streaming at the overlap. Limit rejoins
-          // even if memory pressure fragments the cache into many islands.
-          if ((!source.subtitleWindow || this.state.group) && joins < 2 && at <= last) {
-            piece = this.lookup(at, last);
-            if (piece) break;
+        const producer = shared ? trackRange(this, signal) : undefined;
+        try {
+          for await (const bytes of Readable.fromWeb(response.body)) {
+            signal.throwIfAborted();
+            if (at + bytes.length > last + 1) throw new Error('Source exceeded requested range');
+            if (source.subtitleWindow || this.state.group) this.save(at, bytes);
+            at += bytes.length;
+            producer?.advance(at <= last ? at : undefined);
+            yield bytes;
+            if (this.state.group && !source.subtitleWindow) this.played(at - bytes.length, bytes.length);
+            // Audio preroll can start the picture read just before a cached
+            // subtitle interval. Stop streaming at the overlap. Limit rejoins
+            // even if memory pressure fragments the cache into many islands.
+            if ((!source.subtitleWindow || this.state.group) && joins < 2 && at <= last) {
+              piece = this.lookup(at, last);
+              if (piece) break;
+            }
           }
+        } finally {
+          producer?.close();
         }
         if (!piece) {
           if (at !== last + 1) throw new Error('Incomplete source range');
@@ -332,9 +396,22 @@ class ReadWindow {
         at += piece.length;
         if (at > last) return;
         piece = this.lookup(at, last);
+        // Having caught a live read, give it a short chance to extend this
+        // prefix. A stall, evicted page or ended producer falls back below.
+        if (!piece && shared && remaining > 0) {
+          const started = performance.now();
+          const pending = this.waitFor(at, signal, remaining);
+          if (pending) {
+            await pending;
+            remaining -= performance.now() - started;
+            piece = this.lookup(at, last);
+          }
+        }
       }
       // The cached prefix can end at an arbitrary seek or be reclaimed while
       // the consumer is paused. Reopen only the missing suffix and verify it.
+      signal.throwIfAborted();
+      if (!this.matches(source, info)) throw new Error('Source changed during conversion');
       const suffix = 'bytes=' + at + '-' + last;
       response = await resume(suffix);
       const tail = rangeInfo(suffix, response);

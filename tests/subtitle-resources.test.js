@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PlaybackError } = require('../server/errors');
+const { BurnWindows, matchesAssChunk } = require('../server/burn-windows');
 const SubtitleResources = require('../server/subtitle-resources');
 
 test('read streams subtitle data and enforces response status and size limits', async () => {
@@ -913,6 +914,120 @@ line ${seconds}
   } finally {
     SubtitleResources.clear(media);
   }
+});
+
+const assHeader = require('../scripts/lib/subtitle-fixtures').ass().toString().split('Dialogue:')[0];
+
+test('fresh ASS checks bypass cached and pending windows and stitch only their own verified predecessor', async t => {
+  const windows = new BurnWindows(() => 1024 * 1024);
+  t.after(() => windows.close());
+  const signal = AbortSignal.timeout(2000);
+  const key = { source: {}, group: {}, origin: 0, index: 3, start: 30, end: 36, lookback: 15 };
+  const next = { ...key, start: 36, end: 42 };
+  const overlap = 'Dialogue: 2,0:00:29.00,0:00:37.00,Default,,0,0,0,,Across\n';
+  const second = 'Dialogue: 1,0:00:36.00,0:00:39.00,Default,,0,0,0,,Second\n';
+  const read = (which, data, fresh) =>
+    windows.get(
+      which,
+      signal,
+      async lead => {
+        leads.push(lead);
+        return Buffer.from(data);
+      },
+      () => true,
+      false,
+      fresh,
+    );
+  const leads = [];
+  await read({ ...key, end: 42 }, assHeader + second);
+  const job = windows.prepare(key, () => leads.push('speculation'));
+  const first = await read(key, assHeader + overlap, {});
+  assert.equal(job.controller.signal.aborted, true);
+  await job.done;
+  assert.equal(first.toString(), assHeader + overlap);
+  assert.equal((await read(next, assHeader + second, { previous: first })).toString(), assHeader + overlap + second);
+  await read(next, assHeader + second, {});
+  await read(next, assHeader + second, { previous: Buffer.from('unsupported') });
+  assert.deepEqual(leads, [15, 15, 0, 15, 0, 15]);
+  windows.release(key.source);
+  await read(key, assHeader + overlap, {});
+  assert.deepEqual(await read(key, ''), first, 'a fresh result is available to subsequent ordinary callers');
+  assert.equal(leads.length, 7);
+});
+
+test('ASS predictions are verified separately for each chunk, with exact boundary and carryover timing', () => {
+  const first = 'Dialogue: 0,0:00:30.00,0:00:36.00,Default,,0,0,0,,First\n';
+  const second = 'Dialogue: 0,0:00:36.00,0:00:39.01,Default,,0,0,0,,Second\n';
+  const across = 'Dialogue: 1,0:00:17.00,0:00:36.01,Default,,0,0,0,,{\\an8}日本語, sign\n';
+  const predicted = Buffer.from(assHeader + across + first + second);
+  const check = (rows, at) => matchesAssChunk(predicted, Buffer.from(assHeader + rows), at, at + 6);
+  assert.equal(check(across + first, 30), true);
+  assert.equal(check(across + second, 36), true);
+  assert.equal(check(across + first + second.replace('Second', 'wrong'), 30), true);
+  assert.equal(check(across + first + second.replace('Second', 'wrong'), 36), false);
+  assert.equal(check(across + first.replace('First', 'wrong') + second, 30), false);
+  assert.equal(check(across + first.replace('First', 'wrong') + second, 36), true);
+  for (const at of [30, 36]) {
+    assert.equal(check(first + second, at), false, 'an earlier line still covers this chunk');
+    assert.equal(check(across.replace('36.01', '36.02') + first + second, at), false);
+  }
+});
+
+test('ASS verification compares exact header, layers, overrides and order, even at the same timestamp', () => {
+  const a = 'Dialogue: 2,0:59:59.99,1:00:02.00,Default,,0,0,0,,{\\an8}Café\n';
+  const b = a.replace('2,', '1,').replace('Café', 'Subtitle');
+  const correct = assHeader + a + b;
+  const verified = Buffer.from(correct);
+  assert.equal(matchesAssChunk(Buffer.from(correct), verified, 3600, 3606), true);
+  for (const mismatch of [
+    assHeader + b + a,
+    assHeader + a + a + b,
+    correct.replace('Liberation Sans', 'Arial'),
+    correct.replace('Dialogue: 2,', 'Dialogue: 3,'),
+    correct.replace('\\an8', '\\an2'),
+    correct.replace('Café', 'Cafe\u0301'),
+    correct.replace('Café\n', 'Café\r\n'),
+  ])
+    assert.equal(matchesAssChunk(Buffer.from(mismatch), verified, 3600, 3606), false);
+});
+
+test('quiet ASS chunks require positive evidence of silence and reject malformed or injected records', () => {
+  const future = 'Dialogue: 0,0:00:06.00,0:00:07.00,Default,,0,0,0,,Next\n';
+  const valid = Buffer.from(assHeader + future);
+  const quiet = Buffer.alloc(0);
+  assert.equal(matchesAssChunk(quiet, quiet, 0, 6), true);
+  assert.equal(matchesAssChunk(valid, quiet, 0, 6), true);
+  assert.equal(matchesAssChunk(quiet, valid, 0, 6), true);
+  assert.equal(matchesAssChunk(quiet, valid, 0, 6.001), false);
+  assert.equal(matchesAssChunk(valid, quiet, 6, 12), false);
+  assert.equal(matchesAssChunk(valid, Buffer.from(assHeader.replace('640', '1280')), 0, 6), false);
+  for (const data of [
+    undefined,
+    valid.subarray(0, -1),
+    Buffer.from(future),
+    Buffer.from(assHeader.replace('Layer, Start', 'Layer, End') + future),
+    Buffer.from(assHeader.replace('PrimaryColour', 'MarginR') + future),
+    Buffer.from(assHeader.replace('PlayResX:', 'Timer: 200\nPlayResX:') + future),
+    Buffer.from(assHeader + '[Events]\n' + future),
+    Buffer.from(assHeader + 'Comment: not an event\n' + future),
+    Buffer.from(assHeader + future + 'Style: altered\n'),
+    Buffer.from(assHeader + future.replace('Next', 'a\rDialogue: 1,0:00:01.00,0:00:02.00,Default,,0,0,0,,b')),
+    Buffer.from(assHeader + future.replace('Next', 'a\0b')),
+    Buffer.from(assHeader + future.replace('06.00', '66.00')),
+    Buffer.from(assHeader + future.replace('07.00', '05.00')),
+    Buffer.from(assHeader + future.replace('Default,,0,0,0,,', '')),
+    Buffer.concat([valid.subarray(0, -1), Buffer.from([0xff, 10])]),
+  ]) {
+    assert.equal(matchesAssChunk(data, data, 0, 6), false);
+    assert.equal(matchesAssChunk(valid, data, 0, 6), false);
+  }
+  for (const [start, end] of [
+    [0, 0],
+    [-1, 6],
+    [NaN, 6],
+    [0, Infinity],
+  ])
+    assert.equal(matchesAssChunk(quiet, quiet, start, end), false);
 });
 
 test('burn-in requires every complete event after centisecond rounding, including simultaneous layers', async () => {

@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { indexedAss } = require('./ass-index');
+const { indexedAss, predictAss } = require('./ass-index');
 const { rangeInfo } = require('./conversion-reads');
 const { read } = require('./subtitle-resources');
 
@@ -13,6 +13,7 @@ const MAX_ROOM_WINDOWS = 16;
 const MAX_PACKETS = 8192;
 const REVISION_TTL = 2 * 60 * 60000;
 const ROOM_TTL = 5 * 60000;
+const STRONG_ETAG = /^"[\x21\x23-\x7e]{1,256}"$/;
 
 // Paths, validators and even provider-specific source keys may contain
 // credentials. Keep none of them in the inventory.
@@ -30,7 +31,8 @@ function sameFile(a, b) {
 
 function observeRange(state, range, response) {
   const file = rangeInfo(range, response);
-  if (!file || (state.file && !sameFile(state.file, file))) state.unverified = true;
+  if (file && state.file && !sameFile(state.file, file)) state.revisionChanged = true;
+  if (!file || state.revisionChanged) state.unverified = true;
   else state.file = file;
 }
 
@@ -168,7 +170,7 @@ class AssInventory {
       return;
     // Size, Last-Modified and weak ETags cannot establish a revision across
     // viewers. Keep the original short room scope for those responses.
-    const strong = /^"[\x21\x23-\x7e]{1,256}"$/.test(state.file.etag);
+    const strong = STRONG_ETAG.test(state.file.etag);
     const version = revision(state.file);
     this.windows = this.windows.filter(w => w.file !== scope.file || w.version === version);
     if (!strong && !key.source.shareKey) return;
@@ -238,12 +240,25 @@ class AssInventory {
   async lookup(key, lookback, request, check) {
     const candidate = this.candidate(key, lookback);
     if (!candidate) return;
-    const { scope, items, version, packets } = candidate;
+    return this.#extract(key, lookback, request, check, candidate.scope, candidate);
+  }
+
+  // A prediction has no inventory. It may only seed speculative rendering.
+  // Its bytes and revision must be checked against a fresh demux on delivery.
+  async predict(key, lookback, request, check) {
+    const scope = this.scope(key);
+    if (!scope || !validWindow(key, lookback)) return;
+    return this.#extract(key, lookback, request, check, scope);
+  }
+
+  async #extract(key, lookback, request, check, scope, candidate) {
     const { source, index, start: from, end: until } = key;
     const { lifecycleAbort, subtitleAbort } = source;
+    let file;
     // Limit speculation independently, within the normal extraction deadline.
     const signal = AbortSignal.any([request, AbortSignal.timeout(2000)]);
     const live = () => {
+      request.throwIfAborted();
       check();
       return (
         !signal.aborted &&
@@ -254,7 +269,7 @@ class AssInventory {
         source.lifecycleAbort === lifecycleAbort &&
         source.subtitleAbort === subtitleAbort &&
         this.scope(key)?.id === scope.id &&
-        [...items].every(w => this.windows.includes(w))
+        (!candidate || [...candidate.items].every(w => this.windows.includes(w)))
       );
     };
     const range = async (start, end) => {
@@ -268,10 +283,16 @@ class AssInventory {
       });
       try {
         if (!live()) return;
-        const file = rangeInfo(Range, response);
-        if (!file || revision(file) !== version) {
-          this.windows = this.windows.filter(w => w.file !== scope.file || w.version !== version);
-          return;
+        const info = rangeInfo(Range, response);
+        if (candidate) {
+          if (!info || revision(info) !== candidate.version) {
+            this.windows = this.windows.filter(w => w.file !== scope.file || w.version !== candidate.version);
+            return;
+          }
+        } else {
+          if (!info || info.size !== source.fileSize || !STRONG_ETAG.test(info.etag) || (file && !sameFile(file, info)))
+            return;
+          file ||= { size: info.size, etag: info.etag, modified: info.modified };
         }
         const data = await read(response, signal, end - start);
         if (live()) return data;
@@ -281,7 +302,7 @@ class AssInventory {
     };
     let data;
     try {
-      data = await indexedAss({
+      const options = {
         read: range,
         index: key.index,
         origin: key.origin,
@@ -290,14 +311,16 @@ class AssInventory {
         lookback,
         size: key.source.fileSize,
         signal,
-        packets,
-      });
+      };
+      data = candidate ? await indexedAss({ ...options, packets: candidate.packets }) : await predictAss(options);
     } catch {
       // A transport failure or local timeout may still permit normal demux.
       // Never use stale bytes or swallow a revoked lease or caller abort.
       check();
     }
     if (!live()) return;
+    if (!candidate) return data && file ? { data, file } : undefined;
+    const { items } = candidate;
     this.windows = this.windows.filter(w => !items.has(w));
     if (data) {
       this.windows.unshift(...items);

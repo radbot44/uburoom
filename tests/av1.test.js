@@ -2583,6 +2583,199 @@ test('a second viewer crossing the ASS window boundary cannot cancel the last pe
   }
 });
 
+// Use the real bridge and range identity checks. Rendered segment sizes
+// distinguish provisional output from a replacement on the same GPU.
+function predictedSeek(t, { miss, changed = false, replace } = {}) {
+  const { ProcessGate } = require('../server/transcoding-policy');
+  const { waitFor } = require('../server/operation');
+  const header = require('../scripts/lib/subtitle-fixtures').ass().toString().split('Dialogue:')[0];
+  const crossing = 'Dialogue: 0,0:00:16.50,0:00:37.00,Default,,0,0,0,,Across both cuts\n';
+  const later = 'Dialogue: 1,0:00:37.00,0:00:40.00,Default,,0,0,0,,Late\n';
+  const rendered = [Promise.withResolvers(), Promise.withResolvers()];
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const runs = fakeRuns({
+    chunk(_args, n) {
+      rendered[n]?.resolve();
+      return [runs.started.length === 1 ? 210 + n : 310 + n];
+    },
+  });
+  const manager = manage(
+    { transcoding: { encoder: 'nvenc' } },
+    fakeTools({ ...TEXT_INFO, format: { start_time: '0', bit_rate: 40000000 } }),
+    runs,
+  );
+  manager.processGate = new ProcessGate(8);
+  let requests = 0;
+  const provider = {
+    request: async () => {
+      const replaced = replace && requests++ > 0;
+      if (replaced) await replace;
+      return new Response(Buffer.from('data'), {
+        status: 206,
+        headers: {
+          'content-range': 'bytes 0-3/100000',
+          'content-length': '4',
+          etag: replaced ? '"new"' : '"original"',
+        },
+      });
+    },
+  };
+  const source = {
+    ...TEXT_SOURCE,
+    provider,
+    principal: 'user',
+    sourceStart: TEXT_SOURCE.start,
+    fileSize: 100000,
+    audioIndex: 1,
+    lifecycleAbort: new AbortController(),
+    subtitleAbort: new AbortController(),
+  };
+  const lease = manager.acquire(source, '1080p8');
+  lease.group.slowReads = true;
+  const checks = [];
+  const predictions = t.mock.method(manager.assInventory, 'predict', async () => ({
+    data: Buffer.from(header + (miss === 0 ? '' : crossing) + (miss === 1 ? '' : later)),
+    file: { size: 100000, etag: changed ? '"another"' : '"original"', modified: null },
+  }));
+  t.mock.method(
+    require('../server/subtitle-resources'),
+    'burnText',
+    async (_m, url, index, origin, start, span, lookback, signal) => {
+      checks.push([start, span, lookback]);
+      const res = await fetch(url, { headers: { Range: 'bytes=0-3' }, signal });
+      assert.equal(await res.text(), 'data');
+      await waitFor(gates[start === 30 ? 0 : 1].promise, signal);
+      return Buffer.from(header + (start === 30 ? crossing : later));
+    },
+  );
+  t.after(async () => {
+    for (const gate of gates) gate.resolve();
+    manager.release(lease);
+    await manager.close();
+  });
+  const signal = AbortSignal.timeout(4000);
+  return {
+    manager,
+    source,
+    lease,
+    checks,
+    predictions,
+    runs,
+    gates,
+    rendered: n => waitFor(rendered[n].promise, signal),
+    get: k => manager.chunk(lease, k, signal),
+  };
+}
+
+test('cold ASS keeps each predicted picture private until its own verification passes', async t => {
+  const { lease, runs, gates, checks, rendered, get } = predictedSeek(t);
+  const first = get(5);
+  await rendered(0);
+  assert.equal(lease.group.chunks.get(5).bytes, undefined);
+  const joined = get(5);
+  const next = get(6);
+  gates[0].resolve();
+  const picture = await first;
+  assert.equal(picture.video.length, 210);
+  assert.equal((await joined).video, picture.video);
+  await rendered(1);
+  assert.equal(lease.group.chunks.get(6).bytes, undefined);
+  gates[1].resolve();
+  assert.equal((await next).video.length, 211);
+  assert.deepEqual(checks, [
+    [30, 6, 15],
+    [36, 6, 0],
+  ]);
+  assert.equal(runs.started.length, 1);
+});
+
+for (const [title, options] of [
+  ['first cue', { miss: 0 }],
+  ['last cue', { miss: 1 }],
+  ['source revision', { changed: true }],
+]) {
+  test('cold ASS retries the first unverified chunk on the same GPU after a mismatched ' + title, async t => {
+    const { lease, runs, gates, rendered, get, predictions } = predictedSeek(t, options);
+    const first = get(5);
+    await rendered(0);
+    const next = get(6);
+    gates[0].resolve();
+    gates[1].resolve();
+    const [a, b] = await Promise.all([first, next]);
+    assert.equal(a.video.length, options.miss === 1 ? 210 : 310);
+    assert.equal(b.video.length, options.miss === 1 ? 310 : 311);
+    assert.equal((await get(5)).video, a.video);
+    assert.equal((await get(6)).video, b.video);
+    assert.equal(predictions.mock.callCount(), 1);
+    assert.equal(runs.started.length, 2);
+    assert(runs.started.every(args => args.includes('av1_nvenc')));
+    assert.equal(lease.group.decodeLevel, 0);
+  });
+}
+
+test('a new revision during the second cold ASS check invalidates the earlier cue window', async t => {
+  const replacement = Promise.withResolvers();
+  const { runs, gates, checks, rendered, get } = predictedSeek(t, { replace: replacement.promise });
+  const first = get(5);
+  await rendered(0);
+  const second = get(6);
+  gates[0].resolve();
+  try {
+    assert.equal((await first).video.length, 210);
+  } finally {
+    replacement.resolve();
+    gates[1].resolve();
+  }
+  assert.equal((await second).video.length, 310);
+  assert.equal((await get(5)).video.length, 210);
+  assert.equal(runs.started.length, 2);
+  // A successful retry may already be preparing the next window.
+  const secondChecks = checks.filter(([start]) => start === 36);
+  assert.deepEqual(secondChecks[0], [36, 6, 0]);
+  assert.deepEqual(secondChecks.at(-1), [36, 6, 15]);
+});
+
+test('a cold ASS verifier losing its owner reopens the same chunk for a surviving viewer', async t => {
+  const { lease, source, rendered, gates, runs, manager } = predictedSeek(t);
+  const survivor = manager.acquire(
+    {
+      ...source,
+      principal: 'second',
+      lifecycleAbort: new AbortController(),
+      subtitleAbort: new AbortController(),
+    },
+    '1080p8',
+  );
+  assert.equal(survivor.group, lease.group);
+  const stop = new AbortController();
+  try {
+    const left = assert.rejects(manager.chunk(lease, 5, stop.signal), /disconnected/);
+    await rendered(0);
+    const kept = manager.chunk(survivor, 5, AbortSignal.timeout(4000));
+    stop.abort();
+    manager.release(lease);
+    source.lifecycleAbort.abort();
+    gates[0].resolve();
+    gates[1].resolve();
+    await left;
+    assert.equal((await kept).video.length, 310);
+    assert.equal(runs.started.length, 2);
+    assert.equal(lease.group.decodeLevel, 0);
+  } finally {
+    manager.release(survivor);
+  }
+});
+
+test('revoking subtitle access while a predicted picture waits releases no speculative video', async t => {
+  const { lease, source, rendered, get, manager } = predictedSeek(t);
+  const first = get(5);
+  await rendered(0);
+  source.subtitleAbort.abort();
+  await assert.rejects(first);
+  assert.equal(lease.group.chunks.get(5)?.bytes, undefined);
+  assert.equal(manager.burnWindows.bytes, 0);
+});
+
 test('slow ASS can encode the first six seconds while the next verified window is still loading', async t => {
   const runs = fakeRuns();
   const info = { ...TEXT_INFO, format: { bit_rate: 40000000, start_time: '0' } };
@@ -3201,6 +3394,114 @@ async function readSpan(reads, source, range, reply, resume = () => assert.fail(
   const chunks = await Array.fromAsync(reads.read(source, range, reply, resume, AbortSignal.timeout(3000)));
   return Buffer.concat(chunks).toString();
 }
+
+async function streamingPrefix(pool, version) {
+  const { group, source } = readLease();
+  const reads = pool.window(group, source, 0);
+  const text = { ...source, subtitleWindow: true };
+  const abort = new AbortController();
+  let input;
+  const body = new ReadableStream({
+    start(controller) {
+      input = controller;
+      input.enqueue(Buffer.from('abcd'));
+    },
+  });
+  const scan = reads.read(text, 'bytes=0-', readReply(body, 0, 9, version), assert.fail, abort.signal);
+  assert.equal((await scan.next()).value.toString(), 'abcd');
+  return { source, reads, input, scan, abort };
+}
+
+test('in-flight ASS pages extend multiple authorized ranges only as far as each requested', async () => {
+  const av1 = new AV1();
+  const version = { etag: '"movie-v1"' };
+  const { source, reads, input, scan } = await streamingPrefix(av1.readCache, version);
+  try {
+    const signal = AbortSignal.timeout(3000);
+    const picture = reads.read(source, 'bytes=2-', readReply('cdefghij', 2, 9, version), assert.fail, signal);
+    const ahead = reads.ahead(2);
+    const text = { ...source, subtitleWindow: true };
+    const other = ahead.read(text, 'bytes=1-6', readReply('bcdefg', 1, 6, version), assert.fail, signal);
+    assert.equal((await picture.next()).value.toString(), 'cd');
+    assert.equal((await other.next()).value.toString(), 'bcd');
+    const tails = Promise.all([picture.next(), other.next()]);
+    input.enqueue(Buffer.from('efghij'));
+    input.close();
+    assert.equal((await scan.next()).value.toString(), 'efghij');
+    const pieces = (await tails).map(x => x.value.toString());
+    assert.deepEqual(pieces, ['efghij', 'efg']);
+    for (const stream of [scan, picture, other]) assert.ok((await stream.next()).done);
+    assert.equal(av1.readCache.bytes, 256 * 1024);
+  } finally {
+    await scan.return();
+    await av1.close();
+  }
+});
+
+test('in-flight sharing skips weak revisions and resumes an exact suffix on timeout or producer loss', async () => {
+  const av1 = new AV1();
+  const unverified = { weak: { etag: 'W/"v1"' }, missing: {}, invalid: { etag: '"v1", "v2"' } };
+  try {
+    for (const mode of [...Object.keys(unverified), 'timeout', 'abort', 'closed', 'trim']) {
+      const version = unverified[mode] || { etag: '"v1"' };
+      const { source, reads, input, scan, abort } = await streamingPrefix(av1.readCache, version);
+      const suffixes = [];
+      const resume = range => {
+        suffixes.push(range);
+        return readReply('efghij', 4, 9, version);
+      };
+      const signal = AbortSignal.timeout(3000);
+      const picture = reads.read(source, 'bytes=2-', readReply('cdefghij', 2, 9, version), resume, signal);
+      assert.equal((await picture.next()).value.toString(), 'cd');
+      const pending = picture.next();
+      await Promise.resolve();
+      assert.equal(suffixes.length, unverified[mode] ? 1 : 0, mode);
+      if (mode === 'abort') abort.abort();
+      if (mode === 'closed') await scan.return();
+      if (mode === 'trim') {
+        av1.maxBytes = 0;
+        av1.readCache.trim();
+        input.enqueue(Buffer.from('efghij'));
+        await scan.next();
+        assert.equal(av1.readCache.bytes, 0);
+      }
+      assert.equal((await pending).value.toString(), 'efghij', mode);
+      assert.ok((await picture.next()).done);
+      assert.deepEqual(suffixes, ['bytes=4-9']);
+      await scan.return();
+      reads.close();
+    }
+  } finally {
+    await av1.close();
+  }
+});
+
+test('in-flight readers abandon waits without reopening after cancellation or lost authority', async () => {
+  const av1 = new AV1();
+  const version = { etag: '"v1"' };
+  try {
+    for (const mode of ['abort', 'release', 'changed']) {
+      const { source, reads, scan } = await streamingPrefix(av1.readCache, version);
+      const controller = new AbortController();
+      const reply = readReply('cdefghij', 2, 9, version);
+      const picture = reads.read(source, 'bytes=2-', reply, assert.fail, controller.signal);
+      assert.equal((await picture.next()).value.toString(), 'cd');
+      const failure = assert.rejects(picture.next(), mode === 'abort' ? /aborted/i : /changed/);
+      if (mode === 'abort') controller.abort();
+      if (mode === 'release') av1.readCache.release(source);
+      if (mode === 'changed') {
+        const other = readReply('xxxx', 0, 3, { etag: '"v2"' });
+        assert.equal(await readSpan(reads, source, 'bytes=0-3', other), 'xxxx');
+      }
+      await failure;
+      assert.equal(av1.readCache.bytes, mode === 'abort' ? 256 * 1024 : 0);
+      await scan.return();
+      reads.close();
+    }
+  } finally {
+    await av1.close();
+  }
+});
 
 test('a contiguous ASS window reuses the preceding picture tail only after a fresh range grant', async () => {
   const av1 = new AV1();

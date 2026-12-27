@@ -101,26 +101,32 @@ function inventory(packets, index, first, end) {
 
 function cues(data, layout, track, first, cut, end, wanted) {
   const selected = [];
-  let points = 0;
+  let points = 0,
+    found = false;
   for (const point of ebmlChildren(data)) {
     check(++points <= 16384);
     if (point.id === 0xbf || point.id === 0xec) continue;
     check(point.id === 0xbb);
     const entries = children(data, point);
     const time = uint(data, entries, 0xb3);
-    if (time >= end || (time < first && cut === first)) continue;
+    if (wanted && (time >= end || (time < first && cut === first))) continue;
     for (const position of entries) {
       if (position.id !== 0xb7) continue;
       const fields = children(data, position);
       if (uint(data, fields, 0xf7) !== track) continue;
+      found = true;
+      if (time >= end) continue;
       const duration = uint(data, fields, 0xb2);
-      if (time < first) {
+      if (wanted && time < first) {
         // An event still visible at the seek but older than our verified
         // lookback requires normal demux. On adjoining windows the caller
         // uses zero lookback and carries overlapping events across the cut.
         check(time + duration <= cut);
         continue;
       }
+      // For a prediction, keep any event overlapping the lookback. A
+      // separate demux must still confirm every event before playback.
+      if (!wanted && time + duration <= first) continue;
       check(fields.length === 4);
       const cluster = layout.segment.body + uint(data, fields, 0xf1);
       const offset = uint(data, fields, 0xf0);
@@ -128,12 +134,16 @@ function cues(data, layout, track, first, cut, end, wanted) {
       // a remuxer's end-time rounding for non-integral durations.
       check(duration > 0 && duration % 10 === 0 && time + duration + 5 < MAX_ASS_MS);
       check(cluster >= layout.firstCluster && offset > 0 && cluster + offset + 12 < layout.segment.end);
-      check(selected.length < wanted.length);
+      check(selected.length < (wanted?.length ?? MAX_PACKETS));
       selected.push({ time, duration, cluster, offset });
     }
   }
   // Demux order also disambiguates layers with identical start times.
   selected.sort((a, b) => a.cluster - b.cluster || a.offset - b.offset);
+  if (!wanted) {
+    check(found); // No subtitle index at all is not a useful prediction.
+    return selected;
+  }
   check(selected.length === wanted.length);
   return selected.map((cue, i) => {
     const packet = wanted[i];
@@ -151,7 +161,7 @@ async function ranges(get, size, selected) {
     const { cluster, offset, packet } = cue;
     if (!headers.has(cluster)) headers.set(cluster, { at: cluster, end: Math.min(size, cluster + 128) });
     const at = cluster + offset;
-    const end = Math.min(size, at + (packet.size ?? 8192) + 64);
+    const end = Math.min(size, at + (packet ? (packet.size ?? 8192) : 2048) + 64);
     let range = ranges.at(-1);
     if (range && at <= range.end + 128) range.end = Math.max(range.end, end);
     else ranges.push((range = { at, end }));
@@ -227,13 +237,13 @@ function render(header, selected, track) {
     const fields = children(range.data, group);
     check(fields.length === 2 && uint(range.data, fields, 0x9b) === duration);
     const block = field(fields, 0xa1);
-    if (packet.pos !== undefined) check(range.at + block.body === packet.pos);
+    if (packet?.pos !== undefined) check(range.at + block.body === packet.pos);
     const body = range.data.subarray(block.body, block.end);
     check(body.length > 4 && body[0] === 128 + track && body[3] === 0);
     check(cluster.time + body.readInt16BE(1) === time);
     const payload = body.subarray(4);
-    if (packet.size !== undefined) check(payload.length === packet.size);
-    if (packet.checksum !== undefined) check(frameChecksum(payload) === Number(packet.checksum));
+    if (packet?.size !== undefined) check(payload.length === packet.size);
+    if (packet?.checksum !== undefined) check(frameChecksum(payload) === Number(packet.checksum));
     check(isUtf8(payload));
     // Matroska stores ReadOrder, Layer, then the authored fields from Style
     // through Text. Only the timestamps in the ASS dialogue are synthesized.
@@ -248,15 +258,37 @@ function render(header, selected, track) {
 }
 
 /**
- * @param {{read: (start: number, endExclusive: number) => Promise<Buffer | undefined>,
+ * @typedef {{read: (start: number, endExclusive: number) => Promise<Buffer | undefined>,
  * index: number, origin: number, start: number, duration: number, lookback: number,
- * size: number, signal: AbortSignal, packets: Array<{pts_time: number|string,
+ * size: number, signal: AbortSignal}} AssWindow
+ * @typedef {Array<{pts_time: number|string,
  * duration_time?: number|string, size?: number|string, pos?: number|string,
- * stream_index?: number, checksum?: string}>}} options
+ * stream_index?: number, checksum?: string}>} PacketInventory
+ */
+
+/**
  * The caller verifies source identity, access and inventory coverage. Times
  * are seconds; packet PTS includes origin. Undefined requests normal demux.
+ * @param {AssWindow & {packets: PacketInventory}} options
  */
-async function indexedAss({ read, index, origin, start, duration, lookback, size, signal, packets }) {
+function indexedAss(options) {
+  return extract(options, false);
+}
+
+/**
+ * Unverified render input only. A valid index may omit a whole event or
+ * layer, even at EOF. Never cache this result or publish it without demux.
+ * @param {AssWindow} options
+ */
+function predictAss(options) {
+  return extract(options, true);
+}
+
+/**
+ * @param {AssWindow & {packets?: PacketInventory}} options
+ * @param {boolean} prediction
+ */
+async function extract({ read, index, origin, start, duration, lookback, size, signal, packets }, prediction) {
   let requests = 0,
     total = 0,
     readError;
@@ -285,7 +317,7 @@ async function indexedAss({ read, index, origin, start, duration, lookback, size
     const cut = Math.round((origin + start) * 1e6) / 1000;
     const end = Math.round((origin + start + duration) * 1e6) / 1000;
     check(first >= 0 && first < end && end < MAX_ASS_MS);
-    const wanted = inventory(packets, index, first, end);
+    const wanted = prediction ? undefined : inventory(packets, index, first, end);
     const head = await get(0, Math.min(16384, size));
     let tail;
     const readIndex = async (at, end) => {
@@ -312,4 +344,4 @@ async function indexedAss({ read, index, origin, start, duration, lookback, size
   }
 }
 
-module.exports = { indexedAss };
+module.exports = { indexedAss, predictAss };
