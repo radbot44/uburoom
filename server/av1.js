@@ -16,6 +16,8 @@ const { run, segments, stream, fileIndex, fileTrackOrder, classifyHdr, cpuTonema
 const { frameGrids, FRAME_GRID, FRAGMENT_INDEX_INPUT, MediaFacts } = require('./media-facts');
 const SubtitleResources = require('./subtitle-resources');
 const { ConversionReads } = require('./conversion-reads');
+const { BurnWindows } = require('./burn-windows');
+const { OpusEncoder, opusOutput, encodeCommand } = require('./opus-encoder');
 const CHUNK = Playback.BUFFER.chunkSeconds;
 // Audio starts this early so Opus has settled before the chunk's first sample, and the
 // player keeps only the chunk's own window. 312 samples of encoder delay plus ten
@@ -229,6 +231,14 @@ function outputSpec(info, quality, maxQuality = QUALITIES[1]) {
     tonemap,
     sourceFormat: video.pix_fmt,
     sourceCodec: video.codec_name,
+    // Only explicit limited-range PQ can use the Intel HDR fast path. Dolby
+    // Vision bases may also carry PQ tags but need the original processing.
+    hdr10Pq:
+      hdrInfo.kind === 'hdr10' &&
+      video.color_range === 'tv' &&
+      video.color_space === 'bt2020nc' &&
+      video.color_primaries === 'bt2020' &&
+      video.color_transfer === 'smpte2084',
     // Skipping the color conversion is safe only when the source already matches the
     // output. In particular, tagging an unspecified matrix as BT.709 changes colors.
     sdr709:
@@ -433,6 +443,23 @@ function decodeRoute(spec, encoder, platform = process.platform, gpuTonemap = tr
   );
 }
 
+// D3D11 and libplacebo still need a system-memory handoff. Keep the existing
+// BT.2390 mapping, then upload the resulting NV12 once. Every size and bitrate
+// shares that surface. Use a dynamic pool: fixed D3D11 textures failed on Arc.
+function qsvHdrRoute(spec, encoder, platform, decoded) {
+  if (encoder !== 'qsv' || platform !== 'win32' || !decoded || !spec.hdr10Pq) return;
+  if (spec.sourceCodec !== 'hevc' || SURFACES[spec.sourceFormat] !== 'p010le') return;
+  return {
+    label: 'QSV HDR scaling',
+    input: decodeRoute(spec, encoder, platform, false).input,
+    filter: decoded.filter + ',format=nv12,hwupload,format=qsv',
+    single: decoded,
+    scale: (width, height) =>
+      width === spec.width && height === spec.height ? 'null' : `vpp_qsv=w=${width}:h=${height}:format=nv12`,
+    gpuFrames: true,
+  };
+}
+
 // Keep clean 8-bit BT.709 frames on the decode device through the encoder. Use the
 // same device selection as the ordinary download route, which remains the first retry.
 function sdrRoute(spec, encoder, decoded) {
@@ -462,6 +489,7 @@ function decodeRoutes(spec, encoder, hardwareDecode = true, platform = process.p
     ...(hardwareDecode
       ? [
           cleanAv1 && sdrRoute(spec, encoder, decoded),
+          cleanAv1 && qsvHdrRoute(spec, encoder, platform, decoded),
           vulkanRoute(spec, encoder, platform),
           decoded,
           decodeRoute(spec, encoder, platform, false),
@@ -622,27 +650,9 @@ function audioCommand(url, spec, audioMap, start, duration, stream, split) {
     '-1',
     '-af',
     filter,
-    ...OPUS,
+    ...opusOutput(),
   ];
 }
-// Every chunk's sound is its own Opus stream: browsers start each WebM piece afresh.
-const OPUS = [
-  '-c:a',
-  'libopus',
-  '-b:a',
-  '128k',
-  '-ac',
-  '2',
-  '-ar',
-  '48000',
-  '-f',
-  'webm',
-  '-live',
-  '1',
-  '-cluster_time_limit',
-  '1000',
-  'pipe:1',
-];
 // A run decodes its sound once. Its process copies the chosen streams' packets out as they
 // are read, restored to the source's own times: an input seek takes away the seek point and
 // the file's start time, and -copyts on the decoder keeps them. Each decoder lays the sound
@@ -701,26 +711,6 @@ function soundDecodeCommand(index, from, stream) {
     'pipe:1',
   ];
 }
-// One chunk's Opus from decoded samples on standard input.
-function encodeCommand() {
-  return [
-    '-hide_banner',
-    '-loglevel',
-    'error',
-    '-nostdin',
-    '-f',
-    'f32le',
-    '-ar',
-    String(PCM_RATE),
-    '-ac',
-    '2',
-    '-i',
-    'pipe:0',
-    '-map_metadata',
-    '-1',
-    ...OPUS,
-  ];
-}
 // When each track of the copy starts: the time in seconds of its first block, by track
 // number, from the start of a Matroska stream. Undefined until every one of `tracks` has a
 // block, or if the stream is not one this can read.
@@ -766,9 +756,9 @@ function copyStarts(bytes, tracks) {
   }
   return starts.size < tracks ? undefined : starts;
 }
-// A seek on a keyframe can leave no samples to prime Opus. On a slow,
-// high-bitrate muxed source the extra second costs less than reading video
-// twice. The copy's actual start still decides whether its sound is usable.
+// A seek on a keyframe can leave no samples to prime Opus. With expensive
+// reads or multiple audio maps this can mean reopening the same high-bitrate
+// video once per choice. Check the actual copy start for each track as usual.
 function audioPreroll(info, outputs) {
   if (!(Number(info.format?.bit_rate) >= 12000000) || Number(info.format?.start_time) !== 0) return 0;
   return outputs.every(
@@ -877,7 +867,9 @@ class AV1 {
     this.logger = logger;
     this.maxBytes = 256 * 1024 * 1024;
     this.jobBytes = 48 * 1024 * 1024;
-    this.readCache = new ConversionReads(() => this.maxBytes - this.pendingBytes - this.chunkCacheBytes);
+    const available = () => this.maxBytes - this.pendingBytes - this.chunkCacheBytes;
+    this.readCache = new ConversionReads(() => available() - this.burnWindows.bytes);
+    this.burnWindows = new BurnWindows(() => available() - this.readCache.bytes);
     this.maxActive = Math.min(config.transcoding?.maxJobs || 2, Math.floor(this.maxBytes / this.jobBytes));
     this.run = (...args) => {
       const invoke = () => execute(...args);
@@ -1078,6 +1070,7 @@ class AV1 {
     lease.released = true;
     const group = lease.group;
     group.leases?.delete(lease);
+    this.burnWindows.release(lease.source);
     if (group.leases?.size) group.source = group.leases.values().next().value.source;
     if (--group.refs > 0) return;
     this.groups.delete(group.key);
@@ -1268,9 +1261,114 @@ class AV1 {
       reads,
     );
   }
+  // Only consecutive foreground windows on a fast, low-bitrate source grow.
+  // A seek starts small again. Do not extend the time budget for extraction.
+  textEnd(group, start, continuous) {
+    const rate = Number(group.info?.format?.bit_rate);
+    const extend = continuous && !group.slowReads && rate > 0 && rate <= 8000000;
+    return Math.min(Math.ceil(group.source.duration / CHUNK), start + TEXT_BURN_CHUNKS * (extend ? 3 : 1));
+  }
+  cueKey(member, index, origin, start, duration) {
+    const { source, group } = member;
+    return {
+      source,
+      group,
+      index,
+      origin,
+      start,
+      end: start + duration,
+      lookback: TEXT_RUN_IN,
+      provider: source.provider,
+      version: source.sourceKey,
+      path: source.start,
+      principal: source.principal,
+    };
+  }
+  cueOwner(key) {
+    const { group, source } = key;
+    return (
+      this.groups.get(group.key) === group &&
+      !source.lifecycleAbort?.signal.aborted &&
+      key.version === source.sourceKey &&
+      key.provider === source.provider &&
+      key.path === source.start &&
+      key.principal === source.principal &&
+      [...group.leases].some(lease => lease.source === source)
+    );
+  }
+  async cues(key, url, state, request, ahead = false) {
+    // The pending read, adjacent cut and any full-lookback retry share a deadline.
+    const budget = AbortSignal.timeout(20000);
+    const signal = AbortSignal.any([request, budget]);
+    const valid = () => this.cueOwner(key) && !state?.upstreamFailed;
+    const check = () => {
+      signal.throwIfAborted();
+      if (this.cueOwner(key)) return;
+      if (state) state.sourceChanged = true;
+      throw new PlaybackError('Source changed during conversion.');
+    };
+    check();
+    const cached = SubtitleResources.cachedBurn(key.source, key.index, key.origin);
+    if (cached) return cached;
+    const read = lookback => {
+      check();
+      return SubtitleResources.burnText(
+        this,
+        url,
+        key.index,
+        key.origin,
+        key.start,
+        key.end - key.start,
+        lookback,
+        signal,
+        {
+          codec: 'ass',
+        },
+      );
+    };
+    try {
+      const data = await this.burnWindows.get(key, signal, read, valid, ahead);
+      check();
+      return data;
+    } catch (error) {
+      if (budget.aborted && !request.aborted) throw new PlaybackError('Burn-in subtitle extraction timed out.');
+      throw error;
+    }
+  }
+  // Prepare one more window only after the player requested the penultimate
+  // chunk and the current video has progressed that far. Leave process capacity
+  // for live requests. A missed speculation cannot block the foreground path.
+  prepareCues(run, current) {
+    const key = current.cueKey;
+    if (
+      !key ||
+      !this.cueOwner(key) ||
+      key.group.slowReads ||
+      run.priority.background ||
+      run.target < run.end ||
+      !(key.group.lastIndex >= run.end - 2) ||
+      this.queue.length ||
+      this.conversionPolicy?.waiters?.length ||
+      !this.processGate ||
+      this.processGate.waiters.length ||
+      this.processGate.active + 1 >= this.processGate.limit ||
+      this.burnWindows.pending
+    )
+      return;
+    const end = Math.min(key.source.duration, this.textEnd(key.group, run.end, true) * CHUNK);
+    if (end <= key.end) return;
+    const next = { ...key, start: key.end, end };
+    this.burnWindows.prepare(next, signal =>
+      this.input(
+        () => (this.cueOwner(next) ? { ...next.source, subtitleWindow: true } : undefined),
+        signal,
+        (url, state) => this.cues(next, url, state, signal, true),
+      ),
+    );
+  }
   // Prepare what one run needs to burn the selected subtitle. Each process sees
   // only its own window, so cue timing comes from the same source position.
-  async burnInput(source, url, start, duration, signal, info, inspectText) {
+  async burnInput(source, url, start, duration, signal, info, inspectText, cueKey, state) {
     const track = source.burn;
     if (!track) return;
     if (bitmapSubtitle(track)) {
@@ -1283,7 +1381,12 @@ class AV1 {
       const response = await source.provider.request(track.resources.data, { signal, headers: { Accept: '*/*' } });
       data = await SubtitleResources.read(response, signal, 4 * 1024 * 1024);
     } else if (inspectText) {
-      data = await SubtitleResources.burnText(this, url, track.index, origin, start, duration, TEXT_RUN_IN, signal);
+      const codec = info?.streams.find(stream => stream.index === track.index)?.codec_name;
+      data = cueKey
+        ? await this.cues(cueKey, url, state, signal)
+        : await SubtitleResources.burnText(this, url, track.index, origin, start, duration, TEXT_RUN_IN, signal, {
+            codec,
+          });
     } else {
       // Source timestamps, so cue times do not depend on the keyframe the seek landed on.
       data = await this.run(
@@ -1554,7 +1657,7 @@ class AV1 {
       if (other.encoder && group.encoder && other.encoder !== group.encoder) continue;
       if (now - (other.viewerDemandAt ?? -Infinity) > BATCH_DEMAND_MS) continue;
       if (other.lastIndex === undefined || index < other.lastIndex - 1 || index > other.lastIndex + AHEAD) continue;
-      // A text run covers only five chunks. Don't steal a different window or restart
+      // A text run covers a bounded window. Don't steal a different window or restart
       // an in-flight extraction for a late arrival. The next window can group them again.
       if (group.source.burn) {
         const active = this.liveRun(other);
@@ -1585,7 +1688,7 @@ class AV1 {
       start,
       next: start,
       // Text cues are read for a window, so a burned text run is bounded.
-      end: textBurn ? Math.min(count, start + TEXT_BURN_CHUNKS) : count,
+      end: textBurn ? this.textEnd(first.group, start, !priority.background && first.group.nextCues === start) : count,
       target: priority.urgent ? index + AHEAD : index,
       level: level ?? Math.max(0, ...members.map(({ group }) => group.decodeLevel || 0)),
       encoder: encoder ?? first.group.encoder,
@@ -1597,6 +1700,7 @@ class AV1 {
       done: false,
       waitMemory,
     };
+    for (const { group } of members) group.nextCues = undefined;
     this.controllers.add(run.controller);
     for (const member of members) this.join(run, member);
     const entry = first.group.chunks.get(index) || this.runEntry(run, first.group, index);
@@ -1812,7 +1916,7 @@ class AV1 {
     }
   }
   // One FFmpeg process from run.next: video for every member through the segment muxer,
-  // and sound as one short process per chunk for each distinct audio choice.
+  // and sound from a separate encoder per distinct audio choice.
   async attempt(run, live, info) {
     const start = run.next,
       controller = new AbortController(),
@@ -1827,13 +1931,9 @@ class AV1 {
     let checkingText = shareableText(codec, first.source.burn) && hardwareTextEncoder(encoder);
     // Use the source probe to identify expensive reads. Never cache across a
     // run, a changing upload, separate audio/video files or a fallback attempt.
-    const costly =
-      first.source.sourceKey &&
-      !first.source.ingest &&
-      !first.source.audioSourceStart &&
-      !run.priority.background &&
-      first.group.slowReads;
-    const reads = costly && checkingText ? this.readCache.window() : undefined;
+    const stable =
+      first.source.sourceKey && !first.source.ingest && !first.source.audioSourceStart && !run.priority.background;
+    const reads = stable && first.group.slowReads && checkingText ? this.readCache.window() : undefined;
     try {
       return await this.inputPair(
         () => {
@@ -1878,13 +1978,23 @@ class AV1 {
           const level = Math.min(run.level, routes - 1),
             route = allRoutes[level];
           const span = Math.min((run.end - start) * CHUNK, first.source.duration - start * CHUNK);
+          const cueKey =
+            checkingText &&
+            stable &&
+            first.source.provider &&
+            info.streams.some(s => s.index === chosen.burn.index && s.codec_name === 'ass') &&
+            this.runSource(run) === first.source
+              ? this.cueKey(first, chosen.burn.index, Number(info.format?.start_time) || 0, start * CHUNK, span)
+              : undefined;
           const burned = chosen.burn
-            ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText)
+            ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText, cueKey, state)
             : undefined;
           // Sound is decoded once from the process's own read. Silence, and a first chunk the
           // copy began too late for, still come from processes of their own.
+          const choices = [...new Map(outputs.filter(o => o.spec.audio).map(o => [o.sound, o])).values()];
           const preroll =
-            costly &&
+            stable &&
+            (first.group.slowReads || choices.length > 1) &&
             start > 0 &&
             codec === 'av1' &&
             hardwareTextEncoder(encoder) &&
@@ -1894,7 +2004,6 @@ class AV1 {
               : 0;
           const runIn = burned?.runIn || preroll,
             lastChunk = Math.ceil(first.source.duration / CHUNK) - 1,
-            choices = [...new Map(outputs.filter(o => o.spec.audio).map(o => [o.sound, o])).values()],
             memories = choices.map(() => new SoundMemory(start, lastChunk));
           let head = Buffer.alloc(0);
           const copied = bytes => {
@@ -1936,6 +2045,7 @@ class AV1 {
               start,
               outputs,
               picturesByIndex: pictures,
+              cueKey,
               url,
               stop,
               spawned,
@@ -1975,6 +2085,10 @@ class AV1 {
               }
               current.success = undefined;
             };
+            if (codec === 'av1' && this.processGate && run.end - start > 1) {
+              for (const memory of memories)
+                memory.opus = new OpusEncoder(this.ffmpeg, run.controller.signal, this.processGate, this.jobs);
+            }
             this.begin(run, start);
             await this.segments(this.ffmpeg, args, signal, {
               onSegment: (output, n, bytes) => this.deliver(run, current, output, n, bytes),
@@ -2002,6 +2116,7 @@ class AV1 {
             // encoding or reading the source: the run settles only after it.
             const unfinished = [...(current?.audio || [])].filter(([k]) => k < run.next);
             await Promise.allSettled(unfinished.flatMap(([, byChoice]) => [...byChoice.values()]));
+            await Promise.all(memories.map(memory => memory.opus?.close()));
             await burned?.cleanup?.();
           }
         },
@@ -2017,6 +2132,8 @@ class AV1 {
     }
   }
   runCommand(url, outputs, lead, route, start, run, burn, chosen, encoder, codec, sound, audioUrl) {
+    // A single QSV output already uploads just once through its encoder.
+    if (outputs.length === 1 && route?.single) route = route.single;
     const count = outputs.length,
       runIn = burn?.runIn || sound?.preroll || 0,
       // Burned subtitles overlay in system memory; otherwise a route may keep its frames on the GPU.
@@ -2273,6 +2390,10 @@ class AV1 {
       this.flow(run);
     }
     if (!samples) return undefined;
+    if (memory.opus) {
+      const audio = await memory.opus.encode(samples);
+      if (audio) return audio;
+    }
     return this.run(this.ffmpeg, encodeCommand(), run.controller.signal, 30000, 4 * 1024 * 1024, undefined, {
       input: samples,
       stream: true,
@@ -2295,7 +2416,9 @@ class AV1 {
     current.delivered.delete(k);
     if (!run.pending.has(k)) this.forget(current, k);
     run.next = Math.max(run.next, k + 1);
+    if (current.cueKey && k + 1 === run.end) for (const { group } of this.members(run)) group.nextCues = run.end;
     this.begin(run, k + 1);
+    if (k + 2 === run.end && !run.memoryWait && run.gate.open) this.prepareCues(run, current);
   }
   // Picture and sound are kept by the process, not the request, so a request that replaced
   // a cancelled one still gets both.
@@ -2507,12 +2630,13 @@ class AV1 {
     return size;
   }
   get retainedBytes() {
-    return this.chunkCacheBytes + this.readCache.bytes;
+    return this.chunkCacheBytes + this.readCache.bytes + this.burnWindows.bytes;
   }
   // A run setting memory aside for look-ahead never evicts a chunk a viewer has yet to
   // fetch ahead of its playhead; it waits instead.
   pruneAll(reserve = 0, keep, lookAhead = false) {
     if (this.readCache.bytes) this.readCache.trim(reserve);
+    if (this.burnWindows.bytes) this.burnWindows.trim(reserve);
     const candidates = [...this.groups.values()]
       .flatMap(group => [...group.chunks].map(([index, entry]) => ({ group, index, entry })))
       .filter(
@@ -2548,6 +2672,7 @@ class AV1 {
     this.shutdownController?.abort();
     for (const controller of this.controllers) controller.abort();
     for (const group of this.groups.values()) group.infoTask?.abort();
+    this.burnWindows.close();
     this.groups.clear();
     this.inputs.clear();
     this.wakeMemoryWaiters();

@@ -4,6 +4,21 @@
 
 ---
 
+### AV1 subtitle windows, sound and Intel HDR, December 27, 2026
+
+**B, isolated Windows runs with FFmpeg 9.0.2.** Against `c2720a7`, all 88 timed trials completed on an RTX 4090 and an Arc A380 with hardware encoding and no decoder fallback. Each build ran 22 trials per device, after source and encoder probes. The times below are totals over a mixed workload or a single 120-second film clip. They exclude probe and setup time.
+
+| Measurement | RTX 4090 before → after | Arc A380 before → after |
+| --- | ---: | ---: |
+| Time for the 22 trials | 126.24 → 124.53 s | 206.96 → 200.03 s |
+| Source reads | 6.50 → 4.51 GB | 6.49 → 4.51 GB |
+| Opus process starts | 99 → 38 | 99 → 38 |
+| 120 s of 23.976 fps video with overlapping ASS | 6.03 → 3.92 s | 9.07 → 6.34 s |
+
+The film used two video runs instead of four. Median source reads on the 18 s HDR seek with two audio tracks and ASS fell from 573 to 286 MB on NVENC and 571 to 286 MB on QSV. The 200 Mbps ASS seek with 45 ms added per response still needed 10.93 s and 12.37 s respectively for the first chunk. In 16 additional interleaved trials after bounding cue retries, the film remained faster on both devices. Five-quality HDR with ASS on NVENC took 5.34 → 5.72 s in the main run and 6.47 → 5.94 s on repeat. Its speed change is inconclusive.
+
+All 320 captured chunks opened on keyframes and carried the expected tone. Timing checks covered 59,180 frames. All 160 paired audio lengths and 26 paired caption masks with clean references matched. Two QSV chunks before former window boundaries contained 144 frames instead of 143. Across 12 checks of the extended window, frame counts and alignment matched a continuous render of the source. For clean QSV HDR the three 1080p outputs matched exactly and the two 720p outputs had SSIM of 0.996–0.997 against the previous scaler, with matching BT.709 metadata. The opt-in converter cases passed on both devices. Live remote providers and human playback acceptance remain open.
+
 ### Local AV1 conversion, December 27, 2026
 
 **B, isolated Windows runs on an RTX 4090 and an Arc A380 with FFmpeg 9.0.2.** The comparison with `1ce815a` used 29 trials per build per device, with identical generated inputs and no software fallback. All 116 trials completed. The main comparisons below are medians of two trials after the encoder and media probes. Unrelated CPU load reached 100% during NVENC testing, so the wall times are indicative.

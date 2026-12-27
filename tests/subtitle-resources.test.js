@@ -975,6 +975,146 @@ test('burn-in requires every complete event after centisecond rounding, includin
   );
 });
 
+test('ASS packet pass waits for ordered video and every complete layer, in either pipe order', async () => {
+  const header = Buffer.from(
+    '#tb 0: 1/1000\n#media_type 0: video\n#tb 1: 1/1000\n#media_type 1: subtitle\n#codec_id 1: ass\n',
+  );
+  const frame = (stream, dts, pts = dts) => Buffer.from(stream + ', ' + dts + ', ' + pts + ', 40, 31, 0x1234abcd\n');
+  const cue = (layer, text) => 'Dialogue: ' + layer + ',0:00:30.00,0:00:31.50,Default,,0,0,0,,' + text + '\r\n';
+  const first = Buffer.from(cue(0, 'Outside') + cue(1, '字幕'));
+  for (const textFirst of [true, false]) {
+    const av1 = {
+      ffmpeg: 'ffmpeg',
+      async run(binary, args, signal, timeout, limit, diagnostic, { outputComplete, packetComplete }) {
+        assert.equal(binary, 'ffmpeg');
+        assert.ok(args.includes('framecrc'));
+        assert.equal(packetComplete(header.subarray(0, -2)), false);
+        assert.equal(packetComplete(header.subarray(-2)), false);
+        assert.equal(outputComplete(first.subarray(0, -4)), false, 'the last line is incomplete');
+        if (textFirst) assert.equal(outputComplete(first.subarray(-4)), false);
+        assert.equal(packetComplete(frame(1, 30001)), false);
+        assert.equal(packetComplete(frame(1, 30002)), false);
+        assert.equal(packetComplete(frame(0, 30000)), false);
+        assert.equal(packetComplete(frame(0, 59920, 60040)), false, 'a reordered picture alone cannot stop the read');
+        assert.equal(packetComplete(frame(0, 60000)), textFirst);
+        if (!textFirst) assert.equal(outputComplete(first.subarray(-4)), true);
+        return first;
+      },
+    };
+    const output = await SubtitleResources.burnText(av1, 'fixture', 3, 0, 30, 30, 15, AbortSignal.timeout(3000), {
+      codec: 'ass',
+    });
+    assert.deepEqual(output, first);
+  }
+});
+
+test('unverified or unsupported ASS packet passes use the independent inspection within the same budget', async () => {
+  for (const mode of ['short', 'unsupported', 'missing', 'no-dts']) {
+    const calls = [];
+    let budget;
+    const av1 = {
+      ffmpeg: 'ffmpeg',
+      ffprobe: 'ffprobe',
+      async run(binary, args, signal, timeout, limit, diagnostic, options) {
+        calls.push(binary);
+        if (binary === 'ffprobe') {
+          assert.equal(signal, budget);
+          return Buffer.from('packet|0|30.000000|10\nstream|3|ass|subtitle\n');
+        }
+        budget = signal;
+        if (mode === 'unsupported') throw Object.assign(new PlaybackError('Unsupported muxer'), { exitFailure: true });
+        const header =
+          '#tb 0: 1/1000\n#media_type 0: video\n#tb 1: 1/1000\n#media_type 1: subtitle\n#codec_id 1: ass\n';
+        const frames = '0, 30000, 30000, 40, 31, 0x1234abcd\n';
+        const missing = '1, 45000, 45000, 40, 31, 0x1234abcd\n0, 60000, 60000, 40, 31, 0x1234abcd\n';
+        assert.equal(options.packetComplete(Buffer.from(header + frames + (mode === 'missing' ? missing : ''))), false);
+        if (mode === 'no-dts') {
+          options.packetComplete(Buffer.from('0, -9223372036854775808, 62000, 40, 31, 0x1234abcd\n'.repeat(65)));
+          assert.fail('missing DTS cannot cause an unbounded scan');
+        }
+        return Buffer.alloc(0);
+      },
+    };
+    const data = await SubtitleResources.burnText(av1, 'fixture', 3, 0, 30, 30, 15, AbortSignal.timeout(3000), {
+      codec: 'ass',
+    });
+    assert.equal(data.length, 0);
+    assert.deepEqual(calls, ['ffmpeg', 'ffprobe']);
+  }
+});
+
+test('only completed native browser ASS with matching authority, clock and file stream can be burned', async t => {
+  const { SubtitleResourceManager, cachedBurn } = SubtitleResources;
+  const facts = {
+    originSeconds: 0,
+    format: { startTime: '0.000000' },
+    streams: [{ index: 3, codec_name: 'ass', codec_type: 'subtitle' }],
+    fontAttachments: [],
+  };
+  const store = new SubtitleResourceManager({ mediaFacts: { inspect: async () => facts } });
+  t.after(() => store.close());
+  const track = { id: 's', index: 2, codec: 'ass', delivery: 'ass', available: true };
+  const browser = {
+    provider: { pipeline: { subtitleResources: store } },
+    principal: 'alice',
+    shareKey: ['room', 1],
+    sourceKey: 'film-v1',
+    sourceStart: 'film',
+    tracks: { subtitles: [track] },
+    selection: { subtitle: track },
+    lifecycleAbort: new AbortController(),
+    subtitleAbort: new AbortController(),
+  };
+  const burn = { ...track, delivery: 'burn' };
+  const source = {
+    ...browser,
+    start: browser.sourceStart,
+    burn,
+    selection: { subtitle: burn },
+    lifecycleAbort: new AbortController(),
+    subtitleAbort: new AbortController(),
+  };
+  const bytes = Buffer.from('[Events]\nDialogue: 1,0:00:08.00,0:00:12.00,Default,,0,0,0,,字幕\n');
+  const av1 = {
+    ffprobe: 'ffprobe',
+    ffmpeg: 'ffmpeg',
+    input: (resolve, signal, action) => action('fixture', {}),
+    async run(binary, args) {
+      assert.equal(binary, 'ffmpeg');
+      assert.ok(args.includes('0:3'), 'provider index maps to the verified file stream');
+      assert.equal(cachedBurn(source, 3, 0), undefined, 'no in-progress extraction');
+      return bytes;
+    },
+  };
+  await store.load(av1, browser);
+  store.clear(browser);
+  browser.lifecycleAbort.abort();
+  assert.equal(cachedBurn(source, 3, 0), bytes);
+  assert.equal(cachedBurn(source, 2, 0), undefined);
+  assert.equal(cachedBurn(source, 3, 120), undefined);
+  const cancelled = new AbortController();
+  cancelled.abort();
+  for (const change of [
+    { principal: 'bob' },
+    { provider: { ...browser.provider } },
+    { shareKey: ['room', 2] },
+    { sourceKey: 'film-v2' },
+    { start: 'other' },
+    { burn: { ...burn, id: 'other' } },
+    { selection: { subtitle: { ...burn, external: true } } },
+    { ingest: {} },
+    { lifecycleAbort: cancelled },
+    { subtitleAbort: cancelled },
+  ])
+    assert.equal(cachedBurn({ ...source, ...change }, 3, 0), undefined);
+  store.reserve(store.totalBytes);
+  assert.equal(cachedBurn(source, 3, 0), undefined, 'eviction releases burn eligibility too');
+  browser.lifecycleAbort = new AbortController();
+  facts.format.startTime = '120.000000';
+  await store.load(av1, browser);
+  assert.equal(cachedBurn(source, 3, 0), undefined, 'rebased browser timestamps are ineligible');
+});
+
 test('whole-track subtitle load clears failed job after slot-wait timeout so Retry succeeds once capacity frees up', async () => {
   const gate = Promise.withResolvers();
   const makeMedia = (id, block) => ({

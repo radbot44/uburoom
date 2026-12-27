@@ -110,15 +110,190 @@ function cueStarts(text) {
   return starts;
 }
 
-// FFmpeg's -to waits for the next subtitle packet, however distant. Inspect all
-// streams to bound the read, then stop on the last complete ASS event we expect.
-// ASS records time in centiseconds. Several layers can start at the same instant.
-async function burnText(av1, url, index, origin, start, duration, lookback, signal) {
+// FFmpeg's -to alone waits for the next subtitle packet, however distant.
+// Keep timestamps relative to the container origin on input and absolute on
+// output, so subtitles align with the picture even on nonzero starts.
+function assOutput(index, end) {
+  return [
+    '-to',
+    String(end),
+    '-map',
+    '0:' + index,
+    '-c:s',
+    'ass',
+    '-f',
+    'ass',
+    '-ignore_readorder',
+    '1',
+    '-flush_packets',
+    '1',
+    'pipe:1',
+  ];
+}
+
+// Inspect complete lines without transcoding any authored UTF-8.
+function lines(consume) {
+  let pending = '';
+  return chunk => {
+    const records = (pending + chunk.toString('latin1')).split('\n');
+    pending = records.pop();
+    for (const record of records) consume(record);
+  };
+}
+
+function assEvents(consume) {
+  return lines(line => {
+    // ASS records time in centiseconds. Several layers can start at the same instant.
+    const m = /^Dialogue:\s*[^,]*,(\d+):(\d\d):(\d\d)\.(\d\d),/.exec(line);
+    if (m) consume(((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 100 + Number(m[4]));
+  });
+}
+
+// For native ASS, get the authored events and their packet inventory in
+// the same demux pass. The framecrc muxer interleaves the selected packets
+// with copied video timestamps, without decoding video or returning frames.
+// The pipes may race, so reconcile counts in either order before stopping.
+async function assPass(av1, url, index, first, start, end, from, signal) {
+  const balance = new Map(),
+    ticks = [];
+  let video = false,
+    subtitle = false,
+    ass = false,
+    seen = false,
+    crossed = false;
+  let latest = -Infinity,
+    eventCount = 0,
+    pastEnd = 0,
+    metadataSize = 0;
+  const unsupported = new PlaybackError('Could not verify subtitle packet coverage.');
+  function count(at, delta) {
+    const net = (balance.get(at) || 0) + delta;
+    if (net) balance.set(at, net);
+    else balance.delete(at);
+  }
+  const events = assEvents(at => {
+    // A keyframe seek can emit an older event that extends into the
+    // lookback. Keep its authored bytes but do not require an extra packet.
+    if (at >= Math.round(first / 10000)) count(at, -1);
+  });
+  const packets = lines(line => {
+    if (line.startsWith('#')) {
+      const base = /^#tb ([01]): (\d+)\/(\d+)\s*$/.exec(line);
+      if (base) ticks[base[1]] = Number(base[2]) / Number(base[3]);
+      if (/^#media_type 0: video\s*$/.test(line)) video = true;
+      if (/^#media_type 1: subtitle\s*$/.test(line)) subtitle = true;
+      if (/^#codec_id 1: ass\s*$/.test(line)) ass = true;
+      return;
+    }
+    // stream, DTS, PTS, duration, size, checksum, optional flags and side data.
+    const fields = /^([01]),\s*(-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+),\s*0x[\da-f]{8}/i.exec(line);
+    if (!fields || !video || !subtitle || !ass) throw unsupported;
+    const [, stream, dts, pts, duration] = fields;
+    const tick = ticks[stream];
+    if (!(tick > 0 && tick <= 1) || !Number.isSafeInteger(Number(pts))) throw unsupported;
+    const us = Math.round(Number(pts) * tick * 1000000);
+    if (!Number.isSafeInteger(us)) throw unsupported;
+    if (stream === '1') {
+      if (us >= first && us < end) {
+        count(Math.round(us / 10000), 1);
+        eventCount++;
+      }
+    } else {
+      if (us >= start && us < end) seen = true;
+      // PTS can jump ahead on reordered video. Only DTS proves the demuxer
+      // crossed the boundary. At natural EOF check the last frame's extent.
+      latest = Math.max(latest, us + Math.round(Number(duration) * tick * 1000000));
+      if (Number.isSafeInteger(Number(dts))) {
+        const decoded = Math.round(Number(dts) * tick * 1000000);
+        if (decoded >= end) crossed = true;
+      }
+      // Missing DTS or an unaccounted cue must not keep a sparse read
+      // running until another event hours away. Allow for reordered
+      // pictures and for the other pipe to catch up.
+      if (us >= end || crossed) pastEnd++;
+      if (pastEnd > 64 && (!crossed || !seen || balance.size)) throw unsupported;
+    }
+  });
+  const done = () => seen && crossed && !balance.size;
+  try {
+    const data = await av1.run(
+      av1.ffmpeg,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'quiet',
+        '-nostats',
+        '-nostdin',
+        '-xerror',
+        '-analyzeduration',
+        '1000000',
+        '-probesize',
+        '1048576',
+        '-ss',
+        String(from),
+        '-copyts',
+        '-i',
+        url,
+        ...assOutput(index, end / 1000000),
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:' + index,
+        '-c',
+        'copy',
+        '-avoid_negative_ts',
+        'disabled',
+        '-max_interleave_delta',
+        '50000',
+        '-flush_packets',
+        '1',
+        '-f',
+        'framecrc',
+        'pipe:2',
+      ],
+      signal,
+      20000,
+      4 * 1024 * 1024,
+      undefined,
+      {
+        outputComplete(chunk) {
+          events(chunk);
+          return done();
+        },
+        packetComplete(chunk) {
+          metadataSize += chunk.length;
+          if (metadataSize > 16 * 1024 * 1024)
+            throw new PlaybackError('Subtitle packet metadata exceeded the supported limit.');
+          packets(chunk);
+          return done();
+        },
+      },
+    );
+    signal.throwIfAborted();
+    // A natural EOF may end just shy of catalog duration (fractional
+    // frame rates and a slightly longer audio stream). Never trust preroll alone.
+    if (!seen || balance.size || (!crossed && latest + 50000 < end)) return;
+    return eventCount ? data.subarray(0, data.lastIndexOf(10) + 1) : Buffer.alloc(0);
+  } catch (error) {
+    signal.throwIfAborted();
+    // Unsupported builds, timestamps or packet layouts retain the original
+    // independently probed route. Never reset its time budget or retry a cap.
+    if (error.code === 'conversion-memory-limit' || (error !== unsupported && !error.exitFailure)) throw error;
+  }
+}
+
+async function burnText(av1, url, index, origin, start, duration, lookback, signal, { codec } = {}) {
   const from = Math.max(0, start - lookback),
     end = start + duration,
+    first = Math.round((origin + from) * 1000000),
+    last = Math.round((origin + end) * 1000000),
     budget = AbortSignal.timeout(20000),
     task = AbortSignal.any([signal, budget]);
   try {
+    if (codec === 'ass') {
+      const data = await assPass(av1, url, index, first, Math.round((origin + start) * 1000000), last, from, task);
+      if (data) return data;
+    }
     const { packets, stream } = await defaultManager.inspectWindow(
       av1,
       { subtitleOrigin: origin, burnStart: start },
@@ -132,9 +307,7 @@ async function burnText(av1, url, index, origin, start, duration, lookback, sign
     task.throwIfAborted();
     if (stream?.codec_type !== 'subtitle')
       throw new PlaybackError('The selected burn-in subtitle stream is unavailable.');
-    const first = Math.round((origin + from) * 1000000),
-      last = Math.round((origin + end) * 1000000),
-      wanted = new Map();
+    const wanted = new Map();
     for (const { pts_time: pts, size } of packets) {
       const us = Math.round(pts * 1000000);
       if (!Number.isSafeInteger(us)) throw new PlaybackError('Burn-in subtitle timestamps are unavailable.');
@@ -144,23 +317,11 @@ async function burnText(av1, url, index, origin, start, duration, lookback, sign
       wanted.set(at, (wanted.get(at) || 0) + 1);
     }
     if (!wanted.size) return Buffer.alloc(0);
-    let pending = '';
-    const outputComplete = chunk => {
-      // Inspect only complete lines, without transcoding the authored UTF-8.
-      const lines = (pending + chunk.toString('latin1')).split('\n');
-      pending = lines.pop();
-      for (const line of lines) {
-        const m = /^Dialogue:\s*[^,]*,(\d+):(\d\d):(\d\d)\.(\d\d),/.exec(line);
-        if (!m) continue;
-        const at = ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 100 + Number(m[4]);
-        const count = wanted.get(at);
-        if (count === 1) wanted.delete(at);
-        else if (count) wanted.set(at, count - 1);
-      }
-      return !wanted.size;
-    };
-    // The input seek is relative to the container origin. Keep absolute times
-    // on output so that the picture's offset also works on nonzero starts.
+    const events = assEvents(at => {
+      const count = wanted.get(at);
+      if (count === 1) wanted.delete(at);
+      else if (count) wanted.set(at, count - 1);
+    });
     const data = await av1.run(
       av1.ffmpeg,
       [
@@ -173,25 +334,18 @@ async function burnText(av1, url, index, origin, start, duration, lookback, sign
         '-copyts',
         '-i',
         url,
-        '-to',
-        String(origin + end),
-        '-map',
-        '0:' + index,
-        '-c:s',
-        'ass',
-        '-f',
-        'ass',
-        '-ignore_readorder',
-        '1',
-        '-flush_packets',
-        '1',
-        'pipe:1',
+        ...assOutput(index, origin + end),
       ],
       task,
       20000,
       4 * 1024 * 1024,
       undefined,
-      { outputComplete },
+      {
+        outputComplete(chunk) {
+          events(chunk);
+          return !wanted.size;
+        },
+      },
     );
     task.throwIfAborted();
     if (wanted.size) throw new PlaybackError('Burn-in subtitles did not match the inspected cues.');
@@ -473,7 +627,7 @@ class SubtitleResourceManager {
     let directory;
     const sourceResolver = () => pickLiveSource(activeSources, fallbackMedia, { requireSubtitleAbort: true });
     try {
-      return await av1.input(sourceResolver, signal, async url => {
+      return await av1.input(sourceResolver, signal, async (url, state) => {
         const liveMedia = pickLiveSource(activeSources, fallbackMedia, { requireSubtitleAbort: true }) || fallbackMedia;
         const { index } = await this.fileTrack(av1, liveMedia, track, url, signal, facts);
         let fonts = [];
@@ -586,7 +740,36 @@ class SubtitleResourceManager {
             assets.set('font-' + i, await fs.readFile(files[i]));
           }
           if (!data.length || oversize) throw new PlaybackError('Subtitle extraction produced no usable data.');
-          return { format: track.delivery, fileName: track.delivery === 'vobsub' ? 'track.mks' : undefined, assets };
+          // Full browser extraction rebases timestamps. Only a verified zero
+          // origin makes them equivalent to burn-in's absolute timestamps.
+          const reusable =
+            track.delivery === 'ass' &&
+            facts?.originSeconds === 0 &&
+            facts.format?.startTime != null &&
+            Number(facts.format?.startTime) === 0 &&
+            facts.streams?.some(s => s.index === index && s.codec_type === 'subtitle' && s.codec_name === 'ass') &&
+            !state?.upstreamFailed &&
+            !liveMedia.ingest &&
+            liveMedia.sourceKey &&
+            liveMedia.sourceStart &&
+            liveMedia.provider &&
+            liveMedia.lifecycleAbort &&
+            sourceResolver()?.lifecycleAbort === liveMedia.lifecycleAbort;
+          const burn = reusable
+            ? {
+                index,
+                provider: new WeakRef(liveMedia.provider),
+                principal: liveMedia.principal,
+                start: liveMedia.sourceStart,
+                share: JSON.stringify(liveMedia.shareKey),
+              }
+            : undefined;
+          return {
+            format: track.delivery,
+            fileName: track.delivery === 'vobsub' ? 'track.mks' : undefined,
+            assets,
+            burn,
+          };
         } finally {
           clearInterval(timer);
           signal.removeEventListener('abort', cancel);
@@ -623,6 +806,7 @@ class SubtitleResourceManager {
       format: result.format,
       fileName: result.fileName,
       assets: result.assets,
+      burn: result.burn,
       size,
       owners: new Set(),
     };
@@ -639,6 +823,43 @@ class SubtitleResourceManager {
     this.fullTracks.set(fullKey, entry);
     this.attachFullTrackToMedia(media, entry);
     return entry;
+  }
+
+  // Do not join browser jobs or attach this conversion to their owners.
+  // Use the catalog index in the cache key and verify the resolved file
+  // index independently (a provider can number its streams differently).
+  cachedBurn(media, index, origin) {
+    const track = media.selection?.subtitle;
+    if (
+      this.closed ||
+      origin !== 0 ||
+      !media.sourceKey ||
+      !media.provider ||
+      media.ingest ||
+      media.lifecycleAbort?.signal.aborted ||
+      media.subtitleAbort?.signal.aborted ||
+      !track?.available ||
+      track.external ||
+      track.delivery !== 'burn' ||
+      track.id !== media.burn?.id
+    )
+      return;
+    const fullKey = this.mediaScope(media) + '|track|' + trackKey({ ...track, delivery: 'ass' });
+    const entry = this.fullTracks.get(fullKey);
+    const burn = entry?.burn;
+    if (
+      !burn ||
+      burn.index !== index ||
+      burn.provider.deref() !== media.provider ||
+      burn.principal !== media.principal ||
+      burn.start !== media.start ||
+      burn.share !== JSON.stringify(media.shareKey)
+    )
+      return;
+    this.counters.fullHits++;
+    this.fullTracks.delete(fullKey);
+    this.fullTracks.set(fullKey, entry);
+    return entry.assets.get('data');
   }
 
   findCachedWindow(trackScopeKey, delivery, qStartMs, qEndMs, media) {
@@ -1607,6 +1828,8 @@ const defaultManager = new SubtitleResourceManager();
 module.exports = {
   SubtitleResourceManager,
   burnText,
+  cachedBurn: (media, index, origin) =>
+    (media.provider?.pipeline?.subtitleResources || defaultManager).cachedBurn?.(media, index, origin),
   quantizeWindow,
   trackKey,
   load: (av1, media, signal) => defaultManager.load(av1, media, signal),

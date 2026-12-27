@@ -242,6 +242,71 @@ const SDR709 = {
   r_frame_rate: '60/1',
 };
 
+const INTEL_PQ = {
+  ...SDR709,
+  codec_name: 'hevc',
+  width: 3840,
+  height: 2160,
+  pix_fmt: 'yuv420p10le',
+  color_space: 'bt2020nc',
+  color_primaries: 'bt2020',
+  color_transfer: 'smpte2084',
+};
+
+test('the Intel HDR route requires clean AV1 and an explicit limited-range 10-bit PQ source', () => {
+  const spec = changes => outputSpec({ streams: [{ ...INTEL_PQ, ...changes }] }, '1080p8');
+  const routes = decodeRoutes(spec(), 'qsv', true, 'win32');
+  const [fast, fallback] = routes;
+  assert.match(fast.filter, /libplacebo=.*tonemapping=bt.2390:peak_detect=0/);
+  assert.doesNotMatch(fast.filter, /tonemap=1|tonemap_opencl/);
+  assert.match(fallback.filter, /vpp_qsv=.*hwdownload,format=p010le,libplacebo=/);
+  for (const change of [
+    { color_range: undefined },
+    { color_range: 'pc' },
+    { color_primaries: undefined },
+    { color_space: 'bt2020c' },
+    { color_transfer: 'arib-std-b67' },
+    { side_data_list: [{ side_data_type: 'DOVI configuration record', dv_profile: 8, bl_signal_compatibility_id: 1 }] },
+    { pix_fmt: 'yuv420p' },
+    { codec_name: 'vp9' },
+  ])
+    assert.ok(!decodeRoutes(spec(change), 'qsv', true, 'win32').some(route => route?.label === fast.label));
+  for (const other of [
+    decodeRoutes(spec(), 'qsv', true, 'win32', false),
+    decodeRoutes(spec(), 'qsv', false, 'win32'),
+    decodeRoutes(spec(), 'nvenc', true, 'win32'),
+    decodeRoutes(spec(), 'qsv', true, 'linux'),
+  ])
+    assert.ok(!other.some(route => route?.label === fast.label));
+});
+
+test('Intel HDR shares one tone map and one upload before QSV scales each smaller size', async () => {
+  const manager = new AV1();
+  const outputs = ['720p4', '1080p8', '720p2'].map(quality => ({
+    spec: outputSpec({ streams: [INTEL_PQ] }, quality),
+    source: { duration: 12 },
+  }));
+  const lead = outputs[1].spec;
+  const [route] = decodeRoutes(lead, 'qsv', true, 'win32');
+  try {
+    const args = manager.runCommand('fixture', outputs, lead, route, 0, { end: 2 }, null, {}, 'qsv', 'av1');
+    const filters = graph(args);
+    assert.equal(args[args.indexOf('-filter_hw_device') + 1], 'q');
+    assert.ok(!args.includes('-pix_fmt'));
+    assert.equal(filters.match(/libplacebo=/g)?.length, 1);
+    assert.equal(filters.match(/hwupload/g)?.length, 1);
+    assert.match(filters, /format=nv12,hwupload,format=qsv,split=2/);
+    assert.match(filters, /vpp_qsv=w=1280:h=720:format=nv12,split=2\[v0\]\[v2\]/);
+    assert.match(filters, /\[s1\]null\[v1\]/);
+    assert.doesNotMatch(filters.slice(filters.indexOf('libplacebo')), /hwdownload|\bscale=/);
+    const single = manager.runCommand('fixture', [outputs[1]], lead, route, 0, { end: 2 }, null, {}, 'qsv', 'av1');
+    assert.doesNotMatch(graph(single), /hwupload/);
+    assert.ok(single.includes('-pix_fmt'));
+  } finally {
+    await manager.close();
+  }
+});
+
 test('SDR frames bypass color conversion only for matching limited-range 8-bit BT.709', () => {
   const spec = changes => outputSpec({ streams: [{ ...SDR709, ...changes }] }, '720p4');
   for (const encoder of ['nvenc', 'qsv']) {
@@ -684,6 +749,36 @@ test("each audio stream's frame grid starts at its first packet, and source-depe
   assert.deepEqual([uneven.first_pts, uneven.major_sync_units], [undefined, undefined]);
   const command = soundDecodeCommand(0, 5.7935, ac3);
   assert.ok(command.indexOf('-cons_noisegen') < command.indexOf('-i'), "AC-3's dither does not depend on the seek");
+});
+
+test('busy or failed persistent Opus falls back to the same PCM windows without leaking a process slot', async t => {
+  const { ProcessGate } = require('../server/transcoding-policy');
+  const { OpusEncoder } = require('../server/opus-encoder');
+  const opened = t.mock.method(OpusEncoder.prototype, 'open');
+  for (const limit of [1, 3]) {
+    const windows = [];
+    // A missing binary forces a genuine spawn failure. The ordinary per-chunk
+    // encoder still sees all the samples from the run and no new source URL.
+    const manager = manage(
+      { ffmpegPath: process.execPath + '.missing' },
+      fakeTools(VIDEO, { audio: (args, _signal, input) => windows.push({ args, input }) }),
+      fakeRuns({ duration: 12 }),
+    );
+    const gate = (manager.processGate = new ProcessGate(limit));
+    const lease = manager.acquire({ id: 'opus', duration: 12, start: 'http://fixture' }, '720p4');
+    try {
+      for (const k of [0, 1]) await manager.chunk(lease, k, AbortSignal.timeout(5000));
+      assert.equal(windows.length, 2);
+      assert.ok(windows.every(({ args, input }) => args.includes('pipe:0') && input.length === 299832 * 8));
+      assert.equal(await opened.mock.calls[0].result, limit > 1);
+    } finally {
+      manager.release(lease);
+      await manager.close();
+      opened.mock.resetCalls();
+    }
+    assert.equal(gate.active, 0);
+    assert.equal(gate.waiters.length, 0);
+  }
 });
 
 test('a run decodes its sound once from its own read, and later chunks encode from it', async () => {
@@ -2304,6 +2399,199 @@ test('cancelling the first audio group leaves its sibling with one reserved pict
   } finally {
     finish.resolve();
     for (const lease of [a, b, other]) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a fast seek with two distinct sound choices primes both copies in one video read', async () => {
+  const runs = fakeRuns({ copyLead: 0, duration: 12 });
+  const info = {
+    format: { bit_rate: 40000000, start_time: '0' },
+    streams: [
+      { ...TEXT_INFO.streams[0], r_frame_rate: '30/1' },
+      ...[1, 2].map(index => ({ index, codec_type: 'audio', codec_name: 'ac3', sample_rate: '48000' })),
+    ],
+  };
+  const audio = [];
+  const manager = manage(
+    { transcoding: { encoder: 'nvenc' } },
+    fakeTools(info, { audio: args => audio.push(args) }),
+    runs,
+  );
+  const leases = [1, 2].map(audioIndex =>
+    manager.acquire({ ...TEXT_SOURCE, burn: undefined, duration: 12, audioIndex }, '1080p8'),
+  );
+  try {
+    await Promise.all(leases.map(lease => manager.chunk(lease, 1, AbortSignal.timeout(3000))));
+    assert.equal(runs.started.length, 1);
+    const [args] = runs.started;
+    assert.equal(args[args.indexOf('-ss') + 1], '5');
+    assert.equal(audio.length, 2);
+    assert.ok(audio.every(a => a.includes('pipe:0')));
+  } finally {
+    for (const lease of leases) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('only consecutive low-rate text runs grow and reuse their authorized cue window', async t => {
+  const runs = fakeRuns({ duration: 120 });
+  const manager = manage(
+    { transcoding: { encoder: 'nvenc' } },
+    fakeTools({ ...TEXT_INFO, format: { bit_rate: 3000000, start_time: '0' } }),
+    runs,
+  );
+  const reads = [];
+  t.mock.method(
+    require('../server/subtitle-resources'),
+    'burnText',
+    async (_manager, _url, index, origin, start, length, lead) => {
+      reads.push([index, origin, start, length, lead]);
+      return Buffer.alloc(0);
+    },
+  );
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {}, duration: 120, audioIndex: 1 }, '1080p8');
+  try {
+    for (let i = 0; i < 20; i++) await manager.chunk(lease, i, AbortSignal.timeout(3000));
+    assert.equal(runs.started.length, 2);
+    assert.deepEqual(reads, [
+      [3, 0, 0, 30, 15],
+      [3, 0, 30, 90, 0],
+    ]);
+    const group = lease.group;
+    assert.equal(manager.textEnd(group, 6, false), 11);
+    group.slowReads = true;
+    assert.equal(manager.textEnd(group, 6, true), 11);
+    group.slowReads = false;
+    const key = manager.cueKey(lease, 3, 0, 36, 30);
+    const signal = AbortSignal.timeout(3000);
+    await manager.cues(key, 'fixture', {}, signal);
+    assert.equal(reads.length, 2);
+    lease.source.principal = 'changed';
+    const state = {};
+    await assert.rejects(manager.cues(key, 'fixture', state, signal), /Source changed/);
+    assert.ok(state.sourceChanged);
+  } finally {
+    manager.release(lease);
+    assert.equal(manager.burnWindows.entries.size, 0);
+    await manager.close();
+  }
+});
+
+test('adjacent ASS windows retain overlapping layers and retry ambiguous or incompatible cuts', async () => {
+  const { BurnWindows } = require('../server/burn-windows');
+  const windows = new BurnWindows(() => 1024 * 1024);
+  const signal = AbortSignal.timeout(3000);
+  const key = { source: {}, group: {}, provider: {}, version: 1, index: 3, origin: 0, start: 0, end: 30, lookback: 15 };
+  const header = '[Script Info]\r\n[Events]\r\n';
+  const overlap = 'Dialogue: 2,0:00:28.00,0:00:32.00,Default,,0,0,0,,{\\i1}日本語\r\n';
+  const other = overlap.replace('2,', '5,').replace('日本語', 'Autre');
+  const ended = other.replace('32.00', '30.00');
+  const newCue = other.replace('28.00', '30.00');
+  const leads = [];
+  const get = (k, data) =>
+    windows.get(
+      k,
+      signal,
+      async lead => {
+        leads.push(lead);
+        return Buffer.from(data);
+      },
+      () => true,
+    );
+  const next = { ...key, start: 30, end: 60 };
+  await get(key, header + ended + overlap + other);
+  assert.equal((await get(next, header + newCue)).toString(), header + overlap + other + newCue);
+  assert.deepEqual(leads, [15, 0]);
+  assert.equal((await get({ ...next, start: 36, end: 42 }, '')).toString(), header + overlap + other + newCue);
+  for (const mismatch of [
+    { principal: 'another' },
+    { source: {} },
+    { group: {} },
+    { version: 2 },
+    { index: 4 },
+    { provider: {} },
+    { origin: 1 },
+  ])
+    await get({ ...next, ...mismatch }, '');
+  assert.deepEqual(leads.slice(2), Array(7).fill(15));
+  windows.trim(1024 * 1024 + 1);
+  assert.equal(windows.bytes, 0);
+  for (const prior of [header + newCue, header + 'Dialogue: bad\n', '; changed\n' + header + overlap]) {
+    await get(key, prior);
+    await get(next, header + newCue);
+    assert.deepEqual(leads.slice(-3), [15, 0, 15]);
+    windows.release(key.source);
+  }
+  await get(key, header + overlap);
+  assert.equal((await get(next, '')).toString(), header + overlap);
+  windows.close();
+  assert.equal(windows.bytes, 0);
+});
+
+test('subtitle lookahead waits for demand and spare capacity and cancels on release', async t => {
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), fakeRuns());
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {} }, '1080p8');
+  const key = manager.cueKey(lease, 3, 0, 0, 30);
+  const run = { end: 5, target: 6, priority: {} };
+  const prepare = () => manager.prepareCues(run, { cueKey: key });
+  const gate = (manager.processGate = { active: 1, limit: 3, waiters: [] });
+  const { promise, resolve } = Promise.withResolvers();
+  const call = t.mock.method(require('../server/subtitle-resources'), 'burnText', async (...args) => {
+    const signal = args[7];
+    resolve(signal);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  try {
+    prepare();
+    assert.equal(manager.burnWindows.pending, undefined);
+    lease.group.lastIndex = 3;
+    gate.active = 2;
+    prepare();
+    assert.equal(manager.burnWindows.pending, undefined);
+    gate.active = 1;
+    lease.group.slowReads = true;
+    prepare();
+    assert.equal(manager.burnWindows.pending, undefined);
+    lease.group.slowReads = false;
+    prepare();
+    prepare();
+    const job = manager.burnWindows.pending;
+    assert.ok(job);
+    const signal = await promise;
+    assert.equal(call.mock.callCount(), 1);
+    manager.release(lease);
+    await job.done;
+    assert.equal(signal.aborted, true);
+    assert.equal(manager.inputs.size, 0);
+    assert.equal(manager.burnWindows.pending, undefined);
+  } finally {
+    await manager.close();
+  }
+});
+
+test('waiting for an ASS preview counts against the foreground extraction deadline', async t => {
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), fakeRuns());
+  const lease = manager.acquire({ ...TEXT_SOURCE, provider: {} }, '1080p8');
+  const key = manager.cueKey(lease, 3, 0, 0, 30);
+  const { promise, resolve } = Promise.withResolvers();
+  manager.burnWindows.prepare(key, () => promise);
+  const pending = manager.burnWindows.pending;
+  const request = new AbortController(),
+    budget = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => budget.signal);
+  const read = t.mock.method(require('../server/subtitle-resources'), 'burnText', async () => Buffer.alloc(0));
+  try {
+    const waiting = manager.cues(key, 'fixture', {}, request.signal);
+    budget.abort();
+    await assert.rejects(waiting, /extraction timed out/);
+    assert.equal(pending.controller.signal.aborted, false);
+    assert.equal(request.signal.aborted, false);
+    assert.equal(read.mock.callCount(), 0);
+  } finally {
+    resolve();
+    await pending.done;
+    manager.release(lease);
     await manager.close();
   }
 });

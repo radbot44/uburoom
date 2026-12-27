@@ -111,6 +111,7 @@ async function run(
     memory = processMemory,
     memoryInterval = 1000,
     outputComplete,
+    packetComplete,
     input,
     stream = false,
     tempOutput,
@@ -209,25 +210,33 @@ async function run(
         stop,
       );
       signal?.addEventListener('abort', cancel, { once: true });
+      const checkOutput = (check, bytes) => {
+        if (failure || complete) return;
+        try {
+          if (check?.(bytes)) {
+            complete = true;
+            child.kill('SIGKILL');
+          }
+        } catch (error) {
+          stop(error);
+        }
+      };
       child.stdout.on('data', bytes => {
+        if (complete && packetComplete) return;
         size += bytes.length;
         if (size > maxOutput) stop(new PlaybackError('WebM output exceeded the supported limit.'));
         else if (!failure) {
           chunks.push(bytes);
-          try {
-            if (outputComplete?.(bytes)) {
-              complete = true;
-              child.kill('SIGKILL');
-            }
-          } catch (error) {
-            stop(error);
-          }
+          checkOutput(outputComplete, bytes);
         }
       });
       // Drain, but never log stderr: FFmpeg may print its input URL.
       // Retain a bounded private tail solely to classify encoder initialization
       // errors. Never expose it: it can contain an authenticated source URL.
       child.stderr.on('data', bytes => {
+        // With quiet logging, pipe:2 can carry a second machine-readable
+        // output. Consume it privately and keep it out of diagnostics.
+        if (packetComplete) return checkOutput(packetComplete, bytes);
         stderr = (stderr + bytes.toString()).slice(-16000);
       });
       child.on('error', () =>

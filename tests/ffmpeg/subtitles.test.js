@@ -200,11 +200,11 @@ test(
 
         // A single output -to would read the whole hour up to the distant cue.
         // Retain the authored style, source offset and both simultaneous events.
-        const burn = start => {
+        const burn = (start, codec, lookback = 15) => {
           delivered = 0;
           const signal = AbortSignal.timeout(20000);
           return av1.input({ ...media, start: media.sourceStart, subtitleWindow: true }, signal, url =>
-            SubtitleResources.burnText(av1, url, 3, origin, start, 30, 15, signal),
+            SubtitleResources.burnText(av1, url, 3, origin, start, 30, lookback, signal, { codec }),
           );
         };
         const text = (await burn(3600)).toString();
@@ -217,6 +217,28 @@ test(
         assert.equal(text.match(/^Dialogue:/gm)?.length, 3);
         assert.equal((await burn(100)).length, 0, 'verified quiet coverage needs no ASS overlay');
         assert.ok(delivered < (await fsp.stat(file)).size / 2, 'quiet windows stop without a future subtitle');
+        const last = await burn(7170);
+        const original = av1.run,
+          tools = [];
+        av1.run = (binary, args, ...rest) => {
+          tools.push(args.includes('framecrc') ? 'packet pass' : binary);
+          return original(binary, args, ...rest);
+        };
+        try {
+          assert.equal((await burn(3600, 'ass')).toString(), text, 'a single read preserves exact ASS bytes');
+          assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a sparse ASS window stays bounded');
+          assert.equal((await burn(100, 'ass')).length, 0, 'video alone verifies a quiet window');
+          assert.ok(delivered < (await fsp.stat(file)).size / 2, 'a quiet window also stays bounded');
+          assert.deepEqual(await burn(7170, 'ass'), last, 'last video frame proves coverage through EOF');
+          const before = (await burn(3570, 'ass')).toString();
+          assert.ok(before.includes(origin ? '1:01:58.00,1:02:03.00' : '0:59:58.00,1:00:03.00'));
+          const after = (await burn(3600, 'ass', 0)).toString();
+          assert.ok(after.includes('{\\an8}Sign'));
+          assert.match(after, /,,Dialogue\r?$/m);
+          assert.deepEqual(tools, Array(5).fill('packet pass'));
+        } finally {
+          av1.run = original;
+        }
       }
       SubtitleResources.clear(media);
       ignoreRanges = true;

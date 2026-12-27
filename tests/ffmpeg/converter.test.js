@@ -10,6 +10,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { AV1, CHUNK, AUDIO_LEAD } = require('../../server/av1');
 const { run, segments, findOnPath } = require('../../server/media-tools');
+const { OpusEncoder } = require('../../server/opus-encoder');
+const { ProcessGate } = require('../../server/transcoding-policy');
 const { ass } = require('../../scripts/lib/subtitle-fixtures');
 const { RoomUploads } = require('../../server/room-uploads');
 const { Remux } = require('../../server/remux');
@@ -230,6 +232,67 @@ test('converted chunks come from one read of the source and join on one sound ti
   });
 });
 
+test(
+  'persistent Opus produces independent, sample-aligned WebM windows and releases its slot',
+  { skip: !ffmpeg, timeout: 30000 },
+  async t => {
+    const gate = new ProcessGate(2);
+    const controller = new AbortController();
+    const worker = new OpusEncoder(ffmpeg, controller.signal, gate);
+    t.after(() => worker.close());
+    const lead = Math.round(AUDIO_LEAD * RATE);
+    // A different phase for every six-second chunk makes leaking a previous
+    // chunk or a flush packet into the next one observable.
+    const samples = (k, length = CHUNK * RATE + lead + 1920) => {
+      const floats = new Float32Array(length * 2);
+      for (let i = 0; i < length; i++) {
+        floats[i * 2] = floats[i * 2 + 1] = 0.2 * Math.sin((2 * Math.PI * TONE * (i - lead + k * 11)) / RATE);
+      }
+      return Buffer.from(floats.buffer);
+    };
+    const raw = Array.from({ length: 3 }, (_, k) => samples(k));
+    const chunks = await Promise.all(raw.map(data => worker.encode(data)));
+    assert.equal(gate.active, 1);
+    const processId = worker.child.pid;
+    // Advance across the two-byte WebM timestamp boundary and then finish
+    // with a partial packet, as on the last chunk of a file.
+    for (let k = 3; k < 11; k++) assert.ok(await worker.encode(raw[k % 3]));
+    const tail = samples(3, lead + 2 * RATE + 17);
+    raw.push(tail);
+    chunks.push(await worker.encode(tail));
+    assert.equal(worker.child.pid, processId);
+    controller.abort();
+    await worker.close();
+    assert.equal(gate.active, 0);
+    assert.equal(await worker.encode(raw[0]), undefined);
+
+    const phases = [];
+    for (const [k, audio] of chunks.entries()) {
+      const pcm = execFileSync(
+        ffmpeg,
+        ['-v', 'error', '-xerror', '-i', 'pipe:0', '-af', 'pan=mono|c0=c0', '-f', 'f32le', 'pipe:1'],
+        {
+          input: audio,
+          timeout: 5000,
+          windowsHide: true,
+          maxBuffer: 4 << 20,
+        },
+      );
+      assert.equal(pcm.length, raw[k].length / 2, 'decoder delay and final discard preserve every sample');
+      const floats = new Float32Array(pcm.buffer, pcm.byteOffset, pcm.length / 4);
+      const kept = floats.subarray(lead, lead + CHUNK * RATE);
+      // Measure against the reference across the actual join, not only in the middle of a tone.
+      let error = 0;
+      for (let i = 0; i < Math.min(RATE, kept.length); i++)
+        error += (kept[i] - raw[k].readFloatLE((i + lead) * 8)) ** 2;
+      assert.ok(Math.sqrt(error / RATE) < 0.01, 'no delayed packet or discontinuity at the join');
+      if (k < 3) phases.push(tone({ samples: kept, k }).phase);
+    }
+    for (const [k, phase] of phases.entries())
+      assert.ok(Math.abs(phase - phases[0] - (k * 11 * 1000) / RATE) < 0.005, 'sub-sample phase accuracy');
+  },
+);
+
 // Hardware opt-in only. An unavailable encoder must fail this check, never silently switch to software.
 for (const encoder of ['qsv', 'nvenc']) {
   const name = encoder.toUpperCase();
@@ -363,6 +426,7 @@ for (const encoder of ['qsv', 'nvenc']) {
           return segments(...args);
         },
       );
+      av1.processGate = new ProcessGate(6);
       t.after(async () => {
         await av1.close();
         fs.rmSync(directory, { recursive: true, force: true });
