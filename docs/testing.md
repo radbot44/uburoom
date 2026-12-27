@@ -4,6 +4,14 @@
 
 ---
 
+### UbuPlayer Original playback, December 26, 2026
+
+**B, isolated Windows playback, starting at `3f8841e`.** Chrome 159 replayed a 32-second 4K HEVC Main10 HDR remux segment averaging 89 Mbps through the HTTP range reader, WebCodecs and WebGPU. At a 120 Mbps cap with 55 ms added per response, the original worker drew 93 frames, dropped 71 and ended 25.13 s behind audio. After the read-ahead and seek fixes, runs capped at 100, 120 and 175 Mbps each drew 766 frames with zero drops or audio underruns and ended 15–17 ms behind audio. Counts exclude paused preroll. Hardware-disabled Chrome rejected the HEVC configuration before playback.
+
+The initial read-ahead fix still let a new audio batch block video immediately after a cold forward seek. Priming audio at the seek target and sizing subsequent reads to the buffered video reduced drops in the next two seconds from eight to zero at 100 Mbps and three to zero at 120 Mbps. The longest frame callback gaps fell from 292 to 71 ms and from 137 to 88 ms respectively. The first picture arrived 330 ms earlier at 100 Mbps and within 5 ms of the previous time at 120 Mbps. Forward, backward and paused seeks landed within one frame. Both DTS changes and resume completed without audio underruns.
+
+On a 2.73 Mbps VP9 fixture capped at 6 Mbps, Chrome and Firefox 162 produced the expected frequencies on both DTS switches with no underruns. A cold seek took about ten seconds. Focused player, worker and delivery tests passed 77/77, including post-seek audio lead, full-queue audio progress and cached audio refill for HTTP and peer reads. Live room and physical display checks remain open.
+
 ### Document Picture-in-Picture, December 26, 2026
 
 **B, background recovery on Windows, starting at `b801390`.** The room smoke switches tabs while PiP is playing, checks that the floating video presents frames within 250 ms of the room clock, closes PiP into the hidden tab and checks fresh callbacks and sync on return. Chrome 159 and Firefox 162 passed. In a separate two-viewer Chrome test, a guest kept its connection through a normal tab switch and rejoined after a forced 6.4-second freeze. A second freeze covered the host pausing and seeking to 31 seconds. The guest returned paused at 31 seconds and followed the restart. Fully hidden playback can still lose frame callbacks. The tests require fresh frames after return and give no watch credit for elapsed time alone.

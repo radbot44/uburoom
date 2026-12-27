@@ -1753,16 +1753,19 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     return out;
   }
 
-  async function pumpAudioStep() {
+  async function pumpAudioStep(moreVideo) {
     if (closed || !aFmtCtx || !activeAudioStream || !decCtx || audioEof) return false;
     const mediaNow = currentMediaTime();
-    // Until the first frame of a start or seek is shown, audio reads no further than the video: its
-    // read-ahead would otherwise take the link while that frame waits for its bytes.
-    const holdForVideo = !firstFramePresented && Boolean(vFmtCtx) && !videoEof;
+    // Prime sound while video works through seek preroll. Once primed, let video catch up
+    // before starting another interleaved audio read. A rolling lead plus the read itself
+    // can otherwise leave a whole second of pictures waiting behind sound.
+    const primeUntil = bufferedStart + AUDIO_STEP_SECONDS;
+    // After the first picture, let sound continue if the video queue fills (e.g. a hidden tab).
+    const holdForVideo = moreVideo || (!firstFramePresented && Boolean(vFmtCtx) && !videoEof);
     const audioWindowTarget = Math.min(
       targetUntil,
       mediaNow + MAX_AUDIO_AHEAD_SECONDS,
-      holdForVideo ? videoDemuxUntil + AUDIO_STEP_SECONDS : Infinity,
+      holdForVideo ? Math.max(primeUntil, videoDemuxUntil) : Infinity,
     );
     if (
       audioDemuxUntil >= audioWindowTarget &&
@@ -1776,8 +1779,14 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     // The limit counts only selected audio packets. A few KiB of low bitrate
     // audio may already span a whole peer piece of interleaved video.
     const peer = blockSize < DEFAULT_BLOCK_SIZE;
-    const stepSecondsTarget =
-      peer && duration > 0 ? Math.min(AUDIO_STEP_SECONDS, (blockSize * duration) / fileSize) : AUDIO_STEP_SECONDS;
+    // When video is only a few frames ahead, read just the catch-up interval, with a
+    // 150 ms minimum to keep the worklet fed. A full queue or EOF still permits audio alone.
+    const videoLead = videoDemuxUntil - audioDemuxUntil;
+    const stepSecondsTarget = Math.min(
+      AUDIO_STEP_SECONDS,
+      peer && duration > 0 ? (blockSize * duration) / fileSize : Infinity,
+      audioDemuxUntil >= primeUntil && videoLead > 0 ? Math.max(0.15, videoLead) : Infinity,
+    );
     // A fresh decoder has no bitrate estimate. A full-size probe can decode
     // 30 seconds of AAC in one task and block the running picture.
     const probeBytes = firstFramePresented && !clockPaused ? MIN_AUDIO_STEP_BYTES : MAX_AUDIO_STEP_BYTES;
@@ -2093,18 +2102,19 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     void enqueue(async () => {
       try {
         while (!closed && !held) {
-          // A track change can put audio several seconds behind video read-ahead.
-          // Refill from verified pieces before waiting on a distant peer read.
+          // After a seek or track change, decode sound from the buffered interval first.
+          // A full-size range can take several seconds on slower links. Keep the shorter
+          // refill for peers, which read smaller pieces and must yield to video sooner.
+          const refillSeconds = blockSize < DEFAULT_BLOCK_SIZE ? 2 : 4;
           const refillAudio =
-            blockSize < DEFAULT_BLOCK_SIZE &&
             firstFramePresented &&
             activeAudioStream &&
             !audioEof &&
-            audioDemuxUntil < Math.min(targetUntil, videoDemuxUntil, currentMediaTime() + 2);
+            audioDemuxUntil < Math.min(targetUntil, videoDemuxUntil, currentMediaTime() + refillSeconds);
           const moreVideo = !refillAudio && (await pumpVideoStep());
           // A seek or audio switch can arrive during that read. Never decode
           // the old track with the newly requested generation.
-          const moreAudio = !waitingOps && (await pumpAudioStep());
+          const moreAudio = !waitingOps && (await pumpAudioStep(moreVideo));
           const moreSub = !refillAudio && !(waitingOps && blockSize < DEFAULT_BLOCK_SIZE) && (await pumpSubtitleStep());
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;

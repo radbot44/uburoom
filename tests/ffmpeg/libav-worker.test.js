@@ -1276,6 +1276,48 @@ function describeWasmSuite() {
       );
       await eng.cleanup();
 
+      await t.test('audio stays near video until the video packet queue fills', async t => {
+        // Small video batches model a remux where one audio step spans several video reads.
+        let videoEnd = 0;
+        let firstFrame = false;
+        let fillingQueue = false;
+        let maxLead = 0;
+        await new Promise((resolve, reject) => {
+          const worker = createWorkerEngine(msg => {
+            if (msg.type === 'read') {
+              const part = new Uint8Array(buf.subarray(msg.start, msg.end));
+              setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: part.buffer }));
+            } else if (msg.type === 'framePresented' && !firstFrame) {
+              firstFrame = true;
+              worker.onMessage({ type: 'clockSync', mediaTime: 0, paused: false });
+            } else if (msg.type === 'videoPackets') {
+              videoEnd = msg.bufferedUntil;
+            } else if (msg.type === 'audioPcm' && firstFrame) {
+              if (!fillingQueue) {
+                // A batch can overshoot the target. Check where the next read started.
+                maxLead = Math.max(maxLead, msg.startSample / msg.sampleRate - videoEnd);
+                if (msg.bufferedUntil < 8) return;
+                // Stop draining video and move the clock past the ~54 s that fit in 16 MiB.
+                fillingQueue = true;
+                worker.onMessage({ type: 'setBufferBudget', maxVideoPacketBytes: 16 * 1024 * 1024 });
+                worker.onMessage({ type: 'clockSync', mediaTime: 60, paused: true });
+              } else if (msg.bufferedUntil >= 65) resolve();
+            } else if (msg.type === 'error') reject(new Error(msg.message));
+          }, createMockWebCodecs());
+          t.after(() => worker.cleanup());
+          worker.onMessage({
+            type: 'init',
+            fileSize: buf.length,
+            peerPieceBytes: 256 * 1024,
+            aheadSeconds: 120,
+            packetInspectMode: true,
+            canvas: {},
+          });
+        });
+        assert.ok(maxLead <= 0.51, `audio started another read ${maxLead}s ahead of the video`);
+        assert.ok(videoEnd < 64, 'audio must keep advancing beyond the full video queue');
+      });
+
       const movie = path.join(tmpDir, 'peer-tracks.mp4');
       // A long GOP forces several demux batches of preroll. The two AAC
       // streams share content, but their PCM generations differ.
@@ -1308,11 +1350,13 @@ function describeWasmSuite() {
       ]);
       const bytes = fs.readFileSync(movie);
 
-      await t.test('a peer audio change decodes cached sound before requesting more distant video', async t => {
-        const piece = 256 * 1024;
+      async function checkAudioRefill(t, piece) {
+        const time = 5;
         let newTrack;
         let started = false;
         let requested = false;
+        let switched = false;
+        let videoBatches = 0;
         let extraReads = 0;
         const { port1, port2 } = new MessageChannel();
         t.after(() => port1.close());
@@ -1320,24 +1364,29 @@ function describeWasmSuite() {
           port1.onmessage = ({ data }) => {
             if (data.type !== 'pcm') return;
             const end = (data.startSample + data.channels[0].length) / 48000;
-            port1.postMessage({ type: 'audioState', bufferedSeconds: Math.max(0, end - 5) });
-            if (data.audioGen === 1 && end >= 5.5) resolve();
+            port1.postMessage({ type: 'audioState', bufferedSeconds: Math.max(0, end - time) });
+            if (data.audioGen === 1 && end >= time + (piece ? 0.5 : 3.5)) resolve();
           };
           const worker = createWorkerEngine(msg => {
+            // Switch during a peer read, or with enough video cached to outlast a slow HTTP read.
+            const switchNow = piece
+              ? msg.type === 'read' && msg.start >= bytes.length * 0.75
+              : msg.type === 'videoPackets' && msg.bufferedUntil >= time + 5;
+            if (started && !requested && switchNow) {
+              requested = true;
+              queueMicrotask(() =>
+                worker.onMessage({ type: 'selectAudio', audioGen: 1, audioId: newTrack, time, splice: true }),
+              );
+            } else if (requested && msg.type === 'read') extraReads++;
             if (msg.type === 'read') {
-              // The current second is cached. Switch while the peer is sending a later piece.
-              if (started && !requested && msg.start >= bytes.length * 0.75) {
-                requested = true;
-                queueMicrotask(() =>
-                  worker.onMessage({ type: 'selectAudio', audioGen: 1, audioId: newTrack, time: 5, splice: true }),
-                );
-              } else if (requested) extraReads++;
               const part = new Uint8Array(bytes.subarray(msg.start, msg.end));
               setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: part.buffer }));
             } else if (msg.type === 'ready') newTrack = msg.audioTracks[1].id;
+            else if (msg.type === 'audioSwitched') switched = true;
+            else if (msg.type === 'videoPackets' && switched) videoBatches++;
             else if (msg.type === 'framePresented' && !started) {
               started = true;
-              worker.onMessage({ type: 'clockSync', mediaTime: 5, paused: false });
+              worker.onMessage({ type: 'clockSync', mediaTime: time, paused: false });
             } else if (msg.type === 'error') reject(new Error(msg.message));
           }, createMockWebCodecs());
           t.after(() => worker.cleanup());
@@ -1345,13 +1394,18 @@ function describeWasmSuite() {
             type: 'init',
             fileSize: bytes.length,
             peerPieceBytes: piece,
+            packetInspectMode: true,
             canvas: {},
             aheadSeconds: 60,
             audioPort: port2,
           });
         });
-        assert.equal(extraReads, 0, 'cached replacement audio must not wait for more peer pieces');
-      });
+        assert.equal(extraReads, 0, 'cached replacement audio must not wait for more reads');
+        assert.equal(videoBatches, 0, 'refill sound at the playhead before fetching more video');
+      }
+
+      await t.test('a peer audio change decodes cached sound first', t => checkAudioRefill(t, 256 * 1024));
+      await t.test('an HTTP audio change decodes cached sound first', t => checkAudioRefill(t));
 
       await t.test('a local track change yields between short batches while refilling sound', async t => {
         const batches = [];
@@ -1382,6 +1436,8 @@ function describeWasmSuite() {
         const reads = [];
         let playing = false;
         let firstFrame, firstAudio, seekAt;
+        let videoEnd = 100;
+        let audioLead = 0;
         await new Promise((resolve, reject) => {
           const worker = createWorkerEngine(msg => {
             if (msg.type === 'read') {
@@ -1392,13 +1448,19 @@ function describeWasmSuite() {
               reads.push({ start: msg.start, size: msg.end - msg.start });
               const bytes = new Uint8Array(buf.subarray(msg.start, msg.end));
               setImmediate(() => worker.onMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }));
+            } else if (msg.type === 'videoPackets' && msg.seekGen === 2) {
+              videoEnd = msg.bufferedUntil;
             } else if (msg.type === 'framePresented') {
               if (msg.seekGen === 1) playing = true;
               if (msg.seekGen === 2 && msg.mediaTime >= 99.9) firstFrame ??= reads.length;
             } else if (msg.type === 'audioPcm' && msg.seekGen === 2 && msg.samples && msg.bufferedUntil >= 100.15) {
               firstAudio ??= reads.length;
+              // A fresh probe may overshoot. Once running, a read must not leave the next
+              // few pictures waiting for sound from half a second further into the file.
+              if (msg.startSample / msg.sampleRate >= 100.5)
+                audioLead = Math.max(audioLead, msg.bufferedUntil - videoEnd);
+              if (firstFrame && msg.bufferedUntil >= 103) resolve();
             } else if (msg.type === 'error') reject(new Error(msg.message));
-            if (firstFrame && firstAudio) resolve();
           }, createMockWebCodecs());
           t.after(() => worker.cleanup());
           worker.onMessage({
@@ -1408,6 +1470,7 @@ function describeWasmSuite() {
             canvas: {},
             seekGen: 1,
             peerPieceBytes: piece,
+            packetInspectMode: true,
             initialBytes: new Uint8Array(buf.subarray(0, 4 * piece)),
           });
         });
@@ -1417,6 +1480,8 @@ function describeWasmSuite() {
         );
         assert.ok(reads[seekAt + 1].start > buf.length / 2, 'the queued seek takes precedence over old read-ahead');
         assert.ok(Math.max(firstFrame, firstAudio) - seekAt <= 8, 'picture and 150ms of sound within 2 MiB');
+        assert.ok(videoEnd >= 102.8, 'the next pictures must arrive alongside the first three seconds of sound');
+        assert.ok(audioLead <= 0.2, `audio advanced ${audioLead}s past the video after the seek`);
       });
     },
   );
