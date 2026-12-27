@@ -50,6 +50,15 @@ test(
     };
     const subtitle = path.join(directory, 'generated.sup');
     await fsp.writeFile(subtitle, Buffer.concat([pgsAt(), pgsAt(3600), pgsAt(7180)]));
+    const styled = path.join(directory, 'generated.ass');
+    await fsp.writeFile(
+      styled,
+      require('../../scripts/lib/subtitle-fixtures').ass().toString() +
+        'Dialogue: 0,0:59:58.00,1:00:03.00,Default,,0,0,0,,Across the seek\n' +
+        'Dialogue: 1,1:00:04.25,1:00:09.50,Default,,0,0,0,,{\\an8}Sign\n' +
+        'Dialogue: 0,1:00:04.25,1:00:10.00,Default,,0,0,0,,Dialogue\n' +
+        'Dialogue: 0,1:59:58.00,1:59:59.00,Default,,0,0,0,,Distant cue\n',
+    );
     let file,
       requests = [],
       delivered = 0,
@@ -115,12 +124,16 @@ test(
           'anullsrc=r=8000:cl=mono',
           '-i',
           subtitle,
+          '-i',
+          styled,
           '-map',
           '0:v',
           '-map',
           '1:a',
           '-map',
           '2:s',
+          '-map',
+          '3:s',
           '-t',
           '7200',
           '-c:v',
@@ -144,7 +157,7 @@ test(
             '-show_entries',
             'packet=pts_time',
             '-select_streams',
-            's',
+            's:0',
             '-of',
             'json',
             file,
@@ -184,6 +197,26 @@ test(
           assert.equal(av1.inputs.size, 0);
           assert.equal(av1.jobs.size, 0);
         }
+
+        // A single output -to would read the whole hour up to the distant cue.
+        // Retain the authored style, source offset and both simultaneous events.
+        const burn = start => {
+          delivered = 0;
+          const signal = AbortSignal.timeout(20000);
+          return av1.input({ ...media, start: media.sourceStart, subtitleWindow: true }, signal, url =>
+            SubtitleResources.burnText(av1, url, 3, origin, start, 30, 15, signal),
+          );
+        };
+        const text = (await burn(3600)).toString();
+        assert.ok(delivered < (await fsp.stat(file)).size / 2, 'sparse ASS stops at the last expected event');
+        assert.match(text, /Style: Default,Liberation Sans/);
+        assert.ok(text.includes(origin ? '1:01:58.00,1:02:03.00' : '0:59:58.00,1:00:03.00'));
+        assert.ok(text.includes('Across the seek'));
+        assert.ok(text.includes('{\\an8}Sign'));
+        assert.match(text, /,,Dialogue\r?$/m);
+        assert.equal(text.match(/^Dialogue:/gm)?.length, 3);
+        assert.equal((await burn(100)).length, 0, 'verified quiet coverage needs no ASS overlay');
+        assert.ok(delivered < (await fsp.stat(file)).size / 2, 'quiet windows stop without a future subtitle');
       }
       SubtitleResources.clear(media);
       ignoreRanges = true;

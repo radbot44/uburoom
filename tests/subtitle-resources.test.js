@@ -915,6 +915,66 @@ line ${seconds}
   }
 });
 
+test('burn-in requires every complete event after centisecond rounding, including simultaneous layers', async () => {
+  const metadata = [
+    'packet|0|15.000000|900000',
+    'packet|1|28.000000|2', // MP4 clear sample
+    'packet|1|29.001000|24',
+    'packet|1|31.005000|24',
+    'packet|1|33.006000|24',
+    'packet|1|33.009000|24',
+    'stream|0|hevc|video',
+    'stream|1|mov_text|subtitle',
+  ];
+  const cue = (at, text) => 'Dialogue: 0,0:00:' + at + ',0:00:35.00,Default,,0,0,0,,' + text + '\r\n';
+  const first = cue('29.00', '1 ms') + cue('31.01', '5 ms') + cue('33.01', '6 ms');
+  const final = Buffer.from(cue('33.01', '9 ms – 終'));
+  const burn = (...chunks) => {
+    const av1 = {
+      ffprobe: 'ffprobe',
+      ffmpeg: 'ffmpeg',
+      async run(binary, args, signal, timeout, limit, diagnostic, options) {
+        if (binary === 'ffprobe') return Buffer.from(metadata.join('\n'));
+        const written = [];
+        for (const chunk of chunks) {
+          if (chunk instanceof Error) throw chunk;
+          written.push(chunk);
+          if (options.outputComplete(chunk)) break;
+        }
+        return Buffer.concat(written);
+      },
+    };
+    return SubtitleResources.burnText(
+      av1,
+      'http://fixture.invalid/cap',
+      1,
+      0,
+      30,
+      30,
+      15,
+      new AbortController().signal,
+    );
+  };
+  const head = Buffer.concat([Buffer.from(first), final.subarray(0, -4)]);
+  await assert.rejects(burn(head), /did not match/, 'a partial last cue cannot complete the window');
+  await assert.rejects(burn(Buffer.from(first + cue('34.00', 'wrong time'))), /did not match/);
+  const result = await burn(head, final.subarray(-4), Buffer.from(cue('40.00', 'too late')));
+  assert.equal(result.toString(), first + final.toString());
+  await assert.rejects(
+    burn(Object.assign(new Error('demux failed'), { exitFailure: true, encoderFailure: true })),
+    error => error instanceof PlaybackError && !error.exitFailure && !error.encoderFailure,
+    'subtitle failure cannot trigger a video route fallback',
+  );
+  metadata.splice(1, 5);
+  await assert.rejects(burn(), /No media packets/, 'seek preroll alone cannot verify a quiet window');
+  metadata.shift();
+  await assert.rejects(
+    burn(),
+    error => /No media packets/.test(error.message) && !/Try burn-in/.test(error.message),
+    'an empty inspection cannot authorize an uncaptioned picture',
+  );
+});
+
 test('whole-track subtitle load clears failed job after slot-wait timeout so Retry succeeds once capacity frees up', async () => {
   const gate = Promise.withResolvers();
   const makeMedia = (id, block) => ({

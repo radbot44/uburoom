@@ -925,7 +925,7 @@ test('qualities of one source asking together share one process that decodes onc
     burned = manager.acquire({ ...source, burn: { id: 's', index: 3, codec: 'ass' } }, '720p4'),
     signal = new AbortController().signal;
   try {
-    assert.equal(burned.group.batchKey, undefined, 'burned subtitles belong to one selection');
+    assert.notEqual(burned.group.batchKey, a.group.batchKey, 'clean video never picks up a subtitle');
     const chunks = await Promise.all([a, b, c].map(lease => manager.chunk(lease, 1, signal)));
     assert.equal(runs.started.length, 1, 'qualities asking for the same chunk join one process');
     const shared = runs.started[0];
@@ -952,6 +952,276 @@ test('qualities of one source asking together share one process that decodes onc
     assert.ok(chunks.every(bytes => bytes.audio.length));
   } finally {
     for (const lease of [a, b, c, burned]) manager.release(lease);
+    await manager.close();
+  }
+});
+
+const TEXT_SOURCE = {
+  id: 'film',
+  partId: 'part',
+  shareKey: ['room', 3],
+  sourceKey: 'file',
+  duration: 60,
+  start: 'http://fixture',
+  burn: { id: 'text', index: 3, codec: 'ass' },
+};
+const TEXT_INFO = {
+  streams: [
+    { ...SHARED.streams[0], codec_name: 'hevc', pix_fmt: 'yuv420p10le', color_transfer: 'smpte2084' },
+    ...SHARED.streams.slice(1),
+    { index: 3, codec_type: 'subtitle', codec_name: 'ass' },
+    { index: 4, codec_type: 'subtitle', codec_name: 'ass' },
+  ],
+};
+
+for (const [encoder, idr, format] of [
+  ['qsv', '-forced_idr', 'nv12'],
+  ['nvenc', '-forced-idr', 'yuv420p'],
+]) {
+  test(`automatic ${encoder.toUpperCase()} shares a text window and renders once per size with independent sound`, async t => {
+    const runs = fakeRuns();
+    const manager = manage(
+      {},
+      fakeTools(TEXT_INFO, {
+        probe(args) {
+          if (encoder === 'nvenc' && args.includes('av1_qsv')) throw new PlaybackError('No Intel encoder');
+        },
+      }),
+      runs,
+    );
+    const prepare = t.mock.method(manager, 'burnInput', async (_source, _url, start) => ({
+      file: 'cues.ass',
+      offset: start,
+    }));
+    const leases = ['720p4', '1080p8', '720p2'].map((q, i) =>
+      manager.acquire({ ...TEXT_SOURCE, principal: String(i), audioIndex: i === 2 ? 2 : 1 }, q),
+    );
+    const get = k => Promise.all(leases.map(lease => manager.chunk(lease, k, AbortSignal.timeout(3000))));
+    try {
+      const bytes = await get(0);
+      assert.deepEqual(
+        bytes.map(o => o.video.length),
+        [200, 201, 202],
+      );
+      assert.equal(bytes[0].audio, bytes[1].audio);
+      assert.notEqual(bytes[0].audio, bytes[2].audio);
+      assert.equal(runs.started.length, 1);
+      const args = runs.started[0],
+        filters = graph(args);
+      assert.equal(args.filter(arg => arg === 'av1_' + encoder).length, 3);
+      assert.equal(args.filter((arg, i) => arg === idr && args[i + 1] === '1').length, 3);
+      assert.equal(args.filter((arg, i) => arg === '-pix_fmt' && args[i + 1] === format).length, 3);
+      assert.ok(filters.includes('format=' + format + ',split=2[v0][v2]'));
+      if (encoder === 'qsv') assert.match(filters, /vpp_qsv=w=1920:h=1080/);
+      assert.equal(filters.match(/libplacebo=/g)?.length, 1);
+      assert.equal(filters.match(/subtitles=/g)?.length, 2);
+      assert.match(filters, /scale=1280:720,.*subtitles=[^;]+split=2\[v0\]\[v2\]/);
+      assert.equal(runs.decoders[0].length, 2);
+      for (let k = 1; k <= 5; k++) await get(k);
+      assert.equal(runs.started.length, 2);
+      assert.deepEqual(
+        prepare.mock.calls.map(c => c.arguments.slice(2, 4)),
+        [
+          [0, 30],
+          [30, 30],
+        ],
+      );
+      assert.match(graph(runs.started[1]), /setpts=PTS\+30\/TB/);
+    } finally {
+      for (const lease of leases) manager.release(lease);
+      await manager.close();
+    }
+  });
+}
+
+test('software AV1 fallback and QSV VP9 keep their text burns independent', async t => {
+  for (const [codec, encoder] of [
+    ['av1', 'libsvtav1'],
+    ['vp9', 'vp9_qsv'],
+  ]) {
+    const runs = fakeRuns({ duration: 6 });
+    const manager = manage(
+      {},
+      fakeTools(TEXT_INFO, {
+        probe(args) {
+          if (args.includes('av1_qsv') || args.includes('av1_nvenc')) throw new PlaybackError('No AV1 hardware');
+        },
+      }),
+      runs,
+    );
+    t.mock.method(manager, 'burnInput', async () => ({ file: 'cues.ass', offset: 0 }));
+    const leases = ['1080p8', '720p4'].map(q => manager.acquire({ ...TEXT_SOURCE, duration: 6 }, q, false, codec));
+    try {
+      await Promise.all(leases.map(lease => manager.chunk(lease, 0, AbortSignal.timeout(3000))));
+      assert.equal(runs.started.length, 2);
+      assert.ok(runs.started.every(args => args.includes(encoder) && graph(args).includes('subtitles=')));
+    } finally {
+      for (const lease of leases) manager.release(lease);
+      await manager.close();
+    }
+  }
+});
+
+test('a new NVENC burn window leaves the previous window running for outstanding audio', async t => {
+  const runs = fakeRuns({ duration: 60 });
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), runs);
+  t.mock.method(manager, 'burnInput', async (_source, _url, start) => ({ file: 'cues.ass', offset: start }));
+  const pending = Promise.withResolvers(),
+    decoded = manager.decoded.bind(manager);
+  t.mock.method(manager, 'decoded', async (run, memory, k, duration) => {
+    const delay = k === 4 && memory === run.current.memory.get('0:2');
+    const audio = await decoded(run, memory, k, duration);
+    if (delay) await pending.promise;
+    return audio;
+  });
+  const a = manager.acquire({ ...TEXT_SOURCE, audioIndex: 1 }, '1080p8'),
+    b = manager.acquire({ ...TEXT_SOURCE, audioIndex: 2 }, '720p4'),
+    get = (lease, k) => manager.chunk(lease, k, AbortSignal.timeout(3000));
+  try {
+    for (let k = 0; k < 4; k++) await Promise.all([get(a, k), get(b, k)]);
+    const last = get(b, 4);
+    await get(a, 4);
+    const previous = b.group.run;
+    assert.ok(previous.pending.get(4)?.has(b.group));
+    await get(a, 5);
+    assert.equal(b.group.run, previous);
+    pending.resolve();
+    assert.ok((await last).audio.length);
+  } finally {
+    pending.resolve();
+    manager.release(a);
+    manager.release(b);
+    await manager.close();
+  }
+});
+
+test('NVENC keeps different text, bitmap, sidecar, room and clean outputs out of the burn batch', async t => {
+  const runs = fakeRuns({ duration: 6 });
+  const manager = manage({ transcoding: { encoder: 'nvenc', maxJobs: 5 } }, fakeTools(TEXT_INFO), runs);
+  t.mock.method(manager, 'burnInput', async ({ burn }) =>
+    burn.codec === 'pgs' ? { bitmap: true, runIn: 0 } : { file: burn.id + '.ass', offset: 0 },
+  );
+  const selections = [
+    {},
+    { burn: { ...TEXT_SOURCE.burn, id: 'other', index: 4 } },
+    { burn: { ...TEXT_SOURCE.burn, external: true } },
+    { burn: { id: 'image', codec: 'pgs', index: 5 } },
+    { shareKey: ['room', 4] },
+    { burn: undefined },
+  ];
+  const leases = selections.map(changes => manager.acquire({ ...TEXT_SOURCE, duration: 6, ...changes }, '720p4'));
+  try {
+    await Promise.all(leases.map(lease => manager.chunk(lease, 0, AbortSignal.timeout(3000))));
+    assert.equal(runs.started.length, selections.length);
+    assert.equal(runs.started.filter(args => graph(args).includes('subtitles=')).length, 4);
+    assert.equal(runs.started.filter(args => graph(args).includes('overlay=')).length, 1);
+    assert.equal(runs.started.filter(args => graph(args).includes('hwupload=derive_device=cuda')).length, 1);
+  } finally {
+    for (const lease of leases) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('NVENC splits stale track mappings and keeps the selected subtitle on each output', async t => {
+  const runs = fakeRuns({ duration: 6 });
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), runs);
+  t.mock.method(manager, 'burnInput', async ({ burn }) => ({ file: burn.index + '.ass', offset: 0 }));
+  // The provider still calls this stream 9. The two catalogs disagree about
+  // its position among ASS tracks, so the matching catalog id isn't enough.
+  const burn = { ...TEXT_SOURCE.burn, index: 9 },
+    other = { ...burn, id: 'second' };
+  const lease = (subtitles, quality) =>
+    manager.acquire({ ...TEXT_SOURCE, duration: 6, burn, tracks: { subtitles } }, quality);
+  const a = lease([burn, other], '1080p8'),
+    b = lease([other, burn], '720p4'),
+    c = lease([other, burn], '1080p8');
+  try {
+    assert.notEqual(a.group, c.group, 'an exact quality match must also honor the file track');
+    manager.release(c);
+    const signal = AbortSignal.timeout(3000);
+    const chunks = await Promise.all([manager.chunk(a, 0, signal), manager.chunk(b, 0, signal)]);
+    assert.ok(chunks.every(chunk => chunk.video.length));
+    assert.equal(runs.started.length, 2);
+    for (const args of runs.started) {
+      const expected = args[args.indexOf('-b:v') + 1] === '8000k' ? '3.ass' : '4.ass';
+      assert.ok(graph(args).includes(`subtitles=filename='${expected}'`));
+    }
+  } finally {
+    manager.release(a);
+    manager.release(b);
+    await manager.close();
+  }
+});
+
+test('NVENC refuses a shared picture when the provider ignored the subtitle range', async () => {
+  const runs = fakeRuns({ duration: 6 }),
+    tools = fakeTools(TEXT_INFO);
+  const manager = manage(
+    { transcoding: { encoder: 'nvenc' } },
+    async (binary, args, ...rest) => {
+      if (!args.includes('-show_packets')) return tools(binary, args, ...rest);
+      const response = await fetch(args.at(-1), { headers: { Range: 'bytes=32-' } });
+      await response.arrayBuffer();
+      // A demuxer can still return prior packets on a failed seek. This isn't proof of silence.
+      return Buffer.from('packet|0|0.000000|1200\nstream|0|hevc|video\nstream|3|ass|subtitle\n');
+    },
+    runs,
+  );
+  const provider = { request: async () => new Response('entire file', { status: 200 }) };
+  const source = { ...TEXT_SOURCE, duration: 6, provider };
+  const leases = ['720p4', '1080p8'].map(quality => manager.acquire(source, quality));
+  try {
+    assert.throws(
+      () => manager.acquire(source, '720p2', true),
+      error => error.conversionCapacity,
+    );
+    await Promise.all(
+      leases.map(lease =>
+        assert.rejects(manager.chunk(lease, 0, AbortSignal.timeout(3000)), /before the window was verified/),
+      ),
+    );
+    assert.equal(runs.started.length, 0, 'an unverified empty window must never produce clean video');
+  } finally {
+    for (const lease of leases) manager.release(lease);
+    await manager.close();
+  }
+});
+
+test('a late burn request during extraction gets its own picture and the remaining viewer keeps the run', async t => {
+  const runs = fakeRuns({ duration: 6 });
+  const manager = manage({ transcoding: { encoder: 'nvenc' } }, fakeTools(TEXT_INFO), runs);
+  manager.timing.gather = 0;
+  const pending = Promise.withResolvers(),
+    entered = Promise.withResolvers();
+  t.mock.method(manager, 'burnInput', async (source, url) => {
+    if (source.principal === 'first') {
+      entered.resolve(url);
+      await pending.promise;
+    }
+    return { file: 'cues.ass', offset: 0 };
+  });
+  const lease = (principal, quality) => manager.acquire({ ...TEXT_SOURCE, duration: 6, principal }, quality);
+  const a = lease('first', '1080p8'),
+    b = lease('second', '720p4'),
+    c = lease('late', '720p2');
+  const stop = new AbortController(),
+    signal = AbortSignal.timeout(3000);
+  try {
+    const left = assert.rejects(manager.chunk(a, 0, stop.signal), /disconnected/);
+    const kept = manager.chunk(b, 0, signal);
+    const url = await entered.promise;
+    stop.abort();
+    manager.release(a);
+    await left;
+    assert.equal(manager.inputs.get(new URL(url).pathname).source().principal, 'second');
+    const late = await manager.chunk(c, 0, signal);
+    pending.resolve();
+    assert.ok(late.video.length && (await kept).video.length);
+    assert.equal(runs.started.length, 2);
+    assert.ok(runs.started.every(args => graph(args).includes('subtitles=')));
+  } finally {
+    pending.resolve();
+    for (const item of [a, b, c]) manager.release(item);
     await manager.close();
   }
 });

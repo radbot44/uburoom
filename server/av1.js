@@ -12,7 +12,7 @@ const { pipeline } = require('node:stream/promises');
 const { QUALITIES, qualityDefinition, qualityId } = require('../shared/room-protocol.mjs');
 const Playback = require('../shared/playback-policy.mjs');
 const { PlaybackError } = require('./errors');
-const { run, segments, stream, fileIndex, classifyHdr, cpuTonemap } = require('./media-tools');
+const { run, segments, stream, fileIndex, fileTrackOrder, classifyHdr, cpuTonemap } = require('./media-tools');
 const { frameGrids, FRAME_GRID, FRAGMENT_INDEX_INPUT, MediaFacts } = require('./media-facts');
 const SubtitleResources = require('./subtitle-resources');
 const CHUNK = Playback.BUFFER.chunkSeconds;
@@ -76,7 +76,8 @@ function encoderArgs(encoder = 'qsv', codec = 'av1', threads = 2, cores = os.ava
       'yuv420p',
       '-bf',
       '0',
-      '-forced_idr',
+      // NVENC spells this with a hyphen. QSV's spelling leaves film segments at the 180-frame GOP.
+      '-forced-idr',
       '1',
       '-flags',
       '+global_header',
@@ -245,7 +246,37 @@ function outputSpec(info, quality, maxQuality = QUALITIES[1]) {
 const BITMAP_RUN_IN = 8,
   TEXT_RUN_IN = 15;
 const bitmapSubtitle = track => ['pgs', 'hdmv_pgs_subtitle', 'vobsub', 'dvd_subtitle'].includes(track.codec);
+const hardwareTextEncoder = encoder => encoder === 'qsv' || encoder === 'nvenc';
+const shareableText = (codec, track) =>
+  codec === 'av1' &&
+  track?.id != null &&
+  !track.external &&
+  Number.isSafeInteger(track.index) &&
+  !bitmapSubtitle(track);
 const filterPath = file => file.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+
+// Hardware AV1 text batches share the decode and tone map. Scale before libass so that
+// 720p outlines and positioned signs don't change when a 1080p viewer joins.
+// Bitrate and sound choices at the same size use the same rendered picture.
+function textBurnGraph(outputs, lead, filter, burn, encoder) {
+  const sizes = new Map();
+  outputs.forEach(({ spec }, i) => {
+    const size = spec.width + ':' + spec.height;
+    if (!sizes.has(size)) sizes.set(size, []);
+    sizes.get(size).push(`[v${i}]`);
+  });
+  const split = labels => (labels.length > 1 ? ',split=' + labels.length : '') + labels.join('');
+  const inputs = Array.from(sizes.keys(), (_, i) => `[s${i}]`);
+  const graph = ['[0:v:0]' + filter + split(inputs)];
+  const render = `setpts=PTS+${burn.offset}/TB,subtitles=filename='${filterPath(burn.file)}',setpts=PTS-STARTPTS`;
+  const format = encoder === 'qsv' ? 'nv12' : 'yuv420p';
+  let i = 0;
+  for (const [size, labels] of sizes) {
+    const scale = size === lead.width + ':' + lead.height ? '' : `scale=${size},format=nv12,`;
+    graph.push(inputs[i++] + scale + render + ',format=' + format + split(labels));
+  }
+  return graph.join(';');
+}
 const SURFACES = { yuv420p: 'nv12', nv12: 'nv12', yuv420p10le: 'p010le', p010le: 'p010le' };
 const VAAPI_DEVICE = '/dev/dri/renderD128';
 function cpuPlaceboRoute(spec, platform = process.platform) {
@@ -928,19 +959,17 @@ class AV1 {
         'WebM unavailable: install FFmpeg on the server PATH or set tools.ffmpeg in config.yaml, then run the encoder probe.',
       );
     if (this.closed) throw new PlaybackError('Server is shutting down.');
-    const scope = source.shareKey ? [source.shareKey, source.sourceKey] : source.principal;
+    const scope = source.shareKey ? [source.shareKey, source.sourceKey] : source.principal,
+      burn = source.burn,
+      // If a provider's stream index is stale, fileIndex relies on the order within the codec.
+      selection = burn && [
+        SubtitleResources.trackKey(burn),
+        !burn.external && fileTrackOrder(source.tracks?.subtitles, burn),
+      ],
+      identity = [scope, source.id, source.partId, codec, selection];
     const key = createHash('sha256')
       .update(
-        JSON.stringify([
-          scope,
-          source.id,
-          source.partId,
-          source.audioIndex,
-          source.audioOrdinal,
-          this.outputQuality(source, quality),
-          codec,
-          source.burn?.id,
-        ]),
+        JSON.stringify([...identity, source.audioIndex, source.audioOrdinal, this.outputQuality(source, quality)]),
       )
       .digest('hex');
     if (existingOnly && !this.groups.has(key))
@@ -963,6 +992,7 @@ class AV1 {
         throw Object.assign(new PlaybackError('WebM is busy; close an unused player or choose a shared quality.'), {
           conversionCapacity: true,
         });
+      const batchKey = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
       group = {
         key,
         source,
@@ -974,12 +1004,9 @@ class AV1 {
         leases: new Set(),
         bytes: 0,
         conversionRelease,
-        // Qualities of one source that can share a decode. Burned subtitles are per selection.
-        batchKey: source.burn
-          ? undefined
-          : createHash('sha256')
-              .update(JSON.stringify([scope, source.id, source.partId, codec]))
-              .digest('hex'),
+        // Clean video can batch immediately. Embedded text waits for the actual AV1 backend.
+        batchKey: burn ? undefined : batchKey,
+        pendingBurnKey: shareableText(codec, burn) && this.encoder !== 'software' ? batchKey : undefined,
       };
       this.groups.set(key, group);
     } else if (conversionRelease) {
@@ -1047,6 +1074,7 @@ class AV1 {
             const requested = /^bytes=(\d+)-/.exec(req.headers.range),
               received = /^bytes (\d+)-\d+\/\d+$/.exec(response.headers.get('content-range') || '');
             if (response.status !== 206 || !requested || !received || requested[1] !== received[1]) {
+              entry.state.upstreamFailed = true;
               await response.body?.cancel().catch(() => {});
               res.writeHead(502);
               res.end();
@@ -1157,9 +1185,9 @@ class AV1 {
       gate,
     );
   }
-  // Prepare what one chunk needs to burn the selected subtitle. Each process sees
+  // Prepare what one run needs to burn the selected subtitle. Each process sees
   // only its own window, so cue timing comes from the same source position.
-  async burnInput(source, url, start, duration, signal, info) {
+  async burnInput(source, url, start, duration, signal, info, inspectText) {
     const track = source.burn;
     if (!track) return;
     if (bitmapSubtitle(track)) {
@@ -1171,6 +1199,8 @@ class AV1 {
     if (track.external) {
       const response = await source.provider.request(track.resources.data, { signal, headers: { Accept: '*/*' } });
       data = await SubtitleResources.read(response, signal, 4 * 1024 * 1024);
+    } else if (inspectText) {
+      data = await SubtitleResources.burnText(this, url, track.index, origin, start, duration, TEXT_RUN_IN, signal);
     } else {
       // Source timestamps, so cue times do not depend on the keyframe the seek landed on.
       data = await this.run(
@@ -1206,8 +1236,14 @@ class AV1 {
         directory,
         'subtitle.' + (track.external ? { subrip: 'srt', webvtt: 'vtt' }[track.codec] || track.codec : 'ass'),
       );
-    await fs.writeFile(file, data);
-    return { file, offset: origin + start, cleanup: () => fs.rm(directory, { recursive: true, force: true }) };
+    const cleanup = () => fs.rm(directory, { recursive: true, force: true });
+    try {
+      await fs.writeFile(file, data);
+      return { file, offset: origin + start, cleanup };
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
   }
   async slot(signal, action, owner, priority = { urgent: true }) {
     if (signal.aborted) throw new PlaybackError('WebM preparation cancelled.');
@@ -1255,6 +1291,14 @@ class AV1 {
       start = index * CHUNK;
     if (!Number.isSafeInteger(index) || index < 0 || start >= source.duration)
       throw new PlaybackError('Invalid WebM chunk.');
+    if (!background && group.pendingBurnKey) {
+      // The delivery planner normally warmed this probe. Direct callers can arrive together cold.
+      const encoder = group.encoder || (await this.selectEncoder(group.codec));
+      if (lease.released || this.closed) throw new PlaybackError('WebM stream was replaced.');
+      if (signal.aborted) throw new PlaybackError('WebM client disconnected.');
+      if (hardwareTextEncoder(encoder) && group.pendingBurnKey) group.batchKey = group.pendingBurnKey;
+      group.pendingBurnKey = undefined;
+    }
     if (!background) {
       group.viewerDemandAt = performance.now();
       group.lastIndex = index;
@@ -1337,6 +1381,7 @@ class AV1 {
           run.members.length < BATCH_MAX &&
           (!run.encoder || !group.encoder || run.encoder === group.encoder) &&
           index >= run.start &&
+          index < run.end &&
           index <= run.start + JOIN_URGENT
         ) {
           this.join(run, { group, source });
@@ -1386,7 +1431,7 @@ class AV1 {
     if (!old || old === run) return;
     for (const [index, entries] of old.pending) {
       const entry = entries.get(member.group);
-      if (!entry || index < run.start) continue;
+      if (!entry || index < run.start || index >= run.end) continue;
       entries.delete(member.group);
       entry.run = run;
       if (!run.pending.has(index)) run.pending.set(index, new Map());
@@ -1420,6 +1465,16 @@ class AV1 {
       if (other.encoder && group.encoder && other.encoder !== group.encoder) continue;
       if (now - (other.viewerDemandAt ?? -Infinity) > BATCH_DEMAND_MS) continue;
       if (other.lastIndex === undefined || index < other.lastIndex - 1 || index > other.lastIndex + AHEAD) continue;
+      // A text run covers only five chunks. Don't steal a different window or restart
+      // an in-flight extraction for a late arrival. The next window can group them again.
+      if (group.source.burn) {
+        const active = this.liveRun(other);
+        if (
+          Math.abs(index - other.lastIndex) > JOIN_URGENT ||
+          (active && (active.next < active.end || active.pending.size))
+        )
+          continue;
+      }
       if (index * CHUNK >= other.source.duration) continue;
       found.push({ group: other, source: other.source });
     }
@@ -1478,7 +1533,7 @@ class AV1 {
     for (const [index, entries] of run.pending)
       for (const [group, entry] of entries) {
         const live = this.liveRun(group);
-        if (live && index >= live.next) {
+        if (live && index >= live.next && index < live.end) {
           entry.run = live;
           if (!live.pending.has(index)) live.pending.set(index, new Map());
           live.pending.get(index).set(group, entry);
@@ -1507,7 +1562,19 @@ class AV1 {
     run.slotAt = Date.now();
     try {
       run.encoder ||= await this.selectEncoder(codec);
-      const info = await this.sourceInfo(first.group, first.source, signal);
+      let info;
+      // Releasing the last lease on a group cancels that group's probe. A
+      // surviving sibling can still probe using its own authorized source.
+      for (;;) {
+        const owner = this.members(run)[0];
+        if (!owner || signal.aborted) return;
+        try {
+          info = await this.sourceInfo(owner.group, owner.group.source, signal);
+          break;
+        } catch (error) {
+          if (owner.group.leases.size || signal.aborted) throw error;
+        }
+      }
       for (const { group } of run.members) group.info ||= info;
       if (run.waitMemory) {
         const needed = run.members.reduce((sum, { group }) => sum + this.chunkBytes(group), 0);
@@ -1520,6 +1587,8 @@ class AV1 {
       while (run.next < run.end && !signal.aborted) {
         const live = this.members(run);
         if (!live.length) break;
+        // Freeze the output list before the bridge opens or subtitle extraction awaits I/O.
+        run.spawned = true;
         const before = run.next;
         const { error, stopped, routes, spec } = await this.attempt(run, live, info);
         if (signal.aborted || this.closed) break;
@@ -1535,7 +1604,10 @@ class AV1 {
         }
         // A failure after progress starts again where it stopped, a few times.
         if (run.next > before && error.exitFailure && restarts++ < 3) continue;
-        if (!error.exitFailure) {
+        // A bad audio choice or a different file track must not fail the other
+        // members of a text batch. Retry those selections on their own.
+        const incompatible = first.source.burn && live.length > 1 && !routes;
+        if (!error.exitFailure && !incompatible) {
           this.failChunk(run, error);
           continue;
         }
@@ -1552,6 +1624,7 @@ class AV1 {
         if (error.encoderFailure && run.encoder !== 'software' && this.cpuFallback) {
           run.encoder = 'software';
           run.software = true;
+          if (live[0].source.burn) live[0].group.batchKey = undefined;
           continue;
         }
         this.failChunk(
@@ -1569,6 +1642,10 @@ class AV1 {
     const key = run.members[0].group.batchKey,
       now = performance.now();
     if (!key || this.batchBroken.has(key)) return false;
+    if (run.members[0].source.burn)
+      return [...this.groups.values()].some(
+        group => group.pendingBurnKey === key && [...group.leases].some(lease => !lease.background),
+      );
     return [...this.groups.values()].some(
       group =>
         group.batchKey === key &&
@@ -1647,9 +1724,13 @@ class AV1 {
       encoder = run.encoder,
       signal = controller.signal;
     let routes, lead;
+    let checkingText = shareableText(codec, first.source.burn) && hardwareTextEncoder(encoder);
     try {
       return await this.inputPair(
-        () => this.runSource(run),
+        () => {
+          const source = this.runSource(run);
+          return checkingText && source ? { ...source, subtitleWindow: true } : source;
+        },
         signal,
         async (url, state, audioUrl) => {
           const spawned = Date.now();
@@ -1658,8 +1739,16 @@ class AV1 {
             const audio = this.audioChoice(source, info);
             if (spec.audio && !audio.selected)
               throw new PlaybackError('The selected audio track is not present in the source.');
+            const burn = source.burn;
+            if (burn && !burn.external && burn.index !== undefined) {
+              const index = fileIndex(source.tracks?.subtitles, burn, info.streams, 'subtitle');
+              audio.chosen.burn = { ...burn, index };
+            }
             return { group, source, spec, audio, sound: spec.audio ? audio.map(audioUrl ? 1 : 0) : 'silence' };
           });
+          const { chosen } = outputs[0].audio;
+          if (chosen.burn && outputs.some(o => o.audio.chosen.burn?.index !== chosen.burn.index))
+            throw new PlaybackError('The subtitle selections resolve to different file tracks.');
           // Decode and tonemap at the largest size; smaller outputs scale from it.
           lead = outputs.reduce((best, output) =>
             output.spec.width * output.spec.height > best.spec.width * best.spec.height ? output : best,
@@ -1672,13 +1761,10 @@ class AV1 {
           routes = allRoutes.length;
           const level = Math.min(run.level, routes - 1),
             route = allRoutes[level];
-          const { chosen } = outputs[0].audio;
-          const burn = first.source.burn;
-          if (burn && !burn.external && burn.index !== undefined)
-            chosen.burn = { ...burn, index: fileIndex(first.source.tracks?.subtitles, burn, info.streams, 'subtitle') };
           const span = Math.min((run.end - start) * CHUNK, first.source.duration - start * CHUNK);
-          const burned =
-            outputs.length === 1 ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info) : undefined;
+          const burned = chosen.burn
+            ? await this.burnInput(chosen, url, start * CHUNK, span, signal, info, checkingText)
+            : undefined;
           // Sound is decoded once from the process's own read. Silence, and a first chunk the
           // copy began too late for, still come from processes of their own.
           const runIn = burned?.runIn || 0,
@@ -1703,6 +1789,9 @@ class AV1 {
             : undefined;
           let current;
           try {
+            if (checkingText && state?.upstreamFailed)
+              throw new PlaybackError('The subtitle source stopped before the window was verified.');
+            checkingText = false;
             const args = this.runCommand(
               url,
               outputs,
@@ -1717,7 +1806,6 @@ class AV1 {
               sound,
               audioUrl,
             );
-            run.spawned = true;
             current = run.current = {
               start,
               outputs,
@@ -1811,6 +1899,7 @@ class AV1 {
         '-filter_complex',
         `[0:v:0]${filter.replace('setpts=PTS-STARTPTS,', '')}[picture];[0:${chosen.burn.index}]scale=${lead.width}:-2[subtitle];[picture][subtitle]overlay=(W-w)/2:(H-h)/2:shortest=1,format=nv12,trim=start=${runIn},setpts=PTS-STARTPTS[v0]`,
       ];
+    else if (burn?.file && count > 1) graph = ['-filter_complex', textBurnGraph(outputs, lead, filter, burn, encoder)];
     else if (burn?.file)
       graph = [
         '-filter_complex',

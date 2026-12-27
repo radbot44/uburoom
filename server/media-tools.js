@@ -553,6 +553,13 @@ function codecMatches(a, b) {
   return ca === cb;
 }
 
+function fileTrackOrder(rows, track) {
+  if (!rows?.length) return;
+  return rows
+    .filter(row => !row.external && codecMatches(track.codec, row.codec))
+    .findIndex(row => row.id === track.id);
+}
+
 // A provider's track list can be out of date for the file it serves. Its number counts only
 // when the file agrees; otherwise the track is found by its order among its codec.
 function fileIndex(rows = [], track, streams = [], type) {
@@ -560,9 +567,7 @@ function fileIndex(rows = [], track, streams = [], type) {
   const same = streams.filter(stream => stream.codec_type === type && codecMatches(track.codec, stream.codec_name));
   const at = streams.find(stream => stream.index === track.index);
   if (at?.codec_type === type && (codecMatches(track.codec, at.codec_name) || !same.length)) return track.index;
-  const order = rows
-    .filter(row => !row.external && codecMatches(track.codec, row.codec))
-    .findIndex(row => row.id === track.id);
+  const order = fileTrackOrder(rows, track);
   if (!same[order])
     throw new PlaybackError(
       'This track is not in the video file. Refresh its metadata on the media server or choose another track.',
@@ -767,6 +772,7 @@ module.exports = {
   stream,
   watchMemory,
   codecMatches,
+  fileTrackOrder,
   fileIndex,
   classifyHdr,
   cpuTonemap,

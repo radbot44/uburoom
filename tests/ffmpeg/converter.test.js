@@ -9,7 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { AV1, CHUNK, AUDIO_LEAD } = require('../../server/av1');
-const { run, findOnPath } = require('../../server/media-tools');
+const { run, segments, findOnPath } = require('../../server/media-tools');
+const { ass } = require('../../scripts/lib/subtitle-fixtures');
 const { RoomUploads } = require('../../server/room-uploads');
 const { Remux } = require('../../server/remux');
 const { uploadIndexLayout } = require('../../shared/upload-index.mjs');
@@ -228,6 +229,114 @@ test('converted chunks come from one read of the source and join on one sound ti
     }
   });
 });
+
+// Hardware opt-in only. An unavailable encoder must fail this check, never silently switch to software.
+for (const encoder of ['qsv', 'nvenc']) {
+  const name = encoder.toUpperCase();
+  if (process.env['UBUROOM_TEST_' + name] !== '1') continue;
+  for (const rate of ['24', '24000/1001', '30']) {
+    test(`${name} shared ASS burn keeps independent six-second chunks at ${rate} fps`, { timeout: 90000 }, async t => {
+      assert.ok(ffmpeg && ffprobe, name + ' tests need FFmpeg and FFprobe');
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), `uburoom-${encoder}-`));
+      const film = path.join(directory, 'film.mkv'),
+        text = path.join(directory, 'cues.ass'),
+        duration = rate === '24' ? 42 : 18;
+      let runs = 0;
+      const av1 = new AV1(
+        { ffmpegPath: ffmpeg, ffprobePath: ffprobe, transcoding: { encoder, cpuFallback: false } },
+        run,
+        undefined,
+        (...args) => {
+          runs++;
+          assert.ok(args[1].includes('av1_' + encoder), 'the selected hardware encoder must be used');
+          assert.ok(args[1].includes('-hwaccel'), 'this fixture requires hardware decode');
+          return segments(...args);
+        },
+      );
+      t.after(async () => {
+        await av1.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+      });
+      // The first cue straddles the seek at 6 s, the second crosses the 12 s chunk boundary.
+      // On the longer film a third cue starts before the 30 s text window restarts at 36 s.
+      fs.writeFileSync(text, ass());
+      if (duration > 36) fs.appendFileSync(text, 'Dialogue: 0,0:00:31.00,0:00:33.00,Default,,0,0,0,,Restart\n');
+      const limits = { windowsHide: true, timeout: 15000 };
+      execFileSync(
+        ffmpeg,
+        [
+          ...['-v', 'error', '-f', 'lavfi', '-i', `color=black:s=640x360:r=${rate}:d=${duration}`],
+          ...['-f', 'lavfi', '-i', `sine=frequency=${TONE}:sample_rate=${RATE}:duration=${duration}`],
+          ...['-itsoffset', '4', '-i', text, '-map', '0:v', '-map', '1:a', '-map', '2:s'],
+          ...['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-c:a', 'ac3', '-c:s', 'copy', film],
+        ],
+        limits,
+      );
+      const burn = { id: 'text', codec: 'ass', index: 2 };
+      const source = {
+        id: 'film',
+        partId: 'part',
+        sourceKey: 'fixture',
+        shareKey: ['room', 1],
+        duration,
+        start: 'film',
+        provider: provider(film),
+        tracks: { subtitles: [burn] },
+        burn,
+      };
+      const leases = ['360p2', '180p1'].map(quality => av1.acquire({ ...source, principal: quality }, quality));
+      const pictures = [];
+      try {
+        for (let k = 1; k < duration / CHUNK; k++) {
+          const chunks = await Promise.all(leases.map(lease => av1.chunk(lease, k, AbortSignal.timeout(30000))));
+          chunks.forEach(({ video }, i) => pictures.push({ video, k, height: i ? 180 : 360 }));
+        }
+        assert.equal(runs, duration > 36 ? 2 : 1, 'one process per text window serves both sizes');
+        for (const { group } of leases) assert.equal(group.decodeLevel, 0, 'the first decode route must work');
+      } finally {
+        for (const lease of leases) av1.release(lease);
+      }
+
+      const fps = rate === '24000/1001' ? 24000 / 1001 : Number(rate);
+      for (const { video, k, height } of pictures) {
+        const options = { ...limits, input: video, maxBuffer: 4 << 20 };
+        const raw = execFileSync(
+          ffprobe,
+          ['-v', 'error', '-show_entries', 'frame=key_frame,pts_time,height', '-of', 'json', 'pipe:0'],
+          options,
+        );
+        const { frames } = JSON.parse(raw.toString());
+        const label = `${height}p chunk ${k}`;
+        assert.equal(frames.length, Math.round(CHUNK * fps), label);
+        assert.equal(frames[0].key_frame, 1, label);
+        assert.equal(frames[0].height, height, label);
+        assert.ok(
+          frames.every((frame, n) => Math.abs(Number(frame.pts_time) - n / fps) < 0.002),
+          label,
+        );
+        if (![1, 2, 6].includes(k)) continue;
+        const pixels = execFileSync(
+          ffmpeg,
+          [
+            ...['-v', 'error', '-i', 'pipe:0', '-vf', 'scale=160:90,format=gray'],
+            ...['-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1'],
+          ],
+          options,
+        );
+        const size = 160 * 90;
+        assert.equal(pixels.length, frames.length * size, label);
+        const lit = (seconds, top) => {
+          const start = Math.round(seconds * fps) * size + (top ? 0 : size / 2);
+          return pixels.subarray(start, start + size / 2).some(value => value > 80);
+        };
+        // Only the second cue is positioned at the top by the ASS author.
+        assert.ok(lit(0.5, k === 2), `${label} keeps the cue that started before its boundary`);
+        assert.ok(!lit(0.5, k !== 2), `${label} preserves cue placement`);
+        assert.ok(!lit(4, true) && !lit(4, false), `${label} clears the cue`);
+      }
+    });
+  }
+}
 
 for (const ext of ['mkv', 'mp4']) {
   test(

@@ -3,8 +3,8 @@ const Subtitles = require('./subtitles');
 const { CacheBudget } = require('./cache-budget');
 const { SharedTask, currentSignal, runOperation } = require('./operation');
 const { scopeKey, pickLiveSource } = require('./media-facts');
-// Original subtitle assets only. Rendering stays in the browser; extraction never
-// re-encodes video or receives a provider credential in process arguments.
+// Extract subtitle assets for the browser and timed ASS for local burn-in.
+// Never re-encode video or accept a provider credential in process arguments.
 const fs = require('node:fs/promises'),
   os = require('node:os'),
   path = require('node:path');
@@ -108,6 +108,101 @@ function cueStarts(text) {
     if (m) starts.push(((Number(m[1] || 0) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + Number(m[4]));
   }
   return starts;
+}
+
+// FFmpeg's -to waits for the next subtitle packet, however distant. Inspect all
+// streams to bound the read, then stop on the last complete ASS event we expect.
+// ASS records time in centiseconds. Several layers can start at the same instant.
+async function burnText(av1, url, index, origin, start, duration, lookback, signal) {
+  const from = Math.max(0, start - lookback),
+    end = start + duration,
+    budget = AbortSignal.timeout(20000),
+    task = AbortSignal.any([signal, budget]);
+  try {
+    const { packets, stream } = await defaultManager.inspectWindow(
+      av1,
+      { subtitleOrigin: origin, burnStart: start },
+      url,
+      index,
+      undefined,
+      from,
+      end,
+      task,
+    );
+    task.throwIfAborted();
+    if (stream?.codec_type !== 'subtitle')
+      throw new PlaybackError('The selected burn-in subtitle stream is unavailable.');
+    const first = Math.round((origin + from) * 1000000),
+      last = Math.round((origin + end) * 1000000),
+      wanted = new Map();
+    for (const { pts_time: pts, size } of packets) {
+      const us = Math.round(pts * 1000000);
+      if (!Number.isSafeInteger(us)) throw new PlaybackError('Burn-in subtitle timestamps are unavailable.');
+      // A zero-length text sample in MP4 is a two-byte clear, not a cue.
+      if (us < first || us >= last || (stream.codec_name === 'mov_text' && size === 2)) continue;
+      const at = Math.round(us / 10000);
+      wanted.set(at, (wanted.get(at) || 0) + 1);
+    }
+    if (!wanted.size) return Buffer.alloc(0);
+    let pending = '';
+    const outputComplete = chunk => {
+      // Inspect only complete lines, without transcoding the authored UTF-8.
+      const lines = (pending + chunk.toString('latin1')).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const m = /^Dialogue:\s*[^,]*,(\d+):(\d\d):(\d\d)\.(\d\d),/.exec(line);
+        if (!m) continue;
+        const at = ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 100 + Number(m[4]);
+        const count = wanted.get(at);
+        if (count === 1) wanted.delete(at);
+        else if (count) wanted.set(at, count - 1);
+      }
+      return !wanted.size;
+    };
+    // The input seek is relative to the container origin. Keep absolute times
+    // on output so that the picture's offset also works on nonzero starts.
+    const data = await av1.run(
+      av1.ffmpeg,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-nostdin',
+        '-ss',
+        String(from),
+        '-copyts',
+        '-i',
+        url,
+        '-to',
+        String(origin + end),
+        '-map',
+        '0:' + index,
+        '-c:s',
+        'ass',
+        '-f',
+        'ass',
+        '-ignore_readorder',
+        '1',
+        '-flush_packets',
+        '1',
+        'pipe:1',
+      ],
+      task,
+      20000,
+      4 * 1024 * 1024,
+      undefined,
+      { outputComplete },
+    );
+    task.throwIfAborted();
+    if (wanted.size) throw new PlaybackError('Burn-in subtitles did not match the inspected cues.');
+    return data.subarray(0, data.lastIndexOf(10) + 1);
+  } catch (error) {
+    if (budget.aborted && !signal.aborted) throw new PlaybackError('Burn-in subtitle extraction timed out.');
+    // A subtitle tool failed before video encoding began. Changing GPU routes
+    // or switching to a software encoder would only repeat the same failure.
+    if (error.exitFailure) throw new PlaybackError('The selected subtitle could not be extracted for burn-in.');
+    throw error;
+  }
 }
 
 function alignPgs(data, origin, endSeconds) {
@@ -293,10 +388,12 @@ class SubtitleResourceManager {
 
   async inspectWindow(av1, media, url, index, codec, startSeconds, endSeconds, signal, facts) {
     const probe = av1.ffprobe;
-    if (!probe) throw new PlaybackError('Subtitle window extraction needs configured FFprobe. Try burn-in.');
+    const burn = media.burnStart !== undefined;
+    const failure = message => new PlaybackError(burn ? message : message + ' Try burn-in.');
+    if (!probe) throw failure('Subtitle window extraction needs configured FFprobe.');
     const verify = info => {
       if (!info.streams?.some(stream => stream.index === index && (!codec || stream.codec_name === codec)))
-        throw new PlaybackError('The selected subtitle stream could not be verified. Try burn-in.');
+        throw failure('The selected subtitle stream could not be verified.');
     };
     const inspect = (interval, timeout, limit, entries, format) =>
       av1.run(
@@ -333,8 +430,7 @@ class SubtitleResourceManager {
       const info = JSON.parse(raw.toString());
       verify(info);
       origin = Number(info.format?.start_time ?? info.packets?.[0]?.pts_time);
-      if (!Number.isFinite(origin))
-        throw new PlaybackError('The source timeline could not be determined. Try burn-in.');
+      if (!Number.isFinite(origin)) throw failure('The source timeline could not be determined.');
       signal.throwIfAborted();
       media.subtitleOrigin = origin;
     } else if (facts?.streams?.length) {
@@ -347,7 +443,7 @@ class SubtitleResourceManager {
       String(origin + startSeconds) + '%' + String(origin + endSeconds),
       25000,
       16 * 1024 * 1024,
-      'packet=stream_index,pts_time,size:stream=index,codec_name',
+      'packet=stream_index,pts_time,size:stream=index,codec_name,codec_type',
       'compact=nokey=1',
     );
     const streams = [],
@@ -355,18 +451,20 @@ class SubtitleResourceManager {
     let observed = false;
     for (const [line] of metadata.toString().matchAll(/[^\r\n]+/g)) {
       if (line.startsWith('stream|')) {
-        const [, id, codec_name] = line.split('|', 3);
-        streams.push({ index: Number(id), codec_name });
+        const [, id, codec_name, codec_type] = line.split('|', 4);
+        streams.push({ index: Number(id), codec_name, codec_type });
       } else if (line.startsWith('packet|')) {
         const fields = /^packet\|(\d+)\|(-?\d+(?:\.\d+)?|N\/A)\|(\d+)(?:\||$)/.exec(line);
-        if (!fields) throw new PlaybackError('Invalid subtitle window inspection. Try burn-in.');
-        observed = true;
-        if (Number(fields[1]) === index) packets.push({ pts_time: Number(fields[2]), size: Number(fields[3]) });
+        if (!fields) throw failure('Invalid subtitle window inspection.');
+        // A truncated read can contain seek preroll without ever reaching the requested picture.
+        const pts = Number(fields[2]);
+        if (!burn || (pts >= origin + media.burnStart && pts < origin + endSeconds)) observed = true;
+        if (Number(fields[1]) === index) packets.push({ pts_time: pts, size: Number(fields[3]) });
       }
     }
     verify({ streams });
-    if (!observed) throw new PlaybackError('No media packets could be verified for the subtitle window. Try burn-in.');
-    return { origin, packets };
+    if (!observed) throw failure('No media packets could be verified for the subtitle window.');
+    return { origin, packets, stream: streams.find(item => item.index === index) };
   }
 
   async extract(av1, activeSources, fallbackMedia, track, signal, facts) {
@@ -1508,6 +1606,7 @@ const defaultManager = new SubtitleResourceManager();
 
 module.exports = {
   SubtitleResourceManager,
+  burnText,
   quantizeWindow,
   trackKey,
   load: (av1, media, signal) => defaultManager.load(av1, media, signal),
