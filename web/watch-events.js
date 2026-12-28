@@ -465,7 +465,11 @@ function mount({
   const startLocal = () => date.value + 'T' + time.value;
   const startKey = () => JSON.stringify([zone.value, startLocal()]);
   const durationMinutes = () =>
-    duration === 'custom' ? Number(customSelect.value) || 90 : duration === 'runtime' ? runtimeMinutes() : duration;
+    duration === 'custom'
+      ? Number(customSelect.value) || 90
+      : duration === 'runtime'
+        ? (runtimeMinutes() ?? 60)
+        : duration;
   function updateEnd() {
     endBadge.textContent = '';
     if (!date.value || !time.value) return;
@@ -761,11 +765,11 @@ function mount({
         setDuration('custom');
       }
     } else {
-      preset('next30');
       const video = videoMinutes();
       setDuration(
         runtimeMinutes() ? 'runtime' : !video || video <= 75 ? 60 : video <= 135 ? 120 : video <= 195 ? 180 : 120,
       );
+      preset('next30');
     }
     const runtime = !event && runtimeMinutes();
     runtimePill.hidden = !runtime;

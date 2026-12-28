@@ -319,64 +319,90 @@ test('managed room uploads are tier-gated, room-scoped and promoted without chan
   assert.equal((await read()).value.items[0]?.id, id);
 });
 
-test('direct files stay in their room and only the joined socket can publish them', async t => {
-  const fx = await createFixture(t);
-  const host = await fx.login('host');
-  const ws = await fx.connectWs(host);
-  const other = await fx.connectWs(host);
-  const {
-    value: { id: roomId },
-  } = await ws.call('rooms.create', { args: { name: 'Direct', visibility: 'public' } });
-  const viewerId = randomUUID();
-  const joined = await ws.join(roomId, viewerId);
-  const { epoch, peerRoom } = joined.value.room.state;
-  const self = peerRoom.viewers.find(peer => peer.peerId === peerRoom.you.peerId);
-  assert.ok(joined.value.room.state.participants.some(person => person.id === self.personId));
-  const { originKey } = await require('../shared/direct-integrity.mjs').createOriginSigner();
-  const args = {
-    viewerId,
-    epoch,
-    peerId: peerRoom.you.peerId,
-    expiresAt: Date.now() + 5000,
-    action: 'file.add',
-    title: 'Movie',
-    size: sampleMp4Bytes().length,
-    duration: 2,
-    originKey,
-  };
-  assert.equal((await other.call('room.direct', { roomId, args })).status, 403);
-  const added = await ws.call('room.direct', { roomId, args });
-  assert.equal(added.type, 'ack', JSON.stringify(added));
-  const room = fx.app.watch.rooms.get(roomId);
-  assert.equal(room.media.id, added.value.fileId);
-  assert.equal(room.media.kind, 'peer');
-  assert.equal(await fx.app.watch.providers.find('peer:' + roomId, { roomId: randomUUID() }), undefined);
-  const stopped = await ws.call('room.direct', {
-    roomId,
-    args: { ...args, epoch: room.epoch, action: 'file.stop', shareId: added.value.shareId },
-  });
-  assert.equal(stopped.type, 'ack');
-  const { complete } = await fx.uploadWholeFile(roomId, host, cachedSamplePath);
-  assert.equal(complete.status, 200);
-  const queue = fx.app.watch.roomState.queue;
-  const entryId = queue.current(roomId).id;
-  const attached = await ws.call('room.direct', {
-    roomId,
-    args: {
-      ...args,
-      epoch: room.epoch,
+for (const managed of [undefined, {}]) {
+  test(`direct files stay scoped and switch to a ${managed ? 'managed' : 'room-only'} upload in place`, async t => {
+    const fx = await createFixture(t, { managed });
+    const host = await fx.login('host');
+    const ws = await fx.connectWs(host);
+    const other = await fx.connectWs(host);
+    const {
+      value: { id: roomId },
+    } = await ws.call('rooms.create', { args: { name: 'Direct', visibility: 'public' } });
+    const viewerId = randomUUID();
+    const joined = await ws.join(roomId, viewerId);
+    const { epoch, peerRoom } = joined.value.room.state;
+    const self = peerRoom.viewers.find(peer => peer.peerId === peerRoom.you.peerId);
+    assert.ok(joined.value.room.state.participants.some(person => person.id === self.personId));
+    const { originKey } = await require('../shared/direct-integrity.mjs').createOriginSigner();
+    const args = {
+      viewerId,
+      epoch,
+      peerId: peerRoom.you.peerId,
       expiresAt: Date.now() + 5000,
-      action: 'file.uploaded',
-      entryId,
-      fileId: added.value.fileId,
-      mediaId: complete.json.item.id,
-    },
+      action: 'file.add',
+      title: 'Movie',
+      size: sampleMp4Bytes().length,
+      duration: 2,
+      originKey,
+    };
+    assert.equal((await other.call('room.direct', { roomId, args })).status, 403);
+    const added = await ws.call('room.direct', { roomId, args });
+    assert.equal(added.type, 'ack', JSON.stringify(added));
+    const room = fx.app.watch.rooms.get(roomId);
+    assert.equal(room.media.id, added.value.fileId);
+    assert.equal(room.media.kind, 'peer');
+    assert.equal(await fx.app.watch.providers.find('peer:' + roomId, { roomId: randomUUID() }), undefined);
+    const stopped = await ws.call('room.direct', {
+      roomId,
+      args: { ...args, epoch: room.epoch, action: 'file.stop', shareId: added.value.shareId },
+    });
+    assert.equal(stopped.type, 'ack');
+    const { complete } = await fx.uploadWholeFile(roomId, host, cachedSamplePath);
+    assert.equal(complete.status, 200);
+    const queue = fx.app.watch.roomState.queue;
+    const entryId = queue.current(roomId).id;
+    const attached = await ws.call('room.direct', {
+      roomId,
+      args: {
+        ...args,
+        epoch: room.epoch,
+        expiresAt: Date.now() + 5000,
+        action: 'file.uploaded',
+        entryId,
+        fileId: added.value.fileId,
+        mediaId: complete.json.item.id,
+      },
+    });
+    assert.equal(attached.type, 'ack', JSON.stringify(attached));
+    assert.equal(queue.current(roomId).id, entryId);
+    assert.equal(room.media.id, complete.json.item.id);
+    assert.equal(queue.lastHistory(roomId), null);
+
+    const later = await ws.call('room.direct', {
+      roomId,
+      args: { ...args, ownCopies: true, epoch: room.epoch, expiresAt: Date.now() + 5000 },
+    });
+    assert.equal(later.type, 'ack', JSON.stringify(later));
+    const pending = queue.pending(roomId)[0];
+    assert.equal(pending.mediaId, later.value.fileId);
+    const replaced = await ws.call('room.direct', {
+      roomId,
+      args: {
+        ...args,
+        epoch: room.epoch,
+        expiresAt: Date.now() + 5000,
+        action: 'file.uploaded',
+        entryId: pending.id,
+        fileId: later.value.fileId,
+        mediaId: complete.json.item.id,
+      },
+    });
+    assert.equal(replaced.type, 'ack', JSON.stringify(replaced));
+    assert.equal(queue.pending(roomId)[0].id, pending.id);
+    assert.equal(queue.pending(roomId)[0].mediaId, complete.json.item.id);
+    assert.equal(queue.current(roomId).id, entryId);
   });
-  assert.equal(attached.type, 'ack', JSON.stringify(attached));
-  assert.equal(queue.current(roomId).id, entryId);
-  assert.equal(room.media.id, complete.json.item.id);
-  assert.equal(queue.lastHistory(roomId), null);
-});
+}
 
 for (const outcome of ['ready', 'failed', 'skipped']) {
   test(`managed queue waits for the accepted upload and handles ${outcome} in place`, async t => {
@@ -705,6 +731,7 @@ test('room uploads enforce host-only access, limits, verification, cancel cleanu
   assert.equal(summary.current, null);
   assert.equal(summary.lastHistory?.mediaId, uploaded.id);
   assert.equal(summary.lastHistory?.outcome, 'interrupted');
+  assert.equal(summary.lastHistory?.uploadState, 'interrupted', 'deleted uploads cannot be replayed');
   assert.ok(
     fx.app.watch
       .journal(roomA)
@@ -1926,7 +1953,15 @@ test('progressive ingest: moov index, growing reads and readiness over unarrived
   assert.ok(tracker.effectiveByteRate() > 0);
   assert.ok(tracker.waitSeconds(0) > 0, 'two seconds of media at 1/40 of the file per second needs a head start');
   assert.ok(tracker.readySeconds(0) >= tracker.waitSeconds(0) && Number.isFinite(tracker.readySeconds(0)));
+  now += 16000;
+  tracker.check();
+  assert.equal(tracker.stalled, true);
+  assert.equal(tracker.readySeconds(0), Infinity, 'silence invalidates the old transfer rate');
+  growing.noteWrite(growing.contiguousBytes, bytes.length - 1);
+  assert.equal(tracker.stalled, false);
+  assert.equal(tracker.effectiveByteRate(), 0, 'wait for fresh samples after the stall');
   growing.noteWrite(growing.contiguousBytes, bytes.length);
+  assert.equal(tracker.stalled, false);
   assert.equal(tracker.waitSeconds(0), 0);
   assert.equal(tracker.playableDuration(), index.duration);
   assert.equal(tracker.canPlayFrom(0), true);

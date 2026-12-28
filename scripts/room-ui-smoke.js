@@ -1569,19 +1569,32 @@ async function main() {
 }
 
 async function checkNightPreview(run, until) {
-  await run(pressId('event-lineup-browse'));
-  for (const title of ['TV Shows', 'Queue fixture show', 'Season 1', 'Episode 1']) {
-    const row = `Array.from(document.querySelectorAll('.event-browse-main')).find(b => b.querySelector('strong').textContent === ${JSON.stringify(title)})`;
-    await until('!!' + row, 'Browse ' + title);
-    await run(row + '.click();true');
-  }
-  await run(pressId('event-browse-done'));
+  const browseEpisodes = async (...episodes) => {
+    await run(pressId('event-lineup-browse'));
+    for (const title of ['TV Shows', 'Queue fixture show', 'Season 1', ...episodes]) {
+      const row = `Array.from(document.querySelectorAll('.event-browse-main')).find(b => b.querySelector('strong').textContent === ${JSON.stringify(title)})`;
+      await until('!!' + row, 'Browse ' + title);
+      await run(row + '.click();true');
+    }
+    await run(pressId('event-browse-done'));
+  };
+  await browseEpisodes('Episode 1');
   await until(
     hasText('#event-lineup-list', 'Queue fixture show') + ' && ' + hasText('#event-lineup-list', 'Episode 1'),
     'A staged episode retains the series it was selected from',
   );
   await run(press('#event-lineup-list .event-lineup-actions button'));
   await until(count('#event-lineup-list li') + '===0', 'Remove the staged episode before scheduling');
+  // Two one-minute episodes qualify for the runtime preset. Discarding that
+  // draft must not leave the next empty night calculating an invalid end date.
+  await browseEpisodes('Episode 1', 'Episode 2');
+  await until(shown('#event-duration-runtime'), 'Runtime available for the lineup');
+  await run(pressId('event-duration-runtime'));
+  await until(attr('#event-duration-runtime', 'aria-pressed') + '==="true"', 'Runtime selected');
+  await run(pressId('event-dismiss'));
+  await until('!' + isOpen('#event-dialog'), 'Discard the runtime draft');
+  await run(pressId('lobby-schedule'));
+  await until(shown('#event-title') + ' && ' + count('#event-lineup-list li') + '===0', 'Fresh night after discard');
 }
 
 async function checkPlaybackReconnect(watch, id, run, until) {

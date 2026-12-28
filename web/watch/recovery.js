@@ -382,6 +382,55 @@ export function mount(host, deps) {
   const streamKey = view => JSON.stringify([view?.id, view?.mediaVersion, view?.streamVersion]);
   let grantAttempt, spentGrant;
 
+  // A native file with a network error cannot resume just because provider
+  // probes succeed again. Reload only this viewer, after a fresh room snapshot.
+  let fileFailure;
+  function clearFileRetry() {
+    if (!fileFailure) return;
+    deps.time.clearTimeout(fileFailure.timer);
+    fileFailure = undefined;
+    deps.setFileRetry(undefined);
+  }
+  function retryFile() {
+    const failure = (fileFailure ??= {
+      key: streamKey(store.room.state),
+      viewer: store.identity.viewerId,
+      source: store.stream.mediaSource,
+      attempts: 0,
+    });
+    const current = () =>
+      fileFailure === failure &&
+      store.identity.viewerId === failure.viewer &&
+      store.room.selected === store.room.state?.id &&
+      streamKey(store.room.state) === failure.key &&
+      store.room.state?.mediaUrl === failure.source &&
+      store.stream.mediaSource === failure.source;
+    if (!current() || failure.timer !== undefined) return;
+    store.stream.readyVersion = undefined;
+    if (failure.attempts >= 4) {
+      store.player.playbackError = 'The video could not load. Check the connection and retry.';
+      deps.fail(store.player.playbackError);
+      deps.setFileRetry(() => {
+        if (!current()) return;
+        clearFileRetry();
+        store.player.playbackError = '';
+        deps.fail('');
+        retryFile();
+      });
+      return;
+    }
+    const delay = 1000 * 2 ** failure.attempts++;
+    deps.diagnostics.record('retry-scheduled', { attempt: failure.attempts, delayMs: delay });
+    failure.timer = deps.time.setTimeout(async () => {
+      if (!current()) return;
+      const result = await deps.refreshState();
+      if (!current()) return;
+      failure.timer = undefined;
+      if (!result.ok || store.connection.reconnecting) return retryFile();
+      deps.reloadNativeFile();
+    }, delay);
+  }
+
   function clearGrantRecovery() {
     grantAttempt?.controller?.abort();
     grantAttempt = spentGrant = undefined;
@@ -531,7 +580,18 @@ export function mount(host, deps) {
     deps.resetSyncQuality();
     deps.queueUI.rememberPosition();
 
-    if (store.room.state) store.room.state = { ...store.room.state, enabled: false, reachable: false };
+    if (store.room.state) {
+      store.room.state = {
+        ...store.room.state,
+        enabled: false,
+        reachable: false,
+        participants: store.room.state.participants?.map(person => ({
+          ...person,
+          syncQuality: { status: 'disconnected', sessions: [] },
+        })),
+      };
+      deps.roomUI?.closeTelemetryCard?.();
+    }
     deps.renderTransport();
     deps.renderBrowsing();
     deps.renderVisibility();
@@ -577,6 +637,9 @@ export function mount(host, deps) {
   }
   return {
     cancelDeferredHlsRefresh,
+    clearFileRetry,
+    retryFile,
+    retryingFile: () => !!fileFailure,
     clearGrantRecovery,
     connectionLost,
     fullPlayerClear,

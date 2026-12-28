@@ -521,6 +521,7 @@ function mount(
     return item.title + (item.edition ? ' · ' + item.edition : '');
   }
   function runtime(seconds) {
+    if (seconds > 0 && seconds < 60) return Math.max(1, Math.floor(seconds)) + 's';
     const minutes = Math.round(seconds / 60);
     return minutes >= 60 ? Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm' : minutes + 'm';
   }
@@ -1009,7 +1010,7 @@ function mount(
     b.addEventListener('click', async event => {
       event.stopPropagation();
       if (b.disabled || !addToQueue) return;
-      const keyboard = playNext && event.detail === 0;
+      const keyboard = event.detail === 0;
       b.dataset.pending = 'true';
       b.disabled = true;
       try {
@@ -1633,6 +1634,7 @@ function mount(
       const { open } = homeCard(SYNC_CARD);
       open.dataset.action = 'play';
       open.dataset.play = 'demo';
+      open.dataset.identity = SYNC_CARD.title;
       open.onclick = () => void play(demoItem);
     }
     syncHomeUploadButtons();
@@ -2666,6 +2668,7 @@ function mount(
         const { open } = homeCard(SYNC_CARD);
         open.dataset.action = 'play';
         open.dataset.play = 'demo';
+        open.dataset.identity = SYNC_CARD.title;
         open.onclick = () => void play(demoItem);
         setBusy(busy);
       } else if (!isAdmin() && existing) {

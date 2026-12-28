@@ -143,7 +143,14 @@ export function mount(host, deps) {
     leave: (id, options) => {
       if (id && id === store.room.selected) deps.clearRichPresence?.();
       if (id === store.room.selected) deps.direct?.leave();
-      return tracked('other', () => connected().leave(id, store.identity.viewerId, options));
+      const lanes = store.connection.roomLanes;
+      return tracked('other', async () => {
+        const result = await connected().leave(id, store.identity.viewerId, options);
+        // Leaving revokes this grant. A new subscription on the same socket
+        // starts its viewer versions over, even when the title hasn't changed.
+        if (lanes?.roomId === id && store.connection.roomLanes === lanes) store.connection.roomLanes = undefined;
+        return result;
+      });
     },
     command: (id, envelope, options) => tracked('command', () => connected().command(id, envelope, options)),
     ready: (id, report) => tracked('ready', () => connected().reportReady(id, store.identity.viewerId, report)),

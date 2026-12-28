@@ -49,6 +49,7 @@ export function mountSharingPreview(host, edit) {
         ]
       : ['Reading entry rules…'];
     const libraries = sources?.map(source => {
+      if (source.type === 'uploads') return [source.name || 'Uploads', ''];
       const known = details.get(source.id);
       const all = source.selectLibraries && source.offered === null;
       const names =

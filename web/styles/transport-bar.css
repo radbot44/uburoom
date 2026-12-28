@@ -113,8 +113,22 @@
     z-index: var(--z-local-2);
     text-shadow: 0 1px 4px var(--black);
   }
-  .ready-status:empty {
+  .ready-status:empty,
+  #compact-ready-status {
     display: none;
+  }
+  /* A short phone stage has no room between center play and the timeline.
+     Keep the message with the player even when the stage moves to PiP. */
+  @media (max-width: 440px) {
+    body[data-layout='phone']:not(.immersive) .viewing-section > .stage .ready-status,
+    body[data-layout='phone']:not(.immersive):has(.viewing-section > .stage) #status[data-ingest] {
+      display: none;
+    }
+    body[data-layout='phone']:not(.immersive) .stage + #compact-ready-status:not(:empty) {
+      display: block;
+      text-align: center;
+      margin: var(--space-8) var(--space-12) 0;
+    }
   }
   .timeline {
     flex: 1;
@@ -296,7 +310,7 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
   }
-  #ready-start {
+  #ready-retry[hidden] + #ready-start {
     grid-column: 1 / -1;
   }
   @media (max-width: 600px) {

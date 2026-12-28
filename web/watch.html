@@ -349,6 +349,7 @@
                 ></span>
                 <h1 id="empty-title">Join or create a room</h1>
                 <p id="empty-hint" class="empty-hint">Choose an active room or create your own.</p>
+                <p id="copy-ready-status" class="hint" role="status" hidden></p>
 
                 <div id="auth-overlay" class="lobby-auth">
                   <section id="auth-loading" class="card auth-card" aria-labelledby="auth-title">
@@ -866,6 +867,7 @@
                 <h2 id="readiness-title">Some viewers need more time</h2>
                 <p id="readiness-message">Playback is paused. Start with ready viewers, or give everyone more time.</p>
                 <div>
+                  <button id="ready-retry" class="primary" hidden>Retry my video</button>
                   <button id="ready-start" class="primary">Start with ready viewers</button
                   ><button id="ready-wait" class="quiet">Wait 15 seconds</button
                   ><button id="ready-cancel" class="quiet">Cancel</button>
@@ -1393,6 +1395,7 @@
                 </div>
               </dialog>
             </div>
+            <p id="compact-ready-status" class="hint" role="status"></p>
             <div id="pip-placeholder" class="pip-placeholder" hidden aria-label="Picture-in-Picture active">
               <div class="pip-placeholder-content">
                 <p>Playing in Picture-in-Picture</p>

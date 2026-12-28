@@ -136,13 +136,18 @@ function popup() {
 
 // ----- 1. Setup code -----
 
-const fromLink = new URLSearchParams(location.hash.slice(1)).get('code');
-if (fromLink) {
+function followSetupLink() {
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get('code');
+  if (!fromLink) return false;
   // The fragment stays out of HTTP requests. Remove it from the address bar before exchanging the code.
   history.replaceState(null, '', location.pathname);
+  if (current !== 'code' || sessionReady) return false;
   $('setup-code').value = fromLink;
+  $('setup-code').setAttribute('aria-invalid', 'false');
   $('code-filled').hidden = false;
   $('code-where').hidden = true;
+  $('code-form').requestSubmit();
+  return true;
 }
 async function verifySetupCode() {
   const input = $('setup-code');
@@ -2116,5 +2121,5 @@ for (const button of document.querySelectorAll('[data-go]'))
   );
 
 show('code', { focus: false });
-if (fromLink) $('code-form').requestSubmit();
-else $('setup-code').focus();
+window.addEventListener('hashchange', followSetupLink);
+if (!followSetupLink()) $('setup-code').focus();

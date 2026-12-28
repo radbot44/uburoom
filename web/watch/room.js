@@ -1651,16 +1651,35 @@ export function mount(host, deps) {
       const sameDraft = () =>
         dialog.open && fromQueue.onclick === fillQueue && store.room.selected === roomId && draftRevision === revision;
       try {
-        const { items } = await deps.call('room.queue', { roomId, args: { limit: maxOptions } });
+        const { items, total } = await deps.call('room.queue', { roomId, args: { limit: 100 } });
         if (!sameDraft()) return;
-        if (items.length < 2) {
-          dialogError(fromQueue, 'You need at least 2 queued items.');
+        const choices = [];
+        const seen = new Set();
+        for (const [index, { serverId, mediaId, type, title }] of items.entries()) {
+          // Keep separately named queue entries, but never put two identical
+          // choices on the ballot. The poll displays at most 100 characters.
+          const label = title.slice(0, 100).trim();
+          const key = JSON.stringify([serverId, mediaId, label]);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          choices.push({ label, rank: index + 1, media: { serverId, mediaId, type, title } });
+          if (choices.length === maxOptions) break;
+        }
+        if (choices.length < 2) {
+          dialogError(
+            fromQueue,
+            total > items.length
+              ? 'The first 100 queue entries need at least two different videos for a poll.'
+              : 'Queue at least two different videos for a poll.',
+          );
           return;
         }
         fill(
-          items.map(({ serverId, mediaId, type, title }) => ({
-            label: title.slice(0, 100),
-            media: { serverId, mediaId, type, title },
+          choices.map(({ label, rank, media }) => ({
+            label: choices.some(other => other.rank !== rank && other.label === label)
+              ? ('#' + rank + ' · ' + label).slice(0, 100)
+              : label,
+            media,
           })),
           'Which queued video should we watch next?',
         );

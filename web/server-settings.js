@@ -28,11 +28,13 @@ function mount({ request, trigger, getCsrf }) {
     icon: 'close',
     iconOnly: true,
     action: async () => {
-      if (sourcesPanel.hasUnsavedChanges()) {
+      if (hasUnsavedChanges()) {
         const discard = await popups.confirm(
-          dirty()
-            ? 'The source and your other unsaved settings will be lost.'
-            : 'Your unsaved source changes will be lost.',
+          !sourcesPanel.hasUnsavedChanges()
+            ? 'Your unsaved settings will be lost.'
+            : dirty()
+              ? 'The source and your other unsaved settings will be lost.'
+              : 'Your unsaved source changes will be lost.',
           { title: 'Discard changes?', destructive: true, confirmLabel: 'Discard changes' },
         );
         if (!discard) return;
@@ -55,6 +57,11 @@ function mount({ request, trigger, getCsrf }) {
     panels = {},
     tabs = {};
   content.id = 'server-settings-content';
+  // Firefox can reveal only the caret in a numeric field inside the short
+  // landscape panel. Keep the whole input and its focus ring above the footer.
+  content.addEventListener('focusin', event => {
+    if (event.target instanceof HTMLInputElement) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
   controls.keepFocusVisible(content);
   const message = node('p', dialog, null, 'hint');
   message.id = 'server-settings-status';
@@ -1269,7 +1276,10 @@ function mount({ request, trigger, getCsrf }) {
     accountsPanel.updateAccess(
       accessMeta ? { running: accessMeta.runningAccounts, saved: base?.['access.accounts'] } : {},
     );
-    if (roomUploadsGrid) roomUploadsGrid.hidden = !draft?.['uploads.enabled'];
+    const managed = !!accessMeta?.managedRoomUploads;
+    uploads.hidden = managed;
+    managedUploads.hidden = !managed;
+    roomUploadsGrid.hidden = !draft?.['uploads.enabled'] || managed;
     // No default room and nobody able to make one would leave no room at all.
     defaultRoomBox.disabled = draft?.['rooms.creators'] === 'nobody';
     roomCreators.querySelector('[value=nobody]').disabled = !draft?.['rooms.default_room'];
@@ -1299,6 +1309,12 @@ function mount({ request, trigger, getCsrf }) {
   const sharing = settingsPanel(panels.rooms, 'Direct file sharing');
   switchRow(sharing, 'rooms.direct_sharing', 'Allow direct file sharing');
   node('p', sharing, 'Viewers can share files directly between browsers. Requires UbuPlayer.', 'hint');
+  const managedUploads = settingsPanel(panels.rooms, 'Temporary room uploads');
+  managedUploads.hidden = true;
+  node('p', managedUploads, 'The Uploads source controls room uploads and storage limits.', 'hint');
+  const editUploads = node('button', managedUploads, 'Open Sources', 'quiet');
+  editUploads.type = 'button';
+  editUploads.addEventListener('click', () => selectSection('sources'));
   const uploads = settingsPanel(panels.rooms, 'Temporary room uploads');
   switchRow(uploads, 'uploads.enabled', 'Allow room uploads');
   node('p', uploads, 'Private to each room; deleted automatically on expiry or close.', 'hint');

@@ -133,7 +133,7 @@ export function mount(host, deps) {
                   ...(ending.next.serverId ? { serverId: ending.next.serverId } : {}),
                 },
               })
-            : ending.state === 'finished' && ending.completed
+            : ending.state === 'finished' && canRestart(ending)
               ? deps.execute({
                   action: 'queue.history.replay',
                   args: { entryId: ending.completed.entryId, resume: false },
@@ -166,7 +166,7 @@ export function mount(host, deps) {
     };
 
     watchAgainBtn.onclick = () => {
-      if (!store.room.state?.ending?.completed) return;
+      if (!canRestart(store.room.state?.ending)) return;
       deps
         .execute({
           action: 'queue.history.replay',
@@ -176,6 +176,9 @@ export function mount(host, deps) {
     };
   }
 
+  function canRestart(ending) {
+    return !!ending?.completed?.entryId && !ending.completed.uploadState;
+  }
   function renderEnding(next) {
     const view = store.player.pipWindow || window;
     if (tickerWindow !== view) {
@@ -253,7 +256,7 @@ export function mount(host, deps) {
     const isSecondary = ending.next?.source === 'offer';
     const playBtn = $('ending-play');
     if (playBtn) {
-      playBtn.hidden = false;
+      playBtn.hidden = ending.state === 'finished' && !canRestart(ending);
       playBtn.classList.toggle('is-secondary', isSecondary);
       const hasCaps = !!next.capabilities;
       const canPlay =
@@ -269,6 +272,8 @@ export function mount(host, deps) {
           status.textContent = 'Waiting for the next upload to be ready.';
         } else if (nextBlocked) {
           status.textContent = 'The next upload is still preparing.';
+        } else if (playBtn.hidden && ending.error) {
+          status.textContent = ending.error;
         } else if (!canPlay) {
           status.textContent =
             ending.state === 'offer'
@@ -325,7 +330,7 @@ export function mount(host, deps) {
     const watchAgainBtn = $('ending-watch-again');
     if (watchAgainBtn) {
       const canReplay = !!next.capabilities?.playPause || !!next.capabilities?.chooseMedia;
-      watchAgainBtn.hidden = !ending.completed || !canReplay;
+      watchAgainBtn.hidden = !canRestart(ending) || !canReplay;
     }
     const browseBtn = $('ending-browse');
     if (browseBtn) {

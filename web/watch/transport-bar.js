@@ -17,6 +17,29 @@ export function mount(host, deps) {
     store.player.volumeWanted = store.player.volumeDraft = undefined;
     store.player.volumeDragging = false;
   }
+  // Toasts are hidden behind the readiness prompt. Keep the same local
+  // recovery action available there without asking the room to change state.
+  let fileRetry;
+  function setFileRetry(retry) {
+    fileRetry = retry;
+    renderFileRetry();
+  }
+  function renderFileRetry() {
+    const button = $('ready-retry');
+    const inline = !!fileRetry && !$('readiness-choice').hidden;
+    if (button.onclick === (fileRetry ?? null) && button.hidden === !inline) return;
+    button.hidden = !inline;
+    button.onclick = fileRetry ?? null;
+    if (!fileRetry || inline) deps.toasts.dismiss('file-retry');
+    else
+      deps.toasts.show('file-retry', {
+        type: 'error',
+        title: 'Video interrupted',
+        symbol: 'alert-triangle',
+        persistent: true,
+        action: { label: 'Retry', run: fileRetry },
+      });
+  }
   function renderTransport() {
     const available = !store.connection.reconnecting && !!store.room.state?.mediaUrl,
       playback = available && store.room.state.canPlayback;
@@ -87,19 +110,17 @@ export function mount(host, deps) {
     const reasonText = index => readinessReasons[readiness?.reasons?.[index]];
     let readyStatus = deps.youtube?.isAdPlaying()
       ? 'YouTube ad playing — rejoining room when it ends…'
-      : store.room.state?.waitingForReady
-        ? store.player.autoplayBlocked
-          ? 'Press Play to join playback'
-          : store.room.state?.readiness?.buffering
+      : store.player.autoplayBlocked
+        ? 'Use the center button to join on this device.'
+        : store.room.state?.waitingForReady
+          ? store.room.state?.readiness?.buffering
             ? 'Waiting for playback to buffer…'
             : 'Waiting for viewers…'
-        : store.player.autoplayBlocked
-          ? 'Press Play to join playback'
           : store.room.state?.startAt > store.room.state?.serverNow &&
               !(deps.time.serverNow() >= store.room.state.startAt)
             ? 'Starting together…'
             : '';
-    if (blockers.length)
+    if (blockers.length && !store.player.autoplayBlocked)
       readyStatus =
         blockers.length === 1 && reasonText(0)
           ? blockers[0] + ' is ' + reasonText(0) + '…'
@@ -110,17 +131,34 @@ export function mount(host, deps) {
         : 'Waiting for the host to choose how to continue.';
     if (store.room.state?.waitingForHost && store.room.state.mediaId)
       readyStatus = 'Playback is paused until a host joins.';
-    if ($('ready-status').textContent !== readyStatus) $('ready-status').textContent = readyStatus;
-    $('room-recovery').hidden = !store.room.state?.recovery;
+    if (store.connection.reconnecting && store.room.state?.mediaUrl) readyStatus = 'Reconnecting…';
+    if (store.room.state?.ingest?.holding && !store.connection.reconnecting)
+      readyStatus = holdingStatus(deps.expected());
+    const copyStatus = $('copy-ready-status');
+    const waitingForCopy = store.room.state?.peerRoom?.media && !store.room.state.mediaUrl;
+    copyStatus.hidden = !waitingForCopy || !readyStatus;
+    if (waitingForCopy) {
+      if (copyStatus.textContent !== readyStatus) copyStatus.textContent = readyStatus;
+      readyStatus = '';
+    }
+    for (const status of [$('ready-status'), $('compact-ready-status')]) {
+      if (status.textContent !== readyStatus) status.textContent = readyStatus;
+    }
+    const recovery = store.room.state?.recovery;
+    $('room-recovery').hidden = !recovery || !store.room.state?.mediaId;
     const serverNow = deps.time.serverNow();
     // Without a usable room clock the countdown holds its last value.
-    if (store.room.state?.recovery && serverNow !== undefined)
-      $('room-recovery-message').textContent =
-        'Waiting for ' +
-        store.room.state.recovery.missing +
-        ' people / ' +
-        Math.max(0, Math.ceil((store.room.state.recovery.until - serverNow) / 1000)) +
-        ' seconds remaining. Playback is paused.';
+    if (recovery && serverNow !== undefined)
+      $('room-recovery-message').textContent = recovery.missing
+        ? 'Waiting for ' +
+          recovery.missing +
+          (recovery.missing === 1 ? ' viewer' : ' viewers') +
+          ' · ' +
+          Math.max(0, Math.ceil((recovery.until - serverNow) / 1000)) +
+          ' seconds remaining. Playback is paused.'
+        : store.room.state.waitingForHost
+          ? 'Playback is paused until a host joins.'
+          : 'Everyone is back. Playback is paused.';
     $('room-recovery-start').hidden = !store.room.state?.canPlayback;
     $('room-recovery-start').disabled = store.room.pending || !store.room.state?.mediaUrl;
     $('readiness-choice').hidden =
@@ -128,6 +166,7 @@ export function mount(host, deps) {
       !store.room.state?.readiness?.timedOut ||
       (!!store.room.state.mediaError && !store.room.state.readiness.canStart) ||
       !(store.room.state.durable ? store.room.state.capabilities?.chooseMedia : store.room.state.canManage);
+    renderFileRetry();
     $('readiness-title').textContent = blockers.length ? 'Some viewers need more time' : 'Ready to continue?';
     const readinessMessage = blockers.length
       ? readiness.reasons?.some(Boolean)
@@ -300,6 +339,7 @@ export function mount(host, deps) {
     const ingest = store.room.state?.ingest,
       ranges = arrivedRanges();
     if (!ingest?.holding || !ranges) return '';
+    if (ingest.stalled) return 'Upload stalled. Ask the sender to check the transfer or choose another video.';
     const stretch = ranges.find(([start, end]) => position >= start - 0.5 && position <= end + 0.5);
     if (stretch) return 'Waiting for more of the video to arrive · ' + clock(stretch[1]) + ' here so far';
     if (!Number.isFinite(ingest.readyIn)) return 'Waiting for this part of the video to arrive';
@@ -487,7 +527,7 @@ export function mount(host, deps) {
     let value;
     if (store.player.seekDragging) {
       value = Number(timeline.value);
-    } else if (store.room.state?.offlineLocal) {
+    } else if (store.room.state?.offlineLocal || (store.connection.reconnecting && store.room.state?.mediaUrl)) {
       value = deps.activePlayer.currentTime();
     } else if (store.room.seekPendingValue !== undefined) {
       if (deps.time.mono() < store.room.seekPendingUntil) {
@@ -547,5 +587,5 @@ export function mount(host, deps) {
     );
     timeline.title = loaded + ' seconds buffered ahead';
   });
-  return { clock, dropVolume, handleStageKeydown, pumpVolume, renderTransport };
+  return { clock, dropVolume, handleStageKeydown, pumpVolume, renderTransport, setFileRetry };
 }

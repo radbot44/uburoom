@@ -386,11 +386,16 @@ test('the room core is a pure reducer: joins, presence lapses, freezing and the 
       readinessVersion: 'ready-1',
     });
   assert.equal(ready('tab-guest').effects.length, 0);
-  const started = ready('tab-other');
-  assert.ok(
-    started.effects.some(effect => effect.type === 'started'),
-    'S6: the room starts with no host present',
-  );
+  assert.ok(!ready('tab-other').effects.some(effect => effect.type === 'started'));
+  now += 1000;
+  monoNow += 1000;
+  apply({ type: 'timer' });
+  assert.equal(room.state.paused, true);
+  assert.equal(room.initialGate, true);
+  apply({ type: 'join', actor: host, viewerId: 'tab-host' });
+  assert.equal(room.waitingForHost, false);
+  const started = ready('tab-host');
+  assert.ok(started.effects.some(effect => effect.type === 'started'));
   assert.equal(room.state.paused, false);
   assert.equal(room.initialGate, false);
   assert.ok(room.startAt >= now);

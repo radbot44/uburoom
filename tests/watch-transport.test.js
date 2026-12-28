@@ -59,6 +59,10 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
     send(data) {
       super.send(data);
       const { type, id } = this.sent.at(-1);
+      if (type === 'leave') {
+        this.viewerVersion = 0;
+        queueMicrotask(() => this.receive({ type: 'ack', id, value: {} }));
+      }
       if (type === 'join') {
         const value = {
           roomId,
@@ -98,7 +102,7 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
       params: new URLSearchParams(),
       Hls: {},
       diagnostics: { record() {} },
-      direct: { lost, heartbeat() {} },
+      direct: { lost, heartbeat() {}, leave() {} },
       roomUI: { render() {} },
       library: { refreshShelves() {}, refreshAdmin() {}, refreshDownloads() {} },
       offlineCatalog: { state: { offline: false }, reachable() {}, forget: async () => {} },
@@ -174,6 +178,12 @@ test('a fresh socket rejoin takes the new video and its private stream immediate
   await assert.rejects(stalePromise, /Room connection lost/);
   assert.equal(mounted.view.roomLanes.room.state.mediaId, 'third');
   assert.equal(mounted.view.roomLanes.viewer.state.volume, 55);
+  transport.socket.pushViewer(9, lanes.viewer);
+  await mounted.deps.roomLink.leave(roomId);
+  lanes.viewer = { ...lanes.viewer, mediaUrl: '/new-grant' };
+  const returned = await mounted.deps.roomLink.join(roomId);
+  assert.equal(returned.mediaUrl, '/new-grant');
+  assert.equal(mounted.view.roomLanes.viewer.version, 1);
 });
 
 test('restoring a page before socket close settles old work and joins exactly once on the new socket', async t => {

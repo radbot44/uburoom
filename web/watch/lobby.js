@@ -189,6 +189,7 @@ export function mount(host, deps) {
   function roomOutside(reason, roomId, error) {
     store.lobby.outside = roomId && roomId === store.identity.me?.defaultRoomId ? OUTSIDE[reason](error) : undefined;
     applyRooms(store.lobby.knownRooms);
+    lostRoom = reason === 'lost' && roomId ? { id: roomId, message: error.message } : undefined;
     return !!store.lobby.outside;
   }
   /** Back into the default room, as the lobby's Rejoin or Try again asks. */
@@ -210,8 +211,13 @@ export function mount(host, deps) {
     const home = store.room.selected || store.lobby.lounge ? undefined : landingRoom(store.lobby.knownRooms);
     if (home) await selectRoom(home.id).catch(error => roomOutside('unopened', home.id, error));
   }
+  let lostRoom;
   function applyRooms(rooms) {
     store.lobby.knownRooms = rooms;
+    if (lostRoom && (store.room.selected || rooms.some(room => room.id === lostRoom.id && !room.locked))) {
+      if (!store.room.selected && $('error').textContent === lostRoom.message) deps.fail('');
+      lostRoom = undefined;
+    }
     if (store.room.selected) deps.syncRoomUrl(store.room.selected);
     $('lobby-error').textContent = '';
     renderRooms($('rooms'), rooms);
@@ -688,6 +694,17 @@ export function mount(host, deps) {
       showJellyfin(visible.jellyfin || []);
     };
     const enter = room => location.replace('/room/' + room.slug);
+    const joinFailed = error => {
+      if (error.status !== 404) {
+        $('entry-status').textContent = error.message;
+        return;
+      }
+      $('guest-join').hidden = true;
+      signIn({});
+      show('Invite unavailable', error.message);
+      showInviteCodeBox();
+      $('invite-code').focus();
+    };
     if (!code) {
       signIn({});
       show('Invite code not recognized', 'An invite code is two six-letter words, like ubumfa-ogdave.');
@@ -703,6 +720,7 @@ export function mount(host, deps) {
       showInviteCodeBox();
       return;
     }
+    if (preview.guest) return enter(preview.room);
     const access = preview.access || preview.providers || store.identity.config.access || {};
     const providers = {
       discord:
@@ -724,7 +742,7 @@ export function mount(host, deps) {
       try {
         enter((await deps.api('/api/watch/invite', { action: 'join', code })).room);
       } catch (error) {
-        $('entry-status').textContent = error.message;
+        joinFailed(error);
       }
       return;
     }
@@ -765,7 +783,7 @@ export function mount(host, deps) {
       try {
         enter((await deps.api('/api/watch/invite', { action: 'join', code, name: name.value })).room);
       } catch (error) {
-        $('entry-status').textContent = error.message;
+        joinFailed(error);
         button.disabled = false;
       }
     };

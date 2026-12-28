@@ -270,7 +270,9 @@ export function mount(host, deps) {
   function renderLocalFileRecovery(state, canRecover) {
     const scope = localFileScope(state);
     if (state && localFileRecovery && localFileRecovery !== scope) rememberLocalFile(undefined);
-    const show = Boolean(scope && scope === localFileRecovery && canRecover);
+    const show = Boolean(
+      scope && scope === localFileRecovery && canRecover && !store.player.autoplayBlocked && !state.ingest?.holding,
+    );
     if (show === recoveryToastVisible) return;
     recoveryToastVisible = show;
     if (!show) {
@@ -280,7 +282,7 @@ export function mount(host, deps) {
     deps.toasts.show('local-file-recovery', {
       type: 'error',
       title: 'Local file disconnected',
-      hint: 'You can keep using the room stream.',
+      hint: 'Choose the file again to reconnect your local copy.',
       symbol: 'film',
       persistent: true,
       action: {

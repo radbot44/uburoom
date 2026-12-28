@@ -41,6 +41,7 @@
   }
   .server-settings-content {
     min-height: 0;
+    scroll-padding-block: var(--space-8);
     flex: 1;
     overflow: auto;
     padding-right: var(--space-8);

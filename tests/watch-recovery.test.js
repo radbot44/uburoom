@@ -1325,6 +1325,49 @@ test('rejoinRoom retries transiently on open-socket 5xx with backoff and stops o
   assert.equal(joinCalls, 4, 'room switch prevents stale retry from rejoining the old room');
 });
 
+test('native file retry backs off, waits for resync and never reloads a replacement stream', async () => {
+  let timer,
+    retry,
+    reloads = 0;
+  const context = {
+    selected: 'room',
+    viewerId: 'viewer',
+    state: { id: 'room', mediaVersion: 'movie', streamVersion: 'one', mediaUrl: '/file' },
+    mediaSource: '/file',
+    readyVersion: 'one',
+    setTimeout: (run, delay) => (timer = { run, delay }),
+    clearTimeout: () => (timer = undefined),
+    refreshState: async () => ({ ok: true }),
+    reloadNativeFile: () => reloads++,
+    setFileRetry: action => (retry = action),
+    fail() {},
+  };
+  await load(context);
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    context.retryFile();
+    assert.equal(timer.delay, delay);
+    const scheduled = timer;
+    context.retryFile();
+    assert.equal(timer, scheduled);
+    assert.equal(context.readyVersion, undefined);
+    await timer.run();
+  }
+  assert.equal(reloads, 4);
+  context.retryFile();
+  assert.equal(typeof retry, 'function');
+  retry();
+  assert.equal(timer.delay, 1000);
+  const reply = Promise.withResolvers();
+  context.refreshState = () => reply.promise;
+  const refreshing = timer.run();
+  context.state = { ...context.state, streamVersion: 'two' };
+  reply.resolve({ ok: true });
+  await refreshing;
+  assert.equal(reloads, 4);
+  context.clearFileRetry();
+  assert.equal(retry, undefined);
+});
+
 test('grant recovery fences expired decoders by fresh viewer lane, budget, quality/room changes, and denial', async t => {
   const { store } = require('../web/watch/store.js');
   const shown = [];

@@ -32,7 +32,7 @@ const descriptions = {
   closeRoom: 'End live viewing and save playback progress.',
   deleteRoom: 'Permanently delete this room and its saved history.',
   addHosts: 'Appoint additional hosts; cannot remove other hosts.',
-  kickParticipants: 'Remove viewers from the room; they may rejoin.',
+  kickParticipants: 'Remove viewers from the room. Removed guests need a new invite.',
   announce: 'Show a stage banner announcement to everyone in the room.',
   runPolls: 'Start and close room polls for viewers to vote on.',
   allHosts:
@@ -636,11 +636,17 @@ function mount({
     if (!kick && !person.explicitHost && !(await confirmHostAddition(person.name, value))) return;
     if (
       kick &&
-      !(await confirm('Remove ' + person.name + ' from this room? They may rejoin.', {
-        title: 'Remove viewer?',
-        confirmLabel: 'Remove viewer',
-        destructive: true,
-      }))
+      !(await confirm(
+        'Remove ' +
+          person.name +
+          ' from this room? ' +
+          (person.guest ? 'They’ll need a new invite to rejoin.' : 'They may rejoin.'),
+        {
+          title: 'Remove viewer?',
+          confirmLabel: 'Remove viewer',
+          destructive: true,
+        },
+      ))
     )
       return;
     if (

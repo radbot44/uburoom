@@ -195,6 +195,11 @@ function accessContext(config, { verifiedIdentities, pinnedSourceId } = {}) {
     }));
   const context = {
     discordConfigured: !!(config.botToken && config.clientId && config.clientSecret),
+    managedRoomUploads: (config.sources || []).some(entry =>
+      sourceType(entry.type)
+        ?.storageDirectories?.(entry)
+        .some(store => store.roomUploads),
+    ),
     publicWeb: !!config.accessPolicy.publicWeb,
     sources,
   };

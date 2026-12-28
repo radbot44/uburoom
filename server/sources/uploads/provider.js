@@ -577,6 +577,8 @@ function managedUploads(
       !!pipeline?.av1?.ffprobe &&
       Policy.tierAtLeast(tier, source.files.allow),
     list: id => store.list(id),
+    readyEntry: store.readyEntry.bind(store),
+    serverFor: store.serverFor,
     start: (id, actor, options) => {
       if (webIngest.activeCountForUser(actor.userId) >= 2)
         throw failure('Finish or cancel one of your uploads before starting another.', 429);

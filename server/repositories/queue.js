@@ -35,7 +35,8 @@ class QueueRepo {
     this.rankStatement = db.prepare('UPDATE watch_queue_entries SET rank = ?, updatedAt = ? WHERE id = ?');
     this.statements.interruptCurrent = db.prepare(`
           UPDATE watch_queue_entries
-          SET state = 'history', rank = NULL, position = ?, outcome = 'interrupted', endedAt = ?, updatedAt = ?
+          SET state = 'history', rank = NULL, position = ?, outcome = 'interrupted', endedAt = ?, updatedAt = ?,
+              uploadState = CASE WHEN ? AND uploadState IS NULL THEN 'interrupted' ELSE uploadState END
           WHERE id = ?
         `);
     this.statements.skipPending = db.prepare(`
@@ -201,8 +202,8 @@ class QueueRepo {
   findActiveByMedia(...values) {
     return this.statements.findActiveByMedia.all(...values);
   }
-  interruptCurrent(...values) {
-    return this.statements.interruptCurrent.run(...values);
+  interruptCurrent(position, endedAt, updatedAt, id, { lostUpload = false } = {}) {
+    return this.statements.interruptCurrent.run(position, endedAt, updatedAt, Number(lostUpload), id);
   }
   skipPending(...values) {
     return this.statements.skipPending.run(...values);

@@ -353,7 +353,13 @@ export function mount(host, deps) {
     resetFrameEvidence();
     watchFrames();
   }
+  function reloadNativeFile() {
+    store.player.sync.reset();
+    deps.video.load();
+    restartFrameWatch();
+  }
   function clearPlayer(reason, preserveSubtitles = false, preserveChoppiness = false) {
+    deps.clearFileRetry();
     if (store.stream.heldStream?.original?.format === 'file') deps.dropHeldStream();
     deps.endVideoFade?.();
     if (reason === 'leave' || reason === 'logout') deps.forgetLocalFileRecovery?.();
@@ -589,6 +595,7 @@ export function mount(host, deps) {
     void store.player.sync.synchronize();
   });
   deps.surface.addEventListener('canplay', () => {
+    deps.clearFileRetry();
     void store.player.sync.synchronize();
     if (store.room.state?.waitingForReady || store.room.state?.readiness) void deps.reportReadiness();
   });
@@ -613,6 +620,11 @@ export function mount(host, deps) {
       message = deps.video.error?.message || '';
     if (store.room.state.directDelivery && code === 2) {
       void deps.proxyDirectFile();
+      return;
+    }
+    // Browsers can report a failed reload as unsupported (4) after a network error (2).
+    if (store.room.state.format === 'file' && (code === 2 || (code === 4 && deps.retryingFile()))) {
+      deps.retryFile();
       return;
     }
     if ([3, 4].includes(code) && store.room.state.format === 'file') {
@@ -661,6 +673,7 @@ export function mount(host, deps) {
     decodedFrames,
     hlsClientConfig,
     probePlaybackCapabilities,
+    reloadNativeFile,
     resetChoppyPlayback,
     unavailable,
     unlockLocal,

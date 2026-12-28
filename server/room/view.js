@@ -479,6 +479,7 @@ module.exports = {
                     title: completed.title,
                     subtitle: formatEntrySubtitle(completed),
                     outcome: completed.outcome,
+                    ...(completed.uploadState ? { uploadState: completed.uploadState } : {}),
                   }
                 : null,
               next: next

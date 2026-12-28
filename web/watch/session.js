@@ -653,6 +653,25 @@ export function mount(host, deps) {
         })()),
       onClose: details => {
         deps.direct?.lost();
+        // A revoked browser sign-in cannot recover by reconnecting the same
+        // cookie. Keep Activity token renewal and ordinary network loss separate.
+        if (
+          !store.identity.token &&
+          !store.lobby.guestEnded &&
+          details.code === 4003 &&
+          details.reason === 'Sign in again' &&
+          details.wasReady
+        ) {
+          store.connection.transport.close();
+          store.identity.identityTimer?.();
+          store.room.selected = store.connection.roomLanes = undefined;
+          store.identity.me = undefined;
+          deps.unavailable('Your sign-in ended. Sign in again to continue.', 'logout');
+          void deps.offlineCatalog.forget();
+          void deps.downloads?.forget?.();
+          location.replace('/');
+          return;
+        }
         deps.connectionLost(details);
         if (details.code === 4029) deps.fail('Server full; try again when someone leaves');
         if (store.identity.token && details.code === 4003 && store.identity.identityRenewAt !== Infinity) {

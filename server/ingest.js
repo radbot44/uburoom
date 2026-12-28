@@ -15,6 +15,7 @@ const REPUBLISH_MS = 5000;
 /** A new or joined stretch is published at most this often. */
 const RESHAPE_MS = 1000;
 const RATE_SAMPLE_MS = 1000;
+const STALL_MS = 15000;
 const RATE_WEIGHT = 0.3;
 const RATE_SAFETY = 0.8;
 /** Stretch bounds within this many seconds of each other are the same. */
@@ -69,6 +70,9 @@ class IngestTracker {
     this.samples = 0;
     this.sampleAt = now();
     this.sampleBytes = file.writtenBytes;
+    this.progressBytes = file.writtenBytes;
+    this.progressAt = this.sampleAt;
+    this.stalled = false;
     /** @type {IngestSnapshot} */
     this.published = this.measure();
     this.publishedAt = -Infinity;
@@ -158,7 +162,7 @@ class IngestTracker {
 
   /** Conservative bytes per second still arriving (0 while stalled or before two samples). */
   effectiveByteRate() {
-    return this.samples >= 2 ? this.byteRate * RATE_SAFETY : 0;
+    return !this.stalled && this.samples >= 2 ? this.byteRate * RATE_SAFETY : 0;
   }
 
   /** Whether the writer is extending the stretch that ends at byte `end`, or is about to. */
@@ -282,6 +286,16 @@ class IngestTracker {
   changed() {
     const now = this.now();
     const bytes = this.file.writtenBytes;
+    if (bytes > this.progressBytes) {
+      if (this.stalled) {
+        // Start a fresh rate estimate instead of averaging in the entire outage.
+        this.samples = 0;
+        this.sampleAt = now;
+        this.sampleBytes = bytes;
+      }
+      this.progressAt = now;
+      this.progressBytes = bytes;
+    }
     if (now - this.sampleAt >= RATE_SAMPLE_MS && bytes >= this.sampleBytes) {
       const rate = ((bytes - this.sampleBytes) * 1000) / (now - this.sampleAt);
       this.byteRate = this.samples ? this.byteRate * (1 - RATE_WEIGHT) + rate * RATE_WEIGHT : rate;
@@ -324,7 +338,11 @@ class IngestTracker {
       this.emit();
       return;
     }
-    // A stall shows as no bytes for a while: the rate decays toward zero.
+    // Publish silence once, even if the writer disconnected and no progress
+    // callbacks will arrive. A decaying rate is not a useful ETA after a stall.
+    const stalled = now - this.progressAt >= STALL_MS;
+    const stallChanged = this.stalled !== stalled;
+    this.stalled = stalled;
     if (now - this.sampleAt >= 5 * RATE_SAMPLE_MS && this.samples) {
       this.byteRate *= 0.5;
       this.sampleAt = now;
@@ -333,10 +351,15 @@ class IngestTracker {
     const first = this.publishedAt === -Infinity;
     const drift = first ? false : this.drift(this.horizon(), now);
     const since = now - this.publishedAt;
-    if (first || (drift === 'shape' && since >= RESHAPE_MS) || (drift === 'drift' && since >= REPUBLISH_MS)) {
+    if (
+      first ||
+      stallChanged ||
+      (drift === 'shape' && since >= RESHAPE_MS) ||
+      (drift === 'drift' && since >= REPUBLISH_MS)
+    ) {
       this.published = this.measure();
       this.publishedAt = now;
-      if (!first) this.emit();
+      if (!first || stallChanged) this.emit();
     }
   }
 

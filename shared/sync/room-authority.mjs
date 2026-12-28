@@ -292,7 +292,12 @@ export function recordViewerReadiness(
 }
 
 export function areInitialViewersReady(room) {
-  if (!room.initialGate || room.manualPaused || (room.bufferingViewerId ? room.waitingForHost : room.readinessTimedOut))
+  if (
+    !room.initialGate ||
+    room.manualPaused ||
+    room.waitingForHost ||
+    (!room.bufferingViewerId && room.readinessTimedOut)
+  )
     return false;
   const viewers = [...room.initialViewers].map(id => room.viewers.get(id)).filter(Boolean);
   // Everyone the pause waited for has gone: whoever is still here carries on, but a room nobody is
@@ -827,8 +832,8 @@ function elect(room, ctx, exclude = new Set()) {
 }
 
 /**
- * S6: once everyone the room waits for is ready, the room starts by itself. No host
- * and no provider is involved: the start completes a play that was already asked for.
+ * Once everyone is ready and host presence permits it, complete the pending
+ * play without requiring another command or a provider round trip.
  */
 function autoStart(room, ctx) {
   if (room.closed || ctx.hold) return false;

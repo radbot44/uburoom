@@ -95,7 +95,9 @@
     overflow-wrap: anywhere;
     white-space: normal;
   }
-  .watch-popover:has(kbd) {
+  .watch-popover.state-tooltip:has(kbd) {
+    width: max-content;
+    overflow-wrap: normal;
     border-radius: var(--radius-10);
     gap: var(--space-12);
     font-size: var(--font-size-14);

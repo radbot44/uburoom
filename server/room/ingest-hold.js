@@ -43,6 +43,7 @@ module.exports = {
         ...ingest.horizon(),
         rate: room.ingestHold ? 0 : ingest.snapshot().rate,
         steerable: !!ingest.steerable,
+        ...(ingest.stalled ? { stalled: true } : {}),
         ...(Number.isFinite(ready) ? { readyIn: Math.ceil(ready) } : {}),
       };
       watch.anchoredUntil = ingest.playableUntil(position);

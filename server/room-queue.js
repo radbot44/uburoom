@@ -696,6 +696,7 @@ class RoomQueue {
             at,
             at,
             entry.id,
+            { lostUpload: true },
           );
           repo.rooms.clearBookmark(entry.roomId);
         } else continue;
@@ -937,7 +938,11 @@ class RoomQueue {
         queue.completeCurrent(at, at, current.id);
         queue.insertRoomProgress(roomId, current.serverId, current.mediaId);
       } else {
-        queue.interruptCurrent(Math.min(current.duration, Math.max(0, interruptedAt)), at, at, current.id);
+        // A withdrawn or failed upload cannot be replayed. An ordinary switch
+        // to another title also interrupts playback, but keeps its history playable.
+        queue.interruptCurrent(Math.min(current.duration, Math.max(0, interruptedAt)), at, at, current.id, {
+          lostUpload: true,
+        });
       }
 
       rooms.clearQueueBookmark(at, roomId);
@@ -1326,6 +1331,7 @@ class RoomQueue {
             ...mediaFields(lastHistoryRow),
             position: lastHistoryRow.position,
             outcome: lastHistoryRow.outcome || null,
+            ...(lastHistoryRow.uploadState ? { uploadState: lastHistoryRow.uploadState } : {}),
             endedAt: lastHistoryRow.endedAt || null,
             revealedAt: lastHistoryRow.revealedAt || null,
           }
