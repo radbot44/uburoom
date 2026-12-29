@@ -1369,6 +1369,46 @@ function mount(
       progressReady?.();
     }
   }
+  // Opening a catalog and attaching its first managed room can request the
+  // same sections in one turn. A later room owns a different list of uploads.
+  let sectionRead;
+  function loadSections(first = false) {
+    const player = getPlayer();
+    const scope = player?.managedRoomUploads ? player.id : undefined;
+    if (sectionRead && !sectionRead.signal.aborted && sectionRead.scope === scope) return sectionRead.promise;
+    const opening = first || sectionRead?.opening;
+    sectionRead?.controller.abort();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([catalogController.signal, controller.signal]);
+    const read = { scope, signal, controller, opening };
+    sectionRead = read;
+    read.promise = request('library.browse', {}, signal)
+      .then(data => {
+        if (signal.aborted) return;
+        const before = JSON.stringify(sections);
+        sections = combineSections(data.items || []);
+        testVideo = !!data.testVideo;
+        if (opening) firstHome();
+        else if (before !== JSON.stringify(sections) && screen?.kind === 'home' && !screen.q) renderResults();
+        else renderTools();
+      })
+      .catch(error => {
+        if (signal.aborted || !opening) return;
+        openingHome?.cancel();
+        signalError(error.message, () => {
+          if (signal.aborted) return;
+          loadShelves();
+          void loadSections(true);
+        });
+        // Saved films need no library, least of all when there is no connection to read one.
+        syncDownloadsCard();
+        landing.hidden = !landing.querySelector('[data-downloads]');
+      })
+      .finally(() => {
+        if (sectionRead === read) sectionRead = undefined;
+      });
+    return read.promise;
+  }
   let roomCatalog = false;
   function setRoom(id, managed = false) {
     if (room !== id || roomCatalog !== managed) {
@@ -1385,7 +1425,7 @@ function mount(
       roomChecked.clear();
       roomProgressRows.clear();
       showRoomMedia(undefined);
-      if (catalogChanged && screen) {
+      if (catalogChanged && screen && catalog) {
         controller?.abort();
         detailController?.abort();
         ++requestVersion;
@@ -1399,16 +1439,7 @@ function mount(
         renderResults();
         if (screen.dirty) void loadPage(false, { uploadRefresh: true });
         else if (screen.detail && !screen.detailsLoaded) void getDetails(screen.detail, screen);
-        const managedSections = request('library.browse', {}, catalogController.signal).then(
-          data => {
-            if (room !== id || roomCatalog !== managed || !catalog) return;
-            const before = JSON.stringify(sections);
-            sections = combineSections(data.items || []);
-            if (before !== JSON.stringify(sections) && screen?.kind === 'home' && !screen.q) renderResults();
-            else renderTools();
-          },
-          () => {},
-        );
+        const managedSections = loadSections();
         openingHome?.wait('managed sections', managedSections);
       }
       void refreshRoomMedia();
@@ -2635,26 +2666,8 @@ function mount(
       firstHome();
       return;
     }
-    const version = generation;
-    async function start() {
-      try {
-        if (version !== generation) return;
-        loadShelves();
-        const data = await request('library.browse', {}, catalogController.signal);
-        if (version !== generation) return;
-        sections = combineSections(data.items);
-        testVideo = !!data.testVideo;
-        firstHome();
-      } catch (error) {
-        if (version !== generation || catalogController.signal.aborted) return;
-        openingHome?.cancel();
-        signalError(error.message, () => void start());
-        // Saved films need no library, least of all when there is no connection to read one.
-        syncDownloadsCard();
-        landing.hidden = !landing.querySelector('[data-downloads]');
-      }
-    }
-    await start();
+    loadShelves();
+    await loadSections(true);
   }
   function canAcceptFileDrop(event) {
     if (!openUploadsWithDraft || !catalog || doc.querySelector('dialog[open]')) return false;

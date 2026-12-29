@@ -1,5 +1,6 @@
 'use strict';
 const { clientAddress } = require('../../client-address');
+const { currentSignal, runOperation, waitFor } = require('../../operation');
 const { landingRoom } = require('../../../shared/landing.mjs');
 
 /** What the watch page is given before it opens a connection: public configuration and its first reads. */
@@ -71,6 +72,24 @@ function pageBootstrap({
         : undefined,
     };
   }
+  // Only the lobby needs a catalog for its first paint. Give both reads one
+  // budget, including the sections. A source may ignore cancellation, so also
+  // stop waiting for it and never let late results mutate the page.
+  async function lobbyCatalog(ctx, initial) {
+    const client = currentSignal();
+    const deadline = AbortSignal.timeout(80);
+    const signal = client ? AbortSignal.any([client, deadline]) : deadline;
+    const read = op =>
+      waitFor(
+        runOperation(signal, () => operations.call({ ...ctx, signal }, op)),
+        signal,
+      ).catch(() => undefined);
+    const [library, shelves] = await Promise.all([read('library.browse'), read('library.shelves')]);
+    if (library?.status === 200) {
+      initial.library = library;
+      if (shelves?.status === 200) initial.shelves = shelves.value;
+    }
+  }
   async function bootstrap(req) {
     const initial = { config: publicConfig() };
     const reqUrl = new URL(req.url, config.publicUrl);
@@ -90,25 +109,12 @@ function pageBootstrap({
       };
       initial.me = await operations.call(ctx, 'me');
       if (initial.me.status === 200) {
-        // Give shelves the same head start as sections. A slow source must not
-        // hold up the lobby or room. The browser retries a missed deadline.
-        const catalog = !initial.me.value.guestRoomId;
-        const signal = AbortSignal.timeout(1500);
-        const shelves = catalog
-          ? operations.call({ ...ctx, signal }, 'library.shelves').catch(() => undefined)
-          : undefined;
-        const [rooms, events, library] = await Promise.all([
+        const [rooms, events] = await Promise.all([
           operations.call(ctx, 'rooms.list'),
           operations.call(ctx, 'events.list'),
-          catalog ? operations.call({ ...ctx, signal }, 'library.browse') : undefined,
         ]);
         initial.rooms = rooms;
         if (events?.status === 200) initial.events = events;
-        if (library?.status === 200) {
-          initial.library = library;
-          const rows = await Promise.race([shelves, new Promise(resolve => setTimeout(resolve, 80))]);
-          if (rows?.status === 200) initial.shelves = rows.value;
-        }
         initial.admission = {
           identity: true,
           activityOnly: false,
@@ -185,7 +191,10 @@ function pageBootstrap({
         if (home) {
           const media = home.title && home.title !== 'No video selected' ? { title: home.title } : undefined;
           initial.targetRoom = { id: home.id, slug: home.slug, name: home.name, ...(media ? { media } : {}) };
-        } else initial.lobby = true;
+        } else {
+          initial.lobby = true;
+          await lobbyCatalog(ctx, initial);
+        }
       }
     } catch {
       initial.me = { status: 503, value: { error: 'Sign-in temporarily unavailable. Try again.' } };

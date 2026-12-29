@@ -277,7 +277,10 @@ export function mount(host, deps) {
   function renderBrowsing() {
     const me = store.identity.me;
     const room = store.room.state?.canBrowse ? store.room.state.id : undefined;
-    const account = !me?.guestRoomId || me.guestRoomId === room ? me?.account?.id : undefined;
+    // Join first. The room determines the catalog scope and shelves require
+    // the live connection. A failed join can still land in the lobby.
+    const entering = store.identity.directRoomEntry && !store.room.state;
+    const account = !entering && (!me?.guestRoomId || me.guestRoomId === room) ? me?.account?.id : undefined;
     $('library-panel').hidden = !account && $('auth-overlay').hidden && (!me || !!store.room.state || !!me.guestRoomId);
     deps.keepCatalog(me);
     void deps.library.setCatalog(account, account ? me.guestRoomId : undefined);

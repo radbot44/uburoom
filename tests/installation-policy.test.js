@@ -516,7 +516,8 @@ test('nobody can create rooms when creation is set to nobody, not even in Admin 
   assert.equal((await owner.post('/api/watch/rooms', {})).status, 201);
 });
 
-test('only admitted pages include shelves and an unresponsive shelf cannot stall entry', async t => {
+test('only admitted lobbies seed the catalog and sections and shelves share a cancellation deadline', async t => {
+  const { currentSignal } = require('../server/operation');
   const f = await fixture(t);
   const browser = f.browser();
   const page = async () => {
@@ -536,15 +537,62 @@ test('only admitted pages include shelves and an unresponsive shelf cannot stall
   const slow = Promise.withResolvers();
   const rows = { continueWatching: [], recentlyAdded: [] };
   const deadline = setTimeout(() => slow.resolve(rows), 2000);
-  f.app.watch.providers.shelves = () => slow.promise;
+  let signal;
+  f.app.watch.providers.shelves = () => {
+    signal = currentSignal();
+    return slow.promise;
+  };
   try {
     const boot = await page();
     assert.equal(boot.library.status, 200);
     assert.equal(boot.shelves, undefined);
+    assert.equal(signal.aborted, true, 'timing out releases the shelf reader');
+    f.app.watch.providers.libraries = () => {
+      signal = currentSignal();
+      return slow.promise;
+    };
+    const missed = await page();
+    assert.equal(missed.lobby, true);
+    assert.equal(missed.library, undefined);
+    assert.equal(missed.shelves, undefined);
+    assert.equal(signal.aborted, true, 'unresponsive sections cannot hold the document');
   } finally {
     clearTimeout(deadline);
     slow.resolve(rows);
   }
+});
+
+test('room documents and invites start no optional discovery and a later library read rechecks admission', async t => {
+  const f = await fixture(t, { defaultRoom: true, roomCreators: 'members' });
+  const browser = f.browser();
+  await browser.discord('guest');
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const sections = t.mock.method(f.app.watch.providers, 'libraries', async () => {
+    started.resolve();
+    await resume.promise;
+    return { items: [{ title: 'Private catalog' }] };
+  });
+  const shelves = t.mock.method(f.app.watch.providers, 'shelves');
+  for (const route of ['/room/room', '/', '/join/ubumfa-ogdave']) {
+    const page = await browser.request(route);
+    const boot = JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(page.body)[1]);
+    if (route.startsWith('/join/')) assert.equal(boot.inviteCode, true);
+    else assert.equal(boot.targetRoom.id, f.app.watch.roomState.defaultId);
+    assert.equal(boot.library, undefined);
+    assert.equal(boot.shelves, undefined);
+  }
+  assert.equal(sections.mock.callCount(), 0);
+  assert.equal(shelves.mock.callCount(), 0);
+  const read = browser.request('/api/watch/library');
+  await started.promise;
+  f.members.delete(f.provider.subjects.guest);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 301000);
+  resume.resolve();
+  const denied = await read;
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.items, undefined);
 });
 
 test('arriving lands in the default room unless people are watching elsewhere, and the server decides first', async t => {
