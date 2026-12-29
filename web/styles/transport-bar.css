@@ -662,6 +662,22 @@
       color: var(--chrome-text);
       background: var(--chrome-elevated);
     }
+    /* Keep the slider in the controls row, clear of inline captions and
+       the seek bar. Leave the speaker itself available to close it. */
+    body[data-layout='phone'] .stage:not(:fullscreen):has(.captions-toggle[aria-pressed='true']) .volume-panel {
+      bottom: 50%;
+      left: auto;
+      right: calc(100% + var(--space-4));
+      translate: 0 50%;
+      padding: 0 var(--space-4) 0 var(--space-12);
+      flex-direction: row;
+      .player-volume {
+        writing-mode: horizontal-tb;
+        direction: ltr;
+        height: 40px;
+        width: clamp(80px, 30vw, 150px);
+      }
+    }
   }
   /* Leave two lines between the center button and timeline in short PiP windows. */
   @media (max-height: 260px) {

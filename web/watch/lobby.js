@@ -651,23 +651,27 @@ export function mount(host, deps) {
   });
   if (!$('empty-browse').querySelector('svg')) $('empty-browse').prepend(uburoomIcons.icon(document, 'media'));
   $('empty-browse').addEventListener('click', browseMedia);
-  $('close-room').addEventListener('click', async () => {
+  async function leaveToLobby() {
     const id = store.room.selected;
-    if (!id || $('close-room').disabled) return;
+    if (!id || $('close-room').disabled) return false;
     $('close-room').disabled = true;
     try {
       await deps.roomLink.leave(id);
+      if (store.room.selected !== id) return false;
       store.room.selected = undefined;
       roomOutside('left', id);
       deps.unavailable('', 'leave');
       await refreshRooms();
+      return !store.room.selected;
     } catch (error) {
       deps.fail(error.message);
+      return false;
     } finally {
       $('close-room').disabled = !store.room.selected;
       renderLibrary();
     }
-  });
+  }
+  $('close-room').addEventListener('click', () => void leaveToLobby());
   $('admin-end-room').addEventListener('click', () => {
     if (store.room.state?.adminMode) void deps.roomUI.open(store.room.state.id, 'manage');
   });
@@ -837,6 +841,7 @@ export function mount(host, deps) {
     refreshRooms,
     renderBrowsing,
     renderLibrary,
+    leaveToLobby,
     rejoinHome,
     renderRooms,
     roomOutside,

@@ -198,6 +198,25 @@ function mount({ request, schedule, actions, changed, currentNight }) {
       return button;
     };
     const edit = item('Edit', 'edit', () => schedule({ event: current(), onChange: refresh }));
+    const manage = item('Manage lineup', 'queue', () =>
+      guarded(menuButton, async () => {
+        const event = current();
+        const previous = room;
+        if (
+          previous &&
+          !(await dialogs.confirm('Leave the current room to reorder or remove titles for “' + event.title + '”?', {
+            title: 'Manage lineup?',
+            cancelLabel: 'Stay here',
+            confirmLabel: 'Leave and manage',
+          }))
+        )
+          return;
+        const latest = latestEvents.get(event.key);
+        if (room !== previous || !latest?.canManage || latest.active)
+          throw new Error('This watch night changed. Check the calendar again.');
+        await actions.manageLineup(latest);
+      }),
+    );
     const open = item('Open room', 'door', () => guarded(menuButton, () => actions.open(current())));
     const invite = item('Copy invite', 'copy', () =>
       guarded(menuButton, async () => {
@@ -221,6 +240,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
         joinButton,
         menuButton,
         menu,
+        manage,
         open,
         edit,
         invite,
@@ -302,6 +322,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     refs.menuButton.setAttribute('aria-label', 'Options for ' + event.title);
     refs.menuButton.title = 'Options';
     refs.menuButton.hidden = !event.canManage;
+    refs.manage.hidden = event.active;
     refs.open.hidden = event.active;
     refs.edit.hidden = !event.canEdit;
     refs.invite.hidden = !event.invite;

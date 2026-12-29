@@ -3,6 +3,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { durationLabel, titleRuntime } from './watch/night-time.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
@@ -342,11 +343,6 @@ function mount({
     } catch {
       return name;
     }
-  }
-  function durationLabel(minutes) {
-    const h = Math.floor(minutes / 60),
-      m = minutes % 60;
-    return h === 0 ? m + 'm' : m === 0 ? h + 'h' : h + 'h ' + m + 'm';
   }
   function videoMinutes() {
     if (draftLineup.length) {
@@ -917,9 +913,8 @@ function mount({
     }
     if (item.year) parts.push(String(item.year));
     if (item.edition) parts.push(item.edition);
-    const mins =
-      Number.isFinite(Number(item.duration)) && Number(item.duration) > 60 ? Math.ceil(Number(item.duration) / 60) : 0;
-    if (mins) parts.push(durationLabel(mins));
+    const length = titleRuntime(Number(item.duration));
+    if (length) parts.push(length);
     return parts.join(' · ');
   }
   const mediaKey = item => item.serverId + ':' + (item.mediaId || item.id);
@@ -1005,7 +1000,9 @@ function mount({
         ? 'Already in this room’s queue'
         : preview?.open
           ? 'Live queue · Skipping a title changes this lineup'
-          : 'Uses this room’s queue';
+          : editing
+            ? 'To reorder or remove, choose Manage lineup in the night’s menu'
+            : 'Uses this room’s queue';
     renderLineup(existing, adds, note);
   }
   function addToLineup(raw) {

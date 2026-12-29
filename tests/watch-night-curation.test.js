@@ -9,6 +9,16 @@ const { MYSTERY_TITLE } = require('../server/room-mystery');
 const { watchOperations } = require('../server/watch-operations');
 const { wireRooms } = require('./helpers/live-room');
 
+test('watch-night search and the lineup agree on runtimes without rounding every clip up', async () => {
+  const { titleRuntime } = await import('../web/watch/night-time.js');
+  assert.equal(titleRuntime(0), '');
+  assert.equal(titleRuntime(47), '47s');
+  assert.equal(titleRuntime(123), '2m');
+  assert.equal(titleRuntime(189), '3m');
+  assert.equal(titleRuntime(3599), '1h');
+  assert.equal(titleRuntime(3690), '1h 2m');
+});
+
 // A live room with a host and an ordinary viewer, on a clock the test moves.
 async function fixture(t, roomLimits) {
   let now = 1000000;

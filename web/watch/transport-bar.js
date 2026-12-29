@@ -548,6 +548,8 @@ export function mount(host, deps) {
     if (!store.player.seekDragging) {
       timeline.value = value;
       $('time').textContent = clock(value);
+      if (store.room.state?.durable && store.room.state.mediaUrl && duration > 0)
+        deps.queueUI.updatePosition(value, duration);
     }
     const buffered = deps.youtube?.isActive() ? deps.youtube.bufferedRanges() : deps.surface.buffered();
     timeline.style.setProperty(

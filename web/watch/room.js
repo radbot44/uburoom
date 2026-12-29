@@ -1339,7 +1339,19 @@ export function mount(host, deps) {
   new ResizeObserver(() => {
     $('poll-scroll-hint').hidden = optionsEl.scrollHeight <= optionsEl.clientHeight + 1;
   }).observe(optionsEl);
-  let renderedPollId = '';
+  let renderedPollId = '',
+    expandedVote;
+  const expandPoll = $('poll-expand');
+  function expandVote() {
+    const poll = store.room.state?.activities?.find(a => a.kind === 'poll');
+    if (!poll) return;
+    expandedVote = poll.myVote;
+    $('poll-card').classList.remove('poll-voted');
+  }
+  expandPoll.addEventListener('click', () => {
+    expandVote();
+    optionsEl.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  });
   let pollTooltip;
   function hidePollTooltip(tile = pollTooltip?.tile) {
     if (!pollTooltip || pollTooltip.tile !== tile) return;
@@ -1380,9 +1392,20 @@ export function mount(host, deps) {
     if (renderedPollId !== poll.id) {
       hidePollTooltip();
       renderedPollId = poll.id;
+      expandedVote = undefined;
       pollTileNodes.clear();
       optionsEl.replaceChildren();
       optionsEl.scrollTop = 0;
+    }
+    // Shrink only after the room acknowledges this viewer's vote. A
+    // deliberate reopen survives other people's votes and timer updates.
+    const choice = poll.options.find(option => option.id === poll.myVote);
+    const compact = !!choice && poll.status === 'open' && !poll.actionError && expandedVote !== poll.myVote;
+    const hadFocus = optionsEl.contains(document.activeElement);
+    $('poll-card').classList.toggle('poll-voted', compact);
+    if (compact) {
+      setActivityText('poll-expand', 'Voted for ' + choice.label + ' · Change');
+      if (hadFocus && expandPoll.getClientRects().length) expandPoll.focus({ preventScroll: true });
     }
     const canManage = !!poll.can?.close;
     const isTiePick = poll.status === 'tie' && canManage;
@@ -1731,7 +1754,12 @@ export function mount(host, deps) {
   });
   $('poll-minimize')?.addEventListener('click', () => {
     const poll = store.room.state?.activities?.find(a => a.kind === 'poll');
-    if (poll?.id) deps.attention?.dismiss(poll.id);
+    if (poll?.id) {
+      deps.attention?.dismiss(poll.id);
+      const activity = $('room-activity-btn');
+      if (activity.getClientRects().length)
+        uburoomPopover.show(activity, { text: 'Reopen poll in Activity', state: 'success' });
+    }
   });
   if (deps.stageCards) {
     deps.stageCards.register({
@@ -1892,6 +1920,7 @@ export function mount(host, deps) {
     renderVisibility,
     replyHumanCheck,
     openPollDialog,
+    expandVote,
     shareInvite,
     unavailableToasts,
   };

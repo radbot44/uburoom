@@ -40,6 +40,20 @@ export function tileLabel(start) {
   const at = new Date(start);
   return { day: at.toLocaleDateString(undefined, { weekday: 'short' }), date: String(at.getDate()) };
 }
+// Round displayed runtimes the same way as the lounge total. Scheduling
+// still reserves whole minutes, including any partial final minute.
+export function titleRuntime(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return Math.max(1, Math.floor(seconds)) + 's';
+  return durationLabel(Math.round(seconds / 60));
+}
+
+export function durationLabel(total) {
+  const hours = Math.floor(total / 60),
+    rest = total % 60;
+  return hours ? hours + 'h' + (rest ? ' ' + rest + 'm' : '') : rest + 'm';
+}
+
 /** Brings a date tile built by dateTile() up to date; `next` marks the night coming up. */
 export function patchDateTile(tile, start, next = false) {
   const { day, date } = tileLabel(start);

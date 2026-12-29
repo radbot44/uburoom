@@ -430,6 +430,10 @@ async function main() {
       await until(pauseSettled, 'Paused');
       await run(seekTo(17));
       await until(pausedAt('0:17'), 'Saved paused position');
+      await until(
+        text('.queue-now-playing-meta') + '.startsWith(' + text('#time') + ' + " / ")',
+        'The queue follows the same playhead after a seek',
+      );
       assert.ok(enginePosition(id).paused && Math.abs(enginePosition(id).position - 17) < 0.1, 'server holds 0:17');
       const room = app.watch.rooms.get(id),
         hostPresence = [...room.viewers.values()].find(viewer => viewer.userId === room.saved.creatorId);

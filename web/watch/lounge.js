@@ -3,7 +3,7 @@ import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { highlightQueueEntry, loadThrough } from '../watch-queue-ui.js';
 import { poster } from './lobby-art.js';
-import { whenLabel } from './night-time.js';
+import { durationLabel, titleRuntime, whenLabel } from './night-time.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -168,11 +168,6 @@ export function mount(host, deps) {
     if (lounge) await enter(lounge.roomId, { eventKey: lounge.eventKey });
   }
 
-  function minutes(total) {
-    const hours = Math.floor(total / 60),
-      rest = total % 60;
-    return hours ? hours + 'h' + (rest ? ' ' + rest + 'm' : '') : rest + 'm';
-  }
   function iconButton(label, icon, action) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -268,16 +263,13 @@ export function mount(host, deps) {
         refs.detail,
         item.mystery.count +
           (item.mystery.count === 1 ? ' title' : ' titles') +
-          (item.mystery.runtime ? ' · ' + minutes(item.mystery.runtime) : '') +
+          (item.mystery.runtime ? ' · ' + durationLabel(item.mystery.runtime) : '') +
           ' · Each shows when it starts',
       );
     setText(refs.name, item.title);
     setText(
       refs.detail,
-      [
-        item.grandparentTitle || (item.type === 'episode' ? item.parentTitle : ''),
-        item.duration ? minutes(Math.round(item.duration / 60)) : '',
-      ]
+      [item.grandparentTitle || (item.type === 'episode' ? item.parentTitle : ''), titleRuntime(item.duration)]
         .filter(Boolean)
         .join(' · '),
     );
@@ -388,7 +380,7 @@ export function mount(host, deps) {
     // The Mystery card already says how many and how long.
     runtime.textContent =
       view.lineup.total && !hidden?.count
-        ? minutes(view.lineup.runtime) +
+        ? durationLabel(view.lineup.runtime) +
           // Its curators see the whole lineup and are reminded who doesn't.
           (view.mystery?.active && !view.mystery.hidden ? ' · Mystery for guests' : '')
         : '';

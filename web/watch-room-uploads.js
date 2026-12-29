@@ -314,16 +314,20 @@ function mount({
         options.push({ value: 'room', label: 'This room only — temporary' + suffix });
       }
       if (webAvail?.canFetchSaved && intakeSnapshot?.serverId) {
-        options.push({ value: `${intakeSnapshot.serverId}::saved`, label: intakeSnapshot.name || 'Uploads' });
+        options.push({
+          value: `${intakeSnapshot.serverId}::saved`,
+          label: 'Save to ' + (intakeSnapshot.name || 'Uploads'),
+        });
       }
     } else {
-      if (canTempRoom) options.push({ value: 'room', label: 'Upload to server' });
+      if (canTempRoom) options.push({ value: 'room', label: 'This room only · Temporary' });
       if (canShare()) {
         options.push({ value: 'direct', label: 'Share directly' });
         options.push({ value: 'copies', label: 'Everyone has a copy' });
       }
       for (const target of libraryTargets) {
-        const label = target.sourceName ? `${target.name} (${target.sourceName})` : target.name;
+        const source = target.sourceName && target.sourceName !== target.name ? ' (' + target.sourceName + ')' : '';
+        const label = 'Save to ' + target.name + source;
         options.push({ value: targetKey(target), label });
       }
     }
@@ -387,8 +391,8 @@ function mount({
       quotaEl.textContent = '';
       return;
     }
-    chooseLabel.textContent = 'Choose video file';
     const target = currentTarget();
+    chooseLabel.textContent = target ? 'Choose file to save' : 'Choose file to share';
     if (target) {
       const maxFile = formatBytes(target.maxFileBytes);
       const used = formatBytes(target.usedBytes);

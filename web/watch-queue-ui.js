@@ -934,6 +934,18 @@ function mount(
   let nowPlayingRefs = null;
   let nowPlayingEmptyBrowse = null;
 
+  // The transport owns the displayed playhead. Room pushes alone can
+  // leave the two clocks several seconds apart between updates.
+  function updatePosition(position, duration) {
+    if (!nowPlayingRefs || !Number.isFinite(position)) return;
+    const { meta, progress } = nowPlayingRefs;
+    const text = formatTime(position) + ' / ' + formatTime(duration);
+    if (meta.textContent !== text) meta.textContent = text;
+    if (progress.max !== (duration || 1)) progress.max = duration || 1;
+    const value = Math.max(0, Math.min(position, duration));
+    if (progress.value !== value) progress.value = value;
+  }
+
   function renderNowPlaying(state) {
     const target = nowPlayingTarget(state);
     if (currentTargetKey !== target) {
@@ -1031,10 +1043,8 @@ function mount(
     if (nowPlayingRefs.playbackState.textContent !== playbackLabel) {
       nowPlayingRefs.playbackState.textContent = playbackLabel;
     }
-    const metaText = formatTime(position) + ' / ' + formatTime(duration);
-    if (nowPlayingRefs.meta.textContent !== metaText) nowPlayingRefs.meta.textContent = metaText;
-    nowPlayingRefs.progress.max = duration || 1;
-    nowPlayingRefs.progress.value = Math.min(position, duration);
+    if (!nowPlayingRefs.meta.textContent || !state?.mediaUrl || !state?.state?.duration)
+      updatePosition(position, duration);
     nowPlayingRefs.playBtn.disabled = !state?.mediaId || !state?.capabilities?.playPause;
     nowPlayingRefs.skipBtn.disabled = !state?.hasNext || !state?.capabilities?.chooseMedia;
     const label = state?.state?.paused ? 'Play' : 'Pause';
@@ -2439,6 +2449,7 @@ function mount(
   let rememberedPosition;
   return {
     setUploadProgress,
+    updatePosition,
     rememberPosition() {
       if (layout.clientWidth) rememberedPosition = { room: getState()?.id, top: layout.scrollTop };
     },

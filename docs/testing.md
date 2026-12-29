@@ -4,6 +4,14 @@
 
 ---
 
+### Shared rooms and simultaneous actions, December 28, 2026
+
+**B, isolated Windows browsers.** Twelve independent agent sessions joined four shared rooms in groups of three alongside a host. Chrome, Firefox and emulated touch profiles covered competing playback and queue changes, role changes, private admission and invite rotation, host departure, readiness, recovery and natural endings. A poll arriving during a phone volume drag recorded no vote. Queue order converged after simultaneous remove, skip, play and pause actions. A guest's queue Play button remained enabled without a host, but the command was denied.
+
+`npm run check` passed with 1,065 tests. The first `npm run smoke` timed out in Firefox waiting for the ending screen. The unchanged rerun passed in Chrome and Firefox. **Open B** includes a repeatable intermittent ending stall. A 47-second local film stayed at 0:47 with Playing shown for over ten minutes. Late viewers shared the stall until Pause then Play. Separate solo Firefox replays stalled once in four runs on `762047f` and twice in four with the UI changes. Both Chrome comparison runs ended normally. The small samples establish a failure on both revisions and do not estimate frequency.
+
+Other open B findings include hidden phone controls accepting taps, the fullscreen exit at the end of a film, focus behind the sticky queue card, overlapping prompts and an empty guest Media tab before opening. **Open C and D** include physical phone idle and rotation, audible playback, live providers and human acceptance.
+
 ### Room controls and watch-night planning, December 28, 2026
 
 **B, isolated Windows browsers.** Nine independent first-use sessions and follow-up replays covered room access, planning during playback, phone controls, invitations, account setup, saved and temporary upload deletion and loss of contact. In a two-profile Chrome replay the host paused at 23.9 seconds while the offline guest reached 30.4 locally. Both saw the missing sync data and both returned to 23.9 after reconnection. Two phone layouts preserved a separate private lineup while watching another title.

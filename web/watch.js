@@ -287,7 +287,11 @@ const activityHub = mountActivityHub({
   getState: () => store.room.state,
   getSelfId: () => store.room.state?.actorId || store.identity.me?.account?.id || store.identity.me?.userId,
   getServerNow: time.serverNow,
-  onReopenActivity: id => stageCards.open(id, store.room.state),
+  onReopenActivity: id => {
+    if (store.room.state?.activities?.some(activity => activity.kind === 'poll' && activity.id === id))
+      deps.expandVote();
+    return stageCards.open(id, store.room.state);
+  },
 });
 deps.attention = attention;
 deps.stageCards = stageCards;
@@ -375,6 +379,10 @@ deps.nightActions = {
       !store.lobby.lounge
     )
       throw new Error('That watch night isn’t available. Try again.');
+  },
+  async manageLineup(event) {
+    if (store.room.selected && !(await deps.leaveToLobby())) return;
+    await deps.nightActions.lineup(event);
   },
   // Opening from a night opens the room for that night (its Mystery applies while it is live).
   async open(event) {
