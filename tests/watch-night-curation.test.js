@@ -101,6 +101,47 @@ test('a matching suggestion survives a hidden selection and leaves only at the a
   assert.equal((await f.dispatch(f.viewer, 'queue.suggest', { item: { id: '101' } })).status, 'failed');
 });
 
+test('playing a second copy of a revealed Mystery title updates the lobby before its next start', async t => {
+  const f = await fixture(t);
+  await f.setRoomMystery(true);
+  const load = action => f.dispatch(f.host, action, { item: { id: '101' } });
+  assert.equal((await load('queue.add')).status, 'applied');
+  const room = await startPlayback(f);
+  if (room.startAt > f.clock.now()) f.clock.advance(room.startAt - f.clock.now());
+  f.watch.roomState.mystery.observe(room);
+  const card = async () => (await f.watch.list(f.viewer)).find(entry => entry.id === f.roomId);
+  assert.equal((await card()).title, 'Movie 101');
+  const previous = room.mediaEntryId;
+  const updates = [];
+  f.watch.onPublish = (_, change) => {
+    if (change.includeLobby) updates.push(room.mediaEntryId);
+  };
+  assert.equal((await load('queue.playNow')).status, 'applied');
+  assert.notEqual(room.mediaEntryId, previous);
+  assert.equal((await card()).art, 'mystery');
+  assert.ok(updates.includes(room.mediaEntryId), 'the new hidden occurrence must replace the visible lobby card');
+});
+
+test('a recovery listing changes when an identically named video requires different access', async t => {
+  const f = await fixture(t);
+  const { queue, recoveries } = f.watch.roomState;
+  const id = await f.watch.roomState.createClosed(f.host, { name: 'Recovery', visibility: 'public' });
+  const { added } = await queue.addBulk(
+    id,
+    f.host.userId,
+    ['101', '103'].map(mediaId => ({ serverId: 'fixture-plex', mediaId, type: 'movie', title: 'Same', duration: 60 })),
+  );
+  recoveries.set(id, { until: Infinity });
+  f.plex.allows = async mediaId => mediaId === '101';
+  const listed = async () => (await f.watch.list(f.viewer)).some(entry => entry.id === id);
+  await queue.playEntry(id, f.host.userId, added[0].id);
+  const before = f.watch.events.queueLobbyStamp(id);
+  assert.equal(await listed(), true);
+  await queue.playEntry(id, f.host.userId, added[1].id, { skipPrevious: true });
+  assert.equal(await listed(), false);
+  assert.notEqual(f.watch.events.queueLobbyStamp(id), before);
+});
+
 test('a Mystery lineup hides titles from everyone but its curators until each occurrence starts', async t => {
   const f = await fixture(t);
   const { mystery } = f.watch.roomState;

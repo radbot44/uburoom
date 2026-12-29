@@ -364,8 +364,11 @@ class RoomEvents {
     const state = this.watch.roomState;
     const saved = !this.watch.rooms.has(id) && (state.isDefault(id) || state.recoveries.has(id));
     if (!nights.length && !saved) return;
+    const bookmark = saved ? this.room(id)?.bookmark : undefined;
     return JSON.stringify([
-      saved && this.room(id)?.bookmark?.title,
+      bookmark?.title,
+      // Recovery listing eligibility depends on access to this exact title.
+      saved && state.recoveries.has(id) && [bookmark?.serverId, bookmark?.mediaId],
       saved && state.mystery.currentUnrevealed(id),
       nights.length > 0 && !this.open(id) && this.lineup(id, false),
       nights.some(event => !this.covers.get(event.id)) && this.lineupArt(id),

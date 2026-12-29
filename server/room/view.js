@@ -268,6 +268,8 @@ module.exports = {
       room.hostName,
       room.media?.roomServerId,
       room.media?.id,
+      // A repeated Mystery title is hidden again until this occurrence starts.
+      (room.saved?.mystery || room.night) && room.mediaEntryId,
       room.media?.type,
       room.media?.title,
       !!room.frozen,
