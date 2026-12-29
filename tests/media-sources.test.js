@@ -307,12 +307,21 @@ test(
     await watch.prepareViewer(room, actor, viewerId);
     assert.notEqual(viewer.media?.unavailable, true, 'available source A current item is not marked unavailable by B');
     assert.equal(viewer.unavailableMedia.length, 0, 'current-item unavailability stays empty when A is available');
+    const roomVersion = watch.roomVersion(room);
+    const oldStamp = watch.viewerStamp(room, viewer);
+    const published = t.mock.method(watch, 'onPublish');
     for (let i = 0; i < 40 && watch.view(room, actor, viewerId).unavailableMedia.length === 0; i++)
       await new Promise(resolve => setTimeout(resolve, 10));
     const case1Unavailable = watch.view(room, actor, viewerId).unavailableMedia;
     assert.equal(case1Unavailable.length, 1);
     assert.equal(case1Unavailable[0].serverId, serverB);
     assert.equal(case1Unavailable[0].title, 'Film B');
+    assert.equal(watch.roomVersion(room), roomVersion, 'a private queue availability result leaves the room unchanged');
+    assert.notEqual(watch.viewerStamp(room, viewer), oldStamp);
+    assert.deepEqual(
+      published.mock.calls.map(call => call.arguments[1]),
+      [{ roomId, viewerId, includeLobby: false }],
+    );
 
     // Case 2: Flip availability (A unavailable, B available) -> current item (A) MUST be detected as unavailable
     // even though the queue already has a different-source entry with raw mediaId '42'.

@@ -337,6 +337,57 @@ test('room-scoped subscription broker isolates room notifications across rooms a
   await new Promise(resolve => queueMicrotask(resolve));
   assert.deepEqual(deliveries.map(d => d.id).sort(), ['a1', 'b1', 'lobby1']);
   assert.ok(deliveries.every(d => d.roomOnly === false));
+
+  // Two tenants and a different room reuse the same viewer id.
+  clientA1.viewerId = clientB1.viewerId = clientA2.viewerId = 'first';
+  broker.add({ ...clientA1, id: 'next', viewerId: 'second' });
+  const target = { tenantId: 't1', roomId: roomA, includeLobby: false };
+  deliveries.length = 0;
+  broker.notify({ ...target, viewerId: 'first' });
+  broker.notify({ ...target, viewerId: 'first' });
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.deepEqual(deliveries, [{ id: 'a1', roomOnly: true }]);
+  deliveries.length = 0;
+  broker.notify({ ...target, viewerId: 'second' });
+  broker.notify(target);
+  await new Promise(resolve => queueMicrotask(resolve));
+  assert.deepEqual(
+    deliveries.map(d => d.id),
+    ['a1', 'next'],
+  );
+});
+
+test('a viewer step publishes shared settlement and journal effects from the same commit', t => {
+  const scopes = [];
+  const coordinator = Sync.createRoomCoordinator({
+    authorize: Sync.policyAuthorize,
+    onChange: (_room, type, viewerId) => scopes.push([type, viewerId]),
+  });
+  t.after(() => coordinator.close());
+  const room = coordinator.add(Sync.createRoomState({ roomId: 'one', creatorId: 'host' }));
+  const viewerId = 'host-tab';
+  coordinator.runSync(room, { type: 'join', actor: { userId: 'host' }, viewerId });
+  const adjust = () => (room.viewers.get(viewerId).volume = 22);
+  scopes.length = 0;
+  coordinator.step(room, adjust, { viewerId });
+  coordinator.step(room, () => (room.viewers.get(viewerId).ready = true), { viewerId });
+  coordinator.step(room, () => (room.hosts = ['other-host']), { viewerId });
+  coordinator.step(
+    room,
+    () => {
+      room.initialGate = true;
+      room.readinessTimedOut = true;
+    },
+    { viewerId },
+  );
+  coordinator.step(room, () => coordinator.record(room, { kind: 'check.end', data: {} }), { viewerId });
+  assert.deepEqual(scopes, [
+    ['step', viewerId],
+    ['step', undefined],
+    ['step', undefined],
+    ['step', undefined],
+    ['step', undefined],
+  ]);
 });
 
 test('the room core is a pure reducer: joins, presence lapses, freezing and the automatic start are events', () => {

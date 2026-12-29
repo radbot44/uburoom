@@ -21,17 +21,20 @@ const Engine = require('../../shared/engine.mjs');
  */
 module.exports = {
   /**
-   * Publishes a finished command. A room-local command that left the room's video as it
-   * was reaches only that room's subscribers; anything else reaches the lobby too. A live
-   * room publishes through its mailbox, after everything the command did there.
+   * Publish only effects owned outside the mailbox. A command finishing
+   * does not itself change the room, its journal or its listing.
    * @param {string | undefined} roomId
    * @param {string | undefined} action
-   * @param {boolean} hadMedia
+   * @param {number} adminEpoch
    */
-  published(roomId, action, hadMedia) {
+  published(roomId, action, adminEpoch) {
+    if (this.hub.adminEpoch !== adminEpoch) {
+      this.identityChanged();
+      this.changed(undefined, { lobby: true });
+    }
+    if (!Engine.command(action)?.service) return;
     const room = roomId ? this.rooms.get(roomId) : undefined;
-    const roomOnly = Boolean(roomId && Engine.command(action)?.roomLocal && hadMedia === Boolean(room?.media));
-    const change = roomOnly ? { roomId, includeLobby: false } : { includeLobby: true };
+    const change = { includeLobby: true };
     if (!room || !this.coordinator.publish(room, change)) this.announce(room, change);
   },
   providerFailed(error, serverId = undefined) {

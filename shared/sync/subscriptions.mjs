@@ -15,6 +15,7 @@ const defaultSchedule = typeof nativeSetImmediate === 'function' ? fn => nativeS
  * @param {{
  *   publish:(client:any, context:{roomOnly:boolean, roomIds?:ReadonlySet<string>})=>void|Promise<void>,
  *   getRoomId?:(client:any)=>string|undefined,
+ *   getViewerId?:(client:any)=>string|undefined,
  *   getTenantId?:(client:any)=>string,
  *   onError?:(error:unknown, client:any)=>void,
  *   schedule?:(fn:()=>void)=>void
@@ -23,6 +24,7 @@ const defaultSchedule = typeof nativeSetImmediate === 'function' ? fn => nativeS
 export function createSubscriptionBroker({
   publish,
   getRoomId = client => client?.roomId,
+  getViewerId = client => client?.viewerId,
   getTenantId = client => client?.tenantId || 'default',
   onError = () => {},
   schedule = defaultSchedule,
@@ -31,6 +33,8 @@ export function createSubscriptionBroker({
   const dirtyTenants = new Set();
   /** @type {Map<string, Set<string>>} */
   const dirtyRoomsByTenant = new Map();
+  /** @type {Map<string, Map<string, Set<string>>>} */
+  const dirtyViewersByTenant = new Map();
   let flushQueued = false;
 
   function safePublish(client, context) {
@@ -48,12 +52,14 @@ export function createSubscriptionBroker({
     flushQueued = false;
     const globalAll = dirtyTenants.has('*');
     const tenantsSnapshot = new Set(dirtyTenants);
+    const viewersSnapshot = new Map(dirtyViewersByTenant);
     const roomsSnapshot = new Map();
     for (const [tenant, roomSet] of dirtyRoomsByTenant) {
       roomsSnapshot.set(tenant, new Set(roomSet));
     }
     dirtyTenants.clear();
     dirtyRoomsByTenant.clear();
+    dirtyViewersByTenant.clear();
 
     for (const client of clients) {
       const tenant = getTenantId(client);
@@ -63,10 +69,14 @@ export function createSubscriptionBroker({
         continue;
       }
       const dirtyRooms = roomsSnapshot.get(tenant);
-      if (!dirtyRooms || dirtyRooms.size === 0) continue;
       const subscribedRoom = getRoomId(client);
-      if (subscribedRoom && dirtyRooms.has(subscribedRoom)) {
+      if (!subscribedRoom) continue;
+      if (dirtyRooms?.has(subscribedRoom)) {
         safePublish(client, { roomOnly: true, roomIds: dirtyRooms });
+      } else {
+        const viewers = viewersSnapshot.get(tenant)?.get(subscribedRoom);
+        const id = viewers && getViewerId(client);
+        if (id && viewers?.has(id)) safePublish(client, { roomOnly: true });
       }
     }
   }
@@ -82,7 +92,8 @@ export function createSubscriptionBroker({
    * - `notify()` (no arguments) or `notify({ tenantId: '*' })`: wakes all tenants.
    * - `notify({ tenantId, includeLobby: true })`: wakes all clients in `tenantId` (defaults to `'default'` when `scope` is provided without `tenantId`).
    * - `notify({ tenantId, roomId, includeLobby: false })`: wakes ONLY clients subscribed to `(tenantId, roomId)`.
-   * @param {{roomId?:string, tenantId?:string, includeLobby?:boolean}} [scope]
+   * - Add `viewerId` to a room notification to wake only that viewer in the room.
+   * @param {{roomId?:string, viewerId?:string, tenantId?:string, includeLobby?:boolean}} [scope]
    */
   function notify(scope) {
     if (scope === undefined) {
@@ -94,6 +105,15 @@ export function createSubscriptionBroker({
     if (typeof tenant !== 'string' || !tenant) return;
     if (scope.includeLobby !== false || typeof scope.roomId !== 'string' || !scope.roomId) {
       dirtyTenants.add(tenant);
+      ensureScheduled();
+      return;
+    }
+    if (scope.viewerId) {
+      let rooms = dirtyViewersByTenant.get(tenant);
+      if (!rooms) dirtyViewersByTenant.set(tenant, (rooms = new Map()));
+      let viewers = rooms.get(scope.roomId);
+      if (!viewers) rooms.set(scope.roomId, (viewers = new Set()));
+      viewers.add(scope.viewerId);
       ensureScheduled();
       return;
     }

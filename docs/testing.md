@@ -4,6 +4,12 @@
 
 ---
 
+### Guest installation, room entry and state publication, December 29, 2026
+
+**B, isolated Windows browsers.** Chrome and Firefox each applied 49 volume commands per build during playback with fresh, concurrent, returning and updating guests. Both installed all 199 offline entries, replaced the cache on a build change and opened the saved catalog with the server stopped. With Plex discovery held for three seconds, an authenticated link to a room playing a local film presented a picture in under one second in both browsers. The catalog populated later without moving focus.
+
+The socket tests cover a personal update, a shared pause settling in the same step, resynchronization and the different audiences for queue and lineup changes. These checks used synthetic accounts and loopback providers. They do not measure production latency or device output.
+
 ### Player input, room controls and source editing, December 29, 2026
 
 **B, isolated Windows browsers.** Chrome and Firefox used disposable accounts, local media and temporary source configurations. The room UI runner covers keyboard shortcuts after Theater and settings, CC with a personal SRT across a refresh, Mute immediately after slider input, search focus at 1100 px, nested Escape, viewer action identity and saved source order. Its repeated-video check reads the server’s playback position because the prior item’s published snapshot can lag behind Next.

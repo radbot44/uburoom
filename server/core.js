@@ -290,8 +290,8 @@ class Hub {
     return canWatch(this.access, ticket.actor.userId, ticket.actor);
   }
   /**
-   * Runs one command. When it is done, whatever it answered, the subscribers of its
-   * room (or the lobby) are told through `onCommand`, which the room registry supplies.
+   * Runs one command. The room publishes committed steps. The registry also
+   * checks for changes outside the mailbox, including during admission.
    */
   async dispatch(actor, input, origin = undefined) {
     const done = this.onCommand(input?.roomId);

@@ -82,19 +82,20 @@ class Watch extends WatchParts {
       onEffect: (room, effect, removed) => this.roomEffect(room, effect, removed),
       onPublish: (room, change) => this.announce(room, change),
       // A room event reaches the lobby too when it changed what the lobby lists.
-      onChange: room => {
+      onChange: (room, _event, viewerId) => {
         // An occurrence whose accepted start has passed is revealed before anyone reads the change.
         const revealed = this.roomState.mystery.observe(room);
         const stamp = this.lobbyStamp(room),
           lobby = revealed || stamp !== this.lobbyStamps.get(room);
         this.lobbyStamps.set(room, stamp);
+        if (viewerId && !lobby) return this.viewerChanged(room, viewerId);
         this.changed(room, { lobby });
       },
       onError: error =>
         this.hub.logger.warn('Room', 'Room effect failed: ' + (error instanceof Error ? error.message : String(error))),
     });
     this.rooms = this.coordinator.rooms;
-    /** @type {((room: any, change: {roomId?: string, includeLobby: boolean}) => void) | undefined} Set by the socket layer when it starts. */
+    /** @type {((room: any, change: {roomId?: string, viewerId?: string, includeLobby: boolean}) => void) | undefined} Set by the socket layer when it starts. */
     this.onPublish = undefined;
     /** @type {WeakMap<Room, number>} Each room's shared-lane version (roomVersion). */
     this.roomVersions = new WeakMap();
@@ -442,11 +443,12 @@ class Watch extends WatchParts {
  */
 function roomPorts(rooms) {
   return {
-    // A finished command is published through its room's mailbox, after everything it did there.
+    // Room steps and queue writes publish their own effects. Admission can
+    // independently revoke Admin mode, even when the command is refused.
     onCommand: roomId => {
       const watch = rooms();
-      const hadMedia = Boolean(roomId && watch.rooms.get(roomId)?.media);
-      return action => watch.published(roomId, action, hadMedia);
+      const adminEpoch = watch.hub.adminEpoch;
+      return action => watch.published(roomId, action, adminEpoch);
     },
     publicationExecute: (id, actor, ticket, args) => {
       const watch = rooms();

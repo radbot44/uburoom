@@ -255,6 +255,8 @@ module.exports = {
             return true;
           },
           false,
+          undefined,
+          actor.watchViewerId,
         );
         if (!applied) return expired();
       }

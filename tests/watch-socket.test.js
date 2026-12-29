@@ -766,6 +766,19 @@ test(
       assert.deepEqual(pushes(tab.client), [], 'an idle room pushes nothing');
     }
     assert.equal(f.app.watch.rooms.get(roomId).viewers.size, 10, 'everyone stayed in the room');
+    const watch = f.app.watch,
+      room = watch.rooms.get(roomId);
+    const version = watch.roomVersion(room);
+    assert.equal((await command({ action: 'media.volume.set', args: { percent: 23 } })).value.status, 'applied');
+    assert.equal(watch.roomVersion(room), version, 'personal volume does not advance the shared version');
+    assert.deepEqual(
+      pushes(host.client).map(event => event.type),
+      ['viewer'],
+      'the viewer lane precedes its ack',
+    );
+    assert.equal(pushes(host.client)[0].state.volume, 23);
+    for (const tab of tabs.slice(1)) assert.deepEqual(pushes(tab.client), []);
+    host.client.events.length = 0;
     // One change: every tab in the room gets the room lane once; nobody is sent the lobby or their own lane.
     assert.equal((await command({ action: 'media.pause' })).value.status, 'applied');
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -776,6 +789,33 @@ test(
         'a pause is one room message per tab',
       );
     assert.deepEqual(pushes(bystander), [], 'a connection outside the room hears nothing of its playback');
+    // A scheduled pause can fall due inside admission for the next personal
+    // edit. Its room update must survive even without an additional journal entry.
+    for (const tab of tabs) tab.client.events.length = 0;
+    room.state.paused = false;
+    room.pauseAt = watch.clock.now() - 1;
+    assert.equal((await command({ action: 'media.mute' })).value.status, 'applied');
+    assert.equal(room.pauseAt, undefined);
+    assert.deepEqual(
+      pushes(host.client).map(event => event.type),
+      ['room', 'viewer'],
+    );
+    assert.equal(pushes(host.client)[0].state.state.paused, true);
+    const guest = tabs[1].client;
+    for (let n = 0; !pushes(guest).length && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(
+      pushes(guest).map(event => event.type),
+      ['room'],
+    );
+    host.client.events.length = 0;
+    assert.equal((await host.client.send({ type: 'resync' })).type, 'ack');
+    assert.deepEqual(
+      pushes(host.client)
+        .filter(e => e.type !== 'lobby')
+        .map(e => e.type),
+      ['room', 'viewer'],
+    );
+    assert.equal(pushes(host.client).find(e => e.type === 'viewer').state.muted, true);
   },
 );
 
@@ -1493,6 +1533,14 @@ test(
       message => message.type === 'staged' && message.view?.lineup.items.length === 0,
     );
     assert.ok(pushed, 'the waiting tab hears about the staged change');
+    assert.ok(
+      await until(
+        browsing,
+        message =>
+          message.type === 'lobby' && message.events?.events.some(event => event.roomId === roomId && !event.lineup),
+      ),
+      'removing the last scheduled title also updates the lobby',
+    );
     assert.equal(browsing.events.filter(message => message.type === 'staged').length, 0, 'other tabs hear nothing');
     assert.equal((await host.call('/api/watch/rooms/' + roomId + '/reopen', {})).status, 200);
     assert.ok(
@@ -1502,6 +1550,47 @@ test(
     for (const client of [host, waiting, browsing]) client.ws.close();
   },
 );
+
+test('a pending queue move updates the live room and journal without republishing an unchanged lobby', tls, async t => {
+  const f = await fixture(t),
+    host = await f.connect(await f.login('host'));
+  t.after(() => host.ws.terminate());
+  const watch = f.app.watch,
+    roomId = (await host.call('/api/watch/rooms', {})).value.id;
+  const root = '/api/watch/rooms/' + roomId,
+    viewerId = randomUUID();
+  const { epoch } = (await host.call(root + '?viewer=' + viewerId)).value;
+  const loaded = await host.call(root + '/command', {
+    epoch,
+    viewerId,
+    expiresAt: watch.clock.now() + 2500,
+    command: { action: 'media.load', args: { mediaId: 'demo', quality: 'direct' } },
+  });
+  assert.equal(loaded.value.status, 'applied');
+  for (let index = 0; index < 2; index++) {
+    const added = await host.call(root + '/queue', {
+      action: 'add',
+      item: { mediaId: 'demo', type: 'movie', title: 'Demo', duration: 60 },
+    });
+    assert.equal(added.status, 200);
+  }
+  const page = (await host.call(root + '/queue')).value;
+  const publish = t.mock.method(watch, 'onPublish');
+  host.events.length = 0;
+  const moved = await host.call(root + '/queue', {
+    action: 'move',
+    entryId: page.items[1].id,
+    targetRank: 0,
+    expectedRevision: page.queueRevision,
+  });
+  assert.equal(moved.status, 200);
+  assert.ok(host.events.some(e => e.type === 'room' && e.state.queueSummary.next.id === page.items[1].id));
+  assert.ok(host.events.some(e => e.type === 'journal' && e.entries.some(entry => entry.kind === 'queue.move')));
+  assert.equal(
+    publish.mock.calls.some(call => call.arguments[1].includeLobby),
+    false,
+  );
+});
 
 test('direct signals reach only the other peer and contribution changes stay in the room', tls, async t => {
   const f = await fixture(t);

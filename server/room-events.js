@@ -325,11 +325,14 @@ class RoomEvents {
   // and an open room's queue is whatever it is playing now, not this night's lineup.
   lineupView(event, record, actor) {
     if (this.open(record.id)) return {};
-    const current = this.queue.current(record.id),
-      page = this.queue.list(record.id, { limit: LINEUP_TITLES }),
+    return this.lineup(record.id, this.watch.roomState.mystery.hides(record, actor, event));
+  }
+  lineup(id, hidden) {
+    const current = this.queue.current(id),
+      page = this.queue.list(id, { limit: LINEUP_TITLES }),
       total = page.total + (current ? 1 : 0);
     if (!total) return {};
-    if (this.watch.roomState.mystery.hides(record, actor, event)) return { lineup: { total } };
+    if (hidden) return { lineup: { total } };
     const titles = [...(current ? [current] : []), ...page.items]
       .slice(0, LINEUP_TITLES)
       .map(item => item.grandparentTitle || item.title)
@@ -341,7 +344,10 @@ class RoomEvents {
   artView(event, record, actor) {
     if (this.covers.get(event.id)) return {};
     if (this.watch.roomState.mystery.hides(record, actor, event)) return { art: 'mystery' };
-    const first = this.queue.current(record.id) || this.queue.list(record.id, { limit: 1 }).items[0];
+    return this.lineupArt(record.id);
+  }
+  lineupArt(id) {
+    const first = this.queue.current(id) || this.queue.list(id, { limit: 1 }).items[0];
     if (
       !first?.mediaId ||
       first.mediaId === 'demo' ||
@@ -349,6 +355,21 @@ class RoomEvents {
     )
       return {};
     return { art: { item: first.mediaId, type: first.type || 'movie', server: first.serverId } };
+  }
+  // Queue edits can affect a closed room's saved title, a scheduled
+  // lineup, or the first item's artwork even in an open room. Compare
+  // these facts locally. Each recipient still gets a fresh, filtered view.
+  queueLobbyStamp(id) {
+    const nights = this.forRoom(id);
+    const state = this.watch.roomState;
+    const saved = !this.watch.rooms.has(id) && (state.isDefault(id) || state.recoveries.has(id));
+    if (!nights.length && !saved) return;
+    return JSON.stringify([
+      saved && this.room(id)?.bookmark?.title,
+      saved && state.mystery.currentUnrevealed(id),
+      nights.length > 0 && !this.open(id) && this.lineup(id, false),
+      nights.some(event => !this.covers.get(event.id)) && this.lineupArt(id),
+    ]);
   }
   selected(roomId, eventKey, now = Date.now()) {
     const nights = this.forRoom(roomId, now).filter(event => ['scheduled', 'active'].includes(event.state));

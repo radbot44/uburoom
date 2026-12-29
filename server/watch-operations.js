@@ -246,9 +246,11 @@ function watchOperations({
       ? viewer
       : undefined;
   };
+  // The command has already published its room, lounge and any listing
+  // changes. This flag stays inside the server, outside the wire value.
   const dispatched = applied =>
     applied.status === 'applied'
-      ? result(200, applied)
+      ? { ...result(200, applied), published: true }
       : result(applied.httpStatus || { forbidden: 403, unavailable: 409, unsupported: 400 }[applied.status] || 400, {
           error: applied.message,
         });

@@ -244,7 +244,7 @@ module.exports = {
       controller: new AbortController(),
     };
     queueProbes.set(viewer, probe);
-    if (!sameScope && previous?.missing.length) this.changed(room);
+    if (!sameScope && previous?.missing.length) this.viewerChanged(room, viewer.viewerId);
     if (!entries.length) {
       probe.running = false;
       probe.retryAt = this.clock.now() + 15000;
@@ -297,7 +297,7 @@ module.exports = {
           }));
         if (JSON.stringify(missing) === JSON.stringify(probe.missing)) return;
         probe.missing = missing;
-        this.changed(room);
+        this.viewerChanged(room, viewer.viewerId);
       });
     });
   },

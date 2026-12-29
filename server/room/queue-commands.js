@@ -198,9 +198,9 @@ module.exports = {
         throw Object.assign(new Error('Room access changed; retry manually'), { status: 403 });
       permitted();
     };
-    // A live room republishes its view; a closed room's lounge hears through its write call.
+    // A closed room's suggestions are visible only in its lounge.
     const touched = async () => {
-      if (!room) return;
+      if (!room) return this.stagedChanged(id);
       await this.inRoom(
         room,
         () => {
@@ -350,6 +350,7 @@ module.exports = {
           }
         : undefined;
     try {
+      const previousListing = this.events.queueLobbyStamp(id);
       let value;
       if (action === 'queue.remove' && (args.advance || queue.current(id)?.id === args.entryId)) {
         if (args.role && args.role !== 'current')
@@ -655,6 +656,8 @@ module.exports = {
         });
       }
       // Back in the mailbox: the live room adopts the queue as written.
+      if (!room) this.stagedChanged(id);
+      if (previousListing !== this.events.queueLobbyStamp(id)) this.changed(undefined, { lobby: true });
       const countdown =
         room &&
         (await this.inRoom(
@@ -690,7 +693,6 @@ module.exports = {
           () => {
             void this.refreshEndingMeta(room);
             room.revision++;
-            this.changed(room);
             // The queue changed: check its availability and everyone's stream again.
             if (activeRoom) this.prepareStreams(room);
           },

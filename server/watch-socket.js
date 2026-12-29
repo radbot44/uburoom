@@ -78,6 +78,7 @@ function watchSockets({
     publish: (client, scope) => publish(client, scope),
     // A tab waiting in a closed room's lounge hears about that room until it joins one.
     getRoomId: client => client.room?.roomId || client.staged?.roomId,
+    getViewerId: client => client.room?.viewerId,
   });
   const clients = broker.clients;
   // Downloads share this budget (server/connection-capacity.js).
@@ -578,7 +579,7 @@ function watchSockets({
         const peerUpdate =
           isSignal(message) || (message.op === 'room.direct' && message.args?.action === 'file.contribute');
         // A management change can alter what the lobby lists and what the room's tabs see.
-        if (CALLS[message.op].write && !peerUpdate) {
+        if (CALLS[message.op].write && !peerUpdate && !result.published) {
           watch.changed(watch.rooms.get(message.roomId), { lobby: true });
           if (message.roomId) watch.stagedChanged(message.roomId);
         }

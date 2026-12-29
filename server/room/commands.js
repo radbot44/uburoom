@@ -32,9 +32,10 @@ module.exports = {
    * @param {(room: Room) => any} step
    * @param {any} [gone]
    * @param {{actor?: any, action?: string, how?: string, reason?: string, mediaEndReason?: string}} [cause]
+   * @param {string} [viewerId] When only this viewer's settings are being edited.
    * @returns {Promise<any>}
    */
-  async inRoom(room, step, gone = expired(), cause = undefined) {
+  async inRoom(room, step, gone = expired(), cause = undefined, viewerId = undefined) {
     // A Play can commit on admission or after the provider check. In either
     // case authorization still runs as the elected viewer.
     if (cause?.action === 'media.play' && cause.actor?.watchHostResume) cause = { ...cause, reason: 'handoff' };
@@ -45,7 +46,7 @@ module.exports = {
         ran = true;
         return step(live);
       },
-      cause ? { cause } : undefined,
+      { cause, viewerId },
     );
     if (!ran) return gone;
     if (result.error) throw result.error;
@@ -69,10 +70,13 @@ module.exports = {
     if (declared.service === 'publish' || declared.service === 'unpublish')
       return this.publications.command(room, command.action, actor, ticket);
     if (command.action === 'room.kick') return this.kick(room, command.args.userId, actor, ticket);
-    const admitted = await this.inRoom(room, () => this.admit(room, command, declared, actor, ticket), expired(), {
-      actor,
-      action: command.action,
-    });
+    const admitted = await this.inRoom(
+      room,
+      () => this.admit(room, command, declared, actor, ticket),
+      expired(),
+      { actor, action: command.action },
+      declared.scope === 'personal' ? actor.watchViewerId : undefined,
+    );
     return typeof admitted === 'function' ? admitted() : admitted;
   },
   async kick(room, userId, actor, ticket) {

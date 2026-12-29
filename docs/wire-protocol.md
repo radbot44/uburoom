@@ -84,6 +84,8 @@ Two messages have no answer of their own: `clock` (the server replies with a `cl
 
 The server sends state without being asked, and only when it changed.
 
+A successful command can produce a viewer update without a room update. For example, a volume adjustment normally reaches only its tab. If the same step settles a scheduled pause, everyone also receives the room update. Clients should use the acknowledgement to identify command completion and retain the most recent compatible state from each lane.
+
 | Message | Carries | Sent when |
 | --- | --- | --- |
 | `room` | `roomId`, `viewerId`, `version`, `state`: the room as this tab may see it (timeline, media, queue summary, participants, permissions, live `activities`) | The room changed |

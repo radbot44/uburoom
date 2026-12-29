@@ -241,6 +241,10 @@ module.exports = {
     this.announce(room, room && !lobby ? { roomId: room.roomId, includeLobby: false } : { includeLobby: true });
     if (room) this.publications?.notify(room.roomId);
   },
+  // Only this tab needs to recheck its viewer stamp. Do not invalidate the shared version.
+  viewerChanged(room, viewerId) {
+    this.onPublish?.(room, { roomId: room.roomId, viewerId, includeLobby: false });
+  },
   // A closed room's lineup, nights or settings changed: wake only the tabs waiting in its lounge.
   stagedChanged(roomId) {
     this.onPublish?.(undefined, { roomId, includeLobby: false });
@@ -253,18 +257,23 @@ module.exports = {
     }
     this.onPublish?.(room, change);
   },
-  /** Identifies what the lobby lists for a room: its name, video, visibility, host and who is in it. */
+  /** Include the source and title identity used for access and art, even when two titles share a name. */
   lobbyStamp(room) {
-    return [
+    return JSON.stringify([
       room.name,
       room.slug,
       room.visibility,
+      room.saved?.maxMembers,
+      room.hostId,
       room.hostName,
+      room.media?.roomServerId,
+      room.media?.id,
+      room.media?.type,
       room.media?.title,
       !!room.frozen,
       !!room.closed,
-      [...new Set([...room.viewers.values()].map(viewer => viewer.userId + ':' + viewer.name))].join(','),
-    ].join('|');
+      [...new Map([...room.viewers.values()].map(viewer => [viewer.userId, viewer.name]))],
+    ]);
   },
   /**
    * Identifies the state of one tab's own lane (its stream, tracks and settings). The

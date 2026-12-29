@@ -1347,6 +1347,27 @@ const visibleStamp = room =>
     room.disconnectedViewers.size,
     activitiesStamp(room.activities),
   ].join('|');
+// A viewer step can run shared admission logic. Compare the core and host's
+// room fields (media and roles are replaced, never edited) plus the mutable
+// roster, gate and activity facts. No viewer projection or policy lookup.
+function sharedStepFacts(room, keys) {
+  const facts = keys.room.map(key => room[key]);
+  facts.push(visibleStamp(room), room.initialViewers.size);
+  for (const [id, viewer] of room.viewers) {
+    facts.push(
+      id,
+      viewer,
+      viewer.actor,
+      viewer.connected,
+      viewer.ready,
+      viewer.version,
+      viewer.readinessBlocker,
+      viewer.readinessBypassedVersion,
+      room.initialViewers.has(id),
+    );
+  }
+  return facts;
+}
 // The mailbox entry for a host step (see `step` below); never a reducer event.
 const STEP = Symbol('step');
 // The mailbox entry for a publication (see `publish` below).
@@ -1603,7 +1624,7 @@ function observeJournalCommit(journal, before, room, at, cause, event, extension
  *   onPersist?: (state: any, meta: {event: string, reason: string, revision: number}) => Promise<void>,
  *   onEffect?: (room: any, effect: {type: string} & Record<string, any>, removed: Map<string, any>) => void,
  *   onPublish?: (room: any, change: any) => void,
- *   onChange?: (room: any, event: string) => void,
+ *   onChange?: (room: any, event: string, viewerId?: string) => void,
  *   onError?: (error: unknown) => void,
  *   hold?: (room: any) => boolean,
  *   checkpointMs?: number,
@@ -1690,9 +1711,9 @@ export function createRoomCoordinator(options) {
   }
   // Tells the host that an event changed what the room's subscribers see. Presence
   // (`touch`) never does; a timer does only when its review moved something.
-  function changed(room, type) {
+  function changed(room, type, viewerId = undefined) {
     try {
-      options.onChange?.(room, type);
+      options.onChange?.(room, type, viewerId);
     } catch (error) {
       report(error);
     }
@@ -1757,18 +1778,27 @@ export function createRoomCoordinator(options) {
     if (event.type === STEP) {
       const eventNow = now();
       const before = captureJournalFacts(room, eventNow, extensions);
+      // A step targeting one viewer can still settle a scheduled pause, expose
+      // a readiness blocker or append to the journal. Decide after it commits.
+      const journal = journalFor(room);
+      const head = journal.head;
+      const facts = event.viewerId && sharedStepFacts(room, keys);
       const prevActive = activeRoom;
       activeRoom = room;
       let value;
       try {
         value = event.step(room);
         if (typeof value?.then === 'function') throw new TypeError('A room step must not wait');
-        observeJournalCommit(journalFor(room), before, room, now(), event.cause, undefined, extensions);
+        observeJournalCommit(journal, before, room, now(), event.cause, undefined, extensions);
       } finally {
         activeRoom = prevActive;
       }
       arm(room);
-      if (!event.quiet) changed(room, 'step');
+      if (!event.quiet) {
+        const after = facts && head === journal.head && sharedStepFacts(room, keys);
+        const personal = after && facts.length === after.length && facts.every((v, i) => Object.is(v, after[i]));
+        changed(room, 'step', personal ? event.viewerId : undefined);
+      }
       return { value, effects: [] };
     }
     const action = event.type === 'command' ? event.command?.action : EVENT_ACTIONS[event.type];
@@ -1913,12 +1943,18 @@ export function createRoomCoordinator(options) {
      * free, otherwise a promise of it.
      * @param {any} idOrRoom
      * @param {(room: any) => any} step
-     * @param {{cause?: {actor?: any, action?: string, how?: string, reason?: string, mediaEndReason?: string}, quiet?: boolean}} [options]
+     * @param {{cause?: {actor?: any, action?: string, how?: string, reason?: string, mediaEndReason?: string}, viewerId?: string, quiet?: boolean}} [options]
      */
     step(idOrRoom, step, options = undefined) {
       const room = resolveRoom(idOrRoom);
       if (!room || rooms.get(room.roomId) !== room) return refused('Room unavailable');
-      const entry = submit(room, { type: STEP, step, cause: options?.cause, quiet: !!options?.quiet });
+      const entry = submit(room, {
+        type: STEP,
+        step,
+        cause: options?.cause,
+        viewerId: options?.viewerId,
+        quiet: !!options?.quiet,
+      });
       return entry.done ? entry.result : entry.promise;
     },
     /** Returns the room's bounded journal, or undefined if the room is not registered. */
