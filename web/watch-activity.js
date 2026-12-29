@@ -18,7 +18,7 @@ const FILTERS = Object.freeze([
 
 function categoryForKind(kind) {
   if (!kind) return 'room';
-  if (kind.startsWith('playback.') || kind.startsWith('media.')) return 'playback';
+  if (kind.startsWith('playback.') || kind.startsWith('media.') || kind.startsWith('autoplay.')) return 'playback';
   if (kind.startsWith('people.')) return 'people';
   if (kind.startsWith('queue.') || kind.startsWith('suggestion.')) return 'queue';
   if (
@@ -95,12 +95,16 @@ export function formatJournalEntry(entry) {
     }
     case 'media.start': {
       if (data.how === 'autoplay') return `Now playing: ${mediaTitle} (autoplay)`;
-      if (data.how === 'next') return `${actor} skipped to ${mediaTitle}`;
+      if (data.how === 'next') return `Now playing: ${mediaTitle}`;
       if (data.how === 'previous') return `${actor} went back to ${mediaTitle}`;
       return entry.actor ? `${actor} started ${mediaTitle}` : `Now playing: ${mediaTitle}`;
     }
     case 'media.end':
+      if (data.reason === 'skipped') return entry.actor ? `${actor} skipped ${mediaTitle}` : `Skipped ${mediaTitle}`;
+      if (data.reason === 'removed') return `${actor} removed ${mediaTitle}`;
       return data.reason === 'completed' ? `Finished ${mediaTitle}` : `Ended ${mediaTitle}`;
+    case 'autoplay.cancel':
+      return `${actor} canceled the Auto-play countdown`;
     case 'people.join':
       return `${formatPeopleList(data.people || (entry.actor ? [entry.actor] : []))} joined`;
     case 'people.leave':

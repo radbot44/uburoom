@@ -21,7 +21,11 @@ const { uploadBlocked } = require('../room-queue');
  * Methods of Watch (server/watch.js), which composes these modules onto its prototype.
  */
 module.exports = {
-  cancelAutoplay(room) {
+  cancelAutoplay(room, actor = undefined) {
+    if (actor && (room.autoplayCountdown || room.uploadWaitIntent !== undefined)) {
+      room.autoplayCancelledBy = actor.name || 'A viewer';
+      this.record(room, { kind: 'autoplay.cancel', actor });
+    }
     this.dropPreload(room);
     clearTimeout(room.autoplayTimer);
     room.autoplayTimer = undefined;
@@ -34,7 +38,8 @@ module.exports = {
     room.playbackIntent = (room.playbackIntent || 0) + 1;
   },
   async observeEnd(room, viewer, data, observed) {
-    if (!observePlaybackEnd(room, viewer, data, observed, this.clock.now())) return;
+    const atEnd = data.bufferedToEnd === true && !!room.media && this.position(room) >= room.media.duration;
+    if (!observePlaybackEnd(room, viewer, data, observed, this.clock.now(), atEnd)) return;
     await this.finishQueueMedia(room, data);
   },
   async refreshEndingMeta(room) {
@@ -240,6 +245,7 @@ module.exports = {
       queueRevision: latest.queueRevision,
       viewerId,
     };
+    room.autoplayCancelledBy = undefined;
     room.autoplayCountdown = countdown;
     room.autoplayError = undefined;
     room.revision++;
@@ -283,6 +289,7 @@ module.exports = {
       room,
       () => this.startMediaWork(room, work => this.finishQueueMediaOwned(room, data, work), { kind: 'transition' }),
       undefined,
+      { reason: 'ending' },
     );
     return work?.promise;
   },
@@ -382,6 +389,7 @@ module.exports = {
   unloadQueueMedia(room) {
     const old = room.media;
     room.media = undefined;
+    room.mediaEntryId = undefined;
     room.mediaVersion = randomUUID();
     room.readinessVersion = undefined;
     room.position = 0;
@@ -447,6 +455,7 @@ module.exports = {
       clearPlaybackEnd(room);
       this.unloadQueueMedia(room);
     } else if (prepared) {
+      room.autoplayCancelledBy = undefined;
       let startPosition =
         Number.isFinite(Number(args.position)) && Number(args.position) > 0
           ? Math.min(Number(args.position), prepared.duration)
@@ -471,7 +480,11 @@ module.exports = {
         !prepared.ingest?.live
       )
         this.mediaChecks.start(prepared);
-      room.position = record ? queue.current(id).position : startPosition;
+      // Pin the occurrence to this generation. During a transition the durable queue
+      // already points at the new title when the outgoing journal snapshot is taken.
+      const current = record ? queue.current(id) : null;
+      room.mediaEntryId = current?.id;
+      room.position = current ? current.position : startPosition;
       if (room.position > playable) room.position = 0;
       room.changedAt = this.clock.now();
       if (room.recovery) this.roomState.finishRecovery(room);
@@ -749,6 +762,7 @@ module.exports = {
           return true;
         },
         false,
+        countdown ? { how: 'autoplay' } : { actor, action, ...(removing ? { mediaEndReason: 'removed' } : {}) },
       );
       if (!committed) return expired();
       // New media (or a restart of the current one): prepare everyone's stream now.

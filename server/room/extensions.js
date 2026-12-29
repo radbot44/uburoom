@@ -74,12 +74,12 @@ module.exports = {
       roomKeys: ROOM_KEYS,
       viewerKeys: PERSONAL_KEYS,
       displayName: actor => Engine.senderName(actor.name),
-      describeMedia: media =>
+      describeMedia: (media, room) =>
         media
           ? {
               title: media.title || 'Untitled',
               subtitle: media.subtitle || '',
-              ...(media.entryId || media.id ? { entryId: media.entryId || media.id } : {}),
+              ...(room.mediaEntryId ? { entryId: room.mediaEntryId } : {}),
             }
           : null,
       // Only personal playback settings survive a short reconnect; streams and observations never do.

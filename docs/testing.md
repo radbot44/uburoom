@@ -4,7 +4,17 @@
 
 ---
 
-### Shared rooms and simultaneous actions, December 28, 2026
+### Shared-room fixes and fresh browser retest, December 28, 2026
+
+**B, isolated Windows browsers.** On the working tree based on `ee29272`, Firefox stalled twice in six solo replays of a 47-second clip before the ending fix. Six patched rooms finished or advanced, including three recoveries from stationary final frames. The guard requires continuous playback evidence and the server timeline at the end. The failed playback-rate experiment was discarded. The samples do not establish a production failure rate.
+
+Twelve new sessions in four groups of three shared a room with a host. Two automatic transitions succeeded despite a pause, network interruption and reload. A phone volume drag cast no vote during two simultaneous queue moves. The losing editor could retry without reloading. A private Mystery preview followed the current film without revealing future titles. Both Play buttons disabled after host departure. Follow-up checks covered keyboard focus after reorder, timed Undo during a poll, captions, the disconnected queue, settings presence and stale sync readings.
+
+`npm run check` passed with 1,067 tests after fixing five observation failures on missing duration. `npm run smoke` passed in Chrome and Firefox. An intervening run alongside the full suite timed out on exact Plex edition selection and drawer closure. Both runners passed on the unchanged repeat with the other test rooms closed (130 seconds total).
+
+**Open B** includes pointer movement after a competing reorder, readiness discovery while a poll is open, offline action clarity and suggestions that survive a reveal. Physical phone fullscreen and rotation, audible playback, live integrations and human acceptance remain open.
+
+### Shared rooms and simultaneous actions, December 28, 2026 (before fixes)
 
 **B, isolated Windows browsers.** Twelve independent agent sessions joined four shared rooms in groups of three alongside a host. Chrome, Firefox and emulated touch profiles covered competing playback and queue changes, role changes, private admission and invite rotation, host departure, readiness, recovery and natural endings. A poll arriving during a phone volume drag recorded no vote. Queue order converged after simultaneous remove, skip, play and pause actions. A guest's queue Play button remained enabled without a host, but the command was denied.
 

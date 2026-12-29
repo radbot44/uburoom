@@ -30,7 +30,7 @@ function fixture() {
     media: { kind: 'demo' },
   };
   room.viewers.set('tab', viewer);
-  function send(position, state = 'playing', extra = {}, delay = 1000) {
+  function send(position, state = 'playing', extra = {}, delay = 1000, atEnd = false) {
     now += delay;
     sequence++;
     const data = {
@@ -49,7 +49,7 @@ function fixture() {
       ...extra,
     };
     const result = tracking.observe(room, viewer, 'tab', data);
-    return observePlaybackEnd(room, viewer, data, result, now);
+    return observePlaybackEnd(room, viewer, data, result, now, atEnd);
   }
   const tail = () => {
     send(96);
@@ -69,6 +69,49 @@ test('natural ending requires recent sequential decoded playback; clamped room c
     assert.equal(f.send(100, 'ended'), false, 'the same ending cannot be consumed twice');
   } finally {
     f.registry.close();
+  }
+});
+
+test('a fully buffered native tail can finish only after verified playback and a stationary sample at room EOF', () => {
+  const tail = { bufferedToEnd: true, frames: 140 };
+  for (const partial of [false, true]) {
+    const f = fixture();
+    try {
+      f.tail();
+      const seconds = partial ? 99.6 : 99.9;
+      assert.equal(f.send(seconds, 'playing', tail, 1000, true), false);
+      const before = f.viewer.tracking.record.watchedSeconds;
+      assert.equal(f.send(seconds, 'playing', tail, 1000, true), true);
+      assert.equal(f.viewer.tracking.record.watchedSeconds, before);
+      assert.equal(f.send(seconds, 'playing', tail, 1000, true), false);
+    } finally {
+      f.registry.close();
+    }
+  }
+  for (const [first, last, delay, atEnd] of [
+    [{ frames: 140 }, tail, 1000, true],
+    [tail, { frames: 140 }, 1000, true],
+    [tail, tail, 1000, false],
+    [tail, tail, 100, true],
+    [tail, tail, 3000, true],
+    [tail, { ...tail, discontinuity: 1 }, 1000, true],
+    [tail, { ...tail, frames: 141 }, 1000, true],
+  ]) {
+    const f = fixture();
+    try {
+      f.tail();
+      f.send(99.9, 'playing', first);
+      assert.equal(f.send(99.9, 'playing', last, delay, atEnd), false);
+    } finally {
+      f.registry.close();
+    }
+  }
+  const joined = fixture();
+  try {
+    joined.send(99.9, 'playing', tail);
+    assert.equal(joined.send(99.9, 'playing', tail, 1000, true), false, 'a late join has no playback evidence');
+  } finally {
+    joined.registry.close();
   }
 });
 

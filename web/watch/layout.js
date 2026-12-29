@@ -54,6 +54,11 @@ export function mount(host, deps) {
       mobileSection = store.room.state && !store.room.state.durable ? 'media' : 'room';
     if (mobileSection === 'queue' && store.room.state && !store.room.state.durable) mobileSection = 'media';
     sectionTabs.hidden = !tabbed;
+    // A guest's library is scoped to the live room, never the waiting area.
+    const waitingGuest = !!store.identity.me?.guestRoomId && !store.room.state;
+    $('section-tab-media').hidden = waitingGuest;
+    if (waitingGuest && (!mobileSection || mobileSection === 'media'))
+      mobileSection = store.lobby.lounge ? 'queue' : 'room';
     const nights = !$('nights-panel').hidden;
     for (const [key, , id] of sections) {
       const panel = $(key === 'room' && nights ? 'nights-panel' : id),
@@ -139,10 +144,19 @@ export function mount(host, deps) {
   // not switch layouts under the video. One value in the store, mirrored to body[data-layout] for the CSS.
   const phoneLayout = matchMedia(PHONE_LAYOUT);
   const singleColumnLayout = matchMedia(SINGLE_COLUMN_LAYOUT);
+  function placePrompts() {
+    const inline = store.player.layout === 'phone' && !store.player.immersive && !document.fullscreenElement;
+    const parent = $(inline ? 'viewing-section' : 'stage');
+    for (const id of ['poll-card', 'human-check-prompt', 'break-card']) {
+      const card = $(id);
+      if (card.parentElement !== parent) parent.append(card);
+    }
+  }
   function updateMobilePlayer() {
     const mobile = phoneLayout.matches || (!!document.fullscreenElement && store.player.layout === 'phone');
     store.player.layout = mobile ? 'phone' : 'wide';
     document.body.dataset.layout = store.player.layout;
+    placePrompts();
     if (mobile && store.player.theater && !store.player.immersive && !document.fullscreenElement)
       setTheater(false, false);
     updateSectionTabs();
@@ -164,6 +178,7 @@ export function mount(host, deps) {
     store.player.immersive = deps.activity || document.fullscreenElement === $('stage');
     const drawerOpen = !drawer.hidden;
     document.body.classList.toggle('immersive', store.player.immersive);
+    placePrompts();
     for (const { element, marker } of shells) store.player.immersive ? drawer.append(element) : marker.after(element);
     $('drawer-open').hidden = $('drawer-close').hidden = !store.player.immersive;
     toggleDrawer(drawerOpen);
@@ -380,6 +395,10 @@ export function mount(host, deps) {
       toggleDrawer(false);
       $('stage').focus({ preventScroll: true });
     }
+  });
+  deps.glyph('ending-exit', 'fullscreenExit');
+  $('ending-exit').addEventListener('click', () => {
+    if (document.fullscreenElement === $('stage')) $('fullscreen').click();
   });
   $('fullscreen').addEventListener('click', () => {
     // iPhones allow fullscreen only on the video itself, never on the player around it.

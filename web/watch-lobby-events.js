@@ -18,7 +18,7 @@ import {
 const SHOWN = 3;
 // setTimeout's longest wait; a later boundary is checked again when this one fires.
 const LONGEST_WAIT = 2 ** 31 - 1;
-function mount({ request, schedule, actions, changed, currentNight }) {
+function mount({ request, schedule, actions, changed, currentNight, currentState }) {
   const $ = id => document.getElementById(id),
     icons = uburoomIcons,
     dialogs = uburoomDialogs;
@@ -43,12 +43,28 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     preview.textContent = '';
     expandedLineup = undefined;
   }
-  // Read the server's guest-filtered lineup without joining or subscribing to a different room.
-  async function toggleLineup(event, copy, preview) {
+  function toggleLineup(event, copy, preview) {
     const wasOpen = expandedLineup?.copy === copy;
     collapseLineup();
-    if (wasOpen) return;
-    const pending = { copy, preview, event };
+    if (!wasOpen) void readLineup(event, copy, preview);
+  }
+  // Starting a Mystery title changes its visibility even without a queue edit.
+  function lineupKey(event) {
+    const state = currentState();
+    const live = state?.id === event.roomId ? state : null;
+    return JSON.stringify([
+      event.eventVersion,
+      event.mystery,
+      event.lineup,
+      live?.mediaVersion,
+      live?.queueSummary?.queueRevision,
+      live?.mystery,
+      live?.title,
+    ]);
+  }
+  // Read the server's guest-filtered lineup without joining or subscribing to a different room.
+  async function readLineup(event, copy, preview) {
+    const pending = { copy, preview, event, key: lineupKey(event) };
     expandedLineup = pending;
     copy.setAttribute('aria-expanded', 'true');
     preview.hidden = false;
@@ -57,10 +73,14 @@ function mount({ request, schedule, actions, changed, currentNight }) {
       const { lineup } = await request('room.staged', { roomId: event.roomId, args: { eventKey: event.key } });
       if (expandedLineup !== pending) return;
       const titles = lineup.items.map(
-        (item, i) => i + 1 + '. ' + [item.grandparentTitle, item.title].filter(Boolean).join(' · '),
+        (item, i) =>
+          (lineup.mystery && item.current ? 'Current · ' : i + 1 + '. ') +
+          [item.grandparentTitle, item.title].filter(Boolean).join(' · '),
       );
-      if (lineup.mystery?.count) titles.push('Mystery night');
-      else if (lineup.total > titles.length) titles.push('+' + (lineup.total - titles.length) + ' more');
+      if (lineup.mystery?.count) {
+        const count = lineup.mystery.count;
+        titles.push(count + (count === 1 ? ' mystery title' : ' mystery titles') + ' left');
+      } else if (lineup.total > titles.length) titles.push('+' + (lineup.total - titles.length) + ' more');
       preview.textContent = titles.join('\n') || 'No titles yet';
     } catch (error) {
       if (expandedLineup === pending) preview.textContent = error.message;
@@ -334,15 +354,10 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     latestEvents.clear();
     for (const event of events) latestEvents.set(event.key, event);
     if (expandedLineup) {
-      const previous = expandedLineup.event;
-      const next = latestEvents.get(previous.key);
-      if (
-        !next ||
-        next.eventVersion !== previous.eventVersion ||
-        next.mystery !== previous.mystery ||
-        next.lineup?.total !== previous.lineup?.total
-      )
-        collapseLineup();
+      const { event, key, copy, preview } = expandedLineup;
+      const next = latestEvents.get(event.key);
+      if (!next || (!expanded && events.indexOf(next) >= SHOWN)) collapseLineup();
+      else if (lineupKey(next) !== key) void readLineup(next, copy, preview);
     }
     scheduleButton.hidden = phoneSchedule.hidden = !value.canSchedule;
     empty.hidden = !!events.length;

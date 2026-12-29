@@ -274,6 +274,10 @@ export function mount(host, deps) {
           status.textContent = 'The next upload is still preparing.';
         } else if (playBtn.hidden && ending.error) {
           status.textContent = ending.error;
+        } else if (ending.state === 'countdown') {
+          status.textContent = '';
+        } else if (ending.cancelledBy && !ending.error) {
+          status.textContent = ending.cancelledBy + ' canceled Auto-play. Waiting for someone to press Play.';
         } else if (!canPlay) {
           status.textContent =
             ending.state === 'offer'
@@ -316,7 +320,7 @@ export function mount(host, deps) {
     }
 
     const ring = $('ending-stage')?.querySelector('.ending-ring');
-    if (ring) ring.hidden = ending.state !== 'countdown';
+    if (ring) ring.toggleAttribute('hidden', ending.state !== 'countdown');
 
     const startNowBtn = $('ending-start-now');
     if (startNowBtn) {
@@ -357,7 +361,9 @@ export function mount(host, deps) {
         const fraction = Math.max(0, Math.min(1, remaining / (store.room.state.ending.countdown.durationMs || 10000)));
         const seconds = Math.max(0, Math.ceil(remaining / 1000));
         const kickerEl = $('ending-kicker');
-        if (kickerEl) kickerEl.textContent = 'Up next in ' + seconds + 's';
+        const message = seconds ? 'Up next in ' + seconds + 's' : 'Starting next video…';
+        if (kickerEl && kickerEl.textContent !== message) kickerEl.textContent = message;
+        deps.queueUI.updateCountdown(message);
         const progressEl = $('ending-ring-progress');
         if (progressEl) {
           const circumference = 215.199;

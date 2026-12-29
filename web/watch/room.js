@@ -1752,13 +1752,15 @@ export function mount(host, deps) {
     const poll = store.room.state?.activities?.find(a => a.kind === 'poll');
     if (poll) void sendActivityCommand(event.currentTarget, 'poll.clear', { pollId: poll.id });
   });
-  $('poll-minimize')?.addEventListener('click', () => {
+  $('poll-minimize')?.addEventListener('click', event => {
     const poll = store.room.state?.activities?.find(a => a.kind === 'poll');
     if (poll?.id) {
       deps.attention?.dismiss(poll.id);
       const activity = $('room-activity-btn');
-      if (activity.getClientRects().length)
+      if (activity.getClientRects().length) {
+        if (!event.detail) activity.focus();
         uburoomPopover.show(activity, { text: 'Reopen poll in Activity', state: 'success' });
+      }
     }
   });
   if (deps.stageCards) {

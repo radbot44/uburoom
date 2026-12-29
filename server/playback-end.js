@@ -15,6 +15,7 @@
  * @property {number} rate
  * @property {number} frames
  * @property {string} state
+ * @property {boolean} [bufferedToEnd]
  */
 /**
  * @typedef {Object} EndEvidence
@@ -27,6 +28,8 @@
  * @property {number} rate
  * @property {number} frames
  * @property {number} progress
+ * @property {boolean} terminalBuffer
+ * @property {boolean} [partial]
  */
 
 /** @type {WeakMap<object, EndEvidence>} */
@@ -51,9 +54,10 @@ function clearPlaybackEnd(room) {
  * @param {EndObservation} data
  * @param {{accepted: boolean, playbackId: string, credit: {reason: string, positionDelta?: number}}} result
  * @param {number} [now]
+ * @param {boolean} [atEnd] Server timeline has reached the end.
  * @returns {boolean}
  */
-function observePlaybackEnd(room, viewer, data, result, now = Date.now()) {
+function observePlaybackEnd(room, viewer, data, result, now = Date.now(), atEnd = false) {
   const previous = evidence.get(viewer);
   evidence.delete(viewer);
   const duration = room.media?.duration;
@@ -80,6 +84,7 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now()) {
   const continuous =
     previous?.room === room && previous.generation === generation && previous.discontinuity === data.discontinuity;
   const required = Math.min(REQUIRED_PROGRESS, duration / 2);
+  const terminalBuffer = data.bufferedToEnd === true && data.position >= duration - 0.5 && data.position <= duration;
   if (data.state === 'playing' && result.credit.reason === 'credited') {
     const advanced = result.credit.positionDelta;
     if (typeof advanced !== 'number' || !Number.isFinite(advanced) || advanced <= 0) return false;
@@ -94,16 +99,17 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now()) {
       rate: data.rate,
       frames: data.frames,
       progress: Math.min(required, advanced + (adjoining ? previous.progress : 0)),
+      terminalBuffer,
     });
     return false;
   }
-  if (data.state !== 'ended' || !continuous || previous.progress < required) return false;
+  if (!continuous || previous.progress < required) return false;
   const elapsed = data.sampleAt - previous.sampleAt,
     received = now - previous.receivedAt;
   const advanced = data.position - previous.position;
   // The final, uncredited sliver must follow the last verified playing sample.
   // In particular, an ended event after a jump to the end cannot use old credit.
-  return (
+  const followsTail =
     elapsed >= 0 &&
     elapsed <= MAX_END_DELAY_MS &&
     received >= 0 &&
@@ -113,8 +119,37 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now()) {
     advanced >= -0.01 &&
     advanced <= ((elapsed / 1000) * (previous.rate + data.rate)) / 2 + 0.25 &&
     data.frames >= previous.frames &&
-    (advanced <= 0.25 || data.frames > previous.frames)
-  );
+    (advanced <= 0.25 || data.frames > previous.frames);
+  if (!followsTail) return false;
+  if (data.state === 'ended') return true;
+  if (data.state !== 'playing' || !terminalBuffer || !atEnd || room.state.paused) return false;
+
+  // Firefox can stop decoding within the last half second of a fully
+  // buffered stream without ever reporting ended. Require a second sample
+  // at exactly the same position, after the shared timeline has run out.
+  if (previous.terminalBuffer && advanced === 0 && data.frames === previous.frames)
+    return elapsed >= 500 && received >= 500;
+
+  // Playback may stop partway through the last sampling interval. Retain
+  // that one partial interval for confirmation, without awarding credit.
+  if (
+    !previous.partial &&
+    result.credit.reason === 'position-discontinuity' &&
+    advanced > 0 &&
+    data.frames > previous.frames
+  ) {
+    evidence.set(viewer, {
+      ...previous,
+      position: data.position,
+      frames: data.frames,
+      sampleAt: data.sampleAt,
+      receivedAt: now,
+      rate: data.rate,
+      terminalBuffer,
+      partial: true,
+    });
+  }
+  return false;
 }
 
 module.exports = { observePlaybackEnd, clearPlaybackEnd };

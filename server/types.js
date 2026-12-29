@@ -104,6 +104,7 @@
  * @property {any} media - Currently loaded media metadata object (or null).
  * @property {InstanceType<typeof import('./fallback-stream').FallbackStream>} [fallbackStream] - Ephemeral room-owned fallback; never persisted.
  * @property {string} mediaVersion - Random UUID rotated on media load/change.
+ * @property {string} [mediaEntryId] - Queue occurrence belonging to this media generation.
  * @property {number} revision - Monotonically increasing room revision counter.
  * @property {number} position - Base timeline position in seconds at `changedAt`.
  * @property {number} changedAt - Timestamp (ms) when position or pause state last changed.
@@ -137,6 +138,7 @@
  * @property {string} [endedVersion] - Media generation whose natural end has been handled.
  * @property {any} [autoplayCountdown] - Active cancellable autoplay countdown.
  * @property {ReturnType<typeof setTimeout>} [autoplayTimer] - Timer that fires the autoplay countdown.
+ * @property {string} [autoplayCancelledBy] - Display name for the current canceled countdown.
  * @property {string} [autoplayError] - Last autoplay failure shown to the room.
  */
 

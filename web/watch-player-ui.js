@@ -193,6 +193,7 @@ function mount({
     taps,
     lastSubtitle,
     touching = false,
+    touchedPicture = false,
     volumeOpen = false;
   function layoutCaptions() {
     const transport = stage.querySelector('.transport');
@@ -779,7 +780,21 @@ function mount({
       args: { seconds: sequence.side * 15 * (sequence.count - 1) },
     }).catch(error => fail(error.message));
   }
+  // Touch browsers can retarget the compatibility click after pointerdown
+  // reveals the transport. A tap that began on the picture belongs to it.
+  stage.addEventListener(
+    'click',
+    event => {
+      if (touchedPicture && event.detail && event.target.closest('.player-chrome, .center-play')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      touchedPicture = false;
+    },
+    true,
+  );
   stage.addEventListener('pointerdown', event => {
+    touchedPicture = false;
     if (event.pointerType === 'mouse' || !event.isPrimary) return;
     // Fullscreen starts a mouse idle timer even on touch-only devices. Its
     // hidden state must not outlive a switch to touch input.
@@ -793,10 +808,13 @@ function mount({
       event.target?.classList?.contains?.('ubuplayer-canvas') ||
       event.target === $('youtube-shield') ||
       event.target === stage
-    )
+    ) {
+      touchedPicture = true;
       press = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    }
   });
   stage.addEventListener('pointercancel', () => {
+    touchedPicture = false;
     press = undefined;
     touching = false;
   });

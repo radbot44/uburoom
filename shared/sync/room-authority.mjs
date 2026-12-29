@@ -1456,7 +1456,9 @@ function observeJournalCommit(journal, before, room, at, cause, event, extension
         data: { media: after.mediaDesc, how: mediaStartHow({ ...cause, action }) },
       });
     }
-  } else if (before.media && after.media && !after.closed) {
+  } else if (before.media && after.media && !after.closed && cause?.reason !== 'ending') {
+    // A finishing occurrence is held while its history is saved. The
+    // subsequent media.end is the only user-visible playback change.
     const expectedPos = positionFromFacts(before, at);
     const actualPos = position(room, at);
     const delta = Math.abs(actualPos - expectedPos);

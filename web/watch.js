@@ -290,7 +290,25 @@ const activityHub = mountActivityHub({
   onReopenActivity: id => {
     if (store.room.state?.activities?.some(activity => activity.kind === 'poll' && activity.id === id))
       deps.expandVote();
-    return stageCards.open(id, store.room.state);
+    const opened = stageCards.open(id, store.room.state);
+    if (opened) {
+      deps.toggleDrawer(false);
+      // Wait until the Activity dialog restores focus to its opener.
+      $('activity-panel').addEventListener(
+        'close',
+        () =>
+          requestAnimationFrame(() => {
+            const card = document.querySelector(
+              '.human-check-prompt:not([hidden]), #stage-announcement-banner:not([hidden])',
+            );
+            if (!card) return;
+            card.scrollIntoView({ block: 'center', behavior: 'instant' });
+            card.querySelector('button:not([hidden]):not(:disabled):not(#poll-expand)')?.focus({ preventScroll: true });
+          }),
+        { once: true },
+      );
+    }
+    return opened;
   },
 });
 deps.attention = attention;
@@ -379,6 +397,7 @@ deps.nightActions = {
       !store.lobby.lounge
     )
       throw new Error('That watch night isn’t available. Try again.');
+    if (!store.room.selected && store.lobby.lounge?.roomId === event.roomId) deps.selectSection('queue');
   },
   async manageLineup(event) {
     if (store.room.selected && !(await deps.leaveToLobby())) return;
@@ -399,6 +418,7 @@ const lobbyEvents = uburoomLobbyEvents.mount({
   schedule: options => roomEvents.open(options),
   actions: deps.nightActions,
   currentNight: () => store.room.state?.night?.key,
+  currentState: () => store.room.state,
   changed: () => {
     renderScheduleButton();
     deps.nightStrip?.render();
@@ -503,6 +523,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
 deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
   onQueuePage: () => deps.library?.refreshQueuePosition(),
+  contactStale: () => store.connection.contactStale && !store.room.state?.offlineLocal,
   toasts,
   startup: deps.startup,
   every: deps.every,

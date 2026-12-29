@@ -341,6 +341,20 @@
      when the first one wraps over several lines on a phone. */
   /* An incoming vote must not cover the active volume slider. Keep the
      live poll in Activity and reveal its stage card on volume dismissal. */
+  body[data-layout='phone']:not(.immersive) #viewing-section {
+    container-type: inline-size;
+  }
+  #viewing-section > .human-check-prompt,
+  #viewing-section > #poll-card {
+    position: relative;
+    inset: auto;
+    transform: none;
+    margin: var(--space-8) auto 0;
+    max-height: clamp(240px, 40dvh, 320px);
+    box-shadow: none;
+  }
+  #viewing-section:has(.stage.ending-active) > .human-check-prompt,
+  #viewing-section:has(.volume-control.volume-open) > #poll-card:not([hidden]),
   .stage:has(.volume-control.volume-open) #poll-card:not([hidden]) {
     display: none;
   }

@@ -6,7 +6,7 @@ import * as uburoomPopover from './watch-popover.js';
 import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
-import { QUEUE_UNDO_MS, queueRemainingSeconds } from '../shared/queue-rules.mjs';
+import { ENDING_COUNTDOWN_MS, QUEUE_UNDO_MS, queueRemainingSeconds } from '../shared/queue-rules.mjs';
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -54,6 +54,7 @@ function mount(
     toasts,
     startup,
     getState,
+    contactStale = () => false,
     getMe,
     canCreateRooms,
     fail,
@@ -198,6 +199,7 @@ function mount(
     () => {
       suggestionsExpanded = !suggestionsExpanded;
       renderSuggestions();
+      if (suggestionsExpanded) revealRow(suggestionsList.firstElementChild);
     },
     false,
     'quiet queue-suggestions-toggle',
@@ -281,7 +283,12 @@ function mount(
       await execute({ action: 'media.autoplay.set', args: { enabled: autoplayToggle.checked } });
       uburoomPopover.show(autoplayLabel, { text: 'Auto-play saved.', state: 'success' });
     } catch (error) {
-      uburoomPopover.show(autoplayLabel, { text: error.message, state: 'error' });
+      const text = !getState()?.capabilities?.autoplay
+        ? 'Your room permissions changed. Auto-play is unavailable.'
+        : /retry manually/i.test(error.message)
+          ? 'Auto-play was not changed. Check the current room settings.'
+          : error.message;
+      uburoomPopover.show(autoplayLabel, { text, state: 'error' });
     } finally {
       autoplayPending = false;
       renderAutoplay();
@@ -472,7 +479,7 @@ function mount(
       ? Math.ceil(4.5 * rowHeight + 4 * gap)
       : parseFloat(styles.getPropertyValue('--queue-max-height')) || 572;
     const minBoxHeight = rowHeight
-      ? Math.ceil(1.5 * rowHeight + gap)
+      ? Math.ceil(rowHeight + (sticks() ? nowPlayingBox.offsetHeight : rowHeight / 2) + gap + 4)
       : parseFloat(styles.getPropertyValue('--queue-min-height')) || 188;
     const panel = host.closest('.queue-panel') || host;
     const chrome = panel.offsetHeight - layout.offsetHeight;
@@ -579,6 +586,26 @@ function mount(
     });
   }
 
+  // The browser scrolls focused controls into the scrollport without
+  // accounting for the Now Playing row pinned over either edge.
+  function revealRow(row) {
+    if (!row || !layout.clientHeight) return;
+    const bounds = layout.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    const pinned = sticks() ? nowPlayingBox.offsetHeight : 0;
+    const upcoming = !!(nowPlayingBox.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const top = bounds.top + (upcoming ? pinned : 0);
+    const bottom = bounds.bottom - (upcoming ? 0 : pinned);
+    if (rect.top < top) layout.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) layout.scrollTop += rect.bottom - bottom;
+  }
+  layout.addEventListener('focusin', event => {
+    const row = event.target.closest('.queue-entry,.queue-history-entry,.queue-suggestions-toggle');
+    if (row)
+      requestAnimationFrame(() => {
+        if (row.contains(doc.activeElement)) revealRow(row);
+      });
+  });
   layout.addEventListener('scroll', scheduleStuck, { passive: true });
   // Choosing Now Playing brings it to the top, with what plays next below it.
   nowPlayingBox.addEventListener('click', event => {
@@ -933,6 +960,11 @@ function mount(
 
   let nowPlayingRefs = null;
   let nowPlayingEmptyBrowse = null;
+  let nowPlayingEmptyLabel = null;
+  function updateCountdown(message) {
+    if (nowPlayingEmptyLabel && nowPlayingEmptyLabel.textContent !== message)
+      nowPlayingEmptyLabel.textContent = message;
+  }
 
   // The transport owns the displayed playhead. Room pushes alone can
   // leave the two clocks several seconds apart between updates.
@@ -940,7 +972,10 @@ function mount(
     if (!nowPlayingRefs || !Number.isFinite(position)) return;
     const { meta, progress } = nowPlayingRefs;
     const text = formatTime(position) + ' / ' + formatTime(duration);
-    if (meta.textContent !== text) meta.textContent = text;
+    if (meta.textContent !== text) {
+      meta.textContent = text;
+      updateUpcomingTimes(position);
+    }
     if (progress.max !== (duration || 1)) progress.max = duration || 1;
     const value = Math.max(0, Math.min(position, duration));
     if (progress.value !== value) progress.value = value;
@@ -964,12 +999,25 @@ function mount(
       if (currentKey !== 'empty' || !nowPlayingEmptyBrowse) {
         nowPlayingRefs = null;
         nowPlayingBox.replaceChildren();
-        node('p', nowPlayingBox, 'No video selected');
+        nowPlayingEmptyLabel = node('p', nowPlayingBox);
         const browse = button(nowPlayingBox, 'Browse media', 'media', () => browseMedia(), false);
         node('span', browse, 'Browse media');
         nowPlayingEmptyBrowse = browse;
         currentKey = 'empty';
       }
+      const ending = state?.ending;
+      if (ending?.state !== 'countdown' || !nowPlayingEmptyLabel.textContent)
+        updateCountdown(
+          ending?.state === 'countdown'
+            ? 'Up next'
+            : ending?.cancelledBy
+              ? 'Auto-play canceled'
+              : ending?.next
+                ? 'Waiting for playback'
+                : ending?.completed
+                  ? 'Playback ended'
+                  : 'No video selected',
+        );
       nowPlayingEmptyBrowse.disabled = !state ? !getMe?.() : !state?.canBrowse;
       if (centerPending) requestAnimationFrame(() => centerCurrent());
       return;
@@ -980,7 +1028,7 @@ function mount(
     const position = state?.state?.position ?? current?.position ?? 0;
     if (!nowPlayingRefs || currentKey !== target) {
       currentKey = target;
-      nowPlayingEmptyBrowse = null;
+      nowPlayingEmptyBrowse = nowPlayingEmptyLabel = null;
       nowPlayingBox.replaceChildren();
       const refs = { target, item };
       const top = node('div', nowPlayingBox, undefined, 'queue-now-playing-header');
@@ -1009,7 +1057,7 @@ function mount(
         async () => {
           try {
             const latest = requireNowPlaying(target);
-            if (!latest.capabilities?.playPause) return;
+            if (!latest.canPlayback || !latest.capabilities?.playPause) return;
             await execute({ action: latest.state?.paused ? 'media.play' : 'media.pause' });
           } catch (error) {
             uburoomPopover.show(playBtn, { text: error.message, state: 'error' });
@@ -1039,14 +1087,21 @@ function mount(
       !current?.id || !state?.capabilities?.editQueue || !state?.capabilities?.chooseMedia;
     patchArt(nowPlayingRefs.artRefs, item);
     patchTitle(nowPlayingRefs.titleRefs, item);
-    const playbackLabel = current || state?.mediaId ? (state?.state?.paused ? 'Paused' : 'Playing') : '';
+    const playbackLabel = contactStale()
+      ? 'Checking connection…'
+      : current || state?.mediaId
+        ? state?.state?.paused
+          ? 'Paused'
+          : 'Playing'
+        : '';
     if (nowPlayingRefs.playbackState.textContent !== playbackLabel) {
       nowPlayingRefs.playbackState.textContent = playbackLabel;
     }
     if (!nowPlayingRefs.meta.textContent || !state?.mediaUrl || !state?.state?.duration)
       updatePosition(position, duration);
-    nowPlayingRefs.playBtn.disabled = !state?.mediaId || !state?.capabilities?.playPause;
-    nowPlayingRefs.skipBtn.disabled = !state?.hasNext || !state?.capabilities?.chooseMedia;
+    nowPlayingRefs.playBtn.disabled =
+      contactStale() || !state?.mediaId || !state.canPlayback || !state.capabilities?.playPause;
+    nowPlayingRefs.skipBtn.disabled = contactStale() || !state?.hasNext || !state?.capabilities?.chooseMedia;
     const label = state?.state?.paused ? 'Play' : 'Pause';
     if (nowPlayingRefs.playBtn.title !== label) {
       nowPlayingRefs.playBtn.title = label;
@@ -1222,11 +1277,12 @@ function mount(
     if (state?.state?.paused && !finish.hidden) updateFinish(state);
   });
 
-  function updateUpcomingTimes() {
+  function updateUpcomingTimes(position) {
     const state = getState();
-    updateFinish(state);
+    if (position === undefined) updateFinish(state);
     const duration = state?.queueSummary?.current?.duration || state?.state?.duration || 0;
-    let remaining = Math.max(0, duration - (state?.state?.position || 0));
+    const timed = state?.mediaId && duration && state.autoplay?.enabled && !contactStale();
+    let remaining = Math.max(0, duration - (position ?? state?.state?.position ?? 0));
     const ranks = upcomingView.querySelectorAll('.queue-rank');
     const captions = upcomingView.querySelectorAll('.queue-entry-caption');
     const items = currentQueue.items || [];
@@ -1235,7 +1291,14 @@ function mount(
         ranks[i].textContent = i === 0 ? 'NEXT' : '#' + (i + 1);
         ranks[i].classList.toggle('queue-next', i === 0);
       }
-      if (captions[i]) captions[i].textContent = 'Up in ' + formatTime(remaining);
+      if (captions[i]) {
+        const label = timed
+          ? 'Up in ' + formatTime(Math.ceil(remaining + ((i + 1) * ENDING_COUNTDOWN_MS) / 1000))
+          : i === 0
+            ? 'Up next'
+            : 'Queued';
+        if (captions[i].textContent !== label) captions[i].textContent = label;
+      }
       remaining += Math.max(0, item.duration - (item.position || 0));
     });
   }
@@ -1274,6 +1337,7 @@ function mount(
         const row = entries().find(entry => entry.dataset.entryId === loaded.items[index].id);
         centerEntry(row, false);
         highlightQueueEntry(row);
+        revealRow(row);
       }),
     );
   }
@@ -1939,8 +2003,11 @@ function mount(
       void fetchData(true);
       return;
     }
+    const focused = doc.activeElement;
+    const row = focused?.closest?.('[data-entry-id]');
+    const keyboardMove = row?.dataset.entryId === String(entryId) && focused.matches(':focus-visible');
     try {
-      return await sendEdit(
+      const result = await sendEdit(
         resolved.state,
         { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
         {
@@ -1948,6 +2015,17 @@ function mount(
             void offer(label + ' · ' + item.title, { action: 'move', entryId, targetRank: rank }),
         },
       );
+      // At either boundary the move button becomes disabled. Keep the keyboard
+      // on this occurrence unless the viewer moved focus while the edit was pending.
+      if (keyboardMove && row.isConnected && (doc.activeElement === doc.body || doc.activeElement === focused)) {
+        const next =
+          focused.disabled || focused.hidden
+            ? row.querySelector('.queue-action-up:enabled, .queue-action-down:enabled')
+            : focused;
+        next?.focus({ preventScroll: true });
+        revealRow(row);
+      }
+      return result;
     } catch (err) {
       if (err?.status === 409 || /queue changed/i.test(err?.message || '')) {
         await changed();
@@ -2450,6 +2528,7 @@ function mount(
   return {
     setUploadProgress,
     updatePosition,
+    updateCountdown,
     rememberPosition() {
       if (layout.clientWidth) rememberedPosition = { room: getState()?.id, top: layout.scrollTop };
     },

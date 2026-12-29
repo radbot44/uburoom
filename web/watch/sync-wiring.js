@@ -182,6 +182,18 @@ export function mount(host, deps) {
     }
     const knownDuration = active.duration();
     let position = active.currentTime();
+    // Some native decoders stop advancing just before EOF without emitting
+    // ended. Report the contiguous tail, never a synthetic ended event.
+    const duration = store.room.state.state?.duration;
+    const bufferedToEnd =
+      playerState === 'playing' &&
+      !ytActive &&
+      !deps.surface.isUbuPlayer() &&
+      !store.room.state.durationUnknown &&
+      position >= duration - 0.5 &&
+      position <= duration &&
+      Math.abs(knownDuration - duration) <= 0.1 &&
+      active.bufferedAhead(position) >= Math.max(0.001, duration - position - 0.01);
     if (playerState === 'ended' && !ytActive && !deps.surface.isUbuPlayer() && !store.room.state.durationUnknown) {
       const ranges = deps.surface.buffered();
       if (ranges.length)
@@ -212,6 +224,7 @@ export function mount(host, deps) {
             ),
       discontinuity: store.player.observationBreak,
       state: playerState,
+      ...(bufferedToEnd ? { bufferedToEnd: true } : {}),
       ...(playerState === 'buffering' ? { stalled: !store.stream.probing && !adPlaying } : {}),
       ...(store.room.state.durationUnknown && Number.isFinite(knownDuration) && knownDuration > 0
         ? { duration: knownDuration }

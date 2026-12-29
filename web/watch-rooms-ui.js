@@ -144,6 +144,11 @@ function mount({
         return 'Your device is waiting for the room to respond';
       case 'clock-unavailable':
         return 'Waiting for the playback clock';
+      case 'position-timing-estimate':
+        return 'Sync is estimated from the playback position.';
+      case 'paused':
+        return 'This device is paused.';
+      case 'measurement-stale':
       case 'measurement-expired':
         return 'Waiting for a new sync reading';
       case 'stream-changed':
@@ -153,7 +158,7 @@ function mount({
       case 'measurements-unavailable':
         return 'Measurements unavailable';
       default:
-        return reason || 'Normal playback';
+        return reason ? 'Waiting for a current sync reading.' : 'Timing compared with the room clock.';
     }
   }
 
@@ -248,8 +253,11 @@ function mount({
     'measurement-stale',
     'measurement-interrupted',
   ]);
+  function needsPlayingSample(sync) {
+    return getState()?.state?.paused === false && sync?.measurementFreshnessMs > uburoomSyncQuality.RECENT_EVIDENCE_MS;
+  }
   function isUnmeasuredSync(sync) {
-    if (!sync || typeof sync !== 'object') return true;
+    if (!sync || typeof sync !== 'object' || needsPlayingSample(sync)) return true;
     if (!Number.isFinite(sync.score) || sync.score < 0 || sync.score > 1) return true;
     if (sync.confidence === 'provisional' || sync.reason === 'clock-unavailable') return true;
     if (sync.confidence === 'confident') return false;
@@ -355,14 +363,15 @@ function mount({
 
     const sessions = Array.isArray(sync.sessions) ? sync.sessions.filter(s => s && s.status !== 'disconnected') : [];
     const primarySession = sessions[0] || {};
-    const reason = sync.reason || primarySession.reason;
+    const waiting = needsPlayingSample(primarySession);
+    const reason = waiting ? 'measurement-stale' : sync.reason || primarySession.reason;
     const status =
-      reason === 'clock-unavailable' || reason === 'room-unreachable'
+      waiting || reason === 'clock-unavailable' || reason === 'room-unreachable'
         ? 'checking'
         : primarySession.status || (sync.status === 'disconnected' || !person.present ? 'offline' : 'unknown');
 
     const statusRow = node('div', card, undefined, 'telemetry-status-row');
-    const statusPill = node('span', statusRow, status.toUpperCase(), 'telemetry-status-pill');
+    const statusPill = node('span', statusRow, 'Device · ' + status, 'telemetry-status-pill');
     statusPill.dataset.status = status;
 
     const scoreBadge = node(
@@ -370,14 +379,14 @@ function mount({
       statusRow,
       unmeasured
         ? unmeasuredSyncLabel(sync, person)
-        : scorePct + '% (' + (level.charAt(0).toUpperCase() + level.slice(1)) + ')',
+        : 'Sync ' + scorePct + '% (' + (level.charAt(0).toUpperCase() + level.slice(1)) + ')',
       'telemetry-score-badge',
     );
     if (!unmeasured) scoreBadge.dataset.quality = level;
 
     // Health: the device with the issue first, otherwise the first device that reported.
     const healthSession = sessions.find(s => s.issue && s.issue === sync.issue) || sessions.find(s => s.health) || {};
-    if (sync.issue) {
+    if (sync.issue && !waiting) {
       const issueLine = node('div', card, undefined, 'telemetry-issue');
       issueLine.dataset.issue = sync.issue === 'error' ? 'error' : 'warning';
       const issueIcon = uburoomIcons.icon(document, 'alert-triangle');
@@ -396,7 +405,15 @@ function mount({
     node(
       'p',
       detailsBox,
-      humanReason(reason || (unmeasured ? 'measurements-unavailable' : undefined)),
+      waiting
+        ? 'Waiting for a fresh playback reading from this device.'
+        : sync.issue === 'out-of-sync'
+          ? 'This device is off the room clock. Playback will correct automatically.'
+          : sync.issue === 'low-buffer'
+            ? 'The buffer is running low. The sync score measures timing, not buffered video.'
+            : status === 'paused' && getState()?.state?.paused === false
+              ? 'The room is playing while this device is paused.'
+              : humanReason(reason || (unmeasured ? 'measurements-unavailable' : undefined)),
       'telemetry-reason-text',
     );
     if (!unmeasured)
@@ -819,7 +836,10 @@ function mount({
           : null,
       ];
     });
-    const showSync = !inSettings || !!(value.active || (getState()?.id === value.id && !value.draft));
+    const live = getState();
+    const betweenTitles = live?.id === value.id && live?.ending && !live.mediaId;
+    const showSync = !betweenTitles && (!inSettings || !!(value.active || (live?.id === value.id && !value.draft)));
+    if (!showSync && activeTelemetryRoster === roster) closeTelemetryCard();
     const humanCheck = !inSettings ? value.humanCheck || null : null;
     const checkAnswers = humanCheck?.answers && typeof humanCheck.answers === 'object' ? humanCheck.answers : null;
     if (!inSettings && people.length <= 10) panelRosterExpanded = false;
@@ -975,7 +995,7 @@ function mount({
           self: !inSettings && person.id === self,
         });
         if (refs.roleSmall) {
-          const smallText = person.role === 'creator' ? 'Host (creator)' : roleName;
+          const smallText = roleName + (!person.present && !person.pending ? ' · Away' : '');
           if (refs.roleSmall.textContent !== smallText) refs.roleSmall.textContent = smallText;
         }
         const wantedCheck = answer === 'ready' || answer === 'hold' ? answer : null;
@@ -1202,6 +1222,28 @@ function mount({
     renderPeople($('room-current-people'), people, value, true);
     updateRosterSize();
   }
+  // A new viewer must not move a queue button out from under the pointer.
+  // Hold just the roster's measured space while the queue is in use. The
+  // contents, presence and count still update immediately.
+  const queuePanel = $('queue-panel');
+  const participants = $('room-participants');
+  function holdRoster() {
+    if (document.body.dataset.tabs === 'on' || participants.style.height || !participants.offsetHeight) return;
+    participants.style.height = participants.offsetHeight + 'px';
+    participants.style.overflow = 'auto';
+  }
+  function releaseRoster() {
+    if (queuePanel.matches(':hover, :focus-within')) return;
+    participants.style.height = '';
+    participants.style.overflow = '';
+  }
+  queuePanel.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse') holdRoster();
+  });
+  queuePanel.addEventListener('pointerleave', releaseRoster);
+  queuePanel.addEventListener('focusin', holdRoster);
+  queuePanel.addEventListener('focusout', () => requestAnimationFrame(releaseRoster));
+
   function renderLivePeople() {
     const state = getState();
     if (rosterRoom !== state?.id) {
@@ -1209,7 +1251,12 @@ function mount({
       panelRosterExpanded = false;
     }
     renderHumanCheckButton();
-    renderPeople($('room-participants'), state?.participants || [], state || {});
+    // Retained membership is useful in Settings but does not count as a connected viewer.
+    renderPeople(
+      $('room-participants'),
+      (state?.participants || []).filter(person => person.present || person.pending),
+      state || {},
+    );
     if (dialog.open && details && !details.draft && details.id === state?.id) renderSettingsPeople(details, state);
     roomSync.render(state);
   }

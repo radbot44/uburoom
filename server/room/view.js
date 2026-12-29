@@ -515,6 +515,7 @@ module.exports = {
                     endsAt: room.autoplayCountdown.endsAt,
                   }
                 : null,
+              ...(room.autoplayCancelledBy && next ? { cancelledBy: room.autoplayCancelledBy } : {}),
               error: room.autoplayError || null,
             }
           : null;

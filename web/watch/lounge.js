@@ -185,8 +185,8 @@ export function mount(host, deps) {
     try {
       await action();
     } catch (error) {
-      if (button.isConnected) popover(button, { text: error.message, state: 'error' });
       if (error?.status === 409) await refresh();
+      if (store.lobby.lounge) popover(button.isConnected ? button : list, { text: error.message, state: 'error' });
     } finally {
       busy = false;
       if (button.isConnected) button.disabled = false;

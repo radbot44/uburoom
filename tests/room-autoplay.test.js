@@ -738,6 +738,34 @@ test('discard-and-advance preparation failure and revoked video authority preser
   assert.equal(f.queue.current(f.id).id, current.id);
 });
 
+test('journal distinguishes a natural ending, cancellation, and a viewer skipping a title', async t => {
+  const f = await fixture(t);
+  f.watch.autoplayDelayMs = 10000;
+  const journal = f.watch.journal(f.room);
+  const before = journal.head;
+  await f.end();
+  assert.equal((await f.command('media.autoplay.cancel')).status, 'applied');
+  const events = journal.since(before);
+  assert.equal(
+    events.some(entry => entry.kind === 'playback.pause'),
+    false,
+  );
+  assert.equal(events.filter(entry => entry.kind === 'media.end' && entry.data.reason === 'completed').length, 1);
+  assert.equal(events.find(entry => entry.kind === 'autoplay.cancel')?.actor?.id, f.creator.userId);
+  assert.equal((await f.command('media.next')).status, 'applied');
+  const outgoing = f.queue.current(f.id).id;
+  const live = journal.head;
+  assert.equal((await f.command('media.next')).status, 'applied');
+  assert.equal(
+    journal.since(live).find(entry => entry.kind === 'media.start')?.data.media.entryId,
+    f.queue.current(f.id).id,
+  );
+  const skipped = journal.since(live).find(entry => entry.kind === 'media.end');
+  assert.equal(skipped?.data.media.entryId, outgoing);
+  assert.equal(skipped?.data.reason, 'skipped');
+  assert.equal(skipped?.actor?.id, f.creator.userId);
+});
+
 test('reopen persistence: reopening after video finishes restores ending interstitial with completed and next', async t => {
   const f = await fixture(t),
     before = f.queue.current(f.id);

@@ -13,6 +13,18 @@
     max-height: calc(100dvh - var(--watch-header-height, 95px));
     aspect-ratio: 16 / 9;
   }
+  #ending-exit {
+    display: none;
+  }
+  .stage.ending-active:fullscreen #ending-exit {
+    display: grid;
+    position: absolute;
+    z-index: var(--z-ending);
+    top: max(var(--space-8), env(safe-area-inset-top));
+    right: max(var(--space-8), env(safe-area-inset-right));
+    color: var(--chrome-text);
+    background: var(--chrome-background-a85);
+  }
   .ending-stage {
     position: relative;
     place-self: stretch;

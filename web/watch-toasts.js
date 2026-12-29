@@ -35,8 +35,14 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     const stack = host.getBoundingClientRect();
     let bottom = rect.bottom - inset;
     const subtitles = stage.querySelector('.subtitle-text-lines:not(.top):not(:empty)');
-    if (doc.body.classList.contains('pip-window') && subtitles)
-      bottom = Math.min(bottom, subtitles.getBoundingClientRect().top - inset);
+    if (subtitles?.getClientRects().length) bottom = Math.min(bottom, subtitles.getBoundingClientRect().top - inset);
+    // A timed Undo still needs to be usable while a poll or readiness card is up.
+    if (host.querySelector('.with-action')) {
+      for (const prompt of stage.querySelectorAll(':scope > .readiness-choice:not([hidden])')) {
+        const box = prompt.getBoundingClientRect();
+        if (box.height) bottom = Math.min(bottom, box.top - inset);
+      }
+    }
     if (controls && view.getComputedStyle(controls).pointerEvents !== 'none') {
       for (const element of controls.querySelectorAll('[data-media-controls]')) {
         const controlRect = element.getBoundingClientRect();
@@ -93,7 +99,13 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     new view.MutationObserver(followStage).observe(stage.parentElement, { childList: true });
     for (const event of ['pointerenter', 'pointerleave', 'focusin', 'focusout']) stage.addEventListener(event, move);
     const sizes = new view.ResizeObserver(move);
-    for (const element of [host, stage, controls, stage.querySelector('.subtitle-text-lines:not(.top)')])
+    for (const element of [
+      host,
+      stage,
+      controls,
+      stage.querySelector('.subtitle-text-lines:not(.top)'),
+      ...stage.querySelectorAll('.readiness-choice'),
+    ])
       if (element) sizes.observe(element);
     const attributes = new view.MutationObserver(move);
     for (const element of [stage, doc.body, controls])

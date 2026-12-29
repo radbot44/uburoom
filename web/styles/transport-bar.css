@@ -256,7 +256,7 @@
   .stage:has(> .readiness-choice:not([hidden])) {
     z-index: var(--z-local-2);
   }
-  body:has(.stage > .readiness-choice:not([hidden])) .watch-toast-region {
+  body:has(.stage > .readiness-choice:not([hidden])) .watch-toast-region:not(:has(.with-action)) {
     z-index: var(--z-local-1);
   }
   .readiness-choice {

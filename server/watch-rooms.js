@@ -128,6 +128,7 @@ class WatchRooms {
           const room = this.watch.rooms.get(id);
           this.watch.journal(room)?.append({ at: this.watch.clock.now(), kind: 'room.recovered' });
           room.media = media || null;
+          room.mediaEntryId = media ? this.queue.current(id)?.id : undefined;
           media = undefined;
           room.position = saved?.position || 0;
           room.state.seekable = !!room.media;
@@ -443,6 +444,7 @@ class WatchRooms {
           const opened = this.watch.create(actor, latest.visibility, latest),
             room = this.watch.rooms.get(opened);
           room.media = media || null;
+          room.mediaEntryId = media ? this.queue.current(id)?.id : undefined;
           room.position = Math.min(saved?.position || 0, media?.duration || 0);
           room.state.seekable = !!media;
           room.state.paused = true;
@@ -956,6 +958,7 @@ class WatchRooms {
             room.saveError = 'The saved video could not be restored. Choose media after checking library access.';
           } else {
             room.media = media;
+            room.mediaEntryId = this.queue.current(id)?.id;
             room.position = Math.min(saved.position, media.duration);
             media.roomServerId = saved.serverId;
             room.state.seekable = true;
@@ -1035,6 +1038,7 @@ class WatchRooms {
     const old = room.media;
     this.watch.dropMedia(room, 'room-reset');
     room.media = null;
+    room.mediaEntryId = undefined;
     room.night = undefined;
     void this.watch.providers.stop(old);
     room.position = 0;

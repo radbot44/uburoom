@@ -145,7 +145,7 @@ module.exports = {
     if (!room.media && (room.autoplayCountdown || room.uploadWaitIntent !== undefined) && action === 'media.pause') {
       if (!this.hub.authorize(actor, room, 'playPause').ok)
         return { status: 'forbidden', message: 'Pausing requires playback permission.' };
-      this.cancelAutoplay(room);
+      this.cancelAutoplay(room, actor);
       room.manualPaused = true;
       room.endedVersion = undefined;
       return { status: 'applied', message: 'Autoplay paused.' };
@@ -204,7 +204,7 @@ module.exports = {
     if (ingestReply) return ingestReply;
     if (action.startsWith('queue.')) return later(this.queueCommand(room.roomId, command, actor, ticket));
     if (action.startsWith('media.autoplay.')) {
-      this.cancelAutoplay(room);
+      this.cancelAutoplay(room, action === 'media.autoplay.cancel' ? actor : undefined);
       clearPlaybackEnd(room);
       if (action === 'media.autoplay.cancel') room.endedVersion = undefined;
       const applied = { status: 'applied', message: 'Autoplay updated.' };

@@ -179,7 +179,7 @@ class RoomQueue {
       expectedRevision !== undefined &&
       (!Number.isSafeInteger(expectedRevision) || expectedRevision !== room.queueRevision)
     ) {
-      throw error('Queue changed; refresh before editing', 409);
+      throw error('Queue changed. Check the new order and try again.', 409);
     }
   }
 
@@ -273,7 +273,7 @@ class RoomQueue {
     const item = validateItem(rawItem);
 
     const pendingCount = /** @type {{count:number}} */ (repositories(this.db).queue.countPending(roomId)).count;
-    if (playNext && !pendingCount) throw error('Queue changed; refresh before editing', 409);
+    if (playNext && !pendingCount) throw error('Queue changed. Check the new order and try again.', 409);
     if (pendingCount >= this.maxPending) {
       throw error('Queue limit reached (maximum ' + this.maxPending + ' upcoming items)', 400);
     }
@@ -993,11 +993,11 @@ class RoomQueue {
 
     const nextPending = this.peekNext(roomId);
     if (currentEntryId !== undefined && currentEntryId !== (current?.id || null)) {
-      throw error('Queue changed; refresh before advancing', 409);
+      throw error('Queue changed. Check the new order and try again.', 409);
     }
     if (nextEntryId !== undefined) {
       const validNextId = nextPending ? nextEntryId === nextPending.id : nextEntryId === null;
-      if (!validNextId) throw error('Queue changed; refresh before advancing', 409);
+      if (!validNextId) throw error('Queue changed. Check the new order and try again.', 409);
     }
     if (guard && guard() !== true) throw error('Playback changed before queue advance', 409);
     if (!nextPending) return { current: null, previous: null, queueRevision: room.queueRevision };
