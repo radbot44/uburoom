@@ -1400,14 +1400,18 @@ export class UbuPlayer {
   }
 
   disconnectWorkletNode() {
-    if (!this.workletNode) return;
-    try {
-      this.workletNode.port.postMessage({ type: 'pause' });
-      this.workletNode.port.onmessage = null;
-      this.workletNode.port.close?.();
-      this.workletNode.disconnect();
-    } catch {}
+    const node = this.workletNode;
+    if (!node) return;
     this.workletNode = null;
+    // Disconnecting a source node does not stop its processor on a shared context.
+    node.port.onmessage = null;
+    try {
+      node.port.postMessage({ type: 'retire' });
+    } catch {}
+    try {
+      node.port.close?.();
+      node.disconnect();
+    } catch {}
   }
 
   ensureEngine(claimedWorker) {

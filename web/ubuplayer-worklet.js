@@ -154,6 +154,10 @@ export class UbuPlayerAudioCore {
     );
   }
 
+  get drained() {
+    return this.eof && !this.availableFrames && !this.pendingFrames && !this.fifoFrames && !this.limiterDelayFrames;
+  }
+
   setRate(rate) {
     if (!Number.isFinite(rate) || rate <= 0) return;
     const clamped = Math.max(0.5, Math.min(2.0, rate));
@@ -613,13 +617,7 @@ export class UbuPlayerAudioCore {
     const totalOut = take + drain;
     const underrun = take < frames && !this.eof;
     if (underrun) this.underruns++;
-    const ended =
-      this.eof &&
-      this.availableFrames === 0 &&
-      this.pendingFrames === 0 &&
-      this.fifoFrames === 0 &&
-      this.limiterDelayFrames === 0 &&
-      totalOut < frames;
+    const ended = this.drained && totalOut < frames;
     return { rendered: totalOut, underrun, ended };
   }
 }
@@ -633,17 +631,29 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
       this.core = new UbuPlayerAudioCore({ sampleRate: rate, channels });
       this.workerPort = null;
       this.quantaCount = 0;
+      this.clockDirty = false;
       this.scratch = null;
       this.port.onmessage = event => this.handleMessage(event.data, event.ports);
     }
 
     handleMessage(msg, ports) {
-      if (!msg || typeof msg !== 'object') return;
+      if (!this.core || !msg || typeof msg !== 'object') return;
+      if (msg.type === 'retire') {
+        this.core = null;
+        this.scratch = null;
+        if (this.workerPort) {
+          this.workerPort.onmessage = null;
+          this.workerPort.close();
+          this.workerPort = null;
+        }
+        this.port.onmessage = null;
+        this.port.close();
+        return;
+      }
       if (msg.type === 'attachWorkerPort' && ports?.[0]) {
         if (this.workerPort) {
-          try {
-            this.workerPort.onmessage = null;
-          } catch {}
+          this.workerPort.onmessage = null;
+          this.workerPort.close();
         }
         this.workerPort = ports[0];
         this.workerPort.onmessage = ev => this.handleWorkerMessage(ev.data);
@@ -675,12 +685,13 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
     }
 
     handleWorkerMessage(msg) {
-      if (!msg || typeof msg !== 'object') return;
+      if (!this.core || !msg || typeof msg !== 'object') return;
       // Page and decoder use different ports. An old reset can arrive after a
       // newer seek or track selection and must not roll the ring back.
       if (msg.seekGen < this.core.seekGen || msg.audioGen < this.core.audioGen) return;
       if (msg.type === 'switchTrack') {
         this.core.switchTrack(msg.seekGen, msg.audioGen);
+        this.clockDirty = true;
         return;
       }
       if (msg.type === 'reset') {
@@ -693,12 +704,14 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         if (Number.isInteger(msg.audioGen)) this.core.audioGen = msg.audioGen;
         this.core.push(Array.isArray(msg.channels) ? msg.channels : [], msg.startSample, msg.eof);
         if (msg.eof) this.core.eof = true;
+        this.clockDirty = true;
         this.emitWorkerCapacity();
         return;
       }
       if (msg.type === 'eof') {
         if (msg.seekGen === this.core.seekGen && msg.audioGen === this.core.audioGen) {
           this.core.eof = true;
+          this.clockDirty = true;
         }
       }
     }
@@ -716,7 +729,13 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
     }
 
     emitClock(force = false) {
-      if (!force && this.quantaCount % 12 !== 0) return;
+      // Paused prefill and a final short batch still need to reach the page.
+      // Once stable, neither a paused nor a drained ring needs a heartbeat.
+      if (!force) {
+        if (this.quantaCount % 12 !== 0) return;
+        if (!this.clockDirty && (!this.core.playing || this.core.eofNotified)) return;
+      }
+      this.clockDirty = false;
       this.port.postMessage({
         type: 'clock',
         contextTime: globalThis.currentTime,
@@ -727,12 +746,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         playing: this.core.playing,
         playbackRate: this.core.playbackRate,
         inputEnded: this.core.eof,
-        eofDrained:
-          this.core.eof &&
-          this.core.availableFrames === 0 &&
-          this.core.pendingFrames === 0 &&
-          this.core.fifoFrames === 0 &&
-          this.core.limiterDelayFrames === 0,
+        eofDrained: this.core.drained,
         seekGen: this.core.seekGen,
         audioGen: this.core.audioGen,
       });
@@ -740,6 +754,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
     }
 
     process(_inputs, outputs) {
+      if (!this.core) return false;
       const out = outputs[0];
       if (!out || out.length === 0) return true;
       let ended;

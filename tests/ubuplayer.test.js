@@ -2092,6 +2092,28 @@ test('a live track handoff retains queued sound until the replacement catches th
   assert.equal(core.render([new Float32Array(1024)]).ended, true);
 });
 
+test('the audio clock remains live through the limiter tail and a new track can resume after drain', async () => {
+  const { UbuPlayerAudioCore } = await import('../web/ubuplayer-worklet.js');
+  const core = new UbuPlayerAudioCore({ channels: 1, capacityFrames: 4096 });
+  core.push([new Float32Array(128).fill(0.25)], 0);
+  core.eof = true;
+  const out = new Float32Array(128);
+  core.render([out]);
+  assert.equal(core.drained, false, 'paused prefill is still queued');
+  core.playing = true;
+  core.render([out]);
+  assert.equal(core.availableFrames, 0);
+  assert.equal(core.drained, false, 'audio remains in the limiter');
+  core.render([out]);
+  assert.equal(out[0], 0.25);
+  assert.equal(core.drained, true);
+  core.switchTrack(0, 1);
+  assert.equal(core.drained, false);
+  core.push([new Float32Array(128).fill(0.5)], 128, true);
+  assert.equal(core.render([out]).underrun, false);
+  assert.equal(out.at(-1), 0.5);
+});
+
 test('UbuPlayerAudioCore preserves leading silence relative to the start or seek position', async () => {
   const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const core = new UbuPlayerAudioCore({ sampleRate: 8000, channels: 1, capacityFrames: 2048 });
@@ -4416,7 +4438,7 @@ test('UbuPlayer.createWorkletNode preserves active play state across async init 
     openedPorts.push(secondPort);
     assert.equal(createdNodes.length, 2);
     assert.equal(createdNodes[0].disconnected, true);
-    assert.deepEqual(createdNodes[0].messages.at(-1), { type: 'pause' });
+    assert.deepEqual(createdNodes[0].messages.at(-1), { type: 'retire' });
     assert.deepEqual(
       createdNodes[1].messages.map(m => m.type),
       ['volume', 'rate', 'attachWorkerPort', 'play'],
@@ -4436,6 +4458,13 @@ test('UbuPlayer.createWorkletNode preserves active play state across async init 
       createdNodes[3].messages.map(m => m.type),
       ['volume', 'rate', 'attachWorkerPort'],
     );
+    p.disconnectWorkletNode();
+    p.disconnectWorkletNode();
+    for (const node of createdNodes) {
+      assert.equal(node.messages.filter(m => m.type === 'retire').length, 1);
+      assert.equal(node.disconnected, true);
+      assert.equal(node.port.onmessage, null);
+    }
   } finally {
     for (const port of openedPorts) {
       try {

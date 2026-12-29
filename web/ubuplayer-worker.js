@@ -2333,7 +2333,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       if (data?.type === 'audioState') {
         if (data.seekGen !== seekGen || data.audioGen !== audioGen) return;
         workletBufferedSeconds = Number(data.bufferedSeconds) || 0;
-        if (workletBufferedSeconds < MAX_AUDIO_AHEAD_SECONDS * 0.6) {
+        if (!audioEof && workletBufferedSeconds < MAX_AUDIO_AHEAD_SECONDS * 0.6) {
           pumpLoop();
         }
       }
