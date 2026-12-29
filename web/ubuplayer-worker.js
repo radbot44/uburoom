@@ -340,7 +340,11 @@ function packetPtsSeconds(libav, pkt, tbNum, tbDen, originSec = 0) {
   return undefined;
 }
 
-export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
+export function createWorkerEngine(send, runtimeOptions = {}) {
+  // opChain owns one open source at a time. Keep its identity until the old
+  // operations have unwound, even if the page is already probing another file.
+  let sourceGen = 0;
+  const postMessageFn = (message, transfer) => send({ sourceGen, ...message }, transfer);
   const engineId = nextEngineSeq++;
   const vDevName = `ubu_v_${engineId}.media`;
   const aDevName = `ubu_a_${engineId}.media`;
@@ -357,6 +361,10 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let formatOriginSec = 0;
   let nextReadId = 1;
   const pendingReads = new Map();
+  // The serial demuxer can abandon a position during a pump or seek. Opening
+  // the container and identifying a track still need their reads after a seek.
+  let readSeekGen;
+  let interruptedDevice;
   const blockCache = new Map();
   const inflightBlocks = new Map();
 
@@ -431,6 +439,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   let audioGen = 0;
   let subGen = 0;
   let videoEof = false;
+  // Demux EOF can precede the last submission, reordered decoder output and final draw.
+  let videoDrain = 'feeding';
   let audioEof = false;
   let subEof = false;
   let videoDemuxUntil = 0;
@@ -529,6 +539,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   function requestBlock(blockIndex) {
     if (closed) return Promise.reject(new Error('Worker closed'));
     if (pendingSwitches > 0) return Promise.reject(new Error('Source changed'));
+    if (readSeekGen !== undefined && readSeekGen !== seekGen) return Promise.reject(new Error('Seek changed'));
     if (inflightBlocks.has(blockIndex)) return inflightBlocks.get(blockIndex);
     const start = blockIndex * blockSize;
     const end = Math.min(fileSize, start + blockSize);
@@ -542,7 +553,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         },
         reject,
       });
-      postMessageFn({ type: 'read', id, start, end });
+      postMessageFn({ type: 'read', id, start, end, seekGen: readSeekGen });
     }).finally(() => {
       inflightBlocks.delete(blockIndex);
     });
@@ -591,9 +602,26 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         }
         await libav.ff_block_reader_dev_send(name, pos, bytes);
       } catch (err) {
-        await libav.ff_block_reader_dev_send(name, pos, null, { error: err });
+        if (readSeekGen !== undefined && readSeekGen !== seekGen) {
+          // End this abandoned cursor's read only. A thrown I/O error can
+          // survive a successful seek and be reported at the next real EOF.
+          interruptedDevice = name;
+          await libav.ff_block_reader_dev_send(name, pos, null, { errorCode: -libav.AVERROR_EOF });
+        } else {
+          await libav.ff_block_reader_dev_send(name, pos, null, { error: err });
+        }
       }
     });
+  }
+
+  async function finishPositionRead() {
+    readSeekGen = undefined;
+    if (!interruptedDevice) return;
+    // A block device retains the last error until its next delivery. Once the
+    // interrupted operation has unwound, leave it empty for the new position.
+    const name = interruptedDevice;
+    interruptedDevice = undefined;
+    await libav.ff_block_reader_dev_send(name, 0, new Uint8Array(0));
   }
 
   async function closeDemuxDevice(ctx, devName) {
@@ -907,10 +935,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       chosenCfg = baseCfg;
     }
     videoDecoderConfig = chosenCfg;
-    videoDecoder = new VideoDecoderCtor({
-      output: frame => insertDecodedFrame(frame),
+    const decoder = new VideoDecoderCtor({
+      output: frame => {
+        if (decoder === videoDecoder && !abandoned()) insertDecodedFrame(frame);
+        else frame.close();
+      },
       error: err => {
-        if (!closed) {
+        if (decoder === videoDecoder && !abandoned()) {
           postMessageFn({
             type: 'error',
             kind: 'codec-unsupported',
@@ -919,11 +950,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         }
       },
     });
+    videoDecoder = decoder;
     videoDecoder.configure(videoDecoderConfig);
     waitingForKeyFrame = true;
   }
 
   function feedVideoDecoder() {
+    if (abandoned() || videoDrain === 'seeking') return;
     if (!videoDecoder || videoDecoder.state !== 'configured' || typeof EncodedVideoChunkCtor !== 'function') return;
     while (
       videoPacketQueue.length > 0 &&
@@ -954,9 +987,36 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         return;
       }
     }
+    if (videoEof && !videoPacketQueue.length && videoDrain === 'feeding') {
+      const decoder = videoDecoder;
+      const gen = seekGen;
+      const current = () => !abandoned() && videoDecoder === decoder && gen === seekGen;
+      videoDrain = 'flushing';
+      void decoder.flush().then(
+        () => {
+          if (!current()) return;
+          videoDrain = 'flushed';
+          finishVideoDrain();
+          scheduleRenderTick(0);
+        },
+        err => {
+          if (current()) postMessageFn({ type: 'error', seekGen: gen, message: err?.message || 'Video drain failed.' });
+        },
+      );
+    }
     if (!videoEof && videoDemuxUntil < targetUntil && videoPacketBytes < maxVideoPacketBytes * 0.5) {
       pumpLoop();
     }
+  }
+
+  function finishVideoDrain() {
+    if (videoDrain !== 'flushed' || renderingFrame || frameQueue.length || abandoned()) return;
+    videoDrain = 'presented';
+    if (!firstFramePresented) {
+      postMessageFn({ type: 'error', seekGen, message: 'No video frame could be decoded at this position.' });
+      return;
+    }
+    emitBufferProgress();
   }
 
   function effectiveBufferedEnd() {
@@ -975,7 +1035,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       bufferedStart,
       bufferedEnd: Math.max(bufferedStart, effectiveBufferedEnd()),
       videoEof,
+      videoDrained: videoDrain === 'presented',
       audioEof: !activeAudioStream || audioEof,
+      mediaEnd: Math.max(videoDemuxUntil, activeAudioStream ? audioDemuxUntil : 0),
       ...(chunkSpans ? { chunkSpans } : {}),
     });
   }
@@ -1045,6 +1107,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       const durSec = Math.max(1 / 120, (Number(candidate.frame.duration) || 41666) / 1e6);
       const moreIncoming =
         frameQueue.length > 1 || !videoEof || videoPacketQueue.length > 0 || (videoDecoder?.decodeQueueSize || 0) > 0;
+      // A flush may still deliver a later B-frame for a paused preview. Retain the
+      // last candidate until the decoder confirms whether another picture exists.
+      if (!moreIncoming && videoDrain === 'flushing' && candidate.ptsSec + durSec < mediaNow - 0.015) return;
       if (candidate.ptsSec + durSec < mediaNow - 0.015 && moreIncoming) {
         frameQueue.shift();
         try {
@@ -1146,6 +1211,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       } catch {}
       if (!closed) {
         feedVideoDecoder();
+        if (drawSeekGen === seekGen) finishVideoDrain();
         if (!clockPaused || !firstFramePresented) {
           scheduleRenderTick(0);
         }
@@ -1259,11 +1325,16 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
     if (startTime > 0.25) {
       await performSeek(startTime, seekGen);
+    } else if (chosenAudio) {
+      // Anchor the ring at the requested video time, even when sound starts later.
+      audioPort?.postMessage({ type: 'reset', seekGen, audioGen, startSample: Math.round(startTime * outSampleRate) });
     }
     targetUntil = startTime + aheadBudgetSeconds;
 
     postMessageFn({
       type: 'ready',
+      audioGen: msg.audioGen,
+      subGen: msg.subGen,
       duration,
       rendererBackend: renderer?.backend || 'none',
       hdrOutputActive: Boolean(renderer?.hdrOutputActive),
@@ -1584,6 +1655,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     // A suspended callback from the old position must not own the new seek's render slot.
     cancelRenderTick();
     seekGen = gen;
+    const audioAtSeek = audioGen;
+    const subAtSeek = subGen;
     const clamped = Math.max(0, seconds);
     clockAnchorMedia = clamped;
     clockAnchorWallMs = nowMs();
@@ -1592,6 +1665,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     audioDemuxUntil = clamped;
     subDemuxUntil = clamped;
     videoEof = false;
+    videoDrain = 'feeding';
     audioEof = false;
     subEof = false;
     firstFramePresented = false;
@@ -1612,6 +1686,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     waitingForKeyFrame = true;
 
     await seekFormatContext(vFmtCtx, vStream, clamped);
+    if (abandoned() || gen !== seekGen) return;
     if (aFmtCtx && activeAudioStream) {
       if (decCtx) await libav.avcodec_flush_buffers(decCtx);
       if (filterGraph) {
@@ -1620,18 +1695,20 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         filterSig = '';
       }
       await seekAudioContext(activeAudioStream, clamped);
+      if (abandoned() || gen !== seekGen) return;
       workletBufferedSeconds = 0;
-      audioPort?.postMessage({
-        type: 'reset',
-        seekGen: gen,
-        audioGen,
-        startSample: Math.round(clamped * outSampleRate),
-      });
+      if (audioAtSeek === audioGen)
+        audioPort?.postMessage({
+          type: 'reset',
+          seekGen: gen,
+          audioGen: audioAtSeek,
+          startSample: Math.round(clamped * outSampleRate),
+        });
     }
     if (sFmtCtx && activeSubStream) {
       seenAssEvents.clear();
       await seekFormatContext(sFmtCtx, activeSubStream, clamped);
-      postMessageFn({ type: 'subtitleReset', subGen, seekGen: gen });
+      postMessageFn({ type: 'subtitleReset', subGen: subAtSeek, seekGen: gen });
     }
   }
 
@@ -1741,15 +1818,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       });
     }
 
-    if (isEof) {
-      videoEof = true;
-      feedVideoDecoder();
-      if (videoDecoder && videoDecoder.state === 'configured' && videoPacketQueue.length === 0) {
-        void videoDecoder.flush().catch(() => {});
-      }
-    } else {
-      feedVideoDecoder();
-    }
+    if (isEof) videoEof = true;
+    feedVideoDecoder();
     return !videoEof && videoDemuxUntil < targetUntil && videoPacketBytes < maxVideoPacketBytes;
   }
 
@@ -2012,7 +2082,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       audioTrimBeforeSample = null;
       waitingForAudioSync = false;
       if (!emittedAudioBatch) {
-        audioPort?.postMessage({ type: 'eof', seekGen: curSeekGen });
+        audioPort?.postMessage({ type: 'eof', seekGen: curSeekGen, audioGen: curAudioGen });
         if (!audioPort) {
           postMessageFn({
             type: 'audioPcm',
@@ -2060,7 +2130,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           const text = cleanSubripText(textDecoder.decode(raw));
           if (text) cues.push({ start, end: start + Math.max(0.25, dur), text });
         }
-        if (cues.length) postMessageFn({ type: 'subtitleCues', subGen: curSubGen, cues });
+        if (cues.length) postMessageFn({ type: 'subtitleCues', seekGen: curSeekGen, subGen: curSubGen, cues });
       } else if (activeSubStream.delivery === 'ass') {
         let lines = '';
         for (const sp of sPkts) {
@@ -2077,7 +2147,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         }
         if (lines) {
           const chunk = new TextEncoder().encode(lines);
-          postMessageFn({ type: 'subtitleData', subGen: curSubGen, format: 'ass', data: chunk }, [chunk.buffer]);
+          postMessageFn({ type: 'subtitleData', seekGen: curSeekGen, subGen: curSubGen, format: 'ass', data: chunk }, [
+            chunk.buffer,
+          ]);
         }
       } else if (activeSubStream.delivery === 'pgs') {
         const parts = [];
@@ -2089,7 +2161,9 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
         }
         const chunk = joinChunks(parts);
         if (chunk.length) {
-          postMessageFn({ type: 'subtitleData', subGen: curSubGen, format: 'pgs', data: chunk }, [chunk.buffer]);
+          postMessageFn({ type: 'subtitleData', seekGen: curSeekGen, subGen: curSubGen, format: 'pgs', data: chunk }, [
+            chunk.buffer,
+          ]);
         }
       }
     } else if (!isEof && !videoEof && maxVideoBytePos > 0 && lastSubBytePos >= maxVideoBytePos) {
@@ -2102,7 +2176,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
   }
 
   function pumpLoop() {
-    if (closed || held) return;
+    if (abandoned() || held) return;
     if (pumping) {
       pumpRequested = true;
       return;
@@ -2110,8 +2184,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     pumping = true;
     pumpRequested = false;
     void enqueue(async () => {
+      readSeekGen = seekGen;
       try {
-        while (!closed && !held) {
+        while (!abandoned() && !held && readSeekGen === seekGen) {
+          if (waitingOps > 0) {
+            pumpRequested = true;
+            break;
+          }
           // After a seek or track change, decode sound from the buffered interval first.
           // A full-size range can take several seconds on slower links. Keep the shorter
           // refill for peers, which read smaller pieces and must yield to video sooner.
@@ -2125,7 +2204,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           // A seek or audio switch can arrive during that read. Never decode
           // the old track with the newly requested generation.
           const moreAudio = !waitingOps && (await pumpAudioStep(moreVideo));
-          const moreSub = !refillAudio && !(waitingOps && peer) && (await pumpSubtitleStep());
+          const moreSub = !refillAudio && !waitingOps && (await pumpSubtitleStep());
+          if (abandoned() || readSeekGen !== seekGen) break;
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;
           // A seek, track switch or source change is waiting: let it run, then resume reading. Without
@@ -2137,15 +2217,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
           await new Promise(resolve => setTimeout(resolve, 0));
         }
       } catch (err) {
-        if (!abandoned()) {
+        if (!abandoned() && readSeekGen === seekGen) {
           postMessageFn({
             type: 'error',
+            seekGen: readSeekGen,
             kind: err?.kind || 'demux-failed',
             ...(globalThis.process?.versions?.node ? { stack: err?.stack } : {}),
             message: err?.message || 'Media demuxer failed.',
           });
         }
       } finally {
+        await finishPositionRead();
         pumping = false;
         if (pumpRequested && !closed && !held) {
           pumpLoop();
@@ -2156,6 +2238,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
 
   async function resetMediaSource() {
     probedReady = false;
+    workletBufferedSeconds = 0;
     cancelRenderTick();
     blockReadHandlers.delete(vDevName);
     blockReadHandlers.delete(aDevName);
@@ -2176,6 +2259,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     // The new source has not shown a frame yet: while paused, its first frame must still be drawn.
     firstFramePresented = false;
     videoEof = false;
+    videoDrain = 'feeding';
     audioEof = false;
     subEof = false;
     vStream = null;
@@ -2246,6 +2330,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     audioPort.onmessage = ev => {
       const data = ev.data;
       if (data?.type === 'audioState') {
+        if (data.seekGen !== seekGen || data.audioGen !== audioGen) return;
         workletBufferedSeconds = Number(data.bufferedSeconds) || 0;
         if (workletBufferedSeconds < MAX_AUDIO_AHEAD_SECONDS * 0.6) {
           pumpLoop();
@@ -2268,6 +2353,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'readResult') {
+      if (msg.sourceGen !== undefined && msg.sourceGen !== sourceGen) return;
       const pending = pendingReads.get(msg.id);
       if (!pending) return;
       pendingReads.delete(msg.id);
@@ -2323,6 +2409,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'init') {
+      sourceGen = msg.sourceGen ?? 0;
       adoptGenerations(msg);
       if (ports?.[0] || msg.audioPort) attachAudioPort(ports?.[0] || msg.audioPort);
       void enqueue(async () => {
@@ -2359,12 +2446,13 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             pendingSwitches--;
           }
           // A newer change already waiting opens its own source instead.
-          if (!abandoned()) await init(msg);
+          if (abandoned()) return;
+          sourceGen = msg.sourceGen ?? sourceGen + 1;
+          await init(msg);
         } catch (err) {
           if (!abandoned()) {
             postMessageFn({
               type: 'error',
-              seekGen: msg.seekGen,
               kind: err?.kind || 'init-failed',
               message: err?.message || 'Could not switch media source.',
             });
@@ -2374,6 +2462,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'activate') {
+      sourceGen = msg.sourceGen ?? 0;
       adoptGenerations(msg);
       if (ports?.[0] || msg.audioPort) attachAudioPort(ports?.[0] || msg.audioPort);
       void enqueue(async () => {
@@ -2400,6 +2489,12 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     }
     if (msg.type === 'seek') {
       seekGen = msg.seekGen;
+      // A render tick can run while performSeek waits for the previous read.
+      // Never start a flush for the previous packets under the new generation.
+      videoDrain = 'seeking';
+      // Release libav's old consumer. The reader can still reuse the same
+      // underlying HTTP request if the new target needs those bytes.
+      if (readSeekGen !== undefined && readSeekGen !== seekGen) rejectPendingReads('Seek changed');
       // performSeek may wait behind an operation in flight. Until it runs, packets and frames from
       // the old position must not be presented under the new generation: the page would take one
       // as the seek's first frame and start the clock before the target frame exists.
@@ -2409,11 +2504,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       renderer?.resetPeakState?.();
       targetUntil = Math.max(0, Number(msg.time) || 0) + (msg.aheadSeconds || aheadBudgetSeconds);
       void enqueue(async () => {
+        if (abandoned() || msg.seekGen !== seekGen) return;
+        readSeekGen = msg.seekGen;
         try {
           await performSeek(msg.time, msg.seekGen);
-          postMessageFn({ type: 'seeked', seekGen: msg.seekGen, time: Math.max(0, Number(msg.time) || 0) });
+          if (!abandoned() && msg.seekGen === seekGen)
+            postMessageFn({ type: 'seeked', seekGen: msg.seekGen, time: Math.max(0, Number(msg.time) || 0) });
         } catch (err) {
-          if (!abandoned()) postMessageFn({ type: 'error', message: err?.message || 'Media seek failed.' });
+          if (!abandoned() && msg.seekGen === seekGen)
+            postMessageFn({ type: 'error', seekGen: msg.seekGen, message: err?.message || 'Media seek failed.' });
+        } finally {
+          await finishPositionRead();
         }
       }).then(() => pumpLoop());
       return;
@@ -2421,6 +2522,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
     if (msg.type === 'selectAudio') {
       // Glitch-free audio switch: ONLY seeks/rebuilds aFmtCtx + audio decoder, NEVER touches vFmtCtx or VideoDecoder!
       audioGen = msg.audioGen;
+      const atSeek = seekGen;
       void enqueue(async () => {
         try {
           const nextAudio =
@@ -2430,15 +2532,17 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             null;
           const switchTime = Math.max(0, Number(msg.time) || currentMediaTime() || 0);
           await initAudioDecoder(nextAudio);
+          if (abandoned() || msg.audioGen !== audioGen) return;
           if (aFmtCtx && nextAudio) {
             await seekAudioContext(nextAudio, switchTime);
           }
+          if (abandoned() || msg.audioGen !== audioGen) return;
           audioDemuxUntil = switchTime;
           audioEof = false;
           workletBufferedSeconds = 0;
           audioPort?.postMessage({
             type: msg.splice ? 'switchTrack' : 'reset',
-            seekGen,
+            seekGen: atSeek,
             audioGen: msg.audioGen,
             startSample: Math.round(switchTime * outSampleRate),
           });
@@ -2451,7 +2555,12 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             outputLayout: activeOutputLayout(),
           });
         } catch (err) {
-          if (!abandoned()) postMessageFn({ type: 'error', message: err?.message || 'Audio track switch failed.' });
+          if (!abandoned() && msg.audioGen === audioGen)
+            postMessageFn({
+              type: 'error',
+              audioGen: msg.audioGen,
+              message: err?.message || 'Audio track switch failed.',
+            });
         }
       }).then(() => pumpLoop());
       return;
@@ -2482,6 +2591,8 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       deviceLayout = nextLayout;
       if (nextPort) attachAudioPort(nextPort);
       audioGen = msg.audioGen ?? audioGen;
+      const atSeek = seekGen;
+      const atAudio = audioGen;
       void enqueue(async () => {
         try {
           const switchTime = Math.max(0, Number(msg.time) || currentMediaTime() || 0);
@@ -2498,20 +2609,26 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
             workletBufferedSeconds = 0;
             audioPort?.postMessage({
               type: 'reset',
-              seekGen,
-              audioGen,
+              seekGen: atSeek,
+              audioGen: atAudio,
               startSample: Math.round(switchTime * outSampleRate),
             });
             targetUntil = Math.max(targetUntil, switchTime + aheadBudgetSeconds);
           }
           postMessageFn({
             type: 'audioModeApplied',
+            audioGen: msg.audioGen,
             audioMode,
             surroundDialogueActive: surroundDialogueActive(),
             outputLayout: activeOutputLayout(),
           });
         } catch (err) {
-          if (!abandoned()) postMessageFn({ type: 'error', message: err?.message || 'Audio mode update failed.' });
+          if (!abandoned() && msg.audioGen === audioGen)
+            postMessageFn({
+              type: 'error',
+              audioGen: msg.audioGen,
+              message: err?.message || 'Audio mode update failed.',
+            });
         }
       }).then(() => pumpLoop());
       return;
@@ -2520,6 +2637,7 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       // Glitch-free subtitle switch: uses its own lazy sFmtCtx, never resetting video or audio!
       subGen = msg.subGen;
       void enqueue(async () => {
+        if (abandoned() || subGen !== msg.subGen) return;
         seenAssEvents.clear();
         const nextSub = subtitleStreams.find(s => s.id === msg.subtitleId) || null;
         activeSubStream = nextSub;
@@ -2565,9 +2683,10 @@ export function createWorkerEngine(postMessageFn, runtimeOptions = {}) {
       }).then(
         () => pumpLoop(),
         err => {
-          if (!abandoned())
+          if (!abandoned() && msg.subGen === subGen)
             postMessageFn({
               type: 'error',
+              subGen: msg.subGen,
               kind: 'subtitle-switch',
               message: err?.message || 'Subtitle switch failed.',
               ...(globalThis.process?.versions?.node ? { stack: err?.stack } : {}),

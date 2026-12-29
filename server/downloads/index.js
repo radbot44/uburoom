@@ -8,6 +8,7 @@ const { pipeline: streamToFile } = require('node:stream/promises');
 const { Readable } = require('node:stream');
 const { mediaIdentity } = require('../../shared/room-protocol.mjs');
 const { fileStream } = require('../file-stream');
+const { originalTag } = require('../media-provider');
 const { roomUploadRoomId } = require('../room-uploads');
 const { silentLogger } = require('../logger');
 const { DownloadGrants } = require('../admission/downloads');
@@ -19,7 +20,6 @@ const { parseRange, conditions, disposition, contentType, EXTENSIONS, UploadCap,
 const refusal = (message, status = 400, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const DEMO_SERVER = 'local-demo';
 const ACTIVE = new Set(['queued', 'preparing', 'ready']);
-const tag = value => createHash('sha256').update(value).digest('hex').slice(0, 32);
 
 /**
  * Downloads (docs/downloads.md): originals read from their source with Range and a stable ETag, and
@@ -123,7 +123,6 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
   }
 
   const copyTag = copy => `"c-${copy.id}-${copy.attempt}"`;
-  const originalTag = (grant, item) => `"o-${tag(JSON.stringify([grant.serverId, grant.mediaId, item.version]))}"`;
 
   /** A copy's status; `written` is what is on disk and can be read now (the encoder's count runs ahead of it). */
   async function copyStatus(copy) {
@@ -150,6 +149,7 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
       ...(copy.cuesAtFront !== undefined ? { cuesAtFront: copy.cuesAtFront } : {}),
       ...(copy.kind === 'converted'
         ? {
+            originalTag: copy.settings.originalTag,
             converted: {
               quality: copy.settings.quality,
               audio: copy.settings.audio,
@@ -183,7 +183,7 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
       status: 'ready',
       name: item.name,
       ...(item.size ? { size: item.size } : {}),
-      etag: originalTag(grant, item),
+      etag: originalTag(grant.serverId, grant.mediaId, item.version),
     };
   }
 
@@ -347,6 +347,7 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
           kind: 'converted',
           name: `${stem} (${quality.label || quality.id}).mkv`,
           settings: {
+            originalTag: item.fetch ? undefined : originalTag(serverId, item.mediaId, item.version),
             quality: quality.id,
             audio: chosenAudio,
             subtitles,
@@ -560,6 +561,12 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
     const { media } = await scope.source(copy.mediaId, undefined, {});
     try {
       const want = copy.settings;
+      if (
+        want.originalTag &&
+        media.originalVersion &&
+        originalTag(copy.serverId, copy.mediaId, media.originalVersion) !== want.originalTag
+      )
+        throw refusal('The source changed before this copy could be prepared', 409);
       const find = (list, id) => {
         const track = list.find(candidate => candidate.id === id);
         if (!track || !usableTrack(track)) throw refusal('A chosen track is no longer in this file', 409);
@@ -777,7 +784,7 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
       if (!(await grants.check(grant.id, auth, { library: located.item.library })))
         return answer(res, json, 403, { error: 'This download is no longer allowed' });
       const { item } = located;
-      const etag = originalTag(grant, item);
+      const etag = originalTag(grant.serverId, grant.mediaId, item.version);
       const conditional = conditions(req.headers, etag);
       if (!conditional.ok)
         return answer(res, json, 412, { error: 'The file changed on its server; start the download again', etag });

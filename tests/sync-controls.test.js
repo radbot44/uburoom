@@ -40,7 +40,7 @@ async function fixture(t, options) {
   return { watch, room, host, guest, h, g, dispatch, ready, advance, load, now: () => now, mono: () => mono };
 }
 
-test('a durable room holds an ended player until verified advancement, while an explicit restart can play', async () => {
+test('an ended player waits for room advancement, while an explicit restart can play', async () => {
   let plays = 0,
     targetPosition = 60;
   const ctx = {
@@ -73,6 +73,7 @@ test('a durable room holds an ended player until verified advancement, while an 
   };
   await install(ctx);
   await ctx.synchronize();
+  delete ctx.state.durable;
   await ctx.synchronize();
   assert.equal(plays, 0, 'native play on an ended element would restart the old occurrence');
   assert.equal(ctx.video.currentTime, 60);

@@ -105,6 +105,10 @@ test(
     });
     assert.equal(asked.status, 201, JSON.stringify(asked.body));
     assert.deepEqual(asked.body.media, { serverId: app.serverId, mediaId: media }, 'identifies the room item');
+    const original = await host.post('/api/downloads', { server: app.serverId, media, kind: 'original' });
+    assert.equal(original.status, 201);
+    assert.ok(original.body.etag);
+    assert.equal(asked.body.originalTag, original.body.etag, 'converted copy identifies its source version');
     const status = () => host.get(`/api/downloads/${asked.body.id}`).then(reply => reply.body);
     const preparing = await until(async () => {
       const now = await status();

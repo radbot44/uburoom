@@ -620,9 +620,9 @@ export function mount(host, deps) {
    * Plays a copy this browser already has of the room's video, found without asking: the
    * file this tab uploaded, or a download. False when it cannot play here (no UbuPlayer, a
    * codec it cannot decode, or the room moved on), and the room stream stays.
-   * @param {File} file @param {string} mediaVersion @param {{origin: 'upload'|'download'|'picked', label?: string}} copy
+   * @param {File} file @param {string} mediaVersion @param {{origin: 'upload'|'download'|'picked', label?: string, originalTag?: string}} copy
    */
-  async function attachLocalCopy(file, mediaVersion, { origin, label = '' }) {
+  async function attachLocalCopy(file, mediaVersion, { origin, label = '', originalTag }) {
     const state = store.room.state;
     const ubuAllowed = localPlayerAllowed();
     if (!file || !state?.mediaVersion || state.mediaVersion !== mediaVersion || !ubuAllowed) return false;
@@ -633,7 +633,15 @@ export function mount(host, deps) {
         prepared?.dispose?.();
         return false;
       }
-      if (!probed.webCodecsSupported) {
+      const roomDuration = Number(store.room.state?.state?.duration);
+      if (
+        !probed.webCodecsSupported ||
+        (origin === 'download' &&
+          (!originalTag ||
+            originalTag !== store.room.state?.deliveryInfo?.originalTag ||
+            store.stream.localState.optOutVersion === mediaVersion ||
+            (roomDuration > 0 && probed.duration > 0 && Math.abs(probed.duration - roomDuration) > 5)))
+      ) {
         prepared?.dispose?.();
         return false;
       }

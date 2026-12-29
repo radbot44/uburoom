@@ -1,5 +1,6 @@
 // @ts-check
 'use strict';
+const { createHash } = require('node:crypto');
 
 /**
  * The contract between uburoom and a place media comes from. Nothing outside a
@@ -150,6 +151,7 @@
  * @property {string} [audioSourceStart] - The original audio resource when it is delivered separately.
  * @property {string} [originalManifest] - An original HLS manifest when the source serves segmented media.
  * @property {string} sourceKey - Identifies these exact bytes, so identical outputs can be shared.
+ * @property {string} [originalVersion] - Matches DownloadSource.version when the same original can be identified.
  * @property {number} [sourceBitrate] - kbit/s.
  * @property {number} [sourceWidth]
  * @property {number} [sourceHeight]
@@ -169,4 +171,10 @@
 /** Media a provider prepared or recorded, as opposed to the built-in demo. */
 const fromProvider = media => !!media && media.kind !== 'demo' && media.kind !== 'peer';
 
-module.exports = { fromProvider };
+// The only version information that can leave the server. Keep existing original download validators valid.
+function originalTag(serverId, mediaId, version) {
+  const identity = JSON.stringify([serverId, mediaId, version]);
+  return '"o-' + createHash('sha256').update(identity).digest('hex').slice(0, 32) + '"';
+}
+
+module.exports = { fromProvider, originalTag };

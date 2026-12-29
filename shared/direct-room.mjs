@@ -622,7 +622,7 @@ export function mountDirect({
     notify();
   }
 
-  async function shareFile(fileId, file) {
+  async function shareFile(fileId, file, reclaimId = '') {
     const st = state();
     if (!st || !capable || !fileId || !(file instanceof File)) return false;
     if (!st.you?.canChooseMedia) {
@@ -646,7 +646,8 @@ export function mountDirect({
     if (
       explicitlyStopped.has(fileId) ||
       senderShares.get(fileId) !== prevEntry ||
-      state()?.you?.peerId !== st.you.peerId
+      state()?.you?.peerId !== st.you.peerId ||
+      (reclaimId && (shareForFile(state(), fileId)?.id !== reclaimId || getLocalCopy?.(fileId)?.file !== file))
     ) {
       if (prevEntry) prevEntry.pending = false;
       return false;
@@ -669,6 +670,7 @@ export function mountDirect({
         const res = await client().requestCommand('file.share', {
           fileId,
           size: file.size,
+          ...(reclaimId ? { shareId: reclaimId } : {}),
           ...(signer?.originKey ? { originKey: signer.originKey } : {}),
         });
         const createdShareId = res?.shareId || state()?.directShares?.find(s => s.fileId === fileId)?.id || '';
@@ -707,12 +709,15 @@ export function mountDirect({
     return true;
   }
 
-  async function stopSharingFile(fileId) {
+  async function stopSharingFile(fileId, { ownOnly = false } = {}) {
     const st = state();
     const entry = senderShares.get(fileId);
     const serverShare = shareForFile(st, fileId);
     const canStopServer =
-      serverShare && (serverShare.source === st?.you?.peerId || st?.you?.isCreator || Boolean(entry?.shareId));
+      serverShare &&
+      (serverShare.source === st?.you?.peerId ||
+        serverShare.id === (entry?.shareId || entry?.lastShareId) ||
+        (!ownOnly && st?.you?.isCreator));
     const shareIdToStop = (canStopServer ? serverShare.id : '') || entry?.shareId || '';
     explicitlyStopped.add(fileId);
     if (entry) {
@@ -1000,10 +1005,11 @@ export function mountDirect({
           entry.signer?.originKey &&
           serverShare.originKey === entry.signer.originKey &&
           serverShare.id === entry.lastShareId;
-        const replay = !serverShare && st.media?.fileId === fId;
-        if ((reclaim || replay) && st.you?.canChooseMedia && getLocalCopy?.(fId)?.file === entry.file) {
+        // A replay can reuse a live grant. A missing grant (including after
+        // revocation or Undo) needs an explicit new Share file action.
+        if (reclaim && st.you?.canChooseMedia && getLocalCopy?.(fId)?.file === entry.file) {
           entry.pending = true;
-          void shareFile(fId, entry.file);
+          void shareFile(fId, entry.file, serverShare.id);
         }
       }
     }
@@ -1275,6 +1281,12 @@ export function mountDirect({
       const currentId = revokedStats?.shareId || lastShareMap.get(revokedFileId)?.id;
       if (revokedShareId && currentId && currentId !== revokedShareId) return;
       lastShareMap.delete(revokedFileId);
+      const sender = senderShares.get(revokedFileId);
+      if (sender && revokedShareId === (sender.shareId || sender.lastShareId)) {
+        senderShares.delete(revokedFileId);
+        manager?.unregisterOriginShare(revokedFileId);
+        syncLegacySenderPeers();
+      }
       if (manager?.hasFile(revokedFileId)) {
         void manager.revokeShare(revokedFileId, revokedShareId);
       }
@@ -1428,7 +1440,7 @@ export function mountDirect({
     // Never turn an independently selected local copy into a swarm source without explicit consent.
     const existingSent = senderShares.get(fileId);
     if (existingSent && existingSent.file !== file) {
-      void stopSharingFile(fileId);
+      void stopSharingFile(fileId, { ownOnly: true });
     }
     if (playingDirectFileId === fileId) {
       playingDirectFileId = null;

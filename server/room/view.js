@@ -1,6 +1,6 @@
 // @ts-check
 'use strict';
-const { fromProvider } = require('../media-provider');
+const { fromProvider, originalTag } = require('../media-provider');
 /** @typedef {import('../types').Room} Room */
 /** @typedef {import('../types').Viewer} Viewer */
 /** @typedef {import('../types').Actor} Actor */
@@ -436,6 +436,14 @@ module.exports = {
             bitrate: viewer.media.bitrate,
             bitrateCeiling: viewer.media.bitrateCeiling,
             fileSize: viewer.media.fileSize,
+            originalTag:
+              !hidden && viewer.media.originalVersion && room.media?.originalVersion === viewer.media.originalVersion
+                ? originalTag(
+                    room.media.roomServerId || room.media.serverId,
+                    room.media.id,
+                    viewer.media.originalVersion,
+                  )
+                : undefined,
             encoder: viewer.media.av1Lease?.group.encoder,
             cpuFallback: !!viewer.media.av1Lease?.group.cpuFallback,
           }

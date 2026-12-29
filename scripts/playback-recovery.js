@@ -58,7 +58,8 @@ async function grantRecovery(url, name, folderServerId) {
       };
       // Trigger a range read from the active decoder's real HTTP reader.
       try {
-        await ubuplayer.reader.fetchSpan(0, 65535);
+        const reader = ubuplayer.reader.fallback || ubuplayer.reader;
+        await reader.fetchSpan(0, 65535);
       } catch (error) {
         ubuplayer.fail(error);
       }

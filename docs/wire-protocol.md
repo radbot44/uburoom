@@ -96,6 +96,8 @@ Participant toasts derive from live journal appends, and live room tools use `ro
 
 A tab's view is its two lanes together: `mergeView(room.state, viewer.state)`. The `viewer` lane names the `mediaVersion` its stream belongs to; show the lanes together only when both name the same one (`lanesAgree`), so a new video is never paired with the previous video's stream. A lane message replaces that lane whole. Drop one whose `version` is lower than the lane's current version.
 
+The optional `deliveryInfo.originalTag` in the viewer lane identifies the original file revision for [download reuse](downloads.md). Compare it to the saved original's ETag together with the server, title and byte length. A missing tag gives no evidence that saved bytes match this stream. A tag never grants access.
+
 In `syncQuality.sessions`, an optional `heldIssueAgeMs` gives the age of a warning retained briefly after a later report stopped flagging it. Only viewers with room settings permission receive session `health`. Its offset is the latest sample, while the score reflects recent playback.
 
 For people who may change the room's settings, the room state also carries `syncSpread` once a video has a minute of samples: `p50Ms`, `p95Ms`, `within50Percent`, `within100Percent`, `samples`, `sampleIntervalMs` and `players` (how many players the latest sample compared). It is the spread between the players' own reported offsets ([sync core](sync-core.md#sharedsyncqualitymjs)), so it leaves out screen and speaker delay. It is never pushed on its own: a new figure goes out with the room's next publication (sync reports republish the room at most every 10 s), so an idle room stays silent.

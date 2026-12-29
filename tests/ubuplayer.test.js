@@ -2092,6 +2092,24 @@ test('a live track handoff retains queued sound until the replacement catches th
   assert.equal(core.render([new Float32Array(1024)]).ended, true);
 });
 
+test('UbuPlayerAudioCore preserves leading silence relative to the start or seek position', async () => {
+  const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
+  const core = new UbuPlayerAudioCore({ sampleRate: 8000, channels: 1, capacityFrames: 2048 });
+  for (const start of [0, 48000]) {
+    core.reset(start);
+    core.push([new Float32Array(512).fill(0.5)], start + 4000);
+    core.playing = true;
+    assert.equal(core.currentMediaSample, start);
+    const out = new Float32Array(4352);
+    for (let i = 0; i < out.length; i += 128) core.render([out.subarray(i, i + 128)]);
+    assert.equal(
+      out.findIndex(x => x > 0),
+      4000 + core.limiterLookahead,
+    );
+    assert.equal(core.currentMediaSample, start + out.length - core.limiterDelayFrames);
+  }
+});
+
 test('UbuPlayerAudioCore queues PCM beyond ring capacity instead of replacing it with silence', async () => {
   const { UbuPlayerAudioCore } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer-worklet.js')).href);
   const sr = 8000;
@@ -2853,11 +2871,11 @@ test('HttpRangeReader handles 206, bounded small 200, and cancels oversized/chun
     globalThis.fetch = async () =>
       new Response(new Uint8Array([1, 2, 3, 4]), {
         status: 206,
-        headers: { 'content-range': 'bytes 0-3/1024' },
+        headers: { 'content-range': 'bytes 0-3/4' },
       });
     const r206 = new HttpRangeReader('https://example.test/video.mkv');
     const probed206 = await r206.probe();
-    assert.equal(probed206.fileSize, 1024);
+    assert.equal(probed206.fileSize, 4);
     assert.deepEqual([...probed206.initialBytes], [1, 2, 3, 4]);
 
     // 2. Small 200 response (<= 4 MiB) succeeds and sets size
@@ -2924,6 +2942,39 @@ test('HttpRangeReader handles 206, bounded small 200, and cancels oversized/chun
     globalThis.fetch = prevFetch;
   }
 });
+test('HttpRangeReader accepts only complete matching ranges and retries failed slots', async t => {
+  const { HttpRangeReader, HTTP_CHUNK_BYTES: start } = await import('../web/ubuplayer.js');
+  const fileSize = start + 4;
+  const range = `bytes ${start}-${start + 3}/${fileSize}`;
+  let headers, length;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(length), { status: 206, headers }));
+  const reader = new HttpRangeReader('/file', { fileSize });
+  for (const [contentRange, bytes, declared] of [
+    [`bytes 0-3/${fileSize}`, 4],
+    [`bytes ${start}-${start + 1}/${fileSize}`, 2],
+    [`bytes ${start}-${start + 3}/${fileSize + 1}`, 4],
+    [range, 1],
+    [range, 5],
+    [range, 4, '999999999'],
+    [null, 4],
+  ]) {
+    headers = {
+      ...(contentRange ? { 'content-range': contentRange } : {}),
+      ...(declared ? { 'content-length': declared } : {}),
+    };
+    length = bytes;
+    await assert.rejects(reader.read(start, fileSize), /byte-range|changed/);
+    assert.equal(reader.hasChunk(1), false);
+    assert.equal(reader.size, fileSize);
+  }
+  // Direct Plex may only expose the length, provided the selected part size is known.
+  const direct = new HttpRangeReader('/direct', { fileSize, direct: true });
+  assert.equal((await direct.read(start, fileSize)).length, 4);
+  headers = { 'content-range': range };
+  assert.equal((await reader.read(start, fileSize)).length, 4);
+  assert.equal(reader.hasChunk(1), true);
+});
+
 test('HttpRangeReader serves probes and reads from a chunk that is still downloading', async () => {
   const ubuMod = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
   const { HttpRangeReader, HTTP_CHUNK_BYTES } = ubuMod;
@@ -3689,6 +3740,85 @@ test('UbuPlayer reports a current probe failure even after a seek', async t => {
   assert.deepEqual(failures, [error]);
 });
 
+test('a replacement player keeps its metadata and track choices when old worker replies arrive', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  const posted = capturePlayerMessages(t);
+  const failures = [];
+  const metadata = [];
+  const player = new UbuPlayer(
+    null,
+    { file: new Blob(['first']) },
+    () => 0,
+    message => failures.push(message),
+  );
+  t.after(() => player.destroy());
+  await new Promise(setImmediate);
+  const first = posted.find(msg => msg.type === 'init');
+  const probe = Promise.withResolvers();
+  const swap = player.setSource(
+    { reader: { probe: () => probe.promise, abort() {} } },
+    { audioId: 'second', onMetadata: m => metadata.push(m.duration) },
+    message => failures.push(message),
+  );
+  const stale = () => {
+    player.handleWorkerMessage({ type: 'ready', sourceGen: first.sourceGen, duration: 4, selectedAudioId: 'first' });
+    player.handleWorkerMessage({ type: 'error', sourceGen: first.sourceGen, message: 'old file failed' });
+  };
+  stale();
+  player.selectAudio('third');
+  player.selectSubtitle('new-caption');
+  probe.resolve({ fileSize: 12, initialBytes: new Uint8Array(12) });
+  await swap;
+  const current = posted.find(msg => msg.type === 'setSource');
+  assert.notEqual(first.sourceGen, current.sourceGen);
+  assert.equal(current.audioId, 'third');
+  assert.ok(!posted.some(msg => ['selectAudio', 'selectSubtitle'].includes(msg.type)));
+  stale();
+  player.selectAudio('fourth');
+  player.handleWorkerMessage({
+    type: 'ready',
+    sourceGen: current.sourceGen,
+    duration: 6,
+    selectedAudioId: 'third',
+    audioGen: current.audioGen,
+    subGen: current.subGen,
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(metadata, [6]);
+  assert.equal(player.selectedAudioId, 'fourth');
+  assert.equal(posted.at(-1).subtitleId, 'new-caption');
+});
+
+test('late read failures after a seek only revoke playback for a source-wide denial', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  capturePlayerMessages(t);
+  const failures = [];
+  let demand;
+  const reader = {
+    probe: async () => ({ fileSize: 64, initialBytes: new Uint8Array(8) }),
+    read: () => demand.promise,
+    abort() {},
+  };
+  const player = new UbuPlayer(
+    null,
+    { reader },
+    () => 0,
+    (_, error) => failures.push(error),
+  );
+  t.after(() => player.destroy());
+  await new Promise(setImmediate);
+  for (const status of [503, 403]) {
+    demand = Promise.withResolvers();
+    player.handleWorkerMessage({ type: 'read', id: status, seekGen: player.seekGen, start: 8, end: 16 });
+    player.seek(12);
+    const error = Object.assign(new Error('range failed'), { kind: 'direct-failed', status });
+    demand.reject(error);
+    await new Promise(setImmediate);
+    assert.deepEqual(failures, status === 403 ? [error] : []);
+    assert.equal(player.destroyed, status === 403);
+  }
+});
+
 test('UbuPlayer seeks made before the worker has a source start there, on the generation the worker reports', async t => {
   const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
   const posted = capturePlayerMessages(t);
@@ -3788,6 +3918,7 @@ test('master clock eliminates clamp bias/backward snaps, live selectAudio prerol
       _duration: 600,
       _playbackRate: 1.0,
       hasAudioTrack: true,
+      audioGen: 0,
       audioSwitchGen: 0,
       workletClockValid: false,
       anchorMediaTime: 10.0,
@@ -3892,6 +4023,14 @@ test('master clock eliminates clamp bias/backward snaps, live selectAudio prerol
   pSwitch.selectAudio('a2');
   const resetMsg = postedWorklet.find(m => m.type === 'reset');
   assert.ok(resetMsg && resetMsg.startSample > Math.round(beforeSwitch * 48000));
+  pSwitch.handleWorkletMessage({
+    type: 'clock',
+    seekGen: 0,
+    audioGen: resetMsg.audioGen - 1,
+    bufferedSeconds: 5,
+    eofDrained: true,
+  });
+  assert.equal(pSwitch.workletBufferedSeconds, 0, 'the old track cannot supply readiness after a switch');
   pSwitch.handleWorkletMessage({
     type: 'clock',
     seekGen: 0,
@@ -4087,12 +4226,12 @@ test('multi-piece RPU linear_interp_flag=1, cooperative hold()/demand promotion,
         resolve(
           new Response(new Uint8Array([9, 8, 7, 6]), {
             status: 206,
-            headers: { 'content-range': 'bytes 4194304-4194307/8388608' },
+            headers: { 'content-range': 'bytes 4194304-4194307/4194308' },
           }),
         );
     });
   try {
-    const promoReader = new ubuMod.HttpRangeReader('https://example.test/promo.mkv', { fileSize: 8 * 1024 * 1024 });
+    const promoReader = new ubuMod.HttpRangeReader('https://example.test/promo.mkv', { fileSize: 4 * 1024 * 1024 + 4 });
     const specPromise = promoReader.getChunk(1, { speculative: true });
     const demandPromise = promoReader.getChunk(1);
     assert.equal(promoReader.inflightControllers.size, 0);

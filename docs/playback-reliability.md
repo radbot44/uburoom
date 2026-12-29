@@ -15,6 +15,14 @@ A playback attempt includes edition/version/file, item timeline, video/color/cad
 
 Distinguish network failure, unsupported decoding, missing source, overload and authorization denial. No credential substitution to bypass denial, oscillating quality or indefinite spinner. Capacity fallback must respect saved quality ceilings. A saved preference nothing fits plays the closest offer and stays saved, with a notice; a new choice nothing fits is refused. See [direct Plex delivery](#direct-plex-delivery-hls-and-direct-file) for route, delegation, and timeout details. Companion native clients (`plezy-uburoom`) playing a verified local download subscribe with `delivery=local` to participate in room readiness, clock synchronization and `observe` reporting without allocating server HLS or proxy media grants; when no local download exists, they fall back to the room's authorized `mediaUrl` or `directHls` stream.
 
+## UbuPlayer timing and completion
+
+Each open owns its worker replies, track choices and reads. A seek supersedes reads for the previous position. A denial of access to the active source still goes through grant recovery. An old source cannot fail its replacement.
+
+The audio output clock drives playback while it has sound to render. Leading silence preserves the time of the first sample. Silent video and the picture after audio drains advance on a monotonic clock. Temporary audio starvation still reports a stall. Reading the final packet alone cannot finish a movie. The decoder must release any reordered pictures, the renderer must present the last picture, and the active sound output must drain. A paused preview cannot finish the movie.
+
+The player reports completion locally. The shared controller holds a finished picture near the room's end while the host decides how to advance. A seek away or an explicit replay releases that hold. The server still verifies watch progress separately.
+
 ## Screen wake lock
 
 The canvas-based UbuPlayer requests the browser's screen wake lock during actual video playback when its document is visible and the video is audible, in Document Picture-in-Picture, or sufficiently visible (at least 75% of the canvas and 20% of the viewport). It retains the lock through seeks and transient buffering, releases it on pause, ending, source replacement, destruction, or loss of eligibility, and requests it again when eligibility returns. The lease belongs to the canvas's current document, including after moving it to or from Picture-in-Picture. An embedding application can opt out with `screenWakeLock: false`. Native video remains governed by the browser.

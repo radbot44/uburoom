@@ -116,6 +116,7 @@ function reserveInOrder(run) {
  *   status: 'queued' | 'preparing' | 'downloading' | 'paused' | 'verifying' | 'ready' | 'failed',
  *   serverDownloadId?: string,
  *   etag?: string,
+ *   originalTag?: string,
  *   attempt?: number,
  *   size?: number,
  *   bytesDownloaded: number,

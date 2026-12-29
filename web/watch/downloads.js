@@ -326,6 +326,7 @@ export function createDownloadManager(deps) {
       status: created.status === 'queued' ? 'queued' : created.status === 'preparing' ? 'preparing' : 'downloading',
       serverDownloadId: created.id,
       etag: created.etag,
+      originalTag: created.originalTag,
       attempt: created.attempt,
       size: created.size,
       estimatedTotal: created.estimatedTotal || params.estimatedSize,
@@ -421,6 +422,7 @@ export function createDownloadManager(deps) {
     const updated = await downloadStore.put({
       ...rec,
       serverDownloadId,
+      originalTag: status.originalTag,
       status: status.status === 'queued' ? 'queued' : status.status === 'preparing' ? 'preparing' : 'downloading',
       error: undefined,
     });
@@ -474,29 +476,56 @@ export function createDownloadManager(deps) {
     return cachedList.find(rec => rec.mediaKey === key);
   }
 
-  /** Synchronous lookup of an original download (ready, downloading, or paused) for hybrid playback buffering. */
-  function originalFor(serverId, mediaId) {
+  /**
+   * A title can outlive its file. Automatic room playback needs the provider's matching
+   * original version. A converted copy can play whole but can never supply original bytes.
+   * @param {string} serverId
+   * @param {string} mediaId
+   * @param {{originalTag?: string, fileSize?: number}} [deliveryInfo]
+   */
+  function roomCopy(serverId, mediaId, { originalTag, fileSize } = {}) {
+    if (!serverId || !mediaId || !originalTag || !Number.isSafeInteger(fileSize) || fileSize <= 0) return {};
     const key = mediaKey(serverId, mediaId);
+    const usable = rec =>
+      rec.mediaKey === key && !rec.unlinked && (!rec.accountId || rec.accountId === deps.getAccountId?.());
+    const matches = rec =>
+      usable(rec) &&
+      rec.kind === 'original' &&
+      rec.status !== 'failed' &&
+      rec.etag === originalTag &&
+      rec.size === fileSize;
+    let ready, original;
     for (const rec of cachedList) {
-      if (rec.mediaKey !== key || rec.kind !== 'original' || rec.status === 'failed') continue;
-      return rec;
+      if (matches(rec)) {
+        if (rec.status === 'ready') {
+          original = ready = rec;
+          break;
+        }
+        original ??= rec;
+      } else if (
+        usable(rec) &&
+        rec.kind === 'converted' &&
+        rec.status === 'ready' &&
+        rec.originalTag === originalTag &&
+        (!ready || (rec.completedAt || 0) > (ready.completedAt || 0))
+      )
+        ready = rec;
     }
-    return undefined;
-  }
-
-  /** Bytes currently saved locally for an original download of this item (0 if none). */
-  function localBytesFor(serverId, mediaId) {
-    const rec = originalFor(serverId, mediaId);
-    if (!rec) return 0;
-    if (rec.status === 'ready') return Number(rec.size || rec.bytesDownloaded || 0);
-    return Number(rec.bytesDownloaded || 0);
-  }
-
-  /** Read already-downloaded bytes for an original download of this item, or null if unavailable. */
-  async function readOriginalRange(serverId, mediaId, start, end) {
-    const rec = originalFor(serverId, mediaId);
-    if (!rec) return null;
-    return downloadStore.readRange(rec, start, end);
+    if (!original) return { ready };
+    // Progress may advance. Never switch records under an existing reader, even after removal.
+    const localId = original.localId;
+    const current = () => cachedList.find(rec => rec.localId === localId && matches(rec));
+    const getLocalBytes = () => {
+      const rec = current();
+      return rec?.status === 'ready' ? fileSize : Number(rec?.bytesDownloaded) || 0;
+    };
+    const readLocal = async (start, end) => {
+      const rec = current();
+      if (!rec || end > getLocalBytes()) return null;
+      const bytes = await downloadStore.readRange(rec, start, end);
+      return end <= getLocalBytes() ? bytes : null;
+    };
+    return { ready, ranges: { getLocalBytes, readLocal } };
   }
 
   async function openFile(record) {
@@ -550,9 +579,7 @@ export function createDownloadManager(deps) {
     remove,
     readyFor,
     latestFor,
-    originalFor,
-    localBytesFor,
-    readOriginalRange,
+    roomCopy,
     openFile,
     useAccount,
     forget,

@@ -16,7 +16,6 @@ import { normalizePlayerAdapter } from './player-adapter.mjs';
  * @property {number} [pauseAt]
  * @property {number} [serverNow]
  * @property {string} [format]
- * @property {boolean} [durable]
  * @property {boolean} [waitingForReady]
  * @property {string} [readinessVersion]
  * @property {object} [readiness]
@@ -242,10 +241,10 @@ export function createSync(host) {
       timingApi.nearEndBounds || defaultTiming.nearEndBounds
     )(state.state.duration, player.duration());
     const alignTarget = Math.max(0, Math.min(target, alignCeiling));
-    // Keep the final decoded frame while the server verifies ending evidence.
-    // Calling play() on an ended element can restart this occurrence at zero.
+    // Both clocks must be at the end. Hold the final picture until the room
+    // advances or seeks away, even on hosts without durable watch history.
     if (
-      state.durable &&
+      effectiveDuration > 0 &&
       player.ended() &&
       currentTime >= effectiveDuration - 0.5 &&
       target >= effectiveDuration - 0.5

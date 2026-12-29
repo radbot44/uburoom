@@ -409,13 +409,16 @@ describe('browser download runner and storage', () => {
       storage: 'fsa',
       kind: 'original',
       status: 'paused',
+      etag: '"current"',
+      size: 10,
       bytesDownloaded: 5,
     });
     await store.chooseFolder();
     const manager = createDownloadManager({ store: createDownloadStore({ backend }) });
     await manager.init();
     assert.equal(await (await manager.openFile(rec)).file.text(), 'saved');
-    assert.equal(Buffer.from(await manager.readOriginalRange('a', 'b', 1, 4)).toString(), 'ave');
+    const { ranges } = manager.roomCopy('a', 'b', { originalTag: '"current"', fileSize: 10 });
+    assert.equal(Buffer.from(await ranges.readLocal(1, 4)).toString(), 'ave');
     first.permission = 'denied';
     assert.equal((await manager.openFile(rec)).needsPermission, true);
     assert.equal(await manager.requestFolderPermission('read', rec), 'denied');
@@ -528,6 +531,47 @@ describe('browser download runner and storage', () => {
         ['Film.mp4', 'other'],
       ],
     );
+  });
+
+  it('room playback matches the original version and pins partial reads to one download', async () => {
+    const { createDownloadStore, memoryBackend, mediaKey } = await import('../web/download-store.js');
+    const { createDownloadManager } = await import('../web/watch/downloads.js');
+    const store = createDownloadStore({
+      backend: memoryBackend(),
+      getOpfsRoot: async () => ({ getFileHandle: async name => ({ getFile: async () => new Blob([name]) }) }),
+    });
+    const record = { mediaKey: mediaKey('a', 'b'), size: 8, status: 'ready', storage: 'opfs', kind: 'original' };
+    await store.put({ ...record, localId: 'old', fileName: 'AAAAAAAA', etag: '"A"' });
+    await store.put({ ...record, localId: 'legacy', fileName: 'CCCCCCCC', kind: 'converted' });
+    await store.put({ ...record, localId: 'matching', fileName: 'DDDDDDDD', kind: 'converted', originalTag: '"B"' });
+    await store.put({
+      ...record,
+      localId: 'partial',
+      fileName: 'BBBB',
+      etag: '"B"',
+      status: 'paused',
+      bytesDownloaded: 4,
+    });
+    const manager = createDownloadManager({ store });
+    await manager.init();
+    const room = (originalTag, fileSize = 8) => manager.roomCopy('a', 'b', { originalTag, fileSize });
+    assert.equal(room('"A"').ready.localId, 'old');
+    assert.equal(room('"B"').ready.localId, 'matching');
+    assert.equal(room('"B"', 9).ranges, undefined);
+    assert.equal(room('"C"').ready, undefined);
+    assert.equal(room('"C"').ranges, undefined);
+    assert.equal(room(undefined).ready, undefined);
+    assert.equal(room(undefined).ranges, undefined);
+    const { ranges } = room('"B"');
+    assert.equal(ranges.getLocalBytes(), 4);
+    assert.equal(Buffer.from(await ranges.readLocal(0, 4)).toString(), 'BBBB');
+    assert.equal(await ranges.readLocal(4, 8), null);
+    await store.put({ ...record, localId: 'other', fileName: 'BBBBBBBB', etag: '"B"' });
+    await manager.remove('partial', { deleteFile: false });
+    assert.equal(room('"B"').ready.localId, 'other');
+    assert.equal(ranges.getLocalBytes(), 0);
+    assert.equal(await ranges.readLocal(0, 4), null);
+    assert.equal(await (await manager.openFile(await store.get('legacy'))).file.text(), 'CCCCCCCC');
   });
 
   it('HybridRangeReader serves downloaded bytes locally and falls back to HTTP for bytes beyond the download', async () => {

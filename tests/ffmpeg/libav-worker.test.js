@@ -1162,6 +1162,7 @@ function describeWasmSuite() {
     async t => {
       const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
       const presented = [];
+      const opened = [];
       let eng,
         swapped = false;
       await new Promise((resolve, reject) => {
@@ -1174,6 +1175,7 @@ function describeWasmSuite() {
                 for (const gen of [2, 3])
                   eng.onMessage({
                     type: 'setSource',
+                    sourceGen: gen + 10,
                     fileSize: buf.length,
                     aheadSeconds: 5,
                     seekGen: gen,
@@ -1185,16 +1187,19 @@ function describeWasmSuite() {
             }
             const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
             setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
+          } else if (msg.type === 'ready') {
+            opened.push(msg.sourceGen);
           } else if (msg.type === 'framePresented') {
-            presented.push(msg.seekGen);
+            presented.push([msg.sourceGen, msg.seekGen]);
             resolve();
           } else if (msg.type === 'error')
             reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
         }, createMockWebCodecs());
         t.after(() => eng.cleanup());
-        eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
+        eng.onMessage({ type: 'init', sourceGen: 11, fileSize: buf.length, aheadSeconds: 5, canvas: {}, seekGen: 1 });
       });
-      assert.deepEqual(presented, [3]);
+      assert.deepEqual(opened, [13]);
+      assert.deepEqual(presented, [[13, 3]]);
     },
   );
 
@@ -1235,6 +1240,7 @@ function describeWasmSuite() {
       /** @type {number[]} */
       const seekFrames = [];
       let readsAtSeekFrame = -1;
+      let tailDemuxed = false;
       let eng;
       let playing = false;
       let readsAtSeek = -1;
@@ -1242,10 +1248,12 @@ function describeWasmSuite() {
         eng = createWorkerEngine(msg => {
           if (msg.type === 'read') {
             reads++;
-            // Queue the seek with a read outstanding, before delivering its result.
+            // A stalled read from the old position never delivers a result.
             if (playing && readsAtSeek < 0) {
               readsAtSeek = reads;
+              assert.equal(msg.seekGen, 1);
               queueMicrotask(() => eng.onMessage({ type: 'seek', seekGen: 2, time: 100, aheadSeconds: 600 }));
+              return;
             }
             const copy = new Uint8Array(buf.subarray(msg.start, Math.min(buf.length, msg.end)));
             setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: copy.buffer }));
@@ -1258,7 +1266,10 @@ function describeWasmSuite() {
             eng.onMessage({ type: 'clockSync', mediaTime: 0, paused: false, playbackRate: 1 });
           } else if (msg.type === 'error')
             reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n')));
-          if (readsAtSeeked >= 0 && seekFrames.length) resolve();
+          // A cancelled cursor's error can resurface at the next real EOF,
+          // well after the target picture. Require the new tail to demux.
+          if (msg.type === 'progress' && msg.seekGen === 2 && msg.videoEof) tailDemuxed = true;
+          if (readsAtSeeked >= 0 && seekFrames.length && tailDemuxed) resolve();
         }, createMockWebCodecs());
         t.after(() => eng.cleanup());
         eng.onMessage({ type: 'init', fileSize: buf.length, aheadSeconds: 600, canvas: {}, seekGen: 1 });

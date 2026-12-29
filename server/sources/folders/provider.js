@@ -684,6 +684,7 @@ class LocalMedia {
     media.selection = Tracks.select(media.tracks, choices);
     media.sourceStart = `${ORIGIN}/file/${entry.token}`;
     media.sourceKey = JSON.stringify([this.serverId, entry.token, stat.size, stat.mtimeMs]);
+    media.originalVersion = media.sourceKey;
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };

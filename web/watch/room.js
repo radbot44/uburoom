@@ -482,14 +482,15 @@ export function mount(host, deps) {
       const personal = deps.direct?.localForEntry(next.queueSummary?.current?.id);
       if (!attached && wanted() && personal)
         attached = await deps.attachLocalCopy(personal, version, { origin: 'picked' });
-      if (!attached && wanted() && typeof deps.downloads?.readyFor === 'function') {
+      if (!attached && wanted() && next.deliveryInfo?.originalTag && deps.downloads?.roomCopy) {
         await deps.downloads.init?.();
-        const rec = wanted() && deps.downloads.readyFor(serverId, next.mediaId);
+        const rec = wanted() && deps.downloads.roomCopy(serverId, next.mediaId, next.deliveryInfo).ready;
+        const originalTag = next.deliveryInfo.originalTag;
         const label =
           rec && (rec.kind === 'converted' ? rec.qualityLabel || rec.quality || 'Converted copy' : 'Original');
         const opened = rec ? await deps.downloads.openFile(rec) : {};
-        if (opened.file && wanted()) {
-          attached = await deps.attachLocalCopy(opened.file, version, { origin: 'download', label });
+        if (opened.file && opened.file.size === rec.size && wanted()) {
+          attached = await deps.attachLocalCopy(opened.file, version, { origin: 'download', label, originalTag });
           if (attached && wanted()) announce('Playing from your download');
         } else if (opened.needsPermission && wanted()) {
           deps.toasts.show('local-download-permission', {
@@ -503,8 +504,8 @@ export function mount(host, deps) {
                 const permission = await deps.downloads.requestFolderPermission('read', rec);
                 if (permission !== 'granted' || !wanted()) return;
                 const retry = await deps.downloads.openFile(rec);
-                if (retry.file && wanted())
-                  await deps.attachLocalCopy(retry.file, version, { origin: 'download', label });
+                if (retry.file && retry.file.size === rec.size && wanted())
+                  await deps.attachLocalCopy(retry.file, version, { origin: 'download', label, originalTag });
               },
             },
           });
@@ -788,13 +789,11 @@ export function mount(host, deps) {
               duration: view.state?.duration,
               signal,
             });
-            if (!serverId || !mediaId || typeof deps.downloads?.readOriginalRange !== 'function') return http;
-            return new HybridRangeReader({
-              fileSize: view.deliveryInfo?.fileSize,
-              getLocalBytes: () => deps.downloads.localBytesFor(serverId, mediaId),
-              readLocal: (start, end) => deps.downloads.readOriginalRange(serverId, mediaId, start, end),
-              fallback: http,
-            });
+            if (store.stream.localState.optOutVersion === view.mediaVersion) return http;
+            const ranges = deps.downloads?.roomCopy?.(serverId, mediaId, view.deliveryInfo).ranges;
+            return ranges
+              ? new HybridRangeReader({ ...ranges, fileSize: view.deliveryInfo.fileSize, fallback: http })
+              : http;
           };
           return {
             buildReader,

@@ -37,6 +37,10 @@ const guid = value => {
   if (typeof value !== 'string' || !GUID.test(value)) throw failure('Invalid Jellyfin item');
   return value.toLowerCase();
 };
+function originalVersion(base, itemId, source, item) {
+  return JSON.stringify([base, itemId, source.Id, source.Size, source.ETag, item.DateModified]);
+}
+
 /** A Jellyfin media selector: an item id, optionally with the id of one of its media sources. */
 function jellyfinIdentity(value) {
   const match = typeof value === 'string' && /^([a-f0-9]{32})(?::([A-Za-z0-9_-]{1,64}))?$/i.exec(value);
@@ -813,6 +817,7 @@ class Jellyfin {
       sourceWidth: Number(video.Width) || undefined,
       sourceHeight: Number(video.Height) || undefined,
       fileSize: Number(source.Size) || undefined,
+      originalVersion: source.ETag || x.DateModified ? originalVersion(this.base.href, itemId, source, x) : undefined,
       chapters,
       markers: [],
       ...(same ? { previousId: previous.previousId, nextId: previous.nextId } : await this.neighbors(x)),
@@ -874,7 +879,7 @@ class Jellyfin {
       subtitle: this.subtitle(x),
       name: base || (container ? title + '.' + container : title),
       size: Number(source.Size) || undefined,
-      version: JSON.stringify([this.base.href, itemId, source.Id, source.Size, source.ETag, x.DateModified]),
+      version: originalVersion(this.base.href, itemId, source, x),
       fetch: false,
       read: (options = {}) => this.request(resource, { ...options, streaming: true }),
     };

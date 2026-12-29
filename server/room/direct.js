@@ -264,6 +264,9 @@ async function request(watch, room, viewer, socket, args, current) {
     if (!files(watch, room.roomId).all.has(key)) fail('File removed.');
     if (ownCopies) return { fileId: key };
     const old = grants.get(key);
+    // Automatic reconnect may reclaim its exact grant, never create a new one.
+    if (shareId && (old?.id !== shareId || old.originKey !== originKey || old.size !== size))
+      fail('Share unavailable.');
     if (old && (old.source || old.owner !== actor.userId)) fail('Already shared.');
     const id = old && old.originKey === originKey && old.size === size ? old.id : randomUUID();
     if (old && old.id !== id) revoke(peers, old);

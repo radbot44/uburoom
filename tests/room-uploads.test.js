@@ -357,6 +357,17 @@ for (const managed of [undefined, {}]) {
       args: { ...args, epoch: room.epoch, action: 'file.stop', shareId: added.value.shareId },
     });
     assert.equal(stopped.type, 'ack');
+    const reclaimed = await ws.call('room.direct', {
+      roomId,
+      args: {
+        ...args,
+        epoch: room.epoch,
+        action: 'file.share',
+        fileId: added.value.fileId,
+        shareId: added.value.shareId,
+      },
+    });
+    assert.equal(reclaimed.status, 409, 'a reconnect cannot recreate a revoked grant');
     const { complete } = await fx.uploadWholeFile(roomId, host, cachedSamplePath);
     assert.equal(complete.status, 200);
     const queue = fx.app.watch.roomState.queue;

@@ -11,6 +11,10 @@ const { prepareStream } = require('../../media-delivery');
 const { plexIdentity } = require('./identity');
 const { runOperation, currentSignal } = require('../../operation');
 
+function originalVersion(origin, item, original, part) {
+  return JSON.stringify([origin, part.id, part.key, part.size, item.updatedAt, original.id]);
+}
+
 function parseChapters(item) {
   if (!Array.isArray(item?.Chapter)) return [];
   const durationSec = Number(item.duration || 0) / 1000;
@@ -108,6 +112,7 @@ class PlexSessions {
       sourceWidth: Number(original.width) || undefined,
       sourceHeight: Number(original.height) || undefined,
       fileSize: Number(part.size) || undefined,
+      originalVersion: item.updatedAt ? originalVersion(this.plex.base.origin, item, original, part) : undefined,
       ...(sameSource ? { previousId: source.previousId, nextId: source.nextId } : await this.plex.neighbors(item)),
     };
     media.chapters = parseChapters(item);
@@ -157,7 +162,7 @@ class PlexSessions {
       subtitle: this.plex.subtitle(item),
       name: base || (container ? title + '.' + container : title),
       size: Number(part.size) || undefined,
-      version: JSON.stringify([this.plex.base.origin, part.id, part.key, part.size, item.updatedAt, original.id]),
+      version: originalVersion(this.plex.base.origin, item, original, part),
       fetch: false,
       read: (options = {}) => this.plex.request(part.key, { ...options, streaming: true }),
     };

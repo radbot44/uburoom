@@ -300,10 +300,9 @@ export class UbuPlayerAudioCore {
     if (!this.hasBaseSample && Number.isFinite(startSample)) {
       this.baseMediaSample = Math.max(0, Math.round(startSample));
       this.hasBaseSample = true;
-    } else if (this.writtenTotal === 0 && Number.isFinite(startSample)) {
-      this.baseMediaSample = Math.max(0, Math.round(startSample));
-      this.hasBaseSample = true;
     } else if (Number.isFinite(startSample)) {
+      // A reset establishes the timeline origin. The first packet may follow a
+      // silent interval, just like a gap between two later packets.
       const expectedWriteSample = this.baseMediaSample + this.writtenTotal;
       const delta = Math.round(startSample) - expectedWriteSample;
       if (delta > 2) {
@@ -670,18 +669,16 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         if (typeof msg.muted === 'boolean') this.core.muted = msg.muted;
         return;
       }
-      if (msg.type === 'reset') {
-        this.core.reset(msg.startSample ?? 0, { seekGen: msg.seekGen, audioGen: msg.audioGen });
-        this.emitClock(true);
-        return;
-      }
-      if (msg.type === 'pcm') {
+      if (msg.type === 'reset' || msg.type === 'pcm') {
         this.handleWorkerMessage(msg);
       }
     }
 
     handleWorkerMessage(msg) {
       if (!msg || typeof msg !== 'object') return;
+      // Page and decoder use different ports. An old reset can arrive after a
+      // newer seek or track selection and must not roll the ring back.
+      if (msg.seekGen < this.core.seekGen || msg.audioGen < this.core.audioGen) return;
       if (msg.type === 'switchTrack') {
         this.core.switchTrack(msg.seekGen, msg.audioGen);
         return;
@@ -692,8 +689,6 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         return;
       }
       if (msg.type === 'pcm') {
-        if (Number.isInteger(msg.seekGen) && msg.seekGen < this.core.seekGen) return;
-        if (Number.isInteger(msg.audioGen) && msg.audioGen < this.core.audioGen) return;
         if (Number.isInteger(msg.seekGen)) this.core.seekGen = msg.seekGen;
         if (Number.isInteger(msg.audioGen)) this.core.audioGen = msg.audioGen;
         this.core.push(Array.isArray(msg.channels) ? msg.channels : [], msg.startSample, msg.eof);
@@ -702,7 +697,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         return;
       }
       if (msg.type === 'eof') {
-        if (!Number.isInteger(msg.seekGen) || msg.seekGen === this.core.seekGen) {
+        if (msg.seekGen === this.core.seekGen && msg.audioGen === this.core.audioGen) {
           this.core.eof = true;
         }
       }

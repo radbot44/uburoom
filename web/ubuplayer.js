@@ -4,7 +4,7 @@ import * as uburoomPlayback from './playback-policy.js';
 /* UbuPlayer: Native WebCodecs + AudioWorklet + OffscreenCanvas client media engine.
  * Drives `/ubuplayer-worker.js` and `/ubuplayer-worklet.js` over either a local File/Blob
  * or an HTTP Range URL without any hidden `<video>` element or MediaSource SourceBuffers.
- * Hardware audio output (`AudioContext.getOutputTimestamp()`) is the single master clock.
+ * Hardware audio output drives covered intervals. Video without sound uses monotonic time.
  */
 
 export const HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
@@ -166,11 +166,6 @@ function createAbortError() {
   return err;
 }
 
-function parseContentRangeTotal(header) {
-  const match = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(String(header || '').trim());
-  return match ? Number(match[1]) : undefined;
-}
-
 export class BlobRangeReader {
   constructor(file) {
     this.file = file;
@@ -272,28 +267,29 @@ function chunkProgress() {
  * Read a range response into one buffer, publishing how much has arrived after every piece.
  * @param {ReadableStream<Uint8Array>} body
  * @param {number} expected
- * @param {ChunkProgress} progress
+ * @param {ChunkProgress} [progress]
  */
 async function readBodyInto(body, expected, progress) {
   const reader = body.getReader();
-  let buf = new Uint8Array(Math.max(1, expected));
+  const buf = new Uint8Array(expected);
   let received = 0;
-  progress.buf = buf;
+  if (progress) progress.buf = buf;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!value?.byteLength) continue;
       if (received + value.byteLength > buf.length) {
-        const grown = new Uint8Array(Math.max(buf.length * 2, received + value.byteLength));
-        grown.set(buf.subarray(0, received));
-        buf = grown;
-        progress.buf = buf;
+        await reader.cancel().catch(() => {});
+        throw new Error('Media server exceeded the requested byte-range.');
       }
       buf.set(value, received);
       received += value.byteLength;
-      progress.received = received;
-      progress.notify();
+      if (progress) {
+        progress.received = received;
+        // A complete slot is available only after the stream confirms its length.
+        if (received < expected) progress.notify();
+      }
     }
   } finally {
     reader.releaseLock?.();
@@ -393,82 +389,53 @@ export class HttpRangeReader {
       else if ([401, 403].includes(response.status)) error.kind = 'grant-expired';
       throw error;
     }
-    const responseEtag = response.headers.get('etag');
-    if (responseEtag) {
-      if (this.etag && this.etag !== responseEtag) {
-        await response.body?.cancel().catch(() => {});
-        throw new Error('Underlying media file changed during playback.');
-      }
-      this.etag = responseEtag;
-    }
-    const total = parseContentRangeTotal(response.headers.get('content-range'));
-    if (total > 0) this.size = total;
-    else if (response.status === 200 && !this.size) {
-      const len = Number(response.headers.get('content-length'));
-      if (len > 0) this.size = len;
-    }
-    if (response.status === 200) {
-      const len = Number(response.headers.get('content-length'));
-      if (start > 0 || (Number.isFinite(len) && len > HTTP_CHUNK_BYTES)) {
-        await response.body?.cancel().catch(() => {});
-        /** @type {Error & { kind?: string }} */
-        const error = new Error('Media server does not support HTTP byte-range requests.');
-        if (this.direct) error.kind = 'direct-failed';
-        throw error;
-      }
-      if (response.body && typeof response.body.getReader === 'function') {
-        const reader = response.body.getReader();
-        const parts = [];
-        let received = 0;
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!value?.byteLength) continue;
-            received += value.byteLength;
-            if (received > HTTP_CHUNK_BYTES) {
-              await reader.cancel().catch(() => {});
-              /** @type {Error & { kind?: string }} */
-              const error = new Error('Media server does not support HTTP byte-range requests.');
-              if (this.direct) error.kind = 'direct-failed';
-              throw error;
-            }
-            parts.push(value);
-          }
-        } finally {
-          reader.releaseLock?.();
+    try {
+      const etag = response.headers.get('etag');
+      const changed = () =>
+        Object.assign(new Error('Underlying media file changed during playback.'), { kind: 'source-changed' });
+      if (this.etag && etag && this.etag !== etag) throw changed();
+      const header = response.headers.get('content-range');
+      const len = response.headers.get('content-length');
+      const invalid = () => new Error('Media server returned an invalid byte-range.');
+      const whole = response.status === 200;
+      let size = this.size;
+      if (whole) {
+        if (start !== 0 || header || size > HTTP_CHUNK_BYTES) throw invalid();
+        if (!size && len !== null) size = Number(len);
+      } else {
+        if (response.status !== 206) throw invalid();
+        if (header !== null) {
+          const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(header.trim());
+          if (!match) throw invalid();
+          const total = Number(match[3]);
+          if (size && size !== total) throw changed();
+          size = total;
+          if (Number(match[1]) !== start || Number(match[2]) !== Math.min(endInclusive, size - 1)) throw invalid();
+        } else if (!this.direct || !size) {
+          // Cross-origin Plex may hide Content-Range. Its selected part must supply the size.
+          throw invalid();
         }
-        const bytes = new Uint8Array(received);
-        let offset = 0;
-        for (const part of parts) {
-          bytes.set(part, offset);
-          offset += part.byteLength;
-        }
-        this.size = bytes.length;
-        return bytes;
       }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > HTTP_CHUNK_BYTES) {
-        /** @type {Error & { kind?: string }} */
-        const error = new Error('Media server does not support HTTP byte-range requests.');
-        if (this.direct) error.kind = 'direct-failed';
-        throw error;
-      }
-      this.size = bytes.length;
+      if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0)) throw invalid();
+      const expected = whole ? size : Math.min(endInclusive + 1, size) - start;
+      if (
+        !response.body ||
+        (expected !== undefined && (expected <= 0 || expected > HTTP_CHUNK_BYTES)) ||
+        (len !== null && Number(len) !== expected)
+      )
+        throw invalid();
+      // Validate coordinates and total before publishing any prefix to the decoder.
+      if (etag) this.etag = etag;
+      if (size) this.size = size;
+      const bytes = await readBodyInto(response.body, expected ?? HTTP_CHUNK_BYTES, whole ? undefined : progress);
+      if (!bytes.length || (expected !== undefined && bytes.length !== expected)) throw invalid();
+      if (!this.size) this.size = bytes.length;
       return bytes;
+    } catch (error) {
+      if (!response.bodyUsed) await response.body?.cancel?.().catch(() => {});
+      if (this.direct && error?.name !== 'AbortError' && !error.kind) error.kind = 'direct-failed';
+      throw error;
     }
-    const bytes =
-      progress && response.body && typeof response.body.getReader === 'function'
-        ? await readBodyInto(
-            response.body,
-            Number(response.headers.get('content-length')) || endInclusive - start + 1,
-            progress,
-          )
-        : new Uint8Array(await response.arrayBuffer());
-    if (!this.size && start === 0 && bytes.length < endInclusive - start + 1) {
-      this.size = bytes.length;
-    }
-    return bytes;
   }
   async probe() {
     // Only the first megabyte is needed to open the file; the rest of chunk 0 keeps arriving.
@@ -488,7 +455,11 @@ export class HttpRangeReader {
     const full = this.getChunk(chunkIdx);
     const progress = this.inflight.get(chunkIdx)?.progress;
     if (!progress) return full;
-    if (progress.buf && progress.received >= need) return progress.buf;
+    if (progress.buf && progress.received >= need && need < progress.buf.length) {
+      // Late errors invalidate the slot even when this caller used only an earlier prefix.
+      void full.catch(() => {});
+      return progress.buf;
+    }
     return new Promise((resolve, reject) => {
       const waiter = { need, resolve };
       progress.waiters.add(waiter);
@@ -852,8 +823,7 @@ export class UbuPlayer {
     this.cachedTimeSpans = [];
     /** @type {Array<[number, number]>} */
     this.bufferedRanges = [];
-    this.videoEof = false;
-    this.audioEof = false;
+    this.resetDrain();
     this.hasAudioTrack = true;
     this.wakeLockStarted = false;
     this.screenWakeLock = createPlayerWakeLock(canvasElement, () => ({
@@ -1015,30 +985,31 @@ export class UbuPlayer {
    */
   async setSource(input, nextOptions = {}, nextOnError) {
     if (this.destroyed) return;
+    const gen = ++this.sourceGen;
+    this._sourcePending = true;
+    // A reader factory owns its signal for just this source. The worker,
+    // canvas and audio context are reused independently of that signal.
+    const previous = this.abort;
+    this.abort = new AbortController();
+    previous.abort();
     this.stopScreenWakeLock();
     if (typeof nextOnError === 'function') this.failed = nextOnError;
     this.input = input;
     this.options = { ...this.options, ...nextOptions };
-    if (nextOptions.duration !== undefined) {
-      this._duration = Number(nextOptions.duration) || 0;
-    }
+    this._duration = Number(nextOptions.duration) > 0 ? Number(nextOptions.duration) : NaN;
     this.selectedAudioId = nextOptions.audioId ?? null;
     this.selectedSubtitleId = nextOptions.subtitleId ?? null;
-    this.sourceGen++;
-    const gen = this.sourceGen;
+    this.metadata = undefined;
     this.seekGen++;
     this.audioGen++;
     this.subGen++;
-    // Until the new source reaches the worker, seeks only move the start position (see seek()).
-    this._sourcePending = true;
     this.cancelAudioSwitch();
 
     const prevReader = this.reader;
     this.reader = this.createReader(input);
     prevReader?.abort?.();
 
-    this.videoEof = false;
-    this.audioEof = false;
+    this.resetDrain();
     this._ended = false;
     this._seeking = true;
     this.seekFrameReady = false;
@@ -1086,6 +1057,7 @@ export class UbuPlayer {
     this.worker?.postMessage(
       {
         type: firstInit ? 'init' : 'setSource',
+        sourceGen: gen,
         // Current generations and position, not those at the call: a seek during the probe still counts.
         seekGen: this.seekGen,
         audioGen: this.audioGen,
@@ -1509,6 +1481,7 @@ export class UbuPlayer {
     this.worker.postMessage(
       {
         type: claimed ? 'activate' : 'init',
+        sourceGen: gen,
         ...(claimed ? {} : { fileSize, initialBytes: initialBytes.buffer }),
         peerPieceBytes: this.reader.peerPieceBytes,
         httpRangeBytes: this.reader.rangeBytes,
@@ -1573,8 +1546,10 @@ export class UbuPlayer {
   handleWorkletMessage(msg) {
     if (!msg || this.destroyed) return;
     if (msg.type === 'clock') {
-      if (msg.seekGen !== this.seekGen) return;
+      if (msg.seekGen !== this.seekGen || msg.audioGen !== this.audioGen || this._sourcePending) return;
       this.workletBufferedSeconds = Number(msg.bufferedSeconds) || 0;
+      // A silent movie still has a worklet. Empty quanta have no media clock.
+      if (!this.hasAudioTrack) return;
       if (this.audioSwitchGen) {
         if (msg.audioGen >= this.audioSwitchGen && (this.workletBufferedSeconds >= 0.1 || msg.eofDrained)) {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1618,7 +1593,15 @@ export class UbuPlayer {
       }
       const sampleRate = this.audioContext?.sampleRate || SAMPLE_RATE;
       const mediaSec = (Number(msg.mediaSample) || 0) / sampleRate;
-      if (msg.playing || !this.workletClockValid) {
+      if (msg.eofDrained && this.audioDrainedGen !== this.audioGen) {
+        // Let the picture run past the last audible sample without jumping
+        // forward by the output latency or re-anchoring on subsequent quanta.
+        this.audioDrainedGen = this.audioGen;
+        this.anchorMediaTime = this.currentTime;
+        this.anchorPerfMs = performance.now();
+        this.anchorContextTime = null;
+        this.workletClockValid = false;
+      } else if (!msg.eofDrained && msg.playing && !this._paused) {
         this.anchorMediaTime = mediaSec;
         this.anchorContextTime = Number.isFinite(msg.contextTime) ? msg.contextTime : this.hardwareOutputContextTime();
         this.anchorPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -1638,49 +1621,81 @@ export class UbuPlayer {
           this.emit('canplay');
           this.emit('playing');
         }
-        this.emit('timeupdate');
-      }
-      if (msg.eofDrained && this.videoEof && !this._ended) {
-        this._ended = true;
-        this._paused = true;
-        this.stopClockSyncLoop();
-        this.sendClockSync();
-        this.emit('pause');
-        this.emit('ended');
+        if (!msg.eofDrained) this.emit('timeupdate');
+        this.finishIfDrained();
       }
     }
   }
 
+  resetDrain() {
+    this.videoEof = false;
+    this.audioEof = false;
+    this.videoDrained = false;
+    this.audioDrainedGen = -1;
+    this.mediaEnd = 0;
+  }
+
+  finishIfDrained() {
+    if (this.destroyed || this._paused || this._seeking || this._ended || !this.videoDrained || !this.audioEof) return;
+    if (this.hasAudioTrack && this.audioContext?.state === 'running' && this.audioDrainedGen !== this.audioGen) return;
+    // Allow ordinary container padding. A substantially truncated input must
+    // not earn completion by running the clock over missing media.
+    const end = this._duration > 0 ? this._duration : this.mediaEnd;
+    const truncated = end > this.mediaEnd + 2;
+    if (this.currentTime < (truncated ? this.mediaEnd : end)) return;
+    if (truncated) {
+      this.fail(new Error('The media ended before its declared duration.'));
+      return;
+    }
+    this._ended = true;
+    this.pause();
+    this.emit('ended');
+  }
+
   handleWorkerMessage(msg) {
-    if (!msg || this.destroyed) return;
+    // The page replaces its callbacks before the next probe resolves. A reply
+    // from the old worker task must never be interpreted by the new source.
+    if (!msg || this.destroyed || this._sourcePending) return;
+    if (msg.sourceGen !== undefined && msg.sourceGen !== this.sourceGen) return;
+    if (msg.seekGen !== undefined && msg.seekGen !== this.seekGen) return;
     if (msg.type === 'read') {
-      // Still reading the old source, which the new reader does not hold: setSource fails these reads.
-      if (this._sourcePending) return;
       const sourceGen = this.sourceGen;
+      const obsolete = () => msg.seekGen !== undefined && msg.seekGen !== this.seekGen;
       const runRead = reader =>
         reader
           .read(msg.start, msg.end)
           .then(bytes => {
-            if (this.destroyed || this.sourceGen !== sourceGen) return;
-            this.worker?.postMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }, [bytes.buffer]);
+            if (this.destroyed || this.sourceGen !== sourceGen || obsolete()) return;
+            this.worker?.postMessage({ type: 'readResult', sourceGen, id: msg.id, bytes: bytes.buffer }, [
+              bytes.buffer,
+            ]);
           })
           .catch(err => {
             if (this.destroyed || this.sourceGen !== sourceGen) return;
             if (this.reader !== reader) {
-              void runRead(this.reader);
+              if (!obsolete()) void runRead(this.reader);
               return;
             }
-            if (err?.kind === 'direct-failed' || err?.kind === 'grant-expired') {
+            // Denied access applies to the source. A transient failure of an
+            // abandoned read belongs only to the previous position.
+            const sourceFailure =
+              err?.kind === 'grant-expired' ||
+              err?.kind === 'source-changed' ||
+              err?.status === 401 ||
+              err?.status === 403;
+            if (obsolete() && !sourceFailure) return;
+            if (err?.kind === 'direct-failed' || sourceFailure) {
               this.fail(err);
               return;
             }
-            this.worker?.postMessage({ type: 'readResult', id: msg.id, error: err.message });
+            this.worker?.postMessage({ type: 'readResult', sourceGen, id: msg.id, error: err.message });
           });
       void runRead(this.reader);
       return;
     }
     if (msg.type === 'error') {
-      if (msg.seekGen !== undefined && msg.seekGen !== this.seekGen) return;
+      if (msg.audioGen !== undefined && msg.audioGen !== this.audioGen) return;
+      if (msg.subGen !== undefined && msg.subGen !== this.subGen) return;
       const error = Object.assign(new Error(msg.message || 'UbuPlayer playback failed.'), {
         ...(msg.kind ? { kind: msg.kind } : {}),
       });
@@ -1692,7 +1707,7 @@ export class UbuPlayer {
       this.videoWidth = msg.video?.width || 0;
       this.videoHeight = msg.video?.height || 0;
       this.hasAudioTrack = Boolean(msg.selectedAudioId && msg.audioTracks?.length > 0);
-      this.selectedAudioId = msg.selectedAudioId;
+      if (msg.audioGen === undefined || msg.audioGen === this.audioGen) this.selectedAudioId = msg.selectedAudioId;
       this.surroundDialogueActive = Boolean(msg.surroundDialogueActive);
       this.activeOutputLayout = LAYOUT_CHANNELS.has(msg.outputLayout) ? msg.outputLayout : STEREO_LAYOUT;
       this.metadata = {
@@ -1712,14 +1727,15 @@ export class UbuPlayer {
       this.emit('resize');
       this.options.onMetadata?.(this.metadata);
       this.options.onAudioStateChange?.();
-      if (this.selectedSubtitleId) this.selectSubtitle(this.selectedSubtitleId);
+      if (this.selectedSubtitleId && msg.subGen === this.subGen) this.selectSubtitle(this.selectedSubtitleId);
       return;
     }
     if (msg.type === 'progress') {
-      if (msg.seekGen !== this.seekGen) return;
       this.bufferedStart = msg.bufferedStart;
       this.bufferedEnd = msg.bufferedEnd;
       this.videoEof = Boolean(msg.videoEof);
+      this.videoDrained = Boolean(msg.videoDrained);
+      this.mediaEnd = msg.mediaEnd;
       this.audioEof = Boolean(msg.audioEof);
       if (Array.isArray(msg.chunkSpans) && msg.chunkSpans.length > 0) {
         this.recordChunkSpans(msg.chunkSpans);
@@ -1734,18 +1750,10 @@ export class UbuPlayer {
           if (!this._paused && !this._seeking) this.emit('playing');
         }
       }
-      if (!this.hasAudioTrack && this.videoEof && !this._paused && this.currentTime >= (this._duration || 0) - 0.05) {
-        this._ended = true;
-        this._paused = true;
-        this.stopClockSyncLoop();
-        this.sendClockSync();
-        this.emit('pause');
-        this.emit('ended');
-      }
+      this.finishIfDrained();
       return;
     }
     if (msg.type === 'framePresented') {
-      if (msg.seekGen !== this.seekGen) return;
       this.totalVideoFrames = msg.totalVideoFrames;
       this.droppedVideoFrames = msg.droppedVideoFrames;
       if (msg.width > 0 && msg.height > 0 && (msg.width !== this.videoWidth || msg.height !== this.videoHeight)) {
@@ -1793,7 +1801,6 @@ export class UbuPlayer {
       return;
     }
     if (msg.type === 'seeked') {
-      if (msg.seekGen !== this.seekGen) return;
       this.sendClockSync();
       return;
     }
@@ -1807,6 +1814,7 @@ export class UbuPlayer {
       return;
     }
     if (msg.type === 'audioModeApplied') {
+      if (msg.audioGen !== this.audioGen) return;
       this.surroundDialogueActive = Boolean(msg.surroundDialogueActive);
       this.activeOutputLayout = LAYOUT_CHANNELS.has(msg.outputLayout) ? msg.outputLayout : STEREO_LAYOUT;
       this.options.onAudioStateChange?.();
@@ -1850,24 +1858,10 @@ export class UbuPlayer {
       this.screenWakeLock?.checkDocument();
       if (this.canvasElement?.ownerDocument !== this.viewportDocument) this.startViewportObserver();
       this.sendClockSync();
-      const usingWallClock = !this.hasAudioTrack || !this.audioContext || this.audioContext.state !== 'running';
-      if (usingWallClock) {
+      if (!this.hasAudioTrack || this.audioDrainedGen === this.audioGen || this.audioContext?.state !== 'running') {
         this.emit('timeupdate');
-        if (
-          this.videoEof &&
-          !this._ended &&
-          Number.isFinite(this._duration) &&
-          this._duration > 0 &&
-          this.currentTime >= this._duration - 0.05
-        ) {
-          this._ended = true;
-          this._paused = true;
-          this.stopClockSyncLoop();
-          this.sendClockSync();
-          this.emit('pause');
-          this.emit('ended');
-        }
       }
+      this.finishIfDrained();
     }, 50);
   }
 
@@ -1915,6 +1909,7 @@ export class UbuPlayer {
 
   async play() {
     if (this.destroyed) return;
+    const gen = this.sourceGen;
     if (this.audioContext && this.audioContext.state === 'suspended') {
       if (this.hasAudioTrack && !this._muted) {
         const activation = globalThis.navigator?.userActivation;
@@ -1930,10 +1925,12 @@ export class UbuPlayer {
             }),
           ]);
         } catch {
+          if (this.destroyed || this.sourceGen !== gen) return;
           throw this.makeAutoplayError();
         } finally {
           clearTimeout(timer);
         }
+        if (this.destroyed || this.sourceGen !== gen) return;
         if (this.audioContext.state !== 'running') {
           throw this.makeAutoplayError();
         }
@@ -1993,6 +1990,7 @@ export class UbuPlayer {
     this._ended = false;
     this._seeking = true;
     this.seekFrameReady = false;
+    this.resetDrain();
     this.workletBufferedSeconds = 0;
     this.underrunWaiting = false;
     this.cancelAudioSwitch();
@@ -2048,8 +2046,10 @@ export class UbuPlayer {
     this.workletNode?.port.postMessage({ type: 'volume', volume: this._volume, muted: this._muted });
     if (wasMuted && !this._muted && !this._paused && this.hasAudioTrack && this.audioContext?.state === 'suspended') {
       const needResync = !this.workletClockValid;
+      const { seekGen, audioGen } = this;
       void Promise.resolve(this.audioContext.resume())
         .then(() => {
+          if (this.seekGen !== seekGen || this.audioGen !== audioGen || this._sourcePending) return;
           if (!this.destroyed && !this._paused && this.audioContext?.state === 'running' && needResync) {
             this.resyncAudioToPlayhead();
           }
@@ -2090,8 +2090,9 @@ export class UbuPlayer {
   }
 
   selectAudio(audioId) {
-    if (this.destroyed || !this.worker || audioId === this.selectedAudioId) return;
+    if (this.destroyed || audioId === this.selectedAudioId) return;
     this.selectedAudioId = audioId;
+    if (!this.worker || this._sourcePending || this._workerInitialized === false) return;
     // A running worklet can switch tracks in place. Don't silence it or switch
     // the master clock to wall time while waiting for the new decoder.
     const splice =
@@ -2216,8 +2217,9 @@ export class UbuPlayer {
   }
 
   selectSubtitle(subtitleId) {
-    if (this.destroyed || !this.worker) return;
+    if (this.destroyed) return;
     this.selectedSubtitleId = subtitleId || null;
+    if (!this.worker || this._sourcePending || this._workerInitialized === false) return;
     const gen = ++this.subGen;
     const pos = this.currentTime;
     this.worker.postMessage({

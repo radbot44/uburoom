@@ -306,7 +306,7 @@ class RoomUploadScope {
   async source(id, _previous, choices = {}) {
     const entry = this.configured && this.store.playableEntry(this.roomId, id, { allowInUseExpired: true });
     if (!entry || entry.deleting) throw new PlaybackError(this.unavailable);
-    let info;
+    let info, originalVersion;
     if (entry.live) info = entry.live.info;
     else {
       const file = this.store.finalPath(entry);
@@ -317,6 +317,7 @@ class RoomUploadScope {
         throw new PlaybackError(this.unavailable);
       }
       if (!stat.isFile() || stat.size !== entry.sizeBytes) throw new PlaybackError(this.unavailable);
+      originalVersion = JSON.stringify([id, stat.size, stat.mtimeMs]);
       info = await this.store.probe(file);
     }
     if (this.store.playableEntry(this.roomId, id, { allowInUseExpired: true }) !== entry)
@@ -389,6 +390,7 @@ class RoomUploadScope {
       sourceWidth: Number(info.video.width) || undefined,
       sourceHeight: Number(info.video.height) || undefined,
       fileSize: entry.sizeBytes,
+      originalVersion,
       chapters: info.chapters,
       markers: [],
     };
