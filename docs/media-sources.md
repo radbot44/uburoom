@@ -43,7 +43,7 @@ This reverses the current approved access contract in [accounts and access](acco
 | Plex member directory reads the pinned server's shares | Moves to admission as an optional people source, or is removed (S6) |
 | Guests "use shared fallback media" (SPEC) | Guests are admitted, so they see everything like anyone else |
 
-Kept as they are: canonical account UUIDs, verified identities, room roles and invites, server operator, Activity identity checks, revocation of admission and the five-minute admission recheck. These are already independent of media.
+Canonical account UUIDs, verified identities, room roles and invites, server operator, Activity identity checks and revocation of admission are independent of media.
 
 ## Configuration
 
@@ -123,7 +123,7 @@ access:
   guests: { enabled: true } # room invites
 ```
 
-The exact keys are for implementation. Existing behaviour carries over to every rule: confirmation is rechecked every five minutes, a provider outage doesn't remove someone already admitted, and nobody new gets in while their rule's provider can't answer.
+Uburoom rechecks provider membership in the background every 30 minutes. A new login needs a positive answer. During an outage, an established browser can reconnect using its [last confirmation](accounts-and-access.md#authorization-contract) for up to 12 hours from that confirmation.
 
 The **server operator** can be any verified identity, including a local account, so an install with only folders still has an owner.
 

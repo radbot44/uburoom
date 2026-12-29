@@ -105,6 +105,7 @@ function accountHttp({
       account = registry.resolve(who.provider, who.subject, who.name);
       if (who.credential) registry.credential(who.provider, who.subject, who.credential);
       plexAuth.clear();
+      entryPolicy.credentialsChanged(account.id);
     }
     if (account && !registry.isGuest(account.id)) registry.seen(account.id);
     await session(req, res, account, account.name, undefined, extraCookies, {
@@ -158,7 +159,6 @@ function accountHttp({
     if (result.conflict)
       return mergePreview(req, login, { ...result, provider, subject, name, credential, oauth: oauth || login.oauth });
     if (credential) registry.credential(provider, subject, credential);
-    plexAuth.clear();
     registry.audit(login.userId, 'self-link', { provider, subject });
     await invalidate([login.userId]);
     await session(req, res, result.user, result.user.name, oauth || login.oauth, extraCookies, {

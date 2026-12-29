@@ -1271,7 +1271,7 @@ test('a lobby list refreshes admission that expires during a media check', async
   watch.join(room, viewer, randomUUID());
   room.media = { kind: 'plex', id: '1', type: 'movie', title: 'Fixture', duration: 60, roomServerId: 'fixture' };
 
-  now += 299500;
+  now += 30 * 60000 - 500;
   discordAnswer = undefined;
   assert.equal(await hub.admit(viewer.userId, viewer), true, 'admission is fresh when the lobby request starts');
   assert.deepEqual(

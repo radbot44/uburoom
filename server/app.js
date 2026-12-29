@@ -17,6 +17,7 @@ const { operatorHttp } = require('./operator-http');
 const { createConfigEditor } = require('./config-editor');
 const { resilientFetch } = require('./resilience');
 const { Admission } = require('./admission');
+const { browserMemberships } = require('./admission/browsers');
 const { PlexTv, createDiscordSignIn } = require('./identity');
 const { DiagnosticLog } = require('./diagnostic-log');
 const { silentLogger } = require('./logger');
@@ -208,13 +209,8 @@ function createApp(config, options = {}) {
       logger,
       guests,
       accounts: localAccounts,
+      browsers: config.accountFile ? browserMemberships(config, accounts, registry.vault) : undefined,
     });
-    const clearPlex = plexAuth.clear.bind(plexAuth);
-    plexAuth.clear = () => {
-      clearPlex();
-      entryPolicy.allowed.clear();
-      entryPolicy.confirmed.clear();
-    };
     const access = createAccess({ registry, config, plexAuth, entryPolicy });
     const sessions = createSessions({
       config,
@@ -238,8 +234,8 @@ function createApp(config, options = {}) {
         }
       accounts.save();
       entryPolicy.invalidate(ids);
-      await downloads?.revokeUsers(ids);
       plexAuth.clear();
+      await downloads?.revokeUsers(ids);
       await watchRoutes.invalidate(ids);
       sockets?.disconnectUsers(ids);
     }
@@ -417,6 +413,7 @@ function createApp(config, options = {}) {
     });
     const sweep = setInterval(() => {
       watch.maintainProviderSessions();
+      entryPolicy.sweep(sockets.onlineUsers());
       for (const service of [
         watchRoutes,
         accountRoutes,
@@ -437,6 +434,7 @@ function createApp(config, options = {}) {
       if (closing) return closing;
       clearInterval(sweep);
       sockets.close();
+      entryPolicy.close();
       const mediaClosed = watch.close();
       const uploadsClosed = roomUploads.close();
       const downloadsClosed = downloads.close();

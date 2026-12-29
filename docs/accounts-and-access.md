@@ -39,7 +39,11 @@ The `source_members` rule requires a verified identity the selected source vouch
 
 Every admitted viewer uses the source's credential to browse and play its libraries. Plex auto delivery uses the dedicated `direct_token` account. [Delivery](self-hosting.md#delivery)
 
-Provider-confirmed admission lasts five minutes between checks, so a removed viewer can stay up to that long. After that only the provider's own denial removes an admitted viewer; one that gives no answer is asked again every 30 seconds, for up to 12 hours since the last confirmation. Nobody new is admitted without an answer, and a linked-provider change starts over.
+Each new browser or device must qualify for entry, even if the same account is watching elsewhere. Once admitted, viewers can reconnect or restart the server with their existing browser cookie. Uburoom saves the last membership confirmation encrypted with that login. Changing the account, its verified identities or the membership rules requires a fresh check. Activity and guest passes keep their own scope and expiry.
+
+Uburoom checks provider membership **every 30 minutes in the background** for connected viewers. An idle browser resumes checks when it returns. Requests for the same account and verified identities share one lookup. While it runs, playback and controls continue under the current session and room permissions. Discord roles for Admin mode still require recent verification.
+
+Removing someone at a provider can take up to one check interval to detect during normal use. A confirmed denial takes effect immediately unless another rule admits the viewer. If the provider that admitted them cannot answer, uburoom retries after 30 seconds while they are active. After **12 hours from the last positive answer**, entry requires a fresh confirmation. Restarting never extends that deadline. Signing out or disabling a local account still ends the affected sessions immediately.
 
 Recheck authority around awaited work across sockets, catalogs, artwork, captions, queues and media. Planned canonical deny/revocation rules must take precedence over alternate providers and passes. There are no per-viewer source, library or item grants.
 

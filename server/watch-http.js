@@ -701,7 +701,6 @@ function watchHttp({
     }
   }
   function sweep() {
-    entryPolicy?.sweep();
     handoff.sweep();
     const now = Date.now();
     for (const [token, value] of identities) if (value.expires <= now) identities.delete(token);

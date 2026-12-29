@@ -199,10 +199,10 @@ function watchOperations({
    * Signs the asker in for one piece of their own work, which also renews their place,
    * claims pending host invites and refreshes their admin standing, then runs it.
    * @param {Context} context
-   * @param {boolean} write Whether the work changes something (checked against origin and CSRF).
+   * @param {{write: boolean, inRoom?: boolean}} options Writes require origin and CSRF proof.
    * @param {(auth: any, current: () => Promise<boolean>) => any} work
    */
-  async function asked(context, write, work) {
+  async function asked(context, { write, inRoom = false }, work) {
     try {
       context.signal?.throwIfAborted();
       const auth = await authorized(context, !!context.controlSocket || write);
@@ -211,7 +211,7 @@ function watchOperations({
       watch.roomState.people.enter(auth.actor.userId);
       if (context.controlSocket) hub.directory.connected(context.controlSocket, auth.actor.userId);
       if (!auth.actor.guestRoomId) await watch.roomState.claimHosts(auth.actor.userId);
-      await hub.refreshAdmin(auth.actor);
+      await hub.refreshAdmin(auth.actor, { activeOnly: inRoom });
       const current = async () =>
         !context.signal?.aborted &&
         (!context.controlSocket || context.controlSocket.readyState === 1) &&
@@ -229,7 +229,7 @@ function watchOperations({
    * @param {{recover?: boolean}} [options] `recover` reopens the room from the database first (a join).
    */
   const inRoom = (context, roomId, work, { recover = false } = {}) =>
-    asked(context, true, async (auth, current) => {
+    asked(context, { write: true, inRoom: true }, async (auth, current) => {
       if (recover && !watch.rooms.has(roomId)) await watch.roomState.enter(roomId, auth.actor, current);
       const room = watch.rooms.get(roomId);
       if (!(await watch.canView(room, auth.actor))) return result(403, { error: 'Room unavailable or private' });
@@ -1310,7 +1310,7 @@ function watchOperations({
     // The room's own calls sign in through inRoom.
     if (op === 'room.direct' || op === 'room.check' || op === 'room.delivery' || op === 'room.sync')
       return calls[op]({ context, roomId, args });
-    return asked(context, !!spec.write, (auth, current) => {
+    return asked(context, { write: !!spec.write }, (auth, current) => {
       return calls[op]({ context, auth, current, roomId, args });
     });
   }

@@ -59,7 +59,7 @@ const refused = () => {
  * @returns {{
  *   logger: any, access: any, directory: any, discord: {client: any},
  *   adminEligible: (actor: Actor) => boolean,
- *   refreshAdmin: (actor: Actor) => Promise<void>,
+ *   refreshAdmin: (actor: Actor, options?: {activeOnly?: boolean}) => Promise<void>,
  *   accountActor: (actor: Actor) => Actor,
  *   watchCanView: (room: RoomDescriptor, actor: Actor) => boolean | Promise<boolean>,
  *   watchIdle: (roomId: string) => boolean,
@@ -309,7 +309,7 @@ class Hub {
     const expectedPlayPauseGeneration =
       input.action === 'media.play' || input.action === 'media.toggle' ? (target?.playPauseGeneration ?? 0) : undefined;
     actor = this.accountActor(actor);
-    await this.refreshAdmin(actor);
+    await this.refreshAdmin(actor, { activeOnly: mediaControl(input.action) });
     if (!this.isOwner(actor) || this.rooms.size) {
       try {
         if (!(await this.admit(actor.userId, actor))) return { status: 'forbidden', message: 'No controllable room.' };

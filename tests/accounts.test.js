@@ -336,6 +336,7 @@ test('direct original delivery isolates delegated credentials and fences private
   // Revoking the viewer's own admission still ends their access; the shared account is unaffected.
   f.provider.revoked.add('101');
   f.app.plexAuth.clear();
+  f.app.entryPolicy.clear();
   assert.equal((await alice.request(`/api/watch/rooms/${roomId}?viewer=${viewerId}`)).status, 401);
 });
 
@@ -516,6 +517,7 @@ test(
     );
     f.provider.revoked.add('101');
     f.app.plexAuth.clear();
+    f.app.entryPolicy.clear();
     assert.equal((await state(alice, a)).status, 401);
   },
 );
@@ -735,6 +737,7 @@ test(
     const bobCsrf = (await bob.request('/api/watch/me')).body.csrf;
     f.provider.revoked.add('102');
     f.app.plexAuth.clear();
+    f.app.entryPolicy.clear();
     assert.equal((await bob.request('/api/watch/me')).status, 401);
     assert.equal(
       (await bob.request('/api/logout', {}, { 'X-CSRF-Token': bobCsrf })).status,
@@ -827,6 +830,7 @@ test(
     assert.equal(stored.privateKey, undefined);
     assert.equal(stored.expires, undefined);
     f.app.plexAuth.clear();
+    f.app.entryPolicy.clear();
     assert.equal((await bob.request('/api/watch/me')).status, 200);
     assert.equal(
       f.provider.requests.some(r => r.deviceJWT || r.path === '/api/v2/auth/token'),
@@ -871,6 +875,7 @@ test(
     await started;
     f.provider.revoked.add('102');
     f.app.plexAuth.clear();
+    f.app.entryPolicy.clear();
     assert.equal((await bob.request(state.mediaUrl)).status, 403, 'revoked Plex access invalidates media grants');
     await stopped;
     for (const resource of [
@@ -1348,8 +1353,7 @@ test(
     await regular.request(`/api/watch/rooms/${roomB}?viewer=${regViewer}`);
 
     f.members.delete(f.provider.subjects.guest);
-    f.app.entryPolicy.allowed.clear();
-    f.app.entryPolicy.confirmed.clear();
+    f.app.entryPolicy.clear();
     await guestTab.discord('guest');
     assert.equal((await guestTab.request('/api/watch/invite', { action: 'join', code: inviteCode })).body.guest, true);
     const guestViewer = randomUUID();
@@ -1362,8 +1366,7 @@ test(
     assert.equal(f.app.hub.guestMembers(roomA).size, 0);
     assert.equal(f.app.watch.rooms.get(roomB).viewers.has(regViewer), true);
     f.members.add(f.provider.subjects.guest);
-    f.app.entryPolicy.allowed.clear();
-    f.app.entryPolicy.confirmed.clear();
+    f.app.entryPolicy.clear();
     assert.equal(
       (await regular.request('/api/watch/me', undefined, { Cookie: '__Host-uburoom=' + regularCookie })).status,
       200,

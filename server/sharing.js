@@ -74,14 +74,12 @@ function discordAccess(client, excludedGuildIds = [], log) {
         else if (answer) confirmed.set(batch[index][0], answer);
       });
     }
-    if (!confirmed.size) {
-      if (!unanswered) members.delete(userId);
-      return unanswered ? undefined : false;
-    }
+    if (!confirmed.size && unanswered) return undefined;
+    // Keep a complete negative answer distinct from an expired or absent role cache.
     const now = Date.now();
     members.set(userId, { confirmed, at: now });
     for (const [id, value] of members) if (now - value.at >= COMMAND_MS) members.delete(id);
-    return true;
+    return confirmed.size > 0;
   }
   function currentMembership(userId) {
     const value = members.get(userId);
@@ -163,6 +161,10 @@ function discordAccess(client, excludedGuildIds = [], log) {
     },
     isMember(userId) {
       return currentMembership(userId).length > 0;
+    },
+    membershipDenied(userId) {
+      const value = members.get(userId);
+      return !!value && !value.confirmed.size && Date.now() - value.at < COMMAND_MS;
     },
     hasRole(userId, roleId) {
       return currentMembership(userId).some(([, roles]) => roles.has(roleId));

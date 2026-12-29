@@ -137,8 +137,7 @@ async function fixture(t, extraConfig = {}) {
     redeem,
     setMember: value => {
       member = value;
-      app.entryPolicy.allowed.clear();
-      app.entryPolicy.confirmed.clear();
+      app.entryPolicy.clear();
     },
   };
 }

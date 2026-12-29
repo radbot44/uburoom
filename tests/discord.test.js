@@ -284,6 +284,45 @@ test('Discord membership is fetched per request, caches in-flight lookups, and v
   assert.equal(access.isMember('friend'), true, 'valid cached membership survives failed refresh');
 });
 
+test('an expired Discord role lookup is not a guild removal, but an explicit negative refresh is', async t => {
+  let now = Date.now(),
+    removed = false,
+    calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  const client = new EventEmitter();
+  client.isReady = () => true;
+  const guild = {
+    available: true,
+    shard: { status: Status.Ready },
+    members: {
+      async fetch() {
+        calls++;
+        if (removed) throw Object.assign(new Error('Unknown member'), { code: 10007 });
+        return { user: { bot: false }, roles: { cache: new Map([['mod', {}]]) } };
+      },
+    },
+  };
+  client.guilds = { cache: new Map([['guild', guild]]) };
+  const access = discordAccess(client);
+  const policy = new Admission(
+    { accessPolicy: accessPolicy() },
+    { canonical: id => ({ id }), identities: id => [{ provider: 'discord', subject: id, verified: true }] },
+    undefined,
+    () => access,
+  );
+  assert.equal(await policy.admit('viewer'), true);
+  assert.equal(access.hasRole('viewer', 'mod'), true);
+  now += 4000;
+  assert.equal(access.hasRole('viewer', 'mod'), false, 'role authority still expires');
+  assert.equal(policy.fresh('viewer'), true);
+  assert.equal(await policy.admit('viewer'), true);
+  assert.equal(calls, 1, 'no new provider work before the admission deadline');
+  removed = true;
+  assert.equal(await access.refresh('viewer'), false);
+  assert.equal(policy.fresh('viewer'), false);
+  assert.equal(await policy.admit('viewer'), false);
+});
+
 test('admission survives a provider that gives no answer, but not its denial', async () => {
   let answer = true,
     asked = 0;
@@ -316,7 +355,9 @@ test('admission survives a provider that gives no answer, but not its denial', a
 
   answer = false;
   due();
-  assert.equal(await policy.admit('viewer'), false, 'the provider denial still removes them');
+  await policy.admit('viewer');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(policy.fresh('viewer'), false, 'the provider denial still removes them');
   answer = undefined;
   assert.equal(await policy.admit('viewer'), false, 'and nothing is left to keep');
 });

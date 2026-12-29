@@ -113,8 +113,7 @@ async function fixture(t, appOptions = {}) {
     connect,
     revoke: () => {
       allowed = false;
-      app.entryPolicy.allowed.clear();
-      app.entryPolicy.confirmed.clear();
+      app.entryPolicy.clear();
     },
   };
 }
@@ -291,6 +290,86 @@ test('a socket tolerates a rejoin burst but not a sustained flood', () => {
   for (let i = 0; i < 1000 && cut < 0; i++) if (!flood((i * 1000) / (2 * MESSAGES_PER_SECOND))) cut = i;
   assert.ok(cut > MESSAGE_BURST && cut < 3 * MESSAGE_BURST, `cut after ${cut}`);
 });
+
+test(
+  'two viewers keep clock replies and their media grants while a membership recheck stalls',
+  { ...tls, timeout: 6000 },
+  async t => {
+    const f = await fixture(t);
+    const pending = Promise.withResolvers();
+    t.after(() => pending.resolve(undefined));
+    let answer = true,
+      checks = 0;
+    f.app.access.connect({
+      isMember: () => false,
+      refresh: () => {
+        checks++;
+        return answer;
+      },
+    });
+    const host = await f.connect(await f.login('host')),
+      guest = await f.connect(await f.login('guest'));
+    t.after(() => {
+      host.ws.terminate();
+      guest.ws.terminate();
+    });
+    const roomId = (await host.call('/api/watch/rooms', {})).value.id;
+    const route = '/api/watch/rooms/' + roomId;
+    const viewers = [host, guest].map(client => ({ client, viewerId: randomUUID() }));
+    const view = async ({ client, viewerId }) => (await client.call(route + '?viewer=' + viewerId)).value;
+    const initial = await view(viewers[0]);
+    const loaded = await host.call(route + '/command', {
+      viewerId: viewers[0].viewerId,
+      epoch: initial.epoch,
+      expiresAt: Date.now() + 2500,
+      command: { action: 'media.load', args: { mediaId: 'demo', quality: 'direct' } },
+    });
+    assert.equal(loaded.value.status, 'applied');
+    const before = await Promise.all(viewers.map(view));
+    const room = f.app.watch.rooms.get(roomId);
+    const userId = room.viewers.get(viewers[1].viewerId).userId;
+    f.config.roomAdministrators = { discord: [], plex: [], discordRoles: ['100000000000000099'] };
+    f.app.access.raw().hasRole = () => false;
+    const prior = checks;
+    answer = pending.promise;
+    f.app.entryPolicy.confirmed.get(userId).recheck = 0;
+    const clock = ({ client }) => {
+      const received = Promise.withResolvers();
+      const onMessage = raw => {
+        const message = JSON.parse(raw);
+        if (message.type !== 'clock' || message.id !== 99) return;
+        client.ws.off('message', onMessage);
+        received.resolve();
+      };
+      client.ws.on('message', onMessage);
+      client.ws.send(JSON.stringify({ type: 'clock', id: 99 }));
+      return received.promise;
+    };
+    await Promise.all(viewers.map(clock));
+    const during = await Promise.all(viewers.map(view));
+    const paused = await host.call(route + '/command', {
+      viewerId: viewers[0].viewerId,
+      epoch: during[0].epoch,
+      expiresAt: Date.now() + 2500,
+      command: { action: 'media.pause', args: {} },
+    });
+    assert.equal(paused.value.status, 'applied');
+    assert.equal(checks, prior + 1);
+    assert.equal(room.viewers.size, 2);
+    for (const [i, state] of before.entries()) {
+      assert.ok(state.mediaUrl);
+      assert.equal(during[i].mediaUrl, state.mediaUrl);
+      assert.equal(during[i].streamVersion, state.streamVersion);
+    }
+    const closed = once(guest.ws, 'close');
+    answer = false;
+    pending.resolve(false);
+    await new Promise(resolve => setImmediate(resolve));
+    guest.ws.send(JSON.stringify({ type: 'clock', id: 100 }));
+    assert.equal((await closed)[0], 4003);
+    assert.equal((await view(viewers[0])).mediaUrl, before[0].mediaUrl);
+  },
+);
 
 test('native WebSocket pongs retain room presence without JavaScript clock messages', tls, async t => {
   // A one-second idle deadline, pinged every 100 ms, stands in for the production ten seconds.

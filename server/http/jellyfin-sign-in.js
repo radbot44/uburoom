@@ -68,7 +68,7 @@ function jellyfinSignInRoute({
           current &&
           !registry.isGuest(current.userId) &&
           req.headers['x-csrf-token'] === current.csrf &&
-          (await entryPolicy.admit(current.userId, current))
+          (await entryPolicy.admit(current.userId, current, { fromLogin: true }))
         )
           linking = current;
       }
@@ -159,6 +159,7 @@ function jellyfinSignInRoute({
 
       const account = registry.resolve(identity.provider, identity.subject, identity.name);
       registry.credential(identity.provider, identity.subject, { token: identity.token });
+      entryPolicy.credentialsChanged(account.id);
       if (!(await entryPolicy.admit(account.id, {})))
         return json(res, 403, { error: 'This account cannot enter the server.' });
       await finishSession(req, res, account, cookie(binding, '', 0), identity.provider);

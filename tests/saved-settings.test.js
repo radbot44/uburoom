@@ -356,8 +356,7 @@ test('operator settings HTTP uses verified session identities and exposes only n
   await operator.discord('guest');
   await operator.plex('alice', true);
   f.members.delete(f.provider.subjects.guest);
-  f.app.entryPolicy.allowed.clear();
-  f.app.entryPolicy.confirmed.clear();
+  f.app.entryPolicy.clear();
   // Seed private fields at every object depth to catch accidental object spreads.
   const secret = 'settings-private-marker';
   f.config.unlistedPrivateValue = secret;

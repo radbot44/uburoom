@@ -75,7 +75,11 @@ function createHubPorts({
       return registry.canonical(registry.resolve('plex', String(profile.id), 'Assigned account', false).id);
     },
     adminEligible: actor => RoomPolicy.administrator(registry, config, actor.userId, access.raw()),
-    refreshAdmin: async actor => {
+    refreshAdmin: async (actor, { activeOnly = false } = {}) => {
+      // Joining, reporting playback and using the player need no role discovery.
+      // A viewer relying on Admin mode must still prove that role. The installation
+      // owner has separate authority independent of Discord roles.
+      if (activeOnly && !hub().adminUsers.has(actor.userId)) return;
       // Admin roles also decide who may turn on guests and who may schedule events.
       const roles = config.roomAdministrators?.discordRoles || [];
       const discordId = registry

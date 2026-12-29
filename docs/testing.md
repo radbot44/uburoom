@@ -4,6 +4,14 @@
 
 ---
 
+### Membership rechecks during playback, December 29, 2026
+
+**B, isolated Windows browsers.** On `efa37e7`, eight requests for one confirmed account all waited behind a delayed provider. With a synthetic H.264/AC3 file playing at Original quality, holding the guest's membership response for 35 seconds reproduced stale room contact and a heartbeat disconnect while decoding continued.
+
+On the working tree, all eight requests finished before the single recheck answered. Muted Chrome and Firefox retained both viewers, sockets, players and media grants through the delay, failed retries and provider recovery. Both accepted volume changes and fetched fresh byte ranges during the delay (HTTP 206). Over 100 seconds, the longest gaps between clock replies were 1.158 seconds in Chrome and 1.136 seconds in Firefox. The players decoded 2,419 and 2,421 additional frames. Revoking only the guest's membership closed that socket with 4003 while the host kept playing.
+
+All 1,084 Node tests passed with no skips. An existing browser cookie reconnected over WebSocket after a server restart while the membership provider was stalled. A new login for the same account had to qualify separately. A confirmed denial survived a second restart. A simulated clock exercised the 30-minute background schedule, 30-second retry and 12-hour limit with a persistent SQLite fixture. Live providers and a production network interruption remain untested.
+
 ### Eleven follow-ups from the nine-agent test, December 28, 2026
 
 **B, isolated Windows browsers.** On the working tree based on `6bcd411`, a ten-person room reproduced a 100 px jump when a remote edit hid the queue footer. With space reserved during refresh, two promotions left the same enabled button under the pointer. Chrome and Firefox reached Undo in one Tab, kept it available during focus beyond five seconds and rejected a superseded Undo. Firefox retained the same Media position link through automatic and manual endings. Chrome touch emulation retained the visible last row across two fullscreen trips and two rotations. At 390 × 844 the answered check and poll result cleared the widescreen picture. At 740 × 360 the selection message cleared the startup status.

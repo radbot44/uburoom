@@ -140,7 +140,9 @@ test('Jellyfin password fallback preserves the UUID and denies unqualified or re
   f.other.state.down = true;
   f.selected.state.tokens.clear();
   const now = Date.now();
-  t.mock.method(Date, 'now', () => now + 301000);
+  t.mock.method(Date, 'now', () => now + 30 * 60000 + 1000);
+  f.app.entryPolicy.sweep([preexisting.id]);
+  await f.app.entryPolicy.inflight.get(preexisting.id).promise;
   assert.equal((await browser.request('/api/watch/me')).status, 401, 'an unrelated outage cannot mask revocation');
   assert.equal((await browser.request('/api/watch/library')).status, 401);
 });

@@ -59,7 +59,7 @@ function watchIdentity({ config, hub, user, webActor, entryPolicy, validIdentity
     if (!identity) return;
     if (!config.accessPolicy?.publicWeb && config.accessPolicy && !identity.activity) return;
     const admitted = entryPolicy
-      ? await entryPolicy.admit(identity.userId, identity)
+      ? await entryPolicy.admit(identity.userId, identity, { fromLogin: true })
       : await hub.admit(identity.userId, identity);
     if (!admitted) return;
     const current = await rawLogin(req);
