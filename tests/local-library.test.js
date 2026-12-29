@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { PassThrough } = require('node:stream');
+const { mediaStream } = require('../server/http/watch/stream');
 const { normalizeConfig } = require('../server/config');
 const { MediaProviders } = require('../server/media-providers');
 const { LocalIndex, token } = require('../server/sources/folders/library-index');
@@ -82,6 +84,69 @@ test('a folder that cannot be read leaves the library its other folders', async 
     index.list('film').map(entry => entry.relative),
     ['Alien.mp4'],
   );
+});
+
+function fileProxy() {
+  const { stream } = mediaStream({
+    watch: { pipeline: { hlsPool: { response() {} } } },
+    validGrant: async () => true,
+    json(res, status, data) {
+      res.writeHead(status);
+      res.end(JSON.stringify(data));
+    },
+  });
+  return async (media, range, method = 'GET') => {
+    const res = new PassThrough();
+    res.writeHead = (status, headers) => Object.assign(res, { status, headers });
+    await stream({ method, headers: { range } }, res, { media }, 'start');
+    return {
+      status: res.status,
+      headers: new Headers(res.headers),
+      body: Buffer.concat(await res.toArray()).toString(),
+    };
+  };
+}
+
+test('a folder grant checks same-size replacements on later ranges and the first fallback from saved bytes', async t => {
+  const films = folder(t, ['Film.mkv']);
+  const file = path.join(films, 'Film.mkv');
+  fs.writeFileSync(file, 'abcdefgh');
+  const { LocalMedia } = require('../server/sources/folders/provider');
+  const local = new LocalMedia([{ id: 'film', name: 'Film', paths: [films] }], { pipeline: { av1: {} } });
+  t.after(() => local.close());
+  t.mock.method(local, 'probe', async () => ({ video: {}, streams: [], duration: 60 }));
+  const prepared = async () => {
+    const { media } = await local.source(token('film', 'Film.mkv'));
+    return { ...media, format: 'file', start: media.sourceStart };
+  };
+  const active = await prepared();
+  const saved = await prepared();
+  const proxy = fileProxy();
+  assert.equal((await proxy(active, 'bytes=0-3')).body, 'abcd');
+  fs.writeFileSync(file, '12345678');
+  fs.utimesSync(file, 1700000000, 1700000000);
+  assert.equal((await proxy(active, 'bytes=4-7')).status, 412);
+  assert.equal((await proxy(saved, 'bytes=4-7')).status, 412);
+  assert.equal((await proxy(active, undefined, 'HEAD')).status, 412);
+  assert.equal((await proxy(await prepared(), 'bytes=4-7')).body, '5678');
+});
+
+test('the file proxy hides and pins a strong source validator for the lifetime of a prepared file', async () => {
+  let etag = '"private-path-v1"';
+  const provider = {
+    request: async () => new Response('abcd', { status: 206, headers: { etag, 'content-range': 'bytes 0-3/8' } }),
+  };
+  const media = { format: 'file', start: 'https://example.invalid/file', provider };
+  const proxy = fileProxy();
+  const first = await proxy(media, 'bytes=0-3');
+  const opaque = first.headers.get('etag');
+  assert.match(opaque, /^"o-[\da-f]{32}"$/);
+  assert.equal((await proxy(media, 'bytes=0-3')).headers.get('etag'), opaque);
+  etag = '"private-path-v2"';
+  assert.equal((await proxy(media, 'bytes=0-3')).status, 412);
+  assert.equal((await proxy({ ...media }, 'bytes=0-3')).status, 206);
+  etag = 'W/"weak"';
+  assert.equal((await proxy({ ...media }, 'bytes=0-3')).headers.has('etag'), false);
 });
 
 test('a selected sidecar and its resources follow the same file across folder rescans', async t => {

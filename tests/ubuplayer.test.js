@@ -2947,8 +2947,15 @@ test('HttpRangeReader accepts only complete matching ranges and retries failed s
   const fileSize = start + 4;
   const range = `bytes ${start}-${start + 3}/${fileSize}`;
   let headers, length;
-  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array(length), { status: 206, headers }));
+  const request = t.mock.method(
+    globalThis,
+    'fetch',
+    async () => new Response(new Uint8Array(length), { status: 206, headers }),
+  );
   const reader = new HttpRangeReader('/file', { fileSize });
+  request.mock.mockImplementationOnce(async () => new Response(null, { status: 412 }));
+  await assert.rejects(reader.read(start, fileSize), { kind: 'source-changed', status: 412 });
+  assert.equal(reader.hasChunk(1), false);
   for (const [contentRange, bytes, declared] of [
     [`bytes 0-3/${fileSize}`, 4],
     [`bytes ${start}-${start + 1}/${fileSize}`, 2],
@@ -3682,6 +3689,39 @@ function capturePlayerMessages(t) {
   });
   return posted;
 }
+
+test('UbuPlayer accepts a short final audio batch and waits for pictures beyond the header duration', async t => {
+  const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
+  capturePlayerMessages(t);
+  const player = new UbuPlayer(null, { file: new Blob(['movie']) }, () => 0, assert.fail, { duration: 3 });
+  t.after(() => player.destroy());
+  await new Promise(setImmediate);
+  const events = [];
+  player.addEventListener('ended', () => events.push('ended'));
+  const progress = { type: 'progress', bufferedStart: 0, bufferedEnd: 4, mediaEnd: 4, videoEof: true, audioEof: true };
+  player.handleWorkerMessage(progress);
+  assert.equal(player.clampTime(3.95), 3.95, 'the final picture is reachable');
+  Object.assign(player, { _paused: false, anchorMediaTime: 4, anchorPerfMs: performance.now() });
+  player.beginAudioSwitch();
+  const clock = {
+    type: 'clock',
+    audioGen: player.audioGen,
+    seekGen: player.seekGen,
+    bufferedSeconds: 0.05,
+    underruns: 0,
+  };
+  player.handleWorkletMessage(clock);
+  assert.equal(player.audioSwitchGen, player.audioGen);
+  player.handleWorkletMessage({ ...clock, inputEnded: true });
+  assert.equal(player.audioSwitchGen, 0, 'no more samples can arrive to meet the normal threshold');
+  assert.notEqual(player.audioDrainedGen, player.audioGen, 'input EOF did not drain the audio');
+  const drained = { ...clock, inputEnded: true, eofDrained: true, bufferedSeconds: 0 };
+  player.handleWorkletMessage(drained);
+  assert.deepEqual(events, [], 'audio alone cannot finish the movie');
+  player.handleWorkerMessage({ ...progress, videoDrained: true });
+  player.handleWorkerMessage({ ...progress, videoDrained: true });
+  assert.deepEqual(events, ['ended']);
+});
 
 test('UbuPlayer ignores late startup and swap probe failures after another source takes over', async t => {
   const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);

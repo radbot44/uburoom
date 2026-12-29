@@ -4,6 +4,7 @@ const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { randomBytes } = require('node:crypto');
 const { PlaybackError } = require('../../errors');
+const { originalTag } = require('../../media-provider');
 const { CHUNK, AUDIO_LEAD, AUDIO_MIME } = require('../../av1');
 const Playback = require('../../../shared/playback-policy.mjs');
 const Subtitles = require('../../subtitles');
@@ -11,6 +12,7 @@ const SubtitleResources = require('../../subtitle-resources');
 
 /** The media proxy: manifests, chunks, captions and subtitles served to a holder of a grant. */
 function mediaStream({ config, watch, json, grants, validCaptionGrant, validGrant }) {
+  const fileTags = new WeakMap();
   function resource(media, url) {
     const target = (media.hlsProvider || media.provider).url(url).href;
     for (const [key, value] of media.resources) if (value === target) return key;
@@ -311,12 +313,14 @@ function mediaStream({ config, watch, json, grants, validCaptionGrant, validGran
     else grant.abort?.signal.addEventListener('abort', onGrantAbort, { once: true });
     try {
       // The grant's own source access is checked before cached or producer bytes.
+      const original = key === 'start' && media.format === 'file' && !media.ingest?.live;
       response =
         watch.pipeline.hlsPool.response(media.hlsLease, target, req.method, req.headers.range) ||
         (await (media.hlsProvider || media.provider).request(target, {
           method: req.method,
           signal: abort.signal,
           streaming: true,
+          originalVersion: original ? media.originalVersion : undefined,
           headers: {
             Accept: '*/*',
             ...(media.hlsProvider || media.provider).sessionHeaders?.(media),
@@ -342,6 +346,21 @@ function mediaStream({ config, watch, json, grants, validCaptionGrant, validGran
       }
       clearTimeout(timer);
       const headers = { 'Content-Type': type };
+      // Pin a strong upstream validator to this prepared file. Never expose provider headers verbatim.
+      if (original && response.ok) {
+        const upstream = response.headers.get('etag');
+        const tag =
+          upstream && /^"[^"]*"$/.test(upstream) ? originalTag(media.sourceKey, media.id, upstream) : undefined;
+        const pinned = fileTags.get(media);
+        if (pinned && pinned !== tag && (tag || req.method !== 'HEAD')) {
+          await response.body?.cancel().catch(() => {});
+          return json(res, 412, { error: 'The media file changed during playback.' });
+        }
+        if (tag) {
+          fileTags.set(media, tag);
+          headers.ETag = tag;
+        }
+      }
       for (const name of ['content-length', 'content-range', 'accept-ranges'])
         if (response.headers.has(name)) headers[name] = response.headers.get(name);
       res.writeHead(response.status, headers);

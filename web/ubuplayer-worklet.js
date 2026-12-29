@@ -726,6 +726,7 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
         underruns: this.core.underruns,
         playing: this.core.playing,
         playbackRate: this.core.playbackRate,
+        inputEnded: this.core.eof,
         eofDrained:
           this.core.eof &&
           this.core.availableFrames === 0 &&
@@ -762,10 +763,9 @@ if (typeof globalThis.AudioWorkletProcessor === 'function' && typeof globalThis.
       }
       this.quantaCount++;
       this.emitClock(ended && !this.core.eofNotified);
-      if (ended && !this.core.eofNotified) {
-        this.core.eofNotified = true;
-        this.core.playing = false;
-      }
+      // The page owns pause/play. An incoming track can still be preparing
+      // when the outgoing PCM ends, and a splice inherits the play state.
+      if (ended) this.core.eofNotified = true;
       return true;
     }
   }

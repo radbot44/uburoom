@@ -1020,9 +1020,10 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   }
 
   function effectiveBufferedEnd() {
-    const vEnd = videoEof ? duration || videoDemuxUntil : videoDemuxUntil;
+    const end = Math.max(duration, videoDemuxUntil, activeAudioStream ? audioDemuxUntil : 0);
+    const vEnd = videoEof ? end : videoDemuxUntil;
     if (!activeAudioStream) return vEnd;
-    const aEnd = audioEof ? duration || audioDemuxUntil : audioDemuxUntil;
+    const aEnd = audioEof ? end : audioDemuxUntil;
     return Math.min(vEnd, Math.max(aEnd, currentMediaTime() + workletBufferedSeconds));
   }
 

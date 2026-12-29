@@ -383,9 +383,14 @@ export class HttpRangeReader {
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       /** @type {Error & { status?: number, kind?: string }} */
-      const error = new Error('Media stream byte range could not load.');
+      const error = new Error(
+        response.status === 412
+          ? 'Underlying media file changed during playback.'
+          : 'Media stream byte range could not load.',
+      );
       error.status = response.status;
-      if (this.direct) error.kind = 'direct-failed';
+      if (response.status === 412) error.kind = 'source-changed';
+      else if (this.direct) error.kind = 'direct-failed';
       else if ([401, 403].includes(response.status)) error.kind = 'grant-expired';
       throw error;
     }
@@ -1551,7 +1556,9 @@ export class UbuPlayer {
       // A silent movie still has a worklet. Empty quanta have no media clock.
       if (!this.hasAudioTrack) return;
       if (this.audioSwitchGen) {
-        if (msg.audioGen >= this.audioSwitchGen && (this.workletBufferedSeconds >= 0.1 || msg.eofDrained)) {
+        // A final batch can be shorter than the normal startup threshold.
+        // Waiting for it to drain while the worklet is paused would deadlock.
+        if (msg.audioGen >= this.audioSwitchGen && (this.workletBufferedSeconds >= 0.1 || msg.inputEnded)) {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
           const liveWall = this.clampTime(
             this.anchorMediaTime + Math.max(0, (now - this.anchorPerfMs) / 1000) * this._playbackRate,
@@ -1736,6 +1743,11 @@ export class UbuPlayer {
       this.videoEof = Boolean(msg.videoEof);
       this.videoDrained = Boolean(msg.videoDrained);
       this.mediaEnd = msg.mediaEnd;
+      // Some containers understate duration. Clamping the clock before the
+      // last queued picture would prevent that picture from ever being due.
+      if (this._duration > 0 && Number.isFinite(msg.mediaEnd) && msg.mediaEnd > this._duration) {
+        this._duration = msg.mediaEnd;
+      }
       this.audioEof = Boolean(msg.audioEof);
       if (Array.isArray(msg.chunkSpans) && msg.chunkSpans.length > 0) {
         this.recordChunkSpans(msg.chunkSpans);

@@ -14,6 +14,7 @@ const { runOperation, currentSignal } = require('../../operation');
 
 /** The server id a folders source's media is recorded under: its own, derived from the source id. */
 const folderServer = id => 'folders:' + id;
+const fileVersion = (serverId, token, stat) => JSON.stringify([serverId, token, stat.size, stat.mtimeMs]);
 const ORIGIN = 'uburoom-local://media';
 const PAGE = 48,
   TEXT_LIMIT = 4 * 1024 * 1024;
@@ -544,7 +545,7 @@ class LocalMedia {
     const entry = this.index.get(parts[1]) || (await this.index.refresh(), this.index.get(parts[1]));
     if (!entry) throw failure('Local media unavailable', 404);
     if (parts[0] === 'file' && parts.length === 2)
-      return { file: entry.path, type: TYPES[path.extname(entry.path).toLowerCase()] };
+      return { file: entry.path, token: entry.token, type: TYPES[path.extname(entry.path).toLowerCase()] };
     if (parts[0] === 'sub' && parts.length === 4) {
       const sidecar = (await this.index.sidecars(entry)).find(track => track.id === parts[2]);
       const file =
@@ -559,41 +560,51 @@ class LocalMedia {
   }
   /** Read a local resource as an HTTP response would carry it, honouring one byte range. */
   async request(resource, options = {}) {
-    const { file, text, type = 'application/octet-stream' } = await this.locate(resource);
-    let stat;
+    const { file, token, text, type = 'application/octet-stream' } = await this.locate(resource);
+    // Check the very file we stream, even on the first network read after a saved prefix.
+    let handle;
     try {
-      stat = await fsp.stat(file);
+      handle = await fsp.open(file, 'r');
     } catch {
       throw failure('Local media unavailable', 404);
     }
-    if (!stat.isFile()) throw failure('Local media unavailable', 404);
-    if (text) {
-      if (stat.size > TEXT_LIMIT) throw failure('Subtitle file exceeds the supported size', 413);
-      return new Response(decodeText(await fsp.readFile(file, { signal: options.signal })), {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      });
-    }
-    const size = stat.size,
-      range = Object.entries(options.headers || {}).find(([name]) => name.toLowerCase() === 'range')?.[1];
-    let start = 0,
-      end = size - 1;
-    if (range) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-      if (match && !match[1] && match[2]) start = Math.max(0, size - Number(match[2]));
-      else if (match?.[1]) {
-        start = Number(match[1]);
-        if (match[2]) end = Math.min(end, Number(match[2]));
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw failure('Local media unavailable', 404);
+      if (options.originalVersion && options.originalVersion !== fileVersion(this.serverId, token, stat))
+        return new Response(null, { status: 412 });
+      if (text) {
+        if (stat.size > TEXT_LIMIT) throw failure('Subtitle file exceeds the supported size', 413);
+        return new Response(decodeText(await handle.readFile({ signal: options.signal })), {
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
       }
-      if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(start) || start > end || start >= size)
-        throw failure('Requested range is outside this file', 416);
+      const size = stat.size,
+        range = Object.entries(options.headers || {}).find(([name]) => name.toLowerCase() === 'range')?.[1];
+      let start = 0,
+        end = size - 1;
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+        if (match && !match[1] && match[2]) start = Math.max(0, size - Number(match[2]));
+        else if (match?.[1]) {
+          start = Number(match[1]);
+          if (match[2]) end = Math.min(end, Number(match[2]));
+        }
+        if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(start) || start > end || start >= size)
+          throw failure('Requested range is outside this file', 416);
+      }
+      const headers = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
+      if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+      if (options.method === 'HEAD' || !size) return new Response(null, { status: range ? 206 : 200, headers });
+      const response = new Response(fileStream(handle, { start, end, signal: options.signal }), {
+        status: range ? 206 : 200,
+        headers,
+      });
+      handle = undefined; // The stream now owns the handle through completion or cancellation.
+      return response;
+    } finally {
+      await handle?.close();
     }
-    const headers = { 'Content-Type': type, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' };
-    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-    if (options.method === 'HEAD' || !size) return new Response(null, { status: range ? 206 : 200, headers });
-    return new Response(fileStream(file, { start, end, signal: options.signal }), {
-      status: range ? 206 : 200,
-      headers,
-    });
   }
   prepare(id, quality, compatible = false, source, fallback, choices = {}) {
     return prepareStream(this, id, quality, compatible, source, fallback, choices);
@@ -683,7 +694,7 @@ class LocalMedia {
     });
     media.selection = Tracks.select(media.tracks, choices);
     media.sourceStart = `${ORIGIN}/file/${entry.token}`;
-    media.sourceKey = JSON.stringify([this.serverId, entry.token, stat.size, stat.mtimeMs]);
+    media.sourceKey = fileVersion(this.serverId, entry.token, stat);
     media.originalVersion = media.sourceKey;
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
@@ -704,6 +715,7 @@ class LocalMedia {
     }
     if (!stat.isFile()) throw unavailable(entry);
     const resource = `${ORIGIN}/file/${entry.token}`;
+    const version = fileVersion(this.serverId, entry.token, stat);
     return {
       mediaId: id,
       library: entry.library,
@@ -713,9 +725,9 @@ class LocalMedia {
       name: path.basename(entry.path),
       contentType: TYPES[path.extname(entry.path).toLowerCase()] || 'application/octet-stream',
       size: stat.size,
-      version: JSON.stringify([this.serverId, entry.token, stat.size, stat.mtimeMs]),
+      version,
       fetch: false,
-      read: (options = {}) => this.request(resource, options),
+      read: (options = {}) => this.request(resource, { ...options, originalVersion: version }),
     };
   }
   stop(media) {

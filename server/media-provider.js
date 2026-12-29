@@ -56,8 +56,9 @@ const { createHash } = require('node:crypto');
  *
  * Delivery
  * @property {(resource: string) => URL} url - Resolve a provider resource, refusing anything outside the provider.
- * @property {(resource: string, options?: {signal?: AbortSignal, method?: string, headers?: Record<string,string>, streaming?: boolean}) => Promise<Response>} request
+ * @property {(resource: string, options?: {signal?: AbortSignal, method?: string, headers?: Record<string,string>, streaming?: boolean, originalVersion?: string}) => Promise<Response>} request
  *   Read a provider resource with this scope's credential, honouring a `Range` header.
+ *   For original files, providers able to verify the prepared version return 412 if it changed.
  *   The pipeline never sees the credential.
  * @property {(id: string, quality: string, compatible?: boolean, previous?: any, fallback?: string, choices?: any) => Promise<PreparedMedia>} prepare
  *   One viewer's stream of one item; providers delegate to `prepareStream` (server/media-delivery.js).

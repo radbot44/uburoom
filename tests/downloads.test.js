@@ -206,6 +206,13 @@ test('original download: fetch, resume, verify, and a changed file is detected',
   assert.equal(head.status, 200);
   assert.equal(head.headers.etag, etag);
 
+  // Even within the description cache's lifetime, a same-size replacement can't resume under the old tag.
+  const replaced = path.join(app.films, FILM);
+  fs.writeFileSync(replaced, Buffer.alloc(original.length));
+  fs.utimesSync(replaced, 1700000000, 1700000000);
+  const stale = await host.bytes(file, { Range: 'bytes=1048576-', 'If-Range': etag });
+  assert.equal(stale.status, 412);
+
   // The file changes on disk: its ETag changes, a resume gets the whole new file, and If-Match refuses.
   const changed = Buffer.concat([original, Buffer.from('changed')]);
   fs.writeFileSync(path.join(app.films, FILM), changed);

@@ -657,6 +657,8 @@ export function mountDirect({
     const entry = {
       fileId,
       shareId: alreadyMine ? existing.id : '',
+      // A second disconnect can interrupt the reclaim before its acknowledgement.
+      lastShareId: reclaimId,
       file,
       size: file.size,
       contentTag,

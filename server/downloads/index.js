@@ -827,7 +827,7 @@ function createDownloads({ config, providers, pipeline, admission, capacity, log
       const total =
         Number(/\/(\d+)$/.exec(upstream.headers.get('content-range') || '')?.[1]) ||
         (upstream.status === 200 ? Number(upstream.headers.get('content-length')) : 0);
-      if (item.size && total && total !== item.size) {
+      if (upstream.status === 412 || (item.size && total && total !== item.size)) {
         await upstream.body?.cancel().catch(() => {});
         described.delete(grant.id);
         return answer(res, json, 412, { error: 'The file changed on its server; start the download again' });
