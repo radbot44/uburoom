@@ -1,6 +1,7 @@
 /* Room sharing and explicit server publication; no playback ownership. */
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
+import * as uburoomPopover from './watch-popover.js';
 
 function mount({ request, share, openLink, canNativeShare = false }) {
   const $ = id => document.getElementById(id),
@@ -12,6 +13,7 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     busy = false,
     refreshTimer;
 
+  const audience = $('room-share-audience');
   const titleEl = $('room-share-title');
   const dismissBtn = $('room-share-dismiss');
   const urlInput = $('room-share-url-input');
@@ -55,24 +57,35 @@ function mount({ request, share, openLink, canNativeShare = false }) {
   });
 
   function render() {
-    titleEl.textContent = 'Share room';
+    const room = value?.preview?.name;
+    const name = room ? 'Share ' + room : 'Share room';
+    if (titleEl.textContent !== name) titleEl.textContent = name;
+    const reach =
+      value?.invite?.visibility === 'private'
+        ? 'Private room · Invite only'
+        : (value?.invite?.defaultRoom ? 'Default room' : 'Public room') + ' · All server members can join';
+    if (audience.textContent !== reach) audience.textContent = reach;
+    audience.hidden = !value?.invite?.visibility;
 
     const rawUrl = value?.invite?.url || '';
     qr.hidden = !value?.inviteQr;
     if (value?.inviteQr && qrImage.getAttribute('src') !== value.inviteQr) qrImage.src = value.inviteQr;
-    urlInput.value = rawUrl.replace(/^https?:\/\//i, '');
+    const displayUrl = rawUrl.replace(/^https?:\/\//i, '');
+    if (urlInput.value !== displayUrl) urlInput.value = displayUrl;
     copyBtn.disabled = personalBtn.disabled = busy || !value;
     personalBtn.hidden = !canNativeShare || !value?.invite || value.computerOnly;
     if (hintEl) {
-      hintEl.textContent = !value?.invite
+      const access = !value?.invite
         ? ''
-        : value.computerOnly
-          ? 'This link opens on this computer only. To invite another device, set a home network or internet address for the server.'
-          : value.invite.guestsAllowed
-            ? value.invite.signInRequired
-              ? 'Guests must sign in before joining this room.'
-              : 'Anyone with this link can join, including guests.'
-            : 'Members of this server can join with this link.';
+        : value.invite.guestsAllowed
+          ? value.invite.signInRequired
+            ? 'Guests must sign in before joining this room.'
+            : 'Anyone with this link can join, including guests.'
+          : 'Only server members can use this link.';
+      hintEl.textContent = value?.computerOnly
+        ? access +
+          ' This link opens on this computer only. Set a home network or internet address to invite another device.'
+        : access;
     }
 
     if (hintEl && value?.networkHint) hintEl.textContent += ' ' + value.networkHint;
@@ -202,12 +215,34 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     }, 5000);
   }
 
+  // A guest can keep this dialog open while a host rotates the link. Use
+  // the room push for the address immediately. Never show the previous QR
+  // while the server produces its replacement.
+  function syncInvite(state) {
+    if (!dialog.open || !value || busy || state.id !== target) return;
+    if (!state.invite) {
+      if (state.serverLink) dialogs.close(dialog);
+      return;
+    }
+    if (state.invite.code === value.invite.code) return;
+    const ticket = ++generation;
+    value = { ...value, invite: { ...value.invite, ...state.invite }, inviteQr: undefined };
+    qrImage.removeAttribute('src');
+    render();
+    uburoomPopover.show(copyBtn, { text: 'Invite changed · Copy the new link', state: 'success' });
+    void load(ticket).catch(() => {
+      if (ticket === generation) scheduleRefresh(ticket);
+    });
+  }
+
   async function open(id) {
     if (busy) return;
     const ticket = ++generation;
     if (target !== id) selectedTargetKey = undefined;
     target = id;
     value = undefined;
+    titleEl.textContent = 'Share room';
+    audience.hidden = true;
     errorEl.textContent = '';
     if (hintEl) hintEl.textContent = '';
     pubSection.hidden = true;
@@ -264,7 +299,10 @@ function mount({ request, share, openLink, canNativeShare = false }) {
   }
 
   function copyInvite() {
-    if (value) void share(value.invite, value.preview.name, { copy: true });
+    if (value) {
+      const code = value.invite.code;
+      void share(value.invite, value.preview.name, { copy: true, current: () => value?.invite?.code === code });
+    }
   }
 
   dismissBtn.addEventListener('click', () => dialogs.close(dialog));
@@ -290,6 +328,6 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     value = undefined;
   });
 
-  return { open };
+  return { open, syncInvite };
 }
 export { mount };

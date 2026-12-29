@@ -9,6 +9,18 @@ const { RoomStore } = require('../server/room-store');
 const { RoomQueue, MAX_PENDING } = require('../server/room-queue');
 const { queueRemainingSeconds } = require('../shared/queue-rules.mjs');
 
+test('the queue action describes whether the first title will play, stay paused or be staged', async () => {
+  const { queueAddLabel } = await import('../web/watch-controls.js');
+  const live = { durable: true, autoplay: { enabled: true } };
+  assert.equal(queueAddLabel(live), 'Add and play');
+  assert.equal(queueAddLabel({ ...live, autoplay: { enabled: false } }), 'Add paused');
+  assert.equal(queueAddLabel({ ...live, staging: true }), 'Add to lineup');
+  assert.equal(queueAddLabel({ ...live, mediaId: 'first' }), 'Add to queue');
+  assert.equal(queueAddLabel({ ...live, hasNext: true }), 'Add to queue');
+  assert.equal(queueAddLabel({ ...live, queueSummary: { mystery: { count: 2 } } }), 'Add to queue');
+  assert.equal(queueAddLabel({ ...live, autoplay: { enabled: true, countdown: {} } }), 'Add to queue');
+});
+
 test('finish estimates include resume positions and countdowns and require known runtimes', () => {
   const current = { duration: 1200, position: 300 };
   const upcoming = [{ duration: 1800, position: 120 }, { duration: 900 }];

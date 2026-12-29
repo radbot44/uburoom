@@ -1464,6 +1464,10 @@ async function main() {
       );
       await run(pressId('lobby-schedule'));
       await until(shown('#event-title'), 'Night scheduler');
+      await until(
+        byId('event-room') + '.value==="new" && ' + shown('#event-visibility'),
+        'Planning from Watch nights starts with a separate lineup and an audience choice',
+      );
       await checkNightPreview(run, until);
       await run(choose('event-title', 'Saturday matinee'));
       await until(enabled('#event-save'), 'Night can be scheduled');
@@ -1484,7 +1488,13 @@ async function main() {
       );
       await run(pressId('lounge-back'));
       await browser.viewport(host, 1360, 1000);
-      await until(shown('#lobby-event-list .night-menu-button'), 'Return to scheduled nights');
+      // A resize deliberately closes open menus. Wait for desktop layout
+      // and its resize event before asking the user to open one.
+      await until(
+        'innerWidth===1360 && ' + shown('#lobby-event-list .night-menu-button'),
+        'Return to scheduled nights',
+      );
+      await run('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
       for (const keep of [true, false]) {
         await run(press('#lobby-event-list .night-menu-button'));
         await until(shown('.night-menu:popover-open .night-menu-danger'), 'Night actions');
@@ -2041,6 +2051,10 @@ async function queueAcrossProviders(name) {
     await run(dom.q('.library-tile .library-title') + '.click();true');
     await until(shown('.library-detail-actions .library-queue-add'), 'Local file details', 30000);
     const add = dom.q('.library-detail-actions .library-queue-add');
+    await until(
+      '["Add and play","Add paused"].includes(' + add + '.textContent.trim())',
+      'The first queue action says what will happen to playback',
+    );
     await run(add + '.click();true');
     await until(poster('Local Film') + '!==undefined', 'Local file queued');
     // The first copy becomes the current video in an empty room. A second copy changes the queue label.

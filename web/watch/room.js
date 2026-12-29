@@ -67,6 +67,16 @@ export function mount(host, deps) {
       heading.textContent = roomName;
       heading.title = roomName;
     }
+    const audience = $('room-audience');
+    const room = store.room.state;
+    audience.hidden = !room?.durable;
+    if (room?.durable) {
+      const isDefault = room.id === store.identity.me?.defaultRoomId;
+      const label = isDefault ? 'Default · Public' : room.visibility === 'private' ? 'Private' : 'Public';
+      if (audience.textContent !== label) audience.textContent = label;
+      audience.title = room.visibility === 'private' ? 'Invite only' : 'All server members can join';
+      $('room-share').setAttribute('aria-describedby', 'room-audience');
+    }
     const shareable = !!(store.room.state?.invite || store.room.state?.serverLink);
     $('room-share').hidden = !shareable;
     if ($('empty-share'))
@@ -79,10 +89,10 @@ export function mount(host, deps) {
       if (!$('room-schedule').firstChild) {
         uburoomControls.content($('room-schedule'), {
           icon: 'calendar-event',
-          label: 'Schedule',
+          label: 'Schedule in this room',
         });
-        $('room-schedule').setAttribute('aria-label', 'Schedule event');
-        $('room-schedule').title = 'Schedule event';
+        $('room-schedule').setAttribute('aria-label', 'Schedule in this room');
+        $('room-schedule').title = 'Schedule in this room';
       }
       // A downloaded video playing offline has no room, so nobody to count.
       const offline = !!store.room.state.offlineLocal;
@@ -203,7 +213,7 @@ export function mount(host, deps) {
   async function shareInvite(
     invite = store.room.state?.invite,
     roomName = store.room.state?.roomName || 'Room',
-    { copy = false } = {},
+    { copy = false, current = () => true } = {},
   ) {
     if (!invite) return;
     const message = 'Join me in ' + roomName + ' on uburoom';
@@ -231,6 +241,7 @@ export function mount(host, deps) {
     const anchor = $('room-share-copy') || $('room-share-url-input');
     try {
       await navigator.clipboard.writeText(invite.url);
+      if (!current()) return;
       if (anchor && anchor.offsetParent !== null) {
         uburoomPopover.show(anchor, { text: 'Invite link copied', state: 'success' });
       } else {
@@ -508,6 +519,7 @@ export function mount(host, deps) {
     if (!local) {
       if (next.id !== store.room.selected) return;
       next = deps.fallbackPlayback.receive(next, resumed);
+      deps.roomShare?.syncInvite(next);
       deps.time.clearTimeout(store.connection.disconnectGraceTimer);
       store.connection.disconnectGraceTimer = undefined;
       store.connection.disconnectExtended = false;

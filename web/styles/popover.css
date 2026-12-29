@@ -86,6 +86,7 @@
   .watch-popover.state-loading {
     color: var(--muted);
   }
+  .watch-popover.state-success,
   .watch-popover.state-tooltip {
     max-width: min(30rem, calc(100vw - 16px));
     height: auto;

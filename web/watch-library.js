@@ -623,11 +623,26 @@ function mount(
     if (!key || key === 'demo') return undefined;
     return (getPlayer?.()?.suggestions || []).find(entry => itemMediaKey(entry?.item) === key);
   }
+  function canChooseMedia(player = getPlayer?.()) {
+    if (offline || !player?.durable || !player.capabilities) return true;
+    return player.staging ? !!player.capabilities.addQueue : !!player.capabilities.chooseMedia;
+  }
   function canAddQueue(p = getPlayer?.()) {
     return !!p?.durable && (p?.capabilities ? !!p.capabilities.addQueue : true);
   }
   function syncQueueButton(b, p = getPlayer?.()) {
     const next = b.dataset.queueItem === 'next';
+    if (!next && b.dataset.identity) {
+      const label = b.dataset.queued === 'true' ? 'Add again' : uburoomControls.queueAddLabel(p);
+      const name =
+        label === 'Add to queue' ? 'Add ' + b.dataset.identity + ' to queue' : label + ' · ' + b.dataset.identity;
+      if (b.title !== name) {
+        b.title = name;
+        b.setAttribute('aria-label', name);
+      }
+      const text = b.querySelector('span');
+      if (text && text.textContent !== label) text.textContent = label;
+    }
     b.hidden =
       !canAddQueue(p) ||
       (next &&
@@ -654,6 +669,12 @@ function mount(
         ? (count === 1 ? 'Withdraw suggestion of ' : 'Stop agreeing with ') + itemTitle
         : 'Agree with suggesting ' + itemTitle;
     b.hidden = !canSuggest();
+    if (b.querySelector('.library-suggest-label')) {
+      const primary =
+        !b.hidden && !canChooseMedia() && !isNowPlaying({ id: b.dataset.suggest, serverId: b.dataset.serverId });
+      b.classList.toggle('primary', primary);
+      b.classList.toggle('quiet', !primary);
+    }
     b.dataset.suggested = String(!!entry);
     b.setAttribute('aria-pressed', String(!!entry?.agreed));
     b.disabled = b.dataset.unavailable === 'true' || busy || !canSuggest();
@@ -706,9 +727,8 @@ function mount(
     });
     const add = overview.querySelector('.library-detail-actions .library-queue-add');
     if (add) {
-      add.querySelector('span').textContent = queued ? 'Add again' : 'Add to queue';
-      add.title = queued ? 'Add again · ' + identity(item) : 'Add ' + identity(item) + ' to queue';
-      add.setAttribute('aria-label', add.title);
+      add.dataset.queued = String(queued);
+      syncQueueButton(add);
     }
     const next = overview.querySelector('.library-queue-next');
     if (next) syncQueueButton(next);
@@ -839,7 +859,7 @@ function mount(
 
   async function play(item, options = {}) {
     if (isNowPlaying(item)) return close();
-    if (item.available === false || busy || playing || !catalog) return;
+    if (!canChooseMedia() || item.available === false || busy || playing || !catalog) return;
     if (offline) {
       if (hasDownload(item) && playOffline) await playOffline(item);
       return;
@@ -887,10 +907,15 @@ function mount(
   }
   // Staging a closed room, Play puts the video first in its lineup instead; playback waits for the room to open.
   function syncStaging(b) {
-    if (offline || b.dataset.action !== 'play') return;
+    if (b.dataset.action !== 'play') return;
+    if (offline) {
+      b.hidden = false;
+      return;
+    }
     const player = getPlayer?.();
     const staging = !!player?.staging;
     const current = isNowPlaying({ id: b.dataset.play, serverId: b.dataset.serverId }, player);
+    b.hidden = !current && !canChooseMedia(player);
     const label = current
       ? 'Now playing · Back to player'
       : staging
@@ -982,7 +1007,7 @@ function mount(
   }
   function patchResume(b, item) {
     const position = progressFor(item);
-    b.hidden = position === 0 || isNowPlaying(item);
+    b.hidden = position === 0 || isNowPlaying(item) || !canChooseMedia();
     const label = 'Resume at ' + formatTimestamp(position);
     if (b.getAttribute('aria-label') !== label) {
       b.setAttribute('aria-label', label);
@@ -1001,12 +1026,11 @@ function mount(
     b.dataset.unavailable = String(item.available === false);
     b.dataset.queue = item.id;
     b.dataset.queueItem = playNext ? 'next' : 'true';
+    // Keep Add again in the same grid slot as Add to queue.
+    if (large && !playNext) b.dataset.fullLabel = 'Add to queue';
+    b.dataset.identity = identity(item);
+    if (large) b.append(node('span', null, playNext ? 'Play next' : 'Add to queue'));
     syncQueueButton(b);
-    if (large) {
-      const text = playNext ? 'Play next' : 'Add to queue';
-      if (!playNext) b.dataset.fullLabel = text;
-      b.append(node('span', null, text));
-    }
     b.addEventListener('click', async event => {
       event.stopPropagation();
       if (b.disabled || !addToQueue) return;
@@ -1042,6 +1066,7 @@ function mount(
     const b = button(parent, 'Suggest ' + identity(item), 'bulb', large ? 'library-suggest quiet' : 'library-suggest');
     b.dataset.unavailable = String(item.available === false);
     b.dataset.suggest = item.id;
+    b.dataset.serverId = item.serverId || '';
     b.dataset.identity = identity(item);
     if (large) b.append(node('span', null, 'Suggest', 'library-suggest-label'));
     node('span', b, '', 'library-suggest-count');
@@ -2075,6 +2100,35 @@ function mount(
       setBusy(busy);
     }
   }
+  // Both the room upload dialog and the library can remove a title. A saved
+  // navigation entry must never restore controls for the deleted copy.
+  function onUploadRemoved(item) {
+    if (!screen || !catalog) return;
+    const matches = entry => entry?.id === item.id && (!item.serverId || entry.serverId === item.serverId);
+    const active = matches(screen.detail);
+    const library = screen.library;
+    for (const page of new Set([...homes.values(), ...visits.map(visit => visit?.screen), ...trail, screen])) {
+      if (!page) continue;
+      if (matches(page.detail)) {
+        Object.assign(page, homeContext(), { detail: undefined });
+      } else if (page.items?.some(matches)) {
+        page.items = page.items.filter(entry => !matches(entry));
+        page.dirty = true;
+      }
+    }
+    if (active) {
+      cancelReads();
+      if (trail.length && visitIndex > 0) {
+        refreshAfterPop = true;
+        goHistory(-1);
+      } else if (library) void chooseLibrary(library, 'library');
+      else goHome();
+    } else if (screen.dirty && !search.matches(':focus')) {
+      renderResults();
+      void loadPage(false, { uploadRefresh: true });
+    } else if (screen.kind === 'home' && !screen.q) loadShelves();
+    void refreshUploadTargets();
+  }
   const details = libraryDetails({
     doc,
     overview,
@@ -2118,22 +2172,7 @@ function mount(
       deleteUpload: deleteLibraryItem
         ? async item => {
             await deleteLibraryItem(item.serverId, item.id);
-            void refreshUploadTargets();
-            for (const visit of visits) {
-              if (Array.isArray(visit?.screen?.items)) {
-                visit.screen.items = visit.screen.items.filter(
-                  entry => !(entry.id === item.id && (!item.serverId || entry.serverId === item.serverId)),
-                );
-              }
-            }
-            if (trail.length && visitIndex > 0) {
-              refreshAfterPop = true;
-              goHistory(-1);
-            } else if (screen?.library) {
-              await chooseLibrary(screen.library, 'library');
-            } else {
-              goHome();
-            }
+            onUploadRemoved(item);
           }
         : undefined,
     },
@@ -2637,6 +2676,7 @@ function mount(
     refreshSuggestions: syncSuggestions,
     refreshQueuePosition,
     refreshUploadTargets,
+    onUploadRemoved,
     onLibraryUploaded: target => {
       void refreshUploadTargets();
       // A completion can arrive after the viewer leaves the destination. Refresh its saved pages when reopened.

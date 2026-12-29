@@ -548,4 +548,21 @@ export function keepFocusVisible(panel) {
     height = next;
   }).observe(panel);
 }
+// The first item in an empty, live room becomes current. Staging in
+// a closed room never starts a player.
+export function queueAddLabel(player) {
+  if (player?.staging) return 'Add to lineup';
+  if (
+    !player?.durable ||
+    player.mediaId ||
+    player.hasNext ||
+    player.autoplay?.countdown ||
+    player.queueSummary?.current ||
+    player.queueSummary?.pendingCount ||
+    player.queueSummary?.mystery
+  )
+    return 'Add to queue';
+  return player.autoplay?.enabled ? 'Add and play' : 'Add paused';
+}
+
 export { button, content, switchPill, permissionButton, segmented, bindSelect, busy, tabs, reconcileList };

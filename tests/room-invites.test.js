@@ -8,6 +8,31 @@ const { repositories } = require('../server/repositories');
 
 const { invitePresentation } = require('../server/room/invite-presentation');
 
+test('the lobby accepts local Share addresses and codes without following other origins', async () => {
+  const { inviteInput } = await import('../web/watch/lobby.js');
+  const origin = 'https://movies.example.test:6767';
+  for (const input of [
+    'UBUMFA OGDAVE',
+    'ubumfaogdave',
+    'ubumfa-ogdave',
+    '/join/ubumfa-ogdave',
+    origin + '/join/ubumfa-ogdave',
+    'movies.example.test:6767/join/ubumfa-ogdave',
+  ]) {
+    assert.equal(inviteInput(input, origin), 'ubumfa-ogdave', input);
+  }
+  for (const input of [
+    'https://other.test/join/ubumfa-ogdave',
+    'movies.example.test/join/ubumfa-ogdave',
+    '/join/bad',
+    '/not-join/ubumfa-ogdave',
+    '/join/ubumfa-ogdave/next',
+    '/join/ubumfa%zzogdave',
+  ]) {
+    assert.equal(inviteInput(input, origin), undefined, input);
+  }
+});
+
 test('computer-only invites never produce a QR, including normalized loopback aliases', () => {
   for (const host of [
     'localhost.',

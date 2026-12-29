@@ -52,6 +52,7 @@ export function mount(host, deps) {
     if (store.room.state?.offlineLocal && deps.offlinePlayer) {
       return deps.offlinePlayer.executeOffline(command);
     }
+    if (store.connection.contactStale) throw new Error('Room not responding. Wait for the connection to return.');
     if (store.connection.reconnecting || !store.connection.transport?.ready)
       throw new Error('Reconnecting. Wait for the room connection.');
     if (store.lobby.switchingRoom) throw new Error('Wait for the room to open.');

@@ -65,16 +65,56 @@ export function mount(panel, { request, onOpenAccess }) {
   error.setAttribute('role', 'alert');
   const list = node('div', panel, null, 'server-accounts-list');
   list.id = 'server-accounts-list';
+  let pendingTimer, shownLink;
   let generation = 0,
     busy = false,
     rows = [];
 
+  // Only watch outstanding one-time links while Accounts is visible. Patch
+  // statuses in place so typing a new name and focusing a row survive refresh.
+  function watchLinks() {
+    clearTimeout(pendingTimer);
+    if (busy || !rows.some(row => row.link)) return;
+    const ticket = generation;
+    pendingTimer = setTimeout(async () => {
+      if (ticket !== generation || !panel.getClientRects().length) return;
+      try {
+        const { accounts } = await request('/api/operator/accounts');
+        if (ticket !== generation || busy) return;
+        const latest = new Map(accounts.map(account => [account.subject, account]));
+        const changed =
+          rows.some(row => latest.get(row.subject)?.disabled !== row.disabled) || rows.length !== accounts.length;
+        rows = accounts;
+        clearSpentLink();
+        if (changed) render();
+        else
+          for (const row of list.querySelectorAll('.server-account-row')) {
+            const label = row.querySelector('.server-account-status');
+            const next = status(latest.get(row.dataset.subject));
+            if (label.textContent !== next) label.textContent = next;
+          }
+      } catch {
+        // A transient read failure must not discard a link or a draft.
+      } finally {
+        if (ticket === generation) watchLinks();
+      }
+    }, 3000);
+  }
+  function clearSpentLink() {
+    if (shownLink && rows.some(row => row.subject === shownLink.subject && row.link?.expires === shownLink.expires))
+      return;
+    shownLink = undefined;
+    linkBox.hidden = true;
+    linkBox.replaceChildren();
+  }
   function setBusy(value) {
     busy = value;
+    watchLinks();
     for (const control of panel.querySelectorAll('input,button')) control.disabled = busy;
   }
   /** The link from the answer that made it; the server never shows it again. */
   function showLink(account, link) {
+    shownLink = { subject: account.subject, expires: link.expires };
     linkBox.replaceChildren();
     const host = new URL(link.url).hostname;
     const local = host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host);
@@ -147,7 +187,7 @@ export function mount(panel, { request, onOpenAccess }) {
   }
   async function act(path, account) {
     if (busy) return;
-    const id = generation;
+    const id = ++generation;
     setBusy(true);
     error.textContent = '';
     try {
@@ -155,7 +195,7 @@ export function mount(panel, { request, onOpenAccess }) {
       if (id !== generation) return;
       rows = rows.map(row => (row.subject === account.subject ? result.account : row));
       if (result.link) showLink(result.account, result.link);
-      else linkBox.hidden = true;
+      else clearSpentLink();
       render();
       list.querySelector(`[data-subject="${CSS.escape(account.subject)}"] button`)?.focus();
     } catch (failure) {
@@ -167,7 +207,7 @@ export function mount(panel, { request, onOpenAccess }) {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (busy || !form.reportValidity()) return;
-    const id = generation;
+    const id = ++generation;
     clearUsernameError();
     setBusy(true);
     error.textContent = '';
@@ -207,6 +247,7 @@ export function mount(panel, { request, onOpenAccess }) {
         const result = await request('/api/operator/accounts');
         if (id !== generation) return;
         rows = result.accounts;
+        clearSpentLink();
         render();
       } catch (failure) {
         if (id === generation) error.textContent = failure.message;
@@ -254,6 +295,8 @@ export function mount(panel, { request, onOpenAccess }) {
     /** Forgets the shown link and list when the dialog closes. */
     reset() {
       generation++;
+      clearTimeout(pendingTimer);
+      shownLink = undefined;
       busy = false;
       rows = [];
       clearUsernameError();

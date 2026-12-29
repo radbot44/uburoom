@@ -17,6 +17,7 @@ const CLOCK_TIMEOUT_MS = 5000,
  *   onMessage?: (message: any) => void,
  *   beginClock?: () => any,
  *   onClock?: (message: any, exchange: any) => void,
+ *   onSilence?: () => void,
  *   clockTimeoutMs?: number,
  *   heartbeatTimeoutMs?: number,
  *   clockIntervalMs?: number,
@@ -46,6 +47,7 @@ class WatchTransport {
     this.onMessage = onMessage;
     this.beginClock = beginClock;
     this.onClock = onClock;
+    this.onSilence = options.onSilence;
     this.clockTimeoutMs = clockTimeoutMs;
     this.heartbeatTimeoutMs = heartbeatTimeoutMs;
     this.clockIntervalMs = clockIntervalMs;
@@ -247,8 +249,13 @@ class WatchTransport {
     }
     const id = ++this.sequence,
       exchange = this.beginClock();
+    const received = this.lastReceivedAt;
     const timer = setTimeout(() => {
-      if (this.clockPending?.id === id) this.clockPending = undefined;
+      if (this.clockPending?.id !== id) return;
+      this.clockPending = undefined;
+      // A lost clock reply alone does not mean the room stopped responding.
+      // Report silence without changing the socket's recovery deadline.
+      if (this.ready && this.lastReceivedAt === received) this.onSilence?.();
     }, this.clockTimeoutMs || CLOCK_TIMEOUT_MS);
     this.clockPending = { id, timer, exchange };
     this.socket.send(JSON.stringify({ type: 'clock', id }));

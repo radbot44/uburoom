@@ -23,6 +23,8 @@ export function mount(deps) {
     button.hidden = true;
     return button;
   };
+  const shared = element('p', 'queue-plan-note hint', 'queue-plan-note');
+  shared.hidden = true;
   const strip = element('div', 'queue-night', 'queue-night'),
     label = element('span', 'queue-night-label', 'queue-night-label'),
     status = element('span', 'queue-night-status hint', 'queue-night-status'),
@@ -43,7 +45,7 @@ export function mount(deps) {
   cardTitle.textContent = 'Mystery lineup';
   card.append(cardTitle, cardDetail);
   // Above the queue timeline, inside the panel the Queue UI built.
-  $('queue-body').prepend(strip, startRow, card);
+  $('queue-body').prepend(strip, shared, startRow, card);
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
   let selectedNightKey,
     starting = false;
@@ -63,6 +65,26 @@ export function mount(deps) {
   function render() {
     const state = store.room.state,
       night = state?.night;
+    // A future night uses this live queue even before anyone starts the event.
+    const future =
+      state?.durable && (state.canManage || state.capabilities?.editQueue || state.capabilities?.chooseMedia)
+        ? deps.lobbyEvents
+            .events()
+            .filter(
+              event => event.roomId === state.id && event.key !== night?.key && Date.parse(event.start) > Date.now(),
+            )
+        : [];
+    const next = future[0];
+    const message = next
+      ? 'Skipping or changing this queue also changes ' +
+        next.title +
+        (future.length > 1 ? ' and ' + (future.length - 1) + ' more watch nights' : ' · ' + when(next))
+      : '';
+    if (shared.textContent !== message) shared.textContent = message;
+    shared.hidden = !message;
+    const skip = $('next');
+    if (message) skip.setAttribute('aria-describedby', shared.id);
+    else if (skip.getAttribute('aria-describedby') === shared.id) skip.removeAttribute('aria-describedby');
     strip.hidden = !night;
     if (night) {
       const text = when(night) + ' · ' + night.title;

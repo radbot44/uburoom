@@ -625,7 +625,12 @@ export function createQualityApi() {
         let status = disconnected ? 'disconnected' : !measurement ? 'unknown' : measurement.status;
         const socketClosed = viewer.connected === false;
         if (!disconnected && socketClosed) status = 'disconnected';
-        else if (!disconnected && measurement && (!contextMatches || age > STALE_AFTER_MS) && status !== 'error')
+        else if (
+          !disconnected &&
+          measurement &&
+          (viewer.contactStale || !contextMatches || age > STALE_AFTER_MS) &&
+          status !== 'error'
+        )
           status = 'stale';
         const lastKnownScore = finite(measurement?.lastKnownScore)
           ? clamp(measurement.lastKnownScore, 0, 1)
@@ -663,8 +668,11 @@ export function createQualityApi() {
           measurementFreshnessMs: evidenceAge,
           reason:
             status === 'stale' ? (contextMatches ? 'measurement-expired' : 'stream-changed') : measurement?.reason,
-          health: contextMatches && !disconnected ? measurement?.health : undefined,
-          issue: !disconnected && contextMatches && age <= STALE_AFTER_MS ? measurement?.issue : undefined,
+          health: contextMatches && !disconnected && !viewer.contactStale ? measurement?.health : undefined,
+          issue:
+            !disconnected && !viewer.contactStale && contextMatches && age <= STALE_AFTER_MS
+              ? measurement?.issue
+              : undefined,
           current:
             !disconnected &&
             contextMatches &&

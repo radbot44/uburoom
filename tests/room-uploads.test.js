@@ -2399,6 +2399,32 @@ test('upload selection keeps the first copy per destination and ignores unknown 
   assert.deepEqual(starts, ['first.mp4', 'a', 'b', 'unknown-1', 'unknown-2']);
 });
 
+test('deleting a saved upload forgets its file and completed actions only on its own server', async () => {
+  const { createUploadTransfers } = await import('../web/upload-transfers.js');
+  const finished = Promise.withResolvers();
+  const queue = createUploadTransfers({
+    client: {
+      requestJson: async () => ({}),
+      uploadChunked: async ({ file }) => ({ item: { serverId: file.name, id: 'clip' } }),
+    },
+    onChange() {},
+    onSettled() {
+      if (!queue.busy) finished.resolve();
+    },
+  });
+  for (const serverId of ['one', 'two'])
+    queue.add(new File([serverId], serverId), { kind: 'library', target: { serverId, libraryId: 'saved' } });
+  await finished.promise;
+  assert.equal(queue.list.length, 2);
+  assert.equal(queue.localFile('one', 'clip').name, 'one');
+  queue.forget('one', 'clip');
+  assert.equal(queue.localFile('one', 'clip'), undefined);
+  assert.deepEqual(
+    queue.list.map(transfer => transfer.item.serverId),
+    ['two'],
+  );
+});
+
 test('a lost completion reply reconciles the published room upload by ID', async () => {
   const { createUploadTransfers } = await import('../web/upload-transfers.js');
   const finished = Promise.withResolvers();

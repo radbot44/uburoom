@@ -140,8 +140,12 @@ function mount({
         return 'Calibrating playback clock';
       case 'measurement-interrupted':
         return 'Playback interrupted';
+      case 'room-unreachable':
+        return 'Your device is waiting for the room to respond';
+      case 'clock-unavailable':
+        return 'Waiting for the playback clock';
       case 'measurement-expired':
-        return 'No recent telemetry received';
+        return 'Waiting for a new sync reading';
       case 'stream-changed':
         return 'Video stream changed';
       case 'no-sessions':
@@ -240,15 +244,18 @@ function mount({
     'no-sessions',
     'measurements-unavailable',
     'measurement-expired',
+    'room-unreachable',
     'measurement-stale',
     'measurement-interrupted',
   ]);
   function isUnmeasuredSync(sync) {
     if (!sync || typeof sync !== 'object') return true;
     if (!Number.isFinite(sync.score) || sync.score < 0 || sync.score > 1) return true;
-    if (sync.confidence === 'provisional') return true;
+    if (sync.confidence === 'provisional' || sync.reason === 'clock-unavailable') return true;
+    if (sync.confidence === 'confident') return false;
     return (
-      sync.confidence !== 'confident' && (sync.reason === 'no-sessions' || sync.reason === 'measurements-unavailable')
+      ['no-sessions', 'measurements-unavailable', 'measurement-expired'].includes(sync.reason) ||
+      (!!sync.sessions?.length && sync.sessions.every(session => session.status === 'disconnected'))
     );
   }
   function unmeasuredSyncLabel(sync, person) {
@@ -348,7 +355,11 @@ function mount({
 
     const sessions = Array.isArray(sync.sessions) ? sync.sessions.filter(s => s && s.status !== 'disconnected') : [];
     const primarySession = sessions[0] || {};
-    const status = primarySession.status || (person.present ? 'playing' : 'offline');
+    const reason = sync.reason || primarySession.reason;
+    const status =
+      reason === 'clock-unavailable' || reason === 'room-unreachable'
+        ? 'checking'
+        : primarySession.status || (sync.status === 'disconnected' || !person.present ? 'offline' : 'unknown');
 
     const statusRow = node('div', card, undefined, 'telemetry-status-row');
     const statusPill = node('span', statusRow, status.toUpperCase(), 'telemetry-status-pill');
@@ -382,13 +393,19 @@ function mount({
       }
     }
     const detailsBox = node('div', card, undefined, 'telemetry-details-box');
-    node('p', detailsBox, humanReason(sync.reason || primarySession.reason), 'telemetry-reason-text');
     node(
       'p',
       detailsBox,
-      humanFreshness(sync.measurementFreshnessMs || primarySession.measurementFreshnessMs),
-      'telemetry-freshness-text',
+      humanReason(reason || (unmeasured ? 'measurements-unavailable' : undefined)),
+      'telemetry-reason-text',
     );
+    if (!unmeasured)
+      node(
+        'p',
+        detailsBox,
+        humanFreshness(sync.measurementFreshnessMs ?? primarySession.measurementFreshnessMs),
+        'telemetry-freshness-text',
+      );
 
     if (sessions.length > 1) {
       const sessionList = node('div', card, undefined, 'telemetry-session-list');
@@ -988,7 +1005,11 @@ function mount({
           const level = sync.level || uburoomSyncQuality.level(score, sync.lastKnownLevel) || 'excellent';
           const sessions = Array.isArray(sync.sessions)
             ? sync.sessions.filter(
-                session => session && Number.isFinite(session.score) && session.status !== 'disconnected',
+                session =>
+                  session &&
+                  Number.isFinite(session.score) &&
+                  session.status !== 'disconnected' &&
+                  session.status !== 'stale',
               )
             : [];
           const scoreLines = sessions.length
@@ -1985,6 +2006,12 @@ function mount({
       });
       roll.id = 'room-invite-reroll';
       row.append(roll);
+      node(
+        'p',
+        box,
+        'A new code retires the old link. People already in the room stay and can share the new link.',
+        'hint',
+      );
       const guestRow = invite.guestsEnabled ? node('div', box, undefined, 'room-invite-row') : null;
       if (invite.guestsEnabled && invite.canAllowGuests) {
         const toggle = node('label', guestRow, undefined, 'watch-switch-label'),

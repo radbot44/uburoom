@@ -781,6 +781,10 @@ function mount({
   }
   stage.addEventListener('pointerdown', event => {
     if (event.pointerType === 'mouse' || !event.isPrimary) return;
+    // Fullscreen starts a mouse idle timer even on touch-only devices. Its
+    // hidden state must not outlive a switch to touch input.
+    clearTimeout(mouseTimer);
+    stage.classList.remove('mouse-idle');
     touching = true;
     stage.classList.add('touch-controls');
     showChrome();

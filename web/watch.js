@@ -393,6 +393,7 @@ const lobbyEvents = uburoomLobbyEvents.mount({
   currentNight: () => store.room.state?.night?.key,
   changed: () => {
     renderScheduleButton();
+    deps.nightStrip?.render();
     deps.lounge.resolve();
     deps.lobbyStage.render();
   },
@@ -420,7 +421,17 @@ const roomUI = uburoomRoomUI.mount({
   request: (...args) => deps.call(...args),
   every: deps.every,
   command: (id, envelope) => deps.roomLink.command(id, envelope),
-  getState: () => store.room.state,
+  getState: () => {
+    const state = store.room.state;
+    if (!store.connection.contactStale || !state || state.offlineLocal) return state;
+    return {
+      ...state,
+      participants: state.participants?.map(person => ({
+        ...person,
+        syncQuality: { status: 'stale', reason: 'room-unreachable', sessions: [] },
+      })),
+    };
+  },
   getMe: () => store.identity.me,
   execute: (...args) => deps.execute(...args),
   share: (invite, name, id) => roomShare.open(id || store.room.selected),
@@ -471,6 +482,7 @@ const roomUploadsUI = uburoomRoomUploads.mount({
     return library?.openItem(item, { outside: true });
   },
   onLibraryUploaded: target => library?.onLibraryUploaded(target),
+  onUploadRemoved: item => library?.onUploadRemoved(item),
   onTransferStateChange: transfer => queueUI?.setUploadProgress?.(transfer),
   returnToVideo: () => deps.returnToVideo?.(),
   artwork: fetchArtwork,

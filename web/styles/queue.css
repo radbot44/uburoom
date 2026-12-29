@@ -30,6 +30,13 @@
     background: color-mix(in srgb, var(--primary) 6%, transparent);
     min-height: calc(var(--watch-control-height) + var(--space-4));
   }
+  .queue-plan-note {
+    margin: 0 0 var(--space-8);
+    padding-inline-start: var(--space-8);
+    border-inline-start: 2px solid var(--primary);
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-14);
+  }
   .queue-night-label {
     flex: 1;
     min-width: 0;

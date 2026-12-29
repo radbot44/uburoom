@@ -41,7 +41,8 @@ export function mount(host, deps) {
       });
   }
   function renderTransport() {
-    const available = !store.connection.reconnecting && !!store.room.state?.mediaUrl,
+    const stale = store.connection.contactStale && !store.room.state?.offlineLocal;
+    const available = !store.connection.reconnecting && !stale && !!store.room.state?.mediaUrl,
       playback = available && store.room.state.canPlayback;
     for (const id of ['player-play', 'previous', 'seek-back', 'seek-forward'])
       $(id).disabled = !playback || store.room.pending;
@@ -134,6 +135,7 @@ export function mount(host, deps) {
     if (store.connection.reconnecting && store.room.state?.mediaUrl) readyStatus = 'Reconnecting…';
     if (store.room.state?.ingest?.holding && !store.connection.reconnecting)
       readyStatus = holdingStatus(deps.expected());
+    if (stale && store.room.state) readyStatus = 'Room not responding · checking connection…';
     const copyStatus = $('copy-ready-status');
     const waitingForCopy = store.room.state?.peerRoom?.media && !store.room.state.mediaUrl;
     copyStatus.hidden = !waitingForCopy || !readyStatus;
@@ -527,7 +529,10 @@ export function mount(host, deps) {
     let value;
     if (store.player.seekDragging) {
       value = Number(timeline.value);
-    } else if (store.room.state?.offlineLocal || (store.connection.reconnecting && store.room.state?.mediaUrl)) {
+    } else if (
+      store.room.state?.offlineLocal ||
+      ((store.connection.contactStale || store.connection.reconnecting) && store.room.state?.mediaUrl)
+    ) {
       value = deps.activePlayer.currentTime();
     } else if (store.room.seekPendingValue !== undefined) {
       if (deps.time.mono() < store.room.seekPendingUntil) {

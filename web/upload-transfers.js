@@ -375,6 +375,16 @@ export function createUploadTransfers({ client, onChange, onSettled }) {
     /** Lets go of a video's File once the server no longer has it. @param {string} serverId @param {string} mediaId */
     forget(serverId, mediaId) {
       files.delete(identity(serverId, mediaId));
+      // A completed transfer (or a duplicate pointing at it) can still
+      // advertise Play and Queue in either upload dialog.
+      const before = transfers.length;
+      for (let i = before - 1; i >= 0; i--) {
+        const transfer = transfers[i];
+        if (transfer.state !== 'done' && transfer.state !== 'failed') continue;
+        const item = transfer.item || transfer.duplicate?.item;
+        if (item?.serverId === serverId && item.id === mediaId) transfers.splice(i, 1);
+      }
+      if (before !== transfers.length) changed();
     },
   };
 }

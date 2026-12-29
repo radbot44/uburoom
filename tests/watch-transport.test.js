@@ -326,6 +326,7 @@ test('Activity renewal diagnostics preserve the failing stage without exporting 
 
 test('clock sample resolves promptly, suppresses inflight duplicates, expires on timeout, and reacquires cleanly', async () => {
   const clocks = [];
+  let silences = 0;
   let sampleNum = 0;
   const transport = new WatchTransport({
     url: 'wss://example.test/watch-socket',
@@ -333,6 +334,7 @@ test('clock sample resolves promptly, suppresses inflight duplicates, expires on
     identity: () => ({ token: 'tok', csrf: 'csr' }),
     beginClock: () => ({ sample: ++sampleNum }),
     onClock: (msg, ex) => clocks.push({ msg, ex }),
+    onSilence: () => silences++,
     clockTimeoutMs: 40,
     heartbeatTimeoutMs: 300,
   });
@@ -373,6 +375,7 @@ test('clock sample resolves promptly, suppresses inflight duplicates, expires on
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(transport.pending.has(secondId), false, 'expired clock sample is removed from pending');
   assert.equal(socket.readyState, 1, 'socket remains open after clock sample expiry');
+  assert.equal(silences, 1, 'a silent connection is reported before heartbeat expiry');
 
   // Next clock call can send immediately without waiting for 30s heartbeat
   transport.clock();

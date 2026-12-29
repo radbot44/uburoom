@@ -571,6 +571,11 @@
     width: clamp(40px, 14vw, 72px);
     margin: 0 var(--space-2) 0 0;
   }
+  /* Keep caption lines clear in a short inline player. The transport bar
+     still exposes Play, including while paused. */
+  body[data-layout='phone'] .stage:not(:fullscreen, .blocked):has(.captions-toggle[aria-pressed='true']) .center-play {
+    display: none;
+  }
   body[data-layout='phone'] .center-play {
     width: 48px;
     height: 48px;

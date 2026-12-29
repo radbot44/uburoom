@@ -57,8 +57,10 @@ function mount({
   const form = $('event-form'),
     heading = $('event-dialog-title'),
     errorEl = $('event-error');
-  const roomRow = $('event-room-row'),
-    roomSelect = $('event-room');
+  const roomSelect = $('event-room'),
+    roomAudience = $('event-room-audience'),
+    visibilityRow = $('event-visibility-row'),
+    visibility = $('event-visibility');
   const lineupRow = $('event-lineup'),
     lineupPicker = $('event-lineup-picker'),
     lineupList = $('event-lineup-list'),
@@ -123,6 +125,7 @@ function mount({
     save = $('event-save');
   const fields = [
     roomSelect,
+    visibility,
     title,
     description,
     zone,
@@ -579,7 +582,7 @@ function mount({
   function render() {
     for (const field of fields) field.disabled = busy;
     coverLineup.disabled = coverOwn.disabled = coverUpload.disabled = busy || cover.uploading;
-    roomSelect.disabled = busy || !!editing;
+    roomSelect.disabled = busy || !!editing || roomSelect.options.length < 2;
     lineupBrowse.disabled = busy;
     cardChannel.hidden = !posting();
     cardChannel.disabled = busy || !posting();
@@ -720,14 +723,14 @@ function mount({
     defaultRoomId;
   function fillRooms(rooms, selected, selectedName) {
     // An event stays in its room; only a new one chooses.
-    const options = editing || !canCreateRooms ? [] : [option(NEW_ROOM, 'New room')];
+    const options = editing || !canCreateRooms ? [] : [option(NEW_ROOM, 'New room · Separate lineup')];
     for (const room of rooms) if (!editing || room.id === selected) options.push(option(room.id, room.name));
     if (selected && !options.some(item => item.value === selected))
       options.push(option(selected, selectedName || 'This room'));
     roomSelect.replaceChildren(...options);
-    // A night goes where people already are, when this person can put it there.
-    roomSelect.value =
-      selected || (options.some(item => item.value === defaultRoomId) ? defaultRoomId : options[0]?.value || '');
+    // Tools targets this room. A general plan starts apart from live playback when possible.
+    const fallback = options.find(item => item.value === defaultRoomId) || options[0];
+    roomSelect.value = selected || (canCreateRooms ? NEW_ROOM : fallback?.value || '');
     return options.length;
   }
   function fillForm(event, suggested) {
@@ -782,8 +785,10 @@ function mount({
   }
   // Room options belong to a new room; an existing room changes in its own Settings.
   function renderRoomOptions() {
-    const isNewRoom = !editing && !roomRow.hidden && roomSelect.value === NEW_ROOM;
-    roomOptions.hidden = !isNewRoom;
+    const isNewRoom = !editing && roomSelect.value === NEW_ROOM;
+    visibilityRow.hidden = roomOptions.hidden = !isNewRoom;
+    roomAudience.hidden = true;
+    roomAudience.textContent = '';
     renderRoomOptionsSummary();
   }
   // A Mystery night on a room whose lineup guests can already see would keep no secret.
@@ -988,13 +993,8 @@ function mount({
   }
   function renderCurrentLineup() {
     const room = editing ? editing.roomId : roomSelect.value;
-    if (!editing && (roomRow.hidden || room === NEW_ROOM)) {
-      const note = !draftLineup.length
-        ? 'Optional — or stage titles in the lounge later'
-        : roomRow.hidden
-          ? 'Adds to the room’s queue'
-          : 'In the new room';
-      renderLineup([], draftLineup, note);
+    if (!editing && room === NEW_ROOM) {
+      renderLineup([], draftLineup, 'Playback waits for a host to open the room');
       return;
     }
     const existing = preview?.roomId === room ? preview.items : [];
@@ -1002,10 +1002,10 @@ function mount({
     const adds = draftLineup.filter(item => !present.has(mediaKey(item)));
     const note =
       draftLineup.length && !adds.length
-        ? 'Already in the lineup'
-        : existing.length || adds.length
-          ? 'Events in this room share its queue'
-          : 'Optional — search or browse to add';
+        ? 'Already in this room’s queue'
+        : preview?.open
+          ? 'Live queue · Skipping a title changes this lineup'
+          : 'Uses this room’s queue';
     renderLineup(existing, adds, note);
   }
   function addToLineup(raw) {
@@ -1458,6 +1458,7 @@ function mount({
   lineupBrowse.addEventListener('click', () => {
     if (busy) return;
     closeLineupResults();
+    clearTimeout(browseSearchTimer);
     browseStack = [];
     browseSearch.value = '';
     updateBrowseCount();
@@ -1477,6 +1478,9 @@ function mount({
   browseClose.addEventListener('click', () => dialogs.close(browseDialog));
   browseDone.addEventListener('click', () => dialogs.close(browseDialog));
   browseDialog.addEventListener('close', () => {
+    // A rapid reopen can start the next library read before the previous
+    // dialog's queued close event arrives. That read still owns its result.
+    if (browseDialog.open) return;
     browseGeneration++;
     clearTimeout(browseSearchTimer);
   });
@@ -1488,7 +1492,7 @@ function mount({
     preview = undefined;
     renderRoomOptions();
     renderMystery();
-    if (!editing && (roomRow.hidden || room === NEW_ROOM)) {
+    if (!editing && (room === NEW_ROOM || !room)) {
       renderCurrentLineup();
       return;
     }
@@ -1500,9 +1504,14 @@ function mount({
       preview = {
         roomId: room,
         queueRevision: view.lineup.queueRevision,
+        open: view.room.open,
         visible: view.lineup.total > 0 && !view.mystery?.room,
         items: view.lineup.items,
       };
+      roomAudience.textContent =
+        (view.room.visibility === 'private' ? 'Private' : 'Public') +
+        (view.room.guestsAllowed ? ' · Guests allowed' : ' · Members only');
+      roomAudience.hidden = false;
       renderMystery();
       renderCurrentLineup();
     } catch (error) {
@@ -1544,6 +1553,7 @@ function mount({
     lineupStatus.textContent = '';
     showLineupResults([]);
     roomOptions.open = false;
+    visibility.value = 'public';
     guestsRow.hidden = true;
     mystery.checked = !!event?.mystery;
     mysteryWarning.hidden = true;
@@ -1587,7 +1597,6 @@ function mount({
       canCreateRooms = lobby.canCreateRooms !== false;
       defaultRoomId = lobby.defaultRoomId;
       const choices = fillRooms(saved.rooms, selected, event?.roomName || roomName);
-      roomRow.hidden = !canCreateRooms && choices === 1;
       if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule events in it.';
       fillDiscord(targets, lobby, event);
       renderCover();
@@ -1647,6 +1656,7 @@ function mount({
     if (!coverRow.hidden && cover.choice === 'custom' && cover.token) args.cover = cover.token;
     else if (editing && cover.original === 'custom' && cover.choice === 'lineup') args.cover = 'lineup';
     if (!editing && !roomOptions.hidden) {
+      if (visibility.value === 'private') args.visibility = 'private';
       if (draftHosts.length)
         args.hosts = draftHosts.map(person =>
           person.userId ? { userId: person.userId } : { provider: person.provider, subject: person.subject },
@@ -1656,16 +1666,14 @@ function mount({
     const targetRoom = editing ? editing.roomId : room;
     const present = existingKeys();
     const pendingSeed =
-      editing || (!roomRow.hidden && room !== NEW_ROOM)
-        ? draftLineup.filter(item => !present.has(mediaKey(item)))
-        : draftLineup;
+      editing || room !== NEW_ROOM ? draftLineup.filter(item => !present.has(mediaKey(item))) : draftLineup;
     if (pendingSeed.length) {
       args.seed = pendingSeed.map(item =>
         item.type === 'show' || item.type === 'season'
           ? { serverId: item.serverId, mediaId: item.mediaId, type: item.type }
           : { serverId: item.serverId, mediaId: item.mediaId },
       );
-      if (editing || (!roomRow.hidden && room !== NEW_ROOM)) {
+      if (editing || room !== NEW_ROOM) {
         if (preview?.roomId !== targetRoom) {
           popover(save, { text: 'Wait for the lineup to load.', state: 'error' });
           return;
@@ -1697,12 +1705,18 @@ function mount({
       }
       if (ticket !== generation) return;
       const anchor = opener;
+      const confirmation = [
+        result.message.replace(/\.$/, ''),
+        date.value,
+        time.selectedOptions[0]?.text,
+        zone.value,
+      ].join(' · ');
       dirty = false;
       busy = false;
       uburoomPopover.dismiss();
       dialogs.close(dialog, 'saved');
       await changed?.(result);
-      queueMicrotask(() => popover(anchor, { text: result.message, state: 'success' }));
+      queueMicrotask(() => popover(anchor, { text: confirmation, state: 'success' }));
     } catch (error) {
       if (ticket === generation && dialog.open) popover(save, { text: error.message, state: 'error' });
     } finally {

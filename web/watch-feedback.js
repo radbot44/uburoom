@@ -136,8 +136,9 @@ function journalToastDetails(entry) {
       };
     }
     case 'media.start': {
-      const title = data.media?.title ? `Playing ${data.media.title}` : 'Video selected';
-      return { symbol: 'play', title, hint: actorName || '', duration: 2500 };
+      // Selection precedes the readiness gate and can leave the film paused.
+      const title = data.media?.title ? `Selected · ${data.media.title}` : 'Video selected';
+      return { symbol: 'queue', title, hint: actorName || '', duration: 2500 };
     }
     case 'room.visibility': {
       const priv = data.visibility === 'private';

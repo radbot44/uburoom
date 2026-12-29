@@ -512,6 +512,11 @@
   .options-panel .watch-panel-heading {
     font-size: var(--font-size-20);
   }
+  .room-audience {
+    flex: none;
+    font-size: var(--font-size-12);
+    white-space: nowrap;
+  }
   .options-title {
     display: -webkit-box;
     -webkit-box-orient: vertical;

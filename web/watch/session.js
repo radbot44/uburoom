@@ -591,6 +591,15 @@ export function mount(host, deps) {
       }
     }
     store.connection.transport?.close();
+    const contactStale = stale => {
+      if (store.connection.contactStale === stale) return;
+      store.connection.contactStale = stale;
+      if (!store.room.state || store.room.state.offlineLocal) return;
+      if (stale) deps.roomUI.closeTelemetryCard?.();
+      deps.roomUI.render();
+      deps.renderTransport();
+    };
+    store.connection.contactStale = false;
     store.connection.transport = new uburoomWatchTransport({
       url: location.origin.replace(/^http/, 'ws') + '/watch-socket',
       identity: () => ({ token: store.identity.token, csrf: store.identity.me?.csrf }),
@@ -652,6 +661,7 @@ export function mount(host, deps) {
           }
         })()),
       onClose: details => {
+        store.connection.contactStale = false;
         deps.direct?.lost();
         // A revoked browser sign-in cannot recover by reconnecting the same
         // cookie. Keep Activity token renewal and ordinary network loss separate.
@@ -680,10 +690,12 @@ export function mount(host, deps) {
         }
       },
       beginClock: () => ({ exchange: deps.time.clock.begin(), sent: deps.time.mono() }),
+      onSilence: () => contactStale(true),
       onClock: (message, sample) => {
         deps.direct?.heartbeat();
         const hadClock = deps.time.clock.read().valid;
         deps.time.clock.add(sample.exchange, message.timing);
+        if (deps.time.clock.read().valid) contactStale(false);
         if (store.room.state && !store.connection.reconnecting) {
           const revision = deps.time.observation.update(
             store.room.state.observationEpoch,

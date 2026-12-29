@@ -4,6 +4,12 @@
 
 ---
 
+### Room controls and watch-night planning, December 28, 2026
+
+**B, isolated Windows browsers.** Nine independent first-use sessions and follow-up replays covered room access, planning during playback, phone controls, invitations, account setup, saved and temporary upload deletion and loss of contact. In a two-profile Chrome replay the host paused at 23.9 seconds while the offline guest reached 30.4 locally. Both saw the missing sync data and both returned to 23.9 after reconnection. Two phone layouts preserved a separate private lineup while watching another title.
+
+`npm run check` passed with 1,064 tests. Earlier smoke runs exposed button movement, a resize race and a picker reopening race. After the last adjustment, focused tests, 12 rapid keyboard reopenings per browser and `npm run smoke` passed. `node scripts/room-upload-smoke.js --library-only` also passed in Chrome and Firefox. **Open C and D** include physical phone fullscreen after idle and rotation, audible volume, live providers and human acceptance.
+
 ### Cold seeks with embedded ASS, December 27, 2026
 
 **B, isolated Windows runs.** Compared the updated converter with `8d553a8` in 36 matched pairs on an RTX 4090 and Arc A380 with FFmpeg 9.0.2. The 42-second generated 4K HEVC HDR10 clip at 30 fps included embedded ASS and AC-3. Output was 1080p AV1 with Opus. The simulated provider delayed requests by 45 ms and capped 256 KiB transfers at a nominal 200 Mbps. Windows timer drift reduced the effective rate. The separately paced rows compensate for drift.

@@ -428,6 +428,8 @@ class DiscordPublications {
       invite: {
         code: record.inviteCode,
         url: this.config.publicUrl + '/join/' + record.inviteCode,
+        visibility: record.visibility,
+        defaultRoom: this.watch.roomState.isDefault(record.id),
         guestsAllowed: Boolean(this.hub.guestsEnabled?.() && record.allowGuests),
         signInRequired: Boolean(this.config.guests?.requireSignIn),
       },

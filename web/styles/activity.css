@@ -339,6 +339,11 @@
   }
   /* Keep the question and actions in view. Scroll only the choices, even
      when the first one wraps over several lines on a phone. */
+  /* An incoming vote must not cover the active volume slider. Keep the
+     live poll in Activity and reveal its stage card on volume dismissal. */
+  .stage:has(.volume-control.volume-open) #poll-card:not([hidden]) {
+    display: none;
+  }
   #poll-card:not([hidden]) {
     display: flex;
     flex-direction: column;

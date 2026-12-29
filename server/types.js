@@ -85,6 +85,7 @@
  * @property {any} [media] - Resolved personal media/stream descriptor from its provider.
  * @property {string} [mediaVersion] - Version token matching room media generation.
  * @property {string} [streamVersion] - Unique generation token for current personal stream.
+ * @property {boolean} [contactStale] - No recent tab messages. Presence and playback are independent.
  * @property {{status:string,score:number,lastKnownScore?:number,lastKnownLevel?:string,lastKnownAt?:number,updatedAt:number,
  *   confidence?:'confident'|'reduced'|'provisional',measurementFreshnessMs?:number,mediaVersion:string,streamVersion:string,
  *   reason?:string}} [syncQuality] - Ephemeral per-tab playback quality from the viewer's authenticated socket.

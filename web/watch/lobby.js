@@ -7,6 +7,26 @@ import { landingRoom } from '../../shared/landing.mjs';
 import { $ } from './page.js';
 import { store } from './store.js';
 
+// Accept both the address shown in Share and the URL copied by its button.
+// Only extract a local room code. Never navigate to the supplied address.
+export function inviteInput(text, origin) {
+  let value = String(text || '').trim();
+  if (value.includes('/')) {
+    try {
+      const base = new URL(origin);
+      const link = new URL(/^(?:https?:\/\/|\/)/i.test(value) ? value : base.protocol + '//' + value, base);
+      if (link.origin !== base.origin || link.username || link.password) return;
+      const path = /^\/join\/([^/]+)\/?$/.exec(link.pathname);
+      if (!path) return;
+      value = decodeURIComponent(path[1]);
+    } catch {
+      return;
+    }
+  }
+  const match = /^([a-z]{6})[\s-]*([a-z]{6})$/i.exec(value);
+  return match ? (match[1] + '-' + match[2]).toLowerCase() : undefined;
+}
+
 /* Outside a room and choosing one: the room list, waiting for a host, opening rooms, the room chooser and new-room form, library loads and invites. */
 export function mount(host, deps) {
   // Someone who arrives for a watch night before a host opens its room waits in its
@@ -665,9 +685,9 @@ export function mount(host, deps) {
     $('invite-code-form').hidden = false;
     $('invite-code-form').onsubmit = event => {
       event.preventDefault();
-      const code = inviteCode($('invite-code').value);
+      const code = inviteInput($('invite-code').value, location.origin);
       if (!code) {
-        $('entry-status').textContent = 'An invite code is two six-letter words, like ubumfa-ogdave.';
+        $('entry-status').textContent = 'Enter a link for this server or a code like ubumfa-ogdave.';
         return;
       }
       location.assign('/join/' + code);

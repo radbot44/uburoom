@@ -290,6 +290,7 @@ class RoomEvents {
       key: event.id,
       roomId: record.id,
       roomName: record.name,
+      roomVisibility: record.visibility,
       roomSlug: record.slug,
       title: event.title,
       description: event.description,
@@ -430,7 +431,14 @@ class RoomEvents {
           }))
       : [];
     return {
-      room: { id: record.id, name: record.name, slug: record.slug, visibility: record.visibility, open },
+      room: {
+        id: record.id,
+        name: record.name,
+        slug: record.slug,
+        visibility: record.visibility,
+        guestsAllowed: !!(record.allowGuests && this.hub.guestsEnabled?.()),
+        open,
+      },
       night: night ? this.present(night, record, actor, now) : null,
       nights,
       lineup: {

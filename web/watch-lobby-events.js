@@ -34,6 +34,41 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     nightsPopover = $('nights-popover');
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
   const latestEvents = new Map();
+  let expandedLineup;
+  function collapseLineup() {
+    if (!expandedLineup) return;
+    const { copy, preview } = expandedLineup;
+    copy.setAttribute('aria-expanded', 'false');
+    preview.hidden = true;
+    preview.textContent = '';
+    expandedLineup = undefined;
+  }
+  // Read the server's guest-filtered lineup without joining or subscribing to a different room.
+  async function toggleLineup(event, copy, preview) {
+    const wasOpen = expandedLineup?.copy === copy;
+    collapseLineup();
+    if (wasOpen) return;
+    const pending = { copy, preview, event };
+    expandedLineup = pending;
+    copy.setAttribute('aria-expanded', 'true');
+    preview.hidden = false;
+    preview.textContent = 'Loading lineup…';
+    try {
+      const { lineup } = await request('room.staged', { roomId: event.roomId, args: { eventKey: event.key } });
+      if (expandedLineup !== pending) return;
+      const titles = lineup.items.map(
+        (item, i) => i + 1 + '. ' + [item.grandparentTitle, item.title].filter(Boolean).join(' · '),
+      );
+      if (lineup.mystery?.count) titles.push('Mystery night');
+      else if (lineup.total > titles.length) titles.push('+' + (lineup.total - titles.length) + ' more');
+      preview.textContent = titles.join('\n') || 'No titles yet';
+    } catch (error) {
+      if (expandedLineup === pending) preview.textContent = error.message;
+    }
+  }
+  nightsPopover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'closed') collapseLineup();
+  });
   let value,
     expanded = false,
     generation = 0,
@@ -65,6 +100,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
   /** The list sits in the lobby's panel; in a room it waits behind the header's button. */
   function place(roomId) {
     if (roomId === room) return;
+    collapseLineup();
     room = roomId;
     if (nightsPopover.matches(':popover-open')) nightsPopover.hidePopover();
     if (room) nightsPopover.append(section);
@@ -77,14 +113,14 @@ function mount({ request, schedule, actions, changed, currentNight }) {
 
   /** The header button says when the next night is: the one to act on, not the one already being watched. */
   function renderOpenButton(events) {
-    openButton.hidden = !room || !events.length;
+    openButton.hidden = !room || (!events.length && !value.canSchedule);
     if (openButton.hidden) return;
     const next = events.find(
       event => event.key !== currentNight() && !(event.roomId === room && (event.active || started(event))),
     );
     const soon = next && (started(next) || isToday(next.start));
     const text = !soon
-      ? ''
+      ? 'Watch nights'
       : started(next)
         ? next.active
           ? 'Open now'
@@ -92,7 +128,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
         : dayLabel(next.start) + ' ' + clockLabel(next.start);
     const label = $('nights-open-label');
     // Phones keep the time alone; the day is today's.
-    label.dataset.short = soon && !started(next) ? clockLabel(next.start) : text;
+    label.dataset.short = !soon ? '' : started(next) ? text : clockLabel(next.start);
     if (label.textContent !== text) label.textContent = text;
     openButton.classList.toggle('nights-open-soon', !!soon);
     const name = 'Watch nights' + (next ? ': ' + next.title + ', ' + when(next) : '');
@@ -121,11 +157,16 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     interested.append(icons.icon(document, 'users'), interestedCount);
     titleRow.append(title, interested);
     info.className = 'night-info';
-    copy.append(titleRow, info);
-    copy.addEventListener(
-      'click',
-      () => void guarded(copy, () => (current().active ? actions.join(current()) : actions.lineup(current()))),
-    );
+    const preview = document.createElement('span');
+    preview.className = 'night-preview';
+    preview.id = 'night-preview-' + entry.item.key;
+    preview.hidden = true;
+    preview.setAttribute('aria-live', 'polite');
+    copy.append(titleRow, info, preview);
+    copy.addEventListener('click', () => {
+      if (room) return void toggleLineup(current(), copy, preview);
+      void guarded(copy, () => (current().active ? actions.join(current()) : actions.lineup(current())));
+    });
     const joinButton = document.createElement('button');
     joinButton.type = 'button';
     joinButton.className = 'primary';
@@ -156,8 +197,8 @@ function mount({ request, schedule, actions, changed, currentNight }) {
       menu.append(button);
       return button;
     };
-    const open = item('Open room', 'door', () => guarded(menuButton, () => actions.open(current())));
     const edit = item('Edit', 'edit', () => schedule({ event: current(), onChange: refresh }));
+    const open = item('Open room', 'door', () => guarded(menuButton, () => actions.open(current())));
     const invite = item('Copy invite', 'copy', () =>
       guarded(menuButton, async () => {
         await navigator.clipboard.writeText(current().invite);
@@ -176,6 +217,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
         interested,
         interestedCount,
         info,
+        preview,
         joinButton,
         menuButton,
         menu,
@@ -229,6 +271,7 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     const details = [
       // A room made for the event shares its name; say it once.
       ...(event.roomName === event.title ? [] : [event.roomName]),
+      ...(event.roomVisibility ? [event.roomVisibility === 'private' ? 'Private' : 'Public'] : []),
       ...(lineupLabel ? [lineupLabel] : []),
     ];
     if (event.discord?.failed) details.push('Discord refused');
@@ -245,13 +288,16 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     }
     setText(refs.info, [when(event, besideTileLabel), ...details].join(' · '));
 
-    // From a room, going to another night's lounge would leave the film: only an open room offers Join.
-    refs.copy.disabled = !!room;
-    const action = event.active ? 'Join' : 'See lineup';
+    if (room) {
+      refs.copy.setAttribute('aria-expanded', String(expandedLineup?.copy === refs.copy));
+      refs.copy.setAttribute('aria-describedby', refs.preview.id);
+    } else {
+      refs.copy.removeAttribute('aria-expanded');
+      refs.copy.removeAttribute('aria-describedby');
+    }
+    const action = !room && event.active ? 'Join' : 'See lineup';
     const ariaDetails = hasInterested ? [...details, event.discord.interested + ' interested'] : details;
-    const name = room ? '' : [event.title, when(event), ...ariaDetails].join(', ') + '. ' + action;
-    if (name) refs.copy.setAttribute('aria-label', name);
-    else refs.copy.removeAttribute('aria-label');
+    refs.copy.setAttribute('aria-label', [event.title, when(event), ...ariaDetails].join(', ') + '. ' + action);
     refs.joinButton.hidden = !room || !event.active || event.roomId === room;
     refs.menuButton.setAttribute('aria-label', 'Options for ' + event.title);
     refs.menuButton.title = 'Options';
@@ -266,6 +312,17 @@ function mount({ request, schedule, actions, changed, currentNight }) {
     const events = byStart(value.events || []);
     latestEvents.clear();
     for (const event of events) latestEvents.set(event.key, event);
+    if (expandedLineup) {
+      const previous = expandedLineup.event;
+      const next = latestEvents.get(previous.key);
+      if (
+        !next ||
+        next.eventVersion !== previous.eventVersion ||
+        next.mystery !== previous.mystery ||
+        next.lineup?.total !== previous.lineup?.total
+      )
+        collapseLineup();
+    }
     scheduleButton.hidden = phoneSchedule.hidden = !value.canSchedule;
     empty.hidden = !!events.length;
     uburoomControls.reconcileList(list, expanded ? events : events.slice(0, SHOWN), {

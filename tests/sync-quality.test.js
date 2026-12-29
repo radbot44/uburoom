@@ -448,6 +448,22 @@ test('participant sync quality selects worst active device, prefers measured/con
   assert.equal(people[2].syncQuality.status, 'unknown');
   assert.equal(people[2].syncQuality.score, 0.8);
   assert.equal(people[3].syncQuality.reason, 'no-sessions');
+
+  // A silent tab keeps its place, but a previous high score cannot speak for it.
+  const device = room.viewers.get('chrome');
+  device.contactStale = true;
+  syncQualityParticipants(room, people, now);
+  assert.equal(people[0].syncQuality.sessions[0].status, 'stale');
+  assert.equal(people[0].syncQuality.sessions[0].current, false);
+  assert.equal(people[0].syncQuality.score, 0.72, 'another device can still report');
+  room.viewers.get('android').contactStale = true;
+  room.viewers.get('provisional').contactStale = true;
+  syncQualityParticipants(room, people, now);
+  assert.equal(people[0].syncQuality.reason, 'measurement-expired');
+  assert.equal(people[0].syncQuality.confidence, 'reduced');
+  device.contactStale = false;
+  syncQualityParticipants(room, people, now);
+  assert.equal(people[0].syncQuality.score, 0.96);
 });
 
 test('room sync history separates viewer tabs, preserves gaps and expires with the current video', () => {

@@ -451,12 +451,12 @@
                       ><button id="entry-recheck" class="quiet" type="button" hidden>Check access again</button>
                     </div>
                     <form id="invite-code-form" class="invite-code-form" hidden>
-                      <label for="invite-code">Have an invite code?</label>
+                      <label for="invite-code">Have an invite link or code?</label>
                       <div class="guest-name-row">
                         <input
                           id="invite-code"
                           class="invite-code"
-                          maxlength="40"
+                          maxlength="2048"
                           autocomplete="off"
                           autocapitalize="none"
                           spellcheck="false"
@@ -1687,6 +1687,7 @@
                 aria-label="Viewers"
                 hidden
               ></button>
+              <span id="room-audience" class="room-audience hint" hidden></span>
               <div class="room-header-actions watch-control-group watch-header-actions">
                 <button id="room-share" class="quiet" aria-label="Share room invite" hidden></button
                 ><button
@@ -2299,6 +2300,7 @@
         </header>
         <div id="room-share-main">
           <div id="room-share-invite">
+            <p id="room-share-audience" class="hint" hidden></p>
             <label for="room-share-url-input" class="room-share-label">Invite link</label>
             <div class="room-share-link-group">
               <div class="room-share-link-dock">
@@ -2484,7 +2486,15 @@
           <div class="event-group event-group-setup settings-panel">
             <div class="event-room-row dialog-field" id="event-room-row">
               <label for="event-room">Room</label
-              ><select id="event-room"></select>
+              ><select id="event-room" aria-describedby="event-room-audience"></select>
+              <span id="event-room-audience" class="hint" hidden></span>
+            </div>
+            <div class="event-room-row dialog-field" id="event-visibility-row" hidden>
+              <label for="event-visibility">Visibility</label>
+              <select id="event-visibility">
+                <option value="public">Public · All server members</option>
+                <option value="private">Private · Invite only</option>
+              </select>
             </div>
             <details id="event-room-options" class="event-room-options" hidden>
               <summary>

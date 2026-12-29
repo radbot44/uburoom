@@ -27,6 +27,7 @@ function mount({
   suggestMedia,
   openLibraryItem,
   onLibraryUploaded,
+  onUploadRemoved,
   onTransferStateChange,
   returnToVideo,
   artwork,
@@ -500,7 +501,7 @@ function mount({
     const queueItem = (item, queued) =>
       canQueue
         ? {
-            label: queued ? 'In queue' : 'Add to queue',
+            label: queued ? 'In queue' : uburoomControls.queueAddLabel(getState()),
             disabled: busy || queued,
             run: btn => handleAddToQueue(queuePayload(item), btn),
           }
@@ -531,7 +532,7 @@ function mount({
         if (item) {
           view.queue = canQueue
             ? {
-                label: transfer.queued ? 'In queue' : 'Add to queue',
+                label: transfer.queued ? 'In queue' : uburoomControls.queueAddLabel(getState()),
                 disabled: busy || transfer.queued,
                 run: async btn => {
                   if (await handleAddToQueue(libraryQueuePayload(item), btn)) transfer.queued = true;
@@ -612,7 +613,7 @@ function mount({
       .filter(Boolean)
       .join(' · ');
     view.queue = {
-      label: item.queued ? 'In queue' : 'Add to queue',
+      label: item.queued ? 'In queue' : uburoomControls.queueAddLabel(getState()),
       disabled: busy || !canQueue || Boolean(item.queued),
       run: btn => handleAddToQueue(queuePayload(item), btn),
     };
@@ -812,10 +813,12 @@ function mount({
   }
 
   async function deleteLibraryItem(serverId, mediaId) {
-    return client.requestJson(
+    const result = await client.requestJson(
       '/api/watch/library/items/' + encodeURIComponent(serverId) + '/' + encodeURIComponent(mediaId),
       { method: 'DELETE' },
     );
+    transfers.forget(serverId, mediaId);
+    return result;
   }
 
   async function promoteRoomUpload(roomId, mediaId) {
@@ -1416,6 +1419,7 @@ function mount({
         { method: 'DELETE', timeoutMs: 60000 },
       );
       transfers.forget(item.serverId, item.id);
+      onUploadRemoved?.(item);
       await refreshRoomData();
     } catch (error) {
       setError(error.message);

@@ -491,6 +491,8 @@ function watchSockets({
         ? Math.max(0, ingest.playableUntil(watch.position(room, now)) - watch.position(room, now))
         : undefined,
     });
+    const resumed = viewer.contactStale;
+    viewer.contactStale = false;
     viewer.syncQuality = next;
     client.lastSyncQualityAt = now;
     client.lastSyncQualityStatus = message.status;
@@ -511,7 +513,7 @@ function watchSockets({
       logSpread(spread.tracker.summary, 'running');
     // Open health cards stay current without republishing the room on every report.
     const healthDue = !!next.health && now - (room.healthPublishedAt || 0) >= 10000;
-    if (displayChanged || healthDue) {
+    if (resumed || displayChanged || healthDue) {
       room.healthPublishedAt = now;
       watch.changed(room);
     }
@@ -693,6 +695,7 @@ function watchSockets({
           'content-type': 'application/json',
         }),
         lastSeen: watch.clock.now(),
+        lastMessageAt: watch.clock.now(),
         inflight: new Map(),
         running: new Set(),
         /** @type {Map<string, string>} Room id to this connection's viewer id there. */
@@ -778,7 +781,7 @@ function watchSockets({
               return ws.close(4002, 'Invalid message');
             return send(client, { type: 'error', id: message.id, code: 'invalid', status: 400, message: invalid });
           }
-          client.lastSeen = watch.clock.now();
+          client.lastMessageAt = client.lastSeen = watch.clock.now();
           hub.directory.connected(ws, client.userId);
           switch (message.type) {
             case 'cancel': {
@@ -851,8 +854,9 @@ function watchSockets({
       });
     });
   });
-  // Liveness and the slow resync. Nothing here publishes because time passed, except
-  // the resync: every lane again, changed or not, in case a change was never signalled.
+  // Native pongs keep a sleeping tab present, but do not vouch for the player.
+  // After a missed clock exchange and its timeout, withdraw the displayed
+  // measurement once. Only a fresh quality report can restore it.
   const timer = setInterval(() => {
     const now = watch.clock.now();
     for (const client of clients) {
@@ -860,6 +864,14 @@ function watchSockets({
         client.terminationCause = 'server-idle-timeout';
         client.ws.terminate();
         continue;
+      }
+      if (client.room && now - client.lastMessageAt >= 6000) {
+        const room = watch.rooms.get(client.room.roomId);
+        const viewer = room?.viewers.get(client.room.viewerId);
+        if (viewer?.watchSocket === client.ws && viewer.syncQuality && !viewer.contactStale) {
+          viewer.contactStale = true;
+          watch.changed(room);
+        }
       }
       if (client.pingAt === undefined && client.ws.readyState === 1) {
         client.pingAt = performance.now();
