@@ -4,6 +4,14 @@
 
 ---
 
+### Eleven follow-ups from the nine-agent test, December 28, 2026
+
+**B, isolated Windows browsers.** On the working tree based on `6bcd411`, a ten-person room reproduced a 100 px jump when a remote edit hid the queue footer. With space reserved during refresh, two promotions left the same enabled button under the pointer. Chrome and Firefox reached Undo in one Tab, kept it available during focus beyond five seconds and rejected a superseded Undo. Firefox retained the same Media position link through automatic and manual endings. Chrome touch emulation retained the visible last row across two fullscreen trips and two rotations. At 390 × 844 the answered check and poll result cleared the widescreen picture. At 740 × 360 the selection message cleared the startup status.
+
+Pinned readings verified that the host saw a low rolling score separately from a small current offset and that a viewer saw no fabricated measurements. A viewer reopened the same check in Tools, changed their answer, and saw one end record on a title change. The Playback & queue summary matched the Auto-play grant.
+
+`npm run check` passed all 1,076 tests on rerun. The first run overlapped browser probes and failed the remux process monitor and HTTPS timing assertion. Both passed separately before the full rerun. `npm run smoke` passed room and Plex library runs in Chrome and Firefox after correcting the new focus check for the person who asked the question. Physical phone gestures, native fullscreen, real provider playback and long sessions across networks remain open.
+
 ### Seven shared-room regressions, December 28, 2026
 
 **B, isolated Windows browsers.** On the working tree based on `19f5763`, a Chrome host rejoined a Firefox viewer with 0.83 to 1.21 seconds remaining in an 81-second local film. Reproducing the freeze exposed two causes. The host change discarded the continuing viewer’s progress, and a Firefox playing sample could run beyond the buffered endpoint before the final ended sample. With both fixes, three runs stopped on the correct ending screen with Auto-play off. A fourth counted down and started the next film with Auto-play on.

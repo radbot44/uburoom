@@ -7,7 +7,12 @@ import { playbackPaused } from './playback-policy.js';
 import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
-import { ENDING_COUNTDOWN_MS, QUEUE_UNDO_MS, queueRemainingSeconds } from '../shared/queue-rules.mjs';
+import {
+  ENDING_COUNTDOWN_MS,
+  QUEUE_UNDO_MS,
+  QUEUE_UNDO_RETENTION_MS,
+  queueRemainingSeconds,
+} from '../shared/queue-rules.mjs';
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -1023,6 +1028,7 @@ function mount(
   let nowPlayingRefs = null;
   let nowPlayingEmptyBrowse = null;
   let nowPlayingEmptyLabel = null;
+  let endingTitle;
   function updateCountdown(message) {
     if (nowPlayingEmptyLabel && nowPlayingEmptyLabel.textContent !== message)
       nowPlayingEmptyLabel.textContent = message;
@@ -1062,12 +1068,16 @@ function mount(
         nowPlayingRefs = null;
         nowPlayingBox.replaceChildren();
         nowPlayingEmptyLabel = node('p', nowPlayingBox);
+        endingTitle = node('strong', nowPlayingBox, '', 'queue-ending-title');
         const browse = button(nowPlayingBox, 'Browse media', 'media', () => browseMedia(), false);
         node('span', browse, 'Browse media');
         nowPlayingEmptyBrowse = browse;
         currentKey = 'empty';
       }
       const ending = state?.ending;
+      const nextTitle = !state?.queueSummary?.mystery && ending?.next?.title;
+      endingTitle.hidden = !nextTitle;
+      if (endingTitle.textContent !== (nextTitle || '')) endingTitle.textContent = nextTitle || '';
       if (ending?.state !== 'countdown' || !nowPlayingEmptyLabel.textContent)
         updateCountdown(
           ending?.state === 'countdown'
@@ -1091,7 +1101,7 @@ function mount(
     const position = state?.state?.position ?? current?.position ?? 0;
     if (!nowPlayingRefs || currentKey !== target) {
       currentKey = target;
-      nowPlayingEmptyBrowse = nowPlayingEmptyLabel = null;
+      nowPlayingEmptyBrowse = nowPlayingEmptyLabel = endingTitle = null;
       nowPlayingBox.replaceChildren();
       const refs = { target, item };
       const top = node('div', nowPlayingBox, undefined, 'queue-now-playing-header');
@@ -1864,6 +1874,7 @@ function mount(
     const anchorTop = anchorRow?.getBoundingClientRect().top;
     renderUpcoming();
     renderHistory();
+    if (isPageCurrent(getState())) bottom.style.minHeight = '';
     syncPageActionStates(getState());
     renderFetchStatus();
     updateViewsVisibility();
@@ -2193,6 +2204,45 @@ function mount(
   // stop while an attempt is in flight, and start again if that attempt failed without changing
   // the queue. Anything that changes the queue, the room or the permission withdraws it.
   let undo;
+  // Put Undo and Dismiss immediately after the edited control for this offer.
+  // Leave the usual tab order intact for other rows and on leaving the toast.
+  doc.addEventListener('keydown', event => {
+    if (
+      !undo ||
+      undo.pending ||
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      !undo.focusEntryId
+    )
+      return;
+    const target = event.target;
+    const toast = doc.querySelector('[data-toast="queue-undo"]');
+    if (!toast || !toasts.enabled || doc.querySelector('dialog[open], :popover-open')) return;
+    if (
+      !event.shiftKey &&
+      layout.contains(target) &&
+      target.closest('[data-entry-id]')?.dataset.entryId === undo.focusEntryId &&
+      !undo.visited
+    ) {
+      const action = toast.querySelector('.watch-toast-action');
+      if (!action?.getClientRects().length) return;
+      undo.origin = target;
+      undo.visited = true;
+      action.focus({ preventScroll: true });
+      if (doc.activeElement === action) event.preventDefault();
+    } else if (toast.contains(target) && undo.origin?.isConnected) {
+      if (event.shiftKey && target.matches('.watch-toast-action')) {
+        event.preventDefault();
+        undo.visited = false;
+        undo.origin.focus({ preventScroll: true });
+      } else if (!event.shiftKey && target.matches('.watch-toast-dismiss')) {
+        undo.origin.focus({ preventScroll: true });
+      }
+    }
+  });
   doc.addEventListener('keydown', event => {
     if (
       !undo ||
@@ -2303,18 +2353,34 @@ function mount(
     // Keyboard Undo has its own lifetime, even when the bell is muted mid-offer.
     forgetUndo();
     saved.pending = false;
-    saved.timer = setTimeout(forgetUndo, QUEUE_UNDO_MS);
     undo = saved;
+    let remaining = QUEUE_UNDO_MS;
+    let started = performance.now();
+    const limit = started + QUEUE_UNDO_RETENTION_MS - QUEUE_UNDO_MS;
+    const hold = active => {
+      if (undo !== saved || saved.pending) return;
+      const now = performance.now();
+      if (started !== undefined) remaining -= now - started;
+      started = active ? undefined : now;
+      clearTimeout(saved.timer);
+      saved.timer = setTimeout(dismissUndo, active ? limit - now : Math.min(limit - now, remaining));
+    };
+    hold(false);
     // Let the caller show its usual anchored feedback when no toast is visible.
     if (!toasts.enabled) return false;
     toasts.show('queue-undo', {
       title: saved.title,
       hint: /Mac|iPhone|iPad/.test(navigator.platform) ? 'Undo with ⌘ + Z' : 'Undo with Ctrl + Z',
-      duration: QUEUE_UNDO_MS,
-      countdown: true,
+      countdownMs: QUEUE_UNDO_MS,
+      onHold: hold,
+      onClose: () => hold(false),
       action: { label: 'Undo', run: () => void undoQueueAction(saved, true) },
       onDismiss: () => {
-        if (undo === saved) forgetUndo();
+        if (undo === saved) {
+          if (saved.origin?.isConnected && doc.activeElement?.closest('[data-toast="queue-undo"]'))
+            saved.origin.focus({ preventScroll: true });
+          forgetUndo();
+        }
       },
     });
     return true;
@@ -2580,6 +2646,10 @@ function mount(
         queueSummary?.queueRevision !== undo.revision)
     )
       dismissUndo();
+    // On a short desktop the queue is pinned by its bottom edge. Hiding stale
+    // estimates and actions must not move the rows while a new page is in flight.
+    if (selectionChanged || isPageCurrent(state) || !visible) bottom.style.minHeight = '';
+    else if (!bottom.style.minHeight && bottom.offsetHeight) bottom.style.minHeight = bottom.offsetHeight + 'px';
     if (selectionChanged) {
       startup.cancel('queue');
       lineupHidden = hidden;

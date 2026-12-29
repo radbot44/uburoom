@@ -54,6 +54,12 @@ function presetName(permissions) {
     }) || 'custom'
   );
 }
+export function queuePresetHint(guests = false) {
+  return (
+    (guests ? 'Everyone, including guests, can ' : 'Everyone can ') +
+    'play, pause, seek, choose videos, edit the queue and change Auto-play, even without a host. Only hosts can remove viewers or change other room settings.'
+  );
+}
 function sortPeople(people, selfId) {
   const rank = { creator: 0, host: 1, viewer: 2 };
   return [...people].sort(
@@ -79,6 +85,7 @@ function mount({
   draftChanged,
   execute,
   share,
+  onShowHumanCheck,
   onClearHumanCheck,
 }) {
   const $ = id => document.getElementById(id),
@@ -165,10 +172,10 @@ function mount({
   // Viewer health for hosts. The shared sync core decides the issue; this only words it.
   const ISSUE_LABELS = {
     error: 'Player error',
-    stalling: 'Stalling',
+    stalling: 'Recent stalls',
     'low-buffer': 'Low buffer',
-    'dropping-frames': 'Dropping frames',
-    'out-of-sync': 'Out of sync',
+    'dropping-frames': 'Dropped frames',
+    'out-of-sync': 'Low sync score',
   };
   const FORMAT_LABELS = { hls: 'HLS', file: 'Direct file', av1: 'AV1', vp9: 'VP9', vp8: 'VP8' };
   const BROWSER_LABELS = {
@@ -197,22 +204,13 @@ function mount({
       health.quality === 'original' ? 'Original' : match ? match[1] + 'p · ' + match[2] + ' Mbps' : health.quality;
     return [quality, FORMAT_LABELS[health.format]].filter(Boolean).join(' · ');
   }
-  function issueText(issue, health = {}) {
-    if (issue === 'stalling')
-      return (
-        'Stalling: ' +
-        (health.stalls || 0) +
-        ' ' +
-        (health.stalls === 1 ? 'stall' : 'stalls') +
-        ', ' +
-        seconds(health.stalledSeconds || 0) +
-        ' stuck in the last minute'
-      );
-    if (issue === 'low-buffer') return 'Low buffer: ' + seconds(health.bufferAhead || 0) + ' ahead';
-    if (issue === 'dropping-frames') return 'Dropping frames: ' + (health.droppedPercent || 0) + '% in the last minute';
-    if (issue === 'out-of-sync')
-      return 'Out of sync' + (Number.isFinite(health.offsetMs) ? ': ' + offsetText(health.offsetMs) : '');
-    return 'Player error' + (health.error ? ': ' + ERROR_LABELS[health.error] : '');
+  function issueSession(sync) {
+    const matches = sync.sessions?.filter(s => s.issue === sync.issue) || [];
+    return matches.find(s => !s.heldIssueAgeMs) || matches[0];
+  }
+  function issueText(sync) {
+    const age = issueSession(sync)?.heldIssueAgeMs;
+    return ISSUE_LABELS[sync.issue] + (age ? ' · ' + Math.max(1, Math.round(age / 1000)) + 's ago' : '');
   }
   function healthRows(health) {
     const rows = [];
@@ -221,12 +219,14 @@ function mount({
     if (Number.isFinite(health.stalls))
       rows.push([
         'Stalls',
-        health.stalls
-          ? health.stalls + ' in the last minute (' + seconds(health.stalledSeconds || 0) + ')'
+        health.stalls || health.stalledSeconds
+          ? health.stalls +
+            ' in the last minute' +
+            (Number.isFinite(health.stalledSeconds) ? ' (' + seconds(health.stalledSeconds) + ')' : '')
           : 'None in the last minute',
       ]);
     if (Number.isFinite(health.droppedPercent)) rows.push(['Dropped frames', health.droppedPercent + '%']);
-    if (Number.isFinite(health.offsetMs)) rows.push(['Sync offset', offsetText(health.offsetMs)]);
+    if (Number.isFinite(health.offsetMs)) rows.push(['Latest offset', offsetText(health.offsetMs)]);
     if (Number.isFinite(health.reconnects)) rows.push(['Reconnects', String(health.reconnects)]);
     if (health.browser || health.device)
       rows.push([
@@ -386,14 +386,14 @@ function mount({
     if (!unmeasured) scoreBadge.dataset.quality = level;
 
     // Health: the device with the issue first, otherwise the first device that reported.
-    const healthSession = sessions.find(s => s.issue && s.issue === sync.issue) || sessions.find(s => s.health) || {};
+    const healthSession = (sync.issue ? issueSession(sync) : sessions.find(s => s.health)) || {};
     if (sync.issue && !waiting) {
       const issueLine = node('div', card, undefined, 'telemetry-issue');
       issueLine.dataset.issue = sync.issue === 'error' ? 'error' : 'warning';
       const issueIcon = uburoomIcons.icon(document, 'alert-triangle');
       issueIcon.setAttribute('aria-hidden', 'true');
       issueLine.append(issueIcon);
-      node('span', issueLine, issueText(sync.issue, healthSession.health));
+      node('span', issueLine, issueText(sync));
     }
     if (healthSession.health) {
       const list = node('dl', card, undefined, 'telemetry-health');
@@ -409,9 +409,9 @@ function mount({
       waiting
         ? 'Waiting for a fresh playback reading from this device.'
         : sync.issue === 'out-of-sync'
-          ? 'This device is off the room clock. Playback will correct automatically.'
-          : sync.issue === 'low-buffer'
-            ? 'The buffer is running low. The sync score measures timing, not buffered video.'
+          ? 'The score reflects recent timing, buffering and corrections over the last minute.'
+          : sync.issue === 'low-buffer' && !healthSession.heldIssueAgeMs
+            ? 'This device reported little video buffered ahead.'
             : status === 'paused' && getState()?.state?.paused === false
               ? 'The room is playing while this device is paused.'
               : humanReason(reason || (unmeasured ? 'measurements-unavailable' : undefined)),
@@ -577,6 +577,7 @@ function mount({
   const lessButton = $('room-participants-less'),
     toolsButton = $('room-tools-btn'),
     toolsMenu = $('room-tools-menu'),
+    showCheckButton = $('room-human-check-show'),
     humanCheckButton = $('room-human-check-ask'),
     announceButton = $('room-announce-btn'),
     pollButton = $('room-poll-btn');
@@ -593,7 +594,12 @@ function mount({
     renderLivePeople();
     if (event.detail === 0) moreButton.focus();
   });
-  // Starting and cancelling a ready check lives in the Tools menu; answering happens on the video.
+  controls.content(showCheckButton, { icon: 'users-check', label: 'Show check' });
+  showCheckButton.addEventListener('click', () => {
+    const check = getState()?.humanCheck;
+    if (check && !onShowHumanCheck(check.id))
+      uburoomPopover.show(toolsButton, { text: 'Finish the playback prompt first.' });
+  });
   controls.content(humanCheckButton, { icon: 'users-check', label: 'Readiness check' });
   if (announceButton) controls.content(announceButton, { icon: 'speakerphone', label: 'Announce' });
   if (pollButton) controls.content(pollButton, { icon: 'chart-bar', label: 'Poll' });
@@ -766,10 +772,12 @@ function mount({
   }
   function renderHumanCheckButton() {
     const state = getState();
-    const active = !!state?.humanCheck;
+    const check = state?.activities?.find(activity => activity.kind === 'check') || state?.humanCheck;
+    const active = !!check;
     const admitted = (state?.participants || []).some(person => person.present && !person.pending);
     const label = active ? 'Cancel ready check' : 'Ask if everyone is ready';
     controls.content(humanCheckButton, { icon: 'users-check', label: active ? 'Cancel check' : 'Readiness check' });
+    showCheckButton.hidden = !active || check.mode === 'break';
     humanCheckButton.hidden = !state?.canCheck;
     humanCheckButton.disabled = humanCheckBusy || (!active && !admitted);
     humanCheckButton.setAttribute('aria-pressed', String(active));
@@ -831,6 +839,8 @@ function mount({
                 s.status,
                 s.confidence,
                 s.reason,
+                s.issue,
+                s.heldIssueAgeMs && Math.max(1, Math.round(s.heldIssueAgeMs / 1000)),
                 p.id === activeTelemetryPersonId ? s.health : undefined,
               ]),
             ]
@@ -1083,13 +1093,11 @@ function mount({
           if (quality.dataset.confidence !== confidence) quality.dataset.confidence = confidence;
           const expanded = activeTelemetryPersonId === person.id && activeTelemetryRoster === roster ? 'true' : 'false';
           if (quality.getAttribute('aria-expanded') !== expanded) quality.setAttribute('aria-expanded', expanded);
-          const nextTitle = sync.issue ? ISSUE_LABELS[sync.issue] + '\n' + tooltip : tooltip;
-          const nextAria = sync.issue
-            ? 'Sync details for ' + person.name + ': ' + ISSUE_LABELS[sync.issue] + ', ' + tooltip.replace(/\n/g, ', ')
-            : 'Sync details for ' + person.name + ': ' + tooltip.replace(/\n/g, ', ');
+          const warning = sync.issue && issueText(sync);
+          const nextTitle = warning ? warning + '\n' + tooltip : tooltip;
+          const nextAria = 'Sync details for ' + person.name + ': ' + nextTitle.replace(/\n/g, ', ');
           if (sync.issue) {
-            if (!inSettings && quality.dataset.issueLabel !== ISSUE_LABELS[sync.issue])
-              quality.dataset.issueLabel = ISSUE_LABELS[sync.issue];
+            if (!inSettings && quality.dataset.issueLabel !== warning) quality.dataset.issueLabel = warning;
             const issueKind = sync.issue === 'error' ? 'error' : 'warning';
             if (quality.dataset.issue !== issueKind) quality.dataset.issue = issueKind;
           } else {
@@ -1844,7 +1852,7 @@ function mount({
     $('room-transfer-add-host').hidden = !!value.hosts.length || $('room-host-disclosure').hidden;
     $('room-transfer-add-host').disabled = busy;
     $('room-permission-preset').disabled = busy || !value.capabilities.managePermissions;
-    const preset = presetName(value.permissions);
+    const preset = value.permissions.allHosts ? 'custom' : presetName(value.permissions);
     $('room-permission-preset').value = preset;
     for (const button of $('room-permission-preset-group').querySelectorAll('button')) {
       button.hidden = false;
@@ -1852,10 +1860,7 @@ function mount({
     }
     const guests = !!value.invite?.guestsEnabled && !!value.invite?.allowGuests;
     $('room-permission-hint').textContent = {
-      queue:
-        'Everyone can play, pause, seek, choose videos and edit the queue' +
-        (guests ? ', including guests' : '') +
-        ', and carry on when no host is here. Removing people and changing settings stay with hosts.',
+      queue: queuePresetHint(guests),
       'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
       'play-pause': 'Viewers can also suggest videos. Hosts control seeking and the queue.',
       custom: 'This room uses custom permissions. See Advanced.',

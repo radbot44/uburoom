@@ -466,6 +466,32 @@ test('participant sync quality selects worst active device, prefers measured/con
   assert.equal(people[0].syncQuality.score, 0.96);
 });
 
+test('a clean reading retains a dated warning only until the hold expires, behind live issues', () => {
+  const ctx = { mediaVersion: 'm', streamVersion: 's' };
+  const report = (health, now, previous) =>
+    quality.reduceViewerSyncQuality(
+      previous,
+      { status: 'playing', confidence: 'confident', score: 0.96, health },
+      { ...ctx, now },
+    );
+  const first = report({ stalls: 2 }, 1000);
+  const cleared = report({ stalls: 0 }, 6000, first.next);
+  assert.equal(cleared.displayChanged, true);
+  const viewer = syncQuality => ({ userId: 'one', streamVersion: 's', syncQuality });
+  const room = { mediaVersion: 'm', viewers: new Map([['a', viewer(cleared.next)]]) };
+  const read = now => quality.aggregateParticipantSyncQuality(room, [{ id: 'one' }], now)[0].syncQuality;
+  assert.equal(read(7000).issue, 'stalling');
+  assert.equal(read(7000).sessions[0].heldIssueAgeMs, 6000);
+  assert.equal(read(7000).sessions[0].health.stalls, 0);
+  assert.equal(read(16000).issue, undefined);
+  room.viewers.set('b', viewer(report({ droppedPercent: 12 }, 6500).next));
+  assert.equal(read(7000).issue, 'dropping-frames');
+  room.viewers.get('b').connected = false;
+  assert.equal(read(7000).issue, 'stalling');
+  room.mediaVersion = 'other';
+  assert.equal(read(7000).issue, undefined);
+});
+
 test('room sync history separates viewer tabs, preserves gaps and expires with the current video', () => {
   const { createJournal } = require('../shared/sync/journal.mjs');
   const { recordRoomSyncTimeline, sampleRoomSync, roomSyncHistory } = require('../server/room/sync-history');

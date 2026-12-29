@@ -276,6 +276,27 @@ const stageCards = createStageCardManager({
   isSystemCardVisible: () => !$('room-recovery')?.hidden || !$('readiness-choice')?.hidden,
   attention,
 });
+function reopenActivity(id) {
+  if (store.room.state?.activities?.some(activity => activity.kind === 'poll' && activity.id === id)) deps.expandVote();
+  if (!stageCards.open(id, store.room.state)) return false;
+  deps.renderHumanCheckPrompt();
+  deps.toggleDrawer(false);
+  const reveal = () =>
+    requestAnimationFrame(() => {
+      const card = document.querySelector(
+        '.human-check-prompt:not([hidden]), #stage-announcement-banner:not([hidden])',
+      );
+      if (!card) return;
+      card.scrollIntoView({ block: 'center', behavior: 'instant' });
+      card
+        .querySelector('button:not([hidden], :disabled, #poll-expand, #human-check-clear)')
+        ?.focus({ preventScroll: true });
+    });
+  // The Activity dialog restores focus to its opener on close. Tools uses a popover.
+  if ($('activity-panel').open) $('activity-panel').addEventListener('close', reveal, { once: true });
+  else reveal();
+  return true;
+}
 const activityHub = mountActivityHub({
   button: $('room-activity-btn'),
   badge: $('room-activity-badge'),
@@ -286,30 +307,7 @@ const activityHub = mountActivityHub({
   getState: () => store.room.state,
   getSelfId: () => store.room.state?.actorId || store.identity.me?.account?.id || store.identity.me?.userId,
   getServerNow: time.serverNow,
-  onReopenActivity: id => {
-    if (store.room.state?.activities?.some(activity => activity.kind === 'poll' && activity.id === id))
-      deps.expandVote();
-    const opened = stageCards.open(id, store.room.state);
-    if (opened) {
-      deps.renderHumanCheckPrompt();
-      deps.toggleDrawer(false);
-      // Wait until the Activity dialog restores focus to its opener.
-      $('activity-panel').addEventListener(
-        'close',
-        () =>
-          requestAnimationFrame(() => {
-            const card = document.querySelector(
-              '.human-check-prompt:not([hidden]), #stage-announcement-banner:not([hidden])',
-            );
-            if (!card) return;
-            card.scrollIntoView({ block: 'center', behavior: 'instant' });
-            card.querySelector('button:not([hidden]):not(:disabled):not(#poll-expand)')?.focus({ preventScroll: true });
-          }),
-        { once: true },
-      );
-    }
-    return opened;
-  },
+  onReopenActivity: reopenActivity,
 });
 deps.attention = attention;
 deps.stageCards = stageCards;
@@ -463,6 +461,7 @@ const roomUI = uburoomRoomUI.mount({
   getMe: () => store.identity.me,
   execute: (...args) => deps.execute(...args),
   share: (invite, name, id) => roomShare.open(id || store.room.selected),
+  onShowHumanCheck: reopenActivity,
   onClearHumanCheck: (checkId, anchor) => deps.clearHumanCheck(checkId, anchor),
   join: async id => {
     await deps.selectRoom(id);

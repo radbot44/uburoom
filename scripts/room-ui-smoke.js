@@ -135,7 +135,7 @@ async function main() {
       assert.equal(await run(hidden('#room-participants-less')), true, 'show less button hidden when roster fits');
       assert.equal(
         await run(
-          '(()=>{const a=document.getElementById("room-activity-btn")?.getBoundingClientRect(),t=document.getElementById("room-tools-btn")?.getBoundingClientRect();const ids=[...document.querySelectorAll("#room-tools-menu > button")].map(b=>b.id);return !!a&&!!t&&t.left>=a.right-1&&ids.join(",")==="room-schedule,room-human-check-ask,room-announce-btn,room-poll-btn,room-sync-spread";})()',
+          '(()=>{const a=document.getElementById("room-activity-btn")?.getBoundingClientRect(),t=document.getElementById("room-tools-btn")?.getBoundingClientRect();const ids=[...document.querySelectorAll("#room-tools-menu > button")].map(b=>b.id);return !!a&&!!t&&t.left>=a.right-1&&ids.join(",")==="room-schedule,room-human-check-show,room-human-check-ask,room-announce-btn,room-poll-btn,room-sync-spread";})()',
         ),
         true,
         'Tools button sits beside Activity with Schedule, Readiness check, Announce, Poll, Room sync menu order',
@@ -237,6 +237,15 @@ async function main() {
       await until(
         '!' + isOpen('#break-dialog') + ' && ' + shown('#human-check-prompt'),
         'Ask now starts a readiness check',
+      );
+      await run(pressId('human-check-minimize'));
+      await until(hidden('#human-check-prompt'), 'Hide keeps the question active');
+      await run(pressId('room-tools-btn'));
+      await until(shown('#room-human-check-show'), 'Tools offers the active check');
+      await run(pressId('room-human-check-show'));
+      await until(
+        shown('#human-check-prompt') + ' && document.activeElement.id === "human-check-minimize"',
+        'The asker can return to the check without focusing Cancel',
       );
       await run(pressId('human-check-clear'));
       await until(hidden('#human-check-prompt'), 'Readiness check cleared');
@@ -514,6 +523,27 @@ async function main() {
         text('.viewer-telemetry-card .telemetry-score-badge') +
           '==="No recent sync data" && window.__telemetryClose?.isConnected && document.activeElement===window.__telemetryClose',
         'Unmeasured no-recent-data card preserves DOM identity and focus',
+      );
+      quality(0.26, { issue: 'out-of-sync', health: { offsetMs: 4 } });
+      await run('refreshState()');
+      await until(
+        hasText('.telemetry-health', 'In sync') + ' && ' + hasText('.telemetry-issue', 'Low sync score'),
+        'A low rolling score is separate from the latest aligned offset',
+      );
+      quality(0.65, { issue: 'stalling' });
+      await run('refreshState()');
+      await until(
+        hasText('.telemetry-issue', 'Recent stalls') +
+          ' && !document.querySelector(".telemetry-health") && !/\\d/.test(' +
+          text('.telemetry-issue') +
+          ')',
+        'A warning without health details never invents measurements',
+      );
+      quality(0.65, { issue: 'stalling', issueAt: Date.now() - 5000 });
+      await run('refreshState()');
+      await until(
+        hasText('.telemetry-issue', 's ago') + ' && ' + attr(icon, 'aria-label') + '.includes("s ago")',
+        'A retained warning updates the card and roster even when the score is unchanged',
       );
       await run(press('.telemetry-card-close'));
       await until('!document.querySelector(".viewer-telemetry-card")', 'Telemetry card closed');

@@ -247,11 +247,14 @@ test('coordinator observer logs play/pause, seek merges, buffering, presence gra
   assert.ok(afterLeave.some(e => e.kind === 'people.leave' && e.actor?.id === 'alice'));
   assert.ok(afterLeave.some(e => e.kind === 'people.host' && e.data?.hostId === 'bob'));
 
-  // Media transition via step with cause
+  // A new title closes the active check without attributing cancellation to the skipper.
+  coordinator.runSync(room, { type: 'command', actor: bob, command: { action: 'check.ask', args: {} } });
+  const checkId = room.humanCheck.id;
   clock += 1000;
   coordinator.step(
     room,
     live => {
+      RoomAuthority.clearHumanCheck(live);
       live.media = { id: 'm2', title: 'Aliens', subtitle: '1986', duration: 720 };
       live.mediaVersion = 'mv-2';
       live.position = 0;
@@ -259,6 +262,10 @@ test('coordinator observer logs play/pause, seek merges, buffering, presence gra
     },
     { cause: { actor: bob, action: 'media.next' } },
   );
+  const ended = journal.since(0).filter(e => e.kind === 'check.end');
+  assert.equal(ended.length, 1);
+  assert.deepEqual(ended[0].data, { checkId, reason: 'media-changed' });
+  assert.equal(ended[0].actor, undefined);
   const mediaEntries = journal.since(0).filter(e => e.kind.startsWith('media.'));
   assert.equal(mediaEntries.length, 2);
   assert.equal(mediaEntries[0].kind, 'media.end');

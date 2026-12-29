@@ -1399,6 +1399,7 @@ function captureJournalFacts(room, at, extensions) {
     media: !!room.media,
     mediaVersion: room.mediaVersion,
     mediaDesc: describeRoomMedia(room, extensions),
+    checkId: room.humanCheck?.mode === 'break' ? undefined : room.humanCheck?.id,
     duration: getDuration(room),
     position: room.position,
     changedAt: room.changedAt,
@@ -1440,6 +1441,14 @@ function observeJournalCommit(journal, before, room, at, cause, event, extension
     before.media !== after.media || (before.media && after.media && before.mediaVersion !== after.mediaVersion);
 
   if (mediaChanged) {
+    if (before.checkId && before.checkId !== after.checkId) {
+      journal.append({
+        at,
+        kind: 'check.end',
+        mediaVersion: before.mediaVersion,
+        data: { checkId: before.checkId, reason: 'media-changed' },
+      });
+    }
     if (before.media) {
       const reason =
         cause?.mediaEndReason || (action === 'media.stop' ? 'stopped' : after.media ? 'skipped' : 'completed');

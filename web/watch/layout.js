@@ -40,11 +40,16 @@ export function mount(host, deps) {
     }
     tab.addEventListener('click', () => selectSection(key));
   }
-  function revealQueue() {
+  function revealQueue(pageTop) {
     requestAnimationFrame(() => {
       if (mobileSection !== 'queue' || sectionTabs.hidden || store.player.immersive) return;
       const layout = $('queue-layout');
-      if (layout?.clientWidth && layout.getBoundingClientRect().top + Math.min(200, layout.clientHeight) > innerHeight)
+      if (!layout?.clientWidth) return;
+      if (pageTop !== undefined) window.scrollTo({ top: pageTop, behavior: 'instant' });
+      const bounds = layout.getBoundingClientRect();
+      // The inner list can retain the right row while the page itself hides it.
+      const deep = layout.querySelector('.queue-now-playing[data-stuck="top"]');
+      if (bounds.top + Math.min(deep ? layout.clientHeight : 200, layout.clientHeight) > innerHeight)
         sectionTabs.scrollIntoView({ block: 'start', behavior: 'instant' });
     });
   }
@@ -185,10 +190,14 @@ export function mount(host, deps) {
   window.addEventListener('scroll', () => document.body.classList.toggle('page-scrolled', scrollY > 0), {
     passive: true,
   });
+  let queuePageTop;
   function updateFullscreenLayout() {
     const immersive = deps.activity || document.fullscreenElement === $('stage');
     const movingQueue = immersive !== store.player.immersive && mobileSection === 'queue' && !deps.activity;
-    if (movingQueue && immersive) deps.queueUI.rememberPosition();
+    if (movingQueue && immersive) {
+      queuePageTop = scrollY;
+      deps.queueUI.rememberPosition();
+    }
     store.player.immersive = immersive;
     const drawerOpen = !drawer.hidden;
     document.body.classList.toggle('immersive', store.player.immersive);
@@ -201,8 +210,9 @@ export function mount(host, deps) {
     updateViewingLayout();
     if (movingQueue && !immersive) {
       deps.queueUI.restorePosition();
-      revealQueue();
+      revealQueue(queuePageTop);
     }
+    if (!immersive) queuePageTop = undefined;
   }
   /** Shows the lobby (or the lounge) on the stage and Watch nights beside it, or the room and its panel. */
   function placeRoomBar() {

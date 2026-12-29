@@ -43,6 +43,8 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
         if (box.height) bottom = Math.min(bottom, box.top - inset);
       }
     }
+    const status = stage.querySelector('#ready-status:not(:empty):not(.connection-warning)');
+    if (status?.getClientRects().length) bottom = Math.min(bottom, status.getBoundingClientRect().top - inset);
     if (controls && view.getComputedStyle(controls).pointerEvents !== 'none') {
       for (const element of controls.querySelectorAll('[data-media-controls]')) {
         const controlRect = element.getBoundingClientRect();
@@ -104,6 +106,7 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
       stage,
       controls,
       stage.querySelector('.subtitle-text-lines:not(.top)'),
+      stage.querySelector('#ready-status'),
       ...stage.querySelectorAll('.readiness-choice'),
     ])
       if (element) sizes.observe(element);
@@ -163,7 +166,8 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
       seekSeconds,
       loading = false,
       duration = 0,
-      countdown = false,
+      countdownMs = 0,
+      onHold,
       persistent = false,
       action,
       onDismiss,
@@ -190,6 +194,14 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
         });
       } else {
         root.setAttribute('role', 'status');
+        const hold = () => {
+          if (!entry.onHold || entry.exiting) return;
+          const active = root.matches(':hover, :focus-within');
+          if (active) entry.barMotion?.pause();
+          else entry.barMotion?.play();
+          entry.onHold(active);
+        };
+        for (const event of ['focusin', 'focusout', 'pointerenter', 'pointerleave']) root.addEventListener(event, hold);
       }
       root.className = 'watch-toast' + (hasAction ? ' with-action' : '');
       root.dataset.toast = id;
@@ -268,6 +280,7 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     entry.actionCallback = action?.run;
     entry.onDismiss = onDismiss;
     entry.onClose = onClose;
+    entry.onHold = onHold;
     entry.root.classList.toggle('normal', type !== 'error');
     entry.root.classList.toggle('error', type === 'error');
     entry.root.classList.toggle('persistent', persistent);
@@ -286,13 +299,16 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
     const lifetime = persistent ? 0 : type === 'error' ? 10000 : duration;
     // Replace the bar on repeat edits even when the same toast is still on screen.
     entry.countdown?.remove();
-    if (countdown && lifetime > 0 && !reducedMotion.matches) {
+    if (countdownMs > 0 && !reducedMotion.matches) {
       const bar = doc.createElement('span');
       bar.className = 'watch-toast-countdown';
       bar.setAttribute('aria-hidden', 'true');
       entry.root.append(bar);
       entry.countdown = bar;
-      bar.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration: lifetime, fill: 'forwards' });
+      entry.barMotion = bar.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], {
+        duration: countdownMs,
+        fill: 'forwards',
+      });
     }
     entry.timer = lifetime > 0 ? schedule(() => dismiss(id, false), lifetime) : undefined;
     requestLayout();

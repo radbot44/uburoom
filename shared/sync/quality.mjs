@@ -592,10 +592,12 @@ export function createQualityApi() {
       issue,
       issueAt,
     };
+    const wasHeld = previous.issueAt < previous.updatedAt;
     const displayChanged =
       level(previous.score, previous.lastKnownLevel) !== level(score, lastKnownLevel) ||
       previous.confidence !== confidence ||
-      previous.issue !== issue;
+      previous.issue !== issue ||
+      wasHeld !== !!held;
     return { throttled: false, next, displayChanged };
   }
 
@@ -656,6 +658,17 @@ export function createQualityApi() {
         ) {
           confidence = confidence === 'provisional' ? 'provisional' : 'reduced';
         }
+        // A later clean report can still carry a warning for the anti-flicker interval.
+        // Never pair that warning with the newer readings as if they triggered it.
+        const issueAge = finite(measurement?.issueAt) ? now - measurement.issueAt : age;
+        const issue =
+          status !== 'disconnected' &&
+          !viewer.contactStale &&
+          contextMatches &&
+          age <= STALE_AFTER_MS &&
+          issueAge < HEALTH_LIMITS.holdMs
+            ? measurement?.issue
+            : undefined;
         return {
           status,
           score,
@@ -669,10 +682,8 @@ export function createQualityApi() {
           reason:
             status === 'stale' ? (contextMatches ? 'measurement-expired' : 'stream-changed') : measurement?.reason,
           health: contextMatches && !disconnected && !viewer.contactStale ? measurement?.health : undefined,
-          issue:
-            !disconnected && !viewer.contactStale && contextMatches && age <= STALE_AFTER_MS
-              ? measurement?.issue
-              : undefined,
+          issue,
+          heldIssueAgeMs: issue && issueAge > age ? issueAge : undefined,
           current:
             !disconnected &&
             contextMatches &&
@@ -718,7 +729,9 @@ export function createQualityApi() {
                 ? 'measurement-interrupted'
                 : undefined);
       // The roster warns about the worst current issue on any of the person's devices.
-      const issue = HEALTH_ISSUES.find(name => visible.some(session => session.issue === name));
+      const issue =
+        HEALTH_ISSUES.find(name => visible.some(session => session.issue === name && !session.heldIssueAgeMs)) ??
+        HEALTH_ISSUES.find(name => visible.some(session => session.issue === name));
       person.syncQuality = {
         issue,
         status: confidence === 'confident' ? 'known' : 'unknown',

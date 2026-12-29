@@ -176,6 +176,9 @@
     overscroll-behavior-y: contain;
     scrollbar-width: none;
   }
+  body[data-layout='phone']:not(.immersive) .queue-layout {
+    overscroll-behavior-y: auto;
+  }
   .queue-layout::-webkit-scrollbar {
     display: none;
   }
@@ -610,6 +613,7 @@
   }
   .queue-no-current .queue-now-playing {
     position: relative;
+    min-height: 150px;
     border: 0;
     background: transparent;
     padding: var(--space-16);
@@ -617,6 +621,21 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
+  }
+  .queue-no-current .queue-now-playing:has(.queue-ending-title:not([hidden])) {
+    min-height: 0;
+    padding: var(--space-8);
+    > p {
+      margin: 0;
+      color: var(--muted);
+      font-size: var(--font-size-14);
+    }
+  }
+  .queue-ending-title {
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .queue-no-current .queue-now-playing button {
     min-height: 44px;

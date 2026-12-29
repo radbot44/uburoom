@@ -2,7 +2,7 @@ import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
-import { newRoomPolicy, presetName } from '../watch-rooms-ui.js';
+import { newRoomPolicy, presetName, queuePresetHint } from '../watch-rooms-ui.js';
 import { landingRoom } from '../../shared/landing.mjs';
 import { $ } from './page.js';
 import { store } from './store.js';
@@ -578,7 +578,7 @@ export function mount(host, deps) {
     'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
     'play-pause': 'Viewers can also suggest videos. Hosts control seeking and the queue.',
     custom: 'This room uses custom permissions. See More options → Permissions → Advanced.',
-    queue: 'Everyone can play, pause, seek, choose videos and edit the queue. Only hosts manage viewers and settings.',
+    queue: queuePresetHint(),
   };
   uburoomControls.reserveHint($('room-create-visibility-hint'), VISIBILITY_HINTS);
   uburoomControls.reserveHint($('room-create-preset-hint'), PRESET_HINTS);

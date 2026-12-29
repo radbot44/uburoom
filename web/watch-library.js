@@ -688,6 +688,7 @@ function mount(
   }
   // Keep the details page and its focused action intact as the room queue changes.
   let positionLabel,
+    positionRoom,
     positionPage,
     positionIndex = -1,
     positionPending = false,
@@ -700,6 +701,8 @@ function mount(
     const page = positionPage;
     const visible = indices.slice(0, 100);
     const links = label.querySelectorAll('.library-queue-position');
+    const focusedId = label.contains(doc.activeElement) && doc.activeElement.dataset.entryId;
+    const focusIndex = focusedId && visible.findIndex(index => String(page.items[index]?.id) === focusedId);
     for (let i = visible.length; i < links.length; i++) {
       links[i].previousElementSibling?.remove();
       links[i].remove();
@@ -711,6 +714,8 @@ function mount(
         if (separator.textContent !== connector) separator.textContent = connector;
       }
       const link = links[i] || button(label, '', null, 'library-queue-position');
+      link.removeAttribute('aria-disabled');
+      link.dataset.entryId = page.items[index]?.id ?? '';
       const text =
         '#' + (index + 1) + (i === visible.length - 1 ? (indices.length > 100 ? ' … in queue' : ' in queue') : '');
       if (link.textContent !== text) link.textContent = text;
@@ -725,6 +730,8 @@ function mount(
         }
       };
     });
+    if (focusIndex >= 0 && focusedId)
+      label.querySelectorAll('.library-queue-position')[focusIndex]?.focus({ preventScroll: true });
     const add = overview.querySelector('.library-detail-actions .library-queue-add');
     if (add) {
       add.dataset.queued = String(queued);
@@ -743,7 +750,29 @@ function mount(
       return;
     }
     const page = getQueuePage?.();
-    if (positionLabel === label && positionPage === page) return;
+    const player = getPlayer?.();
+    const sameDetail = positionLabel === label && positionRoom === player?.id;
+    if (sameDetail && positionPage === page && !player?.queueSummary?.mystery) return;
+    // Room updates invalidate the page before its replacement arrives. Keep the
+    // focused control mounted without exposing an actionable stale rank.
+    if (
+      sameDetail &&
+      !page &&
+      player?.durable &&
+      player.queueSummary?.pendingCount &&
+      !player.queueSummary.mystery &&
+      !label.hidden
+    ) {
+      positionPage = undefined;
+      positionPending = true;
+      for (const link of label.querySelectorAll('.library-queue-position')) {
+        link.setAttribute('aria-disabled', 'true');
+        link.title = link.textContent = 'Updating…';
+        link.setAttribute('aria-label', 'Updating queue');
+      }
+      return;
+    }
+    positionRoom = player?.id;
     positionLabel = label;
     positionPage = page;
     const item = screen?.detail;

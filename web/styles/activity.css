@@ -468,6 +468,18 @@
     }
   }
 
+  /* A wide picture is centered in a tall fullscreen stage. Use the space
+     below the title bar and above the picture, leaving transport and captions clear. */
+  @media (orientation: portrait) and (min-height: 600px) {
+    .stage:fullscreen > .human-check-prompt:is(#human-check-prompt, #break-card, #poll-card) {
+      top: calc(env(safe-area-inset-top, 0px) + var(--space-72));
+      transform: translateX(-50%);
+      max-height: max(150px, calc(50% - 28.125vw - 80px - env(safe-area-inset-top, 0px)));
+    }
+    .stage:fullscreen > #poll-card.poll-voted:not([hidden]) {
+      transform: none;
+    }
+  }
   .poll-card .poll-card-error {
     margin: var(--space-12) 0 0;
     color: var(--error);

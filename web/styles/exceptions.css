@@ -293,10 +293,7 @@
       transition: none;
     }
   }
-  .queue-no-current .queue-now-playing {
-    min-height: 150px;
-    display: flex;
-  }
+
   /* Empty queues show a neutral screen in place of the timeline. */
   .queue-timeline[hidden],
   .queue-empty-screen[hidden] {

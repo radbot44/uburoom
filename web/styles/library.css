@@ -858,6 +858,10 @@
   .library-queue-position:not(:only-child) {
     min-width: var(--watch-control-height);
   }
+  /* The horizontal scrollport clips an outside ring. */
+  .library-queue-position:focus-visible {
+    outline-offset: calc(-1 * var(--space-3));
+  }
   .library-queue-position:hover {
     text-decoration-color: currentColor;
   }

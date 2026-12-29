@@ -152,6 +152,7 @@ export function formatJournalEntry(entry) {
     case 'check.start':
       return `${actor} started a readiness check`;
     case 'check.end':
+      if (data.reason === 'media-changed') return 'Readiness check ended when the video changed';
       return data.reason === 'cancelled'
         ? `${actor} cancelled the readiness check`
         : data.reason === 'expired'
