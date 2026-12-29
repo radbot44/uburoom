@@ -649,6 +649,7 @@ export function mount(host, deps) {
     if (!file || !state?.mediaVersion) return;
     const ext = (file.name.split('.').pop() || '').toLowerCase();
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (state.id !== store.room.state?.id || state.mediaVersion !== store.room.state?.mediaVersion) return;
     let spec;
     if (ext === 'ass' || ext === 'ssa') {
       spec = { key: 'local-sidecar:' + crypto.randomUUID(), format: 'ass', data: bytes, fileName: file.name };
@@ -665,6 +666,8 @@ export function mount(host, deps) {
     }
     store.stream.localSidecarSubtitle = {
       id: 'local-sidecar',
+      room: state.id,
+      selected: true,
       mediaVersion: state.mediaVersion,
       name: file.name,
       spec,
@@ -673,16 +676,18 @@ export function mount(host, deps) {
       store.stream.localFile.subtitleId = 'local-sidecar';
     }
     await captions.setLocalSubtitle(spec);
+    if (store.stream.localSidecarSubtitle?.spec !== spec || !store.room.state) return;
     deps.applyState(store.room.state, true);
     renderLocalSourceControls();
     renderTracks();
   }
   function clearLocalSubtitle() {
+    const selected = store.stream.localSidecarSubtitle?.selected;
     store.stream.localSidecarSubtitle = undefined;
     if (store.stream.localFile?.subtitleId === 'local-sidecar') {
       store.stream.localFile.subtitleId = 'off';
     }
-    void captions.setLocalSubtitle(null);
+    if (selected) void captions.setLocalSubtitle(null);
     if (store.room.state) deps.applyState(store.room.state, true);
     renderLocalSourceControls();
     renderTracks();
@@ -990,6 +995,7 @@ export function mount(host, deps) {
       return;
     store.player.trackActionError = '';
     const state = store.room.state;
+    const sidecar = store.stream.localSidecarSubtitle;
     const activeLocal =
       state.format === 'local' && store.stream.localFile?.mediaVersion === state.mediaVersion
         ? store.stream.localFile
@@ -1009,15 +1015,18 @@ export function mount(host, deps) {
     }
     if (args.subtitleId !== undefined) {
       const subId = args.subtitleId;
-      if (subId === 'local-sidecar' && store.stream.localSidecarSubtitle?.mediaVersion === state.mediaVersion) {
+      if (subId === 'local-sidecar' && sidecar?.mediaVersion === state.mediaVersion) {
+        sidecar.selected = true;
         if (activeLocal) activeLocal.subtitleId = 'local-sidecar';
         store.stream.ubuplayer?.selectSubtitle(null);
-        await captions.setLocalSubtitle(store.stream.localSidecarSubtitle.spec);
-        deps.applyState({ ...state, subtitleUrl: undefined }, true);
+        await captions.setLocalSubtitle(sidecar.spec);
+        if (sidecar !== store.stream.localSidecarSubtitle || !sidecar.selected || !store.room.state) return;
+        deps.applyState(store.room.state, true);
         renderTracks();
         return;
       }
       if (String(subId).startsWith('local-s-') && activeLocal) {
+        if (sidecar) sidecar.selected = false;
         activeLocal.subtitleId = subId;
         store.stream.ubuplayer?.selectSubtitle(subId);
         deps.applyState({ ...state, subtitleUrl: undefined }, true);
@@ -1028,12 +1037,10 @@ export function mount(host, deps) {
         activeLocal.subtitleId = subId;
         store.stream.ubuplayer?.selectSubtitle(null);
       }
-      if (store.stream.localSidecarSubtitle && subId !== 'local-sidecar') {
-        await captions.setLocalSubtitle(null);
-      }
       if (activeLocal && subId === 'off' && !state.subtitleUrl) {
+        if (sidecar) sidecar.selected = false;
         await captions.setLocalSubtitle(null);
-        deps.applyState(state, true);
+        if (store.room.state?.mediaVersion === state.mediaVersion) deps.applyState(store.room.state, true);
         renderTracks();
         return;
       }
@@ -1047,6 +1054,11 @@ export function mount(host, deps) {
       }
       const result = await deps.execute({ action: 'media.tracks.set', args: { ...context, ...serverArgs } });
       if (result.status === 'applied') {
+        if (args.subtitleId !== undefined && sidecar?.selected && sidecar === store.stream.localSidecarSubtitle) {
+          sidecar.selected = false;
+          await captions.setLocalSubtitle(null);
+          if (store.room.state?.mediaVersion === state.mediaVersion) deps.applyState(store.room.state, true);
+        }
         if (burnKey) lastBurnFallbackKey = burnKey;
         deps.rememberPlayerSubtitles(args);
       }

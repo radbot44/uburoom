@@ -65,6 +65,12 @@ export function mount(host, deps) {
   }
   function updateSectionTabs() {
     const tabbed = store.player.layout === 'phone' || singleColumnLayout.matches;
+    // On entry to the tabbed layout, keep an active editor in view. An
+    // explicit tab change after that must still win over the previous focus.
+    if (tabbed && sectionTabs.hidden) {
+      const focused = sections.find(([, , id]) => $(id).contains(document.activeElement));
+      if (focused) mobileSection = focused[0];
+    }
     document.body.dataset.tabs = tabbed ? 'on' : 'off';
     if (!mobileSection && tabbed && store.identity.me)
       mobileSection = store.room.state && !store.room.state.durable ? 'media' : 'room';
@@ -275,6 +281,14 @@ export function mount(host, deps) {
     updateActivityLayout();
     deps.renderTransport();
   });
+  for (const id of ['fullscreen', 'theater', 'notifications-toggle']) {
+    $(id).addEventListener('click', event => {
+      // Leave keyboard activation on the button. After a pointer click the
+      // next Space belongs to playback, even if the controls have faded.
+      if (event.detail && event.currentTarget.ownerDocument.activeElement === event.currentTarget)
+        $('stage').focus({ preventScroll: true });
+    });
+  }
   $('theater').addEventListener('click', async () => {
     if (deps.activity) return;
     try {
@@ -437,8 +451,6 @@ export function mount(host, deps) {
       return !deps.surface.isUbuPlayer() && deps.video.webkitEnterFullscreen
         ? deps.video.webkitEnterFullscreen()
         : deps.fail('This browser cannot go fullscreen.');
-    // A pointer click leaves the button focused, blocking player shortcuts even after the controls fade.
-    if (event.detail > 0 && document.activeElement === event.currentTarget) $('stage').focus({ preventScroll: true });
     (document.fullscreenElement ? document.exitFullscreen() : $('stage').requestFullscreen()).catch(error =>
       deps.fail(error.message),
     );

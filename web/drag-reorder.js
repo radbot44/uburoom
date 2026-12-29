@@ -2,6 +2,25 @@
  * Works cleanly inside native <dialog> top-layer containers across Chrome, Firefox and touch. */
 import * as uburoomIcons from './icons.js';
 
+// Match the DOM move without replacing the array held by existing row actions.
+export function moveItem(items, from, to) {
+  const [moved] = items.splice(from, 1);
+  items.splice(to, 0, moved);
+}
+
+// Both source editors replace their list after a write. Follow a keyboard
+// move by source ID, unless the user has since moved focus elsewhere.
+export function rememberSourceGrip(row, root) {
+  const doc = row.ownerDocument;
+  const grip = row.querySelector('.drag-grip');
+  if (!grip || doc.activeElement !== grip) return;
+  const id = row.dataset.source;
+  return () => {
+    if (doc.activeElement === doc.body && !grip.isConnected)
+      root.querySelector('[data-source="' + CSS.escape(id) + '"] .drag-grip')?.focus({ preventScroll: true });
+  };
+}
+
 /**
  * Creates a vertical grip handle button for reordering a list item.
  * @param {Document} doc

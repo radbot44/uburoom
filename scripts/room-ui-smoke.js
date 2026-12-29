@@ -666,8 +666,9 @@ async function main() {
           hasText('#room-settings-dialog .telemetry-score-badge', '94%'),
         'Clicking sync icon in Room Settings opens telemetry card inside dialog',
       );
-      await run(press('#room-settings-dialog .telemetry-card-close'));
+      await browser.key(host, 'Escape');
       await until('!document.querySelector(".viewer-telemetry-card")', 'Settings telemetry card closed');
+      assert.ok(await run(isOpen('#room-settings-dialog')), 'Escape closes only the viewer card');
       await closeSettings();
       delete hostPresence.syncQuality;
       hostPresence.syncQuality = undefined;
@@ -753,8 +754,18 @@ async function main() {
       await until(count('#queue-upcoming-list .queue-entry') + '===2', 'Undo restored the upcoming item');
       await run('document.querySelectorAll("#queue-upcoming-list .queue-action-remove")[1].click()');
       await until(count('#queue-upcoming-list .queue-entry') + '===1', 'Restored item can be removed again');
+      // The next queue occurrence uses the same demo file. A range change
+      // delivered after pointerup still belongs to the previous occurrence.
+      await run(byId('timeline') + '.dispatchEvent(new PointerEvent("pointerdown",{isPrimary:true}))');
       await run(pressId('next'));
       await until(hidden('#queue-up-next'), 'Transport next plays queued item');
+      await until(enabled('#player-play') + ' && ' + enabled('#timeline'), 'New item controls ready');
+      await run(byId('timeline') + '.dispatchEvent(new PointerEvent("pointerup",{isPrimary:true}))');
+      await run(seekTo(41));
+      await run('refreshState()');
+      // The published state snapshot can still hold the previous 0:17 here.
+      // Read the current authoritative position, which a seek changes directly.
+      assert.ok(app.watch.rooms.get(id).position < 10, 'Old timeline release cannot seek the next item');
       assert.equal(queueOf(id).pendingCount, 0);
       assert.ok(queueOf(id).historyCount >= 1);
       await run(byId('queue-layout') + '.scrollTo({top:0,behavior:"instant"})');
@@ -977,6 +988,18 @@ async function main() {
       );
       await waitFor(() => app.watch.rooms.get(id).viewers.size === 2, 'Both viewers');
       await browser.activate(host);
+      const guestSync = '#room-participants .room-roster-sync-quality[aria-label*="Demo guest"]';
+      await until(shown(guestSync), 'Guest sync details');
+      await run(press(guestSync));
+      await until(shown('#viewer-info-host-action'), 'Guest host action');
+      await run(
+        'window.__hostAction=' + byId('viewer-info-host-action') + ';window.__hostAction.focus();refreshState()',
+      );
+      assert.ok(
+        await run('window.__hostAction.isConnected && window.__hostAction===document.activeElement'),
+        'Refresh keeps the focused guest action',
+      );
+      await run(press('.telemetry-card-close'));
       await run(pressId('room-settings-open'));
       await until(shown('#room-settings-content'), 'Room settings for shared buffering');
       await run(settingsSection('playback') + ';' + pressId('room-buffering-pause'));
@@ -2080,6 +2103,15 @@ async function queueAcrossProviders(name) {
     await run(byId('room-name') + '.value="Across providers";' + byId('room-create') + '.click();true');
     await until(text('#options-title') + '==="Across providers"', 'Room created', 30000);
     await until(shown('.library-home-card[data-section="film"]'), 'Local library card on Libraries home', 30000);
+    await run(byId('search') + '.focus();true');
+    await browser.viewport(page, 1100, 840);
+    await until(shown('#section-tab-media'), 'Single-column layout');
+    assert.ok(
+      await run('document.activeElement===' + byId('search') + ' && ' + shown('#search')),
+      'Media search retains focus when tabs appear',
+    );
+    await browser.viewport(page, 1360, 1000);
+    await until(hidden('#section-tab-media'), 'Desktop panels');
     await run(dom.q('.library-home-card[data-section="film"]') + '.click();true');
     await until(dom.q('.library-landing') + '.hidden', 'Local library opened from Libraries home', 30000);
     await until(shown('.library-tile .library-title'), 'Local library list', 45000);
@@ -2105,6 +2137,7 @@ async function queueAcrossProviders(name) {
     await until(hidden('.subtitle-cue'), 'C hides subtitles in fullscreen');
     await browser.click(page, 'fullscreen');
     await until('!document.fullscreenElement', 'Exited fullscreen');
+    await checkPlayerInputs(browser, page, run, until);
 
     // A second copy changes the queue label.
     await browser.viewport(page, 320, 568);
@@ -2189,6 +2222,49 @@ async function queueAcrossProviders(name) {
     await browser?.close();
     await app.close();
   }
+}
+
+async function checkPlayerInputs(browser, page, run, until) {
+  await run(byId('stage') + '.scrollIntoView({block:"nearest",behavior:"instant"});true');
+  await browser.click(page, 'theater');
+  await until('document.body.classList.contains("theater")', 'Theater click');
+  await browser.key(page, 'c');
+  await until(hasText('.subtitle-cue', 'Fixture caption'), 'C after Theater');
+  await browser.click(page, 'theater');
+  await until('!document.body.classList.contains("theater")', 'Theater off');
+  await browser.click(page, 'tracks-open');
+  await until('document.querySelector("#player-settings-menu:popover-open") !== null', 'Player settings');
+  await browser.key(page, 'Escape');
+  await browser.key(page, 'c');
+  await until(hidden('.subtitle-cue'), 'C after closing settings');
+
+  // Use the file input and a rendered cue, including a refresh while off.
+  await run(`(() => {
+    const files = new DataTransfer(), input = document.getElementById('local-subtitle-input');
+    files.items.add(new File(['1\\n00:00:00,000 --> 00:00:59,000\\nPersonal cue\\n'], 'local.srt'));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+  await until(hasText('.subtitle-cue', 'Personal cue'), 'Loaded viewer subtitle');
+  await browser.key(page, 'c');
+  const off = hidden('.subtitle-cue') + ' && ' + attr('#captions-toggle', 'aria-pressed') + '==="false"';
+  await until(off, 'Turning off a loaded file updates CC and removes the cue');
+  await run('refreshState()');
+  await until(enabled('#captions-toggle') + ' && ' + off, 'Viewer subtitle stays off after refresh');
+  await browser.click(page, 'captions-toggle');
+  await until(hasText('.subtitle-cue', 'Personal cue'), 'CC restores the same viewer subtitle');
+  await run(pressId('local-subtitle-clear'));
+  await until(hidden('.subtitle-cue'), 'Cleared viewer subtitle');
+
+  await browser.click(page, 'player-volume');
+  await browser.key(page, 'm');
+  const muted = byId('video') + '.muted';
+  await until(muted, 'M after changing the volume');
+  await pause(650);
+  assert.ok(await run(muted), 'No trailing slider command cancels mute');
+  await browser.key(page, 'm');
+  await until('!' + muted, 'Unmuted');
 }
 
 /**
@@ -2276,6 +2352,21 @@ async function defaultRoomEntry(name) {
     assert.equal(await run(byId('password-username') + '.value'), 'viewer');
     await navigatePage(browser, page, config.publicUrl + '/?demo=host');
     await until(shown('#server-settings-open') + ' && transport.ready', 'Operator ready');
+    // Only the disposable operator config is edited. Keep the live server on
+    // its original provider so this exercises the saved settings interface.
+    for (const folder of ['One', 'Two', 'Three', 'Four'])
+      fs.mkdirSync(path.join(path.dirname(config.configFile), folder));
+    fs.appendFileSync(
+      config.configFile,
+      `  - id: shelves
+    type: folders
+    name: Shelves
+    libraries:
+      - {id: alpha, name: Alpha, paths: [One, Two]}
+      - {id: beta, name: Beta, paths: [Three]}
+      - {id: gamma, name: Gamma, paths: [Four]}
+`,
+    );
     await browser.viewport(page, 320, 568);
     await run(pressId('server-settings-open'));
     await until(shown('#server-rooms-max_open'), 'Saved operator settings');
@@ -2323,6 +2414,44 @@ async function defaultRoomEntry(name) {
     await until(
       reachable('server-downloads-enabled', 'server-settings-save-restart'),
       'Landscape leaves the field visible above the save actions',
+    );
+    await run(pressId('server-settings-cancel'));
+    await browser.viewport(page, 1360, 1000);
+    await run(pressId('server-settings-tab-sources'));
+    const edit = '.server-source-row[data-source=shelves] button[aria-label^="Edit "]';
+    const grip = '[data-library=alpha] .server-source-library-grip';
+    const order = '[...document.querySelectorAll(".server-source-library")].map(e => e.dataset.library).join(",")';
+    await until(shown(edit) + ' && ' + enabled(edit), 'Saved folders source');
+    await run(press(edit));
+    await until(shown(grip), 'Editable library order');
+    await run(dom.q('[data-library=alpha] .server-source-path-grip') + '.focus();true');
+    await browser.key(page, 'ArrowDown');
+    await run(press('[data-library=alpha] li:last-child button[aria-label^="Remove folder"]'));
+    assert.ok(
+      await run(dom.q('[data-library=alpha] li') + '.dataset.path.endsWith("Two")'),
+      'Remove acts on the moved path',
+    );
+    await run(dom.q(grip) + '.focus();true');
+    await browser.key(page, 'ArrowDown');
+    await browser.key(page, 'ArrowDown');
+    assert.equal(await run(order), 'beta,gamma,alpha');
+    await run(pressId('server-source-confirm'));
+    await until(shown(edit) + ' && ' + enabled(edit), 'Source saved');
+    await run(press(edit));
+    await until(shown(grip), 'Reopened folders source');
+    assert.equal(await run(order), 'beta,gamma,alpha', 'The saved order matches two keyboard moves');
+    await run(pressId('server-source-cancel'));
+    await run(dom.q('#server-sources-list .drag-grip') + '.focus();true');
+    await browser.key(page, 'ArrowDown');
+    await until(
+      'document.activeElement === document.querySelector("#server-sources-list [data-source=plex] .drag-grip") && ' +
+        enabled(edit),
+      'Source grip retains focus through save',
+    );
+    await browser.key(page, 'ArrowUp');
+    await until(
+      'document.querySelector("#server-sources-list > :first-child").dataset.source==="plex" && ' + enabled(edit),
+      'The next arrow moves the same source back',
     );
     console.log(name + ': default room entry passed');
   } catch (error) {

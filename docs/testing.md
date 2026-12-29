@@ -4,6 +4,20 @@
 
 ---
 
+### Player input, room controls and source editing, December 29, 2026
+
+**B, isolated Windows browsers.** Chrome and Firefox used disposable accounts, local media and temporary source configurations. The room UI runner covers keyboard shortcuts after Theater and settings, CC with a personal SRT across a refresh, Mute immediately after slider input, search focus at 1100 px, nested Escape, viewer action identity and saved source order. Its repeated-video check reads the server’s playback position because the prior item’s published snapshot can lag behind Next.
+
+Additional browser checks held a timeline drag while a second viewer advanced the room. Neither browser sent a seek on release. A fresh drag moved both viewers, including across a room refresh. Revoking and restoring seek permission cancelled the original gesture. Holding a command response kept the timeline busy until it could accept the next seek.
+
+Changing a Watch nights query invalidated both film and host choices. A sync update during Make host preserved the click and changed the fixture guest’s role once. Escaping viewer info left the parent open where the browser delivered Escape. Firefox’s native fullscreen exit cleared the card. Touch emulation followed by mouse movement restored the controls. Picture-in-Picture shortcuts and offline playback worked in both browsers.
+
+In Server settings and first-run setup, keyboard and pointer moves followed by add, remove, save and reopen preserved the intended paths and library order. Delayed directory listings left newly typed paths intact. The setup test exited before writing its configuration. No live integrations or physical touch devices were tested.
+
+`npm run check` passed. The counted run of `node --test --test-reporter=spec --test-reporter-destination=artifacts/input-unit-results.log tests/*.test.js` passed 1,084 tests with no skips. `node scripts/room-upload-smoke.js --offline --browsers=chrome,firefox` and `npm run smoke` passed in Chrome and Firefox.
+
+Two earlier browser runs failed during transitions. Firefox read the previous video’s published position after Next. Chrome measured library shelves before the phone layout settled. The runners now read the current playback position and wait for the requested layout before applying the same shelf width and scrollbar checks.
+
 ### Player shortcuts after clicking Fullscreen, December 29, 2026
 
 **B, isolated Windows browsers.** On `b51b69f`, Chrome and Firefox kept focus on the Fullscreen button after the controls faded. C did nothing and Space exited fullscreen. In Chrome, a simulated Num Lock press revealed the button's focus ring.

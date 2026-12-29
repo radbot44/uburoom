@@ -6,7 +6,7 @@
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
-import { createGrip, attachDragReorder } from './drag-reorder.js';
+import { createGrip, attachDragReorder, moveItem, rememberSourceGrip } from './drag-reorder.js';
 import { mountFolderBrowser } from './folder-browser.js';
 import { mountUploadsSourceFields } from './uploads-source-fields.js';
 
@@ -269,7 +269,8 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       attachDragReorder(list, {
         itemSelector: '.server-source-row',
         disabled: () => busy,
-        onReorder: (_from, _to, items) => {
+        onReorder: (_from, to, items) => {
+          const restoreGrip = rememberSourceGrip(items[to], body);
           const ids = items.map(item => item.dataset.source);
           const previous = [...sources];
           const byId = new Map(sources.map(entry => [entry.id, entry]));
@@ -289,7 +290,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
               }
               throw failure;
             }
-          });
+          }).then(restoreGrip);
         },
       });
     }
@@ -772,7 +773,6 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     libraries.forEach((library, index) => {
       const box = node('fieldset', librariesWrap, null, 'server-source-libraries server-source-library');
       box.dataset.library = library.id || 'new-' + index;
-      box.dataset.libraryIndex = String(index);
       node('legend', box, library.id ? 'Library' : 'New library');
       const head = node('div', box, null, 'server-source-library-head');
       if (libraries.length > 1) {
@@ -793,7 +793,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
         icon: 'trash',
         iconOnly: true,
         action: () => {
-          libraries.splice(index, 1);
+          libraries.splice(libraries.indexOf(library), 1);
           render();
         },
       });
@@ -804,7 +804,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       }
       const list = node('ul', box, null, 'server-source-paths');
       list.setAttribute('aria-label', 'Folders in ' + (library.name || 'this library'));
-      library.paths.forEach((at, at_index) => {
+      library.paths.forEach(at => {
         const item = node('li', list);
         item.dataset.path = at;
         if (library.paths.length > 1) {
@@ -819,7 +819,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           icon: 'x',
           iconOnly: true,
           action: () => {
-            library.paths.splice(at_index, 1);
+            library.paths.splice(library.paths.indexOf(at), 1);
             render();
           },
         });
@@ -834,22 +834,23 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
           itemSelector: 'li',
           handleSelector: '.server-source-path-grip',
           disabled: () => busy,
-          onReorder: (_from, _to, items) => {
-            library.paths = items.map(el => el.dataset.path);
+          onReorder: (from, to) => {
+            moveItem(library.paths, from, to);
+            updatePreview();
           },
         });
       }
-      button(box, 'Add a folder', 'quiet', () => pickFolder(index)).classList.add('server-source-add-path');
+      button(box, 'Add a folder', 'quiet', () => pickFolder(libraries.indexOf(library))).classList.add(
+        'server-source-add-path',
+      );
     });
     if (libraries.length > 1) {
       attachDragReorder(librariesWrap, {
         itemSelector: '.server-source-library',
         handleSelector: '.server-source-library-grip',
         disabled: () => busy,
-        onReorder: (_from, _to, items) => {
-          const ordered = items.map(el => libraries[Number(el.dataset.libraryIndex)]);
-          state.libraries = ordered;
-          items.forEach((el, idx) => (el.dataset.libraryIndex = String(idx)));
+        onReorder: (from, to) => {
+          moveItem(libraries, from, to);
           updatePreview();
         },
       });

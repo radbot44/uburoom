@@ -422,6 +422,16 @@ async function main(name) {
     await until(context, 'document.querySelector(".library-shelf-row.poster").scrollLeft>100', 'Shelf keyboard Right');
     for (const width of [1360, 390]) {
       await browser.viewport(context, width, 1200);
+      // The viewport command can finish before the resize handler moves the
+      // focused shelf into the single-column Media panel.
+      await until(
+        context,
+        'innerWidth===' +
+          width +
+          ' && document.body.dataset.layout===' +
+          JSON.stringify(width === 390 ? 'phone' : 'wide'),
+        'Shelf layout at ' + width,
+      );
       await evaluate(
         context,
         "document.getElementById('library-panel').scrollIntoView({block:'start'});document.querySelector('.library-shelf-row.poster').scrollLeft=0",

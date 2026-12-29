@@ -156,6 +156,10 @@
     padding: 0;
     margin: calc(var(--space-8) * -1) var(--space-2);
   }
+  .timeline[aria-busy='true'] {
+    cursor: progress;
+    opacity: 0.65;
+  }
   .timeline::-webkit-slider-runnable-track {
     height: 5px;
     border-radius: var(--radius-4);

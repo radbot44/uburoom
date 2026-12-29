@@ -760,7 +760,10 @@ function mount({
   }
   for (const event of ['pointerenter', 'pointermove', 'pointerdown'])
     stage.addEventListener(event, value => {
-      if (value.pointerType === 'mouse') wakeMouse();
+      if (value.pointerType === 'mouse' && !touching) {
+        stage.classList.remove('touch-controls');
+        wakeMouse();
+      }
     });
   function finishTaps() {
     clearTimeout(tapTimer);

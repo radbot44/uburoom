@@ -260,11 +260,10 @@ function mount({
     clearTimeout(searchTimer);
     searchGeneration++;
     hostResultsQuery = '';
+    showResults([]);
+    hostStatus.textContent = '';
     const query = hostSearch.value.trim();
-    if (!query) {
-      hostStatus.textContent = '';
-      return void showResults([]);
-    }
+    if (!query) return;
     searchTimer = setTimeout(() => void searchHosts(query), 250);
   });
   hostSearch.addEventListener('keydown', event => {
@@ -814,6 +813,8 @@ function mount({
         caption.textContent = person.caption + (chosen ? ' · Added' : person.assigned ? ' · Already a host' : '');
         button.append(name, caption);
         button.addEventListener('click', () => {
+          if (!hostResults.contains(button) || !hostResultsQuery || hostResultsQuery !== hostSearch.value.trim())
+            return;
           if (draftHosts.length >= MAX_DRAFT_HOSTS) {
             hostStatus.textContent = 'A room can start with up to ' + MAX_DRAFT_HOSTS + ' hosts.';
             return;
@@ -1231,6 +1232,12 @@ function mount({
         button.append(backdrop, art, body);
         attachLineupArt(item, art, backdrop);
         button.addEventListener('click', () => {
+          if (
+            !lineupResults.contains(button) ||
+            !lineupResultsQuery ||
+            lineupResultsQuery !== lineupSearch.value.trim()
+          )
+            return;
           addToLineup(item);
           clearTimeout(lineupSearchTimer);
           lineupSearchGeneration++;
@@ -1273,11 +1280,10 @@ function mount({
     clearTimeout(lineupSearchTimer);
     lineupSearchGeneration++;
     lineupResultsQuery = '';
+    showLineupResults([]);
+    lineupStatus.textContent = '';
     const query = lineupSearch.value.trim();
-    if (!query) {
-      lineupStatus.textContent = '';
-      return void showLineupResults([]);
-    }
+    if (!query) return;
     lineupSearchTimer = setTimeout(() => void searchLineup(query), 250);
   });
   lineupSearch.addEventListener('focus', () => {

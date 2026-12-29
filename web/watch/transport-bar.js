@@ -3,6 +3,7 @@ import * as uburoomPlayback from '../playback-policy.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 import { shortcutHelp } from '../watch-shortcuts.js';
+import { captureCommand, sameCommandTarget } from './commands.js';
 
 const readinessReasons = Object.freeze({
   preparing: 'preparing video',
@@ -12,6 +13,18 @@ const readinessReasons = Object.freeze({
 
 /* The transport bar: play state and labels, volume, the timeline with chapters and skip markers, and keyboard shortcuts. */
 export function mount(host, deps) {
+  let seekGesture;
+  function currentGesture() {
+    if (!seekGesture) return true;
+    if (seekGesture.cancelled) return false;
+    if (seekGesture.offline) return store.room.state === seekGesture.offline;
+    return sameCommandTarget(store, seekGesture.target);
+  }
+  function cancelGesture() {
+    if (seekGesture) seekGesture.cancelled = true;
+    store.player.seekDragging = false;
+    if ($('timeline-tooltip')) $('timeline-tooltip').hidden = true;
+  }
   function dropVolume() {
     deps.time.clearTimeout(store.player.volumeTimer);
     store.player.volumeWanted = store.player.volumeDraft = undefined;
@@ -46,12 +59,19 @@ export function mount(host, deps) {
       playback = available && store.room.state.canPlayback;
     for (const id of ['player-play', 'previous', 'seek-back', 'seek-forward'])
       $(id).disabled = !playback || store.room.pending;
-    $('timeline').disabled = !playback || !!store.room.state?.durationUnknown;
+    const canSeek = store.room.state?.durable ? available && store.room.state.capabilities.seek : playback;
+    const timeline = $('timeline');
+    timeline.disabled = !canSeek || !!store.room.state?.durationUnknown;
+    // Keep keyboard focus on a range while a command settles. Disabling
+    // the focused range would send its next arrow key to the whole room.
+    timeline.setAttribute('aria-busy', String(!!store.room.pending));
+    timeline.setAttribute('aria-disabled', String(timeline.disabled || store.room.pending));
+    if (seekGesture && !seekGesture.cancelled && (timeline.disabled || store.room.pending || !currentGesture()))
+      cancelGesture();
     if (store.room.state?.durable) {
       for (const id of ['seek-back', 'seek-forward'])
         $(id).disabled =
           !available || !store.room.state.capabilities.seek || !!store.room.state.durationUnknown || store.room.pending;
-      $('timeline').disabled = !available || !store.room.state.capabilities.seek || !!store.room.state.durationUnknown;
       $('previous').disabled = !available || !store.room.state.capabilities.chooseMedia || store.room.pending;
     }
     $('player-mute').disabled = !available || store.room.pending;
@@ -238,14 +258,9 @@ export function mount(host, deps) {
     renderVolumeIcon();
     pumpVolume();
   });
-  $('player-volume').addEventListener('change', () => {
-    store.player.volumeDragging = false;
-    store.player.volumeWanted = store.player.volumeDraft = Number($('player-volume').value);
-    deps.savePlayerPreferences({ volume: store.player.volumeDraft, muted: false });
-    renderVolumeIcon();
-    pumpVolume();
-  });
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  // Ranges emit input as the value changes and change on commit. Sending
+  // both schedules the same unmuting volume write a second time.
+  for (const type of ['change', 'pointerup', 'pointercancel', 'lostpointercapture']) {
     $('player-volume').addEventListener(type, () => {
       store.player.volumeDragging = false;
     });
@@ -270,11 +285,22 @@ export function mount(host, deps) {
       })
       .catch(error => deps.fail(error.message)),
   );
-  $('player-mute').addEventListener('click', () =>
+  function toggleMute() {
+    // A final level still waiting on the throttle must never unmute playback
+    // later. Keep that level on the slider and apply it on explicit Unmute.
+    if (store.room.state?.state.muted && store.player.volumeDraft !== undefined) {
+      store.player.volumeWanted = store.player.volumeDraft;
+      deps.savePlayerPreferences({ volume: store.player.volumeDraft, muted: false });
+      pumpVolume();
+      return;
+    }
+    deps.time.clearTimeout(store.player.volumeTimer);
+    store.player.volumeWanted = undefined;
     deps
       .execute({ action: store.room.state?.state.muted ? 'media.unmute' : 'media.mute' })
-      .catch(error => deps.fail(error.message)),
-  );
+      .catch(error => deps.fail(error.message));
+  }
+  $('player-mute').addEventListener('click', toggleMute);
   $('join-playback').addEventListener('click', async () => {
     if (store.player.autoplayBlocked) {
       await deps.unlockLocal();
@@ -376,7 +402,12 @@ export function mount(host, deps) {
     tooltip.style.setProperty('--x', Math.max(24, Math.min(rowRect.width - 24, left)) + 'px');
   }
   $('timeline').addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (store.room.pending || !store.room.state) {
+      event.preventDefault();
+      return;
+    }
+    seekGesture = store.room.state.offlineLocal ? { offline: store.room.state } : { target: captureCommand(store) };
     store.player.seekDragging = true;
     updateTimelineTooltip(event);
   });
@@ -384,10 +415,23 @@ export function mount(host, deps) {
   $('timeline').addEventListener('pointerleave', () => {
     if (!store.player.seekDragging && $('timeline-tooltip')) $('timeline-tooltip').hidden = true;
   });
+  $('timeline').addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key))
+      return;
+    if (store.room.pending || store.player.seekDragging) event.preventDefault();
+    else seekGesture = undefined;
+  });
   $('timeline').addEventListener('input', () => {
+    if (!currentGesture() || store.room.pending) return;
     $('time').textContent = clock($('timeline').value);
   });
   $('timeline').addEventListener('change', () => {
+    const valid = currentGesture() && !$('timeline').disabled && !store.room.pending;
+    seekGesture = undefined;
+    if (!valid) {
+      cancelGesture();
+      return;
+    }
     const seconds = seekable(Number($('timeline').value));
     store.player.seekDragging = false;
     if ($('timeline-tooltip')) $('timeline-tooltip').hidden = true;
@@ -408,6 +452,9 @@ export function mount(host, deps) {
   });
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     $('timeline').addEventListener(type, () => {
+      // Native change can follow pointerup. Keep the starting target until
+      // change, a new pointer gesture or keyboard range adjustment.
+      if (type === 'pointercancel') cancelGesture();
       store.player.seekDragging = false;
       if ($('timeline-tooltip')) $('timeline-tooltip').hidden = true;
     });
@@ -436,11 +483,15 @@ export function mount(host, deps) {
       return;
     if (shortcutHelp(event, { pip: true, subtitleTiming: true })) return;
     if (event.code === 'Escape' && !deps.drawer.hidden) {
+      if (deps.drawer.querySelector(':popover-open')) return;
       deps.toggleDrawer(false);
       $('drawer-open').focus();
       return;
     }
     if (!deps.drawer.hidden && typeof event.target?.nodeType === 'number' && deps.drawer.contains(event.target)) return;
+    const playerKey =
+      event.target.closest?.('.transport .player-button, #player-volume, #timeline') &&
+      ['KeyF', 'KeyT', 'KeyC', 'KeyM', 'KeyG', 'KeyH', 'KeyP', 'Backslash'].includes(event.code);
     if (
       !store.room.state ||
       event.repeat ||
@@ -448,7 +499,8 @@ export function mount(host, deps) {
       event.ctrlKey ||
       event.metaKey ||
       event.isComposing ||
-      event.target.closest?.('input,select,textarea,[contenteditable=true],[role=menu]')
+      event.target.closest?.('select,textarea,[contenteditable=true],[role=menu]') ||
+      (!playerKey && event.target.closest?.('input'))
     )
       return;
     if (event.code === 'KeyP' && !$('pip').disabled && !$('pip').hidden) {
@@ -456,7 +508,7 @@ export function mount(host, deps) {
       $('pip').click();
       return;
     }
-    if (event.target.closest?.('button')) return;
+    if (!playerKey && event.target.closest?.('button')) return;
     if (event.code === 'KeyF' && !store.player.pipWindow) {
       event.preventDefault();
       $('fullscreen')?.click();
@@ -503,9 +555,7 @@ export function mount(host, deps) {
     }
     if (event.code === 'KeyM' && store.room.state?.mediaUrl && !$('player-mute')?.disabled) {
       event.preventDefault();
-      deps
-        .execute({ action: store.room.state.state.muted ? 'media.unmute' : 'media.mute' })
-        .catch(error => deps.fail(error.message));
+      toggleMute();
       return;
     }
     if (event.code === 'KeyG' || event.code === 'KeyH') {
@@ -589,7 +639,7 @@ export function mount(host, deps) {
       'aria-valuetext',
       clock(value) + ' of ' + clock(duration) + ', ' + loaded + ' seconds buffered ahead',
     );
-    timeline.title = loaded + ' seconds buffered ahead';
+    timeline.title = store.room.pending ? 'Waiting for the current room command' : loaded + ' seconds buffered ahead';
   });
   return { clock, dropVolume, handleStageKeydown, pumpVolume, renderTransport, setFileRetry };
 }

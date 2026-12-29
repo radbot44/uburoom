@@ -709,6 +709,7 @@ test('a local unlock cannot retarget a click or renew its deadline', () => {
     lobby: {},
   };
   const click = commands.captureCommand(state);
+  assert.ok(commands.sameCommandTarget(state, click));
   const current = (time = 1000) => commands.commandCurrent(state, click, { valid: true, serverTime: time }, 3500);
   assert.ok(current());
   assert.equal(current(3500), false);
@@ -716,18 +717,24 @@ test('a local unlock cannot retarget a click or renew its deadline', () => {
     [state.room, 'selected', 'other'],
     [state.room.state, 'epoch', 'two'],
     [state.room.state, 'mediaVersion', 'replacement'],
+    [state.stream, 'mediaSource', 'different-file'],
+    [state.identity, 'viewerId', 'other-viewer'],
+    [state.lobby, 'switchingRoom', true],
+    [state.connection.transport, 'connectionId', 'new-connection'],
     [state.connection.transport, 'socket', {}],
     [state.connection, 'reconnecting', true],
     [state.room, 'state', undefined],
   ]) {
     const original = target[key];
     target[key] = value;
+    assert.equal(commands.sameCommandTarget(state, click), false, key);
     assert.equal(current(), false);
     target[key] = original;
   }
 });
 
 test('personal stream and volume updates leave pause and seek available without redrawing the room', async t => {
+  const preferences = { volume: 65, muted: false };
   const waiting = Promise.withResolvers(),
     sent = [];
   const roomRefresh = t.mock.fn();
@@ -749,7 +756,9 @@ test('personal stream and volume updates leave pause and seek available without 
     renderTransport() {},
     renderLibrary: libraryRefresh,
     renderVisibility: roomRefresh,
-    savePlayerPreferences() {},
+    savePlayerPreferences(change) {
+      Object.assign(preferences, change);
+    },
     pumpVolume() {},
     diagnosticSample() {},
     choppyDetector: { interrupt() {} },
@@ -764,11 +773,14 @@ test('personal stream and volume updates leave pause and seek available without 
   assert.deepEqual(sent, ['media.tracks.set', 'media.volume.set', 'media.pause', 'media.seek.absolute']);
   const refreshes = () => [roomRefresh.mock.callCount(), libraryRefresh.mock.callCount()];
   assert.deepEqual(refreshes(), [2, 2], 'pause and seek both release the shared controls');
+  await context.api.execute({ action: 'media.mute' });
+  assert.equal(preferences.muted, true);
   waiting.resolve({ status: 'applied' });
   await Promise.all([track, volume]);
+  assert.equal(preferences.muted, true, 'a delayed slider acknowledgement cannot undo the later Mute');
   assert.equal(context.view.qualityPending, false);
   assert.equal(context.view.volumePending, false);
-  assert.deepEqual(refreshes(), [2, 2], 'personal acknowledgements leave those controls alone');
+  assert.deepEqual(refreshes(), [3, 3], 'personal acknowledgements leave those controls alone');
 });
 
 test('a playing Original can only promote HLS for the same room timeline and selected audio', () => {

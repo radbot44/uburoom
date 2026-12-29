@@ -205,6 +205,8 @@ export function mountFolderBrowser(
   }
 
   input.addEventListener('input', () => {
+    // Invalidate a running lookup now, before the debounce starts the next one.
+    seq++;
     const typed = input.value.trim();
     currentPath = '';
     valid = false;

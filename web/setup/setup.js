@@ -3,7 +3,7 @@
  * once it has sent it. Step 3 drives each source type's own setup steps, as Server settings → Sources does. */
 import { icon } from '/icons.js';
 import { spriteMarkup } from '/shared/icons-data.mjs';
-import { createGrip, attachDragReorder } from '/drag-reorder.js';
+import { createGrip, attachDragReorder, moveItem, rememberSourceGrip } from '/drag-reorder.js';
 import { mountFolderBrowser } from '/folder-browser.js';
 import { mountUploadsSourceFields } from '/uploads-source-fields.js';
 import { mountSharingPreview } from '/sharing-preview.js';
@@ -389,7 +389,8 @@ function librariesHint(source) {
 attachDragReorder($('source-list'), {
   itemSelector: '.setup-source',
   disabled: () => reorderingSources,
-  onReorder: (_from, _to, items) => {
+  onReorder: (_from, to, items) => {
+    const restoreGrip = rememberSourceGrip(items[to], $('source-list'));
     const ids = items.map(item => item.dataset.source);
     const previous = [...sources];
     const byId = new Map(sources.map(entry => [entry.id, entry]));
@@ -404,6 +405,7 @@ attachDragReorder($('source-list'), {
         throw error;
       } finally {
         reorderingSources = false;
+        restoreGrip?.();
       }
     });
   },
@@ -1262,6 +1264,12 @@ function renderEditFoldersSetup() {
   const pickEditFolder = index => {
     editFoldersState.picking = index;
     renderEditFoldersSetup();
+    // A cached directory already has an editable picker. Refresh its list
+    // through the same cancellable lookup as typing, without replacing it.
+    if (editFolderBrowser) {
+      void editFolderBrowser.navigate(editFoldersState.listing.path || '');
+      return;
+    }
     void run('sources', undefined, async () => {
       if (!sourceFlow.id) await start('folders');
       editFoldersState.listing = await step('browse', { path: editFoldersState.listing?.path || '' });
@@ -1273,7 +1281,6 @@ function renderEditFoldersSetup() {
   libraries.forEach((library, index) => {
     const box = el('fieldset', {
       class: 'server-source-libraries server-source-library',
-      'data-library-index': String(index),
     });
     box.append(el('legend', {}, library.id ? 'Library' : 'New library'));
     const head = el('div', { class: 'server-source-library-head' });
@@ -1325,7 +1332,7 @@ function renderEditFoldersSetup() {
         title: libraries.length === 1 ? 'A source keeps at least one library' : 'Remove library',
         disabled: libraries.length === 1,
         onclick: () => {
-          libraries.splice(index, 1);
+          libraries.splice(libraries.indexOf(library), 1);
           renderEditFoldersSetup();
         },
       },
@@ -1338,7 +1345,7 @@ function renderEditFoldersSetup() {
       class: 'server-source-paths',
       'aria-label': 'Folders in ' + (library.name || 'this library'),
     });
-    library.paths.forEach((at, pathIndex) => {
+    library.paths.forEach(at => {
       const item = el('li', { 'data-path': at });
       if (library.paths.length > 1) {
         const pathGrip = createGrip(document, 'Reorder folder ' + at);
@@ -1356,7 +1363,7 @@ function renderEditFoldersSetup() {
             title: library.paths.length === 1 ? 'A library keeps at least one folder' : 'Remove folder',
             disabled: library.paths.length === 1,
             onclick: () => {
-              library.paths.splice(pathIndex, 1);
+              library.paths.splice(library.paths.indexOf(at), 1);
               renderEditFoldersSetup();
             },
           },
@@ -1369,16 +1376,18 @@ function renderEditFoldersSetup() {
       attachDragReorder(pathList, {
         itemSelector: 'li',
         handleSelector: '.server-source-path-grip',
-        onReorder: (_from, _to, items) => {
-          library.paths = items.map(row => row.dataset.path);
-        },
+        onReorder: (from, to) => moveItem(library.paths, from, to),
       });
     }
     box.append(
       pathList,
       el(
         'button',
-        { class: 'quiet server-source-add-path', type: 'button', onclick: () => pickEditFolder(index) },
+        {
+          class: 'quiet server-source-add-path',
+          type: 'button',
+          onclick: () => pickEditFolder(libraries.indexOf(library)),
+        },
         'Add a folder',
       ),
     );
@@ -1388,11 +1397,7 @@ function renderEditFoldersSetup() {
     attachDragReorder(wrap, {
       itemSelector: '.server-source-library',
       handleSelector: '.server-source-library-grip',
-      onReorder: (_from, _to, items) => {
-        const ordered = items.map(box => libraries[Number(box.dataset.libraryIndex)]);
-        editFoldersState.libraries = ordered;
-        items.forEach((box, idx) => (box.dataset.libraryIndex = String(idx)));
-      },
+      onReorder: (from, to) => moveItem(libraries, from, to),
     });
   }
   host.append(

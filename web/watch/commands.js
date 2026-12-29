@@ -21,10 +21,8 @@ export function captureCommand({ room, connection, stream, identity }) {
 /**
  * @param {typeof store} state
  * @param {ReturnType<typeof captureCommand>} request
- * @param {{valid:boolean,serverTime:number}} now
- * @param {number} expiresAt
  */
-export function commandCurrent({ room, connection, stream, identity, lobby }, request, now, expiresAt) {
+export function sameCommandTarget({ room, connection, stream, identity, lobby }, request) {
   const { transport } = connection;
   return (
     !!room.state &&
@@ -38,10 +36,18 @@ export function commandCurrent({ room, connection, stream, identity, lobby }, re
     transport.ready &&
     transport.socket === request.socket &&
     transport.connectionId === request.connectionId &&
-    identity.viewerId === request.viewerId &&
-    now.valid &&
-    now.serverTime < expiresAt
+    identity.viewerId === request.viewerId
   );
+}
+
+/**
+ * @param {typeof store} state
+ * @param {ReturnType<typeof captureCommand>} request
+ * @param {{valid:boolean,serverTime:number}} now
+ * @param {number} expiresAt
+ */
+export function commandCurrent(state, request, now, expiresAt) {
+  return sameCommandTarget(state, request) && now.valid && now.serverTime < expiresAt;
 }
 
 /* Room commands through the shared validated command engine: one control at a time, fresh mapped deadlines, never queued while reconnecting. */
@@ -159,9 +165,9 @@ export function mount(host, deps) {
         throw new Error(result.message);
       }
       deps.diagnostics.record('command-ok', { action: command.action });
-      if (command.action === 'media.volume.set')
-        deps.savePlayerPreferences({ volume: command.args.percent, muted: false });
-      if (['media.mute', 'media.unmute'].includes(command.action))
+      // Slider input already saved the level. A late volume acknowledgement
+      // must not overwrite a subsequent Mute or a newer slider value.
+      if (['media.mute', 'media.unmute'].includes(command.action) && store.player.volumeWanted === undefined)
         deps.savePlayerPreferences({ muted: command.action === 'media.mute' });
       if (command.action === 'media.reporting.set') {
         const change = {};

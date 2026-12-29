@@ -342,7 +342,6 @@ function mount({
       });
       header.append(closeBtn);
     } else {
-      while (header.nextSibling) header.nextSibling.remove();
       const userName = header.querySelector('.telemetry-user-name');
       if (userName) userName.textContent = person.name;
       const roleTag = header.querySelector('.telemetry-role-tag');
@@ -352,7 +351,11 @@ function mount({
       }
     }
 
-    if (person.runningPlayback) node('div', card, 'Running playback', 'hint');
+    // A sync update can arrive between pointerdown and pointerup. Refresh
+    // just the readings, leaving unchanged actions connected throughout.
+    const readings = header.nextElementSibling || node('div', card);
+    readings.replaceChildren();
+    if (person.runningPlayback) node('div', readings, 'Running playback', 'hint');
     const sync =
       person.syncQuality && typeof person.syncQuality === 'object'
         ? person.syncQuality
@@ -371,7 +374,7 @@ function mount({
         ? 'checking'
         : primarySession.status || (sync.status === 'disconnected' || !person.present ? 'offline' : 'unknown');
 
-    const statusRow = node('div', card, undefined, 'telemetry-status-row');
+    const statusRow = node('div', readings, undefined, 'telemetry-status-row');
     const statusPill = node('span', statusRow, 'Device · ' + status, 'telemetry-status-pill');
     statusPill.dataset.status = status;
 
@@ -388,7 +391,7 @@ function mount({
     // Health: the device with the issue first, otherwise the first device that reported.
     const healthSession = (sync.issue ? issueSession(sync) : sessions.find(s => s.health)) || {};
     if (sync.issue && !waiting) {
-      const issueLine = node('div', card, undefined, 'telemetry-issue');
+      const issueLine = node('div', readings, undefined, 'telemetry-issue');
       issueLine.dataset.issue = sync.issue === 'error' ? 'error' : 'warning';
       const issueIcon = uburoomIcons.icon(document, 'alert-triangle');
       issueIcon.setAttribute('aria-hidden', 'true');
@@ -396,13 +399,13 @@ function mount({
       node('span', issueLine, issueText(sync));
     }
     if (healthSession.health) {
-      const list = node('dl', card, undefined, 'telemetry-health');
+      const list = node('dl', readings, undefined, 'telemetry-health');
       for (const [label, value] of healthRows(healthSession.health)) {
         node('dt', list, label);
         node('dd', list, value);
       }
     }
-    const detailsBox = node('div', card, undefined, 'telemetry-details-box');
+    const detailsBox = node('div', readings, undefined, 'telemetry-details-box');
     node(
       'p',
       detailsBox,
@@ -426,7 +429,7 @@ function mount({
       );
 
     if (sessions.length > 1) {
-      const sessionList = node('div', card, undefined, 'telemetry-session-list');
+      const sessionList = node('div', readings, undefined, 'telemetry-session-list');
       node('p', sessionList, 'Connected devices (' + sessions.length + '):', 'telemetry-session-title');
       sessions.forEach((s, idx) => {
         const sRow = node('div', sessionList, undefined, 'telemetry-session-row');
@@ -459,8 +462,23 @@ function mount({
       person.id !== self &&
       person.role !== 'creator' &&
       (person.role !== 'host' || canKickHosts);
+    const actionKey = JSON.stringify([
+      roomState?.id,
+      person.id,
+      self,
+      person.pending,
+      person.explicitHost,
+      !!allowed,
+      !!kickable,
+    ]);
+    let actions = card.querySelector('.viewer-info-actions');
+    if (actions && actions.dataset.key !== actionKey) {
+      actions.remove();
+      actions = null;
+    }
     if (allowed || kickable) {
-      const actions = node('div', card, undefined, 'viewer-info-actions');
+      actions ||= node('div', card, undefined, 'viewer-info-actions');
+      actions.dataset.key = actionKey;
       if (allowed) {
         const label = person.pending
           ? 'Remove assignment'
@@ -469,28 +487,30 @@ function mount({
               ? 'Give up host role'
               : 'Remove host'
             : 'Make host';
-        const hostBtn = controls.button(document, {
-          label,
-          icon: person.explicitHost ? 'user' : 'host',
-          responsive: false,
-          disabled: controlsDisabled,
-          action: () => void personAction(person, roomState, inSettings, false, anchorBtn),
-        });
+        const hostBtn =
+          actions.querySelector('#viewer-info-host-action') ||
+          controls.button(document, {
+            label,
+            icon: person.explicitHost ? 'user' : 'host',
+            responsive: false,
+          });
+        hostBtn.disabled = controlsDisabled;
+        hostBtn.onclick = () => void personAction(person, roomState, inSettings, false, anchorBtn);
         hostBtn.id = 'viewer-info-host-action';
         hostBtn.classList.add('viewer-info-action');
-        actions.append(hostBtn);
+        if (!hostBtn.parentNode) actions.append(hostBtn);
       }
       if (kickable) {
-        const kickBtn = node('button', actions, undefined, 'danger-button viewer-info-action viewer-info-kick');
+        const kickBtn =
+          actions.querySelector('#viewer-info-kick-action') ||
+          node('button', actions, undefined, 'danger-button viewer-info-action viewer-info-kick');
         kickBtn.id = 'viewer-info-kick-action';
         kickBtn.type = 'button';
         kickBtn.disabled = controlsDisabled;
         kickBtn.setAttribute('aria-label', 'Kick ' + person.name);
         kickBtn.title = 'Kick ' + person.name;
-        kickBtn.append(uburoomIcons.icon(document, 'karate'), document.createTextNode('Kick'));
-        kickBtn.addEventListener('click', () => {
-          void personAction(person, roomState, inSettings, true, $('room-people-open'));
-        });
+        if (!kickBtn.firstChild) kickBtn.append(uburoomIcons.icon(document, 'karate'), document.createTextNode('Kick'));
+        kickBtn.onclick = () => void personAction(person, roomState, inSettings, true, $('room-people-open'));
       }
     }
 
@@ -528,13 +548,25 @@ function mount({
     }
   }
 
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && telemetryCardElement) {
-      const anchor = activeTelemetryAnchor;
-      closeTelemetryCard();
-      anchor?.focus();
-    }
-  });
+  document.addEventListener(
+    'keydown',
+    event => {
+      if (
+        event.key === 'Escape' &&
+        telemetryCardElement &&
+        event.target.closest?.('dialog[open]') === telemetryCardElement.closest('dialog[open]')
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        const anchor = activeTelemetryAnchor;
+        closeTelemetryCard();
+        anchor?.focus();
+      }
+    },
+    true,
+  );
+  // Firefox can exit fullscreen without delivering an Escape key event.
+  document.addEventListener('fullscreenchange', closeTelemetryCard);
   document.addEventListener('pointerdown', event => {
     if (
       telemetryCardElement &&
@@ -1156,7 +1188,8 @@ function mount({
           const quality = refs.qualityBtn;
           if (quality) {
             queueMicrotask(() => {
-              if (activeTelemetryPersonId === person.id) renderTelemetryCard(person, quality, value, inSettings);
+              if (activeTelemetryPersonId === person.id && activeTelemetryRoster === roster && quality.isConnected)
+                renderTelemetryCard(person, quality, value, inSettings);
             });
           }
         }

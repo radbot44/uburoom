@@ -321,7 +321,13 @@ export function mount(host, deps) {
     });
     lastSpreadDiagnostic = { at: deps.time.wall(), samples: spread.samples };
   }
+  // Local rerenders can start from an already decorated view. Keep the
+  // original track list and URL so that clearing or changing the overlay
+  // restores the room track and never appends a second copy of the file.
+  const roomTracks = new WeakMap();
   function enrichLocalView(view) {
+    const original = roomTracks.get(view.tracks);
+    if (original) view = { ...view, ...original, localSubtitleKey: undefined };
     if (store.stream.localFile?.leaving && view.format !== 'local' && view.mediaUrl) {
       store.stream.localFile.prepared?.dispose?.();
       store.stream.localFile = undefined;
@@ -330,7 +336,11 @@ export function mount(host, deps) {
       store.stream.localFile.prepared?.dispose?.();
       store.stream.localFile = undefined;
     }
-    if (store.stream.localSidecarSubtitle && store.stream.localSidecarSubtitle.mediaVersion !== view.mediaVersion) {
+    if (
+      store.stream.localSidecarSubtitle &&
+      (store.stream.localSidecarSubtitle.mediaVersion !== view.mediaVersion ||
+        store.stream.localSidecarSubtitle.room !== view.id)
+    ) {
       store.stream.localSidecarSubtitle = undefined;
     }
     const sidecar =
@@ -379,15 +389,14 @@ export function mount(host, deps) {
     const mergedSubs = [...sidecarSub, ...embeddedSubs, ...serverSubs];
     const audioRows = localFile ? localFile.probed.audioTracks || [] : view.tracks?.audio || [];
     const activeAudioId = localFile ? localFile.audioId || audioRows[0]?.id : view.tracks?.audioId;
-    const activeSubId = sidecar
-      ? localFile
-        ? (localFile.subtitleId ?? 'local-sidecar')
-        : 'local-sidecar'
-      : localFile?.subtitleId === 'off'
+    const activeSubId =
+      localFile?.subtitleId === 'off'
         ? undefined
         : localFile?.subtitleId && mergedSubs.some(s => s.id === localFile.subtitleId)
           ? localFile.subtitleId
-          : view.tracks?.subtitleId;
+          : sidecar?.selected
+            ? 'local-sidecar'
+            : view.tracks?.subtitleId;
     const activeAudio = audioRows.find(a => a.id === activeAudioId);
     const localSubtitleKey =
       activeSubId === 'local-sidecar' && sidecar
@@ -395,7 +404,7 @@ export function mount(host, deps) {
         : activeSubId && String(activeSubId).startsWith('local-s-') && localFile
           ? `${localFile.key}:${activeSubId}`
           : undefined;
-    return {
+    const enriched = {
       ...view,
       ...(localFile
         ? {
@@ -417,7 +426,7 @@ export function mount(host, deps) {
             },
           }
         : {}),
-      ...(localSubtitleKey ? { subtitleUrl: undefined, localSubtitleKey } : {}),
+      ...(localSubtitleKey || localFile?.subtitleId === 'off' ? { subtitleUrl: undefined, localSubtitleKey } : {}),
       tracks: {
         audio: audioRows,
         subtitles: mergedSubs,
@@ -432,6 +441,8 @@ export function mount(host, deps) {
         subtitleError: localSubtitleKey ? undefined : view.tracks?.subtitleError,
       },
     };
+    roomTracks.set(enriched.tracks, { tracks: view.tracks, subtitleUrl: view.subtitleUrl });
+    return enriched;
   }
   /**
    * When a video loads, this browser may already have it: the file this tab uploaded, or a
