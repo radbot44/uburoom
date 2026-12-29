@@ -4,6 +4,14 @@
 
 ---
 
+### Player shortcuts after clicking Fullscreen, December 29, 2026
+
+**B, isolated Windows browsers.** On `b51b69f`, Chrome and Firefox kept focus on the Fullscreen button after the controls faded. C did nothing and Space exited fullscreen. In Chrome, a simulated Num Lock press revealed the button's focus ring.
+
+With the fix, C showed and hid an SRT cue in both browsers, Space paused the video and F exited fullscreen. Num Lock left the controls hidden in Chrome. Tab and Enter still let keyboard users activate the button and keep focus there. These checks used a local film and disposable profiles.
+
+`node scripts/room-ui-smoke.js` passed in both browsers, including the new click and caption check. `node --test --test-reporter=spec tests/watch-page.test.js tests/watch-transport.test.js tests/subtitle-sync.test.js` passed all 22 tests with no skips. `npm run typecheck`, ESLint and Prettier on the changed JavaScript, and `git diff --check` passed.
+
 ### Membership rechecks during playback, December 29, 2026
 
 **B, isolated Windows browsers.** On `efa37e7`, eight requests for one confirmed account all waited behind a delayed provider. With a synthetic H.264/AC3 file playing at Original quality, holding the guest's membership response for 35 seconds reproduced stale room contact and a heartbeat disconnect while decoding continued.

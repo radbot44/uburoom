@@ -431,12 +431,14 @@ export function mount(host, deps) {
   $('ending-exit').addEventListener('click', () => {
     if (document.fullscreenElement === $('stage')) $('fullscreen').click();
   });
-  $('fullscreen').addEventListener('click', () => {
+  $('fullscreen').addEventListener('click', event => {
     // iPhones allow fullscreen only on the video itself, never on the player around it.
     if (!$('stage').requestFullscreen)
       return !deps.surface.isUbuPlayer() && deps.video.webkitEnterFullscreen
         ? deps.video.webkitEnterFullscreen()
         : deps.fail('This browser cannot go fullscreen.');
+    // A pointer click leaves the button focused, blocking player shortcuts even after the controls fade.
+    if (event.detail > 0 && document.activeElement === event.currentTarget) $('stage').focus({ preventScroll: true });
     (document.fullscreenElement ? document.exitFullscreen() : $('stage').requestFullscreen()).catch(error =>
       deps.fail(error.message),
     );

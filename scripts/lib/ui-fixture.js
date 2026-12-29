@@ -127,6 +127,10 @@ async function startFixtureServer({ localLibrary = false, operator = false, sett
       );
     localFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-fixture-film-'));
     fs.copyFileSync(path.join(root, 'assets/demo/sync-test.mp4'), path.join(localFolder, 'Local Film.mp4'));
+    fs.writeFileSync(
+      path.join(localFolder, 'Local Film.en.srt'),
+      '1\n00:00:00,000 --> 00:00:59,000\nFixture caption\n',
+    );
     config.sources.push({
       id: 'local',
       type: 'folders',

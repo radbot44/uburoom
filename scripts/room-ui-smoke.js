@@ -2092,8 +2092,21 @@ async function queueAcrossProviders(name) {
     );
     await run(add + '.click();true');
     await until(poster('Local Film') + '!==undefined', 'Local file queued');
-    // The first copy becomes the current video in an empty room. A second copy changes the queue label.
     await until(hasText('.library-detail-actions [data-play]', 'Now playing'), 'Local file is current');
+
+    // Use a real pointer click. A scripted click would skip the browser's button focus.
+    await until(enabled('#captions-toggle'), 'Local subtitles available');
+    await run(byId('stage') + '.scrollIntoView({block:"nearest",behavior:"instant"})');
+    await browser.click(page, 'fullscreen');
+    await until('document.fullscreenElement?.id==="stage"', 'Entered fullscreen');
+    await browser.key(page, 'c');
+    await until(hasText('.subtitle-cue', 'Fixture caption'), 'C shows subtitles after clicking Fullscreen');
+    await browser.key(page, 'c');
+    await until(hidden('.subtitle-cue'), 'C hides subtitles in fullscreen');
+    await browser.click(page, 'fullscreen');
+    await until('!document.fullscreenElement', 'Exited fullscreen');
+
+    // A second copy changes the queue label.
     await browser.viewport(page, 320, 568);
     await until(shown('#section-tab-media'), 'Phone Media tab');
     await run(pressId('section-tab-media'));

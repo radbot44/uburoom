@@ -305,6 +305,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
         ArrowRight: ['\uE014', 39],
         End: ['\uE010', 35],
         Home: ['\uE011', 36],
+        c: ['c', 67, 'KeyC'],
         p: ['p', 80, 'KeyP'],
       };
       if (!keys[value]) throw new Error('Unsupported fixture key');
