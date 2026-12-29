@@ -48,6 +48,7 @@ desktop.ini
 # Personal installation/development notes live outside the public source tree.
 /private/
 /personal/
+/static-variants/
 /local-notes/
 /reference/
 *.update-pending

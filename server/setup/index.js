@@ -436,19 +436,13 @@ async function startSetup({
         return res.end();
       }
       if (Object.hasOwn(PAGES, route))
-        return files.send(
-          req,
-          res,
-          await files.readAsset(path.join(WEB, PAGES[route])),
-          'text/html; charset=utf-8',
-          route,
-        );
+        return files.send(req, res, null, 'text/html; charset=utf-8', { file: path.join(WEB, PAGES[route]) });
       if (route === '/theme.js') {
         const theme = files.routes().find(entry => entry.name === 'theme script');
         return theme.handle({ req, res, route });
       }
       const asset = await files.lookup(route);
-      if (asset) return files.send(req, res, await files.readAsset(asset.file), asset.type, route);
+      if (asset) return files.send(req, res, null, asset.type, { file: asset.file });
     }
     if (!route.startsWith('/setup/api/')) return json(res, 404, { error: 'Not found' });
     if (req.method === 'POST' && req.headers.origin !== requestOrigin) return json(res, 403, { error: 'Not allowed' });

@@ -4,7 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const https = require('node:https');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { createApp } = require('../server/app');
+const { createAssetStore } = require('../server/http/asset-store');
+const { hash } = require('../server/core');
 
 const root = path.join(__dirname, '..');
 const cert = fs.readFileSync(path.join(root, 'certs/server-cert.pem'));
@@ -34,9 +37,10 @@ async function startApp(t, extra = {}) {
         res => {
           const chunks = [];
           res.on('data', chunk => chunks.push(chunk));
-          res.on('end', () =>
-            resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString() }),
-          );
+          res.on('end', () => {
+            const bytes = Buffer.concat(chunks);
+            resolve({ status: res.statusCode, headers: res.headers, bytes, text: bytes.toString() });
+          });
         },
       );
       req.on('error', reject);
@@ -86,6 +90,52 @@ test('the offline shell carries no one’s data, and watch pages name the build'
   const page = await request('GET', '/', { headers: auth });
   assert.equal(page.headers['uburoom-build'], cache);
   assert.match(page.headers['content-security-policy'], /manifest-src 'self'/);
+});
+
+test('static encodings agree on validators and obey HEAD, revalidation and the public allowlist', async t => {
+  const { request } = await startApp(t);
+  const route = '/ubuplayer-worker.js';
+  const get = (encoding, method = 'GET', headers) =>
+    request(method, route, { headers: { 'Accept-Encoding': encoding, ...headers } });
+  const plain = await get('identity');
+  const { etag } = plain.headers;
+  assert.ok(etag);
+  const conditional = await get('br', 'GET', { 'If-None-Match': '"old", ' + etag.slice(2) });
+  assert.equal(conditional.status, 304);
+  assert.equal(conditional.headers.vary, 'Accept-Encoding');
+  assert.equal(conditional.bytes.length, 0);
+  const [br, gzip, head] = await Promise.all([get('gzip, br'), get('br;q=0, gzip'), get('br', 'HEAD')]);
+  assert.equal(br.headers['content-encoding'], 'br');
+  assert.equal(gzip.headers['content-encoding'], 'gzip');
+  assert.deepEqual(zlib.brotliDecompressSync(br.bytes), plain.bytes);
+  assert.deepEqual(zlib.gunzipSync(gzip.bytes), plain.bytes);
+  for (const response of [br, gzip, head]) assert.equal(response.headers.etag, etag);
+  assert.equal(Number(head.headers['content-length']), br.bytes.length);
+  assert.equal(head.bytes.length, 0);
+  for (const url of ['/static-variants/index.json', '/shared/sync/server-clock.mjs', '/vendor/subtitles/unknown.js'])
+    assert.equal((await request('GET', url)).status, 404, url);
+});
+
+test('concurrent installers share encodes and a damaged packaged variant is rebuilt from the source', async t => {
+  const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'uburoom-assets-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const raw = Buffer.from('repeatable asset data'.repeat(200));
+  const id = hash(raw);
+  const packaged = zlib.gzipSync(raw, { level: 1 });
+  const name = path.join(directory, id + '.gzip');
+  fs.writeFileSync(name, packaged);
+  fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({ [id]: { gzip: hash(packaged) } }));
+  const store = createAssetStore({ directory });
+  assert.deepEqual(await store.encoded(id, 'gzip', raw), packaged);
+  store.close();
+  fs.writeFileSync(name, 'incomplete');
+  const fresh = createAssetStore({ directory, budget: 1 });
+  const load = () => fresh.encoded(id, 'gzip', raw);
+  const [a, b] = await Promise.all([load(), load()]);
+  assert.equal(a, b);
+  assert.deepEqual(zlib.gunzipSync(a), raw);
+  assert.notEqual(await load(), a, 'the oversized result was not retained');
+  fresh.close();
 });
 
 test('a named server names its installed app', async t => {

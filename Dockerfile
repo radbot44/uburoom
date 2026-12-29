@@ -40,6 +40,7 @@ COPY --chown=node:node scripts/doctor.js ./scripts/doctor.js
 COPY --chown=node:node scripts/update-state.js ./scripts/update-state.js
 COPY --chown=node:node scripts/backup-saved.js ./scripts/backup-saved.js
 COPY --chown=node:node config.example.yaml LICENSE ./
+RUN node server/http/prepare-static.js
 
 # Release builds supply the exact commit of the archived application sources.
 ARG UBUROOM_REVISION=""

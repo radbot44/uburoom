@@ -1,8 +1,7 @@
 'use strict';
-const fs = require('node:fs');
-const fsp = fs.promises;
+const fsp = require('node:fs/promises');
 const path = require('node:path');
-const zlib = require('node:zlib');
+const { createAssetStore, compressible } = require('./asset-store');
 const { hash } = require('../core');
 const { isPolicyPage, policyPage } = require('./policy-pages');
 const { spriteMarkup } = require('../../shared/icons-data.mjs');
@@ -66,6 +65,9 @@ const SUBTITLE_VENDOR_FILES = [
 const SUBTITLE_VENDOR = new RegExp(
   '^/vendor/subtitles/(' + SUBTITLE_VENDOR_FILES.map(name => name.replace(/[.]/g, '\\.')).join('|') + ')$',
 );
+function subtitleAsset(name) {
+  return { file: path.join(WEB, 'vendor/subtitles', name), type: TYPES[path.extname(name)] };
+}
 const WASM_WORKER_SCRIPT = /^(?:\/ubuplayer-worker\.js|\/vendor\/libav\/[^/]+\.mjs)$/;
 const IMMUTABLE_LIBAV_ASSET = /^\/vendor\/libav\/libav-\d+(?:\.\d+)+-[^/]+\.(?:mjs|wasm)$/;
 
@@ -76,87 +78,80 @@ function etagMatches(clientEtag, serverEtag) {
   return clientEtag.split(',').some(tag => tag.trim().replace(/^W\//, '') === target);
 }
 
-/**
- * Static files: cached, compressed and tagged. Any file under `web/` whose type is allowed is served at its
- * path, so adding a file needs no server change; `shared/` is served at `/shared/`.
- * @param {{config: any}} services
- */
-function createStaticFiles({ config }) {
-  const assetCache = new Map();
-  const staticCache = new Map();
-  const ubuplayerEnabled = () => config?.ubuplayer !== false && config?.transcoding?.ubuplayer !== false;
-  let themeScript;
-  async function readAsset(file, encoding) {
-    const key = file + (encoding ? ':' + encoding : '');
-    const hit = assetCache.get(key);
-    if (hit !== undefined) return hit;
-    const data = await fsp.readFile(file, encoding);
-    if (assetCache.size < 128) assetCache.set(key, data);
-    return data;
-  }
-  function send(req, res, content, type, key, { cacheControl = 'public, no-cache' } = {}) {
-    const cacheKey = key || content;
-    let entry = staticCache.get(cacheKey);
-    if (!entry) {
-      const raw = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
-      const etag = 'W/"' + hash(raw).slice(0, 16) + '"';
-      const compressible = /^(text\/|image\/svg\+xml|application\/(javascript|wasm))/.test(type) && raw.length >= 256;
-      entry = {
-        raw,
-        etag,
-        gzip: compressible ? zlib.gzipSync(raw, { level: 6 }) : null,
-        brotli: compressible
-          ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 } })
-          : null,
-      };
-      if (staticCache.size < 128) staticCache.set(cacheKey, entry);
+// Use exact, canonical names from the build for both the HTTP allowlist and
+// the offline manifest. Nonserved inputs such as watch.html still pin a build.
+async function listSources() {
+  const sources = new Map();
+  for (const [root, prefix, denied] of [
+    [WEB, '/', DENIED.web],
+    [SHARED, '/shared/', DENIED.shared],
+  ]) {
+    for (const item of await fsp.readdir(root, { recursive: true, withFileTypes: true })) {
+      if (!item.isFile()) continue;
+      const file = path.join(item.parentPath, item.name);
+      const rel = path.relative(root, file).split(path.sep).join('/');
+      sources.set(prefix + rel, { file, type: denied(rel) ? undefined : TYPES[path.extname(rel)] });
     }
-    if (cacheControl !== 'no-store' && etagMatches(req.headers['if-none-match'], entry.etag)) {
-      res.writeHead(304, { ETag: entry.etag, 'Cache-Control': cacheControl, Vary: 'Accept-Encoding' });
+  }
+  return sources;
+}
+
+function acceptedEncoding(header) {
+  let br = 0,
+    gzip = 0;
+  for (const part of header.split(',')) {
+    const match = /^\s*(br|gzip)\s*(?:;\s*q\s*=\s*(0(?:\.\d*)?|1(?:\.0*)?))?\s*$/i.exec(part);
+    if (!match) continue;
+    const q = Number(match[2] ?? 1);
+    if (match[1].toLowerCase() === 'br') br = q;
+    else gzip = q;
+  }
+  return br && br >= gzip ? 'br' : gzip ? 'gzip' : undefined;
+}
+
+function createStaticFiles({ config }) {
+  const store = createAssetStore();
+  const ubuplayerEnabled = () => config?.ubuplayer !== false && config?.transcoding?.ubuplayer !== false;
+  let themeScript, sources;
+  function catalog() {
+    return (sources ??= listSources().catch(error => {
+      sources = undefined;
+      throw error;
+    }));
+  }
+  async function readAsset(file, encoding) {
+    const data = await store.read(file);
+    return encoding ? data.toString(encoding) : data;
+  }
+  async function send(req, res, content, type, { cacheControl = 'public, no-cache', file } = {}) {
+    // Generated content is local to this server. A file's validator survives
+    // eviction, so a matching conditional request needs no body or encoding.
+    const id = file ? await store.digest(file) : hash(content);
+    const etag = 'W/"' + id.slice(0, 16) + '"';
+    const common = { ETag: etag, 'Cache-Control': cacheControl, Vary: 'Accept-Encoding' };
+    if (cacheControl !== 'no-store' && etagMatches(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, common);
       return res.end();
     }
-    const accept = req.headers['accept-encoding'] || '';
-    let body = entry.raw,
-      encoding;
-    if (entry.brotli && /\bbr\b/.test(accept)) {
-      body = entry.brotli;
-      encoding = 'br';
-    } else if (entry.gzip && /\bgzip\b/.test(accept)) {
-      body = entry.gzip;
-      encoding = 'gzip';
-    }
-    const headers = {
-      'Content-Type': type,
-      'Content-Length': body.length,
-      ETag: entry.etag,
-      'Cache-Control': cacheControl,
-      Vary: 'Accept-Encoding',
-    };
+    const raw = file ? await store.read(file) : Buffer.isBuffer(content) ? content : Buffer.from(content);
+    const encoding =
+      cacheControl !== 'no-store' && compressible(type, raw.length)
+        ? acceptedEncoding(req.headers['accept-encoding'] || '')
+        : undefined;
+    const body = encoding ? await store.encoded(id, encoding, raw) : raw;
+    const headers = { ...common, 'Content-Type': type, 'Content-Length': body.length };
     if (encoding) headers['Content-Encoding'] = encoding;
     res.writeHead(200, headers);
-    if (req.method === 'HEAD') return res.end();
-    return res.end(body);
+    return res.end(req.method === 'HEAD' ? undefined : body);
   }
-  /** The file a path names inside a served directory, or undefined. */
-  async function inside(root, rel, denied) {
-    if (!rel || rel.includes('\\') || rel.includes('\0') || rel.split('/').some(part => !part || part === '..')) return;
-    const type = TYPES[path.extname(rel)];
-    if (!type || denied(rel)) return;
-    const file = path.join(root, rel);
-    try {
-      if ((await fsp.stat(file)).isFile()) return { file, type };
-    } catch {
-      /* Not a file. */
-    }
-  }
-  /** The file served at a route, or undefined. Documents with routes of their own are not files. */
   async function lookup(route) {
     if (Object.hasOwn(ALIASES, route)) {
       const file = ALIASES[route];
       return { file, type: TYPES[path.extname(file)] || ALIAS_TYPES[path.extname(file)] };
     }
-    if (route.startsWith('/shared/')) return inside(SHARED, route.slice('/shared/'.length), DENIED.shared);
-    return inside(WEB, route.slice(1), DENIED.web);
+    if (!TYPES[path.extname(route)]) return;
+    const asset = (await catalog()).get(route);
+    return asset?.type ? asset : undefined;
   }
   /** Whether a route is a static file or document, which request throttling leaves alone. */
   const isStatic = ({ route, asset }) =>
@@ -173,7 +168,7 @@ function createStaticFiles({ config }) {
         methods: ['GET', 'HEAD'],
         path: isPolicyPage,
         async handle({ req, res, route }) {
-          send(req, res, await policyPage(route, config, readAsset), 'text/html; charset=utf-8', route);
+          return send(req, res, await policyPage(route, config, readAsset), 'text/html; charset=utf-8');
         },
       },
       {
@@ -181,18 +176,14 @@ function createStaticFiles({ config }) {
         methods: ['GET', 'HEAD'],
         path: SUBTITLE_VENDOR,
         async handle({ req, res, route }, match) {
-          const name = match[1],
-            type = name.endsWith('.wasm')
-              ? 'application/wasm'
-              : name.endsWith('.woff2')
-                ? 'font/woff2'
-                : 'text/javascript; charset=utf-8';
+          const name = match[1];
+          const { file, type } = subtitleAsset(name);
           if (name.endsWith('.js'))
             res.setHeader(
               'Content-Security-Policy',
               "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self' blob:",
             );
-          send(req, res, await readAsset(path.join(WEB, 'vendor/subtitles', name)), type, route);
+          return send(req, res, null, type, { file });
         },
       },
       {
@@ -202,7 +193,7 @@ function createStaticFiles({ config }) {
         async handle({ req, res, route, json }) {
           // The demo pages exist only on isolated demo servers.
           if (!config.demo && route !== '/auth/error') return json(res, 404, { error: 'Not found' });
-          send(req, res, await readAsset(path.join(WEB, DOCUMENTS[route])), 'text/html; charset=utf-8', route);
+          return send(req, res, null, 'text/html; charset=utf-8', { file: path.join(WEB, DOCUMENTS[route]) });
         },
       },
       {
@@ -224,7 +215,7 @@ function createStaticFiles({ config }) {
               '<svg id="icon-sprite" hidden aria-hidden="true" width="0" height="0"></svg>',
               spriteMarkup(),
             );
-          send(req, res, content, type + '; charset=utf-8', route);
+          return send(req, res, content, type + '; charset=utf-8');
         },
       },
       {
@@ -243,7 +234,7 @@ function createStaticFiles({ config }) {
             const sources = { '/assets/branding/uburoom-wordmark-brand.svg': wordmark, '/favicon.svg': favicon };
             themeScript = 'window.uburoomBrandAssets=' + JSON.stringify(sources) + ';\n' + script;
           }
-          send(req, res, themeScript, 'text/javascript; charset=utf-8', route);
+          return send(req, res, themeScript, 'text/javascript; charset=utf-8');
         },
       },
       {
@@ -260,11 +251,20 @@ function createStaticFiles({ config }) {
           const cacheControl = IMMUTABLE_LIBAV_ASSET.test(route)
             ? 'public, max-age=31536000, immutable'
             : 'public, no-cache';
-          send(req, res, await readAsset(asset.file), asset.type, route, { cacheControl });
+          return send(req, res, null, asset.type, { file: asset.file, cacheControl });
         },
       },
     ];
   }
-  return { readAsset, send, lookup, isStatic, routes, close: () => assetCache.clear() };
+  return { readAsset, send, lookup, isStatic, routes, catalog, digest: store.digest, close: store.close };
 }
-module.exports = { createStaticFiles, DOCUMENTS, SUBTITLE_VENDOR, SUBTITLE_VENDOR_FILES, WEB, SHARED };
+module.exports = {
+  createStaticFiles,
+  ALIASES,
+  subtitleAsset,
+  DOCUMENTS,
+  SUBTITLE_VENDOR,
+  SUBTITLE_VENDOR_FILES,
+  WEB,
+  SHARED,
+};

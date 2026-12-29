@@ -51,12 +51,11 @@ function setupHandoff({ handoff, config, registry, localAccounts, accountRoutes,
         path: '/auth/setup',
         async handle({ req, res }) {
           res.setHeader('Referrer-Policy', 'no-referrer');
-          files.send(
+          return files.send(
             req,
             res,
             await files.readAsset(path.join(WEB, 'setup/handoff.html')),
             'text/html; charset=utf-8',
-            '/auth/setup',
             { cacheControl: 'no-store' },
           );
         },

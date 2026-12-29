@@ -143,12 +143,11 @@ function createLanHandoff({ config, sessions, signIn, accountRoutes, setOwnerNam
       path: '/auth/lan',
       async handle({ req, res }) {
         res.setHeader('Referrer-Policy', 'no-referrer');
-        files.send(
+        return files.send(
           req,
           res,
           await files.readAsset(path.join(WEB, 'lan-handoff.html')),
           'text/html; charset=utf-8',
-          '/auth/lan',
           { cacheControl: 'no-store' },
         );
       },

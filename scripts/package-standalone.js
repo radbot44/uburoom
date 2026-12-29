@@ -902,6 +902,7 @@ async function packageStandalone({
 
     // Verify UbuPlayer libav hashes, subtitle WASM, Discord SDK, and hls.js
     verifyVendorAssets(appDir);
+    execFileSync(process.execPath, ['server/http/prepare-static.js'], { cwd: appDir, stdio: 'inherit' });
 
     // Build (or copy pre-built/pre-signed) native Windows system-tray launcher alongside start-uburoom.bat and doctor.bat
     const trayExeDest = path.join(portableRoot, 'uburoom-tray.exe');

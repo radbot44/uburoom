@@ -1,9 +1,8 @@
 'use strict';
-const fsp = require('node:fs').promises;
 const path = require('node:path');
 const { hash } = require('../core');
 const { readBuildIdentity } = require('../build-identity');
-const { WEB, SHARED, SUBTITLE_VENDOR_FILES } = require('./static');
+const { WEB, SUBTITLE_VENDOR_FILES } = require('./static');
 
 /**
  * The installable app: its manifest, and the service worker that keeps the app shell and player files for
@@ -55,22 +54,8 @@ const manifestBody = config => {
   });
 };
 
-/** Every file under `root`, as paths relative to it with forward slashes. */
-async function walk(root, dir = root) {
-  const out = [];
-  for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...(await walk(root, full)));
-    else if (entry.isFile()) out.push(path.relative(root, full).split(path.sep).join('/'));
-  }
-  return out;
-}
-
-/**
- * @param {{config: {serverName?: string, publicUrl?: string}, files: {lookup: (route: string) => Promise<{file: string}|undefined>,
- *   readAsset: (file: string, encoding?: BufferEncoding) => Promise<any>, send: Function},
- *   build?: {version: string, commit?: string}}} services
- */
+/** @param {{config: {serverName?: string, publicUrl?: string}, files: ReturnType<typeof import('./static').createStaticFiles>,
+ * build?: {version: string, commit?: string}}} services */
 function createAppShell({ config, files, build = readBuildIdentity() }) {
   // Read once: the name, like every setting, applies after a restart.
   const MANIFEST_BODY = manifestBody(config);
@@ -82,19 +67,19 @@ function createAppShell({ config, files, build = readBuildIdentity() }) {
    */
   function manifest() {
     precache ??= (async () => {
-      const sources = [
-        ...(await walk(WEB))
-          .filter(rel => !NOT_SHELL.test(rel))
-          .map(rel => ({ route: '/' + rel, file: path.join(WEB, rel) })),
-        ...(await walk(SHARED)).map(rel => ({ route: '/shared/' + rel, file: path.join(SHARED, rel) })),
-      ].sort((a, b) => (a.route < b.route ? -1 : 1));
-      // Sources served under another route (theme.js, the subtitle vendor files, watch.html) count too.
-      const parts = [Buffer.from(build.version + '\n' + (build.commit || '') + '\n' + MANIFEST_BODY)];
-      for (const { route, file } of sources) parts.push(Buffer.from('\n' + route + '\n'), await fsp.readFile(file));
+      const sources = await files.catalog();
+      // Pin names and content digests, including non-routable sources such as
+      // the watch template. Share the exact same bytes with the HTTP server.
+      const parts = [build.version, build.commit || '', MANIFEST_BODY];
       const served = [];
-      for (const { route } of sources) if (await files.lookup(route)) served.push(route);
+      for (const route of [...sources.keys()].sort()) {
+        if (NOT_SHELL.test(route.slice(1))) continue;
+        const { file, type } = sources.get(route);
+        parts.push(route, await files.digest(file));
+        if (type) served.push(route);
+      }
       for (const name of SUBTITLE_VENDOR_FILES) served.push('/vendor/subtitles/' + name);
-      const digest = hash(Buffer.concat(parts)).slice(0, 16);
+      const digest = hash(JSON.stringify(parts)).slice(0, 16);
       return { cache: 'uburoom-' + build.version + '-' + digest, files: [...FIXED, ...served] };
     })().catch(error => {
       precache = undefined;
@@ -116,16 +101,14 @@ function createAppShell({ config, files, build = readBuildIdentity() }) {
         name: 'app manifest',
         methods: ['GET', 'HEAD'],
         path: MANIFEST,
-        handle: ({ req, res, route }) =>
-          files.send(req, res, MANIFEST_BODY, 'application/manifest+json; charset=utf-8', route),
+        handle: ({ req, res }) => files.send(req, res, MANIFEST_BODY, 'application/manifest+json; charset=utf-8'),
       },
       {
         name: 'service worker',
         methods: ['GET', 'HEAD'],
         path: WORKER,
-        async handle({ req, res, route }) {
-          const pinned = await manifest();
-          files.send(req, res, await workerScript(), 'text/javascript; charset=utf-8', route + ':' + pinned.cache);
+        async handle({ req, res }) {
+          return files.send(req, res, await workerScript(), 'text/javascript; charset=utf-8');
         },
       },
     ];
