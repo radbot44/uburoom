@@ -352,6 +352,7 @@ function mount({
       }
     }
 
+    if (person.runningPlayback) node('div', card, 'Running playback', 'hint');
     const sync =
       person.syncQuality && typeof person.syncQuality === 'object'
         ? person.syncQuality
@@ -876,6 +877,11 @@ function mount({
         const nameCell = node('span', row, undefined, 'room-roster-name-cell');
         const username = node('span', nameCell, '', 'room-roster-name');
         const roleSmall = inSettings ? node('small', nameCell, '', 'hint') : null;
+        const leader = node('span', nameCell, undefined, 'room-running-playback');
+        leader.title = 'Running playback';
+        leader.setAttribute('role', 'img');
+        leader.setAttribute('aria-label', leader.title);
+        leader.append(uburoomIcons.icon(document, 'play'));
         return {
           el: row,
           refs: {
@@ -888,6 +894,7 @@ function mount({
             nameCell,
             username,
             roleSmall,
+            leader,
             checkBadge: null,
             checkStatus: null,
             qualityBtn: null,
@@ -994,6 +1001,7 @@ function mount({
           guest: person.guest,
           self: !inSettings && person.id === self,
         });
+        refs.leader.hidden = !person.runningPlayback;
         if (refs.roleSmall) {
           const smallText = roleName + (!person.present && !person.pending ? ' · Away' : '');
           if (refs.roleSmall.textContent !== smallText) refs.roleSmall.textContent = smallText;
@@ -1193,6 +1201,7 @@ function mount({
               : 'viewer',
         explicitHost: value.hosts.some(host => host.id === person.id),
         present,
+        runningPlayback: live?.runningPlayback,
         syncQuality: live?.syncQuality ?? viewer?.syncQuality,
       });
     }

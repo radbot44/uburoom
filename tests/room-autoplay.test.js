@@ -227,6 +227,73 @@ test('subtitle preparation follows the adopted viewer stream and loses access on
   assert.equal(await grant(), false, 'a later stream cannot keep this request alive');
 });
 
+async function viewerContinues(f) {
+  const { watch, room, guest, creator, store, id } = f;
+  watch.roomState.apply(
+    room,
+    await store.edit(id, creator.userId, store.get(id).revision, {
+      action: 'permissions',
+      role: 'viewer',
+      permissions: { continueWithoutHost: true, playPause: true },
+    }),
+  );
+  watch.join(room, guest, guest.watchViewerId, { alive: async () => true, quality: 'direct' });
+  await watch.prepareViewer(room, guest, guest.watchViewerId);
+  await watch.leave(room, creator, creator.watchViewerId);
+  await waitFor(() => room.hostId === guest.userId && !room.state.paused);
+  f.useController(guest);
+}
+
+test('an automatic host handoff preserves roles and does not credit manual Play or Pause', async t => {
+  const f = await fixture(t);
+  const journal = f.watch.journal(f.room);
+  const before = journal.head;
+  await viewerContinues(f);
+  const events = journal.since(before);
+  assert.deepEqual(
+    events
+      .filter(e => ['playback.pause', 'playback.play'].includes(e.kind))
+      .map(e => [e.kind, e.data.reason, e.actor?.id]),
+    [
+      ['playback.pause', 'handoff', undefined],
+      ['playback.play', 'handoff', undefined],
+    ],
+  );
+  assert.equal(events.find(e => e.kind === 'people.host')?.actor.id, f.guest.userId);
+  const leaders = () =>
+    f.watch.roomState
+      .participants(f.id)
+      .filter(person => person.runningPlayback)
+      .map(person => [person.id, person.role]);
+  assert.deepEqual(leaders(), [[f.guest.userId, 'viewer']]);
+  f.watch.join(f.room, f.creator, f.creator.watchViewerId, { alive: async () => true, quality: 'direct' });
+  assert.deepEqual(leaders(), [[f.creator.userId, 'creator']]);
+  const manual = journal.head;
+  assert.equal((await f.command('media.pause', undefined, f.creator)).status, 'applied');
+  assert.equal(journal.since(manual).find(e => e.kind === 'playback.pause')?.actor?.id, f.creator.userId);
+});
+
+test('a host returning in the final second preserves the continuing viewer’s verified ending', async t => {
+  for (const enabled of [true, false]) {
+    const f = await fixture(t);
+    const { room, watch, creator } = f;
+    watch.autoplayDelayMs = 10000;
+    if (!enabled) assert.equal((await f.command('media.autoplay.set', { enabled })).status, 'applied');
+    await viewerContinues(f);
+    for (const position of [96, 97, 98, 99]) await f.observe(position);
+    const oldEpoch = room.epoch;
+    watch.join(room, creator, creator.watchViewerId, { alive: async () => true, quality: 'direct' });
+    assert.equal(room.hostId, creator.userId);
+    assert.notEqual(room.epoch, oldEpoch);
+    await f.observe(100, 'ended');
+    assert.equal(f.queue.history(f.id).total, 1);
+    assert.equal(f.queue.history(f.id).items[0].outcome, 'completed');
+    assert.equal(f.queue.current(f.id), null);
+    assert.equal(!!room.autoplayCountdown, enabled);
+    assert.equal(f.queue.pending(f.id).length, 2);
+  }
+});
+
 test('verified natural ending broadcasts one countdown, atomically archives completion and consumes one upcoming occurrence', async t => {
   const f = await fixture(t, { fallback: true }),
     before = f.queue.current(f.id),
@@ -736,6 +803,25 @@ test('discard-and-advance preparation failure and revoked video authority preser
     'applied',
   );
   assert.equal(f.queue.current(f.id).id, current.id);
+});
+
+test('Activity attributes only changed Auto-play settings and switching at the end preserves completion', async t => {
+  const f = await fixture(t);
+  const journal = f.watch.journal(f.room);
+  const before = journal.head;
+  const set = (enabled, person = f.creator) => f.command('media.autoplay.set', { enabled }, person);
+  assert.notEqual((await set(false, f.guest)).status, 'applied');
+  for (const enabled of [true, false, false, true]) assert.equal((await set(enabled)).status, 'applied');
+  for (const pos of [96, 97, 98, 99]) await f.observe(pos);
+  assert.equal((await set(false)).status, 'applied');
+  await f.observe(100, 'ended');
+  assert.equal(f.room.autoplayCountdown, undefined);
+  assert.equal(f.queue.history(f.id).items[0].outcome, 'completed');
+  const changes = journal.since(before).filter(entry => entry.kind === 'queue.autoplay');
+  assert.deepEqual(
+    changes.map(entry => [entry.actor.id, entry.data.enabled]),
+    [false, true, false].map(enabled => [f.creator.userId, enabled]),
+  );
 });
 
 test('the journal records committed queue moves and the actor’s revision-bound Undo once', async t => {

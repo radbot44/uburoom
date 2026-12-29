@@ -514,6 +514,7 @@ class WatchRooms {
       name: this.registry.canonical(userId)?.name || 'Room member',
       role: Policy.role(record, userId),
       explicitHost: record.hosts.includes(userId),
+      ...(room?.viewers.get(room.hostViewerId)?.userId === userId ? { runningPlayback: true } : {}),
       present: [...(room?.viewers.values() || [])].some(viewer => viewer.userId === userId),
       // guest: the name is not verified. passGuest: in this room through a pass, so never a host.
       ...(this.registry.isGuest?.(userId) ? { guest: true } : {}),

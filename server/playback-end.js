@@ -20,6 +20,7 @@
 /**
  * @typedef {Object} EndEvidence
  * @property {object} room
+ * @property {string} epoch
  * @property {string} generation
  * @property {number} discontinuity
  * @property {number} sampleAt
@@ -46,6 +47,20 @@ function clearPlaybackEnd(room) {
 }
 
 /**
+ * A returning host takes control without interrupting the other players.
+ * Retain only their own evidence from the immediately preceding epoch. All
+ * lease, discontinuity, progress and time checks still apply to the next sample.
+ * @param {import('./types').Room} room
+ * @param {string} previousEpoch
+ */
+function continuePlaybackEnd(room, previousEpoch) {
+  for (const viewer of room.viewers.values()) {
+    const prior = evidence.get(viewer);
+    if (prior?.room === room && prior.epoch === previousEpoch) prior.epoch = room.epoch;
+  }
+}
+
+/**
  * Consume only observations already accepted by PlaybackTracking. Its credited
  * deltas prove decoded, sequential playback without seeks, gaps or clock jumps.
  * An ended report adds no watch credit and cannot prove an ending by itself.
@@ -58,6 +73,8 @@ function clearPlaybackEnd(room) {
  * @returns {boolean}
  */
 function observePlaybackEnd(room, viewer, data, result, now = Date.now(), atEnd = false) {
+  // A report already in flight before a handoff cannot consume current evidence.
+  if (data.epoch !== room.epoch) return false;
   const previous = evidence.get(viewer);
   evidence.delete(viewer);
   const duration = room.media?.duration;
@@ -70,7 +87,6 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now(), atEnd 
     room.manualPaused ||
     room.initialGate ||
     room.pauseAt ||
-    data.epoch !== room.epoch ||
     data.mediaVersion !== room.mediaVersion ||
     viewer.mediaVersion !== room.mediaVersion ||
     data.streamVersion !== viewer.streamVersion ||
@@ -78,11 +94,12 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now(), atEnd 
   )
     return false;
 
-  const generation = [data.epoch, data.mediaVersion, data.streamVersion, data.observationEpoch, result.playbackId].join(
-    '\0',
-  );
+  const generation = [data.mediaVersion, data.streamVersion, data.observationEpoch, result.playbackId].join('\0');
   const continuous =
-    previous?.room === room && previous.generation === generation && previous.discontinuity === data.discontinuity;
+    previous?.room === room &&
+    previous.epoch === data.epoch &&
+    previous.generation === generation &&
+    previous.discontinuity === data.discontinuity;
   const required = Math.min(REQUIRED_PROGRESS, duration / 2);
   const terminalBuffer = data.bufferedToEnd === true && data.position >= duration - 0.5 && data.position <= duration;
   if (data.state === 'playing' && result.credit.reason === 'credited') {
@@ -91,6 +108,7 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now(), atEnd 
     const adjoining = continuous && Math.abs(previous.position - (data.position - advanced)) < 0.001;
     evidence.set(viewer, {
       room,
+      epoch: data.epoch,
       generation,
       discontinuity: data.discontinuity,
       sampleAt: data.sampleAt,
@@ -152,4 +170,4 @@ function observePlaybackEnd(room, viewer, data, result, now = Date.now(), atEnd 
   return false;
 }
 
-module.exports = { observePlaybackEnd, clearPlaybackEnd };
+module.exports = { observePlaybackEnd, clearPlaybackEnd, continuePlaybackEnd };

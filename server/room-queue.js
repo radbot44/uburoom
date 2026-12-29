@@ -549,7 +549,7 @@ class RoomQueue {
       );
     });
     await this.store.commit();
-    return { autoplay: enabled, revision: room.revision + 1 };
+    return { autoplay: enabled, changed: room.autoplay !== enabled, revision: room.revision + 1 };
   }
 
   async move(roomId, userId, entryId, targetRank, expectedRevision) {

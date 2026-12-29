@@ -1310,6 +1310,15 @@
     gap: var(--space-6);
     min-width: 0;
   }
+  .room-running-playback {
+    flex: none;
+    color: var(--accent-text);
+  }
+  .room-running-playback svg {
+    display: block;
+    width: var(--space-16);
+    height: var(--space-16);
+  }
   .room-check-status {
     display: inline-flex;
     flex: none;

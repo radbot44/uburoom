@@ -82,8 +82,7 @@ export function mount(host, deps) {
           : 'Picture-in-Picture';
     if ($('pip').disabled) $('pip').title = $('pip').ariaLabel;
     else $('pip').removeAttribute('title');
-    const paused =
-      !!store.room.state?.pauseAt || (store.room.state?.state.paused !== false && !store.room.state?.waitingForReady);
+    const paused = uburoomPlayback.playbackPaused(store.room.state);
     $('stage').classList.toggle('paused', store.room.state?.state.paused !== false);
     $('stage').classList.toggle('blocked', store.player.autoplayBlocked);
     deps.glyph('player-play', paused ? 'play' : 'pause');
@@ -267,10 +266,7 @@ export function mount(host, deps) {
   $('player-play').addEventListener('click', () =>
     deps
       .execute({
-        action:
-          store.room.state?.pauseAt || (store.room.state?.state.paused && !store.room.state?.waitingForReady)
-            ? 'media.play'
-            : 'media.pause',
+        action: uburoomPlayback.playbackPaused(store.room.state) ? 'media.play' : 'media.pause',
       })
       .catch(error => deps.fail(error.message)),
   );
@@ -491,10 +487,7 @@ export function mount(host, deps) {
         event.preventDefault();
         deps
           .execute({
-            action:
-              store.room.state.pauseAt || (store.room.state.state.paused && !store.room.state.waitingForReady)
-                ? 'media.play'
-                : 'media.pause',
+            action: uburoomPlayback.playbackPaused(store.room.state) ? 'media.play' : 'media.pause',
           })
           .catch(error => deps.fail(error.message));
         return;

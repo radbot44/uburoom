@@ -35,6 +35,9 @@ module.exports = {
    * @returns {Promise<any>}
    */
   async inRoom(room, step, gone = expired(), cause = undefined) {
+    // A Play can commit on admission or after the provider check. In either
+    // case authorization still runs as the elected viewer.
+    if (cause?.action === 'media.play' && cause.actor?.watchHostResume) cause = { ...cause, reason: 'handoff' };
     let ran = false;
     const result = await this.coordinator.step(
       room,
@@ -205,16 +208,21 @@ module.exports = {
     if (action.startsWith('queue.')) return later(this.queueCommand(room.roomId, command, actor, ticket));
     if (action.startsWith('media.autoplay.')) {
       this.cancelAutoplay(room, action === 'media.autoplay.cancel' ? actor : undefined);
-      clearPlaybackEnd(room);
-      if (action === 'media.autoplay.cancel') room.endedVersion = undefined;
+      // The switch affects what follows this video, not its decoded timeline.
+      if (action === 'media.autoplay.cancel') {
+        clearPlaybackEnd(room);
+        room.endedVersion = undefined;
+      }
       const applied = { status: 'applied', message: 'Autoplay updated.' };
       if (action !== 'media.autoplay.set') return applied;
       return async () => {
-        await this.roomState.queue.setAutoplay(room.roomId, actor.userId, args.enabled);
+        const result = await this.roomState.queue.setAutoplay(room.roomId, actor.userId, args.enabled);
         const next = await this.inRoom(
           room,
           () => {
             this.roomState.apply(room, this.roomState.store.get(room.roomId));
+            if (result.changed)
+              this.record(room, { kind: 'queue.autoplay', actor, data: { enabled: result.autoplay } });
             return args.enabled && !room.media && !!this.nextCandidate(room.roomId);
           },
           false,

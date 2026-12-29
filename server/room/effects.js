@@ -11,7 +11,7 @@
 const { FallbackStream } = require('../fallback-stream');
 const { runOperation, waitFor, createDeadline } = require('../operation');
 const { isProviderOutage } = require('../resilience');
-const { clearPlaybackEnd } = require('../playback-end');
+const { clearPlaybackEnd, continuePlaybackEnd } = require('../playback-end');
 const { RoomAuthority } = require('../../shared/sync');
 const Engine = require('../../shared/engine.mjs');
 
@@ -326,6 +326,8 @@ module.exports = {
       }
       case 'cancel-autoplay':
         return this.cancelAutoplay(room);
+      case 'continuous-handoff':
+        return continuePlaybackEnd(room, effect.previousEpoch);
       case 'clear-playback-end':
         return clearPlaybackEnd(room);
       case 'save':
@@ -419,7 +421,7 @@ module.exports = {
     room.passedOverHosts = undefined;
     if (replay && room.playPauseGeneration === playPauseGeneration)
       await this.hub.dispatch(
-        { ...viewer.actor, watchViewerId: viewerId },
+        { ...viewer.actor, watchViewerId: viewerId, watchHostResume: true },
         { roomId: room.roomId, action: 'media.play' },
         { room, epoch, mediaVersion },
       );

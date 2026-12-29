@@ -4,6 +4,14 @@
 
 ---
 
+### Seven shared-room regressions, December 28, 2026
+
+**B, isolated Windows browsers.** On the working tree based on `19f5763`, a Chrome host rejoined a Firefox viewer with 0.83 to 1.21 seconds remaining in an 81-second local film. Reproducing the freeze exposed two causes. The host change discarded the continuing viewer’s progress, and a Firefox playing sample could run beyond the buffered endpoint before the final ended sample. With both fixes, three runs stopped on the correct ending screen with Auto-play off. A fourth counted down and started the next film with Auto-play on.
+
+Chrome and Firefox retained keyboard focus after competing queue promotions and through Play next and Undo. A two-browser handoff showed the new playback leader and an automatic restart in Activity. A separate touch participant’s Auto-play changes appeared under that participant’s name. During a film change the queue withheld the obsolete Next row and offered the same Pause action as the player while waiting. Emulated Chrome touch tests retained the queue position after two fullscreen exits at 390 × 844 and two rotations from 740 × 360 to 360 × 740 and back. Physical phone behavior, including any accidental switch activation, remains unverified.
+
+`npm run check` passed 1,075 tests. `npm run smoke` passed the room and Plex library suites in both browsers. This is local verification with synthetic media. Live integration and human acceptance remain open.
+
 ### Shared-room follow-ups and 15 fresh browser sessions, December 28, 2026
 
 **B, isolated Windows browsers.** On the working tree based on `2923821`, five groups of three guests shared rooms with a host. Tests covered pointer races, readiness during a poll, loss of contact, mystery reveals, keyboard navigation and queue history. A two-client replay verified that removing a hovered entry could put Play now at the same pixel. The click was refused, the warning stayed visible and the film kept playing. A phone-sized countdown showed one Browse media action. A suggestion matching a hidden title cleared at its reveal while another stayed. Firefox and Chrome both recorded queue edits and reversals.

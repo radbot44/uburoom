@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { PlaybackTracking } = require('../server/playback-tracking');
 const { Accounts, credentialVault } = require('../server/accounts');
-const { observePlaybackEnd, clearPlaybackEnd } = require('../server/playback-end');
+const { observePlaybackEnd, clearPlaybackEnd, continuePlaybackEnd } = require('../server/playback-end');
 const { nativeEndPosition } = require('../web/playback-policy');
 
 function fixture() {
@@ -59,6 +59,22 @@ function fixture() {
   };
   return { tracking, registry, room, viewer, send, tail };
 }
+
+test('a continuous handoff rejects delayed old reports and still requires the same decoded timeline', () => {
+  for (const discontinuity of [0, 1]) {
+    const f = fixture();
+    try {
+      f.tail();
+      const epoch = f.room.epoch;
+      f.room.epoch = randomUUID();
+      continuePlaybackEnd(f.room, epoch);
+      assert.equal(f.send(100, 'ended', { epoch }, 10), false);
+      assert.equal(f.send(100, 'ended', { discontinuity }), discontinuity === 0);
+    } finally {
+      f.registry.close();
+    }
+  }
+});
 
 test('natural ending requires recent sequential decoded playback; clamped room clock does not veto valid intent', () => {
   const f = fixture();
@@ -130,6 +146,24 @@ test('native EOF overshoot is corrected only with matching buffer evidence and s
     assert.equal(f.send(end, 'ended'), false, 'a corrected position alone cannot complete a video');
     f.tail();
     assert.equal(f.send(end, 'ended'), true);
+  } finally {
+    f.registry.close();
+  }
+});
+
+test('the last playing sample and ended share the buffered endpoint across a Firefox handoff', () => {
+  const f = fixture();
+  try {
+    f.tail();
+    const epoch = f.room.epoch;
+    f.room.epoch = randomUUID();
+    continuePlaybackEnd(f.room, epoch);
+    const last = nativeEndPosition(100.117, 100, 100, 100, false);
+    assert.equal(last, 100);
+    assert.equal(nativeEndPosition(100.117, 100, 99, 100, false), 100.117);
+    assert.equal(nativeEndPosition(100.117, 110, 100, 100, false), 100.117);
+    assert.equal(f.send(last), false);
+    assert.equal(f.send(100, 'ended', { frames: 150 }, 310), true);
   } finally {
     f.registry.close();
   }

@@ -194,14 +194,20 @@ export function mount(host, deps) {
       position <= duration &&
       Math.abs(knownDuration - duration) <= 0.1 &&
       active.bufferedAhead(position) >= Math.max(0.001, duration - position - 0.01);
-    if (playerState === 'ended' && !ytActive && !deps.surface.isUbuPlayer() && !store.room.state.durationUnknown) {
+    if (
+      (playerState === 'ended' || (playerState === 'playing' && position > duration)) &&
+      !ytActive &&
+      !deps.surface.isUbuPlayer() &&
+      !store.room.state.durationUnknown
+    ) {
       const ranges = deps.surface.buffered();
       if (ranges.length)
         position = uburoomPlayback.nativeEndPosition(
           position,
           knownDuration,
           ranges.end(ranges.length - 1),
-          store.room.state.state.duration,
+          duration,
+          playerState === 'ended',
         );
     }
     const data = {

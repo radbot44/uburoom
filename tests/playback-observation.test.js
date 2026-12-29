@@ -7,6 +7,14 @@ const policy = require('../web/playback-policy');
 const syncWiring = require('../web/watch/sync-wiring.js');
 const { mountModule } = require('./helpers/watch-module');
 
+test('queue and transport offer Pause during readiness and Play during a scheduled pause', () => {
+  const state = { paused: true };
+  assert.equal(policy.playbackPaused({ state }), true);
+  assert.equal(policy.playbackPaused({ state, waitingForReady: true }), false);
+  assert.equal(policy.playbackPaused({ state: { paused: false } }), false);
+  assert.equal(policy.playbackPaused({ state: { paused: false }, pauseAt: 1000 }), true);
+});
+
 function client() {
   let mono = 1000,
     wall = 100000;

@@ -994,8 +994,12 @@ function join(room, event, ctx) {
     (allowed(ctx, actor, room, 'room.host') && !hostPresent) ||
     (!room.viewers.has(room.hostViewerId) && allowed(ctx, actor, room, 'continueWithoutHost'));
   if (controller && !oldViewer && room.hostViewerId && room.hostViewerId !== viewerId) {
+    // Invalidate controls from the old leader. Unlike an election after a
+    // departure, this handoff leaves the running timeline untouched.
+    const previousEpoch = room.epoch;
     room.epoch = ctx.createId();
     room.revision++;
+    if (!room.state.paused && !room.initialGate && !room.pauseAt) ctx.emit('continuous-handoff', { previousEpoch });
   }
   if (controller && !oldViewer) {
     room.hostViewerId = viewerId;
@@ -1491,6 +1495,8 @@ function observeJournalCommit(journal, before, room, at, cause, event, extension
         reason = 'noHost';
       } else if (after.frozen && !before.frozen) {
         reason = 'empty';
+      } else if (after.hostViewerId && before.hostViewerId !== after.hostViewerId) {
+        reason = 'handoff';
       }
       journal.append({
         at,

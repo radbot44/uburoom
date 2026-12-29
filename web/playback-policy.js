@@ -6,21 +6,29 @@ import { localFormat } from '../shared/playback-policy.mjs';
  * At native EOF Firefox can extend both currentTime and duration by a second
  * beyond the last buffered frame. Only correct this terminal jump when the
  * buffer independently confirms the known room endpoint, in source time.
+ * A periodic playing report can already be past the last frame just
+ * before ended fires. Keep both observations on the same timeline.
  * @param {number} position
  * @param {number} playerDuration
  * @param {number} bufferedEnd
  * @param {number} roomDuration
+ * @param {boolean} [ended]
  */
-export function nativeEndPosition(position, playerDuration, bufferedEnd, roomDuration) {
+export function nativeEndPosition(position, playerDuration, bufferedEnd, roomDuration, ended = true) {
   const excess = position - roomDuration;
   return roomDuration > 0 &&
     bufferedEnd > 0 &&
     Math.abs(bufferedEnd - roomDuration) <= 0.1 &&
-    Math.abs(position - playerDuration) <= 0.01 &&
-    excess > 0.5 &&
+    (ended ? Math.abs(position - playerDuration) <= 0.01 : Math.abs(playerDuration - roomDuration) <= 1.25) &&
+    excess > 0 &&
     excess <= 1.25
     ? roomDuration
     : position;
+}
+
+/** A readiness hold still has a pending Play that the viewer can pause. */
+export function playbackPaused(room) {
+  return !!room?.pauseAt || (room?.state?.paused !== false && !room?.waitingForReady);
 }
 
 /** The track in the language being heard, however each side spells its code (fra, fre, fr). */

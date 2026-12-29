@@ -3,6 +3,7 @@ import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
+import { playbackPaused } from './playback-policy.js';
 import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { syncPosterFill } from './watch-library-pictures.js';
@@ -624,6 +625,31 @@ function mount(
         if (row.contains(doc.activeElement)) revealRow(row);
       });
   });
+  function queuePosition() {
+    const row = nearestEntry();
+    return {
+      room: getState()?.id,
+      current: nowPlayingBox.dataset.entryId,
+      top: layout.scrollTop,
+      row,
+      offset: row && row.getBoundingClientRect().top - layout.getBoundingClientRect().top,
+    };
+  }
+  function restoreQueuePosition(saved) {
+    if (
+      !saved ||
+      !layout.clientWidth ||
+      saved.room !== getState()?.id ||
+      saved.current !== nowPlayingBox.dataset.entryId
+    )
+      return;
+    const top =
+      saved.row && layout.contains(saved.row)
+        ? layout.scrollTop + saved.row.getBoundingClientRect().top - layout.getBoundingClientRect().top - saved.offset
+        : saved.top;
+    layout.scrollTo({ top, behavior: 'instant' });
+    updateStuck();
+  }
   layout.addEventListener('scroll', scheduleStuck, { passive: true });
   // Choosing Now Playing brings it to the top, with what plays next below it.
   nowPlayingBox.addEventListener('click', event => {
@@ -642,19 +668,36 @@ function mount(
       centerCurrent(true);
     }
   });
-  let measuredWidth = 0;
+  // A taller viewport can clamp the scroll position. Keep the intended
+  // anchor across the return rotation unless the viewer has scrolled since.
+  let measuredWidth = 0,
+    resizeAnchor,
+    restoredTop;
+  function resizeQueue() {
+    if (!layout.clientWidth) return;
+    if (centerPending || !measuredWidth) {
+      resizeAnchor = undefined;
+      centerCurrent();
+    } else {
+      if (
+        !resizeAnchor ||
+        layout.scrollTop !== restoredTop ||
+        resizeAnchor.current !== nowPlayingBox.dataset.entryId ||
+        !resizeAnchor.row?.isConnected
+      )
+        resizeAnchor = queuePosition();
+      syncQueueViewportHeight();
+      restoreQueuePosition(resizeAnchor);
+      restoredTop = layout.scrollTop;
+    }
+    measuredWidth = layout.clientWidth;
+  }
   new ResizeObserver(() => {
     if (!layout.clientWidth) return;
-    const resized = measuredWidth !== layout.clientWidth;
-    measuredWidth = layout.clientWidth;
-    if (resized || centerPending) centerCurrent();
+    if (measuredWidth !== layout.clientWidth || centerPending) resizeQueue();
     else updateStuck();
   }).observe(layout);
-  addEventListener('resize', () => {
-    if (!layout.clientWidth) return;
-    syncQueueViewportHeight();
-    updateStuck();
-  });
+  addEventListener('resize', resizeQueue);
   renderHeaderBadge(getState()?.queueSummary);
   requestAnimationFrame(() => centerCurrent());
 
@@ -1078,7 +1121,7 @@ function mount(
           try {
             const latest = requireNowPlaying(target);
             if (!latest.canPlayback || !latest.capabilities?.playPause) return;
-            await execute({ action: latest.state?.paused ? 'media.play' : 'media.pause' });
+            await execute({ action: playbackPaused(latest) ? 'media.play' : 'media.pause' });
           } catch (error) {
             uburoomPopover.show(playBtn, { text: error.message, state: 'error' });
           }
@@ -1110,9 +1153,11 @@ function mount(
     const playbackLabel = contactStale()
       ? 'Checking connection…'
       : current || state?.mediaId
-        ? state?.state?.paused
-          ? 'Paused'
-          : 'Playing'
+        ? state?.waitingForReady
+          ? 'Waiting for viewers…'
+          : playbackPaused(state)
+            ? 'Paused'
+            : 'Playing'
         : '';
     if (nowPlayingRefs.playbackState.textContent !== playbackLabel) {
       nowPlayingRefs.playbackState.textContent = playbackLabel;
@@ -1122,11 +1167,11 @@ function mount(
     nowPlayingRefs.playBtn.disabled =
       contactStale() || !state?.mediaId || !state.canPlayback || !state.capabilities?.playPause;
     nowPlayingRefs.skipBtn.disabled = contactStale() || !state?.hasNext || !state?.capabilities?.chooseMedia;
-    const label = state?.state?.paused ? 'Play' : 'Pause';
+    const label = playbackPaused(state) ? 'Play' : 'Pause';
     if (nowPlayingRefs.playBtn.title !== label) {
       nowPlayingRefs.playBtn.title = label;
       nowPlayingRefs.playBtn.setAttribute('aria-label', label);
-      nowPlayingRefs.playBtn.replaceChildren(uburoomIcons.icon(doc, state?.state?.paused ? 'play' : 'pause'));
+      nowPlayingRefs.playBtn.replaceChildren(uburoomIcons.icon(doc, label === 'Play' ? 'play' : 'pause'));
     }
     if (centerPending) requestAnimationFrame(() => centerCurrent());
   }
@@ -1167,8 +1212,49 @@ function mount(
     if (btn.disabled !== disabled) btn.disabled = disabled;
   }
 
+  // A push disables stale actions before the replacement page arrives.
+  // Browsers blur a disabled button, even when its row survives reconciliation.
+  let pendingFocus;
+  function rememberQueueFocus() {
+    const action = doc.activeElement;
+    const row = action?.closest?.('.queue-entry, .queue-history-entry');
+    if (row && layout.contains(row) && action.matches(':focus-visible'))
+      pendingFocus = { action, row, selection: queueSelection };
+  }
+  const cancelQueueFocus = () => {
+    pendingFocus = undefined;
+  };
+  for (const type of ['pointerdown', 'keydown', 'focusin']) doc.addEventListener(type, cancelQueueFocus, true);
+
+  function restoreQueueFocus() {
+    if (!pendingFocus || contactStale() || !isPageCurrent(getState())) return;
+    const { action, row, selection } = pendingFocus;
+    cancelQueueFocus();
+    if (
+      selection !== queueSelection ||
+      !layout.clientWidth ||
+      (doc.activeElement !== doc.body && doc.activeElement !== action)
+    )
+      return;
+    if (!row.isConnected) {
+      layout.focus({ preventScroll: true });
+      return;
+    }
+    const next =
+      action.isConnected && !action.disabled && !action.hidden
+        ? action
+        : row.querySelector('.queue-action-up:enabled, .queue-action-down:enabled');
+    if (next) next.focus({ preventScroll: true });
+    else {
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+    }
+    revealRow(row);
+  }
+
   function syncPageActionStates(state) {
     const pageStale = contactStale() || !isPageCurrent(state);
+    if (pageStale) rememberQueueFocus();
     const currentId = String(state?.queueSummary?.current?.id || '');
     const canEdit = !!state?.capabilities?.editQueue;
     const upcomingItems = currentQueue.items || [];
@@ -1178,6 +1264,9 @@ function mount(
       upcomingView.querySelector(':scope > #queue-upcoming-list'),
       historyView.querySelector(':scope > #queue-history-list'),
     ];
+    // The new current occurrence can arrive before its replacement queue
+    // page. Withhold that old ranking, including its now-incorrect Next badge.
+    if (lists[0]) lists[0].hidden = !!currentId && upcomingItems.some(item => String(item.id) === currentId);
     for (const list of lists) {
       if (!list) continue;
       for (const row of list.querySelectorAll(':scope > .queue-entry, :scope > .queue-history-entry')) {
@@ -1401,7 +1490,7 @@ function mount(
           moves,
           'Play next',
           'top',
-          () => playNext(entry.item, nextBtn),
+          () => playNext(entry.item),
           false,
           false,
           'queue-action-next',
@@ -1767,6 +1856,7 @@ function mount(
   );
 
   function renderTab() {
+    rememberQueueFocus();
     const hovered = aimed && layout.contains(aimed.row) ? aimed.row : undefined;
     if (aimed) aimed.refreshed = true;
     const anchorRow = !centerPending && layout.clientWidth ? hovered || nearestEntry() : undefined;
@@ -1797,6 +1887,7 @@ function mount(
       updateStuck();
     }
     scheduleStuck();
+    restoreQueueFocus();
   }
 
   // A queue page can arrive moments before the room push that carries its revision. Wait for
@@ -2052,9 +2143,7 @@ function mount(
     return { state, expectedRevision: queueRevision(state), role: undefined };
   }
 
-  async function playNext({ item, pageSnapshot }, trigger) {
-    // The button disappears at the front. Keep keyboard navigation in the timeline.
-    if (trigger?.matches(':focus-visible')) layout.focus({ preventScroll: true });
+  async function playNext({ item, pageSnapshot }) {
     return moveItem(item, 0, pageSnapshot, 'Playing next');
   }
 
@@ -2065,11 +2154,8 @@ function mount(
       void fetchData(true);
       return;
     }
-    const focused = doc.activeElement;
-    const row = focused?.closest?.('[data-entry-id]');
-    const keyboardMove = row?.dataset.entryId === String(entryId) && focused.matches(':focus-visible');
     try {
-      const result = await sendEdit(
+      return await sendEdit(
         resolved.state,
         { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
         {
@@ -2080,17 +2166,6 @@ function mount(
             ),
         },
       );
-      // At either boundary the move button becomes disabled. Keep the keyboard
-      // on this occurrence unless the viewer moved focus while the edit was pending.
-      if (keyboardMove && row.isConnected && (doc.activeElement === doc.body || doc.activeElement === focused)) {
-        const next =
-          focused.disabled || focused.hidden
-            ? row.querySelector('.queue-action-up:enabled, .queue-action-down:enabled')
-            : focused;
-        next?.focus({ preventScroll: true });
-        revealRow(row);
-      }
-      return result;
     } catch (err) {
       if (err?.status === 409 || /queue changed/i.test(err?.message || '')) {
         await changed();
@@ -2234,6 +2309,7 @@ function mount(
     if (!toasts.enabled) return false;
     toasts.show('queue-undo', {
       title: saved.title,
+      hint: /Mac|iPhone|iPad/.test(navigator.platform) ? 'Undo with ⌘ + Z' : 'Undo with Ctrl + Z',
       duration: QUEUE_UNDO_MS,
       countdown: true,
       action: { label: 'Undo', run: () => void undoQueueAction(saved, true) },
@@ -2617,16 +2693,14 @@ function mount(
     updatePosition,
     updateCountdown,
     rememberPosition() {
-      if (layout.clientWidth) rememberedPosition = { room: getState()?.id, top: layout.scrollTop };
+      if (layout.clientWidth) rememberedPosition = queuePosition();
     },
     restorePosition() {
       const saved = rememberedPosition;
-      if (layout.clientWidth && saved?.room === getState()?.id)
-        requestAnimationFrame(() => {
-          if (!layout.clientWidth) return;
-          layout.scrollTo({ top: saved.top, behavior: 'instant' });
-          updateStuck();
-        });
+      if (saved && layout.clientWidth) {
+        rememberedPosition = undefined;
+        requestAnimationFrame(() => restoreQueuePosition(saved));
+      }
     },
     render,
     upcomingPage,

@@ -40,11 +40,22 @@ export function mount(host, deps) {
     }
     tab.addEventListener('click', () => selectSection(key));
   }
+  function revealQueue() {
+    requestAnimationFrame(() => {
+      if (mobileSection !== 'queue' || sectionTabs.hidden || store.player.immersive) return;
+      const layout = $('queue-layout');
+      if (layout?.clientWidth && layout.getBoundingClientRect().top + Math.min(200, layout.clientHeight) > innerHeight)
+        sectionTabs.scrollIntoView({ block: 'start', behavior: 'instant' });
+    });
+  }
   function selectSection(key, focus = false) {
     if (mobileSection === 'queue' && key !== 'queue') deps.queueUI.rememberPosition();
     mobileSection = key;
     updateSectionTabs();
-    if (key === 'queue') deps.queueUI.restorePosition();
+    if (key === 'queue') {
+      deps.queueUI.restorePosition();
+      revealQueue();
+    }
     if (focus) $('section-tab-' + key).focus();
   }
   function updateSectionTabs() {
@@ -175,7 +186,10 @@ export function mount(host, deps) {
     passive: true,
   });
   function updateFullscreenLayout() {
-    store.player.immersive = deps.activity || document.fullscreenElement === $('stage');
+    const immersive = deps.activity || document.fullscreenElement === $('stage');
+    const movingQueue = immersive !== store.player.immersive && mobileSection === 'queue' && !deps.activity;
+    if (movingQueue && immersive) deps.queueUI.rememberPosition();
+    store.player.immersive = immersive;
     const drawerOpen = !drawer.hidden;
     document.body.classList.toggle('immersive', store.player.immersive);
     placePrompts();
@@ -185,6 +199,10 @@ export function mount(host, deps) {
     placeRoomBar();
     updateSectionTabs();
     updateViewingLayout();
+    if (movingQueue && !immersive) {
+      deps.queueUI.restorePosition();
+      revealQueue();
+    }
   }
   /** Shows the lobby (or the lounge) on the stage and Watch nights beside it, or the room and its panel. */
   function placeRoomBar() {
@@ -239,8 +257,11 @@ export function mount(host, deps) {
   setTheater(store.player.theater, false);
   updateFullscreenLayout();
   updateActivityLayout();
+  let previousWidth = innerWidth;
   window.addEventListener('resize', () => {
     updateMobilePlayer();
+    if (previousWidth !== innerWidth && mobileSection === 'queue') revealQueue();
+    previousWidth = innerWidth;
     updateActivityLayout();
     deps.renderTransport();
   });

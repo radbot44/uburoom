@@ -1337,6 +1337,7 @@ async function main() {
         ['Paged episode 109', 'Paged episode 0', 'Paged episode 1'],
       );
       await until(shown('[data-toast="queue-undo"] .watch-toast-action'), 'Undo offered for Play next');
+      await until(hasText('[data-toast="queue-undo"]', 'Undo with'), 'Play next explains the keyboard shortcut');
       await run(press('[data-toast="queue-undo"] .watch-toast-action'));
       await until(
         hasText('#queue-upcoming-list .queue-entry:first-child .queue-entry-title', 'Paged episode 0'),

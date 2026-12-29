@@ -73,6 +73,7 @@ export function formatJournalEntry(entry) {
     case 'playback.play': {
       const pos = Number.isFinite(data.position) ? ` at ${formatClock(data.position)}` : '';
       if (data.reason === 'buffering') return `Playback resumed after buffering${pos}`;
+      if (data.reason === 'handoff') return `Playback resumed automatically after handoff${pos}`;
       if (data.reason === 'recovery') return `Playback resumed after recovery${pos}`;
       if (data.reason === 'break') return `Break ended — playback resumed${pos}`;
       return `${actor} resumed playback${pos}`;
@@ -83,6 +84,7 @@ export function formatJournalEntry(entry) {
         const who = data.viewer?.name ? ` for ${data.viewer.name}` : '';
         return `Paused${who} (buffering)${pos}`;
       }
+      if (data.reason === 'handoff') return `Playback paused for handoff${pos}`;
       if (data.reason === 'noHost') return `Paused — waiting for a host${pos}`;
       if (data.reason === 'empty') return `Paused — room empty${pos}`;
       if (data.reason === 'break') return `${actor} paused for a break${pos}`;
@@ -103,6 +105,8 @@ export function formatJournalEntry(entry) {
       if (data.reason === 'skipped') return entry.actor ? `${actor} skipped ${mediaTitle}` : `Skipped ${mediaTitle}`;
       if (data.reason === 'removed') return `${actor} removed ${mediaTitle}`;
       return data.reason === 'completed' ? `Finished ${mediaTitle}` : `Ended ${mediaTitle}`;
+    case 'queue.autoplay':
+      return `${actor} turned Auto-play ${data.enabled ? 'on' : 'off'}`;
     case 'autoplay.cancel':
       return `${actor} canceled the Auto-play countdown`;
     case 'people.join':
