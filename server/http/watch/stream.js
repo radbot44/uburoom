@@ -13,12 +13,24 @@ const SubtitleResources = require('../../subtitle-resources');
 /** The media proxy: manifests, chunks, captions and subtitles served to a holder of a grant. */
 function mediaStream({ config, watch, json, grants, validCaptionGrant, validGrant }) {
   const fileTags = new WeakMap();
+  // The forward map is private to a prepared stream. Index the same exact
+  // provider URLs for playlist refreshes without retaining a released stream.
+  const handles = new WeakMap();
   function resource(media, url) {
     const target = (media.hlsProvider || media.provider).url(url).href;
-    for (const [key, value] of media.resources) if (value === target) return key;
-    if (media.resources.size > 20000) throw new Error('Too many media resources');
+    const { resources } = media;
+    let index = handles.get(resources);
+    if (!index || index.size !== resources.size) {
+      index = new Map();
+      for (const [key, value] of resources) index.set(value, key);
+      handles.set(resources, index);
+    }
+    const existing = index.get(target);
+    if (existing && resources.get(existing) === target) return existing;
+    if (resources.size >= 20000) throw new Error('Too many media resources');
     const key = randomBytes(12).toString('hex');
-    media.resources.set(key, target);
+    resources.set(key, target);
+    index.set(target, key);
     return key;
   }
   function rewriteManifest(text, upstream, media, grantId) {
@@ -341,8 +353,9 @@ function mediaStream({ config, watch, json, grants, validCaptionGrant, validGran
           void response.body?.cancel().catch(() => {});
           return json(res, 403, { error: 'Viewing access was revoked' });
         }
+        const rewritten = rewriteManifest(text, target, media, grant.id);
         res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
-        return res.end(rewriteManifest(text, target, media, grant.id));
+        return res.end(rewritten);
       }
       clearTimeout(timer);
       const headers = { 'Content-Type': type };

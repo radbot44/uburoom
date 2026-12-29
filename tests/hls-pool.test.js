@@ -9,6 +9,29 @@ const fs = require('node:fs'),
   https = require('node:https'),
   { randomUUID } = require('node:crypto');
 const { createApp } = require('../server/app');
+
+test('proxy playlists reuse exact targets across grants and retire the index with the stream', () => {
+  const { rewriteManifest } = require('../server/http/watch/stream').mediaStream({});
+  const media = { provider: { url: url => new URL(url) }, resources: new Map() };
+  const list = '#EXTM3U\n#EXT-X-MAP:URI="part?start=0"\n#EXT-X-BYTERANGE:300@0\npart?start=0\npart?start=1';
+  const rewrite = grant => rewriteManifest(list, 'https://example.test/stream/list.m3u8', media, grant);
+  const first = rewrite('one');
+  const ids = [...first.matchAll(/\/api\/watch\/media\/one\/([a-f0-9]{24})/g)].map(m => m[1]);
+  assert.equal(ids.length, 3);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[1], ids[2]);
+  assert.equal(media.resources.get(ids[2]), 'https://example.test/stream/part?start=1');
+  assert.match(first, /#EXT-X-BYTERANGE:300@0/);
+  assert.equal(rewrite('two'), first.replaceAll('/one/', '/two/'));
+  assert.equal(media.resources.size, 2);
+  media.resources = new Map();
+  assert.notEqual(rewrite('one'), first);
+  assert.equal(media.resources.has(ids[0]), false);
+  for (let i = 2; i < 20000; i++) media.resources.set(String(i), 'https://example.test/' + i);
+  assert.doesNotThrow(() => rewrite('one'));
+  assert.throws(() => rewriteManifest('new.ts', 'https://example.test/', media, 'one'), /Too many/);
+});
+
 function fixture() {
   const state = {
     starts: [],
