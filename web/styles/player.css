@@ -367,10 +367,10 @@
       margin: var(--space-4) 0 var(--space-10);
     }
   }
-  .stage.mouse-idle:not(.paused):not(.blocked):not(.settings-open):not(.drawer-open):not(.remote-open):not(
+  .stage:fullscreen.mouse-idle:not(.paused):not(.blocked):not(.settings-open):not(.drawer-open):not(.remote-open):not(
       :has(:focus-visible)
     ),
-  .stage.mouse-idle:not(.paused):not(.blocked):not(.settings-open):not(.drawer-open):not(.remote-open):not(
+  .stage:fullscreen.mouse-idle:not(.paused):not(.blocked):not(.settings-open):not(.drawer-open):not(.remote-open):not(
       :has(:focus-visible)
     )
     * {

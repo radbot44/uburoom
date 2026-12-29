@@ -123,6 +123,18 @@ export function formatJournalEntry(entry) {
       return `${actor} removed ${data.target?.name || 'a participant'}`;
     case 'queue.add':
       return data.count ? `${actor} queued ${data.count} items` : `${actor} queued ${mediaTitle}`;
+    case 'queue.move':
+      return `${actor} moved ${mediaTitle} to #${data.rank + 1}`;
+    case 'queue.undoMove':
+      return `${actor} undid the move of ${mediaTitle} to restore it to #${data.rank + 1}`;
+    case 'queue.undoRemove':
+      return `${actor} restored ${mediaTitle} to the queue`;
+    case 'queue.shuffle':
+      return `${actor} shuffled the queue`;
+    case 'queue.undoShuffle':
+      return `${actor} undid the shuffle`;
+    case 'queue.undoEdit':
+      return data.edit === 'history' ? `${actor} restored playback history` : `${actor} undid a queue edit`;
     case 'queue.playNow':
       return `${actor} played ${mediaTitle} now`;
     case 'media.deleted':

@@ -90,9 +90,10 @@ The expanded Watch nights preview follows the room’s current title, queue edit
 ## Shared playback and room controls
 
 - The queue and player use the same playback permissions and countdown. Queue estimates include the intermission before each automatic start. Cancellation identifies the person who stopped the countdown and leaves the next title ready for a manual start. Activity distinguishes skips, completions and automatic starts.
-- The live viewer list counts connected people. Settings retains room assignments and marks absent people as Away. Sync details separate the device’s latest reading from the room’s play state. Between titles, the roster hides sync readings. While the connection is uncertain the queue disables its playback controls and suspends time estimates.
-- Queue rows stay visible as keyboard focus changes. A joining viewer does not displace the queue during pointer or keyboard interaction. A timed Undo remains available over a poll.
-- On an inline phone player, polls, readiness checks and breaks sit below the picture. Reopening a poll from Activity brings the choices into view. Touching the picture to reveal controls does not also activate a control underneath. The fullscreen ending screen includes an exit.
+- The live viewer list counts connected people. Settings retains room assignments and marks absent people as Away. Sync details separate the device’s latest reading from the room’s play state. Between titles, the roster hides sync readings. When room contact is stale, the connection warning stays above the prompt, shared queue actions and readiness replies disable, and time estimates pause. The viewer can still hide the prompt.
+- The player has a keyboard shortcut in the Tab order that opens Queue and focuses its first upcoming entry. Keyboard focus keeps the row visible. A timed Undo remains available over a poll and restores focus to the edited entry when possible. Activity records moves and reversals.
+- During a reorder, the queue tries to keep the action under a stationary mouse in place. If a different target takes its place, the first click is refused and the viewer is asked to point again. The inline player clears idle controls over the picture and keeps them available while using the controls.
+- On an inline phone player, polls, readiness checks and breaks sit below the picture. During a poll, a pending readiness check offers **Show**. The poll scroll hint tracks the last visible choice. Reopening a poll from Activity brings the choices into view. Touching the picture to reveal controls does not also activate a control underneath. The fullscreen ending screen includes an exit.
 
 ## Quality and delivery
 

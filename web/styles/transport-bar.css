@@ -113,6 +113,15 @@
     z-index: var(--z-local-2);
     text-shadow: 0 1px 4px var(--black);
   }
+  .stage .ready-status.connection-warning:not(:empty) {
+    top: var(--space-8);
+    z-index: var(--z-toast);
+    margin: auto;
+    width: fit-content;
+    padding: var(--space-6) var(--space-12);
+    background: var(--chrome-elevated);
+    border-radius: var(--radius-12);
+  }
   .ready-status:empty,
   #compact-ready-status {
     display: none;

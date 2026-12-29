@@ -115,6 +115,11 @@ class RoomSuggestions {
     if (!entry || !this.repo.delete(roomId, id).changes) throw failure('Suggestion not found', 404);
     return entry;
   }
+  /** Resolve the suggestion only once the room reveals this exact source and title. */
+  resolvePlayingWithin(roomId, entry) {
+    const matching = this.repo.findByMedia(roomId, entry.serverId, entry.mediaId);
+    return !!matching && !!this.repo.delete(roomId, matching.id).changes;
+  }
   /** Room deletion cascades; a single-room reset clears them explicitly. Inside a transaction. */
   purgeWithin(roomId) {
     this.repo.deleteByRoom(roomId);

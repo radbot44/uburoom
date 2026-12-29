@@ -738,6 +738,35 @@ test('discard-and-advance preparation failure and revoked video authority preser
   assert.equal(f.queue.current(f.id).id, current.id);
 });
 
+test('the journal records committed queue moves and the actor’s revision-bound Undo once', async t => {
+  const f = await fixture(t);
+  const journal = f.watch.journal(f.room);
+  const before = journal.head;
+  const original = f.queue.pending(f.id).map(entry => entry.id);
+  const entryId = original[1];
+  const moved = await f.command('queue.move', { entryId, targetRank: 0 });
+  assert.equal(moved.status, 'applied');
+  assert.equal(moved.undoable, true);
+  assert.equal(f.queue.pending(f.id)[0].id, entryId);
+  const undo = { expectedRevision: moved.queueRevision };
+  assert.notEqual((await f.command('queue.undoEdit', undo, f.guest)).status, 'applied');
+  assert.equal((await f.command('queue.undoEdit', undo)).status, 'applied');
+  assert.deepEqual(
+    f.queue.pending(f.id).map(entry => entry.id),
+    original,
+  );
+  assert.notEqual((await f.command('queue.undoEdit', undo)).status, 'applied');
+  assert.equal((await f.command('queue.move', { entryId, targetRank: 1 })).status, 'applied');
+  const changes = journal.since(before).filter(entry => entry.kind.startsWith('queue.'));
+  assert.deepEqual(
+    changes.map(e => [e.kind, e.actor.id, e.data.media.entryId, e.data.rank]),
+    [
+      ['queue.move', f.creator.userId, entryId, 0],
+      ['queue.undoMove', f.creator.userId, entryId, 1],
+    ],
+  );
+});
+
 test('journal distinguishes a natural ending, cancellation, and a viewer skipping a title', async t => {
   const f = await fixture(t);
   f.watch.autoplayDelayMs = 10000;

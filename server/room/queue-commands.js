@@ -97,7 +97,7 @@ function sameMedia(a, b) {
 // Why a video cannot be suggested: it is already playing or queued. Suggesting a video that is
 // already suggested agrees with it instead (server/room-suggestions.js). Under Mystery a suggester
 // who can't see the lineup is never told a hidden title is in it, so a refusal can't reveal one:
-// only a title that has shown counts, and its curators dismiss a suggestion they already have.
+// a matching suggestion leaves when the current title is revealed.
 function duplicateSuggestionReason(queue, roomId, room, item, hidden) {
   const current = queue.current(roomId);
   if (hidden) {
@@ -551,9 +551,24 @@ module.exports = {
           );
           value.undoable = true;
         }
-      } else if (action === 'queue.move')
+      } else if (action === 'queue.move') {
+        const entry = queue.getEntry(args.entryId);
         value = await queue.move(id, actor.userId, args.entryId, args.targetRank, revision);
-      else if (action === 'queue.remove') {
+        if (activeRoom && entry && entry.rank !== args.targetRank) {
+          rememberQueueEdit(
+            activeRoom,
+            actor.userId,
+            { kind: 'move', entryId: entry.id, rank: entry.rank },
+            value.queueRevision,
+          );
+          value.undoable = true;
+          journalEvents.push({
+            kind: 'queue.move',
+            actor,
+            data: { media: describeQueueEntry(entry), rank: args.targetRank },
+          });
+        }
+      } else if (action === 'queue.remove') {
         const removedEntry = queue.pending(id).find(entry => entry.id === args.entryId);
         const history = activeRoom && args.role === 'history' ? queue.historyForUndo(id, args.entryId) : [];
         value = await queue.remove(id, actor.userId, args.entryId, revision);
@@ -572,7 +587,7 @@ module.exports = {
         const saved = activeRoom && findQueueRemoval(activeRoom, actor.userId, args.entryId, args.expectedRevision);
         if (!saved) throw Object.assign(new Error('This removal can no longer be undone.'), { status: 409 });
         value = await queue.restoreRemoved(id, actor.userId, saved.item, revision);
-        journalEvents.push({ kind: 'queue.add', actor, data: { media: describeQueueEntry(saved.item) } });
+        journalEvents.push({ kind: 'queue.undoRemove', actor, data: { media: describeQueueEntry(saved.item) } });
       } else if (action === 'queue.clear') {
         const items = queue.pending(id);
         const clearedCount = items.length;
@@ -590,6 +605,8 @@ module.exports = {
           liveRoom: activeRoom,
           undo,
         });
+        if (value.queueRevision !== revision)
+          journalEvents.push({ kind: undo ? 'queue.undoShuffle' : 'queue.shuffle', actor });
       } else if (action === 'queue.history.clear') {
         const items = activeRoom ? queue.historyForUndo(id) : [];
         value = await queue.historyClear(id, actor.userId);
@@ -615,7 +632,18 @@ module.exports = {
             { transition: transitionToken, restoreCurrent: edit.item },
           );
         }
-        value = await queue.undoEdit(id, actor.userId, edit, revision);
+        if (edit.kind === 'move') {
+          const entry = queue.getEntry(edit.entryId);
+          value = await queue.move(id, actor.userId, edit.entryId, edit.rank, revision);
+          journalEvents.push({
+            kind: 'queue.undoMove',
+            actor,
+            data: { media: describeQueueEntry(entry), rank: edit.rank },
+          });
+        } else {
+          value = await queue.undoEdit(id, actor.userId, edit, revision);
+          journalEvents.push({ kind: 'queue.undoEdit', actor, data: { edit: edit.kind } });
+        }
       } else if (action === 'queue.history.replay' || action === 'queue.history.goBack') {
         if (activeRoom) {
           return this.changeQueueMedia(room, command, actor, ticket, { transition: transitionToken });

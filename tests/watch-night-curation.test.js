@@ -70,6 +70,37 @@ async function startPlayback(f) {
   return room;
 }
 
+test('a matching suggestion survives a hidden selection and leaves only at the accepted start', async t => {
+  const f = await fixture(t);
+  const { mystery, suggestions } = f.watch.roomState;
+  await f.setRoomMystery(true);
+  for (const id of ['101', '103']) {
+    assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id } })).status, 'applied');
+    assert.equal((await f.dispatch(f.viewer, 'queue.suggest', { item: { id } })).status, 'applied');
+  }
+  const ids = () =>
+    suggestions
+      .list(f.roomId)
+      .map(s => s.item.mediaId)
+      .sort();
+  assert.deepEqual(ids(), ['101', '103']);
+  const room = await startPlayback(f);
+  if (room.startAt > f.clock.now()) {
+    assert.equal(mystery.observe(room), false);
+    assert.deepEqual(ids(), ['101', '103']);
+    f.clock.advance(room.startAt - f.clock.now());
+    mystery.observe(room);
+  }
+  assert.equal(f.view(f.viewer).title, 'Movie 101');
+  assert.deepEqual(ids(), ['103']);
+  assert.deepEqual(
+    f.view(f.host).suggestions.map(s => s.item.mediaId),
+    ['103'],
+  );
+  assert.equal(mystery.observe(room), false);
+  assert.equal((await f.dispatch(f.viewer, 'queue.suggest', { item: { id: '101' } })).status, 'failed');
+});
+
 test('a Mystery lineup hides titles from everyone but its curators until each occurrence starts', async t => {
   const f = await fixture(t);
   const { mystery } = f.watch.roomState;

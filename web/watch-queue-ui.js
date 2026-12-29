@@ -63,6 +63,7 @@ function mount(
     openLibraryItem,
     itemAction,
     onQueuePage,
+    selectQueue,
     artwork,
     openRoomUploads,
     fileDrop,
@@ -154,6 +155,19 @@ function mount(
     const page = upcomingPage();
     if (!page?.items.length) return;
     void showQueueEntry(page, 0).catch(error => uburoomPopover.show(upNext, { text: error.message, state: 'error' }));
+  });
+  const jump = doc.getElementById('player-queue-jump');
+  jump?.addEventListener('click', event => {
+    event.preventDefault();
+    const page = upcomingPage();
+    if (page?.items.length)
+      void showQueueEntry(page, 0, selectQueue).catch(error =>
+        uburoomPopover.show(jump, { text: error.message, state: 'error' }),
+      );
+    else {
+      selectQueue?.();
+      layout.focus();
+    }
   });
   upNext.id = 'queue-up-next';
   upNext.hidden = true;
@@ -299,12 +313,14 @@ function mount(
     const state = getState();
     autoplayPill.update({
       checked: autoplayPending ? autoplayToggle.checked : state?.autoplay?.enabled !== false,
-      disabled: autoplayPending || !state?.capabilities?.autoplay,
-      reason: autoplayPending
-        ? 'Saving Auto-play…'
-        : !state?.capabilities?.autoplay
-          ? 'Auto-play is unavailable for your role.'
-          : '',
+      disabled: contactStale() || autoplayPending || !state?.capabilities?.autoplay,
+      reason: contactStale()
+        ? 'Waiting for the room connection.'
+        : autoplayPending
+          ? 'Saving Auto-play…'
+          : !state?.capabilities?.autoplay
+            ? 'Auto-play is unavailable for your role.'
+            : '',
     });
     if (state?.autoplay?.error && state.autoplay.error !== lastAutoplayError) {
       uburoomPopover.show(autoplayLabel, { text: state.autoplay.error, state: 'error' });
@@ -601,7 +617,9 @@ function mount(
   }
   layout.addEventListener('focusin', event => {
     const row = event.target.closest('.queue-entry,.queue-history-entry,.queue-suggestions-toggle');
-    if (row)
+    // Mouse focus is already in view. Scrolling it can move the target and
+    // dismiss the anchored feedback for a refused click.
+    if (row && event.target.matches(':focus-visible'))
       requestAnimationFrame(() => {
         if (row.contains(doc.activeElement)) revealRow(row);
       });
@@ -893,6 +911,7 @@ function mount(
       upNext.setAttribute('aria-label', upNextText + '. ' + upNext.title);
     }
     upNext.hidden = !getState()?.durable || !qLen;
+    if (jump) jump.hidden = upNext.hidden;
     const badge = doc.getElementById('queue-count-badge');
     if (badge) {
       badge.textContent = String(qLen);
@@ -1018,6 +1037,7 @@ function mount(
                   ? 'Playback ended'
                   : 'No video selected',
         );
+      nowPlayingEmptyBrowse.hidden = !!ending && !!state?.canBrowse;
       nowPlayingEmptyBrowse.disabled = !state ? !getMe?.() : !state?.canBrowse;
       if (centerPending) requestAnimationFrame(() => centerCurrent());
       return;
@@ -1084,7 +1104,7 @@ function mount(
     nowPlayingRefs.currentId = current?.id;
     nowPlayingBox.dataset.entryId = current?.id || '';
     nowPlayingRefs.removeBtn.disabled =
-      !current?.id || !state?.capabilities?.editQueue || !state?.capabilities?.chooseMedia;
+      contactStale() || !current?.id || !state?.capabilities?.editQueue || !state?.capabilities?.chooseMedia;
     patchArt(nowPlayingRefs.artRefs, item);
     patchTitle(nowPlayingRefs.titleRefs, item);
     const playbackLabel = contactStale()
@@ -1148,7 +1168,7 @@ function mount(
   }
 
   function syncPageActionStates(state) {
-    const pageStale = !isPageCurrent(state);
+    const pageStale = contactStale() || !isPageCurrent(state);
     const currentId = String(state?.queueSummary?.current?.id || '');
     const canEdit = !!state?.capabilities?.editQueue;
     const upcomingItems = currentQueue.items || [];
@@ -1707,8 +1727,49 @@ function mount(
     });
   }
 
+  // A push can reorder the list without moving the mouse. Keep the intended
+  // occurrence in place, even when a different row is nearest the sticky header.
+  let aimed;
+  layout.addEventListener('pointermove', event => {
+    if (event.pointerType !== 'mouse' || event.buttons) return;
+    const button = event.target.closest('button');
+    const row = button?.closest('[data-entry-id]');
+    aimed = row ? { button, row, x: event.clientX, y: event.clientY } : undefined;
+  });
+  const clearAim = () => {
+    aimed = undefined;
+  };
+  layout.addEventListener('pointerleave', clearAim);
+  layout.addEventListener('wheel', clearAim, { passive: true });
+  layout.addEventListener('keydown', clearAim);
+  layout.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'mouse') clearAim();
+  });
+  layout.addEventListener(
+    'click',
+    event => {
+      // The scroll range can run out, or the row itself can disappear.
+      // Never turn an edit into Play now (or removal) at the same pixel.
+      if (
+        !aimed?.refreshed ||
+        !event.detail ||
+        Math.abs(event.clientX - aimed.x) > 1 ||
+        Math.abs(event.clientY - aimed.y) > 1
+      )
+        return;
+      const button = event.target.closest('button');
+      if (button === aimed.button) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      uburoomPopover.show(button || layout, { text: 'Queue changed. Point to the action again.', state: 'error' });
+    },
+    true,
+  );
+
   function renderTab() {
-    const anchorRow = !centerPending && layout.clientWidth ? nearestEntry() : undefined;
+    const hovered = aimed && layout.contains(aimed.row) ? aimed.row : undefined;
+    if (aimed) aimed.refreshed = true;
+    const anchorRow = !centerPending && layout.clientWidth ? hovered || nearestEntry() : undefined;
     const anchorId = anchorRow?.dataset.entryId;
     const anchorTop = anchorRow?.getBoundingClientRect().top;
     renderUpcoming();
@@ -1777,6 +1838,7 @@ function mount(
    * @param {{history?: boolean, acknowledged?: (result: any, offer: (title: string, args: any, original?: any) => boolean) => void}} [options]
    */
   async function sendEdit(state, args, { history = false, acknowledged } = {}) {
+    if (contactStale()) throw new Error('Wait for the room connection before editing.');
     const selection = queueSelection;
     commandSentAt = performance.now();
     const result = await request(
@@ -1785,7 +1847,7 @@ function mount(
       SLOW_ACTIONS.has(args.action) ? { timeoutMs: 35000 } : {},
     );
     acknowledged?.(result, (title, undoArgs, original = state) =>
-      offerUndo(title, original, selection, result?.queueRevision, undoArgs),
+      offerUndo(title, original, selection, result?.queueRevision, undoArgs, args.entryId),
     );
     await fetchAfterCommand();
     return result;
@@ -2012,7 +2074,10 @@ function mount(
         { action: 'move', entryId, targetRank, expectedRevision: resolved.expectedRevision },
         {
           acknowledged: (result, offer) =>
-            void offer(label + ' · ' + item.title, { action: 'move', entryId, targetRank: rank }),
+            void offer(
+              label + ' · ' + item.title,
+              result.undoable ? { action: 'undoEdit' } : { action: 'move', entryId, targetRank: rank },
+            ),
         },
       );
       // At either boundary the move button becomes disabled. Keep the keyboard
@@ -2090,7 +2155,7 @@ function mount(
       !!state.capabilities?.editQueue
     );
   }
-  async function undoQueueAction(saved) {
+  async function undoQueueAction(saved, fromToast = false) {
     if (undo !== saved || saved.pending) return;
     if (!canUndo(saved)) return dismissUndo();
     saved.pending = true;
@@ -2108,6 +2173,19 @@ function mount(
           },
         },
       );
+      // The timed Undo button disappears on activation. Return to the restored
+      // occurrence unless focus has already moved elsewhere.
+      if (
+        fromToast &&
+        saved.selection === queueSelection &&
+        (doc.activeElement === doc.body || doc.activeElement?.closest('[data-toast="queue-undo"]'))
+      ) {
+        const row = entries().find(el => el.dataset.entryId === saved.focusEntryId);
+        if (row && layout.clientWidth) {
+          highlightQueueEntry(row);
+          revealRow(row);
+        } else if (layout.clientWidth) layout.focus({ preventScroll: true });
+      }
     } catch (error) {
       if (saved.selection === queueSelection) fail(error.message);
       if (acknowledged || undo !== saved) return;
@@ -2141,8 +2219,8 @@ function mount(
     );
   }
 
-  function offerUndo(title, original, selection, revision, args) {
-    const saved = { title, args, selection, roomId: original.id, epoch: original.epoch, revision };
+  function offerUndo(title, original, selection, revision, args, focusEntryId) {
+    const saved = { title, args, selection, roomId: original.id, epoch: original.epoch, revision, focusEntryId };
     return Number.isSafeInteger(revision) && canUndo(saved) && showUndo(saved);
   }
 
@@ -2158,7 +2236,7 @@ function mount(
       title: saved.title,
       duration: QUEUE_UNDO_MS,
       countdown: true,
-      action: { label: 'Undo', run: () => void undoQueueAction(saved) },
+      action: { label: 'Undo', run: () => void undoQueueAction(saved, true) },
       onDismiss: () => {
         if (undo === saved) forgetUndo();
       },
@@ -2293,7 +2371,14 @@ function mount(
   function renderSuggestions() {
     const state = getState();
     const suggestions = state?.durable ? rankedSuggestions(state) : [];
-    const key = JSON.stringify([state?.id, state?.capabilities, suggestions, suggestionsExpanded, artworkGeneration]);
+    const key = JSON.stringify([
+      state?.id,
+      state?.capabilities,
+      suggestions,
+      suggestionsExpanded,
+      artworkGeneration,
+      contactStale(),
+    ]);
     if (key === lastSuggestionsKey) return;
     lastSuggestionsKey = key;
     const hadRows = !suggestionsView.hidden;
@@ -2310,7 +2395,8 @@ function mount(
     suggestionsToggle.title = suggestionsExpanded ? 'Hide suggestions' : 'Show suggestions';
     suggestionsPollBtn.hidden = !(openPoll && suggestions.length >= 2 && state?.capabilities?.runPolls);
     suggestionsList.hidden = !suggestionsExpanded;
-    const capabilities = state?.capabilities || {};
+    suggestionsPollBtn.disabled = contactStale();
+    const capabilities = contactStale() ? {} : state?.capabilities || {};
     uburoomControls.reconcileList(suggestionsList, suggestionsExpanded ? suggestions : [], {
       key: entry => String(entry.id),
       create(entry) {
@@ -2430,6 +2516,7 @@ function mount(
     panel.hidden = !visible;
     renderAutoplay();
     if (!visible) {
+      if (jump) jump.hidden = true;
       if (lastFetchedRoomId) {
         clearArtwork();
         lastFetchedRoomId = null;

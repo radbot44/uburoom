@@ -197,7 +197,7 @@ class RoomMystery {
   /**
    * After every room change: once the current occurrence's accepted start has passed, it is
    * revealed for good. A start still ahead (a synchronized countdown) is checked again then.
-   * Returns whether the reveal changed what anyone sees, which only a Mystery lineup does.
+   * Returns whether the lineup or the visible suggestions changed.
    */
   observe(room) {
     if (!room.media || room.closed || room.frozen || room.state?.paused || room.initialGate) return false;
@@ -208,8 +208,13 @@ class RoomMystery {
       this.later(room, room.startAt);
       return false;
     }
-    if (!this.repo.reveal(current.id, now).changes) return false;
-    return this.active(this.rooms.store.get(room.roomId), this.night(room.roomId, { room }));
+    // Removing a matching suggestion on selection would identify a secret title.
+    // Commit both changes together so no viewer sees an intermediate state.
+    return this.rooms.registry.transaction(() => {
+      if (!this.repo.reveal(current.id, now).changes) return false;
+      const resolved = this.rooms.suggestions.resolvePlayingWithin(room.roomId, current);
+      return resolved || this.active(this.rooms.store.get(room.roomId), this.night(room.roomId, { room }));
+    });
   }
   clear(room) {
     const pending = this.pending.get(room);

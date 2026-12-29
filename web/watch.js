@@ -269,8 +269,7 @@ deps.receiveJournal = message =>
   message.roomId === store.connection.roomLanes?.roomId ? roomJournal.apply(message) : { gap: false };
 const attention = createAttention({
   onChange: () => {
-    stageCards.sync(store.room.state);
-    activityHub.sync();
+    deps.renderHumanCheckPrompt();
   },
 });
 const stageCards = createStageCardManager({
@@ -292,6 +291,7 @@ const activityHub = mountActivityHub({
       deps.expandVote();
     const opened = stageCards.open(id, store.room.state);
     if (opened) {
+      deps.renderHumanCheckPrompt();
       deps.toggleDrawer(false);
       // Wait until the Activity dialog restores focus to its opener.
       $('activity-panel').addEventListener(
@@ -523,7 +523,12 @@ const roomUploadsUI = uburoomRoomUploads.mount({
 deps.roomUploadsUI = roomUploadsUI;
 const queueUI = uburoomQueueUI.mount($('queue-content'), {
   onQueuePage: () => deps.library?.refreshQueuePosition(),
-  contactStale: () => store.connection.contactStale && !store.room.state?.offlineLocal,
+  selectQueue: () => {
+    if (store.player.immersive) deps.toggleDrawer(true);
+    deps.selectSection('queue');
+  },
+  contactStale: () =>
+    (store.connection.contactStale || store.connection.reconnecting) && !store.room.state?.offlineLocal,
   toasts,
   startup: deps.startup,
   every: deps.every,

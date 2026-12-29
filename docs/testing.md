@@ -4,6 +4,14 @@
 
 ---
 
+### Shared-room follow-ups and 15 fresh browser sessions, December 28, 2026
+
+**B, isolated Windows browsers.** On the working tree based on `2923821`, five groups of three guests shared rooms with a host. Tests covered pointer races, readiness during a poll, loss of contact, mystery reveals, keyboard navigation and queue history. A two-client replay verified that removing a hovered entry could put Play now at the same pixel. The click was refused, the warning stayed visible and the film kept playing. A phone-sized countdown showed one Browse media action. A suggestion matching a hidden title cleared at its reveal while another stayed. Firefox and Chrome both recorded queue edits and reversals.
+
+`npm run check` passed 1,069 tests with zero failures or skips. `npm run smoke` passed the room and Plex library suites in Chrome and Firefox. The server tests cover the timing of suggestion cleanup, edit ownership, stale Undo and journal entries. These runs used synthetic local media and emulated phone viewports. Physical devices and a live server remain untested here.
+
+Follow up on the time display during the first seconds of an outage, inconsistent rejoin messages, focus after Play next, the opening frame visible during synchronized startup, landscape scroll position after rotation and an occasional zero-percent dropped-frame warning.
+
 ### Shared-room fixes and fresh browser retest, December 28, 2026
 
 **B, isolated Windows browsers.** On the working tree based on `ee29272`, Firefox stalled twice in six solo replays of a 47-second clip before the ending fix. Six patched rooms finished or advanced, including three recoveries from stationary final frames. The guard requires continuous playback evidence and the server timeline at the end. The failed playback-rate experiment was discarded. The samples do not establish a production failure rate.

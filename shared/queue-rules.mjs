@@ -37,7 +37,7 @@ export function rememberQueueRemoval(room, userId, item, rank, revision) {
   rememberUndo(room, userId, revision, { item, rank });
 }
 
-/** @typedef {{kind: 'queue'|'history', items: any[], index?: number} | {kind: 'bulk', ids: string[]} | {kind: 'current', item: any, position: number}} QueueEdit */
+/** @typedef {{kind: 'queue'|'history', items: any[], index?: number} | {kind: 'bulk', ids: string[]} | {kind: 'current', item: any, position: number} | {kind: 'move', entryId: string, rank: number}} QueueEdit */
 /** @param {{epoch?: unknown}} room @param {string} userId @param {QueueEdit} edit @param {number} revision */
 export function rememberQueueEdit(room, userId, edit, revision) {
   rememberUndo(room, userId, revision, { edit });

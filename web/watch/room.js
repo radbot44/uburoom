@@ -1208,6 +1208,9 @@ export function mount(host, deps) {
     void deps.syncRichPresence?.();
     void store.player.sync.synchronize();
   }
+  function activityBusy() {
+    return !!store.room.pending || store.connection.contactStale || store.connection.reconnecting;
+  }
   function sendActivityCommand(anchor, action, args = {}) {
     return deps.execute({ action, args }).catch(error => {
       dialogError(anchor, error.message);
@@ -1245,7 +1248,7 @@ export function mount(host, deps) {
     const everyone = admitted.length > 0 && ready.length === admitted.length;
     const myAnswer = selfId ? answers[selfId] : undefined;
     const answering = admitted.some(person => person.id === selfId) && check.askedBy !== selfId;
-    const busy = !!store.room.pending;
+    const busy = activityBusy();
     setActivityText('human-check-prompt-title', everyone ? 'Everyone is ready' : 'Ready to play?');
     setActivityText(
       'human-check-prompt-meta',
@@ -1278,7 +1281,7 @@ export function mount(host, deps) {
     const ready = admitted.filter(person => answers[person.id] === 'ready');
     const holding = admitted.filter(person => answers[person.id] === 'hold');
     const myAnswer = selfId ? answers[selfId] : undefined;
-    const busy = !!store.room.pending;
+    const busy = activityBusy();
     const fmt = ms => {
       const s = Math.max(0, Math.ceil(ms / 1000));
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -1336,9 +1339,14 @@ export function mount(host, deps) {
   const optionsEl = $('poll-card-options');
   // Mobile scrollbars disappear between gestures. Show the cue only when
   // choices extend beyond the visible list, without moving the actions.
-  new ResizeObserver(() => {
-    $('poll-scroll-hint').hidden = optionsEl.scrollHeight <= optionsEl.clientHeight + 1;
-  }).observe(optionsEl);
+  function updatePollScrollHint() {
+    // A clipped tile border alone doesn't hide a choice.
+    const last = optionsEl.lastElementChild?.querySelector('.poll-option-head');
+    $('poll-scroll-hint').hidden =
+      !last || last.getBoundingClientRect().bottom <= optionsEl.getBoundingClientRect().bottom + 1;
+  }
+  new ResizeObserver(updatePollScrollHint).observe(optionsEl);
+  optionsEl.addEventListener('scroll', updatePollScrollHint, { passive: true });
   let renderedPollId = '',
     expandedVote;
   const expandPoll = $('poll-expand');
@@ -1492,7 +1500,7 @@ export function mount(host, deps) {
       tile.setAttribute(
         'aria-disabled',
         String(
-          !!store.room.pending ||
+          activityBusy() ||
             poll.status === 'closed' ||
             (poll.status === 'tie' && (!isTiePick || !poll.tiedOptionIds?.includes(opt.id))),
         ),
@@ -1500,11 +1508,11 @@ export function mount(host, deps) {
     }
     if (closeBtn) {
       closeBtn.hidden = !canManage || poll.status !== 'open';
-      closeBtn.disabled = !!store.room.pending;
+      closeBtn.disabled = activityBusy();
     }
     if (clearBtn) {
       clearBtn.hidden = !canManage;
-      clearBtn.disabled = !!store.room.pending;
+      clearBtn.disabled = activityBusy();
     }
   }
   function dialogError(anchor, message, placement) {
@@ -1831,10 +1839,43 @@ export function mount(host, deps) {
       });
     }
   }
+  let promptedCheck;
+  function announceWaitingCheck(state, visibleId) {
+    const pollVisible = state?.activities?.some(item => item.kind === 'poll' && item.id === visibleId);
+    let id;
+    if (pollVisible && !store.connection.contactStale && !store.connection.reconnecting) {
+      const self = state.actorId || store.identity.me?.account?.id || store.identity.me?.userId;
+      id = deps.attention
+        .compute(state, self, deps.time.serverNow())
+        .items.find(
+          item => item.kind === 'check' && item.activity.mode !== 'break' && item.needsMe && !item.dismissed,
+        )?.id;
+    }
+    if (id === promptedCheck) return;
+    promptedCheck = id;
+    if (!id) return deps.toasts.dismiss('waiting-check');
+    // Do not replace a poll beneath an in-progress vote. The viewer can switch
+    // cards explicitly without hunting for the Activity badge below the fold.
+    deps.toasts.show('waiting-check', {
+      title: 'Ready to play?',
+      symbol: 'users-check',
+      persistent: true,
+      action: {
+        label: 'Show',
+        run: () => {
+          if (promptedCheck !== id || !deps.stageCards.open(id, store.room.state)) return;
+          const card = $('human-check-prompt');
+          card.scrollIntoView({ block: 'center', behavior: 'instant' });
+          $('human-check-ready').focus({ preventScroll: true });
+        },
+      },
+    });
+  }
   function renderHumanCheckPrompt() {
     const state = store.room.state;
     if (deps.stageCards) {
-      deps.stageCards.sync(state);
+      const visible = deps.stageCards.sync(state);
+      announceWaitingCheck(state, visible);
     } else {
       const prompt = $('human-check-prompt');
       const check = state?.humanCheck || null;

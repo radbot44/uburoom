@@ -720,7 +720,7 @@ class RoomQueue {
       : this.db.prepare(query + ' ORDER BY rowid').all(roomId);
   }
 
-  /** @param {string} roomId @param {string} userId @param {Exclude<import('../shared/queue-rules.mjs').QueueEdit, {kind:'current'}>} edit @param {number} expectedRevision */
+  /** @param {string} roomId @param {string} userId @param {Exclude<import('../shared/queue-rules.mjs').QueueEdit, {kind:'current'|'move'}>} edit @param {number} expectedRevision */
   async undoEdit(roomId, userId, edit, expectedRevision) {
     this.healthy();
     const room = this.room(roomId);

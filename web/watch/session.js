@@ -596,6 +596,7 @@ export function mount(host, deps) {
       store.connection.contactStale = stale;
       if (!store.room.state || store.room.state.offlineLocal) return;
       if (stale) deps.roomUI.closeTelemetryCard?.();
+      deps.renderHumanCheckPrompt?.();
       deps.queueUI.render(store.room.state.queueSummary);
       deps.roomUI.render();
       deps.renderTransport();

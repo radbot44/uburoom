@@ -136,6 +136,10 @@ export function mount(host, deps) {
     if (store.room.state?.ingest?.holding && !store.connection.reconnecting)
       readyStatus = holdingStatus(deps.expected());
     if (stale && store.room.state) readyStatus = 'Room not responding · checking connection…';
+    $('ready-status').classList.toggle(
+      'connection-warning',
+      !!store.room.state && (stale || store.connection.reconnecting),
+    );
     const copyStatus = $('copy-ready-status');
     const waitingForCopy = store.room.state?.peerRoom?.media && !store.room.state.mediaUrl;
     copyStatus.hidden = !waitingForCopy || !readyStatus;

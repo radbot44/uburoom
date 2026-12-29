@@ -745,19 +745,20 @@ function mount({
       layoutCaptions();
     }, 2500);
   }
-  // In fullscreen a resting mouse hides the controls and pointer, as in other players.
+  // A resting pointer over the picture should not keep controls covering it.
+  // Keyboard focus and active menus still take precedence.
   function wakeMouse() {
     clearTimeout(mouseTimer);
     stage.classList.remove('mouse-idle');
     layoutCaptions();
-    if (ownerDoc().fullscreenElement !== stage) return;
+    if (ownerDoc().fullscreenElement !== stage && !stage.matches(':hover')) return;
     mouseTimer = setTimeout(() => {
       if (opened || dialog.open || stage.querySelector('.player-chrome:hover')) return wakeMouse();
       stage.classList.add('mouse-idle');
       layoutCaptions();
     }, 2500);
   }
-  for (const event of ['pointermove', 'pointerdown'])
+  for (const event of ['pointerenter', 'pointermove', 'pointerdown'])
     stage.addEventListener(event, value => {
       if (value.pointerType === 'mouse') wakeMouse();
     });
