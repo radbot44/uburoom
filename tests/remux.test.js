@@ -3,9 +3,47 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Remux } = require('../server/remux');
+const { Remux, Boxes } = require('../server/remux');
 const { AV1 } = require('../server/av1');
 const { normalizeConfig } = require('../server/config');
+
+test('remux retains fragmented boxes across every header split, including extended sizes', () => {
+  const regular = Buffer.from('0000000c6d64617412345678', 'hex'),
+    extended = Buffer.from('000000016d646174000000000000001112', 'hex');
+  const bytes = Buffer.concat([regular, extended, regular]);
+  for (let split = 0; split <= bytes.length; split++) {
+    const boxes = new Boxes();
+    const units = [...boxes.push(bytes.subarray(0, split)), ...boxes.push(bytes.subarray(split))];
+    boxes.finish();
+    assert.deepEqual(
+      units.map(box => box.type),
+      ['mdat', 'mdat', 'mdat'],
+    );
+    assert.deepEqual(
+      units.map(box => Buffer.concat(box.parts, box.size)),
+      [regular, extended, regular],
+    );
+    for (const box of units) for (const part of box.parts) assert.equal(part.buffer, bytes.buffer);
+  }
+});
+
+test('remux rejects malformed sizes and incomplete boxes, including a split extended header', () => {
+  for (const hex of [
+    '000000006d646174',
+    '000000076d646174',
+    'ffffffff6d646174',
+    '000000016d646174000000000000000f',
+    '000000016d646174ffffffffffffffff',
+  ]) {
+    const boxes = new Boxes();
+    assert.throws(() => boxes.push(Buffer.from(hex, 'hex')), /box size/);
+  }
+  for (const hex of ['0000', '000000016d6461740000', '0000000b6d646174ab']) {
+    const boxes = new Boxes();
+    boxes.push(Buffer.from(hex, 'hex'));
+    assert.throws(() => boxes.finish(), /ended inside/);
+  }
+});
 
 function fixture(t, synthetic = false) {
   const file = path.join(__dirname, '../assets/demo/sync-test.mp4');

@@ -82,28 +82,51 @@ function indexedBoundaries(source) {
   return starts;
 }
 
-/** Top-level MP4 boxes from a growing byte stream. */
+// FFmpeg writes finite boxes. Bound both a single GOP and an entire requested
+// segment, including the case where its exact decode boundary never arrives.
+const MAX_SEGMENT_BYTES = 256 * 1024 * 1024;
+const MAX_METADATA_BYTES = 16 * 1024 * 1024;
+
+/** Retain incoming slices, copying only the header until the complete unit is needed. */
 class Boxes {
   constructor() {
-    this.pending = Buffer.alloc(0);
+    this.header = Buffer.alloc(16);
+    this.headerLength = 8;
+    this.size = 0;
+    this.received = 0;
+    this.parts = [];
+    this.type = '';
   }
-  /** @returns {{type: string, bytes: Buffer}[]} */
+  /** @param {Buffer} chunk */
   push(chunk) {
-    this.pending = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
     const boxes = [];
-    for (;;) {
-      if (this.pending.length < 8) break;
-      let size = this.pending.readUInt32BE(0);
-      if (size === 1) {
-        if (this.pending.length < 16) break;
-        size = Number(this.pending.readBigUInt64BE(8));
+    for (let offset = 0; offset < chunk.length;) {
+      const take = Math.min((this.size || this.headerLength) - this.received, chunk.length - offset);
+      if (!this.size) chunk.copy(this.header, this.received, offset, offset + take);
+      this.parts.push(chunk.subarray(offset, offset + take));
+      this.received += take;
+      offset += take;
+      if (!this.size && this.received === this.headerLength) {
+        if (this.headerLength === 8 && this.header.readUInt32BE(0) === 1) {
+          this.headerLength = 16;
+          continue;
+        }
+        this.type = this.header.toString('latin1', 4, 8);
+        this.size = this.headerLength === 16 ? Number(this.header.readBigUInt64BE(8)) : this.header.readUInt32BE(0);
+        const limit = this.type === 'mdat' ? MAX_SEGMENT_BYTES : MAX_METADATA_BYTES;
+        if (this.size < this.headerLength || this.size > limit) throw failure('Invalid copied stream box size.');
       }
-      if (size < 8) throw failure('The copied stream is malformed.');
-      if (this.pending.length < size) break;
-      boxes.push({ type: this.pending.toString('latin1', 4, 8), bytes: this.pending.subarray(0, size) });
-      this.pending = this.pending.subarray(size);
+      if (this.received === this.size) {
+        boxes.push({ type: this.type, parts: this.parts, size: this.size });
+        this.headerLength = 8;
+        this.size = this.received = 0;
+        this.parts = [];
+      }
     }
     return boxes;
+  }
+  finish() {
+    if (this.received) throw failure('The copied stream ended inside a box.');
   }
 }
 
@@ -119,7 +142,7 @@ function fragmentTime(moof) {
     }
     return list;
   };
-  for (const traf of children(moof, 8).filter(box => box.type === 'traf')) {
+  for (const traf of children(moof, moof.readUInt32BE(0) === 1 ? 16 : 8).filter(box => box.type === 'traf')) {
     const parts = children(traf.bytes, 8),
       header = parts.find(box => box.type === 'tfhd'),
       time = parts.find(box => box.type === 'tfdt');
@@ -288,91 +311,109 @@ class RemuxSession {
       });
     this.runs.add(run.done);
   }
-  produce(run, args) {
-    return new Promise((resolve, reject) => {
-      const child = (run.child = spawn(this.owner.av1.ffmpeg, args, {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }));
-      const boxes = new Boxes(),
-        init = [];
-      let moof,
-        collecting,
-        parts = [],
-        stderr = '',
-        exited = false,
-        settled = false,
-        failureReason,
-        writing = Promise.resolve();
-      const flush = () => {
-        if (collecting === undefined || !parts.length) return;
-        const index = collecting,
-          bytes = Buffer.concat(parts);
-        parts = [];
-        writing = writing.then(() => this.store(run, index, bytes));
-      };
-      const kill = error => {
-        if (error instanceof Error) failureReason ||= error;
-        child.kill('SIGKILL');
-      };
-      const memoryCheck = watchMemory(
-        child,
-        1024 * 1024 * 1024,
-        processMemory,
-        1000,
-        () => settled || exited || !!failureReason || run.controller.signal.aborted,
-        kill,
-      );
-      run.controller.signal.addEventListener('abort', kill, { once: true });
-      child.stderr.on('data', data => {
-        if (stderr.length < 2000) stderr += data;
+  async produce(run, args) {
+    const child = (run.child = spawn(this.owner.av1.ffmpeg, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    const signal = run.controller.signal;
+    let stderr = '',
+      failureReason,
+      exited = false;
+    const closed = new Promise(resolve => {
+      child.once('error', error => {
+        failureReason ||= error;
       });
-      child.stdout.on('data', chunk => {
-        try {
-          for (const box of boxes.push(chunk)) {
-            if (box.type === 'ftyp' || box.type === 'moov') {
-              init.push(Buffer.from(box.bytes));
-              if (box.type === 'moov') this.setInit(Buffer.concat(init));
-            } else if (box.type === 'moof') moof = Buffer.from(box.bytes);
-            else if (box.type === 'mdat' && moof) {
-              const time = fragmentTime(moof),
-                index = time === undefined ? collecting : this.locate(time);
-              if (index !== undefined && index >= run.first - 1) {
-                if (index !== collecting) {
-                  flush();
-                  collecting = index;
-                }
-                parts.push(moof, Buffer.from(box.bytes));
-              }
-              moof = undefined;
-            }
-          }
-        } catch (error) {
-          kill(error);
-          reject(error);
-        }
-      });
-      child.on('exit', () => {
+      child.once('exit', () => {
         exited = true;
-        clearInterval(memoryCheck);
       });
-      child.on('error', err => {
-        settled = true;
-        clearInterval(memoryCheck);
-        reject(err);
-      });
-      child.on('close', code => {
-        settled = true;
-        clearInterval(memoryCheck);
-        run.controller.signal.removeEventListener('abort', kill);
-        if (run.controller.signal.aborted) return void writing.then(resolve, reject);
-        if (failureReason) return reject(failureReason);
-        if (code !== 0) return reject(failure('FFmpeg could not copy this video: ' + stderr.trim().slice(0, 300)));
-        // The source ended, so the segment being collected is whole.
-        flush();
-        writing.then(resolve, reject);
-      });
+      child.once('close', resolve);
     });
+    const kill = error => {
+      if (error instanceof Error) failureReason ||= error;
+      run.wake?.();
+      child.kill('SIGKILL');
+    };
+    const memoryCheck = watchMemory(
+      child,
+      1024 * 1024 * 1024,
+      processMemory,
+      1000,
+      () => exited || !!failureReason || signal.aborted,
+      kill,
+    );
+    signal.addEventListener('abort', kill, { once: true });
+    child.stderr.on('data', data => {
+      if (stderr.length < 2000) stderr += data;
+    });
+
+    const boxes = new Boxes();
+    let ftyp,
+      moof,
+      collecting,
+      parts = [],
+      size = 0;
+    const flush = async () => {
+      if (!size) return;
+      const bytes = Buffer.concat(parts, size);
+      parts = [];
+      size = 0;
+      // At most one write per producer. Disk and read-ahead pressure both
+      // stop us pulling the next chunk, without a second flowing-mode reader.
+      await this.store(run, collecting, bytes);
+      if (run.paused && !signal.aborted && !failureReason) {
+        await new Promise(resolve => {
+          run.wake = resolve;
+        });
+        run.wake = undefined;
+      }
+    };
+    try {
+      if (signal.aborted) kill();
+      for await (const chunk of child.stdout) {
+        if (signal.aborted || failureReason) break;
+        for (const box of boxes.push(chunk)) {
+          if (box.type === 'ftyp') ftyp = box.parts;
+          else if (box.type === 'moov') {
+            this.setInit(Buffer.concat((ftyp || []).concat(box.parts)));
+            ftyp = undefined;
+          } else if (box.type === 'moof') {
+            if (moof) throw failure('Missing copied fragment data.');
+            moof = Buffer.concat(box.parts, box.size);
+            const time = fragmentTime(moof);
+            if (time !== undefined) {
+              const index = this.locate(time);
+              if (index !== collecting) await flush();
+              if (signal.aborted || failureReason) break;
+              collecting = index;
+            }
+          } else if (box.type === 'mdat') {
+            if (!moof) throw failure('Missing copied fragment header.');
+            if (collecting !== undefined && collecting >= run.first - 1) {
+              size += moof.length + box.size;
+              if (size > MAX_SEGMENT_BYTES) throw failure('The copied segment is too large.');
+              parts.push(moof);
+              for (const part of box.parts) parts.push(part);
+            }
+            moof = undefined;
+          }
+        }
+      }
+      const code = await closed;
+      if (signal.aborted) return;
+      if (failureReason) throw failureReason;
+      if (code !== 0) throw failure('FFmpeg could not copy this video: ' + stderr.trim().slice(0, 300));
+      boxes.finish();
+      if (moof) throw failure('The copied stream ended before fragment data.');
+      await flush();
+    } catch (error) {
+      kill(error);
+      await closed;
+      throw failureReason;
+    } finally {
+      clearInterval(memoryCheck);
+      signal.removeEventListener('abort', kill);
+    }
   }
   setInit(bytes) {
     this.init ||= bytes;
@@ -406,8 +447,7 @@ class RemuxSession {
     for (const run of activeRuns) {
       if (!run?.child) continue;
       const far = run.head > newest + AHEAD;
-      if (far && !run.paused) run.child.stdout.pause();
-      else if (!far && run.paused) run.child.stdout.resume();
+      if (!far && run.paused) run.wake?.();
       run.paused = far;
     }
     const drop = index => {
