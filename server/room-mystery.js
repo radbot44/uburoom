@@ -156,14 +156,16 @@ class RoomMystery {
     }
     if (view.autoplay?.countdown)
       masked.autoplay = { ...view.autoplay, countdown: { ...view.autoplay.countdown, title: MYSTERY_TITLE } };
-    masked.unavailableMedia = (view.unavailableMedia || []).map((item, index) => {
+    masked.mystery = { ...masked.queueSummary?.mystery, current: !hiddenNow };
+    return masked;
+  }
+  unavailable(room, items) {
+    return items.map((item, index) => {
       if (this.revealedEntry(room.roomId, item.id)) return item;
       const entry = item.id && this.rooms.queue.getEntry(item.id);
       const id = entry && entry.roomId === room.roomId ? entry.id : `hidden:${index}`;
       return { id, title: MYSTERY_TITLE, hidden: true };
     });
-    masked.mystery = { ...masked.queueSummary?.mystery, current: !hiddenNow };
-    return masked;
   }
   revealedEntry(roomId, entryId) {
     const entry = entryId && this.rooms.queue.getEntry(entryId);

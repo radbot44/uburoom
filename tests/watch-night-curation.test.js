@@ -63,6 +63,31 @@ async function fixture(t, roomLimits) {
   return { clock, registry, hub, plex, watch, room, roomId, host, viewer, dispatch, view, setRoomMystery };
 }
 
+test('independent room and viewer projections preserve Mystery and recheck the operator on each view', async t => {
+  const f = await fixture(t);
+  const { splitView } = require('../shared/wire-protocol.mjs');
+  const { viewer, registry, hub, watch, room } = f;
+  await f.setRoomMystery(true);
+  const tab = room.viewers.get(viewer.watchViewerId);
+  tab.unavailableMedia = [{ title: 'Unrevealed' }];
+  const projection = (shared, personal) =>
+    splitView(watch.view(room, viewer, viewer.watchViewerId, f.clock.now(), { room: shared, viewer: personal }));
+  const full = projection(true, true);
+  assert.equal(full.viewer.unavailableMedia[0].title, MYSTERY_TITLE);
+  assert.deepEqual(projection(false, true).viewer, full.viewer);
+  assert.deepEqual(projection(true, false).room, full.room);
+  assert.equal(full.room.canManage, false);
+  const policy = require('../server/room-policy');
+  hub.config.roomAdministrators = { discord: [], plex: ['staff'], identities: [], discordRoles: [] };
+  hub.adminEligible = actor => policy.administrator(registry, hub.config, actor.userId, hub.access);
+  registry.link(viewer.userId, 'plex', 'staff', 'Viewer');
+  hub.adminUsers.add(viewer.userId);
+  assert.equal(projection(true, false).room.canManage, true);
+  registry.unlink(viewer.userId, 'plex', 'staff');
+  assert.equal(projection(true, false).room.canManage, false);
+  assert.deepEqual(projection(false, true).viewer, full.viewer);
+});
+
 async function startPlayback(f) {
   const room = f.watch.rooms.get(f.roomId);
   for (const [viewerId, tab] of room.viewers)

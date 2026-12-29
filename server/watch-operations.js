@@ -401,8 +401,8 @@ function watchOperations({
     const version = watch.roomVersion(room),
       stamp = watch.viewerStamp(room, viewer);
     /** @type {Record<string, any>} */
-    const state = watch.view(room, auth.actor, viewerId);
-    const direct = require('./room/direct').snapshot(watch, room, viewer);
+    const state = watch.view(room, auth.actor, viewerId, undefined, { room: wantRoom, viewer: wantViewer });
+    const direct = wantRoom && require('./room/direct').snapshot(watch, room, viewer);
     if (direct) {
       state.peerRoom = direct;
       state.canShareDirect = direct.you.canChooseMedia;

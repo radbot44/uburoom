@@ -343,11 +343,27 @@ module.exports = {
    * @param {Actor} actor
    * @param {string} viewerId
    */
-  view(room, actor, viewerId, now = this.clock.now()) {
+  view(room, actor, viewerId, now = this.clock.now(), lanes = { room: true, viewer: true }) {
+    return this.roomState.registry.withViewReads(() => this.projectView(room, actor, viewerId, now, lanes));
+  },
+  projectView(room, actor, viewerId, now, lanes) {
     if (this.shuttingDown || room.closed || this.rooms.get(room.roomId) !== room) throw new Error('Room unavailable');
     const viewer = room.viewers.get(viewerId);
     if (!viewer) throw Object.assign(new Error(REJOIN), { status: 409 });
     if (viewer.userId !== actor.userId) throw new Error('Viewer identity mismatch');
+    if (!lanes.room && !lanes.viewer) return {};
+    const mystery = this.roomState.mystery,
+      record = this.roomState.store.get(room.roomId),
+      night = mystery.night(room.roomId, { room }),
+      hidden = mystery.hides(record, actor, night);
+    const personal = lanes.viewer ? this.personalView(room, actor, viewer, hidden) : {};
+    if (!lanes.room) {
+      return {
+        ...personal,
+        mediaVersion: room.mediaVersion,
+        state: Engine.snapshot({ volume: viewer.volume, muted: viewer.muted }),
+      };
+    }
     const owner = this.hub.authorize(actor, room, 'roomSettings').ok;
     const timeline = this.projectTimeline(room, now);
     const participants = syncQualityParticipants(room, this.roomState.participants(room.roomId), now);
@@ -368,10 +384,6 @@ module.exports = {
           }
         : undefined,
     );
-    const mystery = this.roomState.mystery,
-      record = this.roomState.store.get(room.roomId),
-      night = mystery.night(room.roomId, { room }),
-      hidden = mystery.hides(record, actor, night);
     /** @type {Record<string, any>} */
     const view = {
       id: room.roomId,
@@ -379,12 +391,7 @@ module.exports = {
       revision: timeline.revision,
       mediaVersion: room.mediaVersion,
       serverNow: now,
-      plexReporting: {
-        eligible: !!this.reporting?.isEligible(actor.userId),
-        activity: viewer.plexReporting !== false,
-        watchState: !!(viewer.plexWatchState && this.reporting?.watchStateAllowed(room.media)),
-        watchStateAllowed: !!this.reporting?.watchStateAllowed(room.media),
-      },
+      ...personal,
       // Everyone in the room may share its invite. In the default room an invite only matters for guests;
       // otherwise the server's own address is the way in.
       ...(this.roomState.isDefault(room.roomId) && !room.saved?.allowGuests
@@ -407,76 +414,7 @@ module.exports = {
       markers: room.media?.markers || [],
       // A video still arriving: clients project its playable horizon from this anchor.
       ...(room.ingestAnchor ? { ingest: { ...room.ingestAnchor, holding: !!room.ingestHold } } : {}),
-      observationEpoch: viewer.observationEpoch,
-      format: viewer.media?.format,
-      container: viewer.media?.container,
-      quality: room.media?.kind === 'demo' || viewer.media?.format === 'youtube-embed' ? 'direct' : viewer.quality,
-      videoCodec: viewer.media?.videoCodec,
-      compatible: !!viewer.media?.compatible,
-      streamVersion: viewer.streamVersion,
-      audioCodec: viewer.media?.audioCodec,
-      bitrate: viewer.media?.bitrate,
-      bitrateCeiling: viewer.media?.bitrateCeiling,
-      hdr: !!viewer.media?.hdr,
-      hdrKind: viewer.media?.hdrKind || 'sdr',
-      hdrLabel: viewer.media?.hdrLabel || 'SDR',
-      doviProfile: viewer.media?.doviProfile ?? null,
-      bitDepth: viewer.media?.bitDepth || 8,
-      mediaError: viewer.media?.playbackError,
-      unavailableMedia: viewer ? [...(viewer.unavailableMedia || []), ...this.queueUnavailable(room, viewer)] : [],
       providerNotice: this.providerNotice(room),
-      qualityNotice: viewer.media?.qualityNotice,
-      preferredQuality: viewer.preferredQuality,
-      deliveryInfo: viewer.media
-        ? {
-            format: viewer.media.format,
-            reason: viewer.media.deliveryReason,
-            videoCodec: viewer.media.videoCodec,
-            audioCodec: viewer.media.audioCodec,
-            hdr: !!viewer.media.hdr,
-            hdrKind: viewer.media.hdrKind || 'sdr',
-            hdrLabel: viewer.media.hdrLabel || 'SDR',
-            sourceHdr: !!viewer.media.sourceHdr,
-            sourceHdrKind: viewer.media.sourceHdrKind || 'sdr',
-            sourceHdrLabel: viewer.media.sourceHdrLabel || 'SDR',
-            toneMapped: !!(viewer.media.sourceHdr && !viewer.media.hdr),
-            videoDecision: viewer.media.output?.videoDecision,
-            audioDecision: viewer.media.output?.audioDecision,
-            width: viewer.media.output?.width,
-            height: viewer.media.output?.height,
-            bitrate: viewer.media.bitrate,
-            bitrateCeiling: viewer.media.bitrateCeiling,
-            fileSize: viewer.media.fileSize,
-            originalTag:
-              !hidden && viewer.media.originalVersion && room.media?.originalVersion === viewer.media.originalVersion
-                ? originalTag(
-                    room.media.roomServerId || room.media.serverId,
-                    room.media.id,
-                    viewer.media.originalVersion,
-                  )
-                : undefined,
-            encoder: viewer.media.av1Lease?.group.encoder,
-            cpuFallback: !!viewer.media.av1Lease?.group.cpuFallback,
-          }
-        : undefined,
-      ...(viewer.media?.tracks
-        ? {
-            tracks: {
-              ...Tracks.publicCatalog(viewer.media.tracks),
-              audioChoice: viewer.trackChoice?.audioId || 'auto',
-              subtitleChoice: viewer.trackChoice?.subtitleId || 'auto',
-              audioId: viewer.media.selection.audio?.id,
-              subtitleId: viewer.media.selection.subtitle?.id,
-              subtitleOffset: viewer.subtitleOffset || 0,
-              subtitleDelivery: viewer.media.selection.subtitle?.delivery,
-              subtitleMode: viewer.trackChoice?.subtitleMode || 'auto',
-              subtitleError:
-                viewer.media.selection.subtitle && !viewer.media.selection.subtitle.available
-                  ? viewer.media.selection.subtitle.reason
-                  : undefined,
-            },
-          }
-        : {}),
       qualities: this.providers.qualities(room.media),
       ...(() => {
         const queueSummary = this.roomState.queue.summary(room.roomId, { revealedHistoryOnly: hidden });
@@ -546,7 +484,7 @@ module.exports = {
         };
       })(),
       autoplay: {
-        enabled: this.roomState.store.get(room.roomId).autoplay,
+        enabled: record.autoplay,
         countdown: room.autoplayCountdown
           ? {
               id: room.autoplayCountdown.id,
@@ -657,5 +595,85 @@ module.exports = {
     }
     if (!hidden) return { ...view, mystery: mystery.active(record, night) ? { curator: true } : null };
     return mystery.view(room, view);
+  },
+  personalView(room, actor, viewer, hidden) {
+    const unavailable = [...(viewer.unavailableMedia || []), ...this.queueUnavailable(room, viewer)];
+    return {
+      plexReporting: {
+        eligible: !!this.reporting?.isEligible(actor.userId),
+        activity: viewer.plexReporting !== false,
+        watchState: !!(viewer.plexWatchState && this.reporting?.watchStateAllowed(room.media)),
+        watchStateAllowed: !!this.reporting?.watchStateAllowed(room.media),
+      },
+      observationEpoch: viewer.observationEpoch,
+      format: viewer.media?.format,
+      container: viewer.media?.container,
+      quality: room.media?.kind === 'demo' || viewer.media?.format === 'youtube-embed' ? 'direct' : viewer.quality,
+      videoCodec: viewer.media?.videoCodec,
+      compatible: !!viewer.media?.compatible,
+      streamVersion: viewer.streamVersion,
+      audioCodec: viewer.media?.audioCodec,
+      bitrate: viewer.media?.bitrate,
+      bitrateCeiling: viewer.media?.bitrateCeiling,
+      hdr: !!viewer.media?.hdr,
+      hdrKind: viewer.media?.hdrKind || 'sdr',
+      hdrLabel: viewer.media?.hdrLabel || 'SDR',
+      doviProfile: viewer.media?.doviProfile ?? null,
+      bitDepth: viewer.media?.bitDepth || 8,
+      mediaError: viewer.media?.playbackError,
+      unavailableMedia: hidden ? this.roomState.mystery.unavailable(room, unavailable) : unavailable,
+      qualityNotice: viewer.media?.qualityNotice,
+      preferredQuality: viewer.preferredQuality,
+      deliveryInfo: viewer.media
+        ? {
+            format: viewer.media.format,
+            reason: viewer.media.deliveryReason,
+            videoCodec: viewer.media.videoCodec,
+            audioCodec: viewer.media.audioCodec,
+            hdr: !!viewer.media.hdr,
+            hdrKind: viewer.media.hdrKind || 'sdr',
+            hdrLabel: viewer.media.hdrLabel || 'SDR',
+            sourceHdr: !!viewer.media.sourceHdr,
+            sourceHdrKind: viewer.media.sourceHdrKind || 'sdr',
+            sourceHdrLabel: viewer.media.sourceHdrLabel || 'SDR',
+            toneMapped: !!(viewer.media.sourceHdr && !viewer.media.hdr),
+            videoDecision: viewer.media.output?.videoDecision,
+            audioDecision: viewer.media.output?.audioDecision,
+            width: viewer.media.output?.width,
+            height: viewer.media.output?.height,
+            bitrate: viewer.media.bitrate,
+            bitrateCeiling: viewer.media.bitrateCeiling,
+            fileSize: viewer.media.fileSize,
+            originalTag:
+              !hidden && viewer.media.originalVersion && room.media?.originalVersion === viewer.media.originalVersion
+                ? originalTag(
+                    room.media.roomServerId || room.media.serverId,
+                    room.media.id,
+                    viewer.media.originalVersion,
+                  )
+                : undefined,
+            encoder: viewer.media.av1Lease?.group.encoder,
+            cpuFallback: !!viewer.media.av1Lease?.group.cpuFallback,
+          }
+        : undefined,
+      ...(viewer.media?.tracks
+        ? {
+            tracks: {
+              ...Tracks.publicCatalog(viewer.media.tracks),
+              audioChoice: viewer.trackChoice?.audioId || 'auto',
+              subtitleChoice: viewer.trackChoice?.subtitleId || 'auto',
+              audioId: viewer.media.selection.audio?.id,
+              subtitleId: viewer.media.selection.subtitle?.id,
+              subtitleOffset: viewer.subtitleOffset || 0,
+              subtitleDelivery: viewer.media.selection.subtitle?.delivery,
+              subtitleMode: viewer.trackChoice?.subtitleMode || 'auto',
+              subtitleError:
+                viewer.media.selection.subtitle && !viewer.media.selection.subtitle.available
+                  ? viewer.media.selection.subtitle.reason
+                  : undefined,
+            },
+          }
+        : {}),
+    };
   },
 };

@@ -78,6 +78,20 @@ function authenticateDatabaseEnvelopes(db, vault) {
 }
 
 class Accounts {
+  #viewReads;
+
+  // Scope raw account rows to one synchronous, read-only projection. Never cache
+  // a permission decision, or carry the rows into an await or another tab's view.
+  withViewReads(project) {
+    const previous = this.#viewReads;
+    this.#viewReads = { accounts: new Map(), identities: new Map() };
+    try {
+      return project();
+    } finally {
+      this.#viewReads = previous;
+    }
+  }
+
   constructor(file, vault) {
     if (file && file !== ':memory:') ensurePrivateDirectorySync(path.dirname(file));
     let canary;
@@ -142,16 +156,24 @@ class Accounts {
    * @returns {{id:string,name:string,revision:number,retiredInto:string|null,signedInAt:number|null,guest:number}|undefined}
    */
   canonical(id) {
+    const accounts = this.#viewReads?.accounts;
+    if (accounts?.has(id)) return accounts.get(id);
     let row = repositories(this.db).accounts.findUsersById(id);
     for (let n = 0; row?.retiredInto && n < 20; n++)
       row = repositories(this.db).accounts.findUsersById(row.retiredInto);
-    return row && !row.retiredInto ? row : undefined;
+    const account = row && !row.retiredInto ? row : undefined;
+    accounts?.set(id, account);
+    return account;
   }
   identity(provider, subject) {
     return repositories(this.db).accounts.findIdentitiesByProviderSubject(provider, String(subject));
   }
   identities(userId) {
-    return repositories(this.db).accounts.listIdentitiesByUserId(userId);
+    const identities = this.#viewReads?.identities;
+    if (identities?.has(userId)) return identities.get(userId);
+    const rows = repositories(this.db).accounts.listIdentitiesByUserId(userId);
+    identities?.set(userId, rows);
+    return rows;
   }
   create(name) {
     const id = randomUUID();
