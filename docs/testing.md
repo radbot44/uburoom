@@ -4,6 +4,12 @@
 
 ---
 
+### Caption selection and early room links, December 29, 2026
+
+**B, isolated Windows browsers.** Chrome and Firefox retained SRT cues through forward and backward seeks, accepted the original ASS headers and font bytes and loaded PGS on a new source. The active track survived a refused selection. Offline playback passed in both browsers. When FFmpeg packet metadata arrived before the corresponding ASS text, an inventory test failed. Stopping at the packet limit and draining the written text passed the delayed-output reproduction and all three FFmpeg subtitle tests.
+
+An immediate provider sign-in click lost the requested room in six cold controls. Both browsers returned to the requested room and advanced playback on all twelve cold and warm first-click trials with the validated address in the initial link. The private-room test allows that exact supplied address only in the two signed-out provider links and still checks for leaked metadata and canonical redirects. These tests used simulated providers.
+
 ### Playback, indexing and room responsiveness, December 29, 2026
 
 **B, isolated Windows browsers and providers.** On `709e37f`, Chrome and Firefox played a copied-video stream through the playlist proxy, sought beyond 8.5 seconds and lost access after grant revocation. Both browsers reached the 30-second picture while an upload was arriving and after it completed. Repeated 5,000-file scans during playback kept the longest observed server timer gap below 21 ms in both browsers. Separate paired measurements showed that an expired lookup took longer overall, from 272 to 301 ms at the median.

@@ -1382,8 +1382,16 @@ test('SSR and canonical redirects reveal private room metadata only to authorize
         const page = await browser.request(route);
         assert.equal(page.status, 200);
         assert.equal(bootstrap(page.body).targetRoom, undefined);
+        // A signed-out visitor can see the exact address they supplied in
+        // each sign-in link. Never discover a slug from an ID or old address.
+        let html = page.body;
+        if (browser === anonymous && route === '/room/' + slug) {
+          for (const provider of ['discord', 'plex']) {
+            html = html.replace(`href="/auth/${provider}?return=${encodeURIComponent(route)}"`, '');
+          }
+        }
         for (const secret of [slug, 'Private screening', 'Private film title', 'Private film subtitle'])
-          assert.equal(page.body.includes(secret), false, route + ' leaked ' + secret);
+          assert.equal(html.includes(secret), false, route + ' leaked ' + secret);
       }
       const legacy = await browser.request('/watch?room=' + id);
       assert.equal(legacy.status, 302);
