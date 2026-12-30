@@ -153,6 +153,7 @@ const { createHash } = require('node:crypto');
  * @property {string} [originalManifest] - An original HLS manifest when the source serves segmented media.
  * @property {string} sourceKey - Identifies these exact bytes, so identical outputs can be shared.
  * @property {string} [originalVersion] - Matches DownloadSource.version when the same original can be identified.
+ * @property {{local?: string, etag?: string}} [copyRevision] - Server-only file identity or expected strong HTTP validator for MP4 indexing.
  * @property {number} [sourceBitrate] - kbit/s.
  * @property {number} [sourceWidth]
  * @property {number} [sourceHeight]
@@ -178,4 +179,10 @@ function originalTag(serverId, mediaId, version) {
   return '"o-' + createHash('sha256').update(identity).digest('hex').slice(0, 32) + '"';
 }
 
-module.exports = { fromProvider, originalTag };
+// Check the open file and its path against the revision that supplied the
+// prepared metadata. Keep this private and independent of download validators.
+function localFileRevision(stat) {
+  return JSON.stringify([stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size]);
+}
+
+module.exports = { fromProvider, originalTag, localFileRevision };

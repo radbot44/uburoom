@@ -6,6 +6,7 @@ const { fileStream } = require('../../file-stream');
 const { createHash, randomUUID } = require('node:crypto');
 const { PlaybackError } = require('../../errors');
 const { classifyHdr } = require('../../media-tools');
+const { localFileRevision } = require('../../media-provider');
 const Tracks = require('../../media-tracks');
 const { LocalIndex } = require('./library-index');
 const { LocalArt } = require('../../local-art');
@@ -280,6 +281,7 @@ class LocalMedia {
     if (!video || !(duration > 0)) throw new PlaybackError('This file could not be read as a video.');
     return {
       duration,
+      startTime: Number(data.format?.start_time),
       bitrate: Math.round(seconds(data.format?.bit_rate) / 1000) || undefined,
       video,
       streams,
@@ -696,6 +698,8 @@ class LocalMedia {
     media.sourceStart = `${ORIGIN}/file/${entry.token}`;
     media.sourceKey = fileVersion(this.serverId, entry.token, stat);
     media.originalVersion = media.sourceKey;
+    if (info.startTime === 0 && Number(info.video.start_time) === 0)
+      media.copyRevision = { local: localFileRevision(stat) };
     media.captionVersion = randomUUID();
     media.subtitleAbort = new AbortController();
     return { media, detail: {} };

@@ -867,6 +867,9 @@ class Jellyfin {
     media.selection = Tracks.select(media.tracks, choices);
     media.sourceStart = this.path(`Videos/${itemId}/stream`, { static: true, mediaSourceId: source.Id });
     media.sourceKey = JSON.stringify([this.base.href, itemId, source.Id, source.Size, source.ETag]);
+    // Require this same strong validator on every range used for copy indexing.
+    if (typeof source.ETag === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(source.ETag))
+      media.copyRevision = { etag: '"' + source.ETag + '"' };
     // Keep an embedded track embedded. The native export is an optional
     // shortcut for this exact version and track, never a client-supplied URL.
     const selected = media.selection.subtitle;

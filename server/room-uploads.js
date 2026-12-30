@@ -8,6 +8,7 @@ const { UUID } = require('./core');
 const { fileStream } = require('./file-stream');
 const { PlaybackError } = require('./errors');
 const { classifyHdr } = require('./media-tools');
+const { localFileRevision } = require('./media-provider');
 const Tracks = require('./media-tracks');
 const { prepareStream } = require('./media-delivery');
 const { runOperation } = require('./operation');
@@ -306,7 +307,7 @@ class RoomUploadScope {
   async source(id, _previous, choices = {}) {
     const entry = this.configured && this.store.playableEntry(this.roomId, id, { allowInUseExpired: true });
     if (!entry || entry.deleting) throw new PlaybackError(this.unavailable);
-    let info, originalVersion;
+    let info, originalVersion, copyRevision;
     if (entry.live) info = entry.live.info;
     else {
       const file = this.store.finalPath(entry);
@@ -319,6 +320,8 @@ class RoomUploadScope {
       if (!stat.isFile() || stat.size !== entry.sizeBytes) throw new PlaybackError(this.unavailable);
       originalVersion = JSON.stringify([id, stat.size, stat.mtimeMs]);
       info = await this.store.probe(file);
+      if (info.knownStartTime && info.startTime === 0 && Number(info.video.start_time) === 0)
+        copyRevision = { local: localFileRevision(stat) };
     }
     if (this.store.playableEntry(this.roomId, id, { allowInUseExpired: true }) !== entry)
       throw new PlaybackError(this.unavailable);
@@ -391,6 +394,7 @@ class RoomUploadScope {
       sourceHeight: Number(info.video.height) || undefined,
       fileSize: entry.sizeBytes,
       originalVersion,
+      copyRevision,
       chapters: info.chapters,
       markers: [],
     };
