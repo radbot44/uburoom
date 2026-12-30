@@ -1040,6 +1040,58 @@ function describeWasmSuite() {
       await eng.cleanup();
     }
   });
+
+  test('a late ASS selection recovers a long dialogue that crosses the requested picture', async () => {
+    const script = path.join(tmpDir, 'long.ass');
+    const movie = path.join(tmpDir, 'overlap.mkv');
+    fs.writeFileSync(
+      script,
+      fs.readFileSync(path.join(tmpDir, 'subs.ass'), 'utf8').replace('0:00:00.20,0:00:02.50', '0:00:00.00,0:00:29.50'),
+    );
+    execFileSync('ffmpeg', [
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=size=160x90:rate=4:duration=32',
+      '-i',
+      script,
+      '-c:v',
+      'libx264',
+      '-threads',
+      '1',
+      '-g',
+      '4',
+      '-c:s',
+      'copy',
+      movie,
+    ]);
+    const file = fs.readFileSync(movie);
+    const data = [];
+    const errors = [];
+    let id;
+    const engine = createWorkerEngine(msg => {
+      if (msg.type === 'read') {
+        const bytes = new Uint8Array(file.subarray(msg.start, msg.end));
+        setImmediate(() => engine.onMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }));
+      } else if (msg.type === 'ready') id = msg.subtitleTracks[0].id;
+      else if (msg.type === 'subtitleData') data.push(new TextDecoder().decode(msg.data));
+      else if (msg.type === 'error') errors.push(msg);
+    });
+    try {
+      engine.onMessage({ type: 'init', fileSize: file.length, packetInspectMode: true, startTime: 25 });
+      await engine._idle();
+      engine.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: id, time: 25 });
+      await engine._idle();
+      assert.deepEqual(errors, []);
+      assert.equal(data.length, 1);
+      assert.match(data[0], /0:00:00\.00,0:00:29\.50,.+Hello from embedded MKV ASS!/);
+    } finally {
+      await engine.cleanup();
+    }
+  });
+
   test('stereo tracks on a surround worklet node get Dialogue and Night in the worker', async () => {
     const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
 

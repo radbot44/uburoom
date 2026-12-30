@@ -42,8 +42,10 @@ export {
 const DEFAULT_BLOCK_SIZE = 1024 * 1024;
 // Yield to audio and queued seeks between short demux batches on peers and small HTTP ranges.
 const SMALL_STEP_BYTES = 64 * 1024;
-// Collect cues that started before the requested picture, including PGS composition state.
-const SUBTITLE_PREROLL_SECONDS = 15;
+// A subtitle seek also needs cues and bitmap compositions already in progress.
+// Allow longer overlaps on smaller files within roughly one ordinary HTTP chunk.
+const MIN_SUBTITLE_PREROLL_SECONDS = 15;
+const MAX_SUBTITLE_PREROLL_SECONDS = 60;
 const DEFAULT_MAX_CACHED_BLOCKS = 32;
 const DEFAULT_HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const OUT_SAMPLE_RATE = 48000;
@@ -2129,10 +2131,12 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     // Use exactly one source of packets per track and seek, including quiet
     // periods. Cue durations can overlap and cannot indicate scan coverage.
     const inline = activeSubStream && time === 0 && videoDemuxUntil === 0 && !videoEof;
+    const secondsPerChunk = duration > 0 && fileSize > 0 ? (duration * DEFAULT_HTTP_CHUNK_BYTES) / fileSize : 0;
+    const preroll = Math.min(MAX_SUBTITLE_PREROLL_SECONDS, Math.max(MIN_SUBTITLE_PREROLL_SECONDS, secondsPerChunk));
     subScan =
       activeSubStream && !inline
         ? {
-            start: Math.max(0, time - SUBTITLE_PREROLL_SECONDS),
+            start: Math.max(0, time - preroll),
             until: -Infinity,
             positioned: false,
             eof: false,
@@ -2302,17 +2306,27 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
             activeAudioStream &&
             !audioEof &&
             audioDemuxUntil < Math.min(targetUntil, videoDemuxUntil, currentMediaTime() + refillSeconds);
-          const moreVideo = !refillAudio && (await pumpVideoStep());
+          // Once both media streams are primed, let a caption recovery pass
+          // reach the playhead before distant prefetch evicts its blocks.
+          const playhead = currentMediaTime();
+          const catchUp =
+            subScan &&
+            !subScan.eof &&
+            subScan.until < playhead &&
+            (firstFramePresented || !videoDecoder) &&
+            (videoEof || videoDemuxUntil >= playhead + refillSeconds) &&
+            (!activeAudioStream || audioEof || audioDemuxUntil >= playhead + refillSeconds);
+          const moreVideo = !catchUp && !refillAudio && (await pumpVideoStep());
           // A seek or audio switch can arrive during that read. Never decode
           // the old track with the newly requested generation.
-          const moreAudio = !waitingOps && (await pumpAudioStep(moreVideo));
+          const moreAudio = !catchUp && !waitingOps && (await pumpAudioStep(moreVideo));
           // The separate preroll scan may need uncached bytes. Prime the
           // picture and sound before giving it a slice of the demux loop.
           const primeVideo = videoDecoder && !firstFramePresented && !videoEof;
           const moreSub = !primeVideo && !refillAudio && !waitingOps && (await pumpSubtitleStep());
           if (abandoned() || readSeekGen !== seekGen) break;
           emitBufferProgress();
-          if (!moreAudio && !moreVideo && !moreSub) break;
+          if (!moreAudio && !moreVideo && !moreSub && !catchUp) break;
           // A seek, track switch or source change is waiting: let it run, then resume reading. Without
           // this a seek waits until read-ahead fills, which on a link near the file's bitrate is never.
           if (waitingOps > 0) {
