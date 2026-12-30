@@ -9,6 +9,8 @@ const { fileStream } = require('./file-stream');
 const { PlaybackError } = require('./errors');
 const { run, watchMemory } = require('./media-tools');
 const { processMemory } = require('./process-memory');
+const { SharedTask } = require('./operation');
+const { copyIndex, verifyFile, requestRevision } = require('./remux-index');
 
 /**
  * Keeps a file's picture and converts only its sound: the video stream is copied
@@ -17,8 +19,8 @@ const { processMemory } = require('./process-memory');
  * or one with several audio tracks, for providers that have no transcoder of their own.
  *
  * A copied stream can only be cut at its own keyframes, so a session first finds
- * where they are by seeking through the container's index, a few probes at once,
- * and those become the playlist's segments. They are remembered per file. FFmpeg then runs as one continuous
+ * them in verified MP4 tables or by seeking with FFprobe. Those boundaries are
+ * remembered per source revision. FFmpeg then runs as one continuous
  * process from the segment a viewer asks for; its output is split here at the same
  * boundaries. It keeps the source's timestamps, so every run lands on one timeline.
  * FFmpeg is held back by not reading its output once it is far enough ahead.
@@ -196,6 +198,7 @@ class RemuxSession {
     await fs.promises.mkdir(this.directory, { recursive: true });
     const found = /** @type {any} */ (await this.owner.boundaries(this.source, this.abort.signal));
     this.boundaries = found;
+    this.source.indexedCopy = found.indexedCopy;
     this.boundaryDts = Array.isArray(found?.dts) && found.dts.length === found.length ? found.dts : undefined;
   }
   playlist() {
@@ -577,7 +580,7 @@ class Remux {
     this.sessions = new Map();
     /** @type {Map<string, RemuxSession>} */
     this.byId = new Map();
-    /** @type {Map<string, Promise<number[]>>} Segment boundaries by file. */
+    /** @type {Map<string, InstanceType<typeof SharedTask>>} Segment boundaries by file. */
     this.known = new Map();
   }
   /**
@@ -588,18 +591,46 @@ class Remux {
    */
   async open(source, signal, action) {
     const file = await source.provider?.filePath?.(source).catch(() => undefined);
-    if (file) return action(file, true);
-    return this.av1.input({ ...source, start: source.sourceStart }, signal, url => action(url, false));
+    if (file) {
+      if (source.indexedCopy) verifyFile(source, await fs.promises.stat(file));
+      signal.throwIfAborted();
+      return action(file, true);
+    }
+    if (source.indexedCopy && !source.copyRevision.etag) throw failure('The copied file is no longer available.');
+    const provider = source.indexedCopy
+      ? { request: (_resource, options) => requestRevision(source, options) }
+      : source.provider;
+    return this.av1.input({ ...source, provider, start: source.sourceStart }, signal, url => action(url, false));
   }
   /** Where a file's segments start: one seek per step, each reading the keyframe at or before it. */
   boundaries(source, signal) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const indexed = indexedBoundaries(source);
     if (indexed) return Promise.resolve(indexed);
-    const known = this.known.get(source.sourceKey);
-    if (known) {
-      this.known.delete(source.sourceKey);
-      this.known.set(source.sourceKey, known);
-      return known;
+    const key = JSON.stringify([source.sourceKey, source.copyRevision, source.duration, source.principal]);
+    let job = this.known.get(key);
+    if (!job || (!job.settled && job.signal.aborted)) {
+      const task = new SharedTask(stop => this.findBoundaries(source, stop), { timeoutMs: 180000 });
+      task.promise.catch(() => this.known.get(key) === task && this.known.delete(key));
+      job = task;
+    }
+    this.known.delete(key);
+    this.known.set(key, job);
+    while (this.known.size > REMEMBERED) this.known.delete(this.known.keys().next().value);
+    return job.join(signal);
+  }
+  async findBoundaries(source, signal) {
+    const file = await source.provider?.filePath?.(source).catch(() => undefined);
+    const way = file ? 'local' : 'bridged',
+      step = STEP[way];
+    const frames = await copyIndex(source, file, step, signal);
+    signal.throwIfAborted();
+    if (frames) {
+      const points = indexedBoundaries({ keyframes: frames, duration: source.duration });
+      if (points) {
+        Object.defineProperty(points, 'indexedCopy', { value: true });
+        return points;
+      }
     }
     const av1 = this.av1,
       duration = source.duration;
@@ -652,29 +683,20 @@ class Remux {
         .filter(([time, flags]) => flags?.startsWith('K') && Number(time) >= 0 && Number(time) < duration)
         .map(([time]) => ({ pts: Number(time), dts: Number(time) }));
     };
-    const job = (async () => {
-      const way = (await source.provider?.filePath?.(source).catch(() => undefined)) ? 'local' : 'bridged',
-        step = STEP[way],
-        share = Math.ceil(duration / step / SEARCHES[way]) * step,
-        searches = [];
-      for (let from = 0; from < duration; from += share) searches.push(search(from, share, step));
-      const allPackets = (await Promise.all(searches)).flat().sort((a, b) => a.pts - b.pts);
-      const unique = [];
-      for (const item of allPackets) {
-        if (!unique.length || item.pts - unique[unique.length - 1].pts >= 1) {
-          unique.push(item);
-        }
+    const share = Math.ceil(duration / step / SEARCHES[way]) * step,
+      searches = [];
+    for (let from = 0; from < duration; from += share) searches.push(search(from, share, step));
+    const allPackets = (await Promise.all(searches)).flat().sort((a, b) => a.pts - b.pts);
+    const unique = [];
+    for (const item of allPackets) {
+      if (!unique.length || item.pts - unique[unique.length - 1].pts >= 1) {
+        unique.push(item);
       }
-      if (!unique.length) throw failure('This video has no keyframes to copy from.');
-      const ptsList = unique.map(item => item.pts);
-      Object.defineProperty(ptsList, 'dts', { value: unique.map(item => item.dts) });
-      return ptsList;
-    })();
-    // A failed search is not remembered, so the next viewer tries again.
-    job.catch(() => this.known.get(source.sourceKey) === job && this.known.delete(source.sourceKey));
-    this.known.set(source.sourceKey, job);
-    while (this.known.size > REMEMBERED) this.known.delete(this.known.keys().next().value);
-    return job;
+    }
+    if (!unique.length) throw failure('This video has no keyframes to copy from.');
+    const ptsList = unique.map(item => item.pts);
+    Object.defineProperty(ptsList, 'dts', { value: unique.map(item => item.dts) });
+    return ptsList;
   }
   /** Whether this source's picture can be copied as it is. Dolby Vision profile 5 has no plain picture to copy. */
   available(media) {
@@ -693,7 +715,7 @@ class Remux {
    * The prepared media object becomes an HLS stream answered by this object.
    */
   async acquire(media, audio, shareKey, excludeLease) {
-    const key = JSON.stringify([media.sourceKey, audio?.id ?? null, shareKey || null]);
+    const key = JSON.stringify([media.sourceKey, media.copyRevision, audio?.id ?? null, shareKey || null]);
     if (excludeLease?.session && this.sessions.get(key) === excludeLease.session) {
       this.sessions.delete(key);
     }
@@ -718,7 +740,7 @@ class Remux {
         session.cursors.delete(lease);
         session.pace();
         if (--session.users > 0) return;
-        this.sessions.delete(key);
+        if (this.sessions.get(key) === session) this.sessions.delete(key);
         this.byId.delete(session.id);
         return session.close();
       },
@@ -780,6 +802,8 @@ class Remux {
     });
   }
   async close() {
+    for (const task of this.known.values()) task.abort();
+    this.known.clear();
     await Promise.all([...this.byId.values()].map(session => session.close()));
     await fs.promises.rm(path.join(ROOT, String(process.pid)), { recursive: true, force: true }).catch(() => {});
   }

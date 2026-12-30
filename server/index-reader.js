@@ -14,9 +14,9 @@ let pendingBytes = 0;
  * Takes ownership of metadata read from a single source revision. Each job owns
  * its worker, so aborting it cannot discard another upload's index.
  * @param {Buffer[]} buffers @param {any} layout @param {AbortSignal} signal
- * @returns {Promise<InstanceType<typeof MoovIndex>>}
+ * @returns {Promise<any>}
  */
-async function readIndex(buffers, layout, signal) {
+async function readWorker(buffers, layout, signal, copy = false) {
   const size = buffers.reduce((n, bytes) => n + bytes.byteLength, 0);
   if (pendingBytes + size > 96 * 1024 * 1024) throw new Error('Too much index data pending');
   const stop = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
@@ -34,7 +34,7 @@ async function readIndex(buffers, layout, signal) {
               : Uint8Array.from(bytes).buffer,
           );
           const worker = new Worker(require.resolve('./index-worker'), {
-            workerData: { inputs, layout },
+            workerData: { inputs, layout, copy },
             transferList: inputs,
           });
           const cancel = () => {
@@ -52,8 +52,7 @@ async function readIndex(buffers, layout, signal) {
             stop.removeEventListener('abort', cancel);
             if (stop.aborted) return reject(stop.reason);
             if (error || code || !result) return reject(error || new Error('Media indexing failed'));
-            const { duration, times, demand, headerEnd, keyframes, starts, seeks } = result;
-            resolve(new MoovIndex(duration, times, demand, headerEnd, keyframes, starts, seeks));
+            resolve(result);
           });
         }),
     );
@@ -62,4 +61,14 @@ async function readIndex(buffers, layout, signal) {
   }
 }
 
-module.exports = { readIndex };
+async function readIndex(buffers, layout, signal) {
+  const { duration, times, demand, headerEnd, keyframes, starts, seeks } = await readWorker(buffers, layout, signal);
+  return new MoovIndex(duration, times, demand, headerEnd, keyframes, starts, seeks);
+}
+
+/** @returns {Promise<{pts: number, dts: number}[]>} */
+function readCopyPoints(movie, layout, signal) {
+  return readWorker([movie], layout, signal, true);
+}
+
+module.exports = { readIndex, readCopyPoints };

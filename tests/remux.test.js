@@ -234,3 +234,112 @@ test('remux response cancellation, abort and HEAD release opened file descriptor
     await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(opened.every(handle => handle.fd === -1));
 });
+
+test('MP4 copy indexes keep keyframe spacing, signed decode times and the opened file revision', async t => {
+  const { localFileRevision } = require('../server/media-provider');
+  const { owner } = fixture(t);
+  const dir = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'ubu-remux-index-'));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'test.mp4');
+  await fs.promises.copyFile(path.join(__dirname, '../assets/demo/sync-test.mp4'), file);
+  const stat = await fs.promises.stat(file);
+  const source = {
+    sourceKey: 'movie',
+    sourceStart: 'fixture',
+    container: 'mp4',
+    duration: 60,
+    videoCodec: 'h264',
+    fileSize: stat.size,
+    provider: { filePath: async () => file },
+    copyRevision: { local: localFileRevision(stat) },
+  };
+  const signal = AbortSignal.timeout(10000);
+  const result = await owner.boundaries(source, signal);
+  assert.equal(result.indexedCopy, true);
+  assert.deepEqual(result, [0, 20.833333, 41.666667]);
+  assert.ok(result.dts[0] < 0 && result.dts[1] > result.dts[0]);
+  const lease = await owner.acquire(source, null, 'room');
+  await fs.promises.utimes(file, new Date(), new Date(stat.mtimeMs - 5000));
+  await assert.rejects(
+    owner.open(lease.session.source, signal, () => assert.fail('stale revision')),
+    /changed/,
+  );
+  const replacement = { ...source, copyRevision: { local: localFileRevision(await fs.promises.stat(file)) } };
+  assert.notEqual(await owner.boundaries(replacement, signal), result);
+  await lease.release();
+});
+
+test('copy indexes share a conditional remote range while retaining independent cancellation and fallback', async t => {
+  const { owner } = fixture(t);
+  const { copyIndex, requestRevision } = require('../server/remux-index');
+  const bytes = await fs.promises.readFile(path.join(__dirname, '../assets/demo/sync-test.mp4'));
+  let unblock,
+    started,
+    requests = 0,
+    etag = '"revision"',
+    shift = 0;
+  const pending = new Promise(resolve => {
+    started = resolve;
+  });
+  const release = new Promise(resolve => {
+    unblock = resolve;
+  });
+  const source = {
+    sourceKey: 'remote',
+    sourceStart: 'movie',
+    container: 'mp4',
+    duration: 60,
+    videoCodec: 'h264',
+    fileSize: bytes.length,
+    copyRevision: { etag },
+    provider: {
+      async request(_, { headers, signal }) {
+        requests++;
+        started();
+        await release;
+        signal.throwIfAborted();
+        assert.equal(headers['If-Match'], '"revision"');
+        const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+        return new Response(bytes.subarray(Number(from), Number(to) + 1), {
+          status: 206,
+          headers: {
+            ETag: etag,
+            'Content-Length': String(Number(to) - Number(from) + 1),
+            'Content-Range': 'bytes ' + (Number(from) + shift) + '-' + to + '/' + bytes.length,
+          },
+        });
+      },
+    },
+  };
+  const signal = AbortSignal.timeout(10000);
+  const first = new AbortController();
+  const cancelled = assert.rejects(owner.boundaries(source, first.signal), { name: 'AbortError' });
+  await pending;
+  const second = owner.boundaries(source, signal);
+  first.abort();
+  unblock();
+  await cancelled;
+  const points = await second;
+  assert.deepEqual(points, [0, 20.833333, 41.666667]);
+  assert.equal(points.indexedCopy, true);
+  assert.equal(requests, 1);
+
+  shift = 1;
+  assert.equal(await copyIndex(source, undefined, 12, signal), undefined, 'mispositioned bytes cannot be used');
+  shift = 0;
+  etag = '"new-revision"';
+  await assert.rejects(requestRevision(source, { signal, headers: { Range: 'bytes=0-255' } }), /revision/);
+  const probe = new Error('fallback probe selected');
+  owner.open = async () => {
+    throw probe;
+  };
+  const mismatched = { ...source, sourceKey: 'different' };
+  await assert.rejects(owner.boundaries(mismatched, signal), probe);
+  etag = '"revision"';
+  const badDuration = { ...source, duration: 61 };
+  await assert.rejects(owner.boundaries(badDuration, signal), probe);
+  const edit = bytes.indexOf('elst');
+  assert.ok(edit > 0);
+  bytes.writeUInt32BE(2, edit + 8);
+  assert.equal(await copyIndex(source, undefined, 12, signal), undefined, 'complex edits must use the probe');
+});

@@ -9,6 +9,7 @@ const { ebmlChildren, ebmlUint } = require('../shared/upload-index.mjs');
 
 const MAX_SAMPLES = 4_000_000;
 const MAX_CUE_POINTS = 250_000;
+const MAX_COPY_POINTS = 65_536;
 
 /** @param {Buffer} buf @param {number} at */
 function u64(buf, at) {
@@ -154,7 +155,7 @@ function syncTimes(buf, { times, stbl }) {
 }
 
 /** MP4 sync samples with presentation and decode times, including a simple rate-1 edit. */
-function mp4Keyframes(buf, trak, { times, timescale, stbl }, movieScale) {
+function mp4Keyframes(buf, trak, { times, timescale, stbl }, movieScale, all = false) {
   const edit = child(buf, trak.body, trak.end, 'edts');
   const elst = edit && child(buf, edit.body, edit.end, 'elst');
   let shift = 0;
@@ -196,9 +197,97 @@ function mp4Keyframes(buf, trak, { times, timescale, stbl }, movieScale) {
     const dts = times[sample] + shift;
     const pts = dts + composition / timescale;
     // Keep the GOP containing the start and sample subsequent seek points for the playlist.
-    if (!keyframes.length || pts - keyframes.at(-1).pts >= 1) keyframes.push({ pts, dts });
+    if (all || !keyframes.length || pts - keyframes.at(-1).pts >= 1) {
+      if (keyframes.length >= MAX_COPY_POINTS) return [];
+      keyframes.push({ pts, dts });
+    }
   }
   return keyframes;
+}
+
+// FFprobe's packet times have six decimals and round exact midpoint values
+// to the even microsecond. Keep the seek argument identical at those ties.
+function packetSeconds(time) {
+  const us = time * 1e6;
+  const rounded = Math.round(us);
+  return (us === rounded - 0.5 && rounded % 2 !== 0 ? rounded - 1 : rounded) / 1e6;
+}
+
+/**
+ * A completed MP4 may replace FFprobe's sampled keyframe searches only for
+ * one unambiguous video timeline. Reuse the upload parser's sample offsets,
+ * edits and composition timestamps without sorting the other tracks.
+ * @param {Buffer} buf movie box body
+ * @param {{duration:number,codec:string,step:number,firstByte:number,lastByte:number}} options
+ */
+function copyPoints(buf, { duration, codec, step, firstByte, lastByte }) {
+  const inside = (parent, type) => child(buf, parent.body, parent.end, type);
+  const movie = { body: 0, end: buf.length };
+  const header = inside(movie, 'mvhd');
+  if (!header || inside(movie, 'mvex') || buf[header.body] > 1) return;
+  const wide = buf[header.body] === 1;
+  const scale = buf.readUInt32BE(header.body + (wide ? 20 : 12));
+  const seconds = (wide ? u64(buf, header.body + 24) : buf.readUInt32BE(header.body + 16)) / scale;
+  if (!scale || !Number.isFinite(duration) || Math.abs(seconds - duration) > 0.05) return;
+  let video;
+  for (const box of boxes(buf, 0, buf.length)) {
+    if (box.type !== 'trak') continue;
+    const media = inside(box, 'mdia');
+    const handler = media && inside(media, 'hdlr');
+    if (!handler) return;
+    if (buf.toString('latin1', handler.body + 8, handler.body + 12) !== 'vide') continue;
+    if (video) return;
+    video = box;
+  }
+  if (!video) return;
+  const edit = inside(video, 'edts');
+  if (edit) {
+    const list = inside(edit, 'elst');
+    if (!list || buf[list.body] > 1 || buf.readUInt32BE(list.body + 4) !== 1) return;
+    const length = buf[list.body] ? u64(buf, list.body + 8) : buf.readUInt32BE(list.body + 8);
+    if (Math.abs(length / scale - duration) > 0.05) return;
+  }
+
+  const samples = trackSamples(buf, video, MAX_SAMPLES);
+  if (!samples) return;
+  const { stbl, times, starts, ends } = samples;
+  const desc = inside(stbl, 'stsd'),
+    sync = inside(stbl, 'stss');
+  if (!desc || !sync || buf.readUInt32BE(desc.body + 4) !== 1 || buf.readUInt32BE(sync.body + 4) > MAX_COPY_POINTS)
+    return;
+  const format = buf.toString('latin1', desc.body + 12, desc.body + 16);
+  if (/^(h264|avc1)$/i.test(codec) ? !['avc1', 'avc3'].includes(format) : !['hvc1', 'hev1'].includes(format)) return;
+  for (let i = 0; i < times.length; i++) {
+    if (starts[i] < firstByte || ends[i] > lastByte || starts[i] >= ends[i]) return;
+    if (i && (starts[i] < ends[i - 1] || times[i] <= times[i - 1])) return;
+  }
+  for (const name of ['stts', 'ctts']) {
+    const table = inside(stbl, name);
+    if (!table) continue;
+    const n = buf.readUInt32BE(table.body + 4);
+    if (buf[table.body] !== 0 || table.body + 8 + n * 8 !== table.end) return;
+    let count = 0;
+    for (let i = 0; i < n; i++) count += buf.readUInt32BE(table.body + 8 + 8 * i);
+    if (count !== times.length) return;
+  }
+
+  const frames = mp4Keyframes(buf, video, samples, scale, true);
+  if (!frames.length || Math.abs(frames[0].pts) > 1e-6 || buf.readUInt32BE(sync.body + 8) !== 1) return;
+  const points = [];
+  let next = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i],
+      limit = frames[i + 1]?.pts ?? duration;
+    // Reject a missing run of sync entries longer than two bridge seeks.
+    if (!(limit > frame.pts && limit - frame.pts <= 24)) return;
+    if (next + 1e-6 >= limit) continue;
+    // One seek at each step lands on the preceding keyframe. Repeated
+    // intervals in a long GOP still produce just one playlist boundary.
+    const pts = Math.max(0, packetSeconds(frame.pts));
+    if (!points.length || pts - points.at(-1).pts >= 1) points.push({ pts, dts: packetSeconds(frame.dts) });
+    next = Math.ceil((limit - 1e-6) / step) * step;
+  }
+  return points;
 }
 
 /**
@@ -330,7 +419,9 @@ function parseMkvCues(info, tracks, cues, { segment, firstCluster, index }) {
   const starts = Float64Array.from(demand);
   demand.shift();
   demand.push(mediaEnd);
-  return new MoovIndex(duration, Float64Array.from(times), Float64Array.from(demand), firstCluster, keyframes, starts);
+  // Preserve the complete byte index even if a copy playlist would be too large.
+  const frames = keyframes.length <= MAX_COPY_POINTS ? keyframes : [];
+  return new MoovIndex(duration, Float64Array.from(times), Float64Array.from(demand), firstCluster, frames, starts);
 }
 
 /** The first index whose value is at least `value`. @param {Float64Array} sorted @param {number} value */
@@ -558,4 +649,13 @@ function parseHlsMediaPlaylist(text) {
   };
 }
 
-module.exports = { MoovIndex, findMoov, parseMoovIndex, parseMkvCues, parseSidx, parseHlsMediaPlaylist };
+module.exports = {
+  boxes,
+  copyPoints,
+  MoovIndex,
+  findMoov,
+  parseMoovIndex,
+  parseMkvCues,
+  parseSidx,
+  parseHlsMediaPlaylist,
+};
