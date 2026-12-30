@@ -896,6 +896,58 @@ async function scripted(operations, options = {}) {
   };
 }
 
+test('only pending requests and publications follow later room or socket cancellation', { timeout: 3000 }, async t => {
+  const completed = [],
+    pending = [],
+    started = Promise.withResolvers();
+  let hold = false;
+  async function work({ signal }) {
+    if (!hold) {
+      completed.push(signal);
+      return;
+    }
+    const cancelled = once(signal, 'abort');
+    pending.push(cancelled);
+    if (pending.length === 2) started.resolve();
+    await cancelled;
+  }
+  const f = await scripted(
+    lanes => ({
+      async call(context) {
+        await work(context);
+        return { status: 200, value: {} };
+      },
+      async lanes(context) {
+        await work(context);
+        return { status: 200, value: lanes };
+      },
+    }),
+    { resyncMs: Infinity },
+  );
+  t.after(() => f.close());
+  // Keep the finished signals observable so cleanup cannot rely on a GC turn.
+  for (let i = 0; i < 12; i++) {
+    await f.transport.call('me');
+    await f.transport.resync();
+  }
+  assert.equal(completed.length, 24);
+  await f.transport.join(f.otherRoomId, f.viewerId, {});
+  assert.ok(
+    completed.every(signal => !signal.aborted),
+    'switching rooms must leave settled projections detached',
+  );
+
+  hold = true;
+  const dropped = [assert.rejects(f.transport.call('me')), assert.rejects(f.transport.resync())];
+  await started.promise;
+  f.transport.close();
+  await Promise.all([...pending, ...dropped]);
+  assert.ok(
+    completed.every(signal => !signal.aborted),
+    'disconnect must leave settled work detached',
+  );
+});
+
 test('explicit resync reports refusal and deadline, then publishes both lanes before success', async t => {
   let mode = 'unavailable';
   const f = await scripted(

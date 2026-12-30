@@ -209,6 +209,35 @@ test('two matching accounts share one Plex conversion; another bitrate stays sep
   }
 });
 
+test('replacing a pooled stream releases the previous generation captured by its authorization check', async () => {
+  const f = fixture();
+  class Generation {
+    constructor(media) {
+      this.media = media;
+    }
+  }
+  // A stream change must check the previous selection until the new one is adopted.
+  async function replace(previous) {
+    const media = await f.prepare(f.a, '720p4', {
+      authorized: () => !previous?.media.lifecycleAbort.signal.aborted,
+    });
+    if (previous) await f.plex.stop(previous.media);
+    return new Generation(media);
+  }
+  try {
+    let current;
+    for (let i = 0; i < 24; i++) current = await replace(current);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.starts.length, 1);
+    assert.equal(current.media.hlsLease.group.users.size, 1);
+    assert.equal(require('node:v8').queryObjects(Generation), 1, 'only the active selection should remain reachable');
+    await f.plex.stop(current.media);
+    assert.equal(f.state.stops.length, 1);
+  } finally {
+    await f.plex.close();
+  }
+});
+
 test('direct HLS shares without any server segment fetch, isolates viewer tokens and preserves proxy anchors', async () => {
   const f = fixture();
   let media = [];

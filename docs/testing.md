@@ -4,6 +4,12 @@
 
 ---
 
+### Long-lived room connections and HLS replacement, December 30, 2026
+
+**B, isolated Windows fixtures on Node 22.22.2.** On a single connected WebSocket with scripted operations, 13,000 calls, 14,300 room publications and 1,300 explicit refreshes left 45,504 cancellation registrations reachable after deadlines and garbage collection. Explicitly detaching each completed operation reduced that count to zero while the socket stayed connected. Across 10,000 further notifications with no changed state in a separate test, post-collection heap growth fell from 20.1 MiB to 0.4 MiB. In a separate check with 43,200 simulated one-second steps after warmup, the four post-collection heap samples were 6,634 to 6,799 KiB. This exercises socket lifetimes under accelerated traffic. It does not measure real-time multi-hour server memory.
+
+Replacing a pooled HLS selection kept 24 generations reachable through the release and authorization callbacks. Only the current generation remained after isolating the lease and removing callbacks from the pool's user set. Both regression tests failed on the previous implementation. `node --test tests/watch-socket.test.js tests/watch-transport.test.js tests/hls-pool.test.js` passed 55/55 without skips, including pending cancellation, room changes, deadline handling and HLS cleanup. `npm.cmd run typecheck`, focused ESLint, Prettier and `git diff --check` passed.
+
 ### Caption selection and early room links, December 29, 2026
 
 **B, isolated Windows browsers.** Chrome and Firefox retained SRT cues through forward and backward seeks, accepted the original ASS headers and font bytes and loaded PGS on a new source. The active track survived a refused selection. Offline playback passed in both browsers. When FFmpeg packet metadata arrived before the corresponding ASS text, an inventory test failed. Stopping at the packet limit and draining the written text passed the delayed-output reproduction and all three FFmpeg subtitle tests.

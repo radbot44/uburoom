@@ -3,7 +3,7 @@
 const { WebSocketServer } = require('ws');
 const { clientAddress } = require('./client-address');
 const { isAllowedBrowserOrigin } = require('./origins');
-const { runOperation, waitFor } = require('./operation');
+const { runOperation, waitFor, createDeadline } = require('./operation');
 const { sampleRoomSync } = require('./room/sync-history');
 const {
   validateSyncQualityMessage,
@@ -39,6 +39,37 @@ function messageAllowance(start) {
     if (tokens < 1) return false;
     tokens -= 1;
     return true;
+  };
+}
+
+/**
+ * A connection can outlive hundreds of thousands of operations. On Node 22,
+ * AbortSignal.any keeps a cleanup registration per operation until the source
+ * signal dies. Follow cancellation only while this work is pending.
+ * @param {number | undefined} timeoutMs
+ * @param {...AbortSignal} sources
+ */
+function socketScope(timeoutMs, ...sources) {
+  const controller = new AbortController();
+  const deadline = timeoutMs === undefined ? undefined : createDeadline(timeoutMs);
+  if (deadline) sources.push(deadline.signal);
+  const forward = event => controller.abort(event.target.reason);
+  for (const source of sources) {
+    if (source.aborted) {
+      controller.abort(source.reason);
+      break;
+    }
+    source.addEventListener('abort', forward, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    get timedOut() {
+      return deadline?.signal.aborted;
+    },
+    clear() {
+      deadline?.clear();
+      for (const source of sources) source.removeEventListener('abort', forward);
+    },
   };
 }
 /** @typedef {import('ws').WebSocket & {watchKick?: (roomId: string) => void, watchRtts?: Array<{at:number,ms:number}>}} WatchSocket */
@@ -174,12 +205,12 @@ function watchSockets({
         state.timeoutMs = publishTimeoutMs;
         state.waiters = new Set();
         const subscription = name === 'room' ? client.room : undefined;
-        const deadline = AbortSignal.timeout(timeoutMs);
-        const signal = AbortSignal.any([
+        const scope = socketScope(
+          timeoutMs,
           client.lifetime.signal,
-          deadline,
           ...(subscription ? [subscription.lifetime.signal] : []),
-        ]);
+        );
+        const { signal } = scope;
         let outcome;
         try {
           outcome = await run(force, signal, renew === subscription && !!subscription);
@@ -188,7 +219,7 @@ function watchSockets({
           // slow preparation is not a lost connection either: publish again instead
           // of making a healthy client reconnect and clear its player.
           outcome = unavailableSnapshot;
-          if (deadline.aborted && !client.lifetime.signal.aborted && !subscription?.lifetime.signal.aborted) {
+          if (scope.timedOut && !client.lifetime.signal.aborted && !subscription?.lifetime.signal.aborted) {
             state.dirty = true;
             state.force ||= force;
             if (renew === subscription && subscription) state.renew = renew;
@@ -198,6 +229,8 @@ function watchSockets({
               client,
               refused('unavailable', outcome, { roomId: subscription.roomId, viewerId: subscription.viewerId }),
             );
+        } finally {
+          scope.clear();
         }
         for (const done of waiters) done(outcome);
       }
@@ -608,7 +641,8 @@ function watchSockets({
     const controller = new AbortController();
     const timeout = Number.isFinite(message.timeoutMs) ? Math.min(120000, Math.max(1000, message.timeoutMs)) : 12000;
     const startedAt = watch.clock.now();
-    const signal = AbortSignal.any([controller.signal, client.lifetime.signal, AbortSignal.timeout(timeout)]);
+    const scope = socketScope(timeout, controller.signal, client.lifetime.signal);
+    const { signal } = scope;
     client.inflight.set(message.id, controller);
     try {
       const operation =
@@ -646,6 +680,7 @@ function watchSockets({
           ),
         );
     } finally {
+      scope.clear();
       if (client.inflight.get(message.id) === controller) client.inflight.delete(message.id);
     }
   }
@@ -660,13 +695,15 @@ function watchSockets({
     if (client.staged) void client.lanes.staged.request(true);
     if (subscription) {
       subscription.journalRefresh = (subscription.journalRefresh || 0) + 1;
-      const current = AbortSignal.any([signal, subscription.lifetime.signal]);
+      const current = socketScope(undefined, signal, subscription.lifetime.signal);
       let outcome;
       try {
-        outcome = await client.lanes.room.request(true, publishTimeoutMs, current, subscription);
+        outcome = await client.lanes.room.request(true, publishTimeoutMs, current.signal, subscription);
       } catch (error) {
         if (subscription.lifetime.signal.aborted && !signal.aborted) return staleSnapshot;
         throw error;
+      } finally {
+        current.clear();
       }
       if (client.room !== subscription) return staleSnapshot;
       if (outcome?.status !== 200) return outcome || unavailableSnapshot;

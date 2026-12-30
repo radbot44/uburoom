@@ -177,6 +177,18 @@ class HLSPool {
     }
     if (group.media && !group.claimed) await this.stop(group.media);
   }
+  // Keep release outside acquire's closure. Its authorization and preparation
+  // callbacks can capture the viewer's previous stream, including its lease.
+  lease(group, user) {
+    const lease = { group, released: false };
+    lease.release = async () => {
+      if (lease.released) return;
+      lease.released = true;
+      group.users.delete(user);
+      await this.dispose(group);
+    };
+    return lease;
+  }
   async acquire(
     key,
     create,
@@ -199,7 +211,7 @@ class HLSPool {
       producer = false,
       reservedUser;
     if (group && direct && group.settled && group.media) {
-      reservedUser = { authorized };
+      reservedUser = Symbol();
       group.users.add(reservedUser);
       let isAlive = false;
       try {
@@ -261,7 +273,7 @@ class HLSPool {
       );
       group.promise.catch(() => {});
     }
-    const user = reservedUser || { authorized };
+    const user = reservedUser || Symbol();
     if (!reservedUser) group.users.add(user);
     let retained = false;
     try {
@@ -293,14 +305,7 @@ class HLSPool {
         return existingOnly ? unavailable() : { media: await create(authorized) };
       }
       retained = true;
-      const lease = { group, released: false };
-      lease.release = async () => {
-        if (lease.released) return;
-        lease.released = true;
-        group.users.delete(user);
-        await this.dispose(group);
-      };
-      return { media, lease };
+      return { media, lease: this.lease(group, user) };
     } finally {
       if (!retained) {
         group.users.delete(user);
