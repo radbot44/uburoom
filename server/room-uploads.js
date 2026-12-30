@@ -12,14 +12,14 @@ const Tracks = require('./media-tracks');
 const { prepareStream } = require('./media-delivery');
 const { runOperation } = require('./operation');
 const { GrowingFile } = require('./growing-file');
-const { parseMoovIndex, parseMkvCues } = require('./container-index');
+const { readIndex } = require('./index-reader');
 const {
   uploadContainer,
   uploadIndexLayout,
   uploadFingerprint,
   isUploadFingerprint,
 } = require('../shared/upload-index.mjs');
-const { IngestTracker } = require('./ingest');
+const { IngestTracker, observeIndex } = require('./ingest');
 const {
   CHUNK_BYTES,
   IDLE_PARTIAL_MS,
@@ -739,7 +739,7 @@ class RoomUploads {
     const { arrival, growing } = upload;
     try {
       const handle = await growing.open();
-      let index;
+      let observed;
       try {
         const read = async (start, end) => {
           if (growing.coveredEnd(start) < end) {
@@ -757,8 +757,10 @@ class RoomUploads {
           return;
         }
         const movie = layout.index;
+        const parse = (buffers, metadata) =>
+          observeIndex(growing, this.now, () => readIndex(buffers, metadata, arrival.abort.signal));
         if (!('info' in layout)) {
-          index = parseMoovIndex(await read(movie.start, movie.end), {
+          observed = await parse([await read(movie.start, movie.end)], {
             start: movie.body - movie.start,
             end: movie.end - movie.start,
             headerEnd: layout.tail ? 0 : movie.end,
@@ -768,10 +770,8 @@ class RoomUploads {
           const { info, tracks } = layout;
           if (info.end - info.body + tracks.end - tracks.body > 4 * 1024 * 1024)
             throw new Error('Matroska headers are too large for early playback');
-          index = parseMkvCues(
-            await read(info.body, info.end),
-            await read(tracks.body, tracks.end),
-            await read(movie.body, movie.end),
+          observed = await parse(
+            [await read(info.body, info.end), await read(tracks.body, tracks.end), await read(movie.body, movie.end)],
             layout,
           );
         }
@@ -780,7 +780,8 @@ class RoomUploads {
       }
       if (upload.canceled || upload.completing) return;
       // The uploader's browser has the whole file and sends whatever the chunk replies ask for.
-      upload.ingest = new IngestTracker({ file: growing, index, now: this.now, steerable: true });
+      const { index, rate } = observed;
+      upload.ingest = new IngestTracker({ file: growing, index, rate, now: this.now, steerable: true });
       arrival.state = 'probing';
       const av1 = this.pipeline.av1;
       const signal = AbortSignal.any([arrival.abort.signal, AbortSignal.timeout(30000)]);
@@ -800,7 +801,7 @@ class RoomUploads {
       arrival.state = 'tracking';
       this.checkArrival(upload);
     } catch (error) {
-      if (error === UNWRITTEN || upload.canceled) return;
+      if (error === UNWRITTEN || upload.canceled || upload.completing) return;
       upload.ingest?.close();
       upload.ingest = undefined;
       arrival.state = 'off';

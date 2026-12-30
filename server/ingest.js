@@ -21,6 +21,41 @@ const RATE_SAFETY = 0.8;
 /** Stretch bounds within this many seconds of each other are the same. */
 const SAME_SECONDS = 0.05;
 
+/** Observe genuine writes while a worker parses the index. The first readiness
+ * decision must not lose a rate sample merely because indexing was asynchronous. */
+function sampleRate(rate, now, bytes) {
+  if (now - rate.sampleAt < RATE_SAMPLE_MS || bytes < rate.sampleBytes) return;
+  const measured = ((bytes - rate.sampleBytes) * 1000) / (now - rate.sampleAt);
+  rate.byteRate = rate.samples ? rate.byteRate * (1 - RATE_WEIGHT) + measured * RATE_WEIGHT : measured;
+  rate.samples++;
+  rate.sampleAt = now;
+  rate.sampleBytes = bytes;
+}
+
+/**
+ * @template T
+ * @param {IngestFile} file @param {() => number} now @param {() => Promise<T>} read
+ */
+async function observeIndex(file, now, read) {
+  const start = now();
+  const rate = { sampleAt: start, progressAt: start, sampleBytes: file.writtenBytes, samples: 0, byteRate: 0 };
+  const stop = file.subscribe(() => {
+    const at = now();
+    if (at - rate.progressAt >= STALL_MS) {
+      rate.samples = 0;
+      rate.sampleAt = at;
+      rate.sampleBytes = file.writtenBytes;
+    }
+    rate.progressAt = at;
+    sampleRate(rate, at, file.writtenBytes);
+  });
+  try {
+    return { index: await read(), rate };
+  } finally {
+    stop();
+  }
+}
+
 /**
  * @typedef {{at: number, ranges: [number, number][], growing: number, rate: number}} IngestSnapshot
  * `ranges` are the playable stretches in media seconds. `rate` is media seconds gained per wall
@@ -52,13 +87,14 @@ class IngestTracker {
    *   index: {
    *     duration: number, headerEnd: number, bytesFor: (t: number) => number, secondsFor: (bytes: number) => number,
    *     startFor: (t: number) => number, timeFrom: (byte: number) => number | undefined,
-   *     stepsAfter: (bytes: number) => Iterable<[number, number]>,
+   *     waitAfter: (bytes: number, position: number, lead: number, arrival: (demand: number) => number) => number,
    *   },
    *   now?: () => number,
    *   steerable?: boolean,
+   *   rate?: { sampleAt: number, progressAt: number, sampleBytes: number, samples: number, byteRate: number },
    * }} options
    */
-  constructor({ file, index, now = () => Date.now(), steerable = false }) {
+  constructor({ file, index, now = () => Date.now(), steerable = false, rate }) {
     this.file = file;
     this.index = index;
     this.duration = index.duration;
@@ -66,13 +102,13 @@ class IngestTracker {
     this.steerable = steerable;
     /** @type {Map<string, number>} Where each consumer plays or waits. */
     this.wants = new Map();
-    this.byteRate = 0;
-    this.samples = 0;
-    this.sampleAt = now();
-    this.sampleBytes = file.writtenBytes;
+    this.byteRate = rate?.byteRate ?? 0;
+    this.samples = rate?.samples ?? 0;
+    this.sampleAt = rate?.sampleAt ?? now();
+    this.sampleBytes = rate?.sampleBytes ?? file.writtenBytes;
     this.progressBytes = file.writtenBytes;
-    this.progressAt = this.sampleAt;
-    this.stalled = false;
+    this.progressAt = rate?.progressAt ?? this.sampleAt;
+    this.stalled = !!rate && now() - this.progressAt >= STALL_MS;
     /** @type {IngestSnapshot} */
     this.published = this.measure();
     this.publishedAt = -Infinity;
@@ -190,18 +226,23 @@ class IngestTracker {
     if (!this.live) return 0;
     const end = this.stretchEnd(position);
     const rate = this.feeding(end) ? this.effectiveByteRate() : 0;
-    let wait = 0,
-      any = false;
-    for (const [t, bytes] of this.index.stepsAfter(end)) {
-      if (t < position) continue;
-      any = true;
-      if (!rate) return Infinity;
-      wait = Math.max(
-        wait,
-        this.file.missingBytesBetween(end, bytes) / rate - Math.max(0, t - position - LEAD_SECONDS),
-      );
-    }
-    return any ? wait : 0;
+    // The gate and ETA often inspect the same coverage. Keep a single result,
+    // scoped to this immutable index and the current writer's direction and rate.
+    const cached = this.lastWait,
+      written = this.file.writtenBytes;
+    if (
+      cached &&
+      cached.written === written &&
+      cached.position === position &&
+      cached.end === end &&
+      cached.rate === rate
+    )
+      return cached.seconds;
+    const seconds = this.index.waitAfter(end, position, LEAD_SECONDS, bytes =>
+      rate ? this.file.missingBytesBetween(end, bytes) / rate : Infinity,
+    );
+    this.lastWait = { position, end, written, rate, seconds };
+    return seconds;
   }
 
   // A redirected upload already has a measured rate. For a stretch beyond a gap,
@@ -284,6 +325,7 @@ class IngestTracker {
   }
 
   changed() {
+    this.lastWait = undefined; // A sparse write may leave the covered end and rate unchanged.
     const now = this.now();
     const bytes = this.file.writtenBytes;
     if (bytes > this.progressBytes) {
@@ -296,13 +338,7 @@ class IngestTracker {
       this.progressAt = now;
       this.progressBytes = bytes;
     }
-    if (now - this.sampleAt >= RATE_SAMPLE_MS && bytes >= this.sampleBytes) {
-      const rate = ((bytes - this.sampleBytes) * 1000) / (now - this.sampleAt);
-      this.byteRate = this.samples ? this.byteRate * (1 - RATE_WEIGHT) + rate * RATE_WEIGHT : rate;
-      this.samples++;
-      this.sampleAt = now;
-      this.sampleBytes = bytes;
-    }
+    sampleRate(this, now, bytes);
     for (const listener of [...this.progressListeners]) listener();
     this.check();
   }
@@ -382,4 +418,4 @@ class IngestTracker {
   }
 }
 
-module.exports = { IngestTracker, READY_SECONDS, LEAD_SECONDS };
+module.exports = { IngestTracker, observeIndex, READY_SECONDS, LEAD_SECONDS };

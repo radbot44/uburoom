@@ -1871,6 +1871,74 @@ test('managed saved uploads use the library routes, durable storage, playback an
   assert.equal(fs.readFileSync(path.join(staging, 'notes.txt'), 'utf8'), 'keep');
 });
 
+test('media indexing transfers the same sample tables and discards aborted and queued work', async () => {
+  const { readIndex } = require('../server/index-reader');
+  const { findMoov, parseMoovIndex } = require('../server/container-index');
+  const bytes = sampleMp4Bytes();
+  const { moov } = findMoov(bytes);
+  const layout = { ...moov, size: bytes.length, headerEnd: moov.end };
+  const run = signal => readIndex([Buffer.from(bytes.subarray(0, moov.end))], layout, signal);
+  const first = new AbortController(),
+    second = new AbortController();
+  const active = assert.rejects(run(first.signal), { name: 'AbortError' });
+  const queued = assert.rejects(run(second.signal), { name: 'AbortError' });
+  const next = run(AbortSignal.timeout(10000));
+  const third = new AbortController();
+  const extra = assert.rejects(run(third.signal), { name: 'AbortError' });
+  await assert.rejects(run(AbortSignal.timeout(10000)), { conversionCapacity: true });
+  third.abort();
+  second.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  first.abort();
+  await Promise.all([active, queued, extra]);
+  const result = await next;
+  assert.deepEqual(result, parseMoovIndex(bytes));
+  assert.equal(result.secondsFor(bytes.length), result.duration);
+  await assert.rejects(readIndex([Buffer.alloc(16)], undefined, AbortSignal.timeout(10000)), /No complete movie box/);
+});
+
+test('sample bounds preserve exact wait through bursts, repeated demand and sparse arrivals', t => {
+  const { MoovIndex } = require('../server/container-index');
+  const { IngestTracker, LEAD_SECONDS } = require('../server/ingest');
+  const { GrowingFile } = require('../server/growing-file');
+  const times = Float64Array.from({ length: 1536 }, (_, i) => i / 30);
+  let size = 0;
+  const demand = Float64Array.from(times, (_, i) => {
+    if (i % 7) size += i === 713 ? 2000000 : 1200;
+    return size;
+  });
+  const index = new MoovIndex(52, times, demand, 0);
+  const file = new GrowingFile({ path: 'unused', size });
+  file.noteWrite(0, demand[270]);
+  let now = 0;
+  const tracker = new IngestTracker({ file, index, now: () => now, steerable: true });
+  t.after(() => tracker.close());
+  for (const rate of [13000, 18000, 70000]) {
+    now += 1000;
+    file.noteWrite(file.writeEnd, file.writeEnd + rate);
+    for (const position of [0, 2, 17, times[714], 49]) {
+      tracker.want('viewer', position);
+      const end = tracker.stretchEnd(position);
+      const speed = tracker.feeding(end) ? tracker.effectiveByteRate() : 0;
+      let expected = 0;
+      for (let i = 0; i < times.length; i++) {
+        if (demand[i] <= end || demand[i] === demand[i - 1] || times[i] < position) continue;
+        const delay = speed ? file.missingBytesBetween(end, demand[i]) / speed : Infinity;
+        expected = Math.max(expected, delay - Math.max(0, times[i] - position - LEAD_SECONDS));
+      }
+      assert.equal(tracker.waitSeconds(position), expected);
+      const ready = tracker.playableUntil(position) >= tracker.readyThrough(position) && expected === 0;
+      assert.equal(tracker.canPlayFrom(position), ready);
+    }
+  }
+  tracker.want('viewer', 0);
+  const old = tracker.waitSeconds();
+  file.noteWrite(demand[600], demand[800]);
+  assert.ok(tracker.waitSeconds() < old, 'a write beyond a gap reduces wait without changing the prefix');
+  tracker.want('viewer', 49);
+  assert.equal(tracker.waitSeconds(), Infinity, 'redirecting the writer discards the estimate');
+});
+
 test('progressive ingest: moov index, growing reads and readiness over unarrived bytes', async t => {
   const { GrowingFile } = require('../server/growing-file');
   const { findMoov, parseMoovIndex } = require('../server/container-index');

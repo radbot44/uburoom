@@ -428,17 +428,29 @@ class MoovIndex {
     return lo;
   }
   /**
-   * Each sample's (time, bytes) step for a readiness check over the bytes not yet here.
-   * @param {number} after bytes already on disk
-   * @returns {Generator<[number, number]>}
+   * Exact maximum over distinct steps after the covered bytes. Within each block
+   * demand and time never decrease. Charging its largest demand at its earliest
+   * time therefore gives an upper bound, even when later bytes are already here.
+   * Visit the tail first to get a useful bound early for a slow sender.
+   * @param {number} after @param {number} position @param {number} lead
+   * @param {(bytes: number) => number} arrival seconds until that byte demand is met
    */
-  *stepsAfter(after) {
-    let previous = -1;
-    for (let i = this.firstMissing(after); i < this.demand.length; i++) {
-      if (this.demand[i] === previous) continue;
-      previous = this.demand[i];
-      yield [this.times[i], this.demand[i]];
+  waitAfter(after, position, lead, arrival) {
+    const { times, demand } = this;
+    const first = this.firstMissing(after);
+    const score = (i, j) => arrival(demand[j]) - Math.max(0, times[i] - position - lead);
+    let wait = 0;
+    for (let last = demand.length - 1; last >= first && times[last] >= position; last -= 256) {
+      const start = Math.max(first, last - 255);
+      if (score(start, last) <= wait) continue;
+      for (let i = last; i >= start && times[i] >= position; i--) {
+        // Repeated demand belongs only to its first time, even across blocks.
+        if (i > first && demand[i] === demand[i - 1]) continue;
+        wait = Math.max(wait, score(i, i));
+        if (wait === Infinity) return wait;
+      }
     }
+    return wait;
   }
 }
 
@@ -546,4 +558,4 @@ function parseHlsMediaPlaylist(text) {
   };
 }
 
-module.exports = { findMoov, parseMoovIndex, parseMkvCues, parseSidx, parseHlsMediaPlaylist };
+module.exports = { MoovIndex, findMoov, parseMoovIndex, parseMkvCues, parseSidx, parseHlsMediaPlaylist };

@@ -6,8 +6,9 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { fileStream } = require('../../file-stream');
 const { GrowingFile } = require('../../growing-file');
-const { findMoov, parseMoovIndex, parseHlsMediaPlaylist } = require('../../container-index');
-const { IngestTracker } = require('../../ingest');
+const { readIndex } = require('../../index-reader');
+const { findMoov, parseHlsMediaPlaylist } = require('../../container-index');
+const { IngestTracker, observeIndex } = require('../../ingest');
 const { PlaybackError } = require('../../errors');
 const { parseRange } = require('../../downloads/serve');
 const { DashGeneration } = require('../youtube/dash');
@@ -164,13 +165,16 @@ function createMp4Monitor({
         needBytes = found.needBytes;
         return;
       }
-      const index = parseMoovIndex(head);
+      const { index, rate } = await observeIndex(growing, now, () =>
+        readIndex([head], { ...found.moov, headerEnd: found.moov.end, size }, arrivalAbort.signal),
+      );
+      if (stopped || arrivalAbort.signal.aborted) return;
       if (index.duration > maxDurationSeconds) {
         state = 'off';
         onDurationExceeded?.();
         return;
       }
-      ingest = new IngestTracker({ file: growing, index, now });
+      ingest = new IngestTracker({ file: growing, index, rate, now });
       state = 'probing';
       const av1 = pipeline.av1;
       const signal = AbortSignal.any([arrivalAbort.signal, AbortSignal.timeout(30000)]);
@@ -183,7 +187,7 @@ function createMp4Monitor({
       info = await av1.input({ provider, start: '' }, signal, url =>
         probeUploadedVideo(pipeline, url, { early: true, signal }),
       );
-      if (stopped) return;
+      if (stopped || arrivalAbort.signal.aborted) return;
       if (info.duration > maxDurationSeconds) {
         state = 'off';
         onDurationExceeded?.();
@@ -237,6 +241,7 @@ function createMp4Monitor({
         });
       }
       state = 'off';
+      arrivalAbort.abort();
       return;
     }
     if (stat.size > growing.contiguousBytes) {
