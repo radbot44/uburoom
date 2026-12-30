@@ -82,10 +82,13 @@ export function mount(host, deps) {
       try {
         const active = deps.activePlayer;
         if (metadata?.sampled) {
-          // We saw a new compositor frame, but Chrome supplied no display
-          // deadline. Keep it out of the presentation-error estimator.
+          // Compositor samples and worker draws both establish progress.
+          // Neither supplies a display deadline for the timing controller.
+          deps.time.presentation.interrupt('display-time-unavailable');
           deps.diagnostics.record('frame', {
             frameMediaTime: metadata.mediaTime,
+            frameSubmissionMonoMs: metadata.submissionTime,
+            frameCallbackMonoMs: now,
             callbackFrames: store.player.videoFrames,
             timelineRevision: store.room.state?.revision,
             position: active.currentTime(),
@@ -270,6 +273,7 @@ export function mount(host, deps) {
   }
   function decodedFrames() {
     if (deps.youtube?.isActive()) return deps.youtube.frames();
+    if (store.stream.ubuplayer?.destroyed) return 0;
     const quality = deps.surface.playbackQuality();
     return store.player.videoFrames || (quality ? quality.totalVideoFrames - quality.droppedVideoFrames : undefined);
   }
@@ -591,6 +595,9 @@ export function mount(host, deps) {
       deps.renderTransport();
     }
   }
+  deps.surface.addEventListener('emptied', () => {
+    if (deps.surface.isUbuPlayer()) resetFrameEvidence();
+  });
   deps.surface.addEventListener('loadedmetadata', () => {
     void store.player.sync.synchronize();
   });

@@ -422,6 +422,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   // Video decode & OffscreenCanvas GPU presentation state
   let offscreenCanvas = null;
   let renderer = null;
+  let rendererLost = false;
   /** @type {Promise<any> | null} A renderer still being created (beginRenderer). */
   let rendererPending = null;
   let videoDecoder = null;
@@ -496,7 +497,19 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   // Operations queued behind the one running; the read-ahead loop gives way to them (see pumpLoop).
   let waitingOps = 0;
   /** Work on the old source is abandoned: its reads fail at once and its errors are not the player's. */
-  const abandoned = () => closed || pendingSwitches > 0;
+  const abandoned = () => closed || rendererLost || pendingSwitches > 0;
+
+  function loseRenderer(message) {
+    // The canvas outlives a source or seek. A pending replacement cannot
+    // safely inherit a failed surface, even if it hasn't opened its file yet.
+    if (closed || rendererLost) return;
+    rendererLost = true;
+    cancelRenderTick();
+    clearVideoPackets();
+    clearDecodedFrames();
+    rejectPendingReads(message);
+    postMessageFn({ type: 'rendererLost', message });
+  }
 
   function rejectPendingReads(message) {
     for (const pending of pendingReads.values()) pending.reject(new Error(message));
@@ -538,7 +551,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   }
 
   function requestBlock(blockIndex) {
-    if (closed) return Promise.reject(new Error('Worker closed'));
+    if (closed || rendererLost) return Promise.reject(new Error('Worker closed'));
     if (pendingSwitches > 0) return Promise.reject(new Error('Source changed'));
     if (readSeekGen !== undefined && readSeekGen !== seekGen) return Promise.reject(new Error('Seek changed'));
     if (readSubGen !== undefined && readSubGen !== subGen) return Promise.reject(new Error('Caption track changed'));
@@ -1028,6 +1041,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   }
 
   function emitBufferProgress() {
+    if (abandoned()) return;
     const chunkSpans = pendingChunkSpans.length > 0 ? pendingChunkSpans : undefined;
     if (chunkSpans) pendingChunkSpans = [];
     postMessageFn({
@@ -1061,7 +1075,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   }
 
   function scheduleRenderTick(delayMs = 4) {
-    if (closed || renderTimer !== null) return;
+    if (abandoned() || renderTimer !== null) return;
     // The first picture gates readiness, even in a hidden tab where Firefox suspends
     // animation frames. Use a worker timer until the target has actually been drawn.
     if (firstFramePresented && delayMs === 0 && typeof globalThis.requestAnimationFrame === 'function') {
@@ -1091,7 +1105,8 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   }
 
   async function renderStep() {
-    if (closed || renderingFrame) return;
+    if (abandoned() || renderingFrame) return;
+    if (renderer?.lost) return loseRenderer('Video rendering context lost.');
     feedVideoDecoder();
     if (!frameQueue.length) {
       if (!clockPaused && (!videoEof || (videoDecoder?.decodeQueueSize || 0) > 0 || videoPacketQueue.length > 0)) {
@@ -1169,24 +1184,25 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     }
     renderingFrame = true;
     const drawSeekGen = seekGen;
+    const drawSource = sourceGen;
+    const stale = () => abandoned() || drawSeekGen !== seekGen || drawSource !== sourceGen;
     const frame = head.frame;
     const width = frame.displayWidth || frame.codedWidth || vStream?.width || 0;
     const height = frame.displayHeight || frame.codedHeight || vStream?.height || 0;
     try {
-      await renderer.renderFrame(
-        frame,
-        vStream,
-        head.rpu || latestRpu,
-        targetHdr,
-        () => closed || drawSeekGen !== seekGen,
-      );
-      if (closed || drawSeekGen !== seekGen) return;
+      await renderer.renderFrame(frame, vStream, head.rpu || latestRpu, targetHdr, stale);
+      if (renderer?.lost) return loseRenderer('Video rendering context lost.');
+      if (stale()) return;
+      // The worker and window have different monotonic time origins. This
+      // records submission, never a guessed compositor or display deadline.
+      const submissionTime = performance.timeOrigin + performance.now();
       totalVideoFrames++;
       const firstOfSeek = !firstFramePresented;
       firstFramePresented = true;
       if (firstOfSeek) pumpLoop();
       postMessageFn({
         type: 'framePresented',
+        submissionTime,
         seekGen: drawSeekGen,
         mediaTime: head.ptsSec,
         width,
@@ -1197,7 +1213,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
         bufferedEnd: Math.max(bufferedStart, effectiveBufferedEnd()),
       });
     } catch (err) {
-      if (!closed && drawSeekGen === seekGen) {
+      if (!stale()) {
         postMessageFn({
           type: 'error',
           kind: 'render-failed',
@@ -1210,9 +1226,9 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       try {
         frame.close();
       } catch {}
-      if (!closed) {
+      if (!abandoned()) {
         feedVideoDecoder();
-        if (drawSeekGen === seekGen) finishVideoDrain();
+        if (!stale()) finishVideoDrain();
         if (!clockPaused || !firstFramePresented) {
           scheduleRenderTick(0);
         }
@@ -1231,6 +1247,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     if (renderer || rendererPending || !offscreenCanvas) return;
     rendererPending = Promise.resolve(
       createRendererFn(offscreenCanvas, {
+        onLost: loseRenderer,
         preferWebGpu: msg.preferWebGpu !== false,
         targetHdr: Boolean(msg.targetHdr),
         peakDetect: typeof msg.peakDetect === 'boolean' ? msg.peakDetect : peakDetect,
@@ -1315,6 +1332,8 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       }
     }
 
+    if (abandoned()) return;
+    if (renderer?.lost) return loseRenderer('Video rendering context lost.');
     aheadBudgetSeconds = computeAheadBudget(msg.aheadSeconds);
 
     const startTime = Math.max(0, Number(msg.startTime) || 0);

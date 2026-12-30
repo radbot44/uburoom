@@ -305,6 +305,8 @@ const numbers = new Set([
   'sharedTarget',
   'positionErrorMs',
   'frameMediaTime',
+  'frameSubmissionMonoMs',
+  'frameCallbackMonoMs',
   'frameDisplayMonoMs',
   'framePresentationMonoMs',
   'frameCallbackLatenessMs',
@@ -463,7 +465,10 @@ function create({ now = Date.now, monotonic = () => performance.now(), soak = fa
       const elapsedMs = row.ms - seekTrace.ms;
       if (elapsedMs > 2000 || row.timelineRevision !== seekTrace.revision) {
         seekTrace = undefined;
-      } else if (elapsedMs >= seekTrace.nextMs && row.frameDisplayMonoMs >= start + seekTrace.ms) {
+      } else if (
+        elapsedMs >= seekTrace.nextMs &&
+        (row.frameDisplayMonoMs ?? row.frameSubmissionMonoMs) >= start + seekTrace.ms
+      ) {
         // Retain three callbacks in the ordinary upload alongside the issuing seek.
         record('post-seek-frame', { ...fields, elapsedMs, seekSequence: seekTrace.sequence });
         if (elapsedMs >= 1000) seekTrace = undefined;

@@ -2499,7 +2499,7 @@ function normalizeVideoOptions(opts = {}) {
   };
 }
 
-function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions = {}) {
+function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions = {}, onLost) {
   const gl = canvas.getContext('webgl2', {
     alpha: false,
     antialias: false,
@@ -2739,9 +2739,16 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
   const toRowsInCols = m => new Float32Array([m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]]);
 
   let canHalfFloatVideoUpload = true;
+  // A paused preview may never draw again. Listen for loss as well as
+  // checking the context synchronously after a draw, before crediting it.
+  const lost = () => onLost?.('WebGL2 context lost.');
+  canvas.addEventListener('webglcontextlost', lost);
 
   return {
     backend: 'webgl2',
+    get lost() {
+      return gl.isContextLost();
+    },
     get hdrOutputActive() {
       return hdrConfigured;
     },
@@ -2934,6 +2941,7 @@ function createWebGl2Renderer(canvas, initialTargetHdr = false, initialOptions =
       }
     },
     destroy() {
+      canvas.removeEventListener('webglcontextlost', lost);
       try {
         if (peakPipeline) {
           gl.deleteFramebuffer(peakPipeline.grid.fbo);
@@ -2989,7 +2997,7 @@ async function canCopyVideoFrameToTexture(device) {
   }
 }
 
-async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOptions = {}) {
+async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOptions = {}, onLost) {
   if (typeof globalThis.navigator?.gpu?.requestAdapter !== 'function') return null;
   const adapter = await globalThis.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) return null;
@@ -3170,8 +3178,18 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
     }
   }
 
+  // device.destroy() also resolves device.lost during ordinary teardown.
+  let retired = false;
+  let lost = false;
+  device.lost.then(() => {
+    lost = true;
+    if (!retired) onLost?.('WebGPU device lost.');
+  });
   return {
     backend: 'webgpu',
+    get lost() {
+      return lost;
+    },
     get hdrOutputActive() {
       return hdrConfigured;
     },
@@ -3330,6 +3348,7 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
       }
     },
     destroy() {
+      retired = true;
       try {
         frameTex?.destroy?.();
         uniformBuffer?.destroy?.();
@@ -3346,6 +3365,7 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
  * @param {any} canvas
  * @param {{
  *   preferWebGpu?: boolean,
+ *   onLost?: (reason: string) => void,
  *   targetHdr?: boolean,
  *   peakDetect?: boolean,
  *   debandMode?: 'auto'|'on'|'off',
@@ -3354,20 +3374,20 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
  */
 export async function createOffscreenRenderer(
   canvas,
-  { preferWebGpu = true, targetHdr = false, peakDetect = true, debandMode = 'auto', scalingMode = 'high' } = {},
+  { preferWebGpu = true, targetHdr = false, peakDetect = true, debandMode = 'auto', scalingMode = 'high', onLost } = {},
 ) {
   if (!canvas) return null;
   const videoOpts = { peakDetect, debandMode, scalingMode };
   if (preferWebGpu) {
     try {
-      const gpu = await createWebGpuRenderer(canvas, targetHdr, videoOpts);
+      const gpu = await createWebGpuRenderer(canvas, targetHdr, videoOpts, onLost);
       if (gpu) return gpu;
     } catch {
       /* Fall back to WebGL2 on a separate context if untouched or when WebGPU adapter fails. */
     }
   }
   try {
-    const gl2 = createWebGl2Renderer(canvas, targetHdr, videoOpts);
+    const gl2 = createWebGl2Renderer(canvas, targetHdr, videoOpts, onLost);
     if (gl2) return gl2;
   } catch {}
   return null;

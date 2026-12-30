@@ -1666,6 +1666,22 @@ export class UbuPlayer {
   }
 
   handleWorkerMessage(msg) {
+    if (msg?.type === 'rendererLost' && !this.destroyed) {
+      // A transferred canvas belongs to this worker across source changes.
+      // Withdraw readiness and frame evidence before notifying the host.
+      this.anchorMediaTime = this.currentTime;
+      this._paused = true;
+      this._seeking = this._ended = this.seekFrameReady = false;
+      this._readyState = this.totalVideoFrames = this.droppedVideoFrames = 0;
+      this.videoWidth = this.videoHeight = 0;
+      this.bufferedStart = this.bufferedEnd = 0;
+      this.cachedTimeSpans = [];
+      this.updateBufferedObject();
+      this.resetDrain();
+      this.emit('emptied');
+      this.fail(Object.assign(new Error(msg.message), { kind: 'render-failed' }));
+      return;
+    }
     // The page replaces its callbacks before the next probe resolves. A reply
     // from the old worker task must never be interpreted by the new source.
     if (!msg || this.destroyed || this._sourcePending) return;
@@ -1803,8 +1819,8 @@ export class UbuPlayer {
         const callbacks = [...this.frameCallbacks.values()];
         this.frameCallbacks.clear();
         const meta = {
-          presentationTime: now,
-          expectedDisplayTime: now,
+          sampled: true,
+          submissionTime: Number.isFinite(msg.submissionTime) ? msg.submissionTime - performance.timeOrigin : undefined,
           width: this.videoWidth,
           height: this.videoHeight,
           mediaTime: msg.mediaTime,

@@ -3745,6 +3745,53 @@ test('UbuPlayer accepts a short final audio batch and waits for pictures beyond 
   assert.deepEqual(events, ['ended']);
 });
 
+test('worker draw time is distinct from callback receipt, and lost canvases cannot supply readiness', async t => {
+  const { UbuPlayer } = await import('../web/ubuplayer.js');
+  capturePlayerMessages(t);
+  const failures = [];
+  const player = new UbuPlayer(
+    null,
+    { file: new Blob(['movie']) },
+    () => 0,
+    (_, err) => failures.push(err.kind),
+  );
+  t.after(() => player.destroy());
+  await new Promise(setImmediate);
+  const reports = [];
+  player.requestVideoFrameCallback((now, meta) => reports.push({ now, meta }));
+  const submissionTime = performance.timeOrigin + performance.now() - 100;
+  const frame = {
+    type: 'framePresented',
+    totalVideoFrames: 1,
+    droppedVideoFrames: 0,
+    bufferedStart: 0,
+    bufferedEnd: 2,
+    mediaTime: 0,
+    submissionTime,
+    width: 320,
+    height: 180,
+  };
+  player.handleWorkerMessage(frame);
+  const [{ now, meta }] = reports;
+  assert.equal(meta.sampled, true);
+  assert.equal(meta.expectedDisplayTime, undefined);
+  assert.equal(meta.presentationTime, undefined);
+  assert.equal(meta.submissionTime, submissionTime - performance.timeOrigin);
+  assert.ok(now - meta.submissionTime >= 99);
+  assert.equal(player.readyState, 4);
+  const lost = { type: 'rendererLost', message: 'Video rendering context lost.' };
+  player.requestVideoFrameCallback(() => reports.push('late'));
+  player.handleWorkerMessage(lost);
+  player.handleWorkerMessage(frame);
+  player.handleWorkerMessage(lost);
+  assert.equal(reports.length, 1);
+  assert.equal(player.readyState, 0);
+  assert.equal(player.buffered.length, 0);
+  assert.equal(player.getVideoPlaybackQuality().totalVideoFrames, 0);
+  assert.equal(player.ended, false);
+  assert.deepEqual(failures, ['render-failed']);
+});
+
 test('UbuPlayer ignores late startup and swap probe failures after another source takes over', async t => {
   const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);
   capturePlayerMessages(t);
