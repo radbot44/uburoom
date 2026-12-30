@@ -388,6 +388,16 @@ test('bulk append deduplicates active occurrences, filters only completed room h
   await f.queue.add(room.id, f.creator, sampleItem(2));
   await f.queue.next(room.id, f.creator, { outcome: 'completed' });
   await f.queue.add(room.id, f.creator, sampleItem(3));
+  const server = sampleItem(1).serverId;
+  const selection = f.queue.bulkSelection(room.id, true);
+  assert.deepEqual(
+    ['101', '102', '103', '104'].map(key => selection.has(server, key)),
+    [true, true, true, false],
+  );
+  assert.equal(selection.has('another-server', '101'), false);
+  selection.remember({ serverId: 'source:part', mediaId: '101' });
+  assert.equal(selection.has('source', 'part:101'), false, 'the source and item ids are independent');
+  assert.equal(f.queue.bulkSelection(room.id, false).has(server, '101'), false);
   const skipped = await f.queue.addBulk(
     room.id,
     f.creator,

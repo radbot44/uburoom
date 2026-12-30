@@ -6,6 +6,7 @@ const { once } = require('node:events');
 const { parentPort, workerData } = require('node:worker_threads');
 const { filmName, sortTitle, episodeName } = require('./names');
 const { token, VIDEO, byTitle } = require('./library-index');
+const { localFileRevision } = require('../../media-provider');
 
 const MAX_FILES = 20000,
   MAX_DEPTH = 12;
@@ -231,7 +232,7 @@ async function scan(library) {
         const stat = await fs.lstat(entry.path).catch(() => undefined);
         entry.addedMs = stat?.birthtimeMs || stat?.mtimeMs || 0;
         entry.sizeBytes = Number(stat?.size) || 0;
-        entry.mtimeMs = stat?.mtimeMs;
+        if (stat) entry.revision = localFileRevision(stat);
       }),
     );
   }

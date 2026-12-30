@@ -514,12 +514,15 @@ module.exports = {
       } else if (action === 'queue.bulk') {
         const serverId = await this.roomState.identify({ id: args.mediaId, serverId: args.serverId });
         const provider = await this.hub.mediaFor(actor, serverId);
+        const principal = provider.principal;
+        let selection;
         const items = await provider.queueItems({
           type: args.type,
           id: args.mediaId,
           includeSpecials: args.includeSpecials,
+          exclude: mediaId => (selection ??= queue.bulkSelection(id, args.unfinished)).has(serverId, mediaId),
         });
-        if ((await this.hub.mediaFor(actor, serverId)).principal !== provider.principal)
+        if ((await this.hub.mediaFor(actor, serverId)).principal !== principal)
           throw Object.assign(new Error('Media access changed'), { status: 403 });
         await check();
         value = await queue.addBulk(

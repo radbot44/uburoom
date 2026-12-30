@@ -3,7 +3,9 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { SharedTask } = require('../../operation');
+const { SharedTask, currentSignal } = require('../../operation');
+const { localFileRevision } = require('../../media-provider');
+const { PlaybackError } = require('../../errors');
 const { Worker } = require('node:worker_threads');
 const { ProcessGate } = require('../../transcoding-policy');
 
@@ -73,7 +75,7 @@ function readSnapshot(index, signal) {
               index.probes.has(token)
             )
               return undefined;
-            return { addedMs: entry.addedMs, sizeBytes: entry.sizeBytes, mtimeMs: entry.mtimeMs };
+            return { addedMs: entry.addedMs, sizeBytes: entry.sizeBytes, revision: entry.revision };
           });
           worker.postMessage(known);
           return;
@@ -144,7 +146,7 @@ function insert(index, entry) {
  * when two folders hold a file at the same place the first listed is used.
  * In a `shows` library each video is an episode: `episode` says which show and season it is in.
  * @typedef {{token: string, library: string, relative: string, path: string, title: string, sortTitle: string,
- *   year: number, edition: string, folder: string, art: {[kind: string]: string}, addedMs?: number, sizeBytes?: number, mtimeMs?: number,
+ *   year: number, edition: string, folder: string, art: {[kind: string]: string}, addedMs?: number, sizeBytes?: number, revision?: string,
  *   episode?: {show: string, season: string, seasonIndex: number, index?: number, showTitle: string,
  *   showYear: number, folder: string}}} LocalEntry
  * @typedef {{token: string, index: number, title: string, show: string, episodes: LocalEntry[]}} LocalSeason
@@ -171,8 +173,10 @@ class LocalIndex {
     /** @type {Map<string, LocalShow | LocalSeason>} Every show and season by token. */
     this.groups = new Map();
     this.scannedAt = -Infinity;
-    /** @type {Map<string, {size: number, mtimeMs: number, info: any}>} */
+    /** @type {Map<string, {path: string, revision: string, info: any}>} */
     this.probes = new Map();
+    /** @type {Map<string, InstanceType<typeof SharedTask>>} Separate lifetime from every individual request. */
+    this.probing = new Map();
     this.closing = new AbortController();
   }
   /** Bring the index up to date with the disk, at most once a minute; concurrent callers share one scan. */
@@ -204,13 +208,7 @@ class LocalIndex {
     for (const entry of this.inserted?.values() || []) insert(snapshot, entry);
     for (const [key, probe] of this.probes) {
       const entry = snapshot.entries.get(key);
-      if (
-        entry?.path !== this.entries.get(key)?.path ||
-        !entry ||
-        entry.sizeBytes !== probe.size ||
-        entry.mtimeMs !== probe.mtimeMs
-      )
-        this.probes.delete(key);
+      if (!entry || entry.path !== probe.path || entry.revision !== probe.revision) this.probes.delete(key);
     }
     Object.assign(this, snapshot);
     this.scannedAt = this.now();
@@ -246,34 +244,59 @@ class LocalIndex {
   insertEntry(entry, probeInfo, stat) {
     if (stat) {
       entry.sizeBytes = stat.size;
-      entry.mtimeMs = stat.mtimeMs;
+      entry.revision = localFileRevision(stat);
     }
     insert(this, entry);
     this.inserted?.set(entry.token, entry);
-    if (probeInfo && stat) {
-      this.probes.delete(entry.token);
-      this.probes.set(entry.token, { size: stat.size, mtimeMs: stat.mtimeMs, info: probeInfo });
-      while (this.probes.size > PROBES) this.probes.delete(this.probes.keys().next().value);
-    }
+    if (probeInfo && stat) this.remember(entry, entry.revision, probeInfo);
+    else this.probes.delete(entry.token);
     this.onScanned?.();
+  }
+  remember(entry, revision, info) {
+    this.probes.delete(entry.token);
+    this.probes.set(entry.token, { path: entry.path, revision, info });
+    while (this.probes.size > PROBES) this.probes.delete(this.probes.keys().next().value);
   }
   /** What FFprobe already said about an entry, if anything, without reading the disk. */
   known(entry) {
-    return this.probes.get(entry.token)?.info;
+    const saved = this.probes.get(entry.token);
+    return saved && saved.path === entry.path ? saved.info : undefined;
   }
   /**
    * The file's streams, duration and chapters, remembered until the file changes.
-   * @param {LocalEntry} entry @param {{size: number, mtimeMs: number}} stat
+   * @param {LocalEntry} entry @param {import('node:fs').Stats} stat
    * @param {(file: string) => Promise<any>} probe
    */
   async probe(entry, stat, probe) {
+    this.closing.signal.throwIfAborted();
+    currentSignal()?.throwIfAborted();
+    const revision = localFileRevision(stat);
     const saved = this.probes.get(entry.token);
-    if (saved && saved.size === stat.size && saved.mtimeMs === stat.mtimeMs) return saved.info;
-    const info = await probe(entry.path);
-    this.probes.delete(entry.token);
-    this.probes.set(entry.token, { size: stat.size, mtimeMs: stat.mtimeMs, info });
-    while (this.probes.size > PROBES) this.probes.delete(this.probes.keys().next().value);
-    return info;
+    if (saved && saved.path === entry.path && saved.revision === revision) return saved.info;
+    if (saved) this.probes.delete(entry.token);
+    const key = JSON.stringify([entry.token, entry.path, revision]);
+    let task = this.probing.get(key);
+    if (!task || task.signal.aborted) {
+      task = new SharedTask(
+        async signal => {
+          const info = await probe(entry.path);
+          signal.throwIfAborted();
+          const after = await fs.lstat(entry.path).catch(() => undefined);
+          signal.throwIfAborted();
+          if (!after?.isFile() || localFileRevision(after) !== revision || this.get(entry.token)?.path !== entry.path)
+            throw new PlaybackError('This file changed while it was being read. Try again.');
+          this.remember(entry, revision, info);
+          return info;
+        },
+        { timeoutMs: 30000 },
+      );
+      this.probing.set(key, task);
+      const clear = () => {
+        if (this.probing.get(key) === task) this.probing.delete(key);
+      };
+      task.promise.then(clear, clear);
+    }
+    return task.join();
   }
   /**
    * Subtitle files beside a video that share its name: `Film.srt`, `Film.en.srt`,
@@ -324,7 +347,9 @@ class LocalIndex {
   }
   close() {
     this.closing.abort();
-    return this.scanning?.promise.catch(() => {});
+    const probes = [...this.probing.values()];
+    for (const task of probes) task.abort();
+    return Promise.allSettled([this.scanning?.promise, ...probes.map(task => task.promise)]);
   }
 }
 

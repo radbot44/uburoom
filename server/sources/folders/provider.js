@@ -248,7 +248,7 @@ class LocalMedia {
   async described(entry) {
     let stat;
     try {
-      stat = await fsp.stat(entry.path);
+      stat = await fsp.lstat(entry.path);
     } catch {
       throw unavailable(entry);
     }
@@ -488,7 +488,7 @@ class LocalMedia {
     return status;
   }
   /** Every video of a library, show or season, in playing order; Specials only when asked for. */
-  async queueItems({ type, id, includeSpecials = false } = {}) {
+  async queueItems({ type, id, includeSpecials = false, exclude } = {}) {
     await this.index.refresh();
     let list;
     const group = /** @type {any} */ (this.index.group(id));
@@ -499,20 +499,27 @@ class LocalMedia {
     else if (type === 'season' && group && !('seasons' in group)) list = group.episodes;
     else throw failure('Select a library, show or season', 404);
     if (!includeSpecials && type !== 'season') list = list.filter(entry => !entry.episode || entry.episode.seasonIndex);
+    // The index already has stable, ordered ids. Only read files that could be queued.
+    if (exclude) list = list.filter(entry => !exclude(entry.token));
+    const signal = currentSignal();
     const results = new Array(list.length);
     const workers = Math.min(4, list.length);
     let next = 0;
     await Promise.all(
       Array.from({ length: workers }, async () => {
         while (next < list.length) {
+          signal?.throwIfAborted();
+          this.index.closing.signal.throwIfAborted();
           const idx = next++;
           const entry = list[idx];
           // A queue entry records its duration, so every queued file is read once.
           try {
-            await this.described(entry);
-            results[idx] = this.item(entry);
+            const { info } = await this.described(entry);
+            results[idx] = { ...this.item(entry), duration: info.duration };
           } catch {
             /* A file that cannot be read is left out of the queue. */
+            signal?.throwIfAborted();
+            this.index.closing.signal.throwIfAborted();
           }
         }
       }),

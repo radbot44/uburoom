@@ -694,6 +694,57 @@ for (const enabled of [false, true])
     assert.equal(f.queue.pending(id).length, 1);
   });
 
+test('bulk commands skip active entries, preserve Undo and refuse a stale expansion without a client revision', async t => {
+  const f = await fixture(t);
+  const pending = () => f.queue.pending(f.id).map(item => item.mediaId);
+  const args = { type: 'show', mediaId: '50', unfinished: false, includeSpecials: false };
+  const inspected = [];
+  let change;
+  f.plex.queueItems = async ({ exclude }) => {
+    const ids = ['100', '101', '102', '103'].filter(id => !exclude(id));
+    inspected.push(...ids);
+    await change?.();
+    return ids.map(id => ({ id, type: 'episode', title: 'Video ' + id, duration: 100 }));
+  };
+  const added = await f.command('queue.bulk', args);
+  assert.equal(added.status, 'applied', added.message);
+  assert.deepEqual(inspected, ['103']);
+  assert.deepEqual(pending(), ['101', '102', '103']);
+  assert.equal((await f.command('queue.undoEdit', { expectedRevision: added.queueRevision })).status, 'applied');
+  assert.deepEqual(pending(), ['101', '102']);
+  const revision = f.store.get(f.id).queueRevision;
+  change = () => f.queue.remove(f.id, f.creator.userId, f.queue.pending(f.id)[0].id, revision);
+  const stale = await f.command('queue.bulk', args);
+  assert.notEqual(stale.status, 'applied');
+  assert.match(stale.message, /Queue changed/);
+  assert.deepEqual(pending(), ['102'], 'only the concurrent removal persisted');
+  f.plex.principal = 'before';
+  change = () => {
+    f.plex.principal = 'after';
+  };
+  assert.notEqual((await f.command('queue.bulk', args)).status, 'applied');
+  assert.deepEqual(pending(), ['102']);
+  const permission = async addQueue =>
+    f.watch.roomState.apply(
+      f.room,
+      await f.store.edit(f.id, f.creator.userId, f.store.get(f.id).revision, {
+        action: 'permissions',
+        role: 'viewer',
+        permissions: { addQueue },
+      }),
+    );
+  await permission(true);
+  f.watch.join(f.room, f.guest, f.guest.watchViewerId, { alive: async () => true, quality: 'direct' });
+  let revoked = false;
+  change = async () => {
+    await permission(false);
+    revoked = true;
+  };
+  assert.notEqual((await f.command('queue.bulk', args, f.guest)).status, 'applied');
+  assert.equal(revoked, true);
+  assert.deepEqual(pending(), ['102']);
+});
+
 test('an add-only participant can populate empty playback but cannot replace it, including bulk additions', async t => {
   const f = await fixture(t);
   for (const bulk of [false, true]) {

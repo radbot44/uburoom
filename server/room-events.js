@@ -8,6 +8,7 @@ const { eventDetails } = require('./event-time');
 const { retryDelay } = require('./discord-request');
 const { DiscordEventSync, nightCode } = require('./discord-events');
 const { EventCovers } = require('./event-covers');
+const { currentSignal } = require('./operation');
 const path = require('node:path');
 const { Events, GuildScheduledEventStatus } = require('discord.js');
 
@@ -1499,20 +1500,51 @@ class RoomEvents {
   }
   async resolveSeedItems(scope, seed, roomId) {
     const items = [];
-    for (const ref of seed)
-      if (ref.type) items.push(...(await this.episodes(scope, ref)));
-      else
-        items.push(
-          ref.mediaId === 'demo'
-            ? this.demoItem()
-            : await this.watch.resolvePlayableQueueItem(scope, ref, { verifyServer: true, roomId }),
-        );
+    const selection = seed.some(ref => ref.type) ? this.queue.bulkSelection(roomId) : undefined;
+    for (const ref of seed) {
+      const resolved = ref.type
+        ? await this.episodes(scope, ref, selection)
+        : [
+            ref.mediaId === 'demo'
+              ? this.demoItem()
+              : await this.watch.resolvePlayableQueueItem(scope, ref, { verifyServer: true, roomId }),
+          ];
+      for (const item of resolved) {
+        selection?.remember(item);
+        items.push(item);
+      }
+    }
     return items;
   }
-  async episodes(scope, ref) {
+  async episodes(scope, ref, selection) {
     const serverId = await this.watch.roomState.identify({ id: ref.mediaId, serverId: ref.serverId });
     const provider = await this.hub.mediaFor(scope, serverId);
-    const found = await provider.queueItems({ type: ref.type, id: ref.mediaId, includeSpecials: ref.includeSpecials });
+    const principal = provider.principal;
+    const skipped = [];
+    const found = await provider.queueItems({
+      type: ref.type,
+      id: ref.mediaId,
+      includeSpecials: ref.includeSpecials,
+      exclude: mediaId => {
+        if (!selection.has(serverId, mediaId)) return false;
+        skipped.push(mediaId);
+        return true;
+      },
+    });
+    // Scheduling accepts a duplicate-only selection but refuses an unavailable show.
+    // Keep one playable duplicate so the normal revision and append checks still run.
+    if (!found.length) {
+      for (const mediaId of skipped) {
+        currentSignal()?.throwIfAborted();
+        try {
+          found.push(await provider.playableItem(mediaId));
+          break;
+        } catch {
+          currentSignal()?.throwIfAborted();
+        }
+      }
+    }
+    if ((await this.hub.mediaFor(scope, serverId)).principal !== principal) throw fail('Media access changed', 403);
     if (!found.length) throw fail('That ' + ref.type + ' has no episodes to add.', 409);
     return found.map(item => this.watch.queueItem(item, serverId));
   }

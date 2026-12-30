@@ -414,24 +414,44 @@ class RoomQueue {
   }
 
   /**
+   * Snapshot for planning an expansion. A provider can skip known duplicates before
+   * inspecting files. Never reuse this snapshot to commit after awaiting that work.
+   * @param {string|undefined} roomId Undefined for a new scheduled room.
+   */
+  bulkSelection(roomId, unfinished = false) {
+    const pending = roomId ? this.pending(roomId) : [];
+    const current = roomId && this.current(roomId);
+    // Both parts may contain colons. A control character is invalid in either.
+    const seen = new Set();
+    const remember = item => seen.add(item.serverId + '\0' + item.mediaId);
+    for (const item of pending) remember(item);
+    if (current) remember(current);
+    if (roomId && unfinished)
+      for (const row of repositories(this.db).queue.listRoomProgressByRoomId(roomId)) remember(row);
+    return { pendingCount: pending.length, remember, has: (serverId, mediaId) => seen.has(serverId + '\0' + mediaId) };
+  }
+
+  uniqueItems(roomId, rawItems, unfinished = false) {
+    const selection = this.bulkSelection(roomId, unfinished);
+    const items = [];
+    for (const raw of rawItems) {
+      const item = validateItem(raw);
+      if (selection.has(item.serverId, item.mediaId)) continue;
+      selection.remember(item);
+      items.push(item);
+    }
+    return { items, pendingCount: selection.pendingCount };
+  }
+
+  /**
    * The items an append would add, in order: validated, without anything already queued or
    * playing and without repeats. Throws before any write when they would overflow the queue.
    * @param {string} roomId
    * @param {any[]} rawItems
    */
   planAppend(roomId, rawItems) {
-    const key = item => item.serverId + ':' + item.mediaId;
-    const pending = this.pending(roomId),
-      current = this.current(roomId);
-    const excluded = new Set([...pending, ...(current ? [current] : [])].map(key));
-    const items = [];
-    for (const raw of rawItems) {
-      const item = validateItem(raw);
-      if (excluded.has(key(item))) continue;
-      excluded.add(key(item));
-      items.push(item);
-    }
-    if (pending.length + items.length > this.maxPending)
+    const { items, pendingCount } = this.uniqueItems(roomId, rawItems);
+    if (pendingCount + items.length > this.maxPending)
       throw error('The lineup would exceed the queue limit (maximum ' + this.maxPending + ' upcoming items)', 409);
     return { items, skipped: rawItems.length - items.length };
   }
@@ -465,22 +485,8 @@ class RoomQueue {
     this.assertRevision(room, expectedRevision);
     if (!Array.isArray(rawItems) || rawItems.length > 20000 || typeof unfinished !== 'boolean')
       throw error('Invalid bulk queue selection');
-    const pending = this.pending(roomId),
-      current = this.current(roomId);
-    const key = item => item.serverId + ':' + item.mediaId;
-    const excluded = new Set([...pending, ...(current ? [current] : [])].map(key));
-    if (unfinished) {
-      for (const row of repositories(this.db).queue.listRoomProgressByRoomId(roomId)) excluded.add(key(row));
-    }
-    const items = [];
-    for (const raw of rawItems) {
-      const item = validateItem(raw);
-      if (!excluded.has(key(item))) {
-        excluded.add(key(item));
-        items.push(item);
-      }
-    }
-    if (pending.length + items.length > this.maxPending)
+    const { items, pendingCount } = this.uniqueItems(roomId, rawItems, unfinished);
+    if (pendingCount + items.length > this.maxPending)
       throw error(
         'Adding ' +
           items.length +
@@ -492,7 +498,7 @@ class RoomQueue {
     const at = this.now();
     let ids;
     this.registry.transaction(() => {
-      ids = this.insertPending(roomId, items, pending.length, at);
+      ids = this.insertPending(roomId, items, pendingCount, at);
       this.bumpQueueRevision(roomId, at);
     });
     await this.store.commit();

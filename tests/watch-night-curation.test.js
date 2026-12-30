@@ -601,6 +601,64 @@ test('Mystery redacts serverId and mediaId on unavailable unrevealed queue items
   assert.equal('mediaId' in afterReveal.unavailableMedia[1], false);
 });
 
+test('scheduled episodes recheck duplicate-only selections and do not lose a concurrent removal', async t => {
+  const f = await fixture(t);
+  f.hub.canScheduleEvents = () => true;
+  const events = f.watch.events,
+    queue = f.watch.roomState.queue;
+  const episode = id => ({ id, type: 'episode', duration: 90, title: 'Episode ' + id });
+  const seed = [{ serverId: 'fixture-plex', mediaId: '300', type: 'show' }];
+  const schedule = () =>
+    events.schedule(
+      f.host,
+      {
+        room: f.roomId,
+        requestId: randomUUID(),
+        title: 'Episode night',
+        description: '',
+        startLocal: new Date(Date.now() + 48 * 3600000).toISOString().slice(0, 16),
+        durationMinutes: 120,
+        timeZone: 'UTC',
+        seed,
+        expectedQueueRevision: queue.room(f.roomId).queueRevision,
+      },
+      async () => true,
+    );
+  const skipped = [];
+  let afterExpansion;
+  f.plex.queueItems = async ({ exclude }) => {
+    const ids = ['301', '302', '303'].filter(id => {
+      if (!exclude(id)) return true;
+      skipped.push(id);
+      return false;
+    });
+    await afterExpansion?.();
+    return ids.map(episode);
+  };
+  const inspected = [];
+  f.plex.playableItem = async id => {
+    inspected.push(id);
+    if (id === '301') throw new Error('Unavailable');
+    return episode(id);
+  };
+  assert.equal((await schedule()).appended, 3);
+  const duplicate = await schedule();
+  assert.equal(duplicate.status, 'applied', duplicate.message);
+  assert.equal(duplicate.appended, 0);
+  assert.deepEqual(inspected, ['301', '302'], 'stop after one duplicate proves the show is playable');
+  assert.deepEqual(skipped, ['301', '302', '303']);
+  const before = queue.room(f.roomId).queueRevision;
+  afterExpansion = () => queue.remove(f.roomId, f.host.userId, queue.pending(f.roomId)[0].id, before);
+  const stale = await schedule();
+  assert.equal(stale.httpStatus, 409);
+  assert.match(stale.message, /Queue changed/);
+  assert.deepEqual(
+    queue.pending(f.roomId).map(item => item.mediaId),
+    ['302', '303'],
+  );
+  assert.equal(events.forRoom(f.roomId).length, 2);
+});
+
 test('scheduling and editing accept multiple staged titles and enforce queue revision on edit', async t => {
   const f = await fixture(t);
   const events = f.watch.events;

@@ -379,6 +379,82 @@ test('a local library sorts by release year, date added and title, and filters b
   assert.equal((await local.browse({})).items[0].filters, true);
 });
 
+test('shared folder probes outlive one cancelled reader and reject obsolete file versions', async t => {
+  const { runOperation, currentSignal } = require('../server/operation');
+  const films = folder(t, ['Original.mp4']);
+  const index = new LocalIndex([{ id: 'film', name: 'Film', paths: [films] }]);
+  t.after(() => index.close());
+  await index.refresh();
+  const [entry] = index.list('film');
+  fs.utimesSync(entry.path, 1700000000, 1700000000);
+  const original = fs.statSync(entry.path);
+  const started = Promise.withResolvers(),
+    first = Promise.withResolvers();
+  let calls = 0;
+  const probe = async () => {
+    calls++;
+    started.resolve(currentSignal());
+    return first.promise;
+  };
+  const cancel = new AbortController();
+  const abandoned = runOperation(cancel.signal, () => index.probe(entry, original, probe));
+  const needed = index.probe(entry, original, probe);
+  const signal = await started.promise;
+  cancel.abort();
+  await assert.rejects(abandoned, { name: 'AbortError' });
+  assert.equal(signal.aborted, false, 'another consumer still needs the probe');
+  assert.equal(calls, 1);
+  // A replacement with identical length and mtime still has a different identity.
+  const previous = path.join(films, 'previous');
+  fs.renameSync(entry.path, previous);
+  fs.writeFileSync(entry.path, '');
+  fs.utimesSync(entry.path, original.atime, original.mtime);
+  const replaced = fs.statSync(entry.path);
+  assert.equal(replaced.mtimeMs, original.mtimeMs);
+  const current = await index.probe(entry, replaced, async () => ({ duration: 90 }));
+  first.resolve({ duration: 30 });
+  await assert.rejects(needed, /changed/);
+  assert.equal(index.known(entry), current);
+  assert.equal(await index.probe(entry, replaced, probe), current);
+  assert.equal(calls, 1);
+});
+
+test('bulk folder inspection skips chosen ids, omits unreadable files and preserves episode order', async t => {
+  const { LocalMedia } = require('../server/sources/folders/provider');
+  const shows = folder(t, [
+    'Pilot.S01E01.mp4',
+    'Pilot.S01E02.mp4',
+    'Pilot.S01E03.mp4',
+    'Pilot.S01E04.mp4',
+    'Pilot.S00E05.mp4',
+  ]);
+  const local = new LocalMedia([{ id: 'tv', name: 'TV', type: 'shows', paths: [shows] }], { pipeline: {} });
+  t.after(() => local.close());
+  await local.index.refresh();
+  const [show] = local.index.shows('tv');
+  const inspected = [];
+  const complete = Promise.withResolvers();
+  local.probe = async file => {
+    const n = Number(path.basename(file).match(/E(\d+)/)[1]);
+    inspected.push(n);
+    if (n === 2) throw new Error('Unreadable');
+    if (n === 3) await complete.promise;
+    if (n === 4) complete.resolve();
+    return { duration: n * 100 };
+  };
+  const items = await local.queueItems({ type: 'show', id: show.token, exclude: id => id === show.episodes[0].token });
+  assert.deepEqual(inspected.sort(), [2, 3, 4]);
+  assert.deepEqual(
+    items.map(item => [item.index, item.duration]),
+    [
+      [3, 300],
+      [4, 400],
+    ],
+  );
+  assert.deepEqual(await local.queueItems({ type: 'show', id: show.token, exclude: () => true }), []);
+  assert.equal(inspected.length, 3);
+});
+
 test('a shows library groups episodes into shows and seasons in playing order', async t => {
   const tv = folder(t, [
     'Show (2005)/Season 1/Show.S01E02.Second.1080p.mkv',
