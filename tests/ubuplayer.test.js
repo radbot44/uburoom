@@ -3694,6 +3694,14 @@ test('offline playback applies transport-bar relative seeks and tracks-menu trac
     ['captions', null],
   ]);
   assert.equal(context.view.state.tracks.subtitleChoice, 'off');
+  const delayed = Promise.withResolvers();
+  ubu.selectSubtitle = id => (id ? delayed.promise : Promise.resolve(true));
+  const stale = run({ action: 'media.tracks.set', args: { subtitleId: 'local-s-2' } });
+  assert.equal(context.view.state.tracks.subtitleChoice, 'off', 'waiting for renderer acceptance');
+  await run({ action: 'media.tracks.set', args: { subtitleId: 'off' } });
+  delayed.resolve(true);
+  assert.equal((await stale).status, 'unavailable');
+  assert.equal(context.view.state.tracks.subtitleChoice, 'off');
 });
 
 function capturePlayerMessages(t) {
@@ -3711,6 +3719,56 @@ function capturePlayerMessages(t) {
   });
   return posted;
 }
+
+test('subtitle selection waits for renderer acceptance and settles interrupted requests without failing playback', async t => {
+  const { UbuPlayer } = await import('../web/ubuplayer.js');
+  capturePlayerMessages(t);
+  const pending = Promise.withResolvers();
+  const signals = [];
+  const player = new UbuPlayer(null, { file: new Blob(['movie']) }, () => 0, assert.fail, {
+    duration: 10,
+    onSubtitleInit: (msg, signal) => {
+      signals.push(signal);
+      return msg.subtitleId === 'slow' ? pending.promise : msg.subtitleId === 'valid';
+    },
+  });
+  t.after(() => player.destroy());
+  await new Promise(setImmediate);
+  const select = subtitleId => {
+    const result = player.selectSubtitle(subtitleId);
+    player.handleWorkerMessage({ type: 'subtitleInit', subtitleId, subGen: player.subGen });
+    return result;
+  };
+  const first = select('slow');
+  assert.equal(await select('valid'), true);
+  assert.equal(await first, false);
+  assert.equal(signals[0].aborted, true);
+  pending.resolve(true);
+  await new Promise(setImmediate);
+  assert.equal(player.selectedSubtitleId, 'valid');
+  assert.equal(await select('refused'), false);
+  const unknown = player.selectSubtitle('missing');
+  player.handleWorkerMessage({ type: 'subtitleRejected', subGen: player.subGen });
+  assert.equal(await unknown, false);
+  const failure = player.selectSubtitle('broken');
+  player.handleWorkerMessage({ type: 'error', kind: 'subtitle-switch', subGen: player.subGen });
+  assert.equal(await failure, false);
+  const beforeSeek = player.selectSubtitle('slow');
+  player.seek(2);
+  assert.equal(await beforeSeek, false);
+  const beforeSwap = player.selectSubtitle('slow');
+  await player.setSource({ file: new Blob(['next']) });
+  assert.equal(await beforeSwap, false);
+  assert.equal(player.destroyed, false);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stalled = player.selectSubtitle('stalled');
+  t.mock.timers.tick(16000);
+  assert.equal(await stalled, false);
+  t.mock.timers.reset();
+  const beforeStop = player.selectSubtitle('slow');
+  player.destroy();
+  assert.equal(await beforeStop, false);
+});
 
 test('UbuPlayer accepts a short final audio batch and waits for pictures beyond the header duration', async t => {
   const { UbuPlayer } = await import(pathToFileURL(path.join(__dirname, '../web/ubuplayer.js')).href);

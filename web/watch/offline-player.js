@@ -3,6 +3,7 @@
  * with no server connection, reusing the stage, transport bar, keyboard shortcuts, fullscreen, PiP,
  * audio mode, speakers setting, and embedded audio/subtitle tracks. */
 import { UbuPlayer, probeLocalFile, warmUbuPlayerGpu } from '../ubuplayer.js';
+import { embeddedSubtitleOptions } from '../watch-subtitles.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import { $ } from './page.js';
 import { store } from './store.js';
@@ -14,6 +15,7 @@ import { store } from './store.js';
 export function mount(doc, deps) {
   let cancelTick;
   let mediaVersion = 0;
+  let subtitleChoice = 0;
 
   function stopTick() {
     cancelTick?.();
@@ -183,18 +185,11 @@ export function mount(doc, deps) {
               deps.renderTracks?.();
             },
             // Embedded subtitles render the same way as a local file in a room.
-            onSubtitleInit: subMsg => {
-              void deps.captions?.setLocalSubtitle({
-                key: `offline:${record.localId}:${subMsg.subtitleId}`,
-                format: subMsg.format,
-                data: subMsg.header,
-                fonts: subMsg.fonts,
-                pushStream: subMsg.format === 'pgs',
-              });
-            },
-            onSubtitleReset: () => deps.captions?.resetLocalRenderer?.(),
-            onSubtitleCues: cues => deps.captions?.appendLocalCues(cues),
-            onSubtitleData: (_fmt, bytes) => void deps.captions?.appendLocalData(bytes),
+            ...embeddedSubtitleOptions({
+              getCaptions: () => deps.captions,
+              key: id => `offline:${record.localId}:${id}`,
+              isCurrent: () => store.room.state === offlineState,
+            }),
           },
         ),
     );
@@ -278,9 +273,16 @@ export function mount(doc, deps) {
       }
       if (args.subtitleId !== undefined) {
         const subtitleId = args.subtitleId && args.subtitleId !== 'off' ? String(args.subtitleId) : undefined;
+        const choice = ++subtitleChoice;
+        const accepted = await ubu.selectSubtitle(subtitleId || null);
+        if (choice !== subtitleChoice || currentPlayer() !== ubu || state !== store.room.state)
+          return { status: 'unavailable' };
+        if (!accepted) {
+          if (state.tracks.subtitleId) void ubu.selectSubtitle(state.tracks.subtitleId);
+          return { status: 'unavailable' };
+        }
         state.tracks.subtitleId = subtitleId;
         state.tracks.subtitleChoice = subtitleId || 'off';
-        ubu.selectSubtitle?.(subtitleId || null);
         if (!subtitleId) await deps.captions?.setLocalSubtitle(null);
       }
       deps.renderTracks?.();

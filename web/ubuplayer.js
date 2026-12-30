@@ -10,6 +10,7 @@ import * as uburoomPlayback from './playback-policy.js';
 export const HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const SAMPLE_RATE = 48000;
 const PROBE_TIMEOUT_MS = 15000;
+const SUBTITLE_TIMEOUT_MS = 16000; // Allow the renderer's 15 s startup timeout to surface first.
 const PREPARED_WORKER_TTL_MS = 30000;
 
 /**
@@ -805,6 +806,8 @@ export class UbuPlayer {
     this.seekGen = 0;
     this.audioGen = 0;
     this.subGen = 0;
+    /** @type {{ resolve: (accepted: boolean) => void, timer: ReturnType<typeof setTimeout>, abort: AbortController } | undefined} */
+    this.subtitleRequest = undefined;
 
     this._readyState = 0;
     this._duration = Number(options.duration) > 0 ? Number(options.duration) : NaN;
@@ -990,6 +993,7 @@ export class UbuPlayer {
    */
   async setSource(input, nextOptions = {}, nextOnError) {
     if (this.destroyed) return;
+    this.finishSubtitle(false);
     const gen = ++this.sourceGen;
     this._sourcePending = true;
     // A reader factory owns its signal for just this source. The worker,
@@ -1724,6 +1728,10 @@ export class UbuPlayer {
       void runRead(this.reader);
       return;
     }
+    if (msg.type === 'subtitleRejected' || (msg.type === 'error' && msg.kind === 'subtitle-switch')) {
+      if (msg.subGen === this.subGen) this.selectSubtitle(null);
+      return;
+    }
     if (msg.type === 'error') {
       if (msg.audioGen !== undefined && msg.audioGen !== this.audioGen) return;
       if (msg.subGen !== undefined && msg.subGen !== this.subGen) return;
@@ -1859,8 +1867,20 @@ export class UbuPlayer {
       return;
     }
     if (msg.type === 'subtitleInit') {
-      if (msg.subGen !== this.subGen) return;
-      this.options.onSubtitleInit?.(msg);
+      if (msg.subGen !== this.subGen || msg.subtitleId !== this.selectedSubtitleId) return;
+      // An initial track supplied with the source also needs a cancellable renderer.
+      if (!this.subtitleRequest) void this.beginSubtitleRequest();
+      const request = this.subtitleRequest;
+      const finish = accepted => {
+        if (!request || this.subtitleRequest !== request) return;
+        if (accepted === true) this.finishSubtitle(true);
+        else this.selectSubtitle(null);
+      };
+      try {
+        Promise.resolve(this.options.onSubtitleInit?.(msg, request?.abort.signal)).then(finish, () => finish(false));
+      } catch {
+        finish(false);
+      }
       return;
     }
     if (msg.type === 'subtitleReset') {
@@ -2032,6 +2052,7 @@ export class UbuPlayer {
     this.workletBufferedSeconds = 0;
     this.underrunWaiting = false;
     this.cancelAudioSwitch();
+    if (this.subtitleRequest) this.selectSubtitle(null);
     this.anchorMediaTime = clamped;
     this._lastMonotonicMediaTime = null;
     this.anchorPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2254,11 +2275,32 @@ export class UbuPlayer {
     });
   }
 
+  /** @returns {Promise<boolean>} */
+  beginSubtitleRequest() {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => this.selectSubtitle(null), SUBTITLE_TIMEOUT_MS);
+      this.subtitleRequest = { resolve, timer, abort: new AbortController() };
+    });
+  }
+
+  finishSubtitle(accepted) {
+    const request = this.subtitleRequest;
+    if (!request) return;
+    this.subtitleRequest = undefined;
+    clearTimeout(request.timer);
+    if (!accepted) request.abort.abort();
+    request.resolve(accepted);
+  }
+
+  /** Resolves true only once the host has accepted the selected renderer. @returns {Promise<boolean>} */
   selectSubtitle(subtitleId) {
-    if (this.destroyed) return;
+    if (this.destroyed) return Promise.resolve(false);
+    this.finishSubtitle(false);
     this.selectedSubtitleId = subtitleId || null;
-    if (!this.worker || this._sourcePending || this._workerInitialized === false) return;
     const gen = ++this.subGen;
+    const result = this.selectedSubtitleId ? this.beginSubtitleRequest() : Promise.resolve(true);
+    // During a probe, init/setSource will carry this generation and selection.
+    if (!this.worker || this._sourcePending || this._workerInitialized === false) return result;
     const pos = this.currentTime;
     this.worker.postMessage({
       type: 'selectSubtitle',
@@ -2267,6 +2309,7 @@ export class UbuPlayer {
       time: this.selectedSubtitleId ? pos : undefined,
       aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
     });
+    return result;
   }
 
   fail(error, sourceGen = this.sourceGen) {
@@ -2280,6 +2323,7 @@ export class UbuPlayer {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.finishSubtitle(false);
     this.screenWakeLock?.destroy();
     this.stopClockSyncLoop();
     if (this.viewportObserver) {

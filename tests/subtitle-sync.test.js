@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { uburoomSubtitles } = require('../web/watch-subtitles.js');
+const { uburoomSubtitles, embeddedSubtitleOptions } = require('../web/watch-subtitles.js');
 const { subtitleRenderers } = require('../web/subtitle-renderers.js');
 const { createSubtitleOffsetStore, subtitleOffsetKey, subtitleRestoreArgs } = require('../web/watch/preferences.js');
 const { pgs } = require('../scripts/lib/subtitle-fixtures.js');
@@ -191,6 +191,109 @@ test('uburoomSubtitles.setOffset updates renderer offset and checks windowed sub
     global.fetch = originalFetch;
     Object.assign(subtitleRenderers, { create: originalCreate });
   }
+});
+
+test('embedded captions reset the cue index and reject late packets from the previous source', async t => {
+  const { video, cues } = createFakeTrackEnv();
+  const original = global.VTTCue;
+  global.VTTCue = class {
+    constructor(startTime, endTime, text) {
+      Object.assign(this, { startTime, endTime, text });
+    }
+  };
+  t.after(() => {
+    global.VTTCue = original;
+  });
+  const captions = new uburoomSubtitles(video, () => {});
+  let current = true;
+  const adapter = embeddedSubtitleOptions({
+    getCaptions: () => captions,
+    key: id => 'file:' + id,
+    isCurrent: () => current,
+  });
+  const init = { format: 'cues', subtitleId: 'local-s-4' };
+  assert.equal(await adapter.onSubtitleInit(init), true);
+  const cue = { start: 0, end: 2, text: 'Opening' };
+  adapter.onSubtitleCues([cue, cue]);
+  assert.equal(cues.length, 1);
+  for (const text of ['Ending', 'Opening']) {
+    adapter.onSubtitleReset();
+    assert.equal(captions.cuesByKey.size, 0);
+    assert.equal(cues.length, 0);
+    adapter.onSubtitleCues([{ ...cue, text }]);
+    captions.setOffset(text === 'Ending' ? 0.1 : 0);
+    assert.deepEqual(
+      cues.map(c => c.text),
+      [text],
+    );
+  }
+  current = false;
+  adapter.onSubtitleReset();
+  adapter.onSubtitleCues([{ ...cue, text: 'Late' }]);
+  assert.equal(await adapter.onSubtitleInit(init), false);
+  assert.deepEqual(
+    cues.map(c => c.text),
+    ['Opening'],
+  );
+});
+
+test('embedded ASS preserves bytes and fonts, acknowledges queued packets, and survives failed bitmap replacements', async t => {
+  const { video } = createFakeTrackEnv();
+  const captions = new uburoomSubtitles(video, () => {});
+  const adapter = embeddedSubtitleOptions({ getCaptions: () => captions, key: id => id });
+  const header = new Uint8Array([91, 83, 255]);
+  const fonts = [new Uint8Array([255, 0, 128])];
+  const assets = [];
+  const packets = [];
+  const ready = Promise.withResolvers();
+  const appended = Promise.withResolvers();
+  const renderer = {
+    offset() {},
+    destroy() {},
+    append: bytes => {
+      packets.push(bytes);
+      return appended.promise;
+    },
+  };
+  const original = subtitleRenderers.create;
+  t.after(() => Object.assign(subtitleRenderers, { create: original }));
+  Object.assign(subtitleRenderers, {
+    create: (_target, _format, spec) => {
+      assets.push(spec);
+      return ready.promise;
+    },
+  });
+  const init = adapter.onSubtitleInit({ format: 'ass', subtitleId: 'local-s-4', header, fonts });
+  adapter.onSubtitleData('ass', new Uint8Array([0]));
+  adapter.onSubtitleReset();
+  const data = new Uint8Array([1, 2]);
+  adapter.onSubtitleData('ass', data);
+  ready.resolve(renderer);
+  await new Promise(setImmediate);
+  assert.equal(captions.loaded, undefined);
+  assert.equal(assets[0].data, header);
+  assert.equal(assets[0].fonts, fonts);
+  assert.deepEqual(packets, [data]);
+  appended.resolve();
+  assert.equal(await init, true);
+  const bitmap = { format: 'pgs', subtitleId: 'local-s-7' };
+  const late = Promise.withResolvers();
+  const create = t.mock.method(subtitleRenderers, 'create', () => late.promise);
+  const selection = adapter.onSubtitleInit(bitmap);
+  assert.equal(create.mock.calls[0].arguments[2].pushStream, true);
+  captions.cancelLocalPreparation();
+  let destroyed = false;
+  late.resolve({ destroy: () => (destroyed = true) });
+  assert.equal(await selection, false);
+  assert.equal(destroyed, true);
+  create.mock.mockImplementation(async () => {
+    throw new Error('Cannot decode');
+  });
+  assert.equal(await adapter.onSubtitleInit(bitmap), false);
+  assert.equal(captions.renderer, renderer);
+  assert.equal(captions.localKey, 'local-s-4');
+  assert.equal(captions.loaded, true);
+  create.mock.restore();
 });
 
 test('embedded local subtitle packets that arrive while the renderer loads are played in order', async () => {

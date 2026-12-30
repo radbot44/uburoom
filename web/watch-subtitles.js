@@ -575,6 +575,56 @@ function formatSubtitleOffset(value) {
   const normalized = normalizeSubtitleOffset(value, 0);
   return (normalized > 0 ? '+' : normalized < 0 ? '−' : '') + Math.abs(normalized).toFixed(1) + ' s';
 }
+/**
+ * Bind one source's worker callbacks to its local caption renderer. Only the worker
+ * track ID is used here. Mapping provider IDs to local streams belongs to the host.
+ * @param {{getCaptions: () => uburoomSubtitles | undefined, key: (id: string) => string, isCurrent?: () => boolean}} options
+ */
+export function embeddedSubtitleOptions({ getCaptions, key, isCurrent = () => true }) {
+  let selection;
+  const current = () =>
+    selection && !selection.signal?.aborted && isCurrent() && getCaptions() === selection.captions ? selection : null;
+  return {
+    /**
+     * @param {{subtitleId: string, format: 'cues' | 'ass' | 'pgs', header?: Uint8Array, fonts?: Uint8Array[]}} msg
+     * @param {AbortSignal} [signal]
+     */
+    async onSubtitleInit(msg, signal) {
+      if (!isCurrent() || signal?.aborted) return false;
+      const captions = getCaptions();
+      if (!captions || !['cues', 'ass', 'pgs'].includes(msg.format)) return false;
+      const entry = { captions, key: key(msg.subtitleId), format: msg.format, signal };
+      selection = entry;
+      const accepted = await captions.setLocalSubtitle(
+        {
+          key: entry.key,
+          format: msg.format,
+          data: msg.header,
+          fonts: msg.fonts,
+          pushStream: msg.format === 'pgs',
+        },
+        signal,
+        () => current() === entry,
+      );
+      return accepted && current() === entry;
+    },
+    onSubtitleReset() {
+      const entry = current();
+      entry?.captions.resetLocalRenderer(entry.key);
+    },
+    /** @param {{ start: number, end: number, text: string, settings?: string }[]} cues */
+    onSubtitleCues(cues) {
+      const entry = current();
+      if (entry?.format === 'cues' && entry.captions.localKey === entry.key) entry.captions.appendLocalCues(cues);
+    },
+    /** @param {'ass' | 'pgs'} format @param {Uint8Array} bytes */
+    onSubtitleData(format, bytes) {
+      const entry = current();
+      if (entry?.format === format) void entry.captions.appendLocalData(bytes, entry.key);
+    },
+  };
+}
+
 class uburoomSubtitles {
   constructor(target, status, resolveMediaTime) {
     this.surface = asMediaSurface(target);
@@ -586,9 +636,7 @@ class uburoomSubtitles {
     this.serverOffset = 0;
     this.generation = 0;
     this.key = '';
-    /** @type {Uint8Array[]} Embedded subtitle packets received while the local renderer loads. */
-    this.pendingLocalData = [];
-    this.localRendererLoading = false;
+    this.localCandidate = undefined;
     this.bindVideo();
     this.onVideoChange = () => {
       const mode = this.track.mode;
@@ -698,19 +746,33 @@ class uburoomSubtitles {
     this.invalidateCueSnapshot();
     this.paint();
   }
-  resetLocalRenderer() {
-    this.pendingLocalData = [];
+  resetLocalRenderer(key = this.localCandidate?.key || this.localKey) {
+    if (this.localCandidate && this.localCandidate.key === key) {
+      this.localCandidate.pending.length = 0;
+      this.localCandidate.renderer?.reset?.();
+      return;
+    }
+    if (!key || key !== this.localKey) return;
+    this.cues = [];
+    this.cuesByKey.clear();
+    this.clearCues();
     this.renderer?.reset?.();
   }
+  cancelLocalPreparation() {
+    const candidate = this.localCandidate;
+    if (!candidate) return;
+    this.localCandidate = undefined;
+    candidate.abort.abort();
+    this.status({ message: '', error: false, loading: false });
+  }
   reset() {
+    this.cancelLocalPreparation();
     this.generation++;
     this.abort?.abort();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.key = '';
     this.localKey = '';
-    this.pendingLocalData = [];
-    this.localRendererLoading = false;
     this.url = undefined;
     this.cues = [];
     this.cuesByKey.clear();
@@ -741,28 +803,35 @@ class uburoomSubtitles {
     this.syncStatus();
     return next;
   }
-  async setLocalSubtitle(spec) {
+  async setLocalSubtitle(spec, signal, current = () => true) {
+    if (signal?.aborted || !current()) return false;
+    this.cancelLocalPreparation();
     if (!spec) {
       if (this.localKey) this.reset();
-      return;
+      return true;
     }
-    if (spec.key === this.localKey && this.loaded) return;
-    this.reset();
-    this.localKey = spec.key;
-    const generation = this.generation;
-    const abort = (this.abort = new AbortController());
+    if (spec.key === this.localKey && this.loaded) return true;
+    if (spec.format === 'cues') {
+      this.reset();
+      this.localKey = spec.key;
+      this.setTrackMode('hidden');
+      this.cues = Array.isArray(spec.cues) ? [...spec.cues] : [];
+      this.indexCues();
+      this.rebuild();
+      this.loaded = true;
+      return true;
+    }
+    // Prepare the replacement without taking the working track off screen.
+    const abort = new AbortController();
+    const candidate = { key: spec.key, abort, pending: [], renderer: undefined };
+    this.localCandidate = candidate;
+    const cancel = () => {
+      if (this.localCandidate === candidate) this.cancelLocalPreparation();
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    const active = () => this.localCandidate === candidate && !abort.signal.aborted && current();
     try {
-      if (spec.format === 'cues') {
-        this.setTrackMode('hidden');
-        this.cues = Array.isArray(spec.cues) ? [...spec.cues] : [];
-        this.indexCues();
-        this.rebuild();
-        this.loaded = true;
-        this.status({ message: '', error: false, loading: false });
-        return;
-      }
       this.status({ message: 'Preparing subtitles…', error: false, loading: true });
-      this.localRendererLoading = true;
       const renderer = await uburoomSubtitleRenderers.create(
         this.surface,
         spec.format,
@@ -776,33 +845,35 @@ class uburoomSubtitles {
         abort.signal,
         this.resolveMediaTime,
       );
-      if (generation !== this.generation) {
-        renderer.destroy();
-        return;
-      }
+      candidate.renderer = renderer;
+      if (!active()) return false;
       renderer.offset(this.offset || 0);
-      // Embedded packets that arrived while the renderer loaded are the opening subtitles:
-      // feed them in order (more may arrive meanwhile) before live packets go straight in.
-      while (this.pendingLocalData.length) {
-        const queued = this.pendingLocalData;
-        this.pendingLocalData = [];
-        for (const bytes of queued) await renderer.append?.(bytes);
-        if (generation !== this.generation) {
-          renderer.destroy();
-          return;
-        }
+      // Flush the opening packets (including arrivals during append) before acknowledging.
+      while (candidate.pending.length) {
+        await renderer.append?.(candidate.pending.shift());
+        if (!active()) return false;
       }
+      const error = renderer.error?.();
+      if (error) throw error;
+      this.localCandidate = undefined;
+      this.reset();
+      this.abort = abort;
+      this.localKey = spec.key;
       this.renderer = renderer;
-      this.localRendererLoading = false;
-      this.setTrackMode('disabled');
       this.loaded = true;
       this.paint();
-      this.status({ message: '', error: false, loading: false });
+      return true;
     } catch (err) {
-      if (generation !== this.generation || abort.signal.aborted) return;
-      this.localRendererLoading = false;
-      this.pendingLocalData = [];
-      this.status({ message: err?.message || 'Local subtitles could not load.', error: true, loading: false });
+      if (active())
+        this.status({ message: err?.message || 'Local subtitles could not load.', error: true, loading: false });
+      return false;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      if (this.localCandidate === candidate) this.localCandidate = undefined;
+      if (this.abort !== abort) {
+        abort.abort();
+        candidate.renderer?.destroy();
+      }
     }
   }
   appendLocalCues(cues) {
@@ -826,14 +897,20 @@ class uburoomSubtitles {
     if (replaced) this.rebuild();
     else this.paint();
   }
-  async appendLocalData(bytes) {
-    if (!this.localKey || !bytes?.byteLength) return;
-    if (!this.renderer) {
-      // While the renderer loads, keep the bytes for it, in order.
-      if (this.localRendererLoading) this.pendingLocalData.push(bytes);
+  async appendLocalData(bytes, key = this.localCandidate?.key || this.localKey) {
+    if (!key || !bytes?.byteLength) return;
+    if (this.localCandidate?.key === key) {
+      if (!this.localCandidate.abort.signal.aborted) this.localCandidate.pending.push(bytes);
       return;
     }
-    await this.renderer.append?.(bytes);
+    if (key !== this.localKey || !this.renderer) return;
+    const renderer = this.renderer;
+    try {
+      await renderer.append?.(bytes);
+    } catch (error) {
+      if (this.renderer === renderer)
+        this.status({ message: error?.message || 'Local subtitles could not load.', error: true, loading: false });
+    }
   }
   update(state) {
     if (!state.subtitleUrl && this.localKey && state.localSubtitleKey === this.localKey) {

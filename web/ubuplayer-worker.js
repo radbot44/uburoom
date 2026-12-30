@@ -2156,7 +2156,11 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     seenAssEvents.clear();
     activeSubStream = subtitleStreams.find(s => s.id === id) || null;
     await configureSubtitleCursor(time);
-    if (abandoned() || subGen !== gen || !activeSubStream) return;
+    if (abandoned() || subGen !== gen) return;
+    if (!activeSubStream) {
+      if (id) postMessageFn({ type: 'subtitleRejected', subGen: gen, subtitleId: id });
+      return;
+    }
     const fonts = activeSubStream.delivery === 'ass' ? fontAttachments.map(f => f.slice()) : [];
     const header = activeSubStream.extradata?.length ? activeSubStream.extradata.slice() : undefined;
     const transfers = fonts.map(f => f.buffer);

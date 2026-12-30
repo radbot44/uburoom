@@ -2,6 +2,7 @@ import * as uburoom from '../../shared/engine.mjs';
 import { authorityEpoch } from '../../shared/wire-protocol.mjs';
 import { planHlsHandoff, beginHlsHandoff, handoffPending, hlsTarget } from './hls-handoff.js';
 import { uburoomAV1 } from '../watch-av1.js';
+import { embeddedSubtitleOptions } from '../watch-subtitles.js';
 import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
@@ -743,18 +744,11 @@ export function mount(host, deps) {
                 deps.renderTracks?.();
               },
               subtitleId: String(view.tracks?.subtitleId || '').startsWith('local-s-') ? view.tracks.subtitleId : null,
-              onSubtitleInit: subMsg => {
-                void deps.captions.setLocalSubtitle({
-                  key: `${localFile.key}:${subMsg.subtitleId}`,
-                  format: subMsg.format,
-                  data: subMsg.header,
-                  fonts: subMsg.fonts,
-                  pushStream: subMsg.format === 'pgs',
-                });
-              },
-              onSubtitleReset: () => deps.captions.resetLocalRenderer?.(),
-              onSubtitleCues: cues => deps.captions.appendLocalCues(cues),
-              onSubtitleData: (_fmt, bytes) => void deps.captions.appendLocalData(bytes),
+              ...embeddedSubtitleOptions({
+                getCaptions: () => deps.captions,
+                key: id => `${localFile.key}:${id}`,
+                isCurrent: () => store.stream.localFile === localFile,
+              }),
             },
           };
         }

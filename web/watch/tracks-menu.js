@@ -652,11 +652,36 @@ export function mount(host, deps) {
       return false;
     }
   }
+  let subtitleChoice = 0;
+  async function selectLocalCaption(state, choice, spec, embeddedId) {
+    const localFile = store.stream.localFile;
+    const player = store.stream.ubuplayer;
+    const current = () =>
+      choice === subtitleChoice &&
+      state.id === store.room.state?.id &&
+      state.mediaVersion === store.room.state?.mediaVersion &&
+      player === store.stream.ubuplayer &&
+      localFile === store.stream.localFile;
+    if (embeddedId && !player) return false;
+    if (spec) player?.selectSubtitle(null);
+    const accepted = spec
+      ? await captions.setLocalSubtitle(spec, undefined, current)
+      : await player.selectSubtitle(embeddedId);
+    if (!current()) return false;
+    if (!accepted) {
+      if (String(localFile?.subtitleId).startsWith('local-s-')) void player?.selectSubtitle(localFile.subtitleId);
+      return false;
+    }
+    return true;
+  }
   async function handleLocalSubtitlePicked(file) {
     const state = store.room.state;
     if (!file || !state?.mediaVersion) return;
+    const choice = ++subtitleChoice;
+    captions.cancelLocalPreparation();
     const ext = (file.name.split('.').pop() || '').toLowerCase();
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (choice !== subtitleChoice) return;
     if (state.id !== store.room.state?.id || state.mediaVersion !== store.room.state?.mediaVersion) return;
     let spec;
     if (ext === 'ass' || ext === 'ssa') {
@@ -672,6 +697,7 @@ export function mount(host, deps) {
       }
       spec = { key: 'local-sidecar:' + crypto.randomUUID(), format: 'cues', cues, fileName: file.name };
     }
+    if (!(await selectLocalCaption(state, choice, spec))) return;
     store.stream.localSidecarSubtitle = {
       id: 'local-sidecar',
       room: state.id,
@@ -683,13 +709,13 @@ export function mount(host, deps) {
     if (store.stream.localFile?.mediaVersion === state.mediaVersion) {
       store.stream.localFile.subtitleId = 'local-sidecar';
     }
-    await captions.setLocalSubtitle(spec);
-    if (store.stream.localSidecarSubtitle?.spec !== spec || !store.room.state) return;
     deps.applyState(store.room.state, true);
     renderLocalSourceControls();
     renderTracks();
   }
   function clearLocalSubtitle() {
+    subtitleChoice++;
+    captions.cancelLocalPreparation();
     const selected = store.stream.localSidecarSubtitle?.selected;
     store.stream.localSidecarSubtitle = undefined;
     if (store.stream.localFile?.subtitleId === 'local-sidecar') {
@@ -1022,22 +1048,23 @@ export function mount(host, deps) {
       }
     }
     if (args.subtitleId !== undefined) {
+      const choice = ++subtitleChoice;
+      captions.cancelLocalPreparation();
       const subId = args.subtitleId;
       if (subId === 'local-sidecar' && sidecar?.mediaVersion === state.mediaVersion) {
+        if (!(await selectLocalCaption(state, choice, sidecar.spec))) return;
+        if (sidecar !== store.stream.localSidecarSubtitle) return;
         sidecar.selected = true;
         if (activeLocal) activeLocal.subtitleId = 'local-sidecar';
-        store.stream.ubuplayer?.selectSubtitle(null);
-        await captions.setLocalSubtitle(sidecar.spec);
-        if (sidecar !== store.stream.localSidecarSubtitle || !sidecar.selected || !store.room.state) return;
         deps.applyState(store.room.state, true);
         renderTracks();
         return;
       }
       if (String(subId).startsWith('local-s-') && activeLocal) {
+        if (!(await selectLocalCaption(state, choice, null, subId))) return;
         if (sidecar) sidecar.selected = false;
         activeLocal.subtitleId = subId;
-        store.stream.ubuplayer?.selectSubtitle(subId);
-        deps.applyState({ ...state, subtitleUrl: undefined }, true);
+        deps.applyState({ ...store.room.state, subtitleUrl: undefined }, true);
         renderTracks();
         return;
       }
