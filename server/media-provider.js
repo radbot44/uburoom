@@ -185,8 +185,8 @@ function originalTag(serverId, mediaId, version) {
 
 // Check the open file and its path against the revision that supplied the
 // prepared metadata. Keep this private and independent of download validators.
-function localFileRevision(stat) {
-  return JSON.stringify([stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size]);
+function localFileRevision(stat, device = stat.dev) {
+  return JSON.stringify([device, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size]);
 }
 
 module.exports = { fromProvider, originalTag, localFileRevision };

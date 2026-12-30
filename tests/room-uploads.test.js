@@ -2319,8 +2319,9 @@ for (const [format, ending] of [
     assert.ok(room.ingestHold, 'play waits for the upload instead of resuming at the frontier');
     // While held, the published horizon still moves as more arrives, never ahead of it.
     const heldAnchor = room.ingestAnchor;
-    await put(Math.min(stop, sent + step));
-    await put(Math.min(stop, sent + step));
+    // A fixed byte count may advance only one 2 s MKV cue. Cross the
+    // 3 s publication threshold while leaving the room short of readiness.
+    await put(room.media.ingest.index.bytesFor(horizon + 3));
     await until(() => room.ingestAnchor.ranges[0][1] > heldAnchor.ranges[0][1], 'the held horizon never moved');
     assert.ok(room.ingestHold);
     assert.equal(room.ingestAnchor.rate, 0);

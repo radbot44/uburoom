@@ -10,8 +10,14 @@ const WINDOW = 512 * 1024;
 const MAX_MOVIE = 16 * 1024 * 1024;
 let inspecting = 0; // Limit live range buffers before reaching the worker queue.
 
-function verifyFile(source, stat) {
-  if (!stat.isFile() || stat.size !== source.fileSize || localFileRevision(stat) !== source.copyRevision.local)
+function verifyFile(source, stat, opened = false) {
+  // Older Windows Node builds report dev=0 for stat(path) but the actual
+  // volume for fstat(handle). Only accept that specific missing path field.
+  const expected = source.copyRevision.local;
+  const same =
+    localFileRevision(stat) === expected ||
+    (opened && process.platform === 'win32' && localFileRevision(stat, 0) === expected);
+  if (!stat.isFile() || stat.size !== source.fileSize || !same)
     throw Object.assign(new PlaybackError('The copied video changed. Reload it to continue.'), { status: 412 });
 }
 
@@ -113,7 +119,7 @@ async function copyIndex(source, file, step, signal) {
   try {
     if (file) {
       handle = await fs.open(file, 'r');
-      verifyFile(source, await handle.stat());
+      verifyFile(source, await handle.stat(), true);
     }
     const layout = await movieLayout(size, async (start, end) => {
       stop.throwIfAborted();

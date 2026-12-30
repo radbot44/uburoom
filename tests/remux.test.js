@@ -254,6 +254,15 @@ test('MP4 copy indexes keep keyframe spacing, signed decode times and the opened
     copyRevision: { local: localFileRevision(stat) },
   };
   const signal = AbortSignal.timeout(10000);
+  if (process.platform === 'win32') {
+    const { verifyFile } = require('../server/remux-index');
+    const pathStat = { ...source, copyRevision: { local: localFileRevision(stat, 0) } };
+    const handleStat = { ...stat, dev: 123, isFile: () => true };
+    verifyFile(pathStat, handleStat, true);
+    assert.throws(() => verifyFile(pathStat, { ...handleStat, ino: 1 }, true), /changed/);
+    const other = { ...source, copyRevision: { local: localFileRevision(stat, 456) } };
+    assert.throws(() => verifyFile(other, handleStat, true), /changed/);
+  }
   const result = await owner.boundaries(source, signal);
   assert.equal(result.indexedCopy, true);
   assert.deepEqual(result, [0, 20.833333, 41.666667]);
