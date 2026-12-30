@@ -3136,6 +3136,8 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
   let peakComputeBindGroup = null;
   let bindGroupFormat = '';
   let frameCounter = 0;
+  /** @type {Promise<void>[]} */
+  const uploads = [];
 
   function ensureFrameTexture(srcW, srcH, format) {
     if (frameTex && frameTexW === srcW && frameTexH === srcH && bindGroup && bindGroupFormat === format) return;
@@ -3216,6 +3218,11 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
       peakResetPending = true;
     },
     async renderFrame(rawFrame, colorMeta, rpuMeta, wantHdr = false, shouldAbort) {
+      // Allow overlap without pinning an unbounded number of decoder surfaces on a slow GPU.
+      if (uploads.length >= 2) {
+        await uploads.shift();
+        if (retired || lost || shouldAbort?.()) return;
+      }
       const srcW = rawFrame.displayWidth || rawFrame.codedWidth || 2;
       const srcH = rawFrame.displayHeight || rawFrame.codedHeight || 2;
       const target = computeCanvasTargetSize(srcW, srcH, viewportW, viewportH, videoOptions.scalingMode);
@@ -3339,6 +3346,14 @@ async function createWebGpuRenderer(canvas, initialTargetHdr = false, initialOpt
         pass.draw(3, 1, 0, 0);
         pass.end();
         device.queue.submit([encoder.finish()]);
+
+        // Chrome on Windows can recycle the decoded surface while WebGPU is still copying it,
+        // mixing rows from a later frame into this one. Keep a shared reference past the worker's
+        // close(), releasing it on completion or device loss without delaying frame reporting.
+        const done = device.queue.onSubmittedWorkDone();
+        const held = wrapped.frame.clone();
+        const release = () => held.close();
+        uploads.push(done.then(release, release));
       } finally {
         if (wrapped.owned) {
           try {
