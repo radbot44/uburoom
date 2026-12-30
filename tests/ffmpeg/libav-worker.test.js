@@ -963,7 +963,7 @@ function describeWasmSuite() {
     await engine.cleanup();
   });
 
-  test('worker caps MKV embedded fonts at 16 MiB and bounds sparse-subtitle read amplification', async () => {
+  test('worker caps MKV embedded fonts at 16 MiB', async () => {
     const fontBuf = fs.readFileSync(fixtures.buildOversizeFontsMkv(tmpDir, 5, 4));
     let subInitFontsBytes = 0;
     let fontsTruncated = false;
@@ -988,43 +988,58 @@ function describeWasmSuite() {
     });
     assert.ok(subInitFontsBytes <= 16 * 1024 * 1024, `Aggregate font bytes ${subInitFontsBytes} exceeded 16 MiB cap`);
     assert.equal(fontsTruncated, true, 'subtitleInit must report fontsTruncated: true when aggregate exceeds 16 MiB');
-
-    const sparseBuf = fs.readFileSync(fixtures.buildSparseForcedSubMkv(tmpDir));
-    let bytesRead = 0;
-    await new Promise((resolve, reject) => {
-      let done = false;
-      const eng = createWorkerEngine(msg => {
-        if (msg.type === 'read') {
-          const end = Math.min(sparseBuf.length, msg.end);
-          bytesRead += Math.max(0, end - msg.start);
-          const c = new Uint8Array(sparseBuf.subarray(msg.start, end));
-          setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: c.buffer }));
-        } else if (msg.type === 'ready') {
-          eng.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: msg.subtitleTracks[0].id, time: 0 });
-          void eng
-            ._idle()
-            .then(async () => {
-              if (done) return;
-              done = true;
-              await eng.cleanup();
-              resolve();
-            })
-            .catch(reject);
-        } else if (msg.type === 'error' && !done) {
-          done = true;
-          void eng
-            .cleanup()
-            .then(() => reject(new Error([msg.kind, msg.message, msg.stack].filter(Boolean).join('\n'))));
-        }
-      }, createMockWebCodecs());
-      eng.onMessage({ type: 'init', fileSize: sparseBuf.length, aheadSeconds: 10, canvas: {} });
-    });
-    assert.ok(
-      bytesRead < sparseBuf.length * 1.35,
-      `Sparse subtitle read ${(bytesRead / 1048576).toFixed(2)} MiB (> 1.35x of ${(sparseBuf.length / 1048576).toFixed(2)} MiB file)`,
-    );
   });
 
+  test('a sparse subtitle shares the video read window, survives a seek and yields its recovery cursor', async () => {
+    const file = fs.readFileSync(fixtures.buildSparseForcedSubMkv(tmpDir));
+    const cues = [];
+    const errors = [];
+    let track;
+    let bytesRead = 0;
+    let supersede = false;
+    const eng = createWorkerEngine(msg => {
+      if (msg.type === 'read') {
+        if (supersede && msg.subGen === 1) {
+          // The reader never answers this obsolete caption demand.
+          supersede = false;
+          eng.onMessage({ type: 'selectSubtitle', subGen: 2, subtitleId: null });
+          return;
+        }
+        const bytes = new Uint8Array(file.subarray(msg.start, msg.end));
+        bytesRead += bytes.length;
+        setImmediate(() => eng.onMessage({ type: 'readResult', id: msg.id, bytes: bytes.buffer }));
+      } else if (msg.type === 'ready') {
+        track = msg.subtitleTracks[0].id;
+        eng.onMessage({ type: 'selectSubtitle', subGen: 1, subtitleId: track, time: 0 });
+      } else if (msg.type === 'subtitleCues') cues.push(...msg.cues);
+      else if (msg.type === 'error') errors.push(msg);
+    });
+    try {
+      eng.onMessage({
+        type: 'init',
+        fileSize: file.length,
+        packetInspectMode: true,
+        aheadSeconds: 10,
+        peerPieceBytes: 262144,
+      });
+      await eng._idle();
+      assert.ok(bytesRead < file.length / 2, `10 s of a 60 s file requested ${bytesRead} of ${file.length} bytes`);
+      assert.deepEqual(cues, [], 'the lone cue at 55 s is outside the read window');
+      supersede = true;
+      eng.onMessage({ type: 'seek', seekGen: 1, time: 53, aheadSeconds: 10 });
+      await eng._idle();
+      assert.equal(supersede, false);
+      assert.deepEqual(cues, [], 'no late cues after turning captions off');
+      eng.onMessage({ type: 'selectSubtitle', subGen: 3, subtitleId: track, time: 56 });
+      await eng._idle();
+      assert.deepEqual(errors, []);
+      assert.equal(cues.length, 1);
+      assert.equal(cues[0].text, 'Forced sign at 55s.');
+      assert.ok(cues[0].start < 56 && cues[0].end > 56);
+    } finally {
+      await eng.cleanup();
+    }
+  });
   test('stereo tracks on a surround worklet node get Dialogue and Night in the worker', async () => {
     const buf = fs.readFileSync(fixtures.buildOpusPreSkipMkv(tmpDir));
 

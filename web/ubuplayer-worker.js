@@ -29,7 +29,7 @@ export {
 
 /* UbuPlayer Web Worker media engine:
  * - Packet-only container demuxing (MKV, MP4/MOV, WebM, MPEG-TS, AVI) via isolated AVFormatContexts
- *   for video, audio, and subtitles sharing one read-ahead block cache (zero fMP4 muxing, zero
+ *   for picture with captions, audio, and caption recovery sharing one block cache (zero fMP4 muxing, zero
  *   synthetic B-frame DTS, zero WASM FLAC/AAC re-encoding).
  * - Direct 48 kHz planar Float32 PCM audio decode, discrete 5.1/7.1 on surround output devices or a
  *   stereo downmix (with centre-weighted Dialogue Boost) otherwise, streamed straight to
@@ -42,6 +42,8 @@ export {
 const DEFAULT_BLOCK_SIZE = 1024 * 1024;
 // Yield to audio and queued seeks between short demux batches on peers and small HTTP ranges.
 const SMALL_STEP_BYTES = 64 * 1024;
+// Collect cues that started before the requested picture, including PGS composition state.
+const SUBTITLE_PREROLL_SECONDS = 15;
 const DEFAULT_MAX_CACHED_BLOCKS = 32;
 const DEFAULT_HTTP_CHUNK_BYTES = 4 * 1024 * 1024;
 const OUT_SAMPLE_RATE = 48000;
@@ -364,6 +366,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   // The serial demuxer can abandon a position during a pump or seek. Opening
   // the container and identifying a track still need their reads after a seek.
   let readSeekGen;
+  let readSubGen;
   let interruptedDevice;
   const blockCache = new Map();
   const inflightBlocks = new Map();
@@ -412,9 +415,9 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   let workletBufferedSeconds = 0;
   let outSampleRate = OUT_SAMPLE_RATE;
 
-  // Byte-position tracking for sparse-subtitle bounded demuxing
-  let maxVideoBytePos = 0;
-  let lastSubBytePos = 0;
+  // From the start of a file the video pass also owns caption delivery. A
+  // late selection or a seek needs a cursor that can recover earlier cues.
+  let subScan = null;
 
   // Video decode & OffscreenCanvas GPU presentation state
   let offscreenCanvas = null;
@@ -442,12 +445,10 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
   // Demux EOF can precede the last submission, reordered decoder output and final draw.
   let videoDrain = 'feeding';
   let audioEof = false;
-  let subEof = false;
   let videoDemuxUntil = 0;
   let audioDemuxUntil = 0;
   /** Audio packet bytes per second of media, measured as it is read; sizes audio read steps. */
   let audioBytesPerSec = 0;
-  let subDemuxUntil = 0;
   let bufferedStart = 0;
   let targetUntil = 30;
   let aheadBudgetSeconds = 30;
@@ -540,6 +541,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     if (closed) return Promise.reject(new Error('Worker closed'));
     if (pendingSwitches > 0) return Promise.reject(new Error('Source changed'));
     if (readSeekGen !== undefined && readSeekGen !== seekGen) return Promise.reject(new Error('Seek changed'));
+    if (readSubGen !== undefined && readSubGen !== subGen) return Promise.reject(new Error('Caption track changed'));
     if (inflightBlocks.has(blockIndex)) return inflightBlocks.get(blockIndex);
     const start = blockIndex * blockSize;
     const end = Math.min(fileSize, start + blockSize);
@@ -553,7 +555,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
         },
         reject,
       });
-      postMessageFn({ type: 'read', id, start, end, seekGen: readSeekGen });
+      postMessageFn({ type: 'read', id, start, end, seekGen: readSeekGen, subGen: readSubGen });
     }).finally(() => {
       inflightBlocks.delete(blockIndex);
     });
@@ -588,21 +590,19 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     blockReadHandlers.set(devName, async (name, pos, len) => {
       try {
         const bytes = await readBytes(pos, len);
-        if (devName === vDevName) {
-          maxVideoBytePos = Math.max(maxVideoBytePos, pos + bytes.length);
-          if (bytes.length > 0 && httpChunkBytes > 0) {
-            const cStart = Math.floor(pos / httpChunkBytes);
-            const cEnd = Math.floor((pos + bytes.length - 1) / httpChunkBytes);
-            if (cStart < vStepMinChunk) vStepMinChunk = cStart;
-            if (cEnd > vStepMaxChunk) vStepMaxChunk = cEnd;
-            vLastChunk = cEnd;
-          }
-        } else if (devName === sDevName) {
-          lastSubBytePos = pos + bytes.length;
+        if (devName === vDevName && bytes.length > 0 && httpChunkBytes > 0) {
+          const cStart = Math.floor(pos / httpChunkBytes);
+          const cEnd = Math.floor((pos + bytes.length - 1) / httpChunkBytes);
+          if (cStart < vStepMinChunk) vStepMinChunk = cStart;
+          if (cEnd > vStepMaxChunk) vStepMaxChunk = cEnd;
+          vLastChunk = cEnd;
         }
         await libav.ff_block_reader_dev_send(name, pos, bytes);
       } catch (err) {
-        if (readSeekGen !== undefined && readSeekGen !== seekGen) {
+        if (
+          (readSeekGen !== undefined && readSeekGen !== seekGen) ||
+          (readSubGen !== undefined && readSubGen !== subGen)
+        ) {
           // End this abandoned cursor's read only. A thrown I/O error can
           // survive a successful seek and be reported at the next real EOF.
           interruptedDevice = name;
@@ -630,6 +630,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       await libav.avformat_close_input_js(ctx).catch(() => {});
     }
     if (libav && devName) {
+      if (interruptedDevice === devName) interruptedDevice = undefined;
       await libav.unlink(devName).catch(() => {});
       if (libav.blockReadBuffers) delete libav.blockReadBuffers[devName];
     }
@@ -807,7 +808,6 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     if (ret < 0) {
       await libav.avformat_seek_file_approx(ctx, seekStream.index, tsLo, tsHi);
     }
-    if (ctx === sFmtCtx) lastSubBytePos = 0;
   }
 
   function isTrueHdCodec(streamInfo) {
@@ -1336,6 +1336,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       type: 'ready',
       audioGen: msg.audioGen,
       subGen: msg.subGen,
+      subtitleId: msg.subtitleId,
       duration,
       rendererBackend: renderer?.backend || 'none',
       hdrOutputActive: Boolean(renderer?.hdrOutputActive),
@@ -1362,6 +1363,9 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       chapters,
     });
 
+    if (msg.subtitleId && msg.subGen === subGen) {
+      await selectSubtitle(msg.subtitleId, startTime, msg.subGen);
+    }
     pumpLoop();
   }
 
@@ -1413,7 +1417,6 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     await libav.mkblockreaderdev(vDevName, fileSize);
     const [ctx, streams] = await libav.ff_init_demuxer_file(vDevName);
     vFmtCtx = ctx;
-    maxVideoBytePos = 0;
     totalStreamCount = streams.length;
 
     formatOriginSec = 0;
@@ -1664,13 +1667,10 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     bufferedStart = clamped;
     videoDemuxUntil = clamped;
     audioDemuxUntil = clamped;
-    subDemuxUntil = clamped;
     videoEof = false;
     videoDrain = 'feeding';
     audioEof = false;
-    subEof = false;
     firstFramePresented = false;
-    maxVideoBytePos = 0;
     vLastChunk = -1;
     vStepMinChunk = Infinity;
     vStepMaxChunk = -1;
@@ -1706,9 +1706,9 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
           startSample: Math.round(clamped * outSampleRate),
         });
     }
-    if (sFmtCtx && activeSubStream) {
+    if (activeSubStream) {
       seenAssEvents.clear();
-      await seekFormatContext(sFmtCtx, activeSubStream, clamped);
+      await configureSubtitleCursor(clamped);
       postMessageFn({ type: 'subtitleReset', subGen: subAtSeek, seekGen: gen });
     }
   }
@@ -1717,12 +1717,16 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     if (closed || !vFmtCtx || videoEof) return false;
     if (videoDemuxUntil >= targetUntil || videoPacketBytes >= maxVideoPacketBytes) return false;
     const curSeekGen = seekGen;
+    const curSubGen = subGen;
     vStepMinChunk = Infinity;
     vStepMaxChunk = -1;
     const limit = blockSize < DEFAULT_BLOCK_SIZE ? SMALL_STEP_BYTES : 524288;
     const [readRes, packetsByStream] = await libav.ff_read_frame_multi(vFmtCtx, vReadPkt, { limit });
     if (closed || curSeekGen !== seekGen) return false;
     const isEof = readRes === libav.AVERROR_EOF;
+    if (activeSubStream && !subScan && curSubGen === subGen) {
+      deliverSubtitles(packetsByStream[activeSubStream.index] || [], curSeekGen, curSubGen);
+    }
     const pkts = packetsByStream[vStream.index] || [];
     const inspectedBatch = [];
     let batchMinPts = Infinity;
@@ -2102,19 +2106,106 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     return !audioEof && (audioTrimBeforeSample !== null || audioDemuxUntil < audioWindowTarget);
   }
 
-  async function pumpSubtitleStep() {
-    if (closed || !sFmtCtx || !activeSubStream || subEof || subDemuxUntil >= targetUntil + 5) return false;
-    if (!videoEof && maxVideoBytePos > 0 && lastSubBytePos >= maxVideoBytePos) {
-      subDemuxUntil = Math.max(subDemuxUntil, videoDemuxUntil);
-      return false;
+  async function configureSubtitleCursor(time) {
+    // Use exactly one source of packets per track and seek, including quiet
+    // periods. Cue durations can overlap and cannot indicate scan coverage.
+    const inline = activeSubStream && time === 0 && videoDemuxUntil === 0 && !videoEof;
+    subScan =
+      activeSubStream && !inline
+        ? {
+            start: Math.max(0, time - SUBTITLE_PREROLL_SECONDS),
+            until: -Infinity,
+            positioned: false,
+            eof: false,
+            audio: activeAudioStream,
+          }
+        : null;
+    await configureStreamDiscards(vFmtCtx, inline ? [vStream.index, activeSubStream.index] : [vStream.index]);
+    if (!subScan && sFmtCtx) {
+      await libav.av_packet_free_js(sReadPkt);
+      sReadPkt = 0;
+      await closeDemuxDevice(sFmtCtx, sDevName);
+      sFmtCtx = 0;
     }
+  }
+
+  async function selectSubtitle(id, time, gen) {
+    seenAssEvents.clear();
+    activeSubStream = subtitleStreams.find(s => s.id === id) || null;
+    await configureSubtitleCursor(time);
+    if (abandoned() || subGen !== gen || !activeSubStream) return;
+    const fonts = activeSubStream.delivery === 'ass' ? fontAttachments.map(f => f.slice()) : [];
+    const header = activeSubStream.extradata?.length ? activeSubStream.extradata.slice() : undefined;
+    const transfers = fonts.map(f => f.buffer);
+    if (header) transfers.push(header.buffer);
+    postMessageFn(
+      {
+        type: 'subtitleInit',
+        subGen: gen,
+        subtitleId: id,
+        format: activeSubStream.delivery,
+        header,
+        fonts,
+        fontsTruncated,
+      },
+      transfers,
+    );
+  }
+
+  async function pumpSubtitleStep() {
+    const scan = subScan;
+    if (!scan || scan.eof || (!videoEof && scan.until >= videoDemuxUntil)) return false;
     const curSeekGen = seekGen;
     const curSubGen = subGen;
-    const [readRes, packetsByStream] = await libav.ff_read_frame_multi(sFmtCtx, sReadPkt, { limit: 262144 });
-    if (closed || curSeekGen !== seekGen || curSubGen !== subGen) return false;
-    const isEof = readRes === libav.AVERROR_EOF;
-    const sPkts = packetsByStream[activeSubStream.index] || [];
+    const stale = () => abandoned() || curSeekGen !== seekGen || curSubGen !== subGen;
+    readSubGen = curSubGen;
+    try {
+      if (!sFmtCtx) {
+        registerDeviceReader(sDevName);
+        await libav.mkblockreaderdev(sDevName, fileSize);
+        try {
+          [sFmtCtx] = await libav.ff_init_demuxer_file(sDevName);
+          sReadPkt = await libav.av_packet_alloc();
+        } catch (err) {
+          await closeDemuxDevice(sFmtCtx, sDevName);
+          sFmtCtx = 0;
+          throw err;
+        }
+      }
+      if (stale()) return false;
+      if (!scan.positioned) {
+        // Keep the interleaved media packets in libav's byte budget. Filtering
+        // down to captions alone can turn one read into a full-file scan.
+        const keep = [vStream.index, activeSubStream.index];
+        if (scan.audio) keep.push(scan.audio.index);
+        await configureStreamDiscards(sFmtCtx, keep);
+        await seekFormatContext(sFmtCtx, activeSubStream, scan.start);
+        if (stale()) return false;
+        scan.positioned = true;
+      }
+      const limit = blockSize < DEFAULT_BLOCK_SIZE ? SMALL_STEP_BYTES : 524288;
+      const [result, packets] = await libav.ff_read_frame_multi(sFmtCtx, sReadPkt, { limit });
+      if (stale()) return false;
+      scan.eof = result === libav.AVERROR_EOF;
+      if (!scan.eof && !Object.keys(packets).length) throw new Error('Unable to read embedded caption packets.');
+      for (const stream of [vStream, scan.audio]) {
+        if (!stream) continue;
+        for (const pkt of packets[stream.index] || []) {
+          const pts = packetPtsSeconds(libav, pkt, stream.tbNum, stream.tbDen, formatOriginSec);
+          if (pts !== undefined) scan.until = Math.max(scan.until, pts);
+        }
+      }
+      deliverSubtitles(packets[activeSubStream.index] || [], curSeekGen, curSubGen);
+      return !scan.eof && (videoEof || scan.until < videoDemuxUntil);
+    } catch (err) {
+      if (!stale()) throw err;
+      return false;
+    } finally {
+      readSubGen = undefined;
+    }
+  }
 
+  function deliverSubtitles(sPkts, curSeekGen, curSubGen) {
     if (sPkts.length) {
       if (activeSubStream.delivery === 'cues') {
         const cues = [];
@@ -2122,7 +2213,6 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
           const start = packetPtsSeconds(libav, sp, activeSubStream.tbNum, activeSubStream.tbDen, formatOriginSec);
           if (start === undefined || !sp.data?.length) continue;
           const dur = sp.duration > 0 ? (sp.duration * activeSubStream.tbNum) / activeSubStream.tbDen : 3.5;
-          subDemuxUntil = Math.max(subDemuxUntil, start + dur);
           let raw = sp.data;
           if (activeSubStream.codec === 'srt' && raw.length >= 2 && (raw[0] << 8) + raw[1] <= raw.length - 2) {
             const movLen = (raw[0] << 8) + raw[1];
@@ -2138,7 +2228,6 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
           const start = packetPtsSeconds(libav, sp, activeSubStream.tbNum, activeSubStream.tbDen, formatOriginSec);
           if (start === undefined || !sp.data?.length) continue;
           const dur = sp.duration > 0 ? (sp.duration * activeSubStream.tbNum) / activeSubStream.tbDen : 3.5;
-          subDemuxUntil = Math.max(subDemuxUntil, start + dur);
           const line = matroskaAssToDialogue(textDecoder.decode(sp.data), start, start + Math.max(0.05, dur));
           if (line && !seenAssEvents.has(line)) {
             if (seenAssEvents.size >= 20000) seenAssEvents.delete(seenAssEvents.keys().next().value);
@@ -2156,7 +2245,6 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
         const parts = [];
         for (const sp of sPkts) {
           const start = packetPtsSeconds(libav, sp, activeSubStream.tbNum, activeSubStream.tbDen, formatOriginSec) ?? 0;
-          subDemuxUntil = Math.max(subDemuxUntil, start);
           const sup = wrapPgsPacketToSup(sp.data, start);
           if (sup?.length) parts.push(sup);
         }
@@ -2167,13 +2255,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
           ]);
         }
       }
-    } else if (!isEof && !videoEof && maxVideoBytePos > 0 && lastSubBytePos >= maxVideoBytePos) {
-      subDemuxUntil = Math.max(subDemuxUntil, videoDemuxUntil);
-      return false;
     }
-
-    if (isEof) subEof = true;
-    return !subEof && subDemuxUntil < targetUntil + 5;
   }
 
   function pumpLoop() {
@@ -2205,7 +2287,10 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
           // A seek or audio switch can arrive during that read. Never decode
           // the old track with the newly requested generation.
           const moreAudio = !waitingOps && (await pumpAudioStep(moreVideo));
-          const moreSub = !refillAudio && !waitingOps && (await pumpSubtitleStep());
+          // The separate preroll scan may need uncached bytes. Prime the
+          // picture and sound before giving it a slice of the demux loop.
+          const primeVideo = videoDecoder && !firstFramePresented && !videoEof;
+          const moreSub = !primeVideo && !refillAudio && !waitingOps && (await pumpSubtitleStep());
           if (abandoned() || readSeekGen !== seekGen) break;
           emitBufferProgress();
           if (!moreAudio && !moreVideo && !moreSub) break;
@@ -2262,7 +2347,7 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
     videoEof = false;
     videoDrain = 'feeding';
     audioEof = false;
-    subEof = false;
+    subScan = null;
     vStream = null;
     // Dolby Vision metadata carries over between frames, never between sources.
     latestRpu = null;
@@ -2635,52 +2720,13 @@ export function createWorkerEngine(send, runtimeOptions = {}) {
       return;
     }
     if (msg.type === 'selectSubtitle') {
-      // Glitch-free subtitle switch: uses its own lazy sFmtCtx, never resetting video or audio!
       subGen = msg.subGen;
+      // Never interrupt the A/V cursor just because the viewer changed captions.
+      if (readSubGen !== undefined && readSubGen !== subGen) rejectPendingReads('Caption track changed');
       void enqueue(async () => {
         if (abandoned() || subGen !== msg.subGen) return;
-        seenAssEvents.clear();
-        const nextSub = subtitleStreams.find(s => s.id === msg.subtitleId) || null;
-        activeSubStream = nextSub;
-        if (!nextSub) {
-          if (sReadPkt) {
-            await libav.av_packet_free_js(sReadPkt);
-            sReadPkt = 0;
-          }
-          if (sFmtCtx) {
-            await closeDemuxDevice(sFmtCtx, sDevName);
-            sFmtCtx = 0;
-          }
-          return;
-        }
-        if (!sFmtCtx) {
-          registerDeviceReader(sDevName);
-          await libav.mkblockreaderdev(sDevName, fileSize);
-          const [ctx] = await libav.ff_init_demuxer_file(sDevName);
-          sFmtCtx = ctx;
-          sReadPkt = await libav.av_packet_alloc();
-        }
-        await configureStreamDiscards(sFmtCtx, [nextSub.index]);
-        const fonts = nextSub.delivery === 'ass' ? fontAttachments.map(f => f.slice()) : [];
-        const header = nextSub.extradata?.length ? nextSub.extradata.slice() : undefined;
-        const transfers = fonts.map(f => f.buffer);
-        if (header) transfers.push(header.buffer);
-        postMessageFn(
-          {
-            type: 'subtitleInit',
-            subGen: msg.subGen,
-            subtitleId: nextSub.id,
-            format: nextSub.delivery,
-            header,
-            fonts,
-            fontsTruncated,
-          },
-          transfers,
-        );
-        const subStart = Number.isFinite(msg.time) ? Math.max(0, msg.time) : 0;
-        subDemuxUntil = subStart;
-        subEof = false;
-        await seekFormatContext(sFmtCtx, nextSub, subStart);
+        const time = Number.isFinite(msg.time) ? Math.max(0, msg.time) : 0;
+        await selectSubtitle(msg.subtitleId, time, msg.subGen);
       }).then(
         () => pumpLoop(),
         err => {

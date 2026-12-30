@@ -1081,6 +1081,7 @@ export class UbuPlayer {
         viewportWidth: vp.width,
         viewportHeight: vp.height,
         audioId: this.selectedAudioId,
+        subtitleId: this.selectedSubtitleId,
         serverAudioIds: this.options.serverAudioIds,
         startTime: this.anchorMediaTime,
         aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
@@ -1507,6 +1508,7 @@ export class UbuPlayer {
         viewportWidth: vp.width,
         viewportHeight: vp.height,
         audioId: this.selectedAudioId,
+        subtitleId: this.selectedSubtitleId,
         serverAudioIds: this.options.serverAudioIds,
         startTime: startPos,
         aheadSeconds: Math.max(uburoomPlayback.BUFFER.ahead, this.bufferBudget.aheadSeconds),
@@ -1671,7 +1673,9 @@ export class UbuPlayer {
     if (msg.seekGen !== undefined && msg.seekGen !== this.seekGen) return;
     if (msg.type === 'read') {
       const sourceGen = this.sourceGen;
-      const obsolete = () => msg.seekGen !== undefined && msg.seekGen !== this.seekGen;
+      const obsolete = () =>
+        (msg.seekGen !== undefined && msg.seekGen !== this.seekGen) ||
+        (msg.subGen !== undefined && msg.subGen !== this.subGen);
       const runRead = reader =>
         reader
           .read(msg.start, msg.end)
@@ -1738,7 +1742,9 @@ export class UbuPlayer {
       this.emit('resize');
       this.options.onMetadata?.(this.metadata);
       this.options.onAudioStateChange?.();
-      if (this.selectedSubtitleId && msg.subGen === this.subGen) this.selectSubtitle(this.selectedSubtitleId);
+      if (this.selectedSubtitleId && msg.subGen === this.subGen && msg.subtitleId !== this.selectedSubtitleId) {
+        this.selectSubtitle(this.selectedSubtitleId);
+      }
       return;
     }
     if (msg.type === 'progress') {
