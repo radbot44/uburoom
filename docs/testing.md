@@ -4,6 +4,16 @@
 
 ---
 
+### Playback, indexing and room responsiveness, December 29, 2026
+
+**B, isolated Windows browsers and providers.** On `709e37f`, Chrome and Firefox played a copied-video stream through the playlist proxy, sought beyond 8.5 seconds and lost access after grant revocation. Both browsers reached the 30-second picture while an upload was arriving and after it completed. Repeated 5,000-file scans during playback kept the longest observed server timer gap below 21 ms in both browsers. Separate paired measurements showed that an expired lookup took longer overall, from 272 to 301 ms at the median.
+
+In both browsers, released audio processors stopped rendering while a second player kept running. Sparse captions no longer triggered a read to the end of the file during startup. A cold selection can still miss an unusually long cue that began before the bounded search window. WebGL2 context loss in both browsers and WebGPU device loss in Chrome cleared readiness and stopped frame reports. These checks establish decoder and renderer behavior on local fixtures. Physical output and live providers remain unverified.
+
+The full run of `node --test --test-concurrency=5 --test-reporter=spec tests/*.test.js` passed 1,120 tests. `node --test --test-concurrency=2 --test-reporter=spec tests/ffmpeg/*.test.js` passed 32. Neither run skipped tests. An earlier run exposed an outdated bulk selector assertion and a build change during the update test. The selector check now covers exclusions and the full rerun kept the revision fixed. A separate upload fixture left a file open after checking reclaimed quota. With explicit cleanup, all 36 tests in `tests/room-uploads.test.js` passed without the file-handle warning.
+
+`npm run smoke -- --browsers=chrome,firefox` passed both runners on retry. The first Chrome run did not observe a native frame deadline on the first callback after restoring Picture-in-Picture callbacks. The check was unchanged. `npm run sync:bench` gave identical output on `2e0facb` and the revised build. Twelve of fifteen targets passed. The mobile and poor-network pairing missed the steady-state spread target. Both mobile pairings missed the start spread target.
+
 ### Guest installation, room entry and state publication, December 29, 2026
 
 **B, isolated Windows browsers.** Chrome and Firefox each applied 49 volume commands per build during playback with fresh, concurrent, returning and updating guests. Both installed all 199 offline entries, replaced the cache on a build change and opened the saved catalog with the server stopped. With Plex discovery held for three seconds, an authenticated link to a room playing a local film presented a picture in under one second in both browsers. The catalog populated later without moving focus.
