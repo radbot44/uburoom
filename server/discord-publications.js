@@ -1,11 +1,12 @@
 'use strict';
-const { fromProvider } = require('./media-provider');
 const { repositories } = require('./repositories');
 const { randomBytes } = require('node:crypto');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const { discordRequest, retryDelay } = require('./discord-request');
 const { waitFor } = require('./operation');
 const { MYSTERY_TITLE } = require('./room-mystery');
+const { titleArt } = require('./room-card');
+const { COVER, seconds } = require('./invite-card');
 const { hasAnyDestination } = require('./discord-policy');
 
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
@@ -14,7 +15,7 @@ const clean = (value, length = 256) =>
   String(value || '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .slice(0, length);
-const markdown = value => clean(value, 256).replace(/([\\`*_{}\[\]()<>#+.!|~])/g, '\\$1');
+const markdown = (value, length = 256) => clean(value, length).replace(/([\\`*_{}\[\]()<>#+.!|~])/g, '\\$1');
 const MAX_BACKOFF_MS = 5 * 60000;
 
 // Discord is a projection of room state. It never participates in the playback
@@ -244,18 +245,15 @@ class DiscordPublications {
       recovering = this.watch.roomState.recoveries.has(record.id);
     const live = !!room && !room.closed;
     const night = this.nightPost(room);
-    const viewers = new Set(
-      [...(room?.viewers.values() || [])]
-        .filter(v => !v.watchSocket || v.watchSocket.readyState === 1)
-        .map(v => v.userId),
-    ).size;
+    const cards = this.watch.cards,
+      card = cards.describe(record);
     // A posted card is public: under Mystery it shows a title only once its start revealed it.
     const mystery = this.watch.roomState.mystery,
       masked =
         mystery.active(record, live ? mystery.night(record.id, { room }) : null) &&
         (!live || !room.media || mystery.currentHidden(room));
     return {
-      name: record.name,
+      name: live ? card.name : record.name,
       title: masked
         ? (live && room.media) || (recovering && record.bookmark)
           ? MYSTERY_TITLE
@@ -279,12 +277,22 @@ class DiscordPublications {
             : room.state.paused
               ? 'Paused'
               : 'Playing',
-      viewers,
+      viewers: room ? cards.viewers(room) : 0,
       visibility: record.visibility,
       revision: record.revision,
       epoch: room?.epoch,
       invite: this.config.publicUrl + '/join/' + record.inviteCode,
-      posterUrl: masked ? undefined : this.posterUrl(record.id),
+      ...(live
+        ? {
+            card: {
+              state: card.state,
+              title: card.title,
+              subtitle: card.subtitle,
+              startedAt: card.startedAt,
+            },
+          }
+        : {}),
+      posterUrl: this.posterUrl(record.id),
       ...(night ? { night } : {}),
     };
   }
@@ -305,12 +313,15 @@ class DiscordPublications {
         : {}),
     };
   }
-  posterKey(room) {
-    return fromProvider(room?.media) ? String(room.media.roomServerId || '') + ':' + room.media.id : undefined;
+  // The picture its public card shows now: the night's own cover, else the title's (server/room-card.js).
+  art(id) {
+    const record = this.getRecord(id),
+      room = this.watch.rooms.get(id);
+    return record && room && !room.closed ? this.watch.cards.describe(record).art : undefined;
   }
   posterUrl(id) {
     const poster = this.posters.get(id);
-    return poster && poster.key === this.posterKey(this.watch.rooms.get(id))
+    return poster && poster.key === this.art(id)?.key
       ? this.config.publicUrl + '/api/watch/shared-poster/' + id + '/' + poster.token
       : undefined;
   }
@@ -323,20 +334,26 @@ class DiscordPublications {
       publication.remove ||
       !poster ||
       poster.token !== token ||
-      poster.key !== this.posterKey(this.watch.rooms.get(id))
+      poster.key !== this.art(id)?.key
     )
       return;
     return { bytes: poster.bytes, type: poster.type };
   }
   async refreshPoster(id, actor) {
     const room = this.watch.rooms.get(id),
-      key = this.posterKey(room);
+      source = this.art(id),
+      key = source?.key;
     if (!key) {
       this.posters.delete(id);
       return;
     }
     if (this.posters.get(id)?.key === key) return;
     this.posters.delete(id);
+    const keep = art => this.posters.set(id, { key, token: randomBytes(24).toString('hex'), ...art });
+    if (source.cover) {
+      keep({ bytes: source.cover.bytes, type: source.cover.type });
+      return;
+    }
     const attempted = this.posterAttempts.get(id);
     if (attempted?.key === key && Date.now() < attempted.retryAt) return;
     this.posterAttempts.set(id, { key, retryAt: Date.now() + 30000 });
@@ -351,22 +368,13 @@ class DiscordPublications {
             if ((person.watchCurrent && !(await person.watchCurrent())) || !(await this.watch.canView(room, person)))
               return;
             const provider = await this.watch.streamScope(person, room.media);
-            if (!provider?.artwork) return;
-            const result = await provider.artwork(room.media.id, 'poster', room.media.type);
-            if (!(await this.watch.canView(room, person))) return;
-            return result;
+            return titleArt(provider, source, () => this.watch.canView(room, person));
           })(),
           AbortSignal.timeout(2500),
         );
         if (!art) continue;
-        if (this.stopped || this.watch.rooms.get(id) !== room || this.posterKey(room) !== key) return;
-        if (
-          !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(art.type) ||
-          !Buffer.isBuffer(art.bytes) ||
-          art.bytes.length > 2000000
-        )
-          continue;
-        this.posters.set(id, { key, token: randomBytes(24).toString('hex'), bytes: art.bytes, type: art.type });
+        if (this.stopped || this.watch.rooms.get(id) !== room || this.art(id)?.key !== key) return;
+        keep({ bytes: art.bytes, type: art.type });
         return;
       } catch {
         /* Missing artwork does not prevent publishing or playback. */
@@ -374,9 +382,8 @@ class DiscordPublications {
     }
   }
   payload(preview, closed = false) {
-    const status = closed ? 'Closed' : preview.status;
+    const link = (label, url) => ({ type: 2, style: 5, label, url });
     if (preview.night) {
-      const link = (label, url) => ({ type: 2, style: 5, label, url });
       return {
         content: preview.night.eventUrl,
         allowedMentions: { parse: [] },
@@ -388,34 +395,70 @@ class DiscordPublications {
                 type: 1,
                 components: [
                   ...(preview.night.activityUrl ? [link('Watch in Discord', preview.night.activityUrl)] : []),
-                  link('Open in browser', preview.invite),
+                  link('Watch in browser', preview.invite),
                 ],
               },
             ],
       };
     }
+    const card = preview.card || {};
+    const upNext = ['starting', 'next'].includes(card.state);
+    const image = preview.posterUrl || (upNext ? this.config.publicUrl + COVER : undefined);
     return {
       content: '',
       allowedMentions: { parse: [] },
       embeds: [
         {
           title: clean(preview.name),
-          color: closed ? 0x777777 : 0xff984f,
-          description: closed
-            ? 'This room is closed.'
-            : [markdown(preview.title), markdown(preview.subtitle)].filter(Boolean).join('\n'),
-          ...(!closed && preview.posterUrl ? { image: { url: preview.posterUrl } } : {}),
-          fields: [
-            { name: 'Status', value: status, inline: true },
-            { name: 'Viewers', value: String(closed ? 0 : preview.viewers), inline: true },
-          ],
-          footer: { text: 'uburoom' },
+          color: closed ? 0x7b7f8a : 0xff9954,
+          description: (closed ? this.endedLines(preview) : this.liveLines(preview, card, upNext))
+            .filter(Boolean)
+            .join('\n'),
+          ...(!closed && image ? { image: { url: image } } : {}),
         },
       ],
       components: closed
         ? []
-        : [{ type: 1, components: [{ type: 2, style: 5, label: 'Join room', url: preview.invite }] }],
+        : [
+            {
+              type: 1,
+              components: [link('Watch in browser', preview.invite)],
+            },
+          ],
     };
+  }
+  liveLines(preview, card, upNext) {
+    const viewers = preview.viewers + (preview.viewers === 1 ? ' viewer' : ' viewers');
+    // A room waiting to be reopened after a restart has only its saved title.
+    const title = card.title || (preview.title === 'Nothing selected' ? '' : preview.title);
+    const status =
+      card.state === 'playing'
+        ? card.startedAt
+          ? `Started <t:${seconds(card.startedAt)}:R>`
+          : 'Playing'
+        : { paused: 'Paused', starting: 'Starting soon' }[card.state] || (title ? 'Waiting' : 'Nothing playing yet');
+    return [
+      title && `**${upNext ? 'Up next: ' : ''}${markdown(title)}**`,
+      markdown(card.subtitle),
+      status + ' · ' + viewers,
+    ];
+  }
+  endedLines({ endedAt, watched }) {
+    return [
+      endedAt ? `**Ended <t:${seconds(endedAt)}:R>**` : '**Ended**',
+      watched ? 'Watched ' + markdown(clean(watched, 700), 700) : '',
+    ];
+  }
+  since(room) {
+    const startedAt = this.watch.cards.describe(this.getRecord(room.roomId)).startedAt;
+    return Math.min(Date.now(), startedAt || Infinity);
+  }
+  // What a post keeps once its room closes. It is saved, so later edits and restarts say the same.
+  ended(id, publication) {
+    if (!publication.active) return publication;
+    const { since, ...preview } = publication.preview || {};
+    const watched = since && this.getRecord(id) ? this.watch.cards.watched(id, since) : '';
+    return { ...publication, active: false, preview: { ...preview, endedAt: Date.now(), watched } };
   }
   async summary(id, actor) {
     const record = this.getRecord(id);
@@ -585,7 +628,10 @@ class DiscordPublications {
         publication = this.records.get(id);
         if (!cleaned) throw fail('Wait for the previous room card move cleanup to finish before moving again.', 409);
       }
+      await this.watch.cards.prepare(id);
       await this.refreshPoster(id, actor);
+      // When its evening began, so the closed post can say what was watched.
+      const since = (publication?.active && publication.preview?.since) || this.since(room);
       let preview = this.preview(await this.check(room, actor, ticket, target));
       const latestPayload = () => {
         preview = this.preview(this.getRecord(id));
@@ -603,7 +649,7 @@ class DiscordPublications {
         }
         await this.save(id, {
           ...publication,
-          preview,
+          preview: { ...preview, since },
           active: true,
           remove: false,
           channelName: channel.name,
@@ -629,7 +675,7 @@ class DiscordPublications {
           active: true,
           remove: false,
           nonce: randomBytes(12).toString('hex'),
-          preview,
+          preview: { ...preview, since },
           state: moving ? 'move_pending' : 'pending',
           pendingOp: moving ? 'move_create' : 'create',
           ...(previousSnapshot ? { previous: previousSnapshot } : {}),
@@ -651,7 +697,7 @@ class DiscordPublications {
           );
           const created = {
             ...nextPub,
-            preview,
+            preview: { ...preview, since },
             messageId: message.id,
             state: previousSnapshot ? 'move_pending' : 'confirmed',
             pendingOp: previousSnapshot ? 'cleanup_previous' : null,
@@ -671,7 +717,7 @@ class DiscordPublications {
       }
       if (room.closed || this.watch.rooms.get(id) !== room) {
         const value = this.records.get(id);
-        if (value) await this.save(id, { ...value, active: false });
+        if (value) await this.save(id, this.ended(id, value));
         await this.update(id);
         throw fail('The room closed while publishing. Its post is now closed.', 409);
       }
@@ -841,7 +887,7 @@ class DiscordPublications {
     if (!this.records.has(id) || this.stopped) return;
     void this.lane(id, async () => {
       const value = this.records.get(id);
-      if (value) await this.save(id, { ...value, active: false });
+      if (value) await this.save(id, this.ended(id, value));
       await this.update(id);
     }).catch(error => this.recordError(id, error));
   }
@@ -851,7 +897,7 @@ class DiscordPublications {
     const record = this.getRecord(id),
       room = this.watch.rooms.get(id);
     if (publication.active && (!record || (!room && !this.watch.roomState.recoveries.has(id)))) {
-      publication = { ...publication, active: false };
+      publication = this.ended(id, publication);
       await this.save(id, publication);
     }
     if (!publication.active) {
@@ -887,11 +933,12 @@ class DiscordPublications {
       publication = this.records.get(id);
       if (!publication) return;
     }
-    if (publication.active) await this.refreshPoster(id);
-    let preview = record ? this.preview(record) : publication.preview;
-    // A night's post keeps its event link once the room closes; Discord's card shows it ended.
-    if (!publication.active && !preview?.night && publication.preview?.night)
-      preview = { ...preview, night: publication.preview.night };
+    if (publication.active) {
+      await this.watch.cards.prepare(id);
+      await this.refreshPoster(id);
+    }
+    // A closed post keeps what it last said. A night's post keeps its event link; Discord's card shows it ended.
+    const preview = publication.active && record ? this.preview(record) : publication.preview || {};
     const payload = this.payload(preview, !publication.active);
     const signature = JSON.stringify(payload);
     if (!force && this.sent.get(id) === signature) return;
@@ -911,6 +958,11 @@ class DiscordPublications {
     this.sent.set(id, signature);
     this.errors.delete(id);
     this.retries.delete(id);
+    // Closing keeps what the open room last said, and its night's event even when the night ended first.
+    if (publication.active && room && !room.closed && this.records.get(id) === publication) {
+      const { since, night } = publication.preview || {};
+      await this.save(id, { ...publication, preview: { ...preview, since, night: preview.night || night } });
+    }
     if (!record) {
       await this.save(id, undefined);
       this.sent.delete(id);

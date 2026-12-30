@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { watchPage } = require('../server/watch-page');
 const { createStartup } = require('../web/watch-startup.js');
 const { lobbyFeature } = require('../shared/lobby-feature.mjs');
@@ -217,6 +218,260 @@ test('signed-out provider links keep the requested room through sign-in before p
   const verified = await viewer.request(selected.headers.location);
   assert.equal(verified.status, 302);
   assert.equal(verified.headers.location, room);
+});
+
+test('invite cards use the configured origin, escape public fields and never join or disclose a protected title', async t => {
+  const { fixture } = require('./helpers/account-app');
+  const { app, browser, config } = await fixture(t, undefined, {
+    guests: { enabled: true, defaultAllow: true, maxPerRoom: 10, sessionHours: 1 },
+  });
+  const host = browser(),
+    visitor = browser();
+  await host.discord();
+  const name = 'Friday & "Friends" <Cinema>';
+  const id = (await host.post('/api/watch/rooms', { name, visibility: 'private' })).body.id;
+  const { store } = app.watch.roomState;
+  const record = store.get(id);
+  const path = '/join/' + record.inviteCode;
+  const room = app.watch.rooms.get(id);
+  room.media = {
+    id: '1',
+    roomServerId: 'fixture-machine',
+    title: 'Film"><img src=x>',
+    subtitle: 'Secret subtitle',
+    duration: 60,
+    resources: new Map(),
+  };
+  const response = await visitor.request('/join/' + record.inviteCode.toUpperCase() + '?n=private-query', undefined, {
+    Host: 'localhost:1234',
+    'X-Forwarded-Host': 'other.invalid',
+    'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.equal(visitor.jar.size, 0);
+  assert.deepEqual(store.get(id).invited, []);
+  const head = response.body.split('</head>')[0];
+  assert.ok(tag(head, 'og:url', 'property').includes(config.publicUrl + path));
+  assert.ok(tag(head, 'og:image', 'property').includes(config.publicUrl + '/assets/'));
+  assert.ok(tag(head, 'og:title', 'property').includes('Friday &amp; &quot;Friends&quot; &lt;Cinema&gt;'));
+  assert.ok(tag(head, 'og:description', 'property').includes('Film&quot;&gt;&lt;img src=x&gt;'));
+  assert.doesNotMatch(head, /other\.invalid|private-query|Secret subtitle|<img|fixture-owner/);
+  assert.ok(!head.includes(id));
+  assert.doesNotMatch((await visitor.request('/room/' + room.slug)).body, /Friday|Film&quot;/);
+
+  const disabled = await store.edit(id, record.creatorId, record.revision, { action: 'guests.allow', enabled: false });
+  const memberOnly = (await visitor.request(path)).body;
+  assert.match(memberOnly, /Friday/);
+  assert.doesNotMatch(memberOnly, /Film&quot;|Secret subtitle/);
+  await store.edit(id, record.creatorId, disabled.revision, { action: 'invite.reroll' });
+  assert.doesNotMatch((await visitor.request(path)).body, /Friday|Film&quot;/);
+});
+
+const inviteImage = html => new URL(/content="([^"]+)"/.exec(tag(html, 'og:image', 'property'))[1]);
+
+test('invite images are limited to the current video and invite, including changes during provider work', async t => {
+  const { fixture } = require('./helpers/account-app');
+  const { app, browser, config } = await fixture(t, undefined, {
+    guests: { enabled: true, defaultAllow: true, maxPerRoom: 10, sessionHours: 1 },
+  });
+  const host = browser(),
+    visitor = browser();
+  await host.discord();
+  const id = (await host.post('/api/watch/rooms', { name: 'Movie night' })).body.id;
+  const { store } = app.watch.roomState;
+  const record = store.get(id);
+  const room = app.watch.rooms.get(id);
+  const source = app.watch.providers.primary;
+  const serverId = await source.identity();
+  const cover = fs.readFileSync(path.join(__dirname, '../web/assets/discord-event-cover.png')).toString();
+  const backdrop = fs.readFileSync(path.join(__dirname, '../web/assets/app-icon-512.png'));
+  // An image that is no longer current is the plain uburoom cover, never the earlier picture.
+  const withdrawn = async pathname => (await visitor.request(pathname)).body === cover;
+  const poster = fs.readFileSync(path.join(__dirname, '../web/assets/app-icon-192.png'));
+  const requests = [];
+  t.mock.method(source.root, 'artwork', async (item, kind) => {
+    requests.push([item, kind]);
+    if (item === '2' && kind === 'backdrop') throw new Error('Missing');
+    if (item === '3') {
+      await store.edit(id, record.creatorId, record.revision, { action: 'guests.allow', enabled: false });
+    }
+    return { type: 'image/png', bytes: kind === 'backdrop' ? backdrop : poster };
+  });
+  const select = item => {
+    room.media = {
+      id: item,
+      roomServerId: serverId,
+      title: 'Film ' + item,
+      type: 'movie',
+      duration: 60,
+      resources: new Map(),
+    };
+  };
+  const card = async () => (await visitor.request('/join/' + record.inviteCode)).body.split('</head>')[0];
+  select('1');
+  const [first, second] = await Promise.all([card(), card()]);
+  const wide = inviteImage(first);
+  assert.equal(wide.origin, config.publicUrl);
+  assert.equal(inviteImage(second).href, wide.href);
+  assert.deepEqual(requests, [['1', 'backdrop']]);
+  assert.ok(!wide.href.includes(record.inviteCode) && !wide.href.includes(serverId) && !wide.href.includes(id));
+  const photo = await visitor.request(wide.pathname);
+  assert.equal(photo.status, 200);
+  assert.equal(photo.headers['cache-control'], 'no-store');
+  assert.ok(photo.body === backdrop.toString());
+  const revoked = t.mock.method(source.root, 'visible', async () => false);
+  assert.ok(await withdrawn(wide.pathname), 'cached art still needs source access');
+  revoked.mock.restore();
+  select('2');
+  assert.ok(await withdrawn(wide.pathname));
+  const small = inviteImage(await card());
+  assert.notEqual(small.href, wide.href);
+  assert.ok((await visitor.request(small.pathname)).body === poster.toString());
+  assert.deepEqual(requests.slice(1), [
+    ['2', 'backdrop'],
+    ['2', 'poster'],
+  ]);
+  select('3');
+  const restricted = await card();
+  assert.doesNotMatch(restricted, /Film 3|invite-art/);
+  assert.deepEqual(requests.at(-1), ['3', 'backdrop']);
+  assert.ok(await withdrawn(small.pathname));
+  assert.equal(visitor.jar.size, 0);
+});
+
+test('even a host’s invite card waits for the matching Mystery reveal and honors invite blocks', async t => {
+  const { fixture } = require('./helpers/account-app');
+  const { app, browser } = await fixture(t, undefined, {
+    guests: { enabled: true, defaultAllow: true, maxPerRoom: 10, sessionHours: 1 },
+  });
+  const host = browser(),
+    visitor = browser();
+  await host.discord();
+  const id = (await host.post('/api/watch/rooms', { name: 'Surprise night' })).body.id;
+  const { store, mystery, queue } = app.watch.roomState;
+  const record = store.get(id);
+  await store.edit(id, record.creatorId, record.revision, { action: 'mystery', enabled: true });
+  const source = app.watch.providers.primary;
+  const artwork = t.mock.method(source.root, 'artwork', async () => ({
+    type: 'image/png',
+    bytes: fs.readFileSync(path.join(__dirname, '../web/assets/app-icon-512.png')),
+  }));
+  const item = { serverId: await source.identity(), mediaId: '42', type: 'movie', title: 'Hidden film', duration: 60 };
+  const { current } = await queue.playNow(id, record.creatorId, item);
+  const room = app.watch.rooms.get(id);
+  room.media = { ...item, id: item.mediaId, roomServerId: item.serverId, resources: new Map() };
+  room.mediaEntryId = current.id;
+  const card = async client => (await client.request('/join/' + record.inviteCode)).body.split('</head>')[0];
+  for (const client of [host, visitor]) {
+    const hidden = await card(client);
+    assert.match(hidden, /Surprise night/);
+    assert.doesNotMatch(hidden, /Hidden film|invite-art/);
+  }
+  assert.equal(artwork.mock.callCount(), 0);
+  // The room post reads the same card, live and once the room closes.
+  const { publications, cards } = app.watch;
+  const post = () => publications.payload(publications.preview(store.get(id))).embeds[0].description;
+  assert.match(post(), /^\*\*Up next: Mystery title\*\*\nStarting soon · 0 viewers$/);
+  assert.equal(cards.watched(id, 0), '');
+  mystery.repo.reveal(current.id, Date.now());
+  assert.match(post(), /^\*\*Hidden film\*\*\n(?:Started <t:\d+:R>|Paused) · 0 viewers$/);
+  const revealed = await card(visitor);
+  assert.match(revealed, /Hidden film/);
+  assert.equal(artwork.mock.callCount(), 1);
+  const image = inviteImage(revealed).pathname;
+  assert.equal((await visitor.request(image)).status, 200);
+  room.mediaEntryId = (await queue.playNow(id, record.creatorId, item)).current.id;
+  assert.doesNotMatch(await card(visitor), /Hidden film|invite-art/, 'a repeat is a new occurrence');
+  assert.equal(cards.watched(id, 0), 'Hidden film', 'only the occurrence that started was watched');
+  assert.equal(cards.watched(id, Date.now() + 1000), '');
+  const cover = fs.readFileSync(path.join(__dirname, '../web/assets/discord-event-cover.png')).toString();
+  assert.ok((await visitor.request(image)).body === cover);
+  await visitor.discord('guest');
+  const userId = (await visitor.request('/api/watch/me')).body.account.id;
+  await store.block(id, ['user:' + userId]);
+  assert.doesNotMatch(await card(visitor), /Surprise night|Hidden film/);
+});
+
+const embedOf = html =>
+  JSON.parse(/<script id="discord:component-embed" type="application\/json">(.*?)<\/script>/.exec(html)[1]).component;
+
+test('a planned night’s link previews that night, and sign-in rooms preview only their name', async t => {
+  const { fixture } = require('./helpers/account-app');
+  const { app, browser, config } = await fixture(t, undefined, {
+    guests: { enabled: true, defaultAllow: true, maxPerRoom: 10, sessionHours: 1 },
+  });
+  const host = browser(),
+    visitor = browser();
+  await host.discord();
+  const id = (await host.post('/api/watch/rooms', { name: 'Keaton Room', keepEmpty: true })).body.id;
+  const starts = [24, 48].map(hours => Math.ceil((Date.now() + hours * 3600000) / 900000) * 900000);
+  for (const [index, title] of ['First night', 'Second *night*'].entries()) {
+    const result = await host.post('/api/watch/events', {
+      room: id,
+      discord: false,
+      requestId: randomUUID(),
+      title,
+      description: '',
+      startLocal: new Date(starts[index]).toISOString().slice(0, 16),
+      durationMinutes: 120,
+      timeZone: 'UTC',
+    });
+    assert.equal(result.body.status, 'applied', JSON.stringify(result.body));
+  }
+  await app.watch.remove(id);
+  const { queue, store } = app.watch.roomState;
+  const serverId = await app.watch.providers.primary.identity();
+  await queue.add(id, store.get(id).creatorId, {
+    serverId,
+    mediaId: '42',
+    type: 'movie',
+    title: 'The General',
+    duration: 4786,
+  });
+  const events = (await host.request('/api/watch/events')).body.events;
+  const link = title => new URL(events.find(event => event.title === title).invite);
+  const second = link('Second *night*');
+  const card = async url => (await visitor.request(url.pathname + url.search)).body.split('</head>')[0];
+
+  const html = await card(second);
+  assert.match(tag(html, 'og:title', 'property'), /Second \*night\*/);
+  assert.match(tag(html, 'og:description', 'property'), /The General.*Guests welcome/);
+  const embed = embedOf(html);
+  const text = JSON.stringify(embed);
+  assert.ok(text.includes(`<t:${starts[1] / 1000}:F>`), 'Discord shows the start in each reader’s zone');
+  assert.ok(text.includes('Second \\\\*night'), 'names cannot format the card');
+  assert.deepEqual(
+    embed.components.at(-1).components.map(button => [button.label, button.url]),
+    [['See lineup', config.publicUrl + second.pathname + second.search]],
+  );
+  // A link without a night's code counts down to the next one, as the lounge does.
+  assert.match(tag(await card(new URL(second.pathname, second)), 'og:title', 'property'), /First night/);
+
+  config.guests.requireSignIn = true;
+  const signIn = await card(second);
+  assert.match(tag(signIn, 'og:title', 'property'), /Keaton Room/);
+  assert.match(tag(signIn, 'og:description', 'property'), /"Sign in to join\."/);
+  assert.doesNotMatch(signIn, /The General|Second/);
+});
+
+test('an invite card stays inside Discord’s limits and cannot close its own script', () => {
+  const { inviteCard } = require('../server/invite-card');
+  const night = { start: '2027-01-03T01:00:00Z', timeZone: 'America/New_York' };
+  const base = { code: 'abcdef-abcdef', access: 'open', night, open: false, state: 'planned' };
+  const wild = inviteCard('https://x.example', {
+    ...base,
+    name: '</script>'.repeat(40),
+    lineup: '</script>'.repeat(200),
+  });
+  assert.ok(!wild.discord || (Buffer.byteLength(wild.discord) <= 3000 && !wild.discord.includes('<')));
+  const plain = inviteCard('https://x.example', {
+    ...base,
+    name: 'Silent Movie Saturday',
+    lineup: 'The General (1926)',
+  });
+  assert.match(plain.description, /^Sat, Jan 2, 8:00\sPM EST\. The General \(1926\)\. Guests welcome\.$/);
+  assert.ok(!plain.discord.includes('<'));
 });
 
 test('the lobby paints its watch nights escaped, without times only the viewer’s zone can give', () => {

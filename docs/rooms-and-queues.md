@@ -4,6 +4,12 @@ A room has its own invite link, queue, and place in the video. Leave when you're
 
 Use **Share room** to copy the current invite. For network addresses, **Show QR code** offers the same link. After rerolling an invite, reopen Share room for the new link. The viewer list shows who joined. Confirm picture and sound on the viewing device.
 
+When you paste an invite into Discord or another chat, anyone with the link can see the room name, even for a private room. If guests can join without signing in, the preview also shows the watch night, what is playing or planned, and its picture. For some videos, that picture is a frame from the video. If joining needs a sign-in, the preview shows only the room name. Mystery hides each title and its picture until it starts.
+
+A link copied from a watch night previews that night. In Discord, times appear in each reader's own time zone.
+
+Chat apps may keep an earlier preview after you change the video, turn off guests or replace the link.
+
 ## Share a file directly
 
 In a saved room, **Add a file** remembers your last choice on this device. **Everyone has a copy** syncs playback without sharing bytes. **Share directly** lets viewers receive the video from the room. Keep your tab open. **Upload to server** uses the server's temporary storage when enabled.

@@ -90,7 +90,7 @@ See [approved screen behavior](ui-behavior.md#watch-nights) for this feature's a
 - **Phone transport:** the bar keeps Play, Previous, Next, Subtitles, Volume, Player settings and Fullscreen. Notifications and Picture-in-Picture move into a Player group in Player settings, shown only in the phone layout and mirroring the bar controls. Theater is not offered. In the lobby the bar also shows the settings gear, whose dialog then holds only the Notifications switch.
 - **Phone volume:** the speaker button alone, its icon showing the level. Tapping opens a vertical slider with mute at the bottom, closing after a few seconds idle once keyboard focus leaves it, on outside tap and on Escape. Browsers that ignore page-set volume (iOS Safari) never show a slider; the button mutes directly.
 - **iPhone fullscreen:** uses native video fullscreen with system controls; text subtitles become native captions and other formats need Burn-in.
-- **Discord Rich Presence:** a live Switch in Player settings beside Plex reporting, shown only inside a Discord Activity when enabled by server config, and off by default. Private rooms show generic "Watching in uburoom" without the media title or room name.
+- **Discord Rich Presence:** a live Switch in Player settings beside Plex reporting, shown only inside a Discord Activity when enabled by server config, and off by default. Public rooms show the title with its year, then the night or room name. A Mystery title that has not started shows as "Mystery title" without progress, even for the host. Private rooms show only "Watching together".
 
 ### Quality and delivery
 

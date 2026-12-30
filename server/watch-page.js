@@ -2,6 +2,7 @@
 
 const { svgMarkup, spriteMarkup } = require('../shared/icons-data.mjs');
 const { homeCards, SYNC_CARD, DOWNLOADS_CARD } = require('../shared/library-cards.mjs');
+const { inviteCard } = require('./invite-card');
 const { lobbyFeature, byStart } = require('../shared/lobby-feature.mjs');
 
 const escapeText = value =>
@@ -227,10 +228,41 @@ function paintSignIn(page, initial, returnTo) {
   }
 }
 
+// Link previews read the first response without running the app. Use the configured origin and
+// the room's current code, never a request header or a signed-in viewer's room list.
+function paintInviteCard(page, config, invite) {
+  const card = inviteCard(config.watchUrl, invite);
+  const title = escapeText(card.title),
+    description = escapeText(card.description),
+    image = escapeText(card.picture.url),
+    alt = escapeText(card.picture.alt);
+  const tags = [
+    '<meta name="robots" content="noindex, nofollow" />',
+    `<meta name="description" content="${description}" />`,
+    '<meta property="og:site_name" content="uburoom" />',
+    '<meta property="og:type" content="website" />',
+    ...(card.link ? [`<meta property="og:url" content="${escapeText(card.link)}" />`] : []),
+    `<meta property="og:title" content="${title}" />`,
+    `<meta property="og:description" content="${description}" />`,
+    `<meta property="og:image" content="${image}" />`,
+    `<meta property="og:image:type" content="${card.picture.type}" />`,
+    `<meta property="og:image:alt" content="${alt}" />`,
+    `<meta name="twitter:card" content="${card.picture.wide ? 'summary_large_image' : 'summary'}" />`,
+    `<meta name="twitter:title" content="${title}" />`,
+    `<meta name="twitter:description" content="${description}" />`,
+    `<meta name="twitter:image" content="${image}" />`,
+    `<meta name="twitter:image:alt" content="${alt}" />`,
+    ...(card.discord ? [`<script id="discord:component-embed" type="application/json">${card.discord}</script>`] : []),
+  ];
+  // theme.js applies the viewer's own theme color as the page loads.
+  page.set('name', 'theme-color', { content: '#ff9954' }).before('name', 'theme-color', tags.join('\n    ') + '\n    ');
+}
+
 // Personalized HTML is sent with no-store. JSON remains inert, and every value
 // used in the initial visible room rows is escaped independently of that JSON.
-function watchPage(source, initial, scrollbarStyleNonce, returnTo) {
+function watchPage(source, initial, scrollbarStyleNonce, returnTo, invite) {
   const page = template(source).replace('id', 'icon-sprite', spriteMarkup());
+  if (initial.inviteCode) paintInviteCard(page, initial.config, invite);
   // The nonce is a server-generated base64 token (no user input).
   if (scrollbarStyleNonce) page.set('src', '/watch.js', { 'data-os-style-nonce': scrollbarStyleNonce });
   if (initial.me?.status === 200 && initial.rooms?.status === 200) {

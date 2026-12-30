@@ -389,16 +389,25 @@ test('Discord Rich Presence formatter redacts private rooms, gates timestamps on
     room: { ...publicRoom, visibility: 'private' },
     nowMs,
   });
-  assert.deepEqual(privatePresence, { type: 3, details: 'Watching in uburoom' });
+  assert.deepEqual(privatePresence, { type: 3, details: 'Watching together' });
 
   const playingPresence = buildPresenceActivity({ enabled: true, activity: true, room: publicRoom, nowMs });
   assert.equal(playingPresence.type, 3);
-  assert.equal(playingPresence.details, 'Spirited Away');
+  assert.equal(playingPresence.details, 'Spirited Away (2001)');
   assert.ok(playingPresence.state.includes('Friday Screening'));
   assert.deepEqual(playingPresence.timestamps, { start: 1_700_000_000, end: 1_700_001_000 });
   assert.equal(playingPresence.assets, undefined);
   assert.equal(playingPresence.secrets, undefined);
   assert.equal(playingPresence.party, undefined);
+
+  // A host's own page shows a Mystery title before it starts. Their status must not.
+  const unrevealed = buildPresenceActivity({
+    enabled: true,
+    activity: true,
+    room: { ...publicRoom, night: { title: 'Mystery Saturday' }, mystery: { curator: true, unrevealed: true } },
+    nowMs,
+  });
+  assert.deepEqual(unrevealed, { type: 3, details: 'Mystery title', state: 'Mystery Saturday' });
 
   // Continuous playback 10s later yields identical timestamps; small 1s clock jitter stays equivalent.
   const tenSecondsLater = buildPresenceActivity({

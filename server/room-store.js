@@ -317,10 +317,23 @@ class RoomStore {
     }
     return { rooms: rooms.slice(offset, offset + limit), total: rooms.length };
   }
-  /** The room a typed or linked invite code belongs to, if any. */
-  byInvite(value) {
+  /** Link previews need one indexed row, never the room's hosts, invitees, guest sessions or bookmark. */
+  inviteSummary(value) {
+    this.healthy();
     const code = inviteCode(value);
     const row = code && repositories(this.db).rooms.findByInviteCode(code);
+    if (!row) return;
+    return {
+      id: row.id,
+      name: row.name,
+      inviteCode: code,
+      allowGuests: row.allowGuests === 1,
+      mystery: row.mystery === 1,
+    };
+  }
+  /** The room a typed or linked invite code belongs to, if any. */
+  byInvite(value) {
+    const row = this.inviteSummary(value);
     return row ? this.get(row.id) : undefined;
   }
   // Signed-in people who joined a private room by invite stay invited until revoked.

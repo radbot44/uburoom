@@ -593,7 +593,9 @@ module.exports = {
         });
       if (qualifying.length) view.qualifyingNights = qualifying;
     }
-    if (!hidden) return { ...view, mystery: mystery.active(record, night) ? { curator: true } : null };
+    // Curators see the real title, but nothing they share outside the room may name it before it starts.
+    const curator = { curator: true, ...(mystery.currentHidden(room) ? { unrevealed: true } : {}) };
+    if (!hidden) return { ...view, mystery: mystery.active(record, night) ? curator : null };
     return mystery.view(room, view);
   },
   personalView(room, actor, viewer, hidden) {

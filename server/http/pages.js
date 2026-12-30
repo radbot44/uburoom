@@ -129,9 +129,11 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
         }
         // The offline shell is kept by the service worker, so it carries no one's data and renews no sign-in.
         const shell = route === SHELL;
-        const [initial, template] = await Promise.all([
+        const code = !ctx.activity.context && /^\/join\/([a-z]{6}-?[a-z]{6})$/i.exec(route)?.[1];
+        const [initial, template, invite] = await Promise.all([
           shell ? { offlineShell: true } : watchRoutes().bootstrap(req),
           files.readAsset(path.join(WEB, 'watch.html'), 'utf8'),
+          code ? watchRoutes().inviteCard(req, code.toLowerCase(), ctx.url.searchParams.get('n')) : undefined,
         ]);
         if (!shell) {
           const current = await user(req);
@@ -142,7 +144,7 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
         const query = ctx.url.searchParams;
         const room = ROOM_PAGE.exec(route)?.[1] || query.get('room');
         const returnTo = safeReturn(query.get('return')) || (room && safeReturn('/room/' + room));
-        const html = watchPage(template, initial, ctx.nonce, returnTo);
+        const html = watchPage(template, initial, ctx.nonce, returnTo, invite?.());
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);
       },

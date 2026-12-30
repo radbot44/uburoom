@@ -23,7 +23,9 @@ class RoomsRepo {
       'INSERT INTO watch_rooms(id,creatorId,name,slug,ubumfaWord,visibility,revision,checkpointRevision,queueRevision,createdAt,updatedAt,permissions,bookmark,autoplay,lastAccessedAt,keepEmpty,maxMembers,inviteCode,allowGuests) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     );
     this.statements.listRooms = db.prepare('SELECT id FROM watch_rooms ORDER BY lastAccessedAt DESC,id');
-    this.statements.findByInviteCode = db.prepare('SELECT id FROM watch_rooms WHERE inviteCode=?');
+    this.statements.findByInviteCode = db.prepare(
+      'SELECT id,name,allowGuests,mystery FROM watch_rooms WHERE inviteCode=?',
+    );
     this.statements.insertRoomInvites = db.prepare('INSERT OR IGNORE INTO watch_room_invites VALUES(?,?,?)');
     this.statements.findRoomInviteBlocksByRoomIdSubject = db.prepare(
       'SELECT 1 FROM watch_room_invite_blocks WHERE roomId=? AND subject=?',

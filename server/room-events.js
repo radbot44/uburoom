@@ -310,7 +310,8 @@ class RoomEvents {
       ...this.coverView(event),
       ...this.artView(event, record, actor),
       ...this.lineupView(event, record, actor),
-      invite: manage ? this.config.publicUrl + '/join/' + record.inviteCode : undefined,
+      // Tagged with the night's code, so its preview shows this night.
+      invite: manage ? this.discord.link(record, event.id, 'voice') : undefined,
       discord: this.publication(event.discord, pub),
       ...(manage && event.cardTarget ? { cardTarget: event.cardTarget } : {}),
     };

@@ -112,6 +112,7 @@ class Watch extends WatchParts {
     });
     this.roomState = new WatchRooms(this, registry);
     this.providers.directRoom = id => require('./room/direct').provider(this, id);
+    this.cards = new (require('./room-card').RoomCards)(this);
     this.publications = new (require('./discord-publications').DiscordPublications)(this, registry);
     this.events = new (require('./room-events').RoomEvents)(this, registry);
     this.autoplayDelayMs = ENDING_COUNTDOWN_MS;
@@ -160,6 +161,7 @@ class Watch extends WatchParts {
       revision: 0,
       position: 0,
       changedAt: this.clock.now(),
+      openedAt: this.clock.now(),
       viewers: new Map(),
       disconnectedViewers: new Map(),
       kickedViewers: new Map(),

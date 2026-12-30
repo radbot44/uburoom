@@ -499,7 +499,7 @@ test(
     const [code] = [...discord.invites.keys()];
     assert.ok(
       linksLine.startsWith(
-        '[Watch in Discord](https://discord.gg/' + code + ') · [Watch in a browser](' + f.config.publicUrl + '/join/',
+        '[Watch in Discord](https://discord.gg/' + code + ') · [Watch in browser](' + f.config.publicUrl + '/join/',
       ),
       linksLine,
     );
@@ -703,7 +703,7 @@ test(
       },
     ]);
     f.app.watch.streamScope = async () => ({
-      artwork: async () => ({ type: 'image/png', bytes: Buffer.from([1, 2, 3]) }),
+      artwork: async () => ({ type: 'image/png', bytes: png }),
     });
     grantActive = false;
     const lostGrant = await f.app.watch.events.discord.fetchCover(
@@ -731,7 +731,7 @@ test(
     // becomes the cover on the next sync, even with nobody in the room.
     const remote = [...discord.guilds.get(GUILD_A).remotes.values()][0];
     assert.equal(remote.image, placeholder);
-    const art = Buffer.from([4, 5, 6]);
+    const art = Buffer.concat([png, Buffer.from([4, 5, 6])]);
     f.app.watch.catalogScope = async () => ({
       artwork: async () => ({ type: 'image/png', bytes: art }),
       playableItem: async () => ({ title: 'Cover Movie', year: 2026 }),
@@ -1024,7 +1024,7 @@ test(
     const buttons = nightPost.components[0].components;
     assert.deepEqual(
       buttons.map(button => button.label),
-      ['Watch in Discord', 'Open in browser'],
+      ['Watch in Discord', 'Watch in browser'],
     );
     assert.match(buttons[0].url, /^https:\/\/discord\.gg\//);
     assert.ok(buttons[1].url.endsWith('/join/' + f.app.watch.roomState.store.get(roomId).inviteCode));
@@ -1417,6 +1417,8 @@ test('the host text reads back from every event description layout', () => {
   const externalLineup = 'The Weight (2026), Video With No Year\u200B';
   const host = 'Doors at 8.\n\nBring snacks.';
   assert.equal(stripManagedFooter(maskedHeader + '\n\n' + host), host, 'masked links + unprefixed lineup');
+  const current = maskedHeader.replace('Watch in a browser', 'Watch in browser');
+  assert.equal(stripManagedFooter(current + '\n\n' + host), host, 'the current browser label');
   assert.equal(stripManagedFooter(maskedHeader), '', 'masked links + unprefixed lineup, no host text');
   assert.equal(stripManagedFooter(externalLineup + '\n\n' + host), host, 'external unprefixed lineup + host text');
   assert.equal(stripManagedFooter(externalLineup), '', 'external unprefixed lineup only');

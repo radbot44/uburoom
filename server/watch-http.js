@@ -160,6 +160,11 @@ function watchHttp({
   const { publicConfig, admissionStatus, bootstrap } = page;
   async function route(req, res, url) {
     if (!url.pathname.startsWith('/api/watch/')) return false;
+    const inviteImage = /^\/api\/watch\/invite-art\/([a-f0-9]{48})$/.exec(url.pathname);
+    if (inviteImage && (req.method === 'GET' || req.method === 'HEAD')) {
+      await invites.inviteImage(req, res, inviteImage[1]);
+      return true;
+    }
     const sharedPoster = /^\/api\/watch\/shared-poster\/([a-f0-9-]{36})\/([a-f0-9]{48})$/.exec(url.pathname);
     if (sharedPoster && req.method === 'GET') {
       const art = watch.publications.posterResource(sharedPoster[1], sharedPoster[2]);
@@ -702,6 +707,7 @@ function watchHttp({
   }
   function sweep() {
     handoff.sweep();
+    invites.sweep();
     const now = Date.now();
     for (const [token, value] of identities) if (value.expires <= now) identities.delete(token);
     for (const [id, grant] of [...grants]) {
@@ -770,6 +776,7 @@ function watchHttp({
     renewGrants,
     route,
     bootstrap,
+    inviteCard: invites.inviteCard,
     operations,
     sweep,
     logout,
@@ -777,6 +784,7 @@ function watchHttp({
     authorized,
     clockEpoch,
     close: () => {
+      invites.close();
       identities.clear();
       revokeWhere(() => true);
       grants.clear();

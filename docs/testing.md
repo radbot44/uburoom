@@ -4,6 +4,20 @@
 
 ---
 
+### Shared public room card, December 30, 2026
+
+**B, isolated Windows fixtures.** Invite previews, the Discord room post and event descriptions read one public card. Tests covered a planned night chosen by its link, a room that needs a sign-in, an unrevealed and then revealed Mystery title in the invite and post, a repeated title, a night's event link kept after the night ended first, a closed post staying the same after reopening, and a host's personal status hiding an unrevealed Mystery title. An outdated invite picture returned the uburoom cover. This replaces the icon fallback and the guest sign-in behavior in the entry below.
+
+The full suite passed 1,131 tests with no skips. ESLint, Prettier, `npm run typecheck` and `git diff --check` passed. Both browser smoke runners passed in Chrome and Firefox. The Discord component card, the post and the personal status have not been seen in live Discord.
+
+### Invite link previews, December 30, 2026
+
+**B, isolated Windows fixtures.** A request with the Discordbot user agent and no cookies or Origin received the invite card in the initial HTML. Chrome and Firefox decoded the backdrop, applied the normal browser theme and showed the guest name form. A simulated Plex source supplied a wide JPEG, then a PNG poster for a title without a backdrop. Missing artwork fell back to the uburoom icon. A scheduled Mystery night hid the title and image until the reveal. A blocked device, a change of video, turning off guests and replacing the invite each prevented a fresh fetch of the earlier image. Live Discord rendering and caching remain unverified.
+
+A stalled provider returned the icon after the 1.5-second artwork deadline. Its late reply did not replace the icon or cause a second fetch. A backdrop whose bytes did not match its image type fell back to the poster.
+
+`node --test --test-reporter=spec tests/watch-page.test.js tests/room-invites.test.js tests/installation-policy.test.js tests/watch-night-curation.test.js tests/watch-night-discord.test.js` passed 70 tests with no skips. The first run of the new tests exposed a fixture hostname outside the local certificate and a missing source ID at shutdown. Both fixtures were corrected. Focused ESLint and Prettier, `npm.cmd run typecheck` and `git diff --check` passed.
+
 ### Long-lived room connections and HLS replacement, December 30, 2026
 
 **B, isolated Windows fixtures on Node 22.22.2.** On a single connected WebSocket with scripted operations, 13,000 calls, 14,300 room publications and 1,300 explicit refreshes left 45,504 cancellation registrations reachable after deadlines and garbage collection. Explicitly detaching each completed operation reduced that count to zero while the socket stayed connected. Across 10,000 further notifications with no changed state in a separate test, post-collection heap growth fell from 20.1 MiB to 0.4 MiB. In a separate check with 43,200 simulated one-second steps after warmup, the four post-collection heap samples were 6,634 to 6,799 KiB. This exercises socket lifetimes under accelerated traffic. It does not measure real-time multi-hour server memory.

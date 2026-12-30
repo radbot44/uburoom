@@ -4,10 +4,17 @@ const { hash } = require('../../core');
 const { displayName } = require('../../accounts');
 const { clientAddress } = require('../../client-address');
 const { unconfiguredOriginMessage } = require('../../origins');
+const { COVER } = require('../../invite-card');
+const { inviteArt } = require('./invite-art');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const Ubumfa = require('../../../shared/ubumfa.mjs');
 const Policy = require('../../room-policy');
 
 /** Room invites: preview a room by code, join it, or enter it as a guest. */
+const COVER_FILE = path.join(__dirname, '../../../web', COVER);
+const NIGHT_CODE = /^[A-Za-z0-9_-]{8}$/;
+
 function roomInvites({
   config,
   watch,
@@ -27,6 +34,73 @@ function roomInvites({
   login,
   entryPolicy,
 }) {
+  const art = inviteArt(watch);
+  function inviteSubjects(req, identity) {
+    const device = cookies(req)[COOKIES.device];
+    const deviceHash = /^[a-f0-9]{64}$/.test(device || '') ? hash(device) : undefined;
+    const subjects = [
+      ...(identity ? ['user:' + identity.userId] : []),
+      ...(deviceHash ? ['device:' + deviceHash] : []),
+    ];
+    return { subjects, deviceHash };
+  }
+  const guestAccess = record => ({
+    guestsAllowed: !!hub.guestsEnabled() && record.allowGuests,
+    signInRequired: !!config.guests?.requireSignIn,
+  });
+
+  // A chat app can cache this for everyone, so even a host gets only the public card. What a room is
+  // showing appears only when anyone with the link could walk in and see it.
+  // A link is its invite code, plus the code of the night it is for.
+  function preview(link, subjects) {
+    const [code, night] = link.split('?');
+    const record = watch.roomState.store.inviteSummary(code);
+    if (!record || watch.roomState.store.blocked(record.id, subjects)) return;
+    const { guestsAllowed, signInRequired } = guestAccess(record);
+    const base = { roomId: record.id, code: record.inviteCode };
+    const access =
+      entryPolicy?.public()?.publicWeb === false ? 'activity' : guestsAllowed && !signInRequired ? 'open' : 'sign-in';
+    if (access !== 'open') return { ...base, access, name: record.name };
+    const card = watch.cards.describe(record, { code: night });
+    return { ...base, access, ...card, night: card.night && { ...card.night, code: night } };
+  }
+
+  // Run alongside page bootstrap. Read again at render time in case the invite or video changed.
+  async function inviteCard(req, code, night) {
+    if (!throttle('invite-card:' + (clientAddress(req, config) || 'local'), 20)) return;
+    const { subjects } = inviteSubjects(req, await rawLogin(req));
+    const link = code.replace('-', '') + '?' + (NIGHT_CODE.test(night || '') ? night : '');
+    const read = () => preview(link, subjects);
+    const initial = read();
+    if (!initial) return;
+    if (initial.access === 'open')
+      await Promise.all([
+        watch.cards.prepare(initial.roomId),
+        initial.art && art.prepare(link, initial.art, () => read()?.art),
+      ]);
+    return () => {
+      const view = read();
+      if (view) return { ...view, image: art.image(link, view.art) };
+    };
+  }
+
+  // A picture that is no longer current becomes the uburoom cover, so an older preview never looks broken.
+  async function inviteImage(req, res, token) {
+    if (!throttle('invite-image:' + (clientAddress(req, config) || 'local'), 60))
+      return json(res, 429, { error: 'Too many requests' });
+    const { subjects } = inviteSubjects(req, await rawLogin(req));
+    const image = (await art.resource(token, link => preview(link, subjects)?.art)) || {
+      type: 'image/png',
+      bytes: await fs.readFile(COVER_FILE),
+    };
+    res.writeHead(200, {
+      'Content-Type': image.type,
+      'Content-Length': image.bytes.length,
+      'Cache-Control': 'no-store',
+    });
+    res.end(req.method === 'HEAD' ? undefined : image.bytes);
+  }
+
   // Room invites. 'preview' names the room; 'join' lets the person in. Someone the
   // server already admits just goes to the room (and is remembered by a private
   // room). Anyone else enters as a guest when the room allows guests.
@@ -47,12 +121,7 @@ function roomInvites({
     const room = { id: record.id, name: record.name, slug: record.slug };
     const identity = await rawLogin(req);
     const signedIn = !!identity && !registry.isGuest(identity.userId);
-    const device = cookies(req)[COOKIES.device],
-      deviceHash = /^[a-f0-9]{64}$/.test(device || '') ? hash(device) : undefined;
-    const subjects = [
-      ...(identity ? ['user:' + identity.userId] : []),
-      ...(deviceHash ? ['device:' + deviceHash] : []),
-    ];
+    const { subjects, deviceHash } = inviteSubjects(req, identity);
     const blocked = () => watch.roomState.store.blocked(record.id, subjects),
       removed = () => json(res, 403, { error: 'You were removed from this room. Ask a host for a new invite.' });
     if (blocked()) return removed();
@@ -64,8 +133,7 @@ function roomInvites({
     record = watch.roomState.store.byInvite(data.code);
     if (record?.id !== room.id) return unknown();
     if (blocked()) return removed();
-    const guestsAllowed = !!hub.guestsEnabled() && record.allowGuests;
-    const signInRequired = !!config.guests?.requireSignIn;
+    const { guestsAllowed, signInRequired } = guestAccess(record);
     if (data.action === 'preview') {
       const publicAccess = entryPolicy?.public();
       return json(res, 200, {
@@ -172,6 +240,6 @@ function roomInvites({
     await accounts.save();
     json(res, 200, { room, guest: true });
   }
-  return { joinInvite };
+  return { inviteCard, inviteImage, joinInvite, sweep: art.sweep, close: art.close };
 }
 module.exports = { roomInvites };

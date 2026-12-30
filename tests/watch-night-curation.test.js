@@ -212,7 +212,7 @@ test('a Mystery lineup hides titles from everyone but its curators until each oc
     assert.equal(serialized.includes(leak), false, 'the viewer view never carries ' + leak);
   const curator = f.view(f.host);
   assert.equal(curator.title, 'Movie 101');
-  assert.deepEqual(curator.mystery, { curator: true });
+  assert.deepEqual(curator.mystery, { curator: true, unrevealed: true });
   assert.equal(curator.queueSummary.next.title, 'Movie 103');
 
   // Queue, history and journal reads hide the same titles.

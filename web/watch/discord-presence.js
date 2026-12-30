@@ -2,6 +2,8 @@
 /* Personal Discord Rich Presence (Embedded App SDK setActivity) formatter and debounced controller.
  * Active only inside the Discord Activity iframe when both server configuration and viewer opt-in allow it. */
 
+import { publicTitle } from '../../shared/public-title.mjs';
+
 export const DEBOUNCE_MS = 350;
 export const MIN_INTERVAL_MS = 2000;
 export const TIMESTAMP_DRIFT_TOLERANCE_SEC = 2;
@@ -89,33 +91,37 @@ export function buildPresenceActivity({
   if (room.visibility !== 'public') {
     return {
       type: 3,
-      details: 'Watching in uburoom',
+      details: 'Watching together',
     };
   }
 
-  const title = cleanText(room.title);
-  const hasMedia = Boolean(room.mediaId) && Boolean(title);
-  const roomName = cleanText(room.roomName);
+  // The room or its night, then the title as everyone outside would see it: a Mystery title stays
+  // hidden until it starts, even for the host, whose own page shows it.
+  const roomName = cleanText(room.night?.title) || cleanText(room.roomName);
+  const unrevealed = !!room.mystery?.unrevealed;
+  const hasMedia = Boolean(room.mediaId) && Boolean(cleanText(room.title));
+  const { title, subtitle } = unrevealed
+    ? { title: 'Mystery title', subtitle: '' }
+    : publicTitle(cleanText(room.title), cleanText(room.subtitle));
 
   if (!hasMedia) {
     return {
       type: 3,
-      details: formatField(roomName, 'Watching in uburoom'),
+      details: formatField(roomName, 'Watching together'),
       state: 'Choosing something to watch',
     };
   }
 
-  const subtitle = cleanText(room.subtitle);
   const paused = !!room.state?.paused && !(room.waitingForReady || room.state?.waitingForReady);
   const state = formatField(
     [paused ? 'Paused' : '', subtitle, roomName].filter(Boolean).join(' · '),
-    'Watching in uburoom',
+    'Watching together',
   );
-  const timestamps = computeTimestamps(room, nowMs, clockOffsetMs, position);
+  const timestamps = unrevealed ? undefined : computeTimestamps(room, nowMs, clockOffsetMs, position);
 
   return {
     type: 3,
-    details: formatField(title, 'Watching in uburoom'),
+    details: formatField(title, 'Watching together'),
     state,
     ...(timestamps ? { timestamps } : {}),
   };

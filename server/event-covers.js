@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, createHash } = require('node:crypto');
+const { imageType } = require('./image-type');
 
 const MAX_BYTES = 1024 * 1024;
 const STAGED_MS = 15 * 60000;
@@ -11,16 +12,6 @@ const TOKEN = /^[0-9a-f]{32}$/;
 const EVENT_ID = /^[0-9a-f-]{36}$/i;
 /** @type {Record<string, string>} */
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-
-/** @param {Buffer} bytes */
-function sniff(bytes) {
-  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
-    return 'image/png';
-  if (bytes.length > 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')
-    return 'image/webp';
-  return undefined;
-}
 
 /**
  * A watch night's own cover, chosen in the scheduler instead of the lineup's art.
@@ -45,8 +36,9 @@ class EventCovers {
    */
   stage(owner, bytes) {
     if (bytes.length > MAX_BYTES) throw Object.assign(new Error('Use a cover image of up to 1 MB.'), { status: 413 });
-    const type = sniff(bytes);
-    if (!type) throw Object.assign(new Error('Use a JPEG, PNG or WebP cover image.'), { status: 415 });
+    const type = imageType(bytes);
+    if (!type || !EXTENSIONS[type])
+      throw Object.assign(new Error('Use a JPEG, PNG or WebP cover image.'), { status: 415 });
     const now = Date.now();
     for (const [token, entry] of this.staged) if (entry.expires <= now) this.staged.delete(token);
     if (this.staged.size >= MAX_STAGED) this.staged.delete(this.staged.keys().next().value);

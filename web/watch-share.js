@@ -153,7 +153,7 @@ function mount({ request, share, openLink, canNativeShare = false }) {
     // A room open for a night posts that night's Discord event (server/discord-publications.js).
     previewTitle.textContent = preview.night
       ? 'Its Discord event, with ' +
-        (preview.night.activityUrl ? 'Watch in Discord and Open in browser' : 'Open in browser')
+        (preview.night.activityUrl ? 'Watch in Discord and Watch in browser' : 'Watch in browser')
       : [preview.title, preview.subtitle].filter(Boolean).join(' · ');
     previewStatus.textContent =
       preview.status + ' · ' + preview.viewers + ' viewer' + (preview.viewers === 1 ? '' : 's');

@@ -267,7 +267,7 @@ test(
     );
     const mine = (await scheduler.call('/api/watch/events')).body.events[0];
     assert.equal(mine.canEdit, true);
-    assert.ok(mine.invite.endsWith(record.inviteCode));
+    assert.match(mine.invite, new RegExp('/join/' + record.inviteCode + '\\?n=[\\w-]{8}$'));
     assert.equal(
       (
         await scheduler.call('/api/watch/rooms/' + created.roomId + '/events', {
@@ -531,7 +531,8 @@ test(
     await f.app.watch.publications.reconcile();
     const closed = remote.messages.get(currentMessageId);
     assert.deepEqual(closed.components, []);
-    assert.equal(closed.embeds[0].fields[0].value, 'Closed');
+    assert.match(closed.embeds[0].description, /^\*\*Ended <t:\d+:R>\*\*$/);
+    const ended = closed.embeds[0].description;
     assert.notEqual(
       (await share(returning, 'room.publish', stale)).body.status,
       'applied',
@@ -540,6 +541,7 @@ test(
     await returning.call(root + '/reopen', {});
     await f.app.watch.publications.reconcile();
     assert.deepEqual(remote.messages.get(currentMessageId).components, [], 'reopening does not republish');
+    assert.equal(remote.messages.get(currentMessageId).embeds[0].description, ended, 'a closed post keeps its end');
     assert.equal((await share(returning)).body.status, 'applied');
     assert.equal(remote.messages.size, 1);
     remote.channel.offline = true;
@@ -658,7 +660,7 @@ test(
     await creator.call(root + '?viewer=' + randomUUID());
     const room = f.app.watch.rooms.get(id),
       actor = [...room.viewers.values()][0].actor;
-    const image = Buffer.from('fixture-image-bytes');
+    const image = fs.readFileSync(path.join(__dirname, '../web/assets/app-icon-192.png'));
     let reads = 0,
       allowed = true;
     const originalPlexFor = f.app.hub.mediaFor;

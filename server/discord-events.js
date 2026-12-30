@@ -1,6 +1,5 @@
 'use strict';
 const fs = require('node:fs');
-const { createHash } = require('node:crypto');
 const path = require('node:path');
 const {
   ChannelType,
@@ -15,6 +14,7 @@ const { guildPolicy } = require('./discord-policy');
 const { isServerOperator } = require('./operator-policy');
 const { waitFor } = require('./operation');
 const { repositories } = require('./repositories');
+const { nightCode, titleArt } = require('./room-card');
 
 const fail = (message, status = 503) => Object.assign(new Error(message), { status });
 const iso = at => new Date(at).toISOString();
@@ -26,12 +26,10 @@ const DISCORD_LINE = 'Watch in Discord: ';
 const BROWSER_LINE = 'Watch in a browser: ';
 const LINEUP_LINE = 'Lineup: ';
 const DISCORD_MD_PREFIX = '[Watch in Discord](';
-const BROWSER_MD_PREFIX = '[Watch in a browser](';
+const BROWSER_MD_PREFIX = '[Watch in browser](';
+const OLD_BROWSER_MD_PREFIX = '[Watch in a browser](';
 const LINEUP_MARK = '\u200B';
 const COVER_TIMEOUT_MS = 2500;
-const YEAR_TIMEOUT_MS = 1000;
-const COVER_MAX_BYTES = 2 * 1024 * 1024;
-const COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const INVITE_KEY = 'discordActivityInvite:';
 const INVITE_RETRY_MS = 10 * 60000;
 const COVER_RETRY_MS = 10 * 60000;
@@ -39,14 +37,6 @@ const PLACEHOLDER_KEY = 'uburoom';
 const PLACEHOLDER_FILE = path.join(__dirname, '../web/assets/discord-event-cover.png');
 const NIGHT_TAG = /[?&]n=([A-Za-z0-9_-]{8})(?![A-Za-z0-9_-])/;
 
-// Each night's Discord event carries a short code on its browser link (?n=…), so a
-// create whose reply was lost is found again by that code, never by looks alone.
-function nightCode(eventId) {
-  return createHash('sha256')
-    .update('uburoom-night:' + eventId)
-    .digest('base64url')
-    .slice(0, 8);
-}
 const tagOf = remote =>
   NIGHT_TAG.exec(remote.entityMetadata?.location || '')?.[1] || NIGHT_TAG.exec(remote.description || '')?.[1];
 // Oldest first: Discord IDs are snowflakes, so a shorter or smaller ID was made earlier.
@@ -60,6 +50,7 @@ const isManagedLine = line =>
   MANAGED.some(prefix => line.startsWith(prefix)) ||
   line.startsWith(DISCORD_MD_PREFIX) ||
   line.startsWith(BROWSER_MD_PREFIX) ||
+  line.startsWith(OLD_BROWSER_MD_PREFIX) ||
   line.endsWith(LINEUP_MARK);
 function stripManagedFooter(description) {
   const text = String(description || '');
@@ -87,7 +78,6 @@ class DiscordEventSync {
     this.invites = new Map();
     this.inviteFailures = new Map();
     this.coverFailures = new Map();
-    this.years = new Map();
   }
   get config() {
     return this.events.config;
@@ -360,74 +350,23 @@ class DiscordEventSync {
       guild?.channels?.cache?.get?.(channelId)?.name || client?.channels?.cache?.get?.(channelId)?.name || undefined
     );
   }
-  async resolveYear(record, entry) {
-    const direct = Number(entry?.year);
-    if (Number.isSafeInteger(direct) && direct > 0) return direct;
-    if (!entry?.mediaId || entry.mediaId === 'demo') return undefined;
-    const key = `${entry.serverId || ''}:${entry.mediaId}`;
-    if (this.years.has(key)) return this.years.get(key) || undefined;
-    try {
-      const item = await waitFor(
-        (async () => {
-          const provider = await this.events.watch.catalogScope(undefined, entry.serverId, record.id);
-          return typeof provider?.playableItem === 'function' ? provider.playableItem(entry.mediaId) : undefined;
-        })(),
-        AbortSignal.timeout(YEAR_TIMEOUT_MS),
-      );
-      if (!item) return undefined;
-      const year = Number(item.year);
-      const valid = Number.isSafeInteger(year) && year > 0 ? year : 0;
-      this.years.set(key, valid);
-      return valid || undefined;
-    } catch {
-      return undefined;
-    }
-  }
   // A Voice event carries both ways in on one masked-link line: the channel's Activity invite
   // and the room's own link (keeping ?n= hidden inside the markdown URL so it never wraps).
   // External events already show the room link as their location.
   async composeDescription(record, event, { kind = 'external', inviteUrl } = {}) {
     const hostText = stripManagedFooter(event.description || '').trim();
-    const mystery = this.events.watch.roomState.mystery;
-    const roomMystery = mystery.active(record, event);
+    const cards = this.events.watch.cards;
     const lines = [];
     if (kind === 'voice') {
       const links = [];
       const activity = this.activityUrl(event.discord?.guildId, event.discord?.channelId);
       if (activity) links.push(`[Watch in Discord](${activity})`);
-      if (inviteUrl) links.push(`[Watch in a browser](${inviteUrl})`);
+      if (inviteUrl) links.push(`[Watch in browser](${inviteUrl})`);
       if (links.length) lines.push(links.join(' · '));
     }
-    const titleWithYear = async entry => {
-      const year = await this.resolveYear(record, entry);
-      return year ? `${entry.title} (${year})` : entry.title;
-    };
-    const queue = this.events.queue;
-    const current = queue.current(record.id);
-    const pending = queue.pending(record.id);
-    if (roomMystery) {
-      const hidden = [current, ...pending].filter(entry => entry && !entry.revealedAt);
-      const shown = current?.revealedAt ? [current] : [];
-      if (shown.length || hidden.length) {
-        const parts = [];
-        if (shown.length) parts.push(await titleWithYear(shown[0]));
-        if (hidden.length) {
-          const mins = Math.round(hidden.reduce((sum, entry) => sum + (entry.duration || 0), 0) / 60);
-          parts.push(
-            `${hidden.length} ${hidden.length === 1 ? 'mystery title' : 'mystery titles'}` +
-              (mins ? ` (${mins}m)` : ''),
-          );
-        }
-        lines.push(parts.join(' · ') + LINEUP_MARK);
-      }
-    } else {
-      const all = [...(current ? [current] : []), ...pending];
-      if (all.length) {
-        const titles = await Promise.all(all.slice(0, 3).map(titleWithYear));
-        const extra = all.length > 3 ? ` (+${all.length - 3} more)` : '';
-        lines.push(titles.join(', ') + extra + LINEUP_MARK);
-      }
-    }
+    await cards.prepare(record.id);
+    const lineup = cards.lineup(record, event);
+    if (lineup) lines.push(lineup + LINEUP_MARK);
     if (!lines.length) return hostText.slice(0, 1000);
     const header = lines.join('\n').slice(0, 1000);
     const maxHost = Math.max(0, 1000 - SEPARATOR.length - header.length);
@@ -574,21 +513,11 @@ class DiscordEventSync {
         const art = await waitFor(
           (async () => {
             const provider = await scope();
-            if (!provider?.artwork) return;
-            return (
-              (await provider.artwork(targetItem.mediaId, 'backdrop', targetItem.type).catch(() => undefined)) ||
-              (await provider.artwork(targetItem.mediaId, 'poster', targetItem.type))
-            );
+            return titleArt(provider, { id: targetItem.mediaId, type: targetItem.type });
           })(),
           AbortSignal.timeout(COVER_TIMEOUT_MS),
         );
-        if (
-          !art ||
-          !COVER_TYPES.includes(art.type) ||
-          !Buffer.isBuffer(art.bytes) ||
-          art.bytes.length > COVER_MAX_BYTES
-        )
-          continue;
+        if (!art) continue;
         this.coverFailures.delete(coverKey);
         return { image: `data:${art.type};base64,${art.bytes.toString('base64')}`, coverKey };
       } catch {
@@ -780,7 +709,6 @@ class DiscordEventSync {
   close() {
     this.lifetime.abort();
     this.lists.clear();
-    this.years.clear();
   }
 }
 module.exports = { DiscordEventSync, stripManagedFooter, nightCode };
