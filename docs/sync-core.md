@@ -82,6 +82,8 @@ All relative imports inside `shared/sync/` use explicit `.mjs` extensions so the
 
 ## 3. Self-hosted integration
 
+Each publication builds just the requested lanes. The synchronous projection for one tab reads each account and its identities once, recomputes permissions against the current room, then discards those rows before any asynchronous delivery. Personal tracks, grants, health details, votes and hidden titles retain their audience checks. A viewer-only update still includes the current media version and applies the room's Mystery rules.
+
 The self-hosted server runs one coordinator (tenant `default`) as its room registry (`server/watch.js`): it passes `Hub.authorize`, keeps saves as effects rather than `onPersist`, and adds its personal-settings fields and hooks through `extensions`. The playback view combines the room authority epoch and `mediaVersion` in one opaque wire epoch. The internal room epoch stays stable across title changes so uploads and room management can continue.
 
 Commands run in two phases through the mailbox. `Hub.dispatch` captures the target `mediaVersion` for playback controls before asynchronous admission. The command ticket carries that version alongside the deadline, Admin epoch, room and authority epoch. `Watch.execute` checks the ticket with `Hub.current` and reserves the room (`room.transition`, `viewer.change`) in a `step`. Plex preparation, preloads and durable queue writes run outside the mailbox. A second step applies the result if the ticket is still valid and otherwise stops what was prepared. Commands marked `persists` are acknowledged after their save is confirmed. The coordinator's `checkpoint` effect owns periodic saves.

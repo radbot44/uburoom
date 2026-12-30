@@ -102,6 +102,12 @@ Verified natural completion belongs to the room once accepted: canceling its obs
 
 ## Persistence and concurrency
 
+Folder scans run in bounded background workers. The server publishes a complete catalog at once and includes uploads that finished during the scan. A catalog entry still needs a current access check and file verification before playback.
+
+For bulk additions, the queue identifies exclusions before the folder provider probes files. A matching in-flight probe can serve multiple readers of one file revision. The commit rechecks the queue revision and eligibility. If the selection exceeds capacity, the error reports the number of playable additions, so an all-new selection can still require inspection of every file.
+
+Jellyfin shares overlapping availability reads within one configured source and library scope. Each viewer can cancel independently. A provider failure leaves availability unknown. A later refresh starts a new item-list request.
+
 Use existing SQLite tables/mirror/writer; no separate database or persistence framework. Room, checkpoint and queue revisions are independent. Enforce one current occurrence, contiguous pending ranks and canonical memberships.
 
 Checkpoint shared progress outside the sync tick and on lifecycle changes. Durable edits and Close acknowledge only after commit; shutdown waits for transitions. Fence awaits with live epoch, media/stream generation, occurrence IDs and expected revisions. Stale operations refresh rather than replay. In-flight room operations use a bounded 30-second abort signal to prevent stalled external dependencies from hanging the server loop.

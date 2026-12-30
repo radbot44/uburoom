@@ -23,6 +23,12 @@ The audio output clock drives playback while it has sound to render. Leading sil
 
 The player reports completion locally. The shared controller holds a finished picture near the room's end while the host decides how to advance. A seek away or an explicit replay releases that hold. The server still verifies watch progress separately.
 
+Worker draws report media time and submission time separately from main-thread callback receipt. A submission establishes progress while the renderer is healthy. Only callbacks with a display deadline contribute presentation error to synchronization. Without one, the controller uses position feedback. A lost graphics context or device clears readiness and frame evidence and triggers local player failure, including during a paused preview.
+
+Replacing an audio processor releases its buffers and ports and ends its render calls. The shared audio context remains available to other players. While paused, changes to the buffer or clock can still request a refill. Unchanged paused state requires no periodic progress message.
+
+During linear playback, embedded captions travel with the video demux pass. A seek or track change may need a separate pass to recover a cue already in progress. Picture and audio refill take priority. The caption reader measures coverage using interleaved media packets so an interval without captions cannot make it read to the next distant cue.
+
 ## Screen wake lock
 
 The canvas-based UbuPlayer requests the browser's screen wake lock during actual video playback when its document is visible and the video is audible, in Document Picture-in-Picture, or sufficiently visible (at least 75% of the canvas and 20% of the viewport). It retains the lock through seeks and transient buffering, releases it on pause, ending, source replacement, destruction, or loss of eligibility, and requests it again when eligibility returns. The lease belongs to the canvas's current document, including after moving it to or from Picture-in-Picture. An embedding application can opt out with `screenWakeLock: false`. Native video remains governed by the browser.
@@ -124,6 +130,10 @@ Full multichannel/lossless/Atmos guarantees and efficient audio-only conversion 
 
 ## Shared conversions
 
+Copied-video MP4 output is assembled from incoming slices. Each complete segment waits for storage before the producer consumes more output. For a supported file with a verifiable revision, a worker can derive copy boundaries from its sample tables. Ambiguous timing, unsupported layouts and unverified inputs use the existing FFprobe path. Once an indexed copy starts, losing its revision is a playback error. A replacement file needs a new preparation.
+
+The proxy assigns an opaque handle to each exact playlist target, including its query string. The reverse index lives only as long as the prepared stream's resource map. Looking up a handle still requires that viewer's current authorization.
+
 Match output-affecting source, quality, audio, burned subtitles, color/timing, decoder fallback compatibility and room/media generation. Browser captions remain personal. Every consumer has its own media authority; a producer credential never authorizes a consumer.
 
 Proxy HLS uses a bounded timestamp-anchor cache; direct HLS anchors in the browser. A slow first segment never fails a lone viewer: they keep the private output, while viewers already waiting stay on one encoder for a bounded time and then get a retryable error instead of each starting another. Local WebM output can share chunks. Release on last reference, preserve other viewers on departure/replacement and fence producer credential failure. Local WebM reserves encoded bytes against an aggregate budget, serves work near the shared position ahead of speculation, keeps a learned software fallback for that output, and kicks its pump from `timeupdate` (throttled `>= 200 ms`) plus `waiting`/`stalled` events so backgrounded muted Chromium tabs keep appending chunks when timers throttle. Client sync and readiness checks clamp slight container-vs-catalog duration shortfalls (up to `2 s`) to the decoded player duration without treating heavily truncated files as natural endings. Real cross-account behavior and hardware throughput require their own evidence.
@@ -215,6 +225,8 @@ Direct delivery makes uburoom the access and timeline coordinator while Plex str
 `proxy` is default; `auto` prefers direct and permits proxy recovery. Direct-only delivery without proxy recovery is unsupported. Activity and native-HLS-only clients retain proxy HLS.
 
 ### Preparation and sharing
+
+For a committed room change, a fresh Plex file check may also supply the item to that preparation's viewers. This requires the same provider, principal, access generation, library scope, selector, edition, part and original revision. A prior browsing result cannot supply a playback item. Each viewer chooses tracks and obtains access independently.
 
 - Copied-picture HLS shares a source/audio producer only within its room/media generation. Each viewer lease tracks its own segment cursor; the producer retains at most 64 segments, including a pinned segment-zero timestamp anchor. Outstanding requests keep their segments until opened, and response bodies read from those open file handles so eviction cannot invalidate an in-flight read. A replacement run promptly rejects skipped requests for retry.
 - Select direct intent **before** pool acquisition or cache warm-up. Direct preparation must never fetch video or audio bytes, including speculative probes. Metadata, playback decisions, track selection, keepalive/stop, and bounded playlist text are control traffic.
