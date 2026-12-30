@@ -1096,7 +1096,6 @@ test('RoomUploads persists verified metadata across restarts and wipes orphans',
 
 test('abandoned partial upload after a full chunk is swept without restart and frees quota', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-upload-reap-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let clockNow = Date.now();
   const store = new RoomUploads({
     config: {
@@ -1110,6 +1109,10 @@ test('abandoned partial upload after a full chunk is swept without restart and f
     },
     pipeline: { av1: { ffprobe: 'fixture' } },
     now: () => clockNow,
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
   store.probe = async () => ({ duration: 2, streams: [], video: {} });
   const roomId = randomUUID();
