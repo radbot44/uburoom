@@ -1411,7 +1411,12 @@ test(
     const requests = [],
       catalog = {
         principal: 'bulk-fixture',
-        queueItems: async query => {
+        queueItems: async ({ exclude, ...query }) => {
+          assert.deepEqual(
+            episodes.filter(item => exclude(item.id)),
+            [],
+            'all three episodes are new candidates',
+          );
           requests.push(query);
           return episodes;
         },
