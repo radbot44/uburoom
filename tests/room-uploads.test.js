@@ -2258,11 +2258,16 @@ for (const [format, ending] of [
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     };
-    while (queue.getEntry(job.queueEntryId).uploadState !== 'arriving') {
-      assert.ok(sent < stop - step, 'the upload never became playable before its end');
+    // Keep the later 30 s seek outside the uploaded prefix even if the
+    // background probe takes longer than ten chunks on a busy machine.
+    while (sent < 10 * step && queue.getEntry(job.queueEntryId).uploadState !== 'arriving') {
       await put(Math.min(stop, sent + step));
       await new Promise(resolve => setTimeout(resolve, 50));
     }
+    await until(
+      () => queue.getEntry(job.queueEntryId).uploadState === 'arriving',
+      'the upload never became playable before its end',
+    );
     assert.equal(listed().uploadReadyIn, undefined);
     // Saved promotion, listings and Downloads still see only finished files: the room's own
     // upload list shows it as arriving.
