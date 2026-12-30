@@ -3,6 +3,104 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Jellyfin } = require('../server/sources/jellyfin/provider');
 
+test('overlapping Jellyfin queue reads share only live work on the same source and survive one cancellation', async t => {
+  const { runOperation } = require('../server/operation');
+  const a = 'a'.repeat(32),
+    b = 'b'.repeat(32);
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const calls = [];
+  const source = name => {
+    const provider = new Jellyfin(
+      { url: 'http://' + name + '.invalid', apiKey: 'fixture', user: 'Viewer' },
+      {
+        pipeline: {},
+        fetcher: async (url, { signal }) => {
+          if (url.pathname === '/Users') return Response.json([{ Name: 'Viewer', Id: a }]);
+          calls.push(url.host);
+          started.resolve();
+          await release.promise;
+          signal.throwIfAborted();
+          return Response.json({ Items: [{ Id: name === 'first' ? a : b }] });
+        },
+      },
+    );
+    t.after(() => provider.close());
+    return provider;
+  };
+  const first = source('first'),
+    second = source('second');
+  const controller = new AbortController();
+  const cancelled = runOperation(controller.signal, () => first.availability([a, b]));
+  await started.promise;
+  const reverse = first.availability([b, a]),
+    other = second.availability([a, b]);
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  release.resolve();
+  assert.deepEqual(
+    [...(await reverse)],
+    [
+      [b, false],
+      [a, true],
+    ],
+  );
+  assert.deepEqual(
+    [...(await other)],
+    [
+      [a, false],
+      [b, true],
+    ],
+  );
+  assert.deepEqual(calls, ['first.invalid', 'second.invalid']);
+  await first.availability([a, b]);
+  assert.equal(calls.length, 3);
+});
+
+test('Jellyfin checks cold queue ancestors in bounded groups and refuses a changed library scope', async t => {
+  const library = 'a'.repeat(32),
+    ids = Array.from({ length: 12 }, (_, i) => String(i).padStart(32, '0'));
+  const counts = { ancestors: 0, views: 0, active: 0, peak: 0 };
+  let malformed = false;
+  const source = new Jellyfin(
+    { url: 'http://test.invalid', apiKey: 'fixture', user: 'Viewer', libraries: [library] },
+    {
+      pipeline: {},
+      fetcher: async url => {
+        if (url.pathname === '/Users') return Response.json([{ Name: 'Viewer', Id: library }]);
+        if (url.pathname === '/Items') return Response.json(malformed ? {} : { Items: ids.map(Id => ({ Id })) });
+        if (url.pathname === '/UserViews') {
+          counts.views++;
+          return Response.json({ Items: [{ Id: library, CollectionType: 'movies' }] });
+        }
+        assert.match(url.pathname, /\/Ancestors$/);
+        counts.ancestors++;
+        counts.peak = Math.max(counts.peak, ++counts.active);
+        await new Promise(resolve => setImmediate(resolve));
+        counts.active--;
+        return Response.json([{ Id: library }]);
+      },
+    },
+  );
+  t.after(() => source.close());
+  const checks = await Promise.all([source.availability(ids), source.availability(ids)]);
+  for (const check of checks)
+    assert.deepEqual(
+      [...check.values()],
+      ids.map(() => true),
+    );
+  assert.deepEqual(counts, { ancestors: 12, views: 1, active: 0, peak: 4 });
+  const pending = source.availability(ids);
+  source.offered.clear();
+  await assert.rejects(pending, /settings changed/);
+  assert.deepEqual(
+    [...(await source.availability(ids)).values()],
+    ids.map(() => false),
+  );
+  malformed = true;
+  await assert.rejects(source.availability(ids), /Invalid Jellyfin/);
+});
+
 test('Jellyfin prepares only the selected embedded ASS from the authorized version without blocking playback', async t => {
   const { SubtitleResourceManager } = require('../server/subtitle-resources');
   const { ass } = require('../scripts/lib/subtitle-fixtures');

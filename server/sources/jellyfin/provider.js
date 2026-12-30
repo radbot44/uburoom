@@ -5,7 +5,7 @@ const { classifyHdr } = require('../../media-tools');
 const Tracks = require('../../media-tracks');
 const { prepareStream } = require('../../media-delivery');
 const { resilientFetch } = require('../../resilience');
-const { currentSignal, runOperation } = require('../../operation');
+const { currentSignal, runOperation, SharedTask } = require('../../operation');
 const { serverName } = require('../../media-providers');
 const { version } = require('../../../package.json');
 const { jellyfinClient, jellyfinId } = require('./client');
@@ -88,6 +88,9 @@ class Jellyfin {
     this.offered = Array.isArray(settings.libraries) ? new Set(settings.libraries) : null;
     /** @type {Map<string,{at: number, library: string}>} Item id to the user library it sits in ('' if none). */
     this.placed = new Map();
+    // Only this server and configured user share reads. Nothing here survives
+    // settlement, including errors and negative availability checks.
+    this.reads = new Map();
   }
   /** For the host's video check: who listed a file's tracks and how to refresh that list. */
   get checks() {
@@ -159,23 +162,34 @@ class Jellyfin {
   async json(name, query, options) {
     return (await this.request(this.path(name, query), options)).json();
   }
-  /** The configured user's id; what the server shows is what that user may see. */
-  userId() {
-    if (!this.user) {
-      this.user = (async () => {
-        const users = await this.json('Users');
-        const wanted = this.settings.user.toLowerCase();
-        const found = (Array.isArray(users) ? users : []).find(
-          user => typeof user?.Name === 'string' && user.Name.toLowerCase() === wanted && GUID.test(user.Id || ''),
-        );
-        if (!found) throw failure('jellyfin.user was not found on the Jellyfin server', 503);
-        return found.Id.toLowerCase();
-      })();
-      this.user.catch(() => {
-        this.user = undefined;
-      });
+  sharedRead(key, read) {
+    currentSignal()?.throwIfAborted();
+    let task = this.reads.get(key);
+    if (!task || task.signal.aborted) {
+      if (this.reads.size >= 128) throw failure('Jellyfin is busy. Retry shortly.', 503);
+      task = new SharedTask(read);
+      this.reads.set(key, task);
+      const release = () => {
+        if (this.reads.get(key) === task) this.reads.delete(key);
+      };
+      task.promise.then(release, release);
     }
-    return this.user;
+    return task.join();
+  }
+  /** The configured user's id; what the server shows is what that user may see. */
+  async userId() {
+    if (this.user) return this.user;
+    return this.sharedRead('user', async signal => {
+      const users = await this.json('Users');
+      signal.throwIfAborted();
+      const wanted = this.settings.user.toLowerCase();
+      const found = (Array.isArray(users) ? users : []).find(
+        user => typeof user?.Name === 'string' && user.Name.toLowerCase() === wanted && GUID.test(user.Id || ''),
+      );
+      if (!found) throw failure('jellyfin.user was not found on the Jellyfin server', 503);
+      this.user = found.Id.toLowerCase();
+      return this.user;
+    });
   }
   // The server's own id, pinned the first time it is seen so a different server
   // behind the same address is refused rather than mistaken for this one.
@@ -232,21 +246,27 @@ class Jellyfin {
     const key = String(id).toLowerCase();
     const known = this.placed.get(key);
     if (known && Date.now() - known.at < 600000) return known.library;
-    const ancestors = await this.json(`Items/${guid(key)}/Ancestors`, { userId: await this.userId() });
-    const all = await this.viewIds();
-    const library =
-      (Array.isArray(ancestors) ? ancestors : []).map(folder => lower(folder?.Id)).find(folder => all.has(folder)) ||
-      '';
-    this.placed.delete(key);
-    this.placed.set(key, { at: Date.now(), library });
-    while (this.placed.size > 4000) this.placed.delete(this.placed.keys().next().value);
-    return library;
+    return this.sharedRead('parent:' + key, async signal => {
+      const ancestors = await this.json(`Items/${guid(key)}/Ancestors`, { userId: await this.userId() });
+      const all = await this.viewIds();
+      signal.throwIfAborted();
+      if (!Array.isArray(ancestors)) throw failure('Invalid Jellyfin ancestors response', 502);
+      const library = ancestors.map(folder => lower(folder?.Id)).find(folder => all.has(folder)) || '';
+      this.placed.delete(key);
+      this.placed.set(key, { at: Date.now(), library });
+      while (this.placed.size > 4000) this.placed.delete(this.placed.keys().next().value);
+      return library;
+    });
   }
   /** Every user library's id, offered or not, so an item's library can be told from other folders. */
   async viewIds() {
-    if (!this.allViews || Date.now() - this.allViews.at > 600000)
-      this.allViews = { at: Date.now(), ids: new Set((await this.userViews()).map(view => view.id)) };
-    return this.allViews.ids;
+    if (this.allViews && Date.now() - this.allViews.at <= 600000) return this.allViews.ids;
+    return this.sharedRead('views', async signal => {
+      const views = await this.userViews();
+      signal.throwIfAborted();
+      this.allViews = { at: Date.now(), ids: new Set(views.map(view => view.id)) };
+      return this.allViews.ids;
+    });
   }
   remember(id, ok) {
     const key = String(id).toLowerCase();
@@ -573,17 +593,35 @@ class Jellyfin {
     });
     for (let at = 0; at < wanted.length; at += 40) {
       const chunk = wanted.slice(at, at + 40);
-      const { items } = await this.query('Items', {
-        ids: [...new Set(chunk.map(id => jellyfinIdentity(id).itemId))].join(','),
-        fields: 'Path',
-        enableImages: false,
+      const selectors = [...new Set(chunk)].sort();
+      const scope = () => JSON.stringify(this.offered && [...this.offered]);
+      const policy = scope();
+      const found = await this.sharedRead('queue:' + policy + ':' + selectors.join(','), async () => {
+        const ids = new Set(selectors.map(id => jellyfinIdentity(id).itemId));
+        const data = await this.json('Items', {
+          userId: await this.userId(),
+          ids: [...ids].join(','),
+          fields: 'Path',
+          enableImages: false,
+        });
+        if (!Array.isArray(data?.Items)) throw failure('Invalid Jellyfin items response', 502);
+        const rows = new Map();
+        for (const item of data.Items) {
+          const key = lower(item?.Id);
+          if (ids.has(key)) rows.set(key, item);
+        }
+        if (this.offered) {
+          // Limit a cold batch to four concurrent ancestor lookups, including
+          // when many viewers subscribe during the same queue refresh.
+          const pending = rows.keys();
+          const check = async () => {
+            for (const key of pending) if (!(await this.inOffered(key))) rows.delete(key);
+          };
+          await Promise.all(Array.from({ length: Math.min(4, rows.size) }, check));
+        }
+        return rows;
       });
-      const found = new Map(items.map(x => [String(x.Id).toLowerCase(), x]));
-      if (this.offered)
-        for (const [key, offered] of await Promise.all(
-          [...found.keys()].map(async key => [key, await this.inOffered(key)]),
-        ))
-          if (!offered) found.delete(key);
+      if (policy !== scope()) throw failure('Jellyfin library settings changed', 409);
       for (const id of chunk) {
         const x = found.get(jellyfinIdentity(id).itemId);
         status.set(id, !!x && this.playable(x));
@@ -888,6 +926,8 @@ class Jellyfin {
     return runOperation(undefined, () => this.pipeline.release(media));
   }
   close() {
+    for (const task of this.reads.values()) task.abort();
+    this.reads.clear();
     this.art.clear();
     this.seen.clear();
     this.placed.clear();
