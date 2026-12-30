@@ -101,6 +101,29 @@ test('Jellyfin checks cold queue ancestors in bounded groups and refuses a chang
   await assert.rejects(source.availability(ids), /Invalid Jellyfin/);
 });
 
+test('a malformed Jellyfin library list does not mark an available queue item missing for the next refresh', async t => {
+  const id = '1'.repeat(32),
+    library = '2'.repeat(32);
+  let failures = 1;
+  const source = new Jellyfin(
+    { url: 'http://test.invalid', apiKey: 'fixture', user: 'Viewer', libraries: [library] },
+    {
+      pipeline: {},
+      fetcher: async url => {
+        if (url.pathname === '/Users') return Response.json([{ Name: 'Viewer', Id: id }]);
+        if (url.pathname === '/Items') return Response.json({ Items: [{ Id: id }] });
+        if (url.pathname === '/UserViews')
+          return Response.json(failures-- ? {} : { Items: [{ Id: library, CollectionType: 'movies' }] });
+        assert.match(url.pathname, /\/Ancestors$/);
+        return Response.json([{ Id: library }]);
+      },
+    },
+  );
+  t.after(() => source.close());
+  await assert.rejects(source.availability([id]), /Invalid Jellyfin libraries/);
+  assert.equal((await source.availability([id])).get(id), true);
+});
+
 test('Jellyfin prepares only the selected embedded ASS from the authorized version without blocking playback', async t => {
   const { SubtitleResourceManager } = require('../server/subtitle-resources');
   const { ass } = require('../scripts/lib/subtitle-fixtures');

@@ -361,15 +361,16 @@ class Jellyfin {
       if (![400, 404, 405].includes(error.status)) throw error;
       data = await this.json(`Users/${userId}/Views`);
     }
-    const items = (Array.isArray(data?.Items) ? data.Items : [])
-      .filter(view => GUID.test(view?.Id || '') && ['movies', 'tvshows'].includes(view.CollectionType))
-      .map(view => ({
-        id: view.Id.toLowerCase(),
-        title: text(view.Name) || 'Library',
-        type: 'library',
-        mediaType: view.CollectionType === 'tvshows' ? 'show' : 'movie',
-        collections: false,
-      }));
+    if (!Array.isArray(data?.Items)) throw failure('Invalid Jellyfin libraries response', 502);
+    const items = data.Items.filter(
+      view => GUID.test(view?.Id || '') && ['movies', 'tvshows'].includes(view.CollectionType),
+    ).map(view => ({
+      id: view.Id.toLowerCase(),
+      title: text(view.Name) || 'Library',
+      type: 'library',
+      mediaType: view.CollectionType === 'tvshows' ? 'show' : 'movie',
+      collections: false,
+    }));
     return items;
   }
   /** The libraries this source offers, as the library home lists them. */
