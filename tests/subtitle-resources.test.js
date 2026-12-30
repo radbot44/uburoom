@@ -1112,7 +1112,17 @@ test('ASS packet pass waits for ordered video and every complete layer, in eithe
         assert.equal(packetComplete(frame(0, 30000)), false);
         assert.equal(packetComplete(frame(0, 59920, 60040)), false, 'a reordered picture alone cannot stop the read');
         assert.equal(packetComplete(frame(0, 60000)), textFirst);
-        if (!textFirst) assert.equal(outputComplete(first.subarray(-4)), true);
+        if (!textFirst) {
+          let stopped = false;
+          const ahead = Buffer.concat(Array(64).fill(frame(0, 61000)));
+          assert.equal(
+            packetComplete(ahead, () => (stopped = true)),
+            false,
+            'the ASS pipe has not drained yet',
+          );
+          assert.equal(stopped, true, 'the metadata read still stops at its limit');
+          assert.equal(outputComplete(first.subarray(-4)), true, 'the final buffered layer verifies the window');
+        }
         return first;
       },
     };

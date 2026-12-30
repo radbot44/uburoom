@@ -295,7 +295,7 @@ async function assPass(av1, url, index, first, start, end, from, signal, invento
       // running until another event hours away. Allow for reordered
       // pictures and for the other pipe to catch up.
       if (us >= end || crossed) pastEnd++;
-      if (pastEnd > 64 && (!crossed || !seen || balance.size)) throw unsupported;
+      if (pastEnd > 64 && (!crossed || !seen)) throw unsupported;
     }
   });
   const done = () => seen && crossed && !balance.size;
@@ -345,11 +345,15 @@ async function assPass(av1, url, index, first, start, end, from, signal, invento
           events(chunk);
           return done();
         },
-        packetComplete(chunk) {
+        packetComplete(chunk, stopAndDrain) {
           metadataSize += chunk.length;
           if (metadataSize > 16 * 1024 * 1024)
             throw new PlaybackError('Subtitle packet metadata exceeded the supported limit.');
           packets(chunk);
+          // framecrc can arrive an entire pipe buffer ahead of ASS text.
+          // Bound the scan as before, then drain already-written dialogue.
+          // Missing layers still require the independent inspection.
+          if (pastEnd > 64 && balance.size) stopAndDrain();
           return done();
         },
       },

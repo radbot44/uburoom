@@ -210,12 +210,15 @@ async function run(
         stop,
       );
       signal?.addEventListener('abort', cancel, { once: true });
+      // A packet consumer can stop the process at its read limit while
+      // still accepting bytes already written to the other pipe.
+      const stopAndDrain = () => child.kill('SIGKILL');
       const checkOutput = (check, bytes) => {
         if (failure || complete) return;
         try {
-          if (check?.(bytes)) {
+          if (check?.(bytes, stopAndDrain)) {
             complete = true;
-            child.kill('SIGKILL');
+            stopAndDrain();
           }
         } catch (error) {
           stop(error);
