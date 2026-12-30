@@ -735,10 +735,9 @@ class LocalMedia {
   }
   /** Stop scanning and making pictures; resolves once background work has ended and holds no file. */
   async close() {
-    this.index.close();
     this.closed = true;
     clearTimeout(this.startup);
-    await Promise.allSettled([this.art?.close(), this.warming]);
+    await Promise.allSettled([this.index.close(), this.art?.close(), this.warming]);
   }
 }
 

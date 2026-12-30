@@ -86,6 +86,80 @@ test('a folder that cannot be read leaves the library its other folders', async 
   );
 });
 
+test('a scan publishes all libraries together and keeps an upload arriving during the scan', async t => {
+  const films = folder(t, ['One.mkv', 'Three.mkv']);
+  const absent = path.join(films, 'missing');
+  let duringScan;
+  const index = new LocalIndex(
+    [
+      { id: 'film', name: 'Film', paths: [films] },
+      { id: 'other', name: 'Other', paths: [absent] },
+    ],
+    { logger: { warn: () => duringScan?.() } },
+  );
+  t.after(() => index.close());
+  await index.refresh();
+  const old = index.get(token('film', 'One.mkv'));
+  await index.probe(old, fs.statSync(old.path), async () => ({ duration: 30 }));
+  fs.writeFileSync(old.path, 'replaced');
+  fs.unlinkSync(path.join(films, 'Three.mkv'));
+  const upload = {
+    ...old,
+    token: token('film', 'Two.mkv'),
+    title: 'Two',
+    sortTitle: 'Two',
+    relative: 'Two.mkv',
+    path: path.join(films, 'Two.mkv'),
+  };
+  // The missing second root reports a warning after the first library has crossed the worker boundary.
+  duringScan = () => {
+    assert.equal(index.get(old.token), old);
+    assert.deepEqual(
+      index.list('film').map(entry => entry.title),
+      ['One', 'Three'],
+    );
+    fs.writeFileSync(upload.path, 'new');
+    index.insertEntry(upload, { duration: 42 }, fs.statSync(upload.path));
+  };
+  await index.refresh(true);
+  assert.deepEqual(
+    index.list('film').map(entry => entry.title),
+    ['One', 'Two'],
+  );
+  assert.equal(index.get(upload.token), upload);
+  assert.equal(index.known(upload).duration, 42);
+  assert.equal(index.known(index.get(old.token)), undefined);
+  assert.equal(index.libraryBytes('film'), 11);
+  fs.unlinkSync(upload.path);
+  duringScan = () => {
+    void index.close();
+  };
+  await assert.rejects(index.refresh(true), { name: 'AbortError' });
+  assert.equal(index.get(upload.token), upload, 'discard the partial scan on shutdown');
+});
+
+test('folder rescans share one task across readers and ignore nested directory links', async t => {
+  const films = folder(t, ['Ten.mkv']);
+  const elsewhere = folder(t, ['Unlisted.mkv']);
+  fs.symlinkSync(elsewhere, path.join(films, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const index = new LocalIndex([{ id: 'film', name: 'Film', paths: [films] }]);
+  t.after(() => index.close());
+  let publications = 0;
+  index.onScanned = () => publications++;
+  const { runOperation } = require('../server/operation');
+  const controller = new AbortController();
+  const first = runOperation(controller.signal, () => index.refresh());
+  const second = index.refresh();
+  controller.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  await second;
+  assert.equal(publications, 1);
+  assert.deepEqual(
+    index.list('film').map(entry => entry.title),
+    ['Ten'],
+  );
+});
+
 function fileProxy() {
   const { stream } = mediaStream({
     watch: { pipeline: { hlsPool: { response() {} } } },
