@@ -35,10 +35,14 @@ const { createHash } = require('node:crypto');
  * @property {(id: string) => Promise<CatalogItem>} playableItem
  *   The movie or episode a selector names, refusing anything else. A missing file fails
  *   with `code: 'MEDIA_UNAVAILABLE'`.
- * @property {(ids: string[]) => Promise<Map<string, boolean>>} availability
+ * @property {(ids: string[], options?: {preparation?: object}) => Promise<Map<string, boolean>>} availability
  *   Whether each item's file can be read now. An item the provider cannot answer for is left out.
- * @property {(scope: {type: string, id: string, includeSpecials?: boolean}) => Promise<CatalogItem[]>} queueItems
+ *   The optional preparation identity also reaches prepare in choices. Only matching fresh
+ *   facts may cross this boundary. Each viewer still requires independent authorization.
+ * @property {(scope: {type: string, id: string, includeSpecials?: boolean, exclude?: (mediaId: string) => boolean}) => Promise<CatalogItem[]>} queueItems
  *   Every playable item of a show, season, library or collection, in playing order.
+ *   Providers may skip confirmed exclusions before costly inspection. The queue
+ *   rechecks exclusions when committing the change.
  * @property {(id: string, kind?: 'poster'|'landscape'|'backdrop'|'logo', type?: string) => Promise<{type: string, bytes: Buffer}>} artwork
  *   An item's picture, already bounded in size. A backdrop is the wide background art behind a details page; a logo is the transparent title image a movie or show may have.
  * @property {(id: string) => Promise<boolean>} allows - Whether this scope may watch an item.

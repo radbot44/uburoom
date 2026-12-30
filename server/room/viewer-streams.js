@@ -301,7 +301,7 @@ module.exports = {
       });
     });
   },
-  async prepareViewer(room, actor, viewerId) {
+  async prepareViewer(room, actor, viewerId, preparation = {}) {
     const viewer = room.viewers.get(viewerId),
       version = room.mediaVersion;
     if (!viewer || viewer.userId !== actor.userId || viewer.access?.ok === false) return;
@@ -326,7 +326,7 @@ module.exports = {
     if (needsProvider && provider?.availability) {
       let available;
       try {
-        available = (await provider.availability([source.id])).get(source.id);
+        available = (await provider.availability([source.id], { preparation })).get(source.id);
         this.providerResponded(source.roomServerId);
       } catch (error) {
         if (!this.providerFailed(error, source.roomServerId)) throw error;
@@ -386,6 +386,7 @@ module.exports = {
         try {
           preparedLocal = await provider.prepare(room.media.id, 'direct', false, room.media, undefined, {
             ...viewer.trackChoice,
+            preparation,
             browserSubtitles: viewer.browserSubtitles,
             sourceOnly: true,
           });
@@ -484,7 +485,13 @@ module.exports = {
                 false,
                 source,
                 undefined,
-                { ...viewer.trackChoice, browserSubtitles: viewer.browserSubtitles, sourceOnly: true, authorized },
+                {
+                  ...viewer.trackChoice,
+                  browserSubtitles: viewer.browserSubtitles,
+                  sourceOnly: true,
+                  authorized,
+                  preparation,
+                },
               );
               if (media.selection?.subtitle?.delivery === 'burn') {
                 await this.providers.stop(media);
@@ -497,6 +504,7 @@ module.exports = {
                   viewer.compatible,
                   viewer.fallback,
                   authorized,
+                  { preparation },
                 );
               }
               media.bootstrapFallback = true;
@@ -528,6 +536,7 @@ module.exports = {
                   viewer.compatible,
                   viewer.fallback,
                   authorized,
+                  { preparation },
                 ),
           { retainUnavailable: true },
         );
@@ -689,7 +698,12 @@ module.exports = {
   prepareStreams(room) {
     if (this.rooms.get(room.roomId) !== room) return;
     const adoptable = room.adoptable;
-    const works = [...room.viewers].map(([viewerId, viewer]) => this.prepareStream(room, viewer.actor, viewerId));
+    // A new identity for this post-commit check only. The provider can reuse
+    // fresh file facts within it, never a grant, track choice or decoder.
+    const preparation = {};
+    const works = [...room.viewers].map(([viewerId, viewer]) =>
+      this.prepareStream(room, viewer.actor, viewerId, preparation),
+    );
     if (adoptable) {
       const pending = [
         ...works,
@@ -707,14 +721,15 @@ module.exports = {
    * which the viewer's published state waits for; nothing else does.
    * @returns {Promise<void>}
    */
-  prepareStream(room, actor, viewerId) {
+  prepareStream(room, actor, viewerId, preparation = {}) {
     const viewer = room.viewers.get(viewerId);
     if (!viewer || this.shuttingDown || room.closed) return Promise.resolve();
     clearTimeout(viewer.streamRetry);
+    const version = room.mediaVersion;
     const work = this.checkAccess(room, viewer)
       .then(ok => {
         if (!ok || room.viewers.get(viewerId) !== viewer) return;
-        return this.prepareViewer(room, actor, viewerId);
+        return this.prepareViewer(room, actor, viewerId, version === room.mediaVersion ? preparation : undefined);
       })
       .then(
         () => {

@@ -25,6 +25,7 @@ class PlexCatalog {
     this.plex = plex;
     this.cacheBudget = cacheBudget;
     this.fileCache = new Map();
+    this.preparations = new WeakMap();
     this.catalogCache = new Map();
     this.artSources = new Map();
     this.imageCache = new Map();
@@ -55,7 +56,7 @@ class PlexCatalog {
   catalog(resource) {
     return this.plex.cached(this.catalogCache, resource, 96, () => this.plex.json(resource));
   }
-  async availability(ids, budget, fresh = false) {
+  async availability(ids, { budget, fresh = false, preparation } = {}) {
     const rawIds = ids.filter(id => id !== 'demo').map(id => this.plex.id(id));
     const baseToRaw = new Map();
     for (const raw of rawIds) {
@@ -82,7 +83,16 @@ class PlexCatalog {
           return new Map((data.Metadata || []).map(item => [String(item.ratingKey), item]));
         });
         for (const id of missing) {
-          /** @type {{until:number,value?:Promise<boolean>,available?:boolean}} */
+          // Only a new single-item request made by this preparation can
+          // supply playback. Never promote a cached browse or queue result.
+          const hint =
+            preparation && rawIds.length === 1
+              ? {
+                  id: rawIds[0],
+                  generation: this.plex.access.accessGeneration,
+                  libraries: this.plex.shared.libraries,
+                }
+              : undefined;
           const record = { until: Infinity, task };
           record.value = task.promise
             .then(rows => {
@@ -93,6 +103,9 @@ class PlexCatalog {
                   .map(media => String(media.id)),
               );
               record.until = Date.now() + 15000;
+              if (hint && record.available && rows.size === 1) {
+                this.preparations.set(preparation, { ...hint, record, item: rows.get(id), until: Date.now() + 1000 });
+              }
               return record.available;
             })
             .catch(error => {
@@ -145,8 +158,7 @@ class PlexCatalog {
     const playable = items.filter(item => ['movie', 'episode'].includes(item.type));
     const statuses = await this.plex.availability(
       playable.map(item => item.id),
-      budget,
-      fresh,
+      { budget, fresh },
     );
     return items.map(item => (statuses.has(item.id) ? { ...item, available: statuses.get(item.id) } : item));
   }

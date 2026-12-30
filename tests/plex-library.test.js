@@ -637,6 +637,61 @@ test('room watch party history takes priority over personal Plex progress in lib
   }
 });
 
+test('only fresh matching Plex preparation facts can supply personal track catalogs', async t => {
+  const part = {
+    id: '7',
+    key: '/library/parts/7/file.mp4',
+    size: 120000,
+    Stream: [
+      { id: 1, streamType: 1, codec: 'h264', index: 0 },
+      { id: 2, streamType: 2, codec: 'aac', index: 1 },
+      { id: 3, streamType: 2, codec: 'aac', index: 2 },
+    ],
+  };
+  const item = movie(1, { updatedAt: 100, librarySectionID: '4', Media: [{ id: 23, Part: [part] }] });
+  let requests = 0;
+  const plex = fixture(() => {
+    requests++;
+    return json({ Metadata: [item] });
+  });
+  t.after(() => plex.close());
+  const id = '1:23';
+  const { media: source } = await plex.source(id);
+  const preparation = {};
+  const status = await plex.availability([id], { preparation });
+  assert.equal(status.get(id), true);
+  const [a, b] = await Promise.all([
+    plex.source(id, source, { preparation }),
+    plex.source(id, source, { preparation }),
+  ]);
+  assert.equal(requests, 2);
+  assert.notEqual(a.media.source, b.media.source);
+  assert.notEqual(a.media.subtitleAbort, b.media.subtitleAbort);
+  assert.deepEqual(a.media.sourceSelection, b.media.sourceSelection);
+  const later = {};
+  await plex.availability([id], { preparation: later });
+  await plex.source(id, source, { preparation: later });
+  assert.equal(requests, 3, 'a warm catalog result cannot supply a new preparation');
+  await plex.source('1', source, { preparation });
+  assert.equal(requests, 4, 'a different selector requires its own read');
+  await plex.scope('other-token', 'other-user').source(id, source, { preparation });
+  assert.equal(requests, 5, 'another principal never receives these facts');
+  plex.invalidateAccess();
+  await plex.source(id, source, { preparation });
+  assert.equal(requests, 6);
+  item.updatedAt++;
+  const changed = {};
+  await plex.availability([id], { preparation: changed, fresh: true });
+  await plex.source(id, source, { preparation: changed });
+  assert.equal(requests, 8, 'the post-commit answer has a different revision');
+  item.updatedAt--;
+  const hidden = {};
+  await plex.availability([id], { preparation: hidden, fresh: true });
+  plex.shared.libraries = new Set(['5']);
+  await assert.rejects(plex.source(id, source, { preparation: hidden }), { libraryOff: true });
+  assert.equal(requests, 10);
+});
+
 test('file checks mark missing library entries and reject playback before subtitles or queue expansion', async t => {
   const rows = [movie(1), movie(2)],
     checked = rows.map((item, index) => ({

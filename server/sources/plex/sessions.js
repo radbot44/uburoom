@@ -69,12 +69,59 @@ class PlexSessions {
   prepare(id, quality, compatible = false, source, fallback, choices = {}) {
     return prepareStream(this.plex, id, quality, compatible, source, fallback, choices);
   }
+  // Use a post-commit answer only when it proves the same file revision.
+  // Each viewer still selects tracks and acquires delivery independently.
+  preparationItem(preparation, id, source) {
+    if (!preparation) return;
+    const { plex } = this;
+    const hint = plex.catalogs.preparations.get(preparation);
+    if (
+      !hint ||
+      hint.id !== id ||
+      hint.until <= Date.now() ||
+      hint.generation !== plex.access.accessGeneration ||
+      hint.libraries !== plex.shared.libraries ||
+      source?.provider !== plex ||
+      source.id !== id ||
+      source.principal !== plex.principal ||
+      !source.originalVersion ||
+      !source.sourceSelection
+    )
+      return;
+    const { item } = hint;
+    if (
+      plex.catalogs.fileCache.get(String(item.ratingKey)) !== hint.record ||
+      (hint.libraries && !hint.libraries.has(String(item.librarySectionID))) ||
+      !item.updatedAt ||
+      item.type !== source.type
+    )
+      return;
+    const selected = Sources.inventory(item).find(
+      ({ identity }) =>
+        identity.mediaId === source.sourceSelection.mediaId &&
+        identity.partId === source.partId &&
+        identity.partKey === source.sourceSelection.partKey &&
+        identity.edition === source.sourceSelection.edition &&
+        identity.duration === source.sourceSelection.duration,
+    );
+    if (
+      !selected?.eligible ||
+      !selected.identity.mediaId ||
+      !selected.part.size ||
+      !selected.part.Stream?.length ||
+      originalVersion(plex.base.origin, item, selected.media, selected.part) !== source.originalVersion
+    )
+      return;
+    return structuredClone(item);
+  }
   // What this item is and where its bytes are, as this scope may see it. How it is
   // delivered is decided by server/media-delivery.js.
   async source(id, source, choices = {}) {
     const sameSource = source && (source.principal || 'discord-shared') === this.plex.principal;
     const { ratingKey, mediaId: targetMediaId } = plexIdentity(this.plex.id(id));
-    const item = (await this.plex.json(`/library/metadata/${ratingKey}?checkFiles=1`)).Metadata?.[0];
+    const item =
+      this.preparationItem(choices.preparation, id, source) ??
+      (await this.plex.json(`/library/metadata/${ratingKey}?checkFiles=1`)).Metadata?.[0];
     if (!item || !['movie', 'episode'].includes(item.type)) throw new Error('Select a movie or episode');
     const pinned = targetMediaId ? { mediaId: targetMediaId } : source?.sourceSelection;
     const selected = Sources.select(item, pinned),
