@@ -144,7 +144,13 @@ function paintLobby(page, initial) {
  * The sign-in screen as web/watch/session.js will draw it, so signed-out visits never flash the
  * empty stage and panels before the script runs.
  */
-function paintSignIn(page, initial) {
+function paintSignIn(page, initial, returnTo) {
+  if (returnTo) {
+    const query = '?return=' + encodeURIComponent(returnTo);
+    page
+      .set('class', 'provider-button discord-button', { href: '/auth/discord' + query })
+      .set('id', 'plex-login', { href: '/auth/plex' + query });
+  }
   page
     .set('id', 'watch-body', { class: 'outside-room idle-player' })
     .set('id', 'auth-loading', { hidden: true })
@@ -223,7 +229,7 @@ function paintSignIn(page, initial) {
 
 // Personalized HTML is sent with no-store. JSON remains inert, and every value
 // used in the initial visible room rows is escaped independently of that JSON.
-function watchPage(source, initial, scrollbarStyleNonce) {
+function watchPage(source, initial, scrollbarStyleNonce, returnTo) {
   const page = template(source).replace('id', 'icon-sprite', spriteMarkup());
   // The nonce is a server-generated base64 token (no user input).
   if (scrollbarStyleNonce) page.set('src', '/watch.js', { 'data-os-style-nonce': scrollbarStyleNonce });
@@ -366,7 +372,7 @@ function watchPage(source, initial, scrollbarStyleNonce) {
     ((initial.config?.access && initial.admission && !initial.admission.admitted) ||
       (!initial.config?.access && initial.me?.status === 401))
   ) {
-    paintSignIn(page, initial);
+    paintSignIn(page, initial, returnTo);
   }
   const data = JSON.stringify(initial).replace(
     /[<>&\u2028\u2029]/g,

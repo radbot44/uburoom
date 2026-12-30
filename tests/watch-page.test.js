@@ -179,6 +179,46 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   );
 });
 
+test('signed-out provider links keep the requested room through sign-in before page scripts run', async t => {
+  const { fixture } = require('./helpers/account-app');
+  const { accessPolicy } = require('./helpers/access');
+  const { browser, config } = await fixture(t, undefined, { accessPolicy: accessPolicy({ sourceMembers: ['plex'] }) });
+  const guest = browser();
+  const links = async route => {
+    const { body, status } = await guest.request(route);
+    assert.equal(status, 200);
+    const discord = / href="([^"]+)"/.exec(tag(body, 'provider-button discord-button', 'class'))[1];
+    return [discord, attr(body, 'plex-login', 'href')].map(href => new URL(href, config.publicUrl));
+  };
+  // No room lookup or proof that the requested address exists is needed to return to it.
+  const room = '/room/movie-night';
+  for (const [route, expected] of [
+    [room, room],
+    ['/?room=movie-night', room],
+    [room + '?return=%2Fjoin%2Forange-yellow', '/join/orange-yellow'],
+    [room + '?return=https://example.invalid/', room],
+    ['/?return=%2F%2Fexample.invalid&room=%22%20onload%3D%22x', null],
+    ['/join/orange-yellow', null],
+    [room + '?frame_id=1', null],
+    ['/offline', null],
+  ]) {
+    for (const link of await links(route)) assert.equal(link.searchParams.get('return'), expected, route);
+  }
+  const [discord, plex] = await links(room);
+  const start = await guest.request(discord.pathname + discord.search);
+  const state = new URL(start.headers.location, config.publicUrl).searchParams.get('state');
+  const signedIn = await guest.request('/auth/callback?' + new URLSearchParams({ state, code: 'guest' }));
+  assert.equal(signedIn.status, 302);
+  assert.equal(signedIn.headers.location, room);
+  const viewer = browser();
+  const pin = await viewer.request(plex.pathname + plex.search);
+  const attempt = new URL(pin.headers.location, config.publicUrl).searchParams.get('state');
+  const selected = await viewer.request('/auth/plex/demo?' + new URLSearchParams({ state: attempt, persona: 'alice' }));
+  const verified = await viewer.request(selected.headers.location);
+  assert.equal(verified.status, 302);
+  assert.equal(verified.headers.location, room);
+});
+
 test('the lobby paints its watch nights escaped, without times only the viewer’s zone can give', () => {
   const start = new Date(Date.now() + 3600000).toISOString();
   const html = watchPage(template, {

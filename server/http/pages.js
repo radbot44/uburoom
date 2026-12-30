@@ -4,6 +4,7 @@ const { randomBytes } = require('node:crypto');
 const { watchPage } = require('../watch-page');
 const { WEB } = require('./static');
 const { SHELL } = require('./app-shell');
+const { safeReturn } = require('./auth');
 
 const ROOM_PAGE = /^\/room\/([a-z0-9-]+)$/i;
 const JOIN_PAGE = /^\/join\/[^/]{1,60}$/;
@@ -136,7 +137,12 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
           const current = await user(req);
           if (current) renewCookie(req, res, current);
         }
-        const html = watchPage(template, initial, ctx.nonce);
+        // A provider link can be followed before session.js runs. Return only to a
+        // validated address supplied by this browser, without looking up the room.
+        const query = ctx.url.searchParams;
+        const room = ROOM_PAGE.exec(route)?.[1] || query.get('room');
+        const returnTo = safeReturn(query.get('return')) || (room && safeReturn('/room/' + room));
+        const html = watchPage(template, initial, ctx.nonce, returnTo);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);
       },
