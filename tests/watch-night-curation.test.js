@@ -63,7 +63,7 @@ async function fixture(t, roomLimits) {
   return { clock, registry, hub, plex, watch, room, roomId, host, viewer, dispatch, view, setRoomMystery };
 }
 
-test('independent room and viewer projections preserve Mystery and recheck the operator on each view', async t => {
+test('independent room and viewer projections preserve Mystery and recheck the administrator on each view', async t => {
   const f = await fixture(t);
   const { splitView } = require('../shared/wire-protocol.mjs');
   const { viewer, registry, hub, watch, room } = f;
@@ -94,6 +94,22 @@ async function startPlayback(f) {
     await f.watch.ready(room, tab.actor, viewerId, room.mediaVersion, true, room.readinessVersion);
   return room;
 }
+
+test('a viewer-only delivery failure cannot reveal the Mystery title before it starts', async t => {
+  const f = await fixture(t);
+  await f.setRoomMystery(true);
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  const id = f.viewer.watchViewerId;
+  const tab = f.room.viewers.get(id);
+  await tab.streamWork;
+  const message = 'Movie 101 is unavailable.';
+  tab.media = { ...tab.media, playbackError: message };
+  assert.equal(f.view(f.viewer).mediaError, 'This video is unavailable.');
+  const personal = () => f.watch.view(f.room, f.viewer, id, f.clock.now(), { room: false, viewer: true });
+  assert.equal(personal().mediaError, 'This video is unavailable.');
+  await f.setRoomMystery(false);
+  assert.equal(personal().mediaError, message);
+});
 
 test('a matching suggestion survives a hidden selection and leaves only at the accepted start', async t => {
   const f = await fixture(t);

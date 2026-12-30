@@ -620,7 +620,11 @@ module.exports = {
       hdrLabel: viewer.media?.hdrLabel || 'SDR',
       doviProfile: viewer.media?.doviProfile ?? null,
       bitDepth: viewer.media?.bitDepth || 8,
-      mediaError: viewer.media?.playbackError,
+      // A provider failure can include the original item title.
+      mediaError:
+        viewer.media?.playbackError && hidden && this.roomState.mystery.currentHidden(room)
+          ? 'This video is unavailable.'
+          : viewer.media?.playbackError,
       unavailableMedia: hidden ? this.roomState.mystery.unavailable(room, unavailable) : unavailable,
       qualityNotice: viewer.media?.qualityNotice,
       preferredQuality: viewer.preferredQuality,
