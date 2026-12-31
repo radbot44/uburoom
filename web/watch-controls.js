@@ -105,21 +105,11 @@ function button(doc, { label, icon, iconOnly = false, responsive, action, disabl
   if (action) control.addEventListener('click', action);
   return control;
 }
-// A label with a small switch (or an Allowed/Denied thumb) on a button-grey surface. `accent: 'secondary'`
-// colours the switch with the secondary accent; `reason` replaces the tooltip while disabled.
+// A label with a small switch (or an Allowed/Denied thumb) on a button-grey surface; `reason`
+// replaces the tooltip while disabled.
 function switchPill(
   doc,
-  {
-    label,
-    checked = false,
-    editable = true,
-    disabled = false,
-    reason = '',
-    onChange,
-    action,
-    variant = 'switch',
-    accent = 'primary',
-  },
+  { label, checked = false, editable = true, disabled = false, reason = '', onChange, action, variant = 'switch' },
 ) {
   const element = doc.createElement('div');
   element.className = 'watch-switch-pill';
@@ -138,9 +128,7 @@ function switchPill(
   state.className = 'watch-switch-pill-state';
   const input = doc.createElement('input');
   input.type = 'checkbox';
-  input.className = permission
-    ? 'watch-permission-input'
-    : 'watch-switch watch-switch-small' + (accent === 'secondary' ? ' watch-switch-secondary' : '');
+  input.className = permission ? 'watch-permission-input' : 'watch-switch watch-switch-small';
   if (!permission) input.setAttribute('role', 'switch');
   const indicator = permission ? doc.createElement('span') : undefined;
   if (indicator) {

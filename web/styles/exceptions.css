@@ -72,11 +72,6 @@
   .ending-actions button[hidden] {
     display: none;
   }
-  .ending-secondary-primary {
-    background: var(--secondary);
-    color: var(--on-primary);
-    border: 0;
-  }
   .ending-status:empty,
   .ending-status[hidden] {
     display: none;
@@ -192,7 +187,7 @@
     fill: none;
   }
   .empty-symbol .empty-oomark line {
-    stroke: var(--secondary);
+    stroke: var(--pink);
     stroke-linecap: butt;
     fill: none;
   }
@@ -319,10 +314,6 @@
   }
   .queue-next {
     color: var(--accent-text);
-  }
-  .queue-entry-auto .queue-rank-auto,
-  .queue-entry-auto .queue-entry-caption {
-    color: var(--secondary-text);
   }
   @media (forced-colors: active) {
     body {

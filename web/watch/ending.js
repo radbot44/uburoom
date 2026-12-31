@@ -82,7 +82,7 @@ export function mount(host, deps) {
 
     const startNowBtn = document.createElement('button');
     startNowBtn.id = 'ending-start-now';
-    startNowBtn.className = 'primary ending-secondary-primary';
+    startNowBtn.className = 'primary';
     startNowBtn.type = 'button';
     startNowBtn.append(uburoomIcons.icon(document, 'play'), document.createTextNode('Start now'));
 
@@ -253,11 +253,9 @@ export function mount(host, deps) {
       }
     }
 
-    const isSecondary = ending.next?.source === 'offer';
     const playBtn = $('ending-play');
     if (playBtn) {
       playBtn.hidden = ending.state === 'finished' && !canRestart(ending);
-      playBtn.classList.toggle('is-secondary', isSecondary);
       const hasCaps = !!next.capabilities;
       const canPlay =
         !hasCaps ||
@@ -309,7 +307,6 @@ export function mount(host, deps) {
 
     const kicker = $('ending-kicker');
     if (kicker) {
-      kicker.classList.toggle('is-secondary', isSecondary);
       if (ending.state === 'upNext') {
         kicker.textContent = 'Up next';
       } else if (ending.state === 'offer') {

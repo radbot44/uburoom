@@ -488,11 +488,14 @@
     margin: 0;
   }
   .watch-panel-symbol {
-    color: var(--secondary-text);
+    color: var(--muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: none;
+  }
+  :is(.lobby-events, .night-planner, .lounge) .watch-panel-symbol {
+    color: var(--night-text);
   }
   .watch-panel-symbol svg {
     width: var(--watch-icon-size);

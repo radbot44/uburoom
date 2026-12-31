@@ -36,7 +36,7 @@
     display: none;
   }
   .queue-night {
-    --night-border: color-mix(in srgb, var(--secondary) 45%, var(--border));
+    --night-border: color-mix(in srgb, var(--night) 45%, var(--border));
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
@@ -44,7 +44,7 @@
     padding: var(--space-10) var(--space-12) var(--space-12);
     border: 1px solid var(--night-border);
     border-radius: var(--radius-16);
-    background: color-mix(in srgb, var(--secondary) 6%, var(--card));
+    background: color-mix(in srgb, var(--night) 6%, var(--card));
   }
   .queue-night > * {
     grid-column: 1 / -1;
@@ -84,7 +84,7 @@
     overflow-wrap: anywhere;
   }
   .queue-night-when {
-    color: var(--secondary-text);
+    color: var(--night-text);
     font-size: var(--font-size-14);
     font-weight: 700;
     line-height: 1.3;
@@ -140,7 +140,7 @@
     box-sizing: border-box;
     padding: var(--space-8) var(--space-10);
     border-radius: var(--radius-10);
-    background: color-mix(in srgb, var(--secondary) 14%, var(--card));
+    background: color-mix(in srgb, var(--night) 14%, var(--card));
   }
   .queue-night-item .lobby-art {
     width: 36px;
@@ -202,7 +202,7 @@
     min-height: 64px;
     box-sizing: border-box;
     padding: var(--space-10) var(--space-12);
-    border: 1px dashed color-mix(in srgb, var(--secondary) 55%, var(--border));
+    border: 1px dashed color-mix(in srgb, var(--muted) 55%, var(--border));
     border-radius: var(--radius-10);
   }
   #queue-body > .queue-mystery {
@@ -212,7 +212,14 @@
     flex: none;
     width: 22px;
     height: 22px;
-    color: var(--secondary-text);
+    color: var(--muted);
+  }
+  /* One that belongs to a watch night, waiting or on. */
+  :is(.queue-night .queue-mystery, .queue-mystery.night-accent) {
+    border-color: color-mix(in srgb, var(--night) 55%, var(--border));
+  }
+  :is(.queue-night .queue-mystery, .queue-mystery.night-accent) > svg {
+    color: var(--night-text);
   }
   .queue-mystery-copy {
     display: grid;

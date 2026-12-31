@@ -34,13 +34,14 @@
     --text: #f8f7f4;
     --muted: #aab0bc;
     --orange: #ff9954;
+    /* The logo and watch nights, nothing else. */
     --pink: #ff7197;
     --primary: var(--orange);
-    --secondary: var(--pink);
+    --night: var(--pink);
     --on-primary: #101217;
     --accent-text: var(--primary);
-    --secondary-text: var(--secondary);
-    --error: #ff9ca1;
+    --night-text: var(--night);
+    --error: #ff7a6b;
     --danger: #b6263c;
     --success: #44c78a;
     --good: #a5c96b;
@@ -187,7 +188,7 @@
     --good: #6c8c30;
     --warning: #a96d12;
     --accent-text: color-mix(in srgb, var(--primary) 30%, var(--text));
-    --secondary-text: #b5254f;
+    --night-text: #b5254f;
     --error: #a52439;
   }
 }

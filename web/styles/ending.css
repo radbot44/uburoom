@@ -142,9 +142,6 @@
     stroke-dashoffset: 0;
     transition: stroke-dashoffset 0.1s linear;
   }
-  .ending-center-play.is-secondary .ending-ring-progress {
-    stroke: var(--secondary);
-  }
   .ending-body {
     position: relative;
     z-index: var(--z-local-2);
@@ -163,9 +160,6 @@
     letter-spacing: 0.05em;
     color: var(--accent-text);
     margin-bottom: var(--space-2);
-  }
-  .ending-kicker.is-secondary {
-    color: var(--secondary);
   }
   .ending-title {
     font-size: var(--font-size-20);
@@ -218,12 +212,6 @@
   .ending-actions button svg {
     width: 18px;
     height: 18px;
-  }
-  .ending-secondary-primary {
-    font-weight: 600;
-  }
-  .ending-secondary-primary:hover {
-    filter: brightness(1.1);
   }
   .ending-status {
     position: relative;

@@ -114,15 +114,14 @@ import * as uburoomToasts from '/watch-toasts.js';
 
   // Switches.
   const switches = section('Switches', 'input.watch-switch in .watch-switch-label, and uburoomControls.switchPill().');
-  for (const [label, checked, disabled, secondary] of [
-    ['Switch · off', false, false, false],
-    ['Switch · on', true, false, false],
-    ['Switch · on (secondary)', true, false, true],
-    ['Switch · disabled off', false, true, false],
-    ['Switch · disabled on', true, true, false],
+  for (const [label, checked, disabled] of [
+    ['Switch · off', false, false],
+    ['Switch · on', true, false],
+    ['Switch · disabled off', false, true],
+    ['Switch · disabled on', true, true],
   ]) {
     const input = element('input', {
-      className: 'watch-switch' + (secondary ? ' watch-switch-secondary' : ''),
+      className: 'watch-switch',
       attrs: { type: 'checkbox', role: 'switch' },
     });
     input.checked = checked;
@@ -132,7 +131,6 @@ import * as uburoomToasts from '/watch-toasts.js';
   for (const [label, options] of [
     ['Switch pill · off', { label: 'Auto-play', checked: false }],
     ['Switch pill · on', { label: 'Auto-play', checked: true }],
-    ['Switch pill · on (secondary)', { label: 'Highlight', checked: true, accent: 'secondary' }],
     ['Switch pill · read-only', { label: 'Auto-play', checked: true, editable: false }],
     [
       'Switch pill · disabled',
@@ -143,7 +141,6 @@ import * as uburoomToasts from '/watch-toasts.js';
       {
         label: 'Highlight',
         checked: true,
-        accent: 'secondary',
         action: { label: 'Highlight settings', icon: 'settings', onClick: () => {} },
       },
     ],

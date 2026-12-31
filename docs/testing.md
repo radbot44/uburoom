@@ -14,6 +14,8 @@ The full suite passed 1,143 tests with no skips. ESLint, Prettier, `npm run type
 
 **Late nights and starting from the lobby, on the uncommitted tree based on `d0395a8`.** Unit tests cover nights running until 4 AM from both sides of midnight. In Chrome at 12:13 AM, 12:15 and 12:30 AM read Tonight in the planner, another night's 12:15 AM read "Early Friday", and Edit moved the date when a time crossed midnight. Now from the lobby, with a video loaded in the Main room, asked first; calling it off saved nothing and left the planner open. The full suite passed 1,145 tests with no skips.
 
+**Pink only for watch nights and the logo, on the uncommitted tree based on `d176e71`.** A scan of computed colors in Chrome, dark and light, covered the room, account, room settings, server settings, library, planner, lobby and phone lobby. It found pink only on watch-night controls and the mark. Lint, type checks and 1,145 unit tests passed. Browser smokes and Firefox were not run.
+
 ### Watch nights in the queue and the short schedule form, December 30, 2026
 
 **B, isolated Windows fixtures.** On the uncommitted tree based on `7d259b8`, tests covered a night's own lineup below the queue, Auto-play stopping before it, host-only edits, starting when the current video ends with a later end time, starting right away with the current video put back at its position, a Mystery title revealed by that start, and a missed night kept, re-timed and released. A populated schema 22 database migrated through 25: a separate room's waiting queue moved to its next night and the default room's queue stayed.

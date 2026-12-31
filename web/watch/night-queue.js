@@ -490,6 +490,8 @@ export function mount(deps) {
     host.hidden = !rows.length;
     for (const night of rows) if (night.open && night.count) void read(state, night);
     remaining.patch(state?.mystery?.count || 0, state?.mystery?.runtime);
+    // A room can be a mystery without a night.
+    remaining.card.classList.toggle('night-accent', !!state?.night?.mystery);
     clearTimeout(timer);
     if (nights.length)
       timer = setTimeout(

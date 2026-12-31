@@ -542,15 +542,6 @@
   :root[data-theme='light'] input.watch-switch:checked::after {
     background: var(--card);
   }
-  input.watch-switch.watch-switch-secondary:checked {
-    background: var(--secondary);
-  }
-  input.watch-switch.watch-switch-secondary:not(.watch-switch-small):checked {
-    background: transparent;
-  }
-  input.watch-switch.watch-switch-secondary:not(.watch-switch-small):checked::before {
-    background: var(--secondary);
-  }
   input.watch-switch:disabled {
     cursor: default;
     opacity: 0.55;

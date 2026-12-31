@@ -175,7 +175,7 @@
     color: var(--primary);
   }
   :is([data-mode='night'], [data-mode='lounge']) .lobby-label {
-    color: var(--secondary);
+    color: var(--night);
   }
   .lobby-feature h1 {
     margin: var(--space-4) 0 var(--space-8);
@@ -245,7 +245,7 @@
     font-weight: 600;
   }
   .lobby-next-soon .lobby-next-lead {
-    color: var(--secondary);
+    color: var(--night);
   }
   .lobby-next button svg {
     display: none;

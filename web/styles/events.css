@@ -12,9 +12,9 @@
     #empty-start,
     .room-lobby:is([data-mode='night'], [data-mode='lounge'])
   ) {
-    --primary: var(--secondary);
-    --primary-hover: color-mix(in srgb, var(--secondary), var(--text) 10%);
-    --accent-text: var(--secondary-text);
+    --primary: var(--night);
+    --primary-hover: color-mix(in srgb, var(--night), var(--text) 10%);
+    --accent-text: var(--night-text);
   }
   /* The planner: stands where Queue was while Media's posters add to the night. Its size never changes. */
   body[data-planning] #queue-panel {
@@ -72,9 +72,9 @@
     height: 36px;
   }
   .night-planner[data-empty='true'] .planner-art .lobby-art {
-    border: 2px dashed color-mix(in srgb, var(--secondary) 55%, var(--border));
+    border: 2px dashed color-mix(in srgb, var(--night) 55%, var(--border));
     background: none;
-    color: var(--secondary);
+    color: var(--night);
   }
   /* The empty slot says what goes in it, so the name beside it is plainly the night's. */
   .planner-art {
@@ -154,7 +154,7 @@
     color: var(--text);
   }
   .planner-secret[aria-pressed='true'] {
-    color: var(--secondary-text);
+    color: var(--night-text);
   }
   .planner-titles {
     align-self: end;
@@ -271,7 +271,7 @@
     background: var(--hover);
   }
   .planner-days > :is([aria-pressed='true'], .is-chosen) {
-    background: var(--secondary);
+    background: var(--night);
     color: var(--on-primary);
   }
   .planner-date > input {
@@ -686,7 +686,7 @@
   }
   .night-date-next,
   .night-date-next span {
-    background: var(--secondary);
+    background: var(--night);
     color: var(--on-primary);
   }
   .night-copy {
@@ -829,10 +829,10 @@
     }
   }
   .nights-open-soon svg {
-    color: var(--secondary);
+    color: var(--night);
   }
   :root:not([data-theme='light']) .nights-open-soon {
-    color: var(--secondary);
+    color: var(--night);
   }
   @media (max-width: 700px) {
     .nights-open {

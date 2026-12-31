@@ -231,19 +231,19 @@
   .library-content .library-tile .library-queue-add[data-night]:not([hidden]) {
     opacity: 1;
     pointer-events: auto;
-    background: var(--secondary);
+    background: var(--night);
     color: var(--on-primary);
   }
   .library-content .library-tile .library-queue-add[data-night]:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--secondary), var(--text) 14%);
+    background: color-mix(in srgb, var(--night), var(--text) 14%);
     color: var(--on-primary);
   }
   .library-detail-actions .library-queue-add[data-night] {
-    background: var(--secondary);
+    background: var(--night);
     color: var(--on-primary);
   }
   .library-tile:has(.library-queue-add[data-night='true']) .library-art {
-    outline: 3px solid var(--secondary);
+    outline: 3px solid var(--night);
     outline-offset: -3px;
   }
   .library-suggest[hidden],

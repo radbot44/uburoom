@@ -50,7 +50,7 @@
   /* The night a room's queue stops at, in place of the mark. */
   .empty-kicker {
     margin: 0 0 var(--space-4);
-    color: var(--secondary);
+    color: var(--night);
     font-size: var(--font-size-14);
     font-weight: 700;
   }
