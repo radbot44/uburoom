@@ -21,6 +21,7 @@ import { createStageCardManager } from './watch-stage-cards.js';
 import { mountActivityHub } from './watch-activity.js';
 import { roomJournal } from './watch/journal.js';
 import { $ } from './watch/page.js';
+import { lobbyPath, roomInPath, roomPath } from '../shared/addresses.mjs';
 import { store } from './watch/store.js';
 import * as preferences from './watch/preferences.js';
 import * as syncWiring from './watch/sync-wiring.js';
@@ -99,8 +100,8 @@ function syncRoomUrl(id, slug) {
     slug ||
     (store.room.state?.id === id ? store.room.state?.slug : undefined) ||
     store.lobby.knownRooms.find(r => r.id === id)?.slug;
-  const target =
-    id && currentSlug ? '/room/' + encodeURIComponent(currentSlug) : id ? '/room/' + encodeURIComponent(id) : '/';
+  const home = store.identity.me?.defaultRoomId;
+  const target = id ? roomPath({ id, slug: currentSlug }, home) : lobbyPath(home);
   if (location.pathname !== target || location.search) {
     history.replaceState(history.state, '', target + location.hash);
   }
@@ -118,7 +119,7 @@ store.identity.directRoomEntry = Boolean(
   (!activity &&
     !store.identity.pageBootstrap?.lobby &&
     (store.identity.pageBootstrap?.targetRoom?.id ||
-      /^\/room\/[a-z0-9-]+$/i.test(location.pathname) ||
+      roomInPath(location.pathname) ||
       new URLSearchParams(location.search).has('room'))) ||
   store.identity.pageBootstrap?.me?.value?.guestRoomId,
 );
@@ -615,7 +616,7 @@ const library = uburoomLibrary.mount($('library-content'), {
     store.identity.pageBootstrap?.library?.status === 200 ? store.identity.pageBootstrap.library.value : undefined,
   initialAccount: store.identity.pageBootstrap?.me?.value?.account?.id,
   initialShelves: store.identity.pageBootstrap?.shelves,
-  syncRoomLocation: () => syncRoomUrl(store.room.selected),
+  syncRoomLocation: () => syncRoomUrl(store.room.selected || store.lobby.lounge?.roomId),
   // Staging a closed room's lineup, Play puts the video first and Add queues it; playback waits for the room.
   load: (item, options) =>
     deps.lounge.player()?.staging

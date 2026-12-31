@@ -189,7 +189,7 @@ test('Discord and Plex sign-in and linking work on server.lan_url via one-time h
   const { pubStart: dPubStart, ticket: dTicket } = await runHandoff(
     lan,
     pub,
-    c => c.request('/auth/discord?return=%2Froom%2Fmovie-night'),
+    c => c.request('/auth/discord?return=%2Fmovie-night'),
     (c, state) => c.request('/auth/callback?' + new URLSearchParams({ state, code: 'host' })),
   );
   assert.ok(dPubStart.headers['set-cookie']?.some(c => c.startsWith('__Host-uburoom_oauth=')));
@@ -204,7 +204,7 @@ test('Discord and Plex sign-in and linking work on server.lan_url via one-time h
 
   const dRedeem = await lan.request('/api/auth/lan-handoff', { ticket: dTicket });
   assert.equal(dRedeem.status, 200);
-  assert.equal(dRedeem.body.destination, '/room/movie-night');
+  assert.equal(dRedeem.body.destination, '/movie-night');
   assert.equal((await lan.request('/api/me')).body.loggedIn, true);
   assert.equal((await pub.request('/api/me')).body.loggedIn, false);
   assert.equal((await lan.request('/api/auth/lan-handoff', { ticket: dTicket })).status, 400);

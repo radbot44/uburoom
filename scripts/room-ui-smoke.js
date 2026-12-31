@@ -1433,12 +1433,12 @@ async function main() {
         defaults,
         'a previous explicit preset does not become the new default',
       );
-      // Direct /room/<slug> entry with active media must clear bootstrap state on Leave and return to the lobby.
+      // A room link with active media must clear bootstrap state on Leave and return to the lobby.
       await run('queueUI.add({id:"demo",title:"uburoom synchronization test",type:"movie"},{play:true})');
       await until(text('#title') + '==="uburoom synchronization test"', 'Direct-entry room loads media');
       const directRoom = await openPage(
         browser,
-        config.publicUrl + '/room/' + encodeURIComponent(suggestedRoom.slug || suggestedRoom.roomId),
+        config.publicUrl + '/' + encodeURIComponent(suggestedRoom.slug || suggestedRoom.roomId),
       );
       try {
         await browser.viewport(directRoom, 1360, 1000);
@@ -1457,7 +1457,7 @@ async function main() {
             hidden('#room-lobby') +
             ' && ' +
             shown('#close-room'),
-          'Direct /room/<slug> entry hydrates into the active room',
+          'A room link hydrates into the active room',
         );
         await browser.evaluate(directRoom, pressId('close-room'));
         await browser.until(
@@ -2370,7 +2370,7 @@ async function defaultRoomEntry(name) {
     const until = (expression, label, timeout) => browser.until(page, expression, label, timeout);
     // The room's state has arrived once the viewer count shows; before that, Leave is only painted.
     const inRoom =
-      'location.pathname==="/room/main-room" && ' +
+      'location.pathname==="/" && ' +
       shown('#close-room') +
       ' && ' +
       hidden('#room-lobby') +
@@ -2380,7 +2380,13 @@ async function defaultRoomEntry(name) {
     await until(inRoom, 'Arrival goes straight into the default room');
     await run(pressId('close-room'));
     await until(
-      shown('#room-lobby') + ' && ' + shown('#nights-panel') + ' && ' + text('#lobby-join') + '==="Join"',
+      'location.pathname==="/lobby" && ' +
+        shown('#room-lobby') +
+        ' && ' +
+        shown('#nights-panel') +
+        ' && ' +
+        text('#lobby-join') +
+        '==="Join"',
       'Leaving offers Join',
     );
     await run(pressId('lobby-join'));
@@ -2412,10 +2418,15 @@ async function defaultRoomEntry(name) {
     await until(shown('#lobby-join'), 'Left before someone starts another room');
     const userId = app.registry.identity('discord', subjects.host).userId;
     const club = await app.watch.roomState.create({ userId, name: 'Host' }, { name: 'Club' }, async () => true);
-    await navigatePage(browser, other, config.publicUrl + '/room/club');
+    await navigatePage(browser, other, config.publicUrl + '/club');
     await waitFor(() => app.watch.rooms.get(club)?.viewers.size > 0, 'Watching in another room');
     await navigatePage(browser, page, config.publicUrl + '/');
-    await until(shown('#room-lobby') + ' && location.pathname==="/"', 'Someone watching elsewhere means a choice');
+    await until(
+      inRoom + ' && ' + shown('#empty-elsewhere') + ' && ' + text('#empty-hint') + '==="1 person in Club"',
+      'An empty default room points to where people are',
+    );
+    await run(pressId('empty-elsewhere'));
+    await until('location.pathname==="/club"', 'Join them goes to the busier room');
     assert.ok(app.watch.roomState.store.get(id), 'the default room is still there');
     // Standalone entry pages also need a working route back when there is no provider to sign in with.
     for (const route of ['/auth/handoff', '/auth/lan']) {

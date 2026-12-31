@@ -2,7 +2,6 @@
 'use strict';
 const { repositories } = require('./repositories');
 const { DEFAULT_ROOM_NAME, RoomStore, deduplicateSlug, newInviteCode } = require('./room-store');
-const ubumfa = require('../shared/ubumfa.mjs');
 const { RoomQueue } = require('./room-queue');
 const { RoomSuggestions } = require('./room-suggestions');
 const { RoomMystery, MYSTERY_TITLE } = require('./room-mystery');
@@ -1247,7 +1246,7 @@ class WatchRooms {
         repos.rooms.resetRoom(
           JSON.stringify(this.defaultRoomPermissions()),
           DEFAULT_ROOM_NAME,
-          deduplicateSlug(this.store.db, ubumfa.slugify(DEFAULT_ROOM_NAME), id),
+          deduplicateSlug(this.store.db, DEFAULT_ROOM_NAME, id),
           newInviteCode(this.store.db),
           id,
         );

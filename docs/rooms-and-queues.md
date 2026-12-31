@@ -4,7 +4,7 @@ Each room has its own queue and playback position. To save a separate room’s q
 
 ## Default room
 
-**Main room** is the default room on a new server. Opening the server address takes you there unless another room you can join has viewers. In that case, or if there’s no default room, you start in the lobby. A direct room link takes precedence.
+**Main room** is the default room on a new server, and the server address opens it. If you’re alone there with nothing on and people are in another room you can join, it says where and offers **Join them**. The lobby is at `/lobby`. If there’s no default room, the server address opens the lobby. Other rooms have their own address, such as `/movie-club`.
 
 Anyone admitted to the default room can open it without a host. **Leave** takes you to the lobby, where you can browse Media and select **Join** to return. If the room fails to open, choose **Try again**. When the last viewer leaves, playback pauses. The room keeps its position, queue, settings and invite.
 

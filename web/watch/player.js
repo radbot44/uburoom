@@ -479,7 +479,8 @@ export function mount(host, deps) {
   }
   function unavailable(message, reason = 'room-unavailable') {
     deps.renderProviderNotice(false);
-    deps.syncRoomUrl(null);
+    // Out of the room for good. Otherwise its address stays, so signing in or reloading goes back in.
+    if (['leave', 'kicked', 'room-poll'].includes(reason)) deps.syncRoomUrl(null);
     deps.unavailableToasts();
     deps.time.clearTimeout(store.connection.disconnectGraceTimer);
     store.connection.disconnectGraceTimer = undefined;

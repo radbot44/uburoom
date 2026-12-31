@@ -38,7 +38,7 @@ export function mount(host, deps) {
   nightSelect.hidden = true;
   openButton.parentElement.insertBefore(nightSelect, openButton);
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
-  // A /room/<slug> link waiting for the room and night lists that resolve its slug.
+  // A room link waiting for the room and night lists that resolve its slug.
   let pending,
     generation = 0,
     busy = false,
@@ -68,7 +68,7 @@ export function mount(host, deps) {
   /**
    * Waits in a closed room for its watch night. Resolves true when the lounge (or the room
    * itself, already open) is showing; false when the room has no night to wait for.
-   * @param {string} target the room's id or, from a /room/<slug> link, its slug
+   * @param {string} target the room's id or, from a room link, its slug
    * @param {{eventKey?: string}} [options] a night other than the next one
    */
   async function enter(target, { eventKey } = {}) {

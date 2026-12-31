@@ -447,7 +447,7 @@ async function main(name) {
     }
     await browser.viewport(context, 1360, 1200);
     assert.equal(await evaluate(context, '!!document.getElementById("library-select")'), false);
-    await until(context, 'location.pathname.startsWith("/room/")', 'room address');
+    await until(context, '!!selected && location.pathname !== "/lobby"', 'room address');
     const roomPath = await evaluate(context, 'location.pathname');
     await evaluate(context, 'history.back()');
     await pause(200);

@@ -134,7 +134,6 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   assert.equal(attr(unauthHtml, 'auth-loading', 'hidden'), true);
   assert.equal(attr(unauthHtml, 'empty-hint', 'hidden'), true);
   assert.equal(attr(unauthHtml, 'watch-body', 'class'), 'outside-room idle-player');
-  assert.ok(!unauthHtml.includes('/room/'));
   assert.ok(unauthHtml.includes('id="welcome"'));
 
   const gatedHtml = watchPage(template, {
@@ -192,7 +191,7 @@ test('signed-out provider links keep the requested room through sign-in before p
     return [discord, attr(body, 'plex-login', 'href')].map(href => new URL(href, config.publicUrl));
   };
   // No room lookup or proof that the requested address exists is needed to return to it.
-  const room = '/room/movie-night';
+  const room = '/movie-night';
   for (const [route, expected] of [
     [room, room],
     ['/?room=movie-night', room],
@@ -258,7 +257,7 @@ test('invite cards use the configured origin, escape public fields and never joi
   assert.ok(tag(head, 'og:description', 'property').includes('Film&quot;&gt;&lt;img src=x&gt;'));
   assert.doesNotMatch(head, /other\.invalid|private-query|Secret subtitle|<img|fixture-owner/);
   assert.ok(!head.includes(id));
-  assert.doesNotMatch((await visitor.request('/room/' + room.slug)).body, /Friday|Film&quot;/);
+  assert.doesNotMatch((await visitor.request('/' + room.slug)).body, /Friday|Film&quot;/);
 
   const disabled = await store.edit(id, record.creatorId, record.revision, { action: 'guests.allow', enabled: false });
   const memberOnly = (await visitor.request(path)).body;

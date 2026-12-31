@@ -12,6 +12,7 @@ import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { $ } from './page.js';
 import { store } from './store.js';
+import { busyElsewhere } from '../../shared/landing.mjs';
 
 /* The room as shown: applying each new view of the room, the stage and panels that follow it, viewers who are buffering, invites and room notices. */
 export function mount(host, deps) {
@@ -46,17 +47,51 @@ export function mount(host, deps) {
     $('empty-stage').hidden = isPlaying || isEnding;
     deps.renderEnding(isEnding ? state : { ending: null });
   }
+  /** Where people are, for someone who arrived alone in the default room with nothing on. */
+  function elsewhere(state) {
+    if (!state || state.mediaId || state.viewers > 1 || state.id !== store.identity.me?.defaultRoomId) return undefined;
+    return busyElsewhere(store.lobby.knownRooms);
+  }
   // An idle room says what to do next; one whose queue stops at a watch night says which night that is.
   function idleText(state) {
+    const busy = elsewhere(state);
     return {
       title: 'Choose something to watch',
-      hint: state.serverLink
-        ? 'Copy the link to invite people.'
-        : state.invite
-          ? 'Send the invite to bring people in.'
-          : '',
+      hint: busy
+        ? `${busy.viewers} ${busy.viewers === 1 ? 'person' : 'people'} in ${busy.name}`
+        : state.serverLink
+          ? 'Copy the link to invite people.'
+          : state.invite
+            ? 'Send the invite to bring people in.'
+            : '',
     };
   }
+  /** Keeps the way to a busier room current as the room list changes. */
+  function renderElsewhere() {
+    const state = store.room.state,
+      plain =
+        !!state && !state.mediaId && !state.peerRoom?.media && !$('empty-stage').classList.contains('night-stage');
+    const busy = plain && elsewhere(state);
+    $('empty-elsewhere').hidden = !busy;
+    if (!plain) return;
+    // A phone's stage has room for two buttons; sharing is also beside the room's name.
+    $('empty-share').hidden = !!busy || !(state.invite || state.serverLink);
+    const { hint } = idleText(state);
+    if ($('empty-hint').textContent !== hint) $('empty-hint').textContent = hint;
+  }
+  $('empty-elsewhere').addEventListener('click', async () => {
+    const button = $('empty-elsewhere'),
+      room = elsewhere(store.room.state);
+    if (!room || button.disabled) return;
+    button.disabled = true;
+    try {
+      await deps.selectRoom(room.id);
+    } catch (error) {
+      uburoomPopover.show(button, { text: error.message, state: 'error' });
+    } finally {
+      button.disabled = false;
+    }
+  });
   function renderNightStage() {
     const state = store.room.state,
       stage = $('empty-stage'),
@@ -162,6 +197,7 @@ export function mount(host, deps) {
     deps.queueUI.render(store.room.state?.queueSummary);
     deps.nightQueue.render();
     renderNightStage();
+    renderElsewhere();
     deps.roomUploadsUI?.syncRoomState?.(store.room.state);
     deps.library?.refreshSuggestions?.();
     for (const id of ['nights-panel', 'options-panel', 'queue-panel', 'library-panel'])
@@ -2014,6 +2050,7 @@ export function mount(host, deps) {
     clearHumanCheck,
     renderHumanCheckPrompt,
     renderStageMode,
+    renderElsewhere,
     renderVisibility,
     replyHumanCheck,
     openPollDialog,

@@ -415,6 +415,10 @@ test('an unnamed room is its creator’s, numbered when taken, and clearing a na
   assert.equal(emojiRoom.name, '🍿🎬');
   assert.match(emojiRoom.slug, /^[a-z]{6}$/);
 
+  const setup = await f.store.create(f.creator, { name: 'Setup' });
+  assert.equal(setup.name, 'Setup');
+  assert.equal(setup.slug, 'setup-room', 'uburoom’s own pages keep their addresses');
+
   let renamed = await f.store.edit(custom1.id, f.creator, custom1.revision, { action: 'rename', name: 'Movie Night' });
   assert.equal(renamed.name, 'Movie Night');
   assert.equal(renamed.slug, 'movie-night');

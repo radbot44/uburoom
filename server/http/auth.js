@@ -4,16 +4,7 @@ const { randomBytes } = require('node:crypto');
 const { hash } = require('../core');
 const { isAllowedBrowserOrigin, isLanRequest, unconfiguredOriginMessage } = require('../origins');
 const { WEB } = require('./static');
-
-/** Where a sign-in may send the browser afterwards: only this server's own pages. */
-const RETURN_TARGETS = [
-  /^\/auth\/native#[a-f0-9]{64}$/,
-  /^\/watch\?room=[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/,
-  // An invite or room link can name one of the room's nights (?n=).
-  /^\/room\/[a-z0-9-]+(?:\?n=[\w-]{8})?$/,
-  /^\/(?:join\/[a-z]{6}-[a-z]{6}(?:\?n=[\w-]{8})?)?$/,
-];
-const safeReturn = target => (target && RETURN_TARGETS.some(pattern => pattern.test(target)) ? target : undefined);
+const { safeReturn } = require('../../shared/addresses.mjs');
 
 /**
  * The sign-in routes: who the browser is, Admin mode, Discord sign-in and sign-out, and the native hand-off pages.
@@ -240,4 +231,4 @@ function authRoutes({
     },
   ];
 }
-module.exports = { authRoutes, safeReturn };
+module.exports = { authRoutes };

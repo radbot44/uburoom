@@ -574,7 +574,7 @@ test('room documents and invites start no optional discovery and a later library
     return { items: [{ title: 'Private catalog' }] };
   });
   const shelves = t.mock.method(f.app.watch.providers, 'shelves');
-  for (const route of ['/room/room', '/', '/join/ubumfa-ogdave']) {
+  for (const route of ['/no-such-room', '/', '/join/ubumfa-ogdave']) {
     const page = await browser.request(route);
     const boot = JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(page.body)[1]);
     if (route.startsWith('/join/')) assert.equal(boot.inviteCode, true);
@@ -595,7 +595,7 @@ test('room documents and invites start no optional discovery and a later library
   assert.equal(denied.body.items, undefined);
 });
 
-test('arriving lands in the default room unless people are watching elsewhere, and the server decides first', async t => {
+test('the server’s own address is the default room, /lobby is the lobby, and the server decides first', async t => {
   const f = await fixture(t, { defaultRoom: true, roomCreators: 'members' });
   const id = f.app.watch.roomState.defaultId,
     browser = f.browser();
@@ -607,34 +607,47 @@ test('arriving lands in the default room unless people are watching elsewhere, a
       lobbyHidden: /<div id="room-lobby"[^>]*\shidden/.test(body),
     };
   };
-  for (const route of ['/', '/room/no-such-room']) {
+  for (const route of ['/', '/no-such-room']) {
     const { boot, lobbyHidden } = await page(route);
     assert.equal(boot.targetRoom?.id, id, route + ' lands in the default room');
     assert.equal(lobbyHidden, true, route + ' never paints the lobby');
   }
-  // Someone watching in another room makes this a choice, even at an address that doesn't exist.
+  // People watching in another room don't change what an address opens.
   const other = f.browser();
   await other.discord('host');
   const created = (await other.post('/api/watch/rooms', {})).body.id;
   assert.equal((await other.request('/api/watch/rooms/' + created + '?viewer=' + randomUUID())).status, 200);
-  const chooser = await page('/');
+  assert.equal((await page('/')).boot.targetRoom?.id, id);
+  const chooser = await page('/lobby');
   assert.equal(chooser.boot.targetRoom, undefined);
   assert.equal(chooser.boot.lobby, true);
   assert.equal(chooser.lobbyHidden, false, 'the chooser is painted');
-  assert.equal((await page('/room/main-room')).boot.targetRoom?.id, id, 'a link to the room still goes to it');
+  const signedOut = (await f.browser().request('/lobby')).body;
+  assert.match(signedOut, /href="\/auth\/discord\?return=%2Flobby"/, 'signing in at the lobby returns there');
+  for (const [route, location] of [
+    ['/main-room', '/'],
+    ['/' + id, '/'],
+    ['/room/main-room?n=abcd1234', '/main-room?n=abcd1234'],
+    ['/room/movie-club', '/movie-club'],
+    ['/room/setup', '/'],
+  ]) {
+    const { status, headers } = await browser.request(route);
+    assert.equal(status, 302, route);
+    assert.equal(headers.location, location, route);
+  }
 
-  // A private room this person can't see isn't answered with the lobby or with another room.
+  // A private room this person can't see is answered exactly like one that doesn't exist.
   const owner = f.app.registry.identity('discord', f.config.ownerId).userId;
   const hidden = await f.app.watch.roomState.store.create(owner, { name: 'Hidden', visibility: 'private' });
-  const refused = await page('/room/' + hidden.slug);
-  assert.equal(refused.boot.targetRoom, undefined);
-  assert.equal(refused.boot.lobby, undefined);
+  const refused = await page('/' + hidden.slug);
+  assert.equal(refused.boot.targetRoom?.id, id);
   assert.equal(refused.lobbyHidden, true);
 
   const off = await fixture(t, { roomCreators: 'members' });
   const lobbyFirst = off.browser();
   await lobbyFirst.discord('guest');
-  const { body } = await lobbyFirst.request('/room/no-such-room');
+  assert.equal((await lobbyFirst.request('/lobby')).headers.location, '/', 'and has no address of its own');
+  const { body } = await lobbyFirst.request('/no-such-room');
   assert.match(body, /"lobby":true/, 'with no default room, the lobby is the front door');
   assert.doesNotMatch(body, /<div id="room-lobby"[^>]*\shidden/);
 });
@@ -649,7 +662,7 @@ test('a single room opens straight in at every address and can never go private'
   const bootstrap = html =>
     JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(html)[1]);
   const lobbyHidden = html => /<div id="room-lobby"[^>]*\shidden/.test(html);
-  for (const route of ['/', '/room/room', '/room/some-other-room']) {
+  for (const route of ['/', '/room', '/some-other-room']) {
     const page = await browser.request(route);
     assert.equal(bootstrap(page.body).targetRoom?.id, id, route + ' targets the shared room');
     assert.equal(lobbyHidden(page.body), true, route + ' never paints the lobby');
@@ -1378,14 +1391,14 @@ test('SSR and canonical redirects reveal private room metadata only to authorize
     JSON.parse(/<script id="watch-bootstrap" type="application\/json">(.*?)<\/script>/.exec(html)[1]);
   try {
     for (const browser of [anonymous, member, guest]) {
-      for (const route of ['/room/' + slug, '/?room=' + id, '/room/' + oldSlug]) {
+      for (const route of ['/' + slug, '/?room=' + id, '/' + oldSlug]) {
         const page = await browser.request(route);
         assert.equal(page.status, 200);
         assert.equal(bootstrap(page.body).targetRoom, undefined);
         // A signed-out visitor can see the exact address they supplied in
         // each sign-in link. Never discover a slug from an ID or old address.
         let html = page.body;
-        if (browser === anonymous && route === '/room/' + slug) {
+        if (browser === anonymous && route === '/' + slug) {
           for (const provider of ['discord', 'plex']) {
             html = html.replace(`href="/auth/${provider}?return=${encodeURIComponent(route)}"`, '');
           }
@@ -1401,14 +1414,14 @@ test('SSR and canonical redirects reveal private room metadata only to authorize
     const invited = await store.invite(id, memberId);
     f.app.watch.roomState.apply(room, invited);
     for (const browser of [host, member]) {
-      for (const route of ['/room/' + slug, '/?room=' + id]) {
+      for (const route of ['/' + slug, '/?room=' + id]) {
         const target = bootstrap((await browser.request(route)).body).targetRoom;
         assert.equal(target.id, id);
         assert.equal(target.slug, slug);
         assert.equal(target.media.title, 'Private film title');
       }
-      assert.equal((await browser.request('/watch?room=' + id)).headers.location, '/room/' + slug);
-      assert.equal((await browser.request('/room/' + oldSlug)).headers.location, '/room/' + slug);
+      assert.equal((await browser.request('/watch?room=' + id)).headers.location, '/' + slug);
+      assert.equal((await browser.request('/' + oldSlug)).headers.location, '/' + slug);
     }
   } finally {
     room.media = undefined;

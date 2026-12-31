@@ -4,13 +4,17 @@ const { randomBytes } = require('node:crypto');
 const { watchPage } = require('../watch-page');
 const { WEB } = require('./static');
 const { SHELL } = require('./app-shell');
-const { safeReturn } = require('./auth');
+const { LOBBY, roomInPath, roomPath, safeReturn } = require('../../shared/addresses.mjs');
 
-const ROOM_PAGE = /^\/room\/([a-z0-9-]+)$/i;
 const JOIN_PAGE = /^\/join\/[^/]{1,60}$/;
 /** The page that hosts the player: the lobby, a room, an invite, Discord's Activity entry and the offline shell. */
 const isWatchDocument = route =>
-  route === '/' || route === '/activity' || route === SHELL || ROOM_PAGE.test(route) || JOIN_PAGE.test(route);
+  route === '/' ||
+  route === LOBBY ||
+  route === '/activity' ||
+  route === SHELL ||
+  !!roomInPath(route) ||
+  JOIN_PAGE.test(route);
 
 /** The browser's content security policy for the page that hosts the player. */
 function playerPolicy({ nonce, mediaOrigins = '', scriptOrigins = '', frameOrigins = '' }) {
@@ -46,23 +50,42 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
       handle: ({ res, activity }) => redirect(res, '/' + activity.query),
     },
     {
-      name: 'room without an address',
+      // Links shared when rooms were under /room/.
+      name: 'old room address',
       methods: ['GET'],
-      path: '/room',
-      handle: ({ res, url }) => redirect(res, withQuery('/', url.searchParams.toString())),
+      path: /^\/room(\/[a-z0-9_-]+)$/i,
+      handle: ({ res, url }, match) =>
+        redirect(res, withQuery(roomInPath(match[1]) ? match[1] : '/', url.searchParams.toString())),
     },
     {
-      // A room's earlier addresses lead to its current one.
+      // Without a default room, the server's own address is the lobby.
+      name: 'lobby without a default room',
+      methods: ['GET'],
+      path: LOBBY,
+      handle: ({ res, url }) =>
+        rooms().roomState?.defaultId ? false : redirect(res, withQuery('/', url.searchParams.toString())),
+    },
+    {
+      // A room's earlier addresses lead to its current one, and the default room's name to the server's own address.
       name: 'renamed room',
       methods: ['GET'],
-      path: ROOM_PAGE,
-      async handle({ req, res, url }, match) {
-        const requested = match[1].toLowerCase();
-        const open = [...rooms().rooms.values()].find(room => room.previousSlugs?.has(requested));
-        if (!open || !open.slug || open.slug === requested) return false;
+      path: route => !!roomInPath(route),
+      async handle({ req, res, route, url }) {
+        const requested = /** @type {string} */ (roomInPath(route));
+        const { defaultId, store } = rooms().roomState || {};
+        let room = [...rooms().rooms.values()].find(
+          open => open.previousSlugs?.has(requested) && open.slug !== requested,
+        );
+        if (!room && defaultId) {
+          const home = store.get(defaultId);
+          if ([home.slug, home.id].includes(requested)) room = rooms().rooms.get(defaultId) || home;
+        }
+        if (!room) return false;
         const auth = await watchRoutes().authorized(req);
-        if (!auth || !rooms().hub.authorize(auth.actor, open, 'room.view').ok) return false;
-        return redirect(res, withQuery('/room/' + encodeURIComponent(open.slug), url.searchParams.toString()));
+        // A room's guest has only that room, at its own address.
+        if (!auth || auth.actor.guestRoomId || !rooms().hub.authorize(auth.actor, room, 'room.view').ok) return false;
+        const target = roomPath({ id: room.roomId || room.id, slug: room.slug }, defaultId);
+        return redirect(res, withQuery(target, url.searchParams.toString()));
       },
     },
     {
@@ -80,7 +103,8 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
               rooms().hub.authorize(auth.actor, rooms().rooms.get(record.id) || record, 'room.view').ok
             ) {
               url.searchParams.delete('room');
-              return redirect(res, withQuery('/room/' + encodeURIComponent(record.slug), url.searchParams.toString()));
+              const target = roomPath(record, rooms().roomState.defaultId);
+              return redirect(res, withQuery(target, url.searchParams.toString()));
             }
           } catch {
             /* No such room: the lobby. */
@@ -142,8 +166,9 @@ function pageRoutes({ config, rooms, watchRoutes, sessions, files, appShell }) {
         // A provider link can be followed before session.js runs. Return only to a
         // validated address supplied by this browser, without looking up the room.
         const query = ctx.url.searchParams;
-        const room = ROOM_PAGE.exec(route)?.[1] || query.get('room');
-        const returnTo = safeReturn(query.get('return')) || (room && safeReturn('/room/' + room));
+        const room = roomInPath(route) || query.get('room');
+        const returnTo =
+          safeReturn(query.get('return')) || (route === LOBBY ? LOBBY : room ? safeReturn('/' + room) : undefined);
         const html = watchPage(template, initial, ctx.nonce, returnTo, invite?.());
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);

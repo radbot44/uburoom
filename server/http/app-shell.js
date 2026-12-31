@@ -3,6 +3,7 @@ const path = require('node:path');
 const { hash } = require('../core');
 const { readBuildIdentity } = require('../build-identity');
 const { WEB, SUBTITLE_VENDOR_FILES } = require('./static');
+const { LOBBY, RESERVED } = require('../../shared/addresses.mjs');
 
 /**
  * The installable app: its manifest, and the service worker that keeps the app shell and player files for
@@ -93,7 +94,8 @@ function createAppShell({ config, files, build = readBuildIdentity() }) {
       manifest(),
       files.readAsset(path.join(WEB, 'service-worker.js'), 'utf8'),
     ]);
-    return 'self.uburoomBuild = ' + JSON.stringify(pinned) + ';\n' + source;
+    const reserved = RESERVED.filter(name => '/' + name !== LOBBY);
+    return 'self.uburoomBuild = ' + JSON.stringify({ ...pinned, reserved }) + ';\n' + source;
   }
   function routes() {
     return [

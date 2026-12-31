@@ -5,6 +5,7 @@ const { PlaybackError } = require('./errors');
 const { Handoff, SECRET } = require('./handoff');
 const { watchOperations } = require('./watch-operations');
 const { CALLS } = require('../shared/wire-protocol.mjs');
+const { roomPath } = require('../shared/addresses.mjs');
 const { clientAddress } = require('./client-address');
 const { isAllowedBrowserOrigin, unconfiguredOriginMessage } = require('./origins');
 const { COOKIES: DEFAULT_COOKIES } = require('./http/sessions');
@@ -508,7 +509,7 @@ function watchHttp({
           if (existing?.userId !== attempt.source.userId || existing?.guestRoom)
             await browserLogin(req, res, attempt.source);
           else res.setHeader('Set-Cookie', cookie(COOKIES.handoff, '', 0));
-          const target = roomId ? (room?.slug ? '/room/' + room.slug : '/room/' + roomId) : '/';
+          const target = roomId ? roomPath({ id: roomId, slug: room.slug }, watch.roomState?.defaultId) : '/';
           json(res, 200, {
             destination: attempt.connectPlex
               ? '/auth/plex' + (roomId ? '?return=' + encodeURIComponent(target) : '')

@@ -167,7 +167,7 @@ test(
     const results = await Promise.all([f.redeem(claimed), f.redeem(claimed)]);
     assert.equal(results.filter(r => r.status === 200).length, 1);
     const done = results.find(r => r.status === 200);
-    assert.equal(done.body.destination, '/room/' + f.app.watch.rooms.get(id).slug);
+    assert.equal(done.body.destination, '/' + f.app.watch.rooms.get(id).slug);
     const cookie = done.headers['set-cookie'][0];
     assert.match(cookie, /HttpOnly; Secure; SameSite=Lax/);
     assert.ok(Number(/Max-Age=(\d+)/.exec(cookie)[1]) <= 3600);

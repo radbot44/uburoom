@@ -196,7 +196,7 @@ async function main() {
     await click((await run(usable('#lobby-create'))) ? '#lobby-create' : '#create');
     await fill('#room-name', 'Windows installer smoke');
     await click('#room-create');
-    await wait('location.pathname.startsWith("/room/")', 'New room route');
+    await wait('location.pathname === "/windows-installer-smoke"', 'New room route');
     await click('[data-play="demo"]');
     await wait(
       'import("/watch/store.js").then(({store}) => store.room.state?.mediaId === "demo")',

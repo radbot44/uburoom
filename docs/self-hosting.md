@@ -240,7 +240,7 @@ Open **Server settings → Rooms → Default room**. Set **Keep a default room e
 
 | `rooms.default_room` | `rooms.creators` | Result |
 | --- | --- | --- |
-| `true` | `members`, `admins` or `operator` | Start in **Main room** unless another visible room has viewers. Eligible members can create separate rooms. |
+| `true` | `members`, `admins` or `operator` | Start in **Main room**. The lobby is at `/lobby`. Eligible members can create separate rooms. |
 | `true` | `nobody` | Use the shared room and queue. Nobody can create another room, even in Admin mode. |
 | `false` | `members`, `admins` or `operator` | Start in the lobby. Eligible members can create rooms. |
 | `false` | `nobody` | Invalid. The server refuses to start without a way to create a room. |

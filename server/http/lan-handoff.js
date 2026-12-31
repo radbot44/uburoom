@@ -20,7 +20,7 @@ const path = require('node:path');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { hash } = require('../core');
 const { isAllowedBrowserOrigin, isLanOrigin, requestLanOrigin } = require('../origins');
-const { safeReturn } = require('./auth');
+const { safeReturn } = require('../../shared/addresses.mjs');
 const { WEB } = require('./static');
 
 const MAX_PENDING = 200;

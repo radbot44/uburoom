@@ -1270,7 +1270,7 @@ test(
     assert.ok(active.previousSlugs.has(oldSlug));
     const redirect = await new Promise((resolve, reject) => {
       https
-        .get(f.config.publicUrl + '/room/' + oldSlug, { ca: f.cert }, res => {
+        .get(f.config.publicUrl + '/' + oldSlug, { ca: f.cert }, res => {
           resolve({ status: res.statusCode, location: res.headers.location });
         })
         .on('error', reject);

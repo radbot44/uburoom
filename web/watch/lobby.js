@@ -2,6 +2,7 @@ import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
+import { LOBBY, roomPath } from '../../shared/addresses.mjs';
 import { landingRoom } from '../../shared/landing.mjs';
 import { viewersLabel } from '../../shared/room-text.mjs';
 import { $ } from './page.js';
@@ -228,7 +229,8 @@ export function mount(host, deps) {
   async function arrive() {
     if (store.lobby.arrived) return;
     store.lobby.arrived = true;
-    const home = store.room.selected || store.lobby.lounge ? undefined : landingRoom(store.lobby.knownRooms);
+    const chosen = store.room.selected || store.lobby.lounge || (!deps.activity && location.pathname === LOBBY),
+      home = chosen ? undefined : landingRoom(store.lobby.knownRooms);
     if (home) await selectRoom(home.id).catch(error => roomOutside('unopened', home.id, error));
   }
   let lostRoom;
@@ -239,6 +241,7 @@ export function mount(host, deps) {
       lostRoom = undefined;
     }
     if (store.room.selected) deps.syncRoomUrl(store.room.selected);
+    deps.renderElsewhere();
     $('lobby-error').textContent = '';
     renderRooms($('rooms'), rooms);
     if ($('room-dialog').open && roomChoice && !store.lobby.creating) renderRoomChoices(rooms);
@@ -698,7 +701,7 @@ export function mount(host, deps) {
       $('account-sign-in-open').hidden = !visible.accounts;
       showJellyfin(visible.jellyfin || []);
     };
-    const enter = room => location.replace('/room/' + room.slug + deps.lounge.nightQuery());
+    const enter = room => location.replace(roomPath(room) + deps.lounge.nightQuery());
     const joinFailed = error => {
       if (error.status !== 404) {
         $('entry-status').textContent = error.message;

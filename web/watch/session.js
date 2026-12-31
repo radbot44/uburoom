@@ -8,15 +8,7 @@ import { WatchTransport as uburoomWatchTransport } from '../watch-transport.js';
 import * as discordPresence from './discord-presence.js';
 import { $ } from './page.js';
 import { store } from './store.js';
-
-const RETURN_TARGETS = [
-  /^\/auth\/native#[a-f0-9]{64}$/,
-  /^\/watch\?room=[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/,
-  // An invite or room link can name one of the room's nights (?n=).
-  /^\/room\/[a-z0-9-]+(?:\?n=[\w-]{8})?$/,
-  /^\/(?:join\/[a-z]{6}-[a-z]{6}(?:\?n=[\w-]{8})?)?$/,
-];
-const safeReturn = target => (target && RETURN_TARGETS.some(pattern => pattern.test(target)) ? target : undefined);
+import { LOBBY, roomInPath, roomPath, safeReturn } from '../../shared/addresses.mjs';
 
 // A guest is confined to one room. An Activity share names an invite to redeem
 // on the server, while an ordinary voice-channel launch has no direct target.
@@ -375,21 +367,22 @@ export function mount(host, deps) {
       await deps.inviteEntry(discordButton, deps.inviteCode(decodeURIComponent(joinPath[1])), showJellyfin);
       return;
     }
-    const roomPathMatch = !deps.activity && /^\/room\/([a-z0-9-]+)$/i.exec(location.pathname);
+    const linkedRoom = deps.activity ? undefined : roomInPath(location.pathname);
     const initialRoom = store.identity.pageBootstrap?.lobby
       ? undefined
-      : store.identity.pageBootstrap?.targetRoom?.id ||
-        deps.params.get('room') ||
-        (roomPathMatch ? roomPathMatch[1] : undefined);
+      : store.identity.pageBootstrap?.targetRoom?.id || deps.params.get('room') || linkedRoom;
     const returnTarget = !deps.activity ? safeReturn(deps.params.get('return')) : undefined;
     if (returnTarget) {
       const encoded = encodeURIComponent(returnTarget);
       if (discordButton) discordButton.href = '/auth/discord?return=' + encoded;
       if ($('plex-login')) $('plex-login').href = '/auth/plex?return=' + encoded;
-    } else if (!deps.activity && initialRoom) {
-      const returnSlug =
-        store.identity.pageBootstrap?.targetRoom?.slug || (roomPathMatch ? roomPathMatch[1] : undefined);
-      const roomReturn = encodeURIComponent('/room/' + (returnSlug || initialRoom) + deps.lounge.nightQuery());
+    } else if (!deps.activity && (initialRoom || location.pathname === LOBBY)) {
+      const entered = store.identity.pageBootstrap?.targetRoom || { id: initialRoom, slug: linkedRoom };
+      const roomReturn = encodeURIComponent(
+        initialRoom
+          ? roomPath(entered, store.identity.pageBootstrap?.me?.value?.defaultRoomId) + deps.lounge.nightQuery()
+          : LOBBY,
+      );
       if (discordButton) discordButton.href = '/auth/discord?return=' + roomReturn;
       if ($('plex-login')) $('plex-login').href = '/auth/plex?return=' + roomReturn;
     }
@@ -534,6 +527,8 @@ export function mount(host, deps) {
       if (store.identity.directRoomEntry) {
         store.lobby.knownRooms = initialRooms;
       } else {
+        // An address that names no room this person can see has led to the lobby.
+        if (!deps.activity && roomInPath(location.pathname)) deps.syncRoomUrl(null);
         deps.applyRooms(initialRooms);
         $('auth-overlay').hidden = true;
         document.body.classList.remove('auth-pending');

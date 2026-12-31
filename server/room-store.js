@@ -6,11 +6,15 @@ const { randomUUID } = require('node:crypto');
 const Policy = require('./room-policy');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 const ubumfa = require('../shared/ubumfa.mjs');
+const { isReserved } = require('../shared/addresses.mjs');
 /** What the default room is called until someone renames it. */
 const DEFAULT_ROOM_NAME = 'Main room';
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-function deduplicateSlug(db, baseSlug, currentRoomId) {
+/** The name's slug, or one like it where another room or one of uburoom's own pages has that address. */
+function deduplicateSlug(db, name, currentRoomId) {
+  let baseSlug = ubumfa.slugify(name);
+  if (isReserved(baseSlug)) baseSlug += '-room';
   let candidate = baseSlug;
   let counter = 2;
   const query = repositories(db).rooms.slugStatement;
@@ -267,7 +271,7 @@ class RoomStore {
     const custom = name !== undefined && (isCustom === true || (isCustom === undefined && name !== 'Room'));
     const ubumfaWord = ubumfa.generateWord(6).toLowerCase();
     const finalName = custom ? name : this.suggestedName(creatorId);
-    const finalSlug = deduplicateSlug(this.db, ubumfa.slugify(finalName), id);
+    const finalSlug = deduplicateSlug(this.db, finalName, id);
     const allowGuestsValue = typeof allowGuests === 'boolean' ? (allowGuests ? 1 : 0) : this.defaultAllowGuests ? 1 : 0;
     repositories(this.db).rooms.insertRooms(
       id,
@@ -513,7 +517,7 @@ class RoomStore {
             : id === this.registry.meta('defaultRoomId')
               ? DEFAULT_ROOM_NAME
               : this.suggestedName(room.creatorId, id);
-          room.slug = deduplicateSlug(this.db, ubumfa.slugify(room.name), id);
+          room.slug = deduplicateSlug(this.db, room.name, id);
           break;
         }
         case 'visibility':

@@ -54,6 +54,8 @@ test('the service worker keeps only app files, every one of them served', async 
   const script = await request('GET', '/service-worker.js');
   assert.equal(script.status, 200);
   const build = JSON.parse(/^self\.uburoomBuild = (.*);$/m.exec(script.text)[1]);
+  assert.ok(build.reserved.includes('health'), 'the worker leaves other pages at the root alone');
+  assert.ok(!build.reserved.includes('lobby'));
   const cachePrefix = 'uburoom-' + require('../package.json').version + '-';
   assert.ok(build.cache.startsWith(cachePrefix));
   assert.match(build.cache.slice(cachePrefix.length), /^[0-9a-f]{16}$/);

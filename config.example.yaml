@@ -266,8 +266,8 @@ rooms:
   admin_plex_ids: []
   admin_discord_role_ids: []
 
-  # When enabled, the default room never closes. People land in it unless
-  # another room they can see has viewers. Off opens the lobby.
+  # When enabled, the default room never closes and opens at the server's own
+  # address. The lobby is at /lobby. Off opens the lobby instead.
   default_room: true
   # Who can make more rooms: members, admins, operator or nobody.
   # Nobody means one shared room and one queue, and it also applies in Admin mode.

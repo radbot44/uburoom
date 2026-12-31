@@ -5,7 +5,7 @@ const { isServerOperator } = require('./operator-policy');
 const { clientAddress } = require('./client-address');
 const { isLanRequest, unconfiguredOriginMessage } = require('./origins');
 const { COOKIES: DEFAULT_COOKIES } = require('./http/sessions');
-const { safeReturn } = require('./http/auth');
+const { safeReturn } = require('../shared/addresses.mjs');
 const jellyfin = require('./http/jellyfin-sign-in');
 
 function accountHttp({

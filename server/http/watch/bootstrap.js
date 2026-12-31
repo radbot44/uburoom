@@ -1,6 +1,7 @@
 'use strict';
 const { clientAddress } = require('../../client-address');
 const { currentSignal, runOperation, waitFor } = require('../../operation');
+const { LOBBY, roomInPath } = require('../../../shared/addresses.mjs');
 const { landingRoom } = require('../../../shared/landing.mjs');
 
 /** What the watch page is given before it opens a connection: public configuration and its first reads. */
@@ -124,9 +125,7 @@ function pageBootstrap({
       } else {
         initial.admission = await admissionStatus(req, cachedRaw, cachedLogin);
       }
-      const roomMatch = /^\/room\/([a-z0-9-]+)$/i.exec(reqUrl.pathname);
-      const requested = roomMatch ? roomMatch[1] : reqUrl.searchParams.get('room');
-      let refused = false;
+      const requested = roomInPath(reqUrl.pathname) || reqUrl.searchParams.get('room');
       if (initial.me.status === 200 && requested) {
         const identity = await cachedLogin(req);
         const actor = identity && webActor(identity);
@@ -155,9 +154,7 @@ function pageBootstrap({
           }
         }
         const active = watch.rooms?.get(roomId);
-        refused = !!roomId;
         if (roomId && actor && hub.authorize(actor, active || record, 'room.view').ok) {
-          refused = false;
           initial.targetRoom = { id: roomId, slug: roomSlug, name: roomName };
           if (active?.media?.title) {
             initial.targetRoom.media = {
@@ -176,18 +173,17 @@ function pageBootstrap({
         }
       }
       // The first screen is decided here, so the page never shows one and then swaps to another. A room
-      // this person can't see is left to the page, which can show its waiting screen. The Activity signs
-      // in after this page loads, an invite has its own page and a room's guest only has that room.
+      // this person can't see is answered like one that doesn't exist. The Activity signs in after this
+      // page loads, an invite has its own page and a room's guest only has that room.
       if (
         initial.me.status === 200 &&
         initial.rooms?.status === 200 &&
         !initial.targetRoom &&
-        !refused &&
         !initial.inviteCode &&
         !initial.me.value.guestRoomId &&
         !reqUrl.searchParams.has('frame_id')
       ) {
-        const home = landingRoom(initial.rooms.value.rooms);
+        const home = reqUrl.pathname === LOBBY ? undefined : landingRoom(initial.rooms.value.rooms);
         if (home) {
           const media = home.title && home.title !== 'No video selected' ? { title: home.title } : undefined;
           initial.targetRoom = { id: home.id, slug: home.slug, name: home.name, ...(media ? { media } : {}) };

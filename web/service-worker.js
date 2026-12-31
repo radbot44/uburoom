@@ -5,14 +5,19 @@
  * network untouched and never stored. A page loads from the network first; only when the server can't be reached
  * does it get the offline shell. */
 /// <reference lib="webworker" />
-const sw = /** @type {ServiceWorkerGlobalScope & {uburoomBuild: {cache: string, files: string[]}}} */ (
-  /** @type {unknown} */ (self)
-);
-const { cache: CACHE, files: FILES } = sw.uburoomBuild;
+const sw =
+  /** @type {ServiceWorkerGlobalScope & {uburoomBuild: {cache: string, files: string[], reserved: string[]}}} */ (
+    /** @type {unknown} */ (self)
+  );
+const { cache: CACHE, files: FILES, reserved: RESERVED } = sw.uburoomBuild;
 const KEPT = new Set(FILES);
 const SHELL = '/offline';
-/** The addresses of the watch page, which the offline shell stands in for. */
-const DOCUMENT = /^\/(?:|room\/[^/]+|join\/[^/]+)$/;
+/** The addresses of the watch page, which the offline shell stands in for: not uburoom's other pages. */
+const DOCUMENT = /^\/(?:|([a-z0-9_-]+)|(?:join|room)\/[^/]+)$/i;
+const isDocument = pathname => {
+  const match = DOCUMENT.exec(pathname);
+  return !!match && !RESERVED.includes(match[1]?.toLowerCase());
+};
 /** Server answers that mean it can't be reached (from a proxy in front of it). */
 const UNREACHABLE = new Set([502, 503, 504]);
 /** Pages that came from a server newer than this build: their files come from the network until the update lands. */
@@ -46,7 +51,7 @@ sw.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (url.origin !== sw.location.origin) return;
   if (request.mode === 'navigate') {
-    if (DOCUMENT.test(url.pathname)) event.respondWith(navigate(event));
+    if (isDocument(url.pathname)) event.respondWith(navigate(event));
     return;
   }
   if (!KEPT.has(url.pathname) || url.search || request.headers.has('range') || newer.has(event.clientId)) return;
