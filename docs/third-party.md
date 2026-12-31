@@ -15,7 +15,7 @@ First-party source code is **GPL-3.0-only** (Copyright © 2026 radbot44); preser
 | libav.js (`uburoom` variant, FFmpeg 9.0.2 + zlib 1.3.2 + emfiberthreads 1.3) | 6.11.9.0.2 | LGPL-2.1-or-later AND 0BSD AND Zlib | `web/vendor/libav/libav*`; notice in `web/vendor/libav/THIRD_PARTY_NOTICES.txt` |
 | Liberation Sans Bold (`default.woff2`) | 2.5.21 bundle | OFL-1.1 | `web/vendor/subtitles/default.woff2`; full text in `web/vendor/licenses/OFL-1.1.txt` |
 | qrcode-generator | 2.0.4 | MIT | Server runtime for room invite QR codes. Package pinned in `package-lock.json`. [License notice](../web/vendor/licenses/qrcode-generator-MIT.txt). |
-| ws | 8.22.0 | MIT | Server WebSocket runtime (`package-lock.json`) |
+| ws | 8.23.1 | MIT | Server WebSocket runtime (`package-lock.json`) |
 | yaml | 2.9.1 | ISC | Server configuration parser (`package-lock.json`) |
 | esbuild | 0.28.2 | MIT | Development-only vendor bundler |
 
@@ -27,12 +27,12 @@ In source-only checkouts, FFmpeg and FFprobe are operator-supplied external syst
 
 ## Windows x64 standalone bundle provenance and Corresponding Source
 
-For local Windows x64 standalone builds produced by `scripts/package-standalone.js` (not publicly published without owner approval), `scripts/standalone-dependencies.json` pins exact, SHA-256-verified upstream runtimes coupled inside `versions/<slot>/runtime/`:
+The [standalone dependency manifest](../scripts/standalone-dependencies.json) pins the exact release tags, archive URLs and SHA-256 digests. [The packager](../scripts/package-standalone.js) installs the verified runtimes under `versions/<slot>/runtime/`:
 
-- **Node.js `v22.23.5` (win-x64):** Official MIT-licensed Node.js 22 LTS binary (`node-v22.23.5-win-x64.zip`, SHA-256 `4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3`), bundled with its `LICENSE`.
-- **FFmpeg `n8.1.3-41-ga8029b6528` (`win64-gpl-8.1`):** Static GPLv3 build (`--enable-gpl --enable-version3`, no `--enable-nonfree`) from `FFmpeg-Builds/FFmpeg-Builds` release `autobuild-2026-11-25-12-41` (`ffmpeg-n8.1.3-41-ga8029b6528-win64-gpl-8.1.zip`, SHA-256 `a1ef44f882e103d297156be744bf138eb5de1054e864218d43a65d1801570917`), verified by `scripts/verify-ffmpeg.js` and bundled with `LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`.
+- **Node.js `v22.23.5` (win-x64)** ships with its MIT `LICENSE`.
+- **FFmpeg `n9.1-12-g79619c55e3` (`win64-gpl-9.1`)** comes from `FFmpeg-Builds/FFmpeg-Builds`. [The verifier](../scripts/verify-ffmpeg.js) checks the build (`--enable-gpl --enable-version3`, no `--enable-nonfree`). The bundle includes `LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`.
 
-Because upstream `FFmpeg-Builds` `autobuild-*` releases are pruned on a rolling schedule, `scripts/package-standalone.js` caches verified binary archives in `releases/vendor-archive/binaries/` and archives complete GPL-3.0 Corresponding Source (`FFmpeg` commit `a8029b6528`, `FFmpeg-Builds` tag `autobuild-2026-11-25-12-41` build recipes/patches and statically linked library source snapshots, `Node.js v22.23.5` source tarball provenance, and tracked `uburoom` source) locally in `releases/vendor-archive/sources/` and `releases/uburoom-corresponding-source-*.zip`.
+Upstream prunes older autobuilds. The packager caches verified archives under `releases/vendor-archive/binaries/` and preserves Corresponding Source under `releases/vendor-archive/sources/` and `releases/uburoom-corresponding-source-*.zip`. This includes the matching FFmpeg commit, build recipes, patches and statically linked library sources, Node.js source provenance and tracked uburoom source.
 
 ## Subtitle bundles, WASM provenance and fallback font
 

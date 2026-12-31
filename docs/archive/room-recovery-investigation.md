@@ -7,7 +7,7 @@
 
 2026-11-07, baseline revision `262debbce4122ce0941116eb3107dd1358ce72e0`, Node v22.22.2 / Windows. The owner approved all three lifecycle fixes after the investigation below. They are implemented and committed on `main` (commit `bbc0864`). No schema, configuration or new permanent smoke runner was added; existing lifecycle fixtures were extended.
 
-All execution used isolated accounts/media, injected Plex implementations, temporary SQLite databases and disposable child processes. No production credentials/data, real Plex/Discord, deployment or live playback was used. Results are A source review and B isolated execution, not C integration or D acceptance. Commands and counts are in [testing](../testing.md#m1-p13--recovery-preparation-ownership-and-writer-investigation--2026-11-07).
+All execution used isolated accounts/media, injected Plex implementations, temporary SQLite databases and disposable child processes. No production credentials/data, real Plex/Discord, deployment or live playback was used. Results are A source review and B isolated execution, not C integration or D acceptance. The [historical digest](testing-2026-11-08.md#room-recovery-autoplay--playback-queues-m1-p13) summarizes the work.
 
 ## Implemented lifecycle contract
 
@@ -18,7 +18,7 @@ All execution used isolated accounts/media, injected Plex implementations, tempo
 
 ### Verification after implementation
 
-The final full fixture run passed **544 tests, zero failures/cancellations/skips**. New or extended scenarios cover stale countdown ownership, exact cleanup of ready preloads, final disk bookmark and playing-intent capture behind a pending checkpoint, cancellation with a late output, an unfinished preload exceeding the drain deadline, provider/reporting/database cleanup after a failed final write, and Close waiting for canceled preparation. Existing commit-phase shutdown, deferred checkpoint, natural ending/autoplay, shared HLS and reporting scenarios remain covered. See [testing](../testing.md#m1-p13--approved-shutdown-checkpoint-and-preparation-cleanup-fixes--2026-11-07) for actual commands and initial failures.
+The final full fixture run passed **544 tests, zero failures/cancellations/skips**. New or extended scenarios cover stale countdown ownership, exact cleanup of ready preloads, final disk bookmark and playing-intent capture behind a pending checkpoint, cancellation with a late output, an unfinished preload exceeding the drain deadline, provider/reporting/database cleanup after a failed final write, and Close waiting for canceled preparation. Existing commit-phase shutdown, deferred checkpoint, natural ending/autoplay, shared HLS and reporting scenarios remain covered. See the [November 7 verification entry](testing-log.md#2026-11-07--m1-p13-room-recovery-autoplay-and-queues-ab) for the lifecycle changes.
 
 The disposable real-disk/child-process controls were repeated: shutdown/restart now retains **80 seconds**, while abrupt exit before commit still retains the original video at **25 seconds**, exit after acknowledgement retains the successor at zero, and a real changeset conflict still fences the failed transition without overwriting the injected external position. Original fixture key/account checks and SQLite integrity passed in all four cases. Fresh runtimes were paused with new media generations and no old viewers, reporting sessions or preloads.
 

@@ -6,19 +6,19 @@ For a maintainer release, follow the [release runbook](#release-runbook), build 
 
 ## Unreleased upgrade notes
 
-- Direct upgrades now start at 0.12.0 (schema 22). Older supported releases must update through 0.12.0. Keep a matched backup for each step. See [upgrade paths](upgrading.md#choose-the-upgrade-path).
+- The [direct upgrade baseline](upgrading.md#choose-the-upgrade-path) is v0.12.0 (schema 22). Older supported releases must upgrade through v0.12.0. Back up at each step. This checkout requires **schema 25**.
 - Server settings → System & backup shows media usage and a read-only cleanup preview. The [offline backup tool](upgrading.md#include-saved-uploads) pairs the state ZIP with saved videos and subtitles.
-
-- An update leaves omitted room settings alone, even when upgrading an older database. Set `rooms.default_room: false` to keep the lobby first. Explicit legacy room settings still migrate. The database schema is now 25.
-- New rooms are temporary unless **Keep this room** is on: they go when everyone leaves, or after 7 days if a video is unfinished. Rooms from before the update stay until their creator chooses which to keep in **Saved queues → Tidy up old rooms**. New installations no longer delete kept rooms after 180 days; an explicit `rooms.inactive_days` still applies. New rooms are named after the person who starts them, and a default room still called "Room" becomes "Main room".
-- Watch nights now keep their own videos, below the room's queue, and play them only when a host selects **Start watch night**. The update moves a separate room's waiting queue to its next night. A night already planned in the default room starts without videos; add them from its ⋯ menu.
+- The update removes the `trusted` tier and `discord.share_channel_id`. Review the [migration notices](upgrading.md#current-storage-contract) for people and channels that need a decision. Assigning an admin also grants access to Admin mode.
+- The single room becomes the default room. Explicit `rooms.single_room: false` keeps the lobby first. Omitted settings stay omitted and follow the new defaults. To open the lobby first, set `rooms.default_room: false` and allow room creation.
+- New separate rooms are temporary unless **Keep this room** is on. Unfinished videos preserve them for seven days. Existing rooms wait for their creator’s choice under **Saved queues → Tidy up old rooms**. Idle cleanup of kept rooms defaults to off. Explicit `rooms.inactive_days` values still apply. New rooms take their creator’s name. A default room still named “Room” becomes “Main room”.
+- Each watch night has its own lineup below the queue. The update moves a separate room’s waiting queue to its next scheduled night unless a night is active or a pending entry has an upload state. The default room keeps its queue. Add titles to its existing nights from the ⋯ menu. A missed night with videos keeps its room until a host handles the lineup.
 - Use separate directories for original libraries, uploads, prepared downloads and the active YouTube cache. Overlap can now block startup or update planning. Review any paths named in the error before moving data. Keep saved uploads with their source ID and back them up separately.
 - Startup only removes marked, generated job directories from web import and YouTube staging areas. Unmarked leftovers from interrupted older jobs may need manual review with the server stopped.
 
 ## Authority and version identity
 
 - `package.json` is the source of truth for the **application** version. Keep the root `package-lock.json` in sync when that version changes. Diagnostic output, UI, startup messages, and distribution metadata should derive their version from this value, not hardcoded copies.
-- A development build must also identify the exact Git commit when available (for example, `0.6.0-dev (gabcdef0)`). If it was built from modified working files, identify it as dirty. In distributed artifacts without `.git`, include the built commit identifier in build metadata instead. This is an implementation requirement, not a claim that it is already supported.
+- [Build identity](../server/build-identity.js) includes the Git commit when available, for example `v0.12.0 (gabcdef0)`. A modified checkout adds `-dirty`. Include the built commit in distributed build metadata when `.git` is absent.
 - An untagged build is not a published release, even if its package version has no prerelease suffix. Release tags use `vMAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH-rc.N` for explicitly published release candidates) and must point to the exact tested source revision.
 - Application versions are **not** database schema versions, configuration format versions, or wire-protocol versions. Maintain and validate those contracts independently; a version number by itself does not guarantee upgrade compatibility.
 - Ordinary commits, merges, agent tasks, and deployment to a private server **never** bump the application version automatically. Only the owner can authorize a version bump, release candidate, tag, or publication. A requested documentation change does not authorize publishing a release.
@@ -42,14 +42,9 @@ During preparation, an owner may choose `X.Y.Z-dev` as the next development vers
 
 ## Release procedure
 
-1. **Authorize and scope.** The owner chooses the intended version, release commit, feature freeze, supported environments, and whether any release candidates are needed. Do not infer approval from completed features or a green test run.
-2. **Prepare the version and notes.** Update `package.json` and `package-lock.json` together. Prepare release notes that distinguish added features, fixes, known limitations, breaking behavior, schema/config/protocol changes, and operator action required. Avoid claiming a feature has live verification just because it has fixture tests.
-3. **Meet the release gates.** Review [ROADMAP.md](../ROADMAP.md) and [testing.md](testing.md). Run the required automated suites and relevant real provider/device, installation, security/privacy, license/provenance, packaging, and human-acceptance checks. Record exact revision and results. Outstanding gates mean it remains a development build or candidate, not a stable published release.
-4. **Validate upgrades and rollback.** Follow [upgrading.md](upgrading.md). Test with matched code, config, database/WAL state, TLS materials, and the **original credential encryption key**. Preserve account UUIDs and authenticated encrypted state. Do not assume private pre-release layouts have supported migrations; a published release changing a supported baseline needs an explicit reviewed forward migration and rollback guidance.
-5. **Build and inspect artifacts.** Ensure ZIPs, containers, and other supported distribution paths identify the same version and exact commit. Check that archives exclude `personal/`, credentials, private configuration/state, and other secrets. Only distribute a platform/package that was actually verified. Never move a tag once its GitHub Release has been published.
-6. **Publish only on approval.** After the owner authorizes publication, create the matching Git tag and publish the GitHub Release with the reviewed notes, artifacts, and upgrade warnings. Automated workflows must create drafts only and never silently publish on routine merges or pushes.
+The owner chooses the version, release commit, scope and supported environments. Follow the [runbook](#release-runbook) for every release, including patches. Scope verification to the risk, keep live and human checks distinct from fixtures, and leave a build in development or candidate status while stable-release gates remain open.
 
-For a patch release, apply the same release and upgrade discipline with a smaller, risk-based test scope; do not assume a patch is harmless to an operator's stored state.
+Rehearse supported upgrades and rollback with matched code, config, database and WAL, TLS material and the original credential key. Verify account UUIDs and encrypted state. Keep the release a draft until the owner authorizes publication. Distribute only verified artifacts from the tested revision. Never move a published tag.
 
 ## Release runbook
 
@@ -91,12 +86,12 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      git tag -a vX.Y.Z -m "uburoom vX.Y.Z"
      git push origin main vX.Y.Z
      ```
-   - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify`, builds the three Windows assets, and creates a draft. A hyphenated prerelease tag such as `v0.9.0-rc.1` marks the draft as a prerelease. `v0.9.0` creates a regular release draft.
+   - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify` and drafts the installer, portable ZIP, corresponding source ZIP, `uburoom-update.json` and `uburoom-update.js`. A hyphenated tag such as `v0.9.0-rc.1` marks a prerelease.
    - If an unpublished tag fails CI before any release is published, ask the owner whether to fix and move the unpublished tag or bump to the next version. Never move a tag after publication.
 
 6. **Verify the downloads and write release notes.**
    - Inspect the draft with `gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,assets`. Download each asset, compare its SHA-256 to GitHub's digest, and inspect the ZIPs for the expected build, license and source files and the absence of private material.
-   - Run the [clean Windows VM check](development.md#windows-installer-smoke) using the downloaded draft installer and the expected tag commit and digest. Capture the Windows build, installed slot, and result in [testing](testing.md). The private maintainer helper is `personal/run-vm-installer-smoke.ps1 -ReleaseTag vX.Y.Z`. If the VM startup shim stalls, start its staged guest entry from the signed-in desktop so the installer runs in the interactive standard-user session.
+   - Run the [clean Windows VM check](development.md#windows-installer-smoke) on the downloaded draft installer. Verify the tag commit and digest. Use a signed-in, interactive standard-user session. Record the Windows build, installed slot and result in [testing](testing.md).
    - Build and verify Docker in parallel when it is part of the release. See the [Docker image procedure](#docker-image).
    - Write curated release notes to a file covering:
      - Direct links to the installer (`uburoom-<slot>-setup.exe`) and portable ZIP (`uburoom-<slot>-win-x64.zip`) with bundled Node.js/FFmpeg versions from `scripts/standalone-dependencies.json`.
@@ -116,13 +111,13 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
 
 8. **Check the download page and any separately approved deployment.**
    - Follow the live website's Windows installer, portable ZIP, Docker Compose and tagged source links in a fresh browser profile. Compare the packaged downloads with GitHub's published digests and check that the source archive and Compose image use the published tag. When updating the site's pinned fallbacks, verify that its Compose file matches the release asset. Follow the website repository's validation and deployment instructions.
-   - Private server deployments (such as Vigrid) are independent of GitHub Releases and require explicit authorization. For a deployment, use its current updater, retain the matched state backup when required, and record the installed revision and health result.
+   - Deployment to a private server is separate from publication and requires explicit authorization. Use its current updater, retain the matched state backup when required and record the installed revision and health result.
 
 ### Recovering a Windows packaging failure
 
 Check `gh run view <run-id> --log-failed`. A transient runner failure can be retried with `gh run rerun <run-id> --failed`. For a local fallback, use a clean checkout of the exact tag and `node scripts/package-standalone.js --installer` with Inno Setup 6. If upstream fetches are the blocker, seed the cache with the same pinned sources from a verified candidate corresponding-source archive. Match the archive digest and its individual source entries before reuse.
 
-Give the installer, portable ZIP, and GPL source ZIP the same names expected by the release workflow. Upload them to a draft, download and inspect them through GitHub, and run the clean VM against the draft installer before publication. Record the local build and the CI failure in the test evidence. Published tags are immutable.
+Use the [release workflow](../.github/workflows/release.yml) for the installer, portable ZIP and GPL source filenames. Include its update manifest and host updater from the same tag. Upload all five assets to a draft, download and inspect them through GitHub, and run the clean VM against the draft installer before publication. Record the local build and CI failure.
 
 ## Docker image
 

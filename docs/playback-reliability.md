@@ -1,19 +1,21 @@
 # Playback reliability and content coverage
 
-Technical specification for playback delivery, synchronization, and recovery. [Roadmap](../ROADMAP.md) owns priorities; [testing](testing.md) owns results. Scope support to measured configurations.
+[Roadmap](../ROADMAP.md) tracks priorities and [testing](testing.md) records evidence. Limit support claims to measured configurations.
 
 ## Playback decisions
 
 A playback attempt includes edition/version/file, item timeline, video/color/cadence, selected audio/subtitles, container/transport, client support, network and server capacity.
 
 1. Resolve current media authority and eligible source. Never silently replace an alternate cut; substitute encodes only when timing-compatible.
-2. Treat codec/MSE/MediaCapabilities hints as candidates, not decode proof. Negotiation is therefore the delivery plan plus observed decode evidence and bounded fallback; clients do not pre-report capabilities. In Discord Activity environments (particularly with client hardware acceleration disabled), H.264 and HEVC decoders fail (emitting decoder `kUnsupportedConfig` / media error 4 or advancing clock without video frames) despite positive `canPlayType`, MSE, MediaCapabilities, or WebCodecs hints. Uburoom therefore negotiates candidate WebM formats (AV1 default, VP9/VP8 candidates) and requires verified decoded frame presentation before committing.
+2. Use [join preferences](wire-protocol.md#requests) such as `codecs`, `ubuplayer` and `gpuTonemap` to choose candidates. A positive browser capability check can still lead to decoder error 4 or an advancing clock without frames, especially in Discord Activity with hardware acceleration off. Verify decoded frames and use bounded fallback, including supported WebM outputs (AV1, VP9 or VP8).
 3. Prefer compatible direct output, then remux/audio-only conversion, then full conversion/burn-in. One delivery plan chooses the route and records why in diagnostics.
 4. Validate actual Plex output and requested track/quality ceilings.
 5. Confirm decoded picture; verify intended audio/captions independently.
 6. Recover through bounded candidates while preserving position, pause intent and personal choices. Fence superseded work by attempt/stream generation.
 
-Distinguish network failure, unsupported decoding, missing source, overload and authorization denial. No credential substitution to bypass denial, oscillating quality or indefinite spinner. Capacity fallback must respect saved quality ceilings. A saved preference nothing fits plays the closest offer and stays saved, with a notice; a new choice nothing fits is refused. See [direct Plex delivery](#direct-plex-delivery-hls-and-direct-file) for route, delegation, and timeout details. Companion native clients (`plezy-uburoom`) playing a verified local download subscribe with `delivery=local` to participate in room readiness, clock synchronization and `observe` reporting without allocating server HLS or proxy media grants; when no local download exists, they fall back to the room's authorized `mediaUrl` or `directHls` stream.
+Distinguish network failure, unsupported decoding, missing source, overload and authorization denial. Never substitute credentials to bypass denial. Respect quality ceilings during capacity fallback. If no offer fits a saved preference, notify the viewer, play the closest offer and keep the preference. Refuse an unavailable new choice.
+
+See [direct Plex delivery](#direct-plex-delivery-hls-and-direct-file) for route and delegation rules. A companion client with a verified local copy can use `delivery=local` for readiness, sync and observation without a server media stream. Otherwise it uses an authorized `mediaUrl` or `directHls`.
 
 ## UbuPlayer timing and completion
 
@@ -37,7 +39,7 @@ The Screen Wake Lock API is best-effort: browser support, permissions policy (in
 
 ## Optional room fallback
 
-When `transcoding.fallback.enabled` is on, one room-owned local output warms up to 30 seconds ahead of the current video, including an autoplay countdown. Preparation idles while paused and releases on empty rooms, media replacement and room closure. It follows the room timeline through seeks and uses the existing encoder scheduler, conversion policy and aggregate encoded-byte budget. Speculative warming yields to viewer output; limits are never increased. The source still comes through the authorized Plex file route, so this survives Plex transcoder refusals, not a loss of access to the source itself.
+With `transcoding.fallback.enabled`, one local output per room warms up to 30 seconds ahead, including during autoplay countdown. Preparation follows seeks, idles on pause and releases when the room empties, closes or changes video. It yields to viewer output under the shared conversion policy, scheduler and byte budget. Fallback still needs authorized source bytes. For Plex it can survive a transcoder refusal while the file remains accessible.
 
 Healthy viewers do not fetch fallback chunks. A viewer below 8 seconds buffered prepares an approximately 18-second window; a 1.5-second continuous stall or buffer below the shared 2-second health limit can swap to it. Joins/reconnects may start there while their authorized chosen output prepares. Return probes require 20 seconds ready (or the remaining video near its end), at most one return per minute; two failed returns keep fallback for that video. These decisions are defined in `shared/sync/quality.mjs`, use current health rather than historical stalls, and ignore seeks, pauses and interrupted observations. Preparation, cache adoption and last-frame swaps share the quality-change path.
 
@@ -45,17 +47,21 @@ Fallback does not replace the viewer's selected quality, audio or subtitle prefe
 
 ## Shared playback timing
 
-The server owns the timeline. Each tab's authenticated WebSocket carries typed messages: room state is pushed when it changes, in separately versioned room, viewer and lobby lanes with a slow resync as a safety net, and clock exchanges run independently of it. See the [room connection protocol](wire-protocol.md).
-
-Use server receive/send timestamps with monotonic RTT minus server processing. The low-delay clock filter slews refinements, expires stale mappings and resets on disconnect/clock discontinuity. Playing target is snapshot position plus elapsed estimated server time; pause freezes position. Reject old revisions and expired commands; never replay stale controls.
+The server owns the timeline. Its [room connection](wire-protocol.md) pushes changes, periodically refreshes snapshots and handles clock exchanges independently. Derive the playing target from snapshot position and elapsed server time. Pause freezes position. Reject old revisions and expired commands. Never replay stale controls.
 
 Group playback waits for decoder readiness, then schedules release with a bounded round-trip allowance (400–1,000 ms). A cold start also keeps a 1.75 s minimum countdown that overlaps decoding. Seeking requires fresh readiness at the new position and preserves any remaining cold countdown without restarting it. Pressing Play when all waiting tabs already have their frames uses only the round-trip allowance, as does ordinary pause/resume. A single viewing tab skips group leads. Count viewing tabs separately even when they share an account. After readiness timeout, the host chooses Start with ready viewers, Wait or Cancel.
 
-A video still arriving has the same playable stretches for every viewer. The index maps each seek point to the first byte playing from it needs, so a stretch in the middle of the file plays on its own. The server holds the timeline 2 s before the stretch it plays in ends, or at a seek into a part not here yet, whatever the buffering setting, and releases it through the normal readiness gate once the bytes should keep ahead of playback. Only the stretch being written counts toward that rate. A room upload is steerable: the room tells the ingest where it plays or waits, and each chunk reply names the bytes the uploader sends next (that stretch's first gap, else on from the last chunk, else the earliest gap). The browser sizes its chunks to about two seconds of sending, so a seek redirects the upload within about that. Senders that download in order (web links, YouTube) refuse seeks past the arrived part instead. An MP4 movie index or Matroska cues can arrive ahead of the media bytes. Range reads serve covered bytes immediately and wait at gaps. Copying the picture during an upload requires verified segment boundaries with usable decode timestamps. If those are unavailable and the viewer needs a different audio codec, uburoom converts the video as well. A buffer that holds everything that has arrived counts as healthy. Waiting reads pause the conversion watchdog, and a stopped transfer fails open reads with the upload error.
+Every viewer can play the same parts of an arriving video. The index identifies the first byte each seek point needs, so a stretch in the middle can play on its own. MP4 movie indexes and Matroska cues can arrive before the media.
+
+- **Shared timeline.** Regardless of buffering settings, the [server](../server/room/ingest-hold.js) holds the room 2 s before a gap or at a seek into missing data. Once the server expects incoming bytes to stay ahead of playback, the room resumes through the readiness gate unless manually paused. Only the stretch being written contributes to that estimate.
+- **Seeking.** Each room upload reply requests the first gap in the stretch the room wants, then falls back to the next bytes after the last chunk or the earliest gap. Chunks target about two seconds of sending, so a seek can redirect the next chunk. Sequential sources (web links and YouTube) reject seeks beyond the available part.
+- **Reading and conversion.** Range reads serve available bytes and wait at gaps, suspending the conversion watchdog. A stopped transfer fails pending reads with the upload error. A buffer holding all available data counts as healthy. Copying video requires verified segment boundaries and usable decode timestamps. Without them, changing the audio codec also requires video conversion.
 
 YouTube delivery through the server can play supported indexed H.264/AAC streams while yt-dlp downloads them. Separate picture and audio tracks share the smaller arrived horizon. Original plays a finite HLS playlist with exact fragment byte ranges, and local conversion reads the same two tracks through the server bridge. The room and its late viewers keep those files until their playback ends. The merged cache file serves later loads and downloads. Unsupported streams can use the complete-file path, and Auto can fall back to embedding if initial preparation fails. Metadata extraction has a 30-second limit. A download times out after 30 seconds without byte progress.
 
-Ongoing buffering recovers locally by default. With **Pause for everyone** enabled, the server freezes the timeline immediately on an accepted playing-to-buffering observation for the current stream. The already-playing tabs report fresh decoder readiness at the frozen position, then resume on a synchronized start. After the readiness deadline, the host can start with ready viewers or cancel the automatic resume. A manual pause takes precedence. Late joins, disconnected viewers, and terminal errors do not initiate a buffering pause. Missing clock confidence suppresses drift correction while preserving authoritative intent. Default speed correction uses a per-frame exponential moving average (alpha = 0.35) with a hybrid divergence policy (<=90 ms selects presentation error, 90-180 ms blends presentation and position, >180 ms falls back to position error); position error triggers hard seeks and opt-in Occasional jumps.
+Buffering normally recovers locally. With **Pause for everyone**, an accepted playing-to-buffering transition freezes the room. Already-playing tabs report fresh readiness at that position and resume together. After timeout the host may continue with ready viewers or cancel. Manual pause takes precedence. Late joins, disconnects and terminal errors cannot trigger a pause.
+
+The [sync core](sync-core.md#sharedsynctimingmjs) combines time-smoothed presentation and position errors for speed correction. Hard seeks and Occasional jumps use position error. Without clock confidence, suspend drift correction and preserve playback intent.
 
 After a local hard seek in speed mode, the controller skips a repeat seek while the visible player supplies at least 250 ms of advancing frames close to the room target. It checks the frame evidence again on each decision. Ordinary seek diagnostics retain the first available frame callback and callbacks around 500 ms and one second, with the reported position, frame media time and issuing seek sequence.
 
@@ -68,7 +74,7 @@ Measure presented-frame skew, cadence, correction rate and dropped frames separa
 ## Buffering and recovery
 
 - Active viewers keep their clock exchanges, room, streams and commands during background [membership checks](accounts-and-access.md). A provider outage leaves the last confirmation in force until its 12-hour limit. A denial takes effect when the check finishes unless another rule admits the viewer. New logins require a positive answer.
-- A dead Plex session is replaced only when under 15s of buffer remains, because replacing it discards that media. If the failed HLS segment buffers successfully on the same client and the playhead has usable media, cancel its deferred replacement. A different fragment or an obsolete client cannot prove recovery. Viewers are told only as the [design guide](design-guide.md#reuse-and-feedback) describes.
+- A dead Plex session is replaced only when under 15s of buffer remains, because replacing it discards that media. If the failed HLS segment buffers successfully on the same client and the playhead has usable media, cancel its deferred replacement. A different fragment or an obsolete client cannot prove recovery. Viewers are told only as the [design guide](design-guide.md#which-feedback-to-use) describes.
 - Managed output targets 60s ahead/30s behind under a 64MiB encoded-data budget. Bitrate/segment/quota pressure reduces windows; this does not cap total browser/server RAM. Native caching remains browser-managed.
 - Seek supersedes speculative work; partial audio/video pairs and late cancelled output cannot corrupt the new buffer. Preserve playable data during speculative failure.
 - Keep finite transport retries, stream refresh and terminal errors. A fresh seek supersedes irrelevant retry delay. Recover paused playback to the shared position without restarting healthy viewers.
@@ -76,7 +82,7 @@ Measure presented-frame skew, cadence, correction rate and dropped frames separa
 - Same-tab reconnect may preserve personal choices briefly, but needs fresh authorization, epochs, grants and decoded readiness. Leave, close, new tab or changed media cannot inherit old consent.
 - Account revocation/relink fences cached and in-flight credential work.
 - Local WebM recovery trusts actual audio/video buffered ranges over its append ledger: it refills only missing chunks within a bounded retry count and bounds each append to its source window, so an out-of-order refill cannot damage the next chunk.
-- A quality change between uburoom outputs of the same codec, audio and burned subtitle keeps the player: buffered chunks keep playing and the new stream takes over at a chunk boundary, dynamically scaled between 2 seconds (`MIN_SWITCH_MARGIN`) and 5 seconds (`SWITCH_MARGIN`) based on observed chunk arrival speed so the new chunk can arrive safely. Other changes reload the player.
+- Compatible local WebM changes keep playing buffered chunks and switch at a chunk boundary. With the same codec, audio and burned subtitles, the [switch margin](../web/watch-av1.js) adapts to chunk arrival speed between two and five seconds. See [quality swaps](#quality-swaps) for HLS and other routes.
 
 ## Operation and durability boundaries
 
@@ -118,15 +124,21 @@ The player can attach a paused stereo source to a running audio context. It leav
 | Fidelity | Verify language, downmix/channel order/clipping, fonts/signs/karaoke, PGS/VobSub, forced/SDH, CJK/RTL and A/V/caption alignment |
 | Lifecycle | Cancel obsolete loads, prevent double captions, dispose workers/resources, recover visibly through seek/quality changes |
 
-Embedded PGS uses complete bounded windows (normally 15s behind / 60s ahead), with lookahead prefetch and immediate cancellation outside pending coverage. FFprobe first inspects timestamps across all streams; filtering that inspection to sparse subtitles can read far beyond a quiet interval. FFmpeg then copies only the known subtitle packet bytes, retaining source timestamps and subtracting the verified container origin. Packet timestamps and byte counts must match the inspection before coverage is accepted. Inspected intervals containing media packets but no PGS packets establish quiet coverage; empty or failed extraction does not. Compact records keep dense audio tracks within the inspection budget. Only packets for the selected stream are retained. Keyframe seeks can start FFmpeg earlier than FFprobe. Trim that extra preroll at the first inspected subtitle timestamp, then restore the same offset before validating the packet count, sizes and timestamps. HTTP byte ranges must work; neither FFmpeg limits nor a Range header alone proves efficient seeking on a particular source.
+Embedded PGS and text use bounded windows. Inspect timestamps across all streams with FFprobe. Filtering to sparse subtitles or using FFmpeg's output `-to` alone can force a read to the next distant cue. On one 68 Mbps remux that cost up to 733 MB for 20 seconds and exceeded the 25-second tool budget for a minute. Inspection plus bounded text extraction took 1.7–2.2 s and 5.2–5.5 s respectively.
 
-Embedded text windows use the same all-stream inspection. FFmpeg's output `-to` on a sparse text stream keeps demuxing every stream until that stream's next packet after the window, which on a 68Mbps remux read up to 733MB for a 20s window and ran past the 25s tool budget for a 60s one. FFmpeg therefore stops once a cue has arrived for every inspected packet starting inside the window (1ms rounding allowed); a missing cue fails the window instead of caching it, and an inspected interval without caption packets is quiet coverage without running FFmpeg. On that source this measured 1.7–2.2s per 20s window and 5.2–5.5s per 60s window, mostly the inspection read.
+- **PGS** normally looks 15 seconds behind and 60 seconds ahead. Prefetch the next window and cancel outside pending coverage. Keep compact records for the selected stream. Copy only known packet bytes, subtract the verified container origin and trim any extra keyframe preroll. Restore that offset before matching packet count, sizes and timestamps. Check actual HTTP range behavior on the source.
+- **Text** extraction stops after a matching cue for each inspected packet starting inside the window, allowing 1 ms rounding. Missing cues fail the window.
+- Media packets without selected captions establish quiet coverage. Empty or failed inspection proves nothing.
 
-Subtitle extraction retains its two-job concurrency limit, 25s tool / 30s window budgets, and 16MiB per-window output/metadata limits. Window caches retain at most 16 entries / 16MiB per media and 128 entries globally, sharing the existing 96MiB completed-resource budget. Cache eviction releases completed bytes without invalidating active consumers; explicit media/authorization invalidation still cancels their jobs. A coalesced job ends only when its final consumer leaves or its shared media authority expires. Browser PGS keeps at most three windows within one 16MiB encoded-data budget covering retained windows, parser input, incoming assembly, replay and transfer reservations; conservative four-copy replay reservation limits retained input to 4MiB. It resets/replays chronological data and removes exact overlapping segments. When two individually valid windows cannot fit a combined replay, the browser keeps the current parser and the next encoded window within that budget. It waits for current coverage to end before replaying the new window so a caption that began before the overlap stays visible. This accounting includes the parser's encoded copy, not measured decoded WASM/GPU memory or total RAM. Missing bitmap initialization permits a bounded 60s lookback retry, followed by truthful failure and the existing explicit Plex burn-in choice. Other subtitle formats retain their existing delivery paths.
+Subtitle extraction allows two concurrent jobs, 25 s per tool and 30 s per window. Window output and metadata each have a 16 MiB limit.
 
-Personal browser preferences retain subtitle language/mode, not audio language or subtitle timing.
+- The [server cache](../server/subtitle-resources.js) holds up to 16 windows or 16 MiB per track, whichever comes first. All tracks share a 128-window limit and the 96 MiB budget for completed resources. Eviction leaves active consumers alone. Shared work ends when the last consumer leaves or access to the media expires. Explicit media or authorization invalidation cancels affected jobs.
+- The [browser PGS player](../web/watch-subtitles.js) fits up to three windows, parser input, incoming data, replay and transfer reservations into 16 MiB of encoded data. Reserving four copies for replay leaves at most 4 MiB of retained input. This budget excludes decoded WASM and GPU memory.
+- Replay runs in time order and drops exact duplicates. If two windows fit separately but cannot replay together, the player keeps the current parser and next encoded window until current coverage ends. That preserves captions spanning the overlap. Missing bitmap initialization triggers a retry looking back up to 60 s. If it fails, the player reports the error and offers Plex burn-in where available.
 
-Full multichannel/lossless/Atmos guarantees and efficient audio-only conversion remain unfinished. Subtitle rendering verification and [third-party attribution](third-party.md) are tracked separately.
+The browser saves audio language, subtitle choice and subtitle mode. It stores subtitle timing locally by media and track ID and restores it for browser-rendered captions. See [preferences](../web/watch/preferences.js).
+
+Full multichannel, lossless and Atmos guarantees remain open. See [renderer attribution](third-party.md#subtitle-bundles-wasm-provenance-and-fallback-font) and [testing](testing.md) for verification scope.
 
 ## Shared conversions
 
@@ -170,7 +182,7 @@ On Windows a single on-demand helper checks memory for active conversion process
 
 Preserve source cadence, VFR/interlacing handling, aspect ratio, anamorphic pixels, rotation and color. HDR10/HLG/Dolby Vision need distinct verified paths; HDR expansion is future scope, not implied by SDR success.
 
-Split-file item timelines, version selection, chapters/markers/extras and broader Plex parity remain planned. Queue continuation and durable rooms are governed by [rooms and queues](rooms-and-queues.md); do not build a parallel advance path. Personal Plex reporting is documented in [Plex reporting](archive/plex-reporting-investigation.md).
+Chapter navigation and intro and credits skips use the source's chapters and markers when available. Split-file timelines, version selection and extras remain broader Plex work. Follow [rooms and queues](rooms-and-queues.md) for advancement and [Plex activity and viewer attribution](accounts-and-access.md#plex-activity-and-viewer-attribution) for personal reporting.
 
 ## Verification corpus and failure scenarios
 
@@ -211,7 +223,7 @@ Leaving a local file keeps it playing until the room's stream replaces it. If th
 
 ## Direct Plex delivery (HLS and direct file)
 
-Direct delivery makes uburoom the access and timeline coordinator while Plex streams media directly to each browser for Original files and HLS playback. See [Direct Plex verification](testing.md#direct-plex-hls).
+Plex streams Original files and HLS directly to each browser while uburoom coordinates access and playback. [Verification](#verification) covers both routes.
 
 ### Transport boundaries
 
@@ -232,9 +244,9 @@ For a committed room change, a fresh Plex file check may also supply the item to
 - Select direct intent **before** pool acquisition or cache warm-up. Direct preparation must never fetch video or audio bytes, including speculative probes. Metadata, playback decisions, track selection, keepalive/stop, and bounded playlist text are control traffic.
 - Keep separate direct and proxy pools. Share only matching room, media, source, quality, audio, and burn outputs under independent viewer authority and existing capacity reservations.
 - Capture the initial playlist while selected Plex track preferences are locked; do not restart negotiation after restoring preferences.
-- Give each viewer its own temporary delegation, pinned HTTPS origin, and output session ID. Never use another viewer's or configured owner's fallback credential to bypass rejection.
+- Issue each viewer a temporary delegation derived from the dedicated non-owner `direct_token`, with a pinned HTTPS origin and output session ID. Never fall back to owner or viewer credentials.
 - The retained initial playlist uses absolute Plex resources. Nested playlists and segments are restricted to the pinned `/video/:/transcode/universal/session/<id>/` layout; reject foreign origins, redirects, and uncontrolled query parameters. Do not forward uburoom cookies.
-- Keep temporary credentials out of shared producer objects, room state, persistence, and diagnostics. Delegation retains upstream account scope and cannot enforce immediate room revocation; see [operator implications](self-hosting.md#direct-plex-delivery).
+- Keep temporary credentials out of shared producer objects, room state, persistence, and diagnostics. Delegation retains upstream account scope and cannot enforce immediate room revocation; see [operator implications](self-hosting.md#delivery).
 
 ### Timestamp and recovery contract
 
@@ -242,7 +254,7 @@ The browser reads segment zero directly from Plex to establish source-to-media t
 
 Direct failures replace only the affected viewer's route, preserving position, pause intent, quality, and tracks. Retire superseded work and keep other viewers running. Unsupported decoding is a separate decision; proxying identical bytes cannot fix decoder rejection.
 
-Under direct HLS, manifest, playlist, and fragment loads all enforce single-attempt deadlines: a five-second first-byte deadline and an eight-second total load deadline (`maxTimeToFirstByteMs: 5000, maxLoadTimeMs: 8000, timeoutRetry: null, errorRetry: null`). LAN viewers use authenticated Plex LAN-origin discovery or an explicit override; external viewers use the public origin. See [configuration](self-hosting.md#direct-plex-delivery).
+Under direct HLS, manifest, playlist, and fragment loads all enforce single-attempt deadlines: a five-second first-byte deadline and an eight-second total load deadline (`maxTimeToFirstByteMs: 5000, maxLoadTimeMs: 8000, timeoutRetry: null, errorRetry: null`). LAN viewers use authenticated Plex LAN-origin discovery or an explicit override; external viewers use the public origin. See [configuration](self-hosting.md#delivery).
 
 ### Verification
 

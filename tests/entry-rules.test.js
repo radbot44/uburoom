@@ -1,5 +1,5 @@
 'use strict';
-// Entry rules (phase 3 of docs/media-sources-plan.md): the owner picks which rules let people in and
+// Entry rules (phase 3 of docs/archive/media-sources-plan.md): the owner picks which rules let people in and
 // any one that matches is enough. Each rule admits on its own; someone matching none stays out.
 const test = require('node:test');
 const assert = require('node:assert/strict');

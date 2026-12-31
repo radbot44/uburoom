@@ -1,44 +1,98 @@
 # Development
 
-For maintainer releases, see the [release runbook](releases.md#release-runbook) for Windows packaging, Docker publication, and verification.
+[All guides](README.md) · [Product contract](../SPEC.md) · [Contributor rules](../AGENTS.md) · [Open checks](testing.md)
 
-Use a local checkout, Node 22.13.0+ and the committed lockfile. Ordinary development needs no frontend build step.
-
-## Direct file transport
-
-uburoom and WatchNight share [the room coordinator](../shared/direct-room.mjs), [WebRTC transport](../shared/direct-file.mjs) and [temporary block cache](../shared/direct-cache.mjs). In uburoom, live room sockets carry signaling. Only the browsers exchange file bytes.
-
-The embedding app must obtain explicit consent per file, authorize both live sockets for the room, forward only targeted host-candidate offers and answers, and revoke shares immediately when sharing stops or viewers leave. Each peer connection can carry multiple authorized files from the same sender: playback demand reads preempt active lookahead and bounded 1-at-a-time queue preloading. Received 256 KiB blocks are kept in bounded RAM and origin-private IndexedDB (never Downloads), tracked by exact unique bytes, scoped to the room session and file identity, and purged on revocation, removal or room leave. Treat network addresses and authorized file access as disclosed to connected peers.
+Use a source checkout. The portable ZIP omits the tests and some repository files. For Windows packaging and Docker publication, see the [release runbook](releases.md#release-runbook).
 
 ## Local setup
 
+Install Node.js 22.13.0 or newer. Run these commands from the checkout root. The browser loads the checked-in modules directly.
+
 ```sh
 npm ci
-# Generate development TLS certificates (cross-platform Node or PowerShell):
-node scripts/new-dev-cert.js
-# Or on Windows PowerShell: .\scripts\new-dev-cert.ps1 -DnsNames @('localhost')
-node scripts/watch-demo.js --accounts
+node scripts/new-dev-cert.js --if-missing
 ```
 
-The certificate script refuses to overwrite an existing keypair. Demo accounts/media are disposable and do not load production credentials. Normal startup uses private YAML; see [self-hosting](self-hosting.md). Keep generated artifacts, state and secrets out of Git.
+`npm ci` installs the locked dependencies. The certificate script preserves existing keys in `certs/`. Keep state, secrets and generated artifacts out of Git. Normal server startup uses [private YAML](self-hosting.md#configuring-by-hand).
 
 ## Local demo
 
-Requires Node **22.13.0+** and npm. In PowerShell:
+After [local setup](#local-setup), start the [fixture server](../scripts/watch-demo.js) with disposable accounts and simulated Plex and Discord providers. This mode needs no private configuration.
 
-```powershell
-npm ci
-.\scripts\new-dev-cert.ps1 -DnsNames @('localhost')
+```sh
 node scripts/watch-demo.js --accounts
 ```
 
-Open `https://localhost:6768/watch?demo=host` and `https://localhost:6768/watch?demo=guest` in separate browsers or profiles. Accept the local development certificate exception, create or join a room, and try shared playback controls. The demo uses disposable accounts and synthetic media, with no Plex or Discord credentials.
+1. Open `https://localhost:6768/?demo=host` and `https://localhost:6768/?demo=guest` in separate browsers or profiles. Accept the local development certificate exception for the demo.
+2. Join the same room. As host, open **Account**, enable **Admin mode**, then choose **Sync test video** on the Media home screen. Pause and resume to check both players.
+3. Stop with Ctrl+C. Restart after edits to `web/` or `shared/` and sign in again. The demo resets identities at shutdown.
+
+## Where to start
+
+- **Server and shared logic.** Start at [server assembly](../server/app.js). Check the [access contract](accounts-and-access.md#authorization-contract), [room protocol](wire-protocol.md) or [sync core](sync-core.md) for the boundary you’re changing.
+- **Browser.** Read [shared design rules](design-guide.md) and the relevant [approved screen behavior](ui-behavior.md), then check the [client architecture](#browser-client) and [rendered checks](#rendered-checks).
+- **Media.** Start with [playback reliability](playback-reliability.md), [direct files](#direct-file-transport) or [diagnostics and FFmpeg](#targeted-media-tools).
+
+## Tests
+
+Follow the [testing rules](../AGENTS.md#verification-and-repository-hygiene). Start with the affected test file. Extend an existing scenario when possible. Use the full suite for broad regression or release claims. Record exact commands, failures, skips and remaining checks in [testing](testing.md). Missing prerequisites and unexpected skips leave the result unverified.
+
+| Need | Command |
+| --- | --- |
+| Focused regression | `node --test tests/<relevant-file>.test.js` |
+| Node suite or detailed results | `npm test` or `npm run test:full` |
+| Check formatting or apply formatting | `npm run format:check` or `npm run format` |
+| Lint (unused bindings, undeclared globals) | `npm run lint` |
+| Type check opted-in server, shared and browser files without emitting code | `npm run typecheck` |
+| Format check, lint, type check and Node suite | `npm run check` |
+| Installation diagnostics / doctor | `npm run doctor` / `node scripts/doctor.js` |
+| Clock and drift simulation with a synthetic network and player | `npm run sync:bench` (optional `-- --seed=42`) |
+
+`tests/room-scenarios.test.js` replays controlled-clock multi-viewer room scenarios (`tests/helpers/room-scenarios/`) against a real fixture server over real sockets. Only `protocol.js` there knows the wire format.
+
+### Browsers and media
+
+Use isolated accounts and media. Have TLS, Chrome, Firefox and FFmpeg with FFprobe available as needed. Check focus, scrolling, drafts and playback in both browsers. A fixture pass establishes isolated behavior. Real providers and production changes need separate authorization.
+
+| Need | Command |
+| --- | --- |
+| Room and Plex library smoke in Chrome and Firefox | `npm run smoke` (`node scripts/smoke.js`). Append `-- --browsers=chrome` for Chrome or `-- --sequential` for one runner at a time with live output. |
+| Room lifecycle/permissions and queue controls | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
+| Quick first playback and same-tab reconnect in Chrome and Firefox | `node scripts/room-ui-smoke.js --playback-only` |
+| Library browsing in both browsers | `node scripts/plex-library-smoke.js` (choose with `--browsers=`) |
+| Decoded video/audio baseline | `npm run test:playback` |
+| Playback switching, about five minutes per browser. Ordinary reload switches can fail the gapless threshold. | `npm run test:playback -- --switching=on` (set `CHROMIUM_BINARY` and `FIREFOX_BINARY` to copies to avoid applying a pending browser update) |
+| Download a movie, reopen offline, seek and reconnect in Chrome and Firefox | `node scripts/room-upload-smoke.js --offline` |
+| Two-viewer seek during upload and again after verification | `npm run smoke:uploads -- --arriving-seek` (append `--firefox` for Firefox) |
+| Drop upload speed after seek release and check coordinated recovery | `npm run smoke:uploads -- --rate-drop` (append `--firefox` for Firefox) |
+| Converter with real FFmpeg (CPU, about 30 s) | `npm run test:ffmpeg` |
+| QSV AV1 on a compatible GPU (PowerShell, opt in for this invocation) | `$env:UBUROOM_TEST_QSV='1'` then `node --test --test-name-pattern=QSV tests/ffmpeg/converter.test.js` then `Remove-Item Env:\UBUROOM_TEST_QSV` |
+| NVENC AV1 on a compatible GPU (PowerShell, opt in for this invocation) | `$env:UBUROOM_TEST_NVENC='1'` then `node --test --test-name-pattern=NVENC tests/ffmpeg/converter.test.js` then `Remove-Item Env:\UBUROOM_TEST_NVENC` |
+
+## Evidence folder
+
+Scripts write screenshots, generated media and reports to `../uburoom-evidence/artifacts/` by default. Set `UBUROOM_EVIDENCE` to override [the path](../scripts/lib/evidence.js). The separate `../uburoom-evidence/transcode-benchmark/` has its own README and tests and reads this checkout’s code and configuration.
+
+## Rendered checks
+
+These optional checks run separately from `npm test`. Use fixtures only.
+
+| Need | Command |
+| --- | --- |
+| Dark and light screenshots at 390, 820 and 1360 px in Chrome and Firefox, under `ui-capture/<date>-<revision>/` in the evidence folder | `npm run ui:capture` (`-- --browsers=chrome --surfaces=lobby,gallery --out=<folder>`) |
+| Shared controls with the shipped helpers and styles | `/__dev/gallery` on the [demo server](#local-demo) (404 otherwise) |
+
+Captures switch theme through the appearance toggle and freeze motion, overlay scrollbars, the invite URL and room times in the capture context only; `manifest.json` lists what is hidden.
 
 ## Browser client
 
-The watch page is one ES module graph from `web/watch.js` (`web/package.json` marks `web/` as modules; the server and tests `require` the ones they share). The entry builds the page bootstrap, the scheduler (`web/watch/scheduler.js`, one 250 ms tick for all periodic work), the time base (`web/watch/time.js`: room clock, monotonic and wall time and timers; use the mapped room clock for playback deadlines and monotonic time for elapsed intervals. Account and watch-night displays may read local wall time directly) and mounts each module in `web/watch/` with `mount(host, deps)`. A module returns the functions other modules call through `deps`; state that more than one module needs lives in `web/watch/store.js`, by area. `shared/` modules are imported directly from `/shared/…`. `theme.js` and `watch-layout.js` stay classic scripts because they run before first paint. `tests/helpers/watch-module.js` mounts one module in Node with stand-in elements, for existing logic tests. Keep new state decisions in pure functions. Verify focus, drafts, scrolling and playback with the room UI and library runners in Chrome and Firefox.
+[The watch entry point](../web/watch.js) mounts browser ES modules with `mount(host, deps)`. Each returns functions for other modules to call through `deps`. Put shared state in `web/watch/store.js` and new decisions in pure functions. The browser loads shared modules from `/shared/…`. Only early scripts such as `theme.js` and `watch-layout.js` need to run before first paint.
 
-Styles live in `web/styles/`, one stylesheet per component, each named after and owned by the module that mounts the component, inside cascade layers declared in `tokens.css`: `vendor` (OverlayScrollbars and its theme), `tokens`, `base`, `components`, `layout`, `exceptions`. Style by class; IDs are script hooks (a few rules that win by ID specificity still use them). Overrides that must beat every component go in `exceptions.css`, not `!important`. The phone layout has one breakpoint (`web/watch/breakpoints.js`): `web/watch/layout.js` keeps the result in the store and mirrors it to `body[data-layout]`, which stylesheets and scripts both read (it stays `phone` while fullscreen lasts). Popovers, the player settings menu, the timeline tooltip and the viewer card are placed by script, which measures and sets only `--x`/`--y` (and the menu's `--menu-height`); the stylesheet applies them. CSS anchor positioning can replace that measuring once it is dependable in Firefox. Pages other than the watch page load `styles/all.css`.
+[The scheduler](../web/watch/scheduler.js) ticks every 250 ms. Use [the mapped room clock](../web/watch/time.js) for playback deadlines, monotonic time for elapsed intervals and local wall time for calendar displays.
+
+- **Styles.** Keep styles with their component in `web/styles/`. `tokens.css` declares the cascade order `vendor` (OverlayScrollbars and its theme), `tokens`, `base`, `components`, `layout`, `exceptions`. Style by class. IDs serve as script hooks, with a few legacy specificity exceptions. Put cross-component overrides in `exceptions.css`. Avoid `!important`. Other pages load `styles/all.css`.
+- **Phone layout.** [Layout](../web/watch/layout.js) tracks the [single breakpoint](../web/watch/breakpoints.js) in the store and mirrors it to `body[data-layout]`. Both scripts and styles read it. The phone layout survives fullscreen rotation.
+- **Positioning.** For popovers, player settings, the timeline tooltip and viewer cards, scripts measure and set `--x` and `--y` plus `--menu-height` for the menu. Styles apply them. Revisit CSS anchor positioning when it works reliably in Firefox.
 
 ### First paint and startup
 
@@ -50,51 +104,69 @@ If the component can appear independently, start a region with `deps.startup.beg
 
 ## Installable app and offline
 
-Each server indexes the actual files under `web/` and `shared/` once. The public allowlist still applies. The offline manifest and HTTP validators use the same content digests. Restart after editing files so a running build never mixes revisions.
+- **Static assets.** The server indexes `web/` and `shared/` once per process. Only allowlisted files are public. HTTP validators and the offline manifest share content digests. Restart after edits to avoid mixing revisions.
+- **Compression.** Docker and the Windows packager run `node server/http/prepare-static.js` after installing dependencies in the staged app. It writes gzip and Brotli variants in `static-variants/` outside public directories. The server checks the validator first. Missing or damaged variants and source checkouts use shared asynchronous compression with at most two jobs at once. Raw and encoded responses share [32 MiB per instance](../server/http/asset-store.js), excluding active jobs and metadata. Personalized pages, APIs and streams bypass the store.
+- **Offline shell.** [App shell](../server/http/app-shell.js) serves the manifest and `/service-worker.js`, prepending the build and file list to [the worker](../web/service-worker.js). The cache holds the anonymous `/offline` shell and watch assets, including UbuPlayer, its worker and worklet, libav and subtitle bundles. API, sign-in, socket and media range requests stay outside this cache.
+- **Updates.** The app version and a digest of the commit, manifest and indexed shell sources identify a build. A new worker takes over immediately and deletes older app caches. Pages with a different `Uburoom-Build` fetch assets over the network during the update. Navigation tries the server first, falling back to `/offline` only for an unreachable server or HTTP 502–504.
+- **Catalog.** [The catalog](../web/watch/offline-catalog.js) uses IndexedDB to keep browsed library data and artwork for one account, up to 64 MiB or 4,000 entries, evicting least recently used entries first. Sign-out, lost admission or an account switch clears it. The offline shell uses saved answers immediately. Otherwise try the server first. An opening room connection alone cannot establish that the server is unreachable.
 
-Docker and the Windows standalone packager run `node server/http/prepare-static.js` in the staged application after installing dependencies. It writes gzip and Brotli variants under `static-variants/`, outside the public directories. A missing or damaged variant falls back to the source checkout path. The server checks the validator first, then shares asynchronous compression work for the requested encoding, with at most two jobs running at once. Raw files and encoded responses share a 32 MiB byte budget per instance. The budget excludes in-flight jobs and metadata. Personal watch pages, API responses and media streams bypass this store.
+For a rendered check, proxy the demo through `http://localhost`. The worker requires a secure context and the browser does not trust the demo certificate. Drive the page with `scripts/lib/playback-browser.js` and stop the proxy to simulate an outage.
 
-`server/http/app-shell.js` serves the web app manifest and the service worker (`/service-worker.js`: the build line it prepends, then `web/service-worker.js`). The worker keeps a fixed list of files: every web/ and shared/ file the watch page can load (UbuPlayer, its worker and worklet, libav and the subtitle vendor files included) and the offline shell (`/offline`, the watch page with no one's data in it). Nothing outside that list is touched, so API, sign-in, socket and media (Range) responses are never stored. The cache name is the app version and a hash of the commit and every source file, so any change to the code replaces the whole set; a new worker takes over at once and deletes older caches. Watch pages carry the build name in `Uburoom-Build`; a page from a newer server than the worker loads its files from the network until the update lands. Pages load from the network first and get the offline shell only when the server can't be reached (or a proxy answers 502–504).
+## Direct file transport
 
-The catalog seen while browsing is kept in IndexedDB by `web/watch/offline-catalog.js` (library reads and pictures, one account at a time, 64 MB with least-recently-used cleanup; cleared on sign-out, lost admission or another account signing in). A request always goes to the server first. Only an HTTP request that can't reach the server counts as offline; a room connection that is still opening does not.
+uburoom and WatchNight share [the room coordinator](../shared/direct-room.mjs), [WebRTC transport](../shared/direct-file.mjs) and [temporary block cache](../shared/direct-cache.mjs). In uburoom, live room sockets carry signaling. Only the browsers exchange file bytes.
 
-Service workers need a secure context the browser trusts, so the self-signed demo certificate won't do. For rendered checks, put a small plain-HTTP proxy on `http://localhost` (a secure context) in front of the demo, and drive it with `scripts/lib/playback-browser.js`; stopping the proxy stands in for an unreachable server. The demo resets its accounts when restarted, so sign in again after a restart.
+Obtain the sender's consent for each file. Receiving files and helping share pieces are separate choices for the room visit. Authorize both live sockets and target signaling to the intended peer. With STUN enabled, [signaling](../server/room/direct.js) accepts host and reflexive candidates. Without STUN, only host candidates are allowed. Relay candidates are always refused. Direct connections can expose IP addresses to peers.
 
-## Tests
+One connection can carry several files. Playback reads take priority over lookahead and preloading the next file. Keep 256 KiB blocks in bounded RAM and origin-private IndexedDB, separate from Downloads. Count unique bytes, scope the cache to the room visit and file, and clear it on revocation, removal or departure.
 
-Follow the [lean testing rules](../AGENTS.md#testing). Extend existing meaningful scenarios; do not recreate retired tests referenced in old logs.
+## Targeted media tools
 
-| Need | Command |
-| --- | --- |
-| Format / check formatting | `npm run format` / `npm run format:check` |
-| Lint (unused bindings, undeclared globals) | `npm run lint` |
-| Type check (`// @ts-check` files in `server/` and `shared/`, no emit) | `npm run typecheck` |
-| All of the above plus the Node suite | `npm run check` |
-| Focused regression | `node --test tests/<relevant-file>.test.js` |
-| Installation diagnostics / doctor | `npm run doctor` / `node scripts/doctor.js` |
-| Node suite | `npm test` |
-| Full pass/fail/skip output | `npm run test:full` |
-| Decoded video/audio baseline | `npm run test:playback` |
-| Playback switching, opt-in (about 5 minutes a browser; fails cases above the gapless bar, which ordinary reload switches do not yet meet) | `npm run test:playback -- --switching=on` (set `CHROMIUM_BINARY` and `FIREFOX_BINARY` to copies to avoid applying a pending browser update) |
-| Download a movie, reopen offline, seek and reconnect in Chrome and Firefox | `node scripts/room-upload-smoke.js --offline` |
-| Two-viewer seek during upload and again after verification | `npm run smoke:uploads -- --arriving-seek` (append `--firefox` for Firefox) |
-| Drop upload speed after seek release and check coordinated recovery | `npm run smoke:uploads -- --rate-drop` (append `--firefox` for Firefox) |
-| Converter with real FFmpeg (CPU, about 30 s) | `npm run test:ffmpeg` |
-| QSV AV1 on a compatible GPU (PowerShell, opt in for this invocation) | `$env:UBUROOM_TEST_QSV='1'` then `node --test --test-name-pattern=QSV tests/ffmpeg/converter.test.js` then `Remove-Item Env:\UBUROOM_TEST_QSV` |
-| NVENC AV1 on a compatible GPU (PowerShell, opt in for this invocation) | `$env:UBUROOM_TEST_NVENC='1'` then `node --test --test-name-pattern=NVENC tests/ffmpeg/converter.test.js` then `Remove-Item Env:\UBUROOM_TEST_NVENC` |
-| UI smoke before a deploy (Chrome and Firefox) | `npm run smoke` (`node scripts/smoke.js`; `-- --browsers=chrome` for one browser, `-- --sequential` for one runner at a time with live output) |
-| Room lifecycle/permissions and queue controls | `node scripts/room-ui-smoke.js --browsers=chrome,firefox` |
-| Quick first playback and same-tab reconnect in Chrome and Firefox | `node scripts/room-ui-smoke.js --playback-only` |
-| Library browsing | `node scripts/plex-library-smoke.js` (Chrome and Firefox; `--browsers=` to choose) |
+Use `scripts/playback-recovery.js` (`--case=grant` or `--case=viewer-disconnect`) only for its corresponding investigation. `npm run build:player` rebuilds vendored player/subtitle bundles.
 
-`tests/room-scenarios.test.js` replays controlled-clock multi-viewer room scenarios (`tests/helpers/room-scenarios/`) against a real fixture server over real sockets. Only `protocol.js` there knows the wire format.
+### Playback diagnostics
+
+With `diagnostics.enabled` (on by default), the server writes a daily JSON Lines file in the data folder’s `diagnostics/` directory, using local dates. `diagnostics.keep_days` and `diagnostics.max_mb` remove the oldest days first. Today’s file stops growing at the limit.
+
+- **Server rows** (`source: "server"`) include logs at info level and above. An `EventLoop` row means a 50 ms timer ran at least 100 ms late. `delayMs` measures excess wait on the monotonic clock. The timestamp marks recovery. Compare it with stalls across rooms, allowing for CPU contention or system sleep.
+- **Viewer rows** (`source: "viewer"`) include room, viewer name and title. Players send them every 30 seconds and on page close via `POST /api/watch/diagnostics`, outside the room command path. Both ends use [the field allowlist](../shared/playback-diagnostics.mjs) to exclude links, sign-in details and error text.
+- **One viewer’s report** is available under Player settings → Technical details → Copy diagnostic report even when the server keeps no rows. Host reports include `sync-spread` at most once a minute. The server logs a `Sync` line with viewer spread every 10 minutes of samples and when the video changes.
+
+The upload response’s `kept` count acknowledges rows the recorder accepted before its asynchronous disk flush. When a batch needs room, the recorder removes the oldest eligible archives until the batch fits. It preserves the current day and the daily file that the batch will extend.
+
+### Running FFmpeg by hand
+
+To test or time a conversion outside the server, capture the arguments [AV1](../server/av1.js) builds with a stub executor.
+
+- Put `-t` after `-i`, on every output. Before `-i`, with D3D11VA decode, libplacebo and `av1_qsv`, FFmpeg can stall indefinitely with no error. After `-i`, a single `-t` limits only the first output; with several outputs the rest run to the end of the source.
+- An output `-to` does not bound reading for a sparse subtitle stream: FFmpeg demuxes every stream until that stream's next packet after the end. An input `-to` with `-copyts` did not stop reading at all. Bound subtitle reads by an all-stream ffprobe `-read_intervals` inspection, as `server/subtitle-resources.js` does.
+- Keep `-pix_fmt nv12 -flags +global_header` for `av1_qsv` into WebM, as `encoderArgs` does.
+- A shared conversion reads the source once. Video uses six-second segments (`-f segment -segment_time 6 -reset_timestamps 1`, `-force_key_frames expr:gte(t,n_forced*6)`). Use `-forced_idr 1` for QSV and `-forced-idr 1` for NVENC. The wrong NVENC spelling can yield 7.5-second segments at 24 fps. A segment is complete when the next one opens. The opt-in test decodes each segment independently at 24, 24000/1001 and 30 fps and checks burned cues through a seek and a text-window restart.
+- The same process copies selected audio as Matroska on stdout (`-c:a copy -output_ts_offset <seek + container start time>`). Each audio choice decodes to 48 kHz stereo floats in memory. For the first chunk, the copy must start at the file start or at least 0.5 s before the audio lead, as measured from the first Matroska blocks. A chunk missing that coverage uses a separate source read. See [shared conversions](playback-reliability.md#shared-conversions) for Opus worker reuse and ASS extraction.
+- For AV1 subtitle burns, compare the verified picture and authored cues at each resolution. QSV and NVENC can share decoding and tone mapping for one embedded text track. Keep external and bitmap subtitles separate.
+- Cap each test process with a timeout, so a stalled run cannot hold the GPU for the runs after it.
+- Expected noise, not failures: ffprobe prints `Error parsing Opus packet header` for every converted chunk's audio, and Intel's runtime prints `TEELIB … SendIOCTL` lines when QSV sessions start together.
+- Found on Windows with an Intel Arc A380 (driver 32.0.101.6647, FFmpeg build of July 2025): D3D11-to-Vulkan and Vulkan-to-QSV frame mapping are not implemented, and Vulkan decode fails to start for 10-bit HEVC, so HDR frames cross to libplacebo through system memory. `av1_qsv` rejects QVBR; `-b:v` equal to `-maxrate` selects CBR, and a lower `-b:v` selects VBR. `vpp_qsv` tonemapping crushes shadows, while its scaling matches libplacebo (SSIM 0.99). Recheck these after a driver or FFmpeg update. With driver 32.0.101.9175 and FFmpeg 9.0.2, Vulkan HEVC decode crashes instead, and the driver has no Vulkan video encode, so `av1_vulkan` cannot open.
+- Found on Windows with an RTX 4090 (FFmpeg 2024-08 and 9.0.2): CUDA frames cannot be mapped or copied into Vulkan, but Vulkan decode works. The NVENC HDR route decodes on Vulkan, tonemaps with libplacebo, copies to CUDA (`hwupload=derive_device=cuda`), scales smaller qualities with `scale_cuda` and gives NVENC the CUDA frames: five qualities ran at 10.5x real time, against 7x through CUDA decode and system memory, with the same picture (SSIM 0.995). When Vulkan setup fails, FFmpeg decodes on the CPU without an error, so the route watches for `Failed setup for format vulkan` and steps down. From FFmpeg 8, encoders negotiate colour tags: GPU frames still tagged BT.2020 cannot reach an encoder told `-colorspace bt709`, which is why every HDR route ends in libplacebo's BT.709 output.
+
+### Checking audio joins
+
+Compare a steady tone across chunk boundaries with one continuous decode. Each chunk gets independent Opus audio starting `AUDIO_LEAD` early. Append from the exact boundary. In Chrome and Firefox a 2 ms overlap clicked, and simply splitting a continuous Opus stream made browsers drop encoder delay again.
+
+Matroska rounds timestamps to milliseconds. [Frame grids](../server/media-facts.js) and [`snap` and `PAD`](../server/av1.js) align the first decoded frame, count samples and pad or trim to the chunk boundary. Round `asetpts` and add back both seek time and container start. Omitting a 0.042 s start placed DTS-HD MA four frames early.
+
+- Fixed grids use the first packet time or zero if it falls outside the first half-second probe. Align the frame end to allow for decoder delay after seeking. Use `-cons_noisegen 1` for consistent AC-3 and E-AC-3 dither.
+- FLAC and PCM need equal packet sizes. TrueHD requires evenly spaced major syncs and one access unit per packet. Discard FFmpeg's extra opening frame and samples before the first valid frame with `aselect`.
+- Joins may differ by up to a millisecond without a grid, including Vorbis, Opus, ALAC, variable-size FLAC/PCM, irregular TrueHD or missing initial probe data. AAC-LD and ELD frames do not fit the AAC grid.
+
+Offline comparisons at chunk boundaries and after seeks matched a continuous decode for DTS (`sync-tone.mkv`), DTS-HD MA, AC-3 and E-AC-3 with `initial_padding`, MP3, TrueHD (synthetic and UHD Blu-ray), FLAC, PCM and audio delayed 1.5 or 7.5 s. AAC in Matroska and MP4 with an edit list matched timing with noise around −100 dB.
 
 ## Windows installer smoke
 
-From a clean Windows 11 VM, sign in to the desktop as a standard user and open a regular PowerShell window in the checkout. Have Edge and the already-built installer available in the VM. The smoke uses Node and its dependencies from the installed payload.
+Sign in to a clean Windows 11 VM desktop as a standard user. Open PowerShell in the checkout with Edge and the built installer available. Set `$installer` to the EXE path, `$sha256` to its expected SHA-256 digest from the release and `$commit` to the release commit. The smoke uses Node and dependencies from the installed payload.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-installer-smoke.ps1 -Installer 'C:\path\uburoom-0.7.0-g1be174d-setup.exe' -ExpectedSha256 3a8598265c4873b020ebec0e7873a4e99d957bccb32cc0ac5e5e908eab007f72 -ExpectedCommit 1be174d639b9da06709056047065e6c45d56d688
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-installer-smoke.ps1 -Installer $installer -ExpectedSha256 $sha256 -ExpectedCommit $commit
 ```
 
 The command returns exit code 0 for pass and 1 for a failed check. It prints the evidence directory and writes a new run under `%LOCALAPPDATA%\uburoom-smoke-evidence` by default. Use `-EvidenceDirectory` to choose the parent directory. Each run saves `result.json`, the installer log, the installed build manifest, setup screenshots and playback evidence. After a failure, use the result’s stage, the installer log or the browser failure screenshot and text to locate the failing step. Use a fresh profile or revert your VM snapshot for a new install run.
@@ -105,57 +177,16 @@ In VirtualBox VMs where multi-vCPU clock drift triggers a Node/libuv clock asser
 
 Run the [Edge history check](testing.md#manual-edge-backforward-check) separately.
 
-## Evidence folder
-
-Scripts that write screenshots, generated media or reports put them outside the repository, in `../uburoom-evidence/artifacts/` (set `UBUROOM_EVIDENCE` to use another folder; see `scripts/lib/evidence.js`). The transcode benchmark lives beside it in `../uburoom-evidence/transcode-benchmark/` with its own README and tests; it reads this checkout's code and configuration.
-
-## Rendered checks
-
-Run on request; not part of `npm test` or a pass/fail gate. Fixture accounts and media only.
-
-| Need | Command |
-| --- | --- |
-| Screenshot set: fixed surfaces × dark/light × 390/820/1360 px, Chrome and Firefox, into `ui-capture/<date>-<revision>/` in the evidence folder | `npm run ui:capture` (`-- --browsers=chrome --surfaces=lobby,gallery --out=<folder>`) |
-| Shared-control gallery from the shipped helpers and stylesheets | `/__dev/gallery` on a demo server (`node scripts/watch-demo.js --accounts`); 404 otherwise |
-
-Captures switch theme through the appearance toggle and freeze motion, overlay scrollbars, the invite URL and room times in the capture context only; `manifest.json` lists what is hidden.
-
-Use both Chrome and Firefox for relevant browser checks. TLS, browser binaries and FFmpeg/FFprobe may be required. Missing prerequisites or unexpected skips are not a clean pass. Fixtures establish isolated behavior, not real Plex/Activity/device support.
-
-## Targeted media tools
-
-Use `scripts/playback-recovery.js` (`--case=grant` or `--case=viewer-disconnect`) only for its corresponding investigation. `npm run build:player` rebuilds vendored player/subtitle bundles.
-
-**Kept diagnostics.** With `diagnostics.enabled` (on by default), the server writes one JSON Lines file per local day to `diagnostics/` in the data folder. Each line is a server log line at info or above (`source: "server"`) or a viewer's player row (`source: "viewer"`, with room, viewer name and title). A server row tagged `EventLoop` records when a 50 ms timer runs at least 100 ms late. `delayMs` is the excess wait measured with the monotonic clock. The timestamp marks recovery. Compare it with viewer stalls across rooms. CPU contention and system sleep can also delay the timer. Players upload every 30 seconds and on page close through `POST /api/watch/diagnostics`, outside the room command path. `shared/playback-diagnostics.mjs` holds the one field allowlist that the browser and server both apply, so player rows never carry links, sign-in details or error text. `diagnostics.keep_days` and `diagnostics.max_mb` bound the folder; the oldest days go first, and today's file stops growing at the limit. Player settings → Technical details → Copy diagnostic report gives the same rows for one viewer when a server is not keeping them. A host's report also has `sync-spread` rows (the room's viewer spread, at most one a minute), and the server logs a `Sync` line with the spread every 10 minutes of samples and when the video changes.
-
-The upload response’s `kept` count acknowledges rows the recorder accepted before its asynchronous disk flush. When a batch needs room, the recorder removes the oldest eligible archives until the batch fits. It preserves the current day and the daily file that the batch will extend.
-
-**Running FFmpeg by hand.** To test or time a conversion outside the server, start from the arguments `server/av1.js` builds (capture them from `AV1` with a stub executor) rather than retyping them:
-
-- Put `-t` after `-i`, on every output. Before `-i`, with D3D11VA decode, libplacebo and `av1_qsv`, FFmpeg can stall indefinitely with no error. After `-i`, a single `-t` limits only the first output; with several outputs the rest run to the end of the source.
-- An output `-to` does not bound reading for a sparse subtitle stream: FFmpeg demuxes every stream until that stream's next packet after the end. An input `-to` with `-copyts` did not stop reading at all. Bound subtitle reads by an all-stream ffprobe `-read_intervals` inspection, as `server/subtitle-resources.js` does.
-- Keep `-pix_fmt nv12 -flags +global_header` for `av1_qsv` into WebM, as `encoderArgs` does.
-- One conversion process can serve several qualities of the same source. Video goes through the segment muxer (`-f segment -segment_time 6 -reset_timestamps 1`) with `-force_key_frames expr:gte(t,n_forced*6)` and either `-forced_idr 1` for `av1_qsv` or `-forced-idr 1` for `av1_nvenc`, so every 6-second segment starts with a key frame and carries its own codec header. A segment is complete once the next one opens. The same process copies the chosen audio streams out as Matroska on stdout (`-c:a copy -output_ts_offset <seek + container start time>`), and one decoder per audio choice turns that into 48 kHz stereo floats in memory, so the source is read once. Each chunk then gets its own short Opus encode from its window of those samples, streamed from stdout (live Opus needs no seekable file). The decoder pads with silence where the copy has no sound yet. A seek copies sound from the keyframe before the seek point, so the process's first chunk takes decoded sound only when the copy began at least 0.5 s before its lead (read from the copy's first Matroska blocks), or at the file's start. Otherwise that chunk, silence, and any chunk the process stopped before supplying still read the source in a process of their own. To time a run by hand, add `-t` after each video output's `-map`.
-- NVENC needs the hyphenated option. With the underscore, 24 fps AV1 can cut on the 180-frame GOP every 7.5 seconds. The opt-in test decodes each segment on its own at 24, 24000/1001 and 30 fps and checks burned cues through a seek and a text-window restart.
-- For AV1 burns of one embedded text track on QSV or NVENC, FFprobe inspects packets across all streams, including a 15-second lookback. FFmpeg extracts timed ASS through the last expected event. This adds an inspection read for dense text but bounds sparse reads. A verified empty window can skip the overlay. A failed read or missing cue must fail the request. Each 30-second run decodes and tone maps once, renders text at each output size, then splits for bitrate and audio choices. External and bitmap subtitles keep separate runs.
-- Cap each test process with a timeout, so a stalled run cannot hold the GPU for the runs after it.
-- Expected noise, not failures: ffprobe prints `Error parsing Opus packet header` for every converted chunk's audio, and Intel's runtime prints `TEELIB … SendIOCTL` lines when QSV sessions start together.
-- Found on Windows with an Intel Arc A380 (driver 32.0.101.6647, FFmpeg build of July 2025): D3D11-to-Vulkan and Vulkan-to-QSV frame mapping are not implemented, and Vulkan decode fails to start for 10-bit HEVC, so HDR frames cross to libplacebo through system memory. `av1_qsv` rejects QVBR; `-b:v` equal to `-maxrate` selects CBR, and a lower `-b:v` selects VBR. `vpp_qsv` tonemapping crushes shadows, while its scaling matches libplacebo (SSIM 0.99). Recheck these after a driver or FFmpeg update. With driver 32.0.101.9175 and FFmpeg 9.0.2, Vulkan HEVC decode crashes instead, and the driver has no Vulkan video encode, so `av1_vulkan` cannot open.
-- Found on Windows with an RTX 4090 (FFmpeg 2024-08 and 9.0.2): CUDA frames cannot be mapped or copied into Vulkan, but Vulkan decode works. The NVENC HDR route decodes on Vulkan, tonemaps with libplacebo, copies to CUDA (`hwupload=derive_device=cuda`), scales smaller qualities with `scale_cuda` and gives NVENC the CUDA frames: five qualities ran at 10.5x real time, against 7x through CUDA decode and system memory, with the same picture (SSIM 0.995). When Vulkan setup fails, FFmpeg decodes on the CPU without an error, so the route watches for `Failed setup for format vulkan` and steps down. From FFmpeg 8, encoders negotiate colour tags: GPU frames still tagged BT.2020 cannot reach an encoder told `-colorspace bt709`, which is why every HDR route ends in libplacebo's BT.709 output.
-- Converted sound must join without a click. Each chunk's sound is its own Opus encode, starting `AUDIO_LEAD` early, and the player keeps it from exactly its boundary (Chrome and Firefox trim audio to the append window sample-exactly; a 2 ms early margin overlapped the previous chunk and clicked). Matroska stores audio packet times in whole milliseconds, so separately seeking processes placed samples up to a millisecond apart. Each process snaps its first decoded frame onto the stream's frame grid, anchored at the stream's first packet (from the probe's first half second), counts samples from there and pads or trims to the chunk's sample (`PAD`), so every process, the run's decoder included, lays sound on one timeline. Grids: AAC 1024, AC-3 1536, E-AC-3 256, MP3 576, MP2 1152, DTS 256 (512 at 96 kHz); a grid only needs every frame to be a whole number of steps and half a step wider than the timestamp error. Decoders drop encoder delay from the first packet they decode, after a seek as well as at the start (AC-3 and E-AC-3 1280 of 1536 samples, MP3 47 of 1152), so for these codecs the first frame's end is snapped, not its start. FLAC and PCM snap their first frame's start on its own size, when the probe's packets are all of one size. TrueHD's access units are 40 samples, but its sound starts at a major sync, so its grid is the major sync interval (Blu-ray: 128 units, 5120 samples, after a first interval of any length; FFmpeg's encoder: 16), counted in units from the first packet rather than from the second sync's rounded time. FFmpeg's TrueHD decoder makes one frame too many when it opens: at the stream's start it delays everything by one access unit, and after a seek it comes from the cluster's first packet, 50 ms ahead of the first major sync on a UHD remux, so counting samples across the gap misplaced everything. The commands drop that frame and anything before the first frame at the stream's start or on the grid (`aselect`). The AC-3 and E-AC-3 decoders dither from a generator seeded when they open, so they run with `-cons_noisegen 1`; FFmpeg's AAC decoder fills noise-substituted bands from its own generator, leaving differences around 1e-5 (-100 dB) between processes. `asetpts` truncates its result, so the expression rounds it. Checked offline against one continuous decode, for chunk reads at every boundary and runs from several seeks: maximum difference 0 (AAC: placement exact, with its noise difference) on DTS (`sync-tone.mkv`), DTS-HD MA with a 0.042 s start time, AC-3 and E-AC-3 with `initial_padding`, AAC in Matroska and in MP4 with an edit list, MP3, TrueHD (synthetic and a UHD Blu-ray remux), FLAC and PCM, and sound starting 1.5 s and 7.5 s after the picture. Not snapped, so a join between processes can still be off by up to a millisecond: Vorbis, Opus, ALAC and other codecs without a grid; TrueHD with uneven major syncs or several access units per packet; FLAC and PCM with packets of several sizes. AAC-LD and ELD (480 or 512-sample frames) do not fit AAC's grid and are not handled. A stream whose first packet is later than the probe's first half second is snapped on a grid from zero (codecs with a fixed grid) or not at all (TrueHD, FLAC, PCM). The copy's times must add back both the seek point and the file's start time; leaving out a 0.042 s start time put DTS-HD MA four frames early. One continuous Opus stream cut into WebM segments does not work: browsers treat every segment as a new stream, reset the decoder and drop the encoder delay again. Check with a steady tone, not speech or music.
-
-For UI work, consult the relevant [design guide](design-guide.md) sections and [approved screen behavior](ui-behavior.md) before changing an established interaction. Record results and limitations in [testing](testing.md); historical scripts/counts are not current instructions. Real-provider tests and production changes require separate authorization.
-
 ## P1/P2/P13 live two-viewer continuity check
 
-Run only with owner-approved test media, consenting accounts and a known installed revision. This is a **manual real-provider acceptance procedure**, not an automated smoke runner or a replacement for isolated fixture tests. Do not restart or reconfigure production, change another account's Plex state or revoke provider access as a test without separate explicit authorization.
+Use owner-approved test media, consenting accounts and a known revision for this manual provider check. Production restarts, configuration changes, access revocation and changes to another account’s Plex state each require separate approval.
 
-**Record before testing:** installed commit SHA; Node/Plex versions; exact Chrome and Firefox or Discord versions and hardware-acceleration settings; separate Plex viewer account identities (use anonymized labels in published notes); host/device/network; media/container/codecs; quality and direct/proxy/local route for each viewer. Use the existing browser playback diagnostics export, a wall-clock incident log and read-only Plex transcode/process observations. Never upload URLs, tokens, cookies or personal watch history.
+Record the commit, Node and Plex versions, browser or Discord versions, acceleration settings, hosts, devices and networks. Use anonymous account labels and note each viewer’s media, container, codecs, quality and route (direct, proxy or local). Keep browser playback diagnostics, a wall-clock incident log and read-only Plex process and transcode observations. Never upload URLs, tokens, cookies or personal watch history.
 
-1. **Clean baseline (P1/P2, aim for two hours):** Open one saved room on two real viewers with the same title and known-good 720p/4Mbps delivery. Observe uninterrupted picture, dialogue, caption expectations, clock/presentation behavior, dropped frames, unexplained stream replacement, memory/process growth and individual stalls. Do not inject failures during this baseline; report each browser separately, including recording gaps.
-2. **Continuity exercise (P1/P2, separate short run):** With both viewers playing, have only viewer B select a different offered quality. Verify A continues normally and B resumes at the shared position with their own tracks. Have B leave/rejoin. If testing a host departure, assign an authorized surviving host first; otherwise the documented host-presence pause is expected. Inspect read-only Plex sessions before and after the final viewer leaves; unrelated jobs must remain untouched.
-3. **Queue exercise (P13):** Queue three short authorized items as distinct occurrences. Let A reach its natural end, observe one cancellable ten-second countdown and exactly one next item starting for both viewers. During the next countdown, cancel it once and confirm the queue/current item are not consumed. Resume or explicitly choose the next video under normal room permissions; confirm the final natural end clears active playback and owned resources. Do not interpret an explicit endpoint seek as watched-time credit.
-4. **Retained-state exercise (P13):** Pause partway through an item, close the room using its supported UI, then reopen with authorized viewers. Confirm saved item, position and queue order, plus fresh admission/readiness rather than resurrected live streams or consent. A process restart/crash test is **not** part of this procedure without separate restart approval.
-5. **Failure and cleanup (P1/P2/P13):** In an isolated test environment only, repeat a brief single-viewer connection loss while the other remains online. Check that the healthy viewer is not interrupted, the returning viewer gets a fresh authorized stream, and final departure releases only owned Plex/FFmpeg work. Avoid altering live Plex credentials, deleting media or disrupting unrelated jobs.
+1. **Baseline (P1/P2, aim for two hours).** Enable **Keep this room** in a separate room. Have two viewers play the same title over known-good 720p/4 Mbps delivery without injecting failures. Record picture, dialogue, captions, clock behavior, dropped frames, stream replacements, memory and process growth, stalls and recording gaps per browser. Investigate stalls using network, browser and Plex data before assigning a cause.
+2. **Continuity (P1/P2, separate short run).** Only viewer B changes quality. Confirm A continues and B resumes at the shared position with their own tracks. Have B leave and rejoin. For host departure, assign another host first or account for [Continue without hosts](rooms-and-queues.md#roles-and-permissions). Inspect Plex sessions before and after final departure. Unrelated jobs must stay untouched.
+3. **Queue (P13).** With Auto-play on, queue three authorized short videos. Let the first end naturally. Expect one cancellable ten-second countdown, then one transition for both viewers. Cancel the second countdown and confirm the current item and queue stay intact. Resume or select the next item using normal permissions. Check that the final natural end clears playback and owned resources. Seeking to the end grants no watched-time credit.
+4. **Retention (P13).** Pause midway through an item in the kept room. Close and reopen it through the UI. Check the saved item, position, queue order, fresh admission and readiness. No live stream or consent should carry over. Restart and crash tests need separate approval.
+5. **Cleanup (P1/P2/P13, isolated environment only).** Briefly disconnect one viewer. The other should continue. Check that the returning viewer gets a newly authorized stream and final departure releases only the room’s Plex and FFmpeg work. Leave live credentials, media and unrelated jobs alone.
 
-**Pass/fail reporting:** For each stage record A (source/code review), B (isolated regression), C (actual provider/device), D (human picture/audio acceptance) separately. Report deviations, timestamps, client-specific diagnostics, expected-versus-actual room/queue state, Plex output count and cleanup; a missing diagnostic trace is **not verified**, not a pass. Put dated, scoped outcomes and open items in [testing](testing.md), not this procedure. If the clean baseline stalls, keep that as an observed event and examine network/browser/Plex data before assigning root cause.
+Report each stage under the [verification standard](testing.md#verification-standard-for-new-work). Separate review, isolated regression, provider or device checks and human picture and audio acceptance. Include timestamps, deviations, client diagnostics, expected and actual queue and room state, Plex output count and cleanup. Mark missing traces as unverified. Put dated results in the [verification log](archive/testing-log.md) and update the open checks in [testing](testing.md).

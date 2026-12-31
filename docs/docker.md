@@ -7,7 +7,7 @@ On Linux amd64, start with the versioned Docker image from GitHub Container Regi
 ## Prerequisites
 
 - [Docker Engine](https://docs.docker.com/engine/install/) and [Docker Compose](https://docs.docker.com/compose/) (v2+), or Docker Desktop on Windows/macOS.
-- A media source the container can reach: a Plex or Jellyfin server, or folders mounted into the container.
+- A media source the container can reach. Mount host video folders before setup, for example `- /path/to/videos:/media:ro` under the service’s `volumes`. [Source options](self-hosting.md#media-sources)
 
 ---
 
@@ -35,18 +35,18 @@ volumes:
   uburoom_secrets:
 ```
 
-The container starts with `--config /config/config.yaml --setup-host 0.0.0.0`, and relative paths in `config.yaml` resolve beside it, so `data` and setup's `data/certs/...` point into `/config`:
+The image reads `/config/config.yaml`. Relative paths resolve inside `/config`.
 
 - `uburoom_config` mounts at `/config` (writable directory holding `config.yaml`, `data/certs/`, and `data/accounts.sqlite`).
 - `uburoom_secrets` mounts at `/var/lib/uburoom` (holds `uburoom/credentials.key`).
 
-Because Docker initializes empty named volumes from the image's pre-created `/config` and `/var/lib/uburoom` directories (`UID 1000`, `GID 1000`, mode `0700`), no manual folder creation or `chown` step is needed on Linux, macOS, or Windows. Always mount a directory or volume at `/config`, never a single file: Server settings saves write a new `config.yaml` beside the old one and swap it in, which fails on a read-only or single-file mount.
+The image sets up empty named volumes for the `node` user (UID and GID 1000). Mount a writable directory at `/config` so Server settings can replace `config.yaml` when saving.
 
 > [!IMPORTANT]
 > **Preserve `uburoom_secrets` and `uburoom_config`:**
 > `credentials.key` is generated automatically on first startup inside `uburoom_secrets` (`/var/lib/uburoom/uburoom/credentials.key`). It protects provider credentials in `/config/data/accounts.sqlite`. Keep the original key with the matching database, and **never** pass `-v` (`--volumes`) to `docker compose down`, which deletes named volumes.
 
-Before moving or upgrading, choose **Server settings → System & backup → Back up this server** (labeled **Backup → Back up this server** on `v0.9.0`). To restore the ZIP on a compatible installation, start first-run setup with both destination mounts empty and choose **Restore from a backup** after entering the setup code. Copy media, uploads, and external TLS files separately. [Backup and restore guide](upgrading.md)
+Before moving or upgrading, [back up the server](upgrading.md#retaining-state). Restore the ZIP on a compatible installation with both destination mounts empty. Copy media, saved uploads and external certificates separately.
 
 ### First run
 
@@ -57,7 +57,9 @@ docker compose up -d
 docker compose logs uburoom
 ```
 
-Open the setup link printed in the container logs. In builds that print only the setup code, open `https://<Docker host address>:<published port>/setup` and enter it. For **My home network**, open setup on the Docker host's LAN IP and published port before choosing that option. For example, with `6756:5756` and a host at `192.168.1.20`, open `https://192.168.1.20:6756/setup`. The wizard uses that browser-facing address for the room's links and leaves the container listening on port `5756`. Setup uses a self-signed HTTPS certificate, so the browser shows a certificate warning. Docker's port binding controls which host interfaces are reachable. Publish on `127.0.0.1` for access confined to the Docker host. The wizard writes `/config/config.yaml` and the running server's certificate in `/config/data/certs/`. See [first-run setup](self-hosting.md#first-run-setup) and [remote access](remote-access.md).
+Open the link in the container logs. If the address or port differs, enter the printed code at `https://<Docker host IP>:<published port>/setup`. Expect a self-signed certificate warning at this local address. For **My home network**, open setup on the host’s LAN IP, for example `https://192.168.1.20:6756/setup` with `6756:5756`. The wizard uses the published address for links and leaves the container on port `5756`. For host-only access, bind to `127.0.0.1` in Compose.
+
+Setup writes `/config/config.yaml`. With the HTTPS listener, it also writes certificates in `/config/data/certs/`. [First-run setup](first-run-setup.md) · [Remote access](remote-access.md)
 
 ### Host folder mounts (optional)
 
@@ -73,7 +75,7 @@ chmod 700 config secrets
 
 ## Update or switch an existing installation
 
-Read the target release notes and download a backup ZIP. Keep your existing Compose file and persistent mounts. A 0.9.0 installation uses `./config:/config` and `./secrets:/var/lib/uburoom`. The named volumes in the current download are for fresh installations.
+Check the [upgrade path](upgrading.md#choose-the-upgrade-path) and take a backup. Keep your existing Compose file and both persistent mounts. A 0.9.0 installation uses `./config:/config` and `./secrets:/var/lib/uburoom`. The named volumes in the current download are for fresh installations.
 
 For releases that include `uburoom-update.js`, use the [managed Compose update](upgrading.md#install-the-update) from your existing project directory. It runs the required schema and configuration migrations and preserves the mounts.
 
@@ -153,30 +155,7 @@ storage:
 
 ## Build from source
 
-The repository’s `docker-compose.yml` builds from the local Dockerfile and uses host folder mounts:
-
-```yaml
-services:
-  uburoom:
-    build: .
-    container_name: uburoom
-    restart: unless-stopped
-    stop_grace_period: 45s
-    ports:
-      - "5756:5756"
-    volumes:
-      # config.yaml, certs/ and data/ (writable: Server settings save here)
-      - ./config:/config
-      # credentials.key; back up together with config/
-      - ./secrets:/var/lib/uburoom
-    # Optional: Hardware transcoding acceleration for Intel / AMD GPUs (VAAPI/QSV)
-    # devices:
-    #   - /dev/dri:/dev/dri
-    # Optional: Required on Linux hosts when Plex runs directly on the host machine
-    # and config.yaml connects to http://host.docker.internal:32400
-    # extra_hosts:
-    #   - "host.docker.internal:host-gateway"
-```
+The checkout’s [`docker-compose.yml`](../docker-compose.yml) builds the local [Dockerfile](../Dockerfile) and mounts `./config` and `./secrets`. [Prepare the host folders](#host-folder-mounts-optional) before starting. For an existing server, check the [schema and migration requirements](upgrading.md#choose-the-upgrade-path) before replacing the code.
 
 ---
 
@@ -200,7 +179,7 @@ docker compose logs -f
 docker compose ps
 ```
 
-You can verify server health from the host:
+For the default HTTPS listener with a published port, check health from the host. Setup also answers this request, so verify sign-in and playback separately.
 
 ```sh
 curl -k https://localhost:5756/health
@@ -279,9 +258,9 @@ If the service has stopped, use `docker compose ps -a -q uburoom` in the first l
 
 ## Optional: Caddy Reverse Proxy Recipe
 
-If you are hosting uburoom publicly and want automated HTTPS certificates via Let's Encrypt or ZeroSSL, [Caddy](https://caddyserver.com/) is recommended. Caddy serves your domain over HTTPS and talks plain HTTP to uburoom over a private Compose network (`server.listen: 'http-proxy'`), so uburoom needs no certificate and Caddy needs no `tls_insecure_skip_verify`. Cloudflare Tunnel and Tailscale work the same way; see [remote access](remote-access.md) for every route.
+Caddy serves your domain over HTTPS and connects to uburoom over HTTP on a private Compose network. Use [the Caddy route](remote-access.md#route-3-your-own-domain-and-caddy) for domain and port requirements. Replace `watch.example.com` below with your own domain.
 
-uburoom is only `expose`d, never published with `ports:`: published traffic can arrive from the Docker bridge gateway, which a broad CIDR would trust. Both services share a network with a fixed subnet, and `trusted_proxies` lists exactly that subnet.
+Save this as `compose.yml` for a fresh installation. Only Caddy publishes ports. Keep the `edge` subnet dedicated to these two services. If you already have a server, keep its project and mounts and apply the network changes there.
 
 ```yaml
 services:
@@ -337,7 +316,13 @@ watch.example.com {
 
 ### `config.yaml` behind Caddy
 
-You can complete first-run setup through Caddy over `https://watch.example.com/setup`, or configure `/config/config.yaml` directly:
+For a fresh install, open setup **locally**. The Docker wizard uses HTTPS and accepts only `localhost` or a literal IP. The public Caddy route works after setup.
+
+1. Use the [temporary loopback mapping and commands in step 3](remote-access.md#route-2-cloudflare-tunnel) with the Caddy Compose file above. Open the printed local setup link on the host.
+2. Choose **The internet → Caddy / proxy**. Enter your public HTTPS origin, set **Trusted proxy addresses** to `172.30.0.0/24` for the dedicated network above and leave the port at `5756`.
+3. Finish setup and choose **Open uburoom** when the public connection succeeds. Run `docker compose -f compose.yml up -d` to drop the temporary port, then remove `compose.setup.yml`. Verify sign-in and playback from outside your home network.
+
+For an existing or hand-written `/config/config.yaml`, use these settings and restart the service.
 
 ```yaml
 server:
@@ -349,7 +334,4 @@ server:
   trusted_proxy_header: 'x-forwarded-for'
 ```
 
-Remove `tls_cert` and `tls_key`; they are not read in this mode (the doctor warns if they are set). The container's health check follows `server.listen` and asks `/health` over plain HTTP.
-
-> [!NOTE]
-> To keep uburoom's own HTTPS listener instead (the default, `server.listen: 'https'`), point Caddy at `https://uburoom:5756`. Caddy then has to trust uburoom's certificate, which for a self-signed one means turning verification off; `http-proxy` avoids that.
+Remove `tls_cert` and `tls_key` in `http-proxy` mode. The container health check reads `server.listen` and contacts `/health` over HTTP.

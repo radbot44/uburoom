@@ -1,8 +1,8 @@
 # Browser accessibility walkthrough (Stage 2)
 
-Post-Stage-2 verification of the `uburoom` browser client (`web/`) against [design-guide.md](design-guide.md), executed on `2026-11-13` on `main` (post-`9a3e064` working tree) against the isolated local fixture (`scripts/lib/ui-fixture.js`).
+This records the **November 13, 2026** Stage 2 browser checks on `main` after `9a3e064`. Selectors, sizes and screenshots describe that revision. Later changes to rooms and the watch night planner need their own checks. See the [design guide](design-guide.md) for current standards and [testing](testing.md) for open gates.
 
-> Scope classification per [testing.md](testing.md): **A** (source inspection) and **B** (isolated Playwright Chromium + Firefox WebDriver BiDi execution against local fixture accounts and media). No live Plex, Discord, Activity, or production server was touched. Live two-browser playback (`C`), assistive-technology screen-reader / physical keyboard checks (including real Firefox initial-`Tab` `#skip-link` behaviour), and owner visual sign-off (`D`) remain open under `P7 UI`.
+The run covered source inspection (A) and isolated Chromium and Firefox checks (B) with `scripts/lib/ui-fixture.js`. It used no live Plex, Discord, Activity or production server.
 
 ## Environment and run scope
 
@@ -70,6 +70,5 @@ Post-Stage-2 verification of the `uburoom` browser client (`web/`) against [desi
 
 ## Intentional boundary and remaining open items
 
-- **Codec-test removal boundary:** `#library-codec-test` and `#codec-test-dialog` were removed across `web/`, `server/watch-page.js`, `tests/watch-page.test.js`, and [design-guide.md](design-guide.md).
 - **Unexercised conditional dialogs / flows in default fixture:** `#entry-form`, `#guest-join`, and `#invite-code-form` (unauthenticated room join/unlock variants), `#handoff-dialog` (Discord Activity handoff), `#server-settings-dialog` (`#account-server-settings` absent in non-admin fixture state; `hasServerSettingsBtn: false`), and live populated `.library-filter-chip` pills (verified via `min-height: 32px` stylesheet rule and targeted checks, not populated in the minimal Browse fixture).
-- **Open acceptance gates (P7 UI):** Assistive-technology screen-reader traversal, real physical keyboard verification (including Firefox initial-`Tab` `#skip-link` behaviour), physical mobile/Activity layout checks, and owner visual sign-off (`D`).
+- **Open acceptance gates (P7 UI):** Live two-browser playback (C), assistive-technology screen-reader traversal, real physical keyboard verification (including Firefox initial-`Tab` `#skip-link` behaviour), physical mobile/Activity layout checks, and owner visual sign-off (`D`).

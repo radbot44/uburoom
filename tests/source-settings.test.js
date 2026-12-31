@@ -1,5 +1,5 @@
 'use strict';
-// Server settings → Sources over HTTP (phase 6 of docs/media-sources-plan.md): the operator lists,
+// Server settings → Sources over HTTP (phase 6 of docs/archive/media-sources-plan.md): the operator lists,
 // edits, adds and removes sources in config.yaml, applied after a restart. Only the operator may, every
 // change rechecks the revision, and no answer carries a token, API key or password.
 const test = require('node:test');

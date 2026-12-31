@@ -1,58 +1,62 @@
 # Optional Cephalopod synchronization integration
 
-This document preserves the multi-tenant adapter contract and potential encrypted-content boundary formerly mixed into [the self-hosted synchronization core](sync-core.md). It does **not** mean the self-hosted product supports end-to-end encryption or that future managed hosting work is approved. Validate external-service plans and their safety boundaries independently.
+This is a proposed adapter for a multi-tenant host using the [sync core](sync-core.md). Self-hosted uburoom trusts its server to check access and handles plaintext media metadata. It offers no end-to-end encryption. This proposal grants no implementation approval.
 
 ## 1. Coordination envelope vs. content payload (E2EE boundary)
 
-Uburoom does not implement end-to-end encryption; self-hosted uburoom operates as a trusted-server application that validates media entitlement server-side. However, `shared/sync/` maintains a strict separation between server-visible coordination state and content metadata so that Cephalopod can carry client-encrypted rooms without redesigning synchronization:
+[`splitRoomSnapshot`](../shared/sync/envelope.mjs) separates an already authorized snapshot into two parts.
 
-- **Server-visible coordination envelope (`coordination`):** `id`, `tenantId`, `transportSequence`, `epoch`, `revision`, `mediaVersion`, `streamVersion`, `observationEpoch`, `serverNow`, `startAt`, `pauseAt`, `waitingForReady`, `readinessVersion`, `readiness`, `visibility`, `roomRole`, `canPlayback`, `canManage`, `viewers`, `timeline` (`{ paused, position, duration, seekable }`), and `timing` (`{ serverReceivedAt, serverSentAt, serverProcessingMs, clockEpoch }`).
-- **Application / media content payload (`content`):** In self-hosted uburoom, plaintext Plex/media fields (`title`, `subtitle`, `mediaId`, `mediaUrl`, `tracks`, `queueSummary`, `ending`). In Cephalopod encrypted rooms, `content` can hold an opaque client-encrypted object (e.g., `{ ciphertext, nonce, keyGeneration }`) that `createRoomCoordinator` stores and relays untouched alongside the authoritative timeline.
+- `coordination` carries fields listed in `COORDINATION_KEYS`, including identities, permissions, viewers, clock and readiness. Its `timeline` includes pause state, position, duration and optional seekability, volume and mute state.
+- `content` carries remaining fields, such as titles, tracks, URLs and queue metadata. `composeRoomSnapshot` recombines the parts.
+
+The split performs no redaction or encryption. The host must project each viewer's allowed fields first and handle any opaque payload storage, transport and key exchange separately.
 
 ---
 
 ## 2. Integration pattern: `createRoomCoordinator` & `createSubscriptionBroker`
 
+Create a coordinator per tenant. The following example assumes the host has verified the actor and room, created the durable room record and supplied the policy, storage and publication adapters. The policy must return `{ ok, reason? }` synchronously.
+
 ```js
 import { createRoomCoordinator, createRoomState, createSubscriptionBroker } from './shared/sync/index.mjs';
 
-const broker = createSubscriptionBroker({ async publish(client) { /* project and send the client's room */ } });
+const broker = createSubscriptionBroker({ publish });
 const coordinator = createRoomCoordinator({
-  tenantId: 'tenant-a',                               // one coordinator per tenant
-  authorize: (actor, room, action) => policy.authorize(actor, room, action), // required, synchronous
-  async onPersist(state, meta) { await rooms.saveCheckpoint(state, meta); }, // commit waits for it
+  tenantId,
+  authorize: (actor, room, action) => policy.authorize(actor, room, action),
+  onPersist: (state, meta) => rooms.saveCheckpoint(state, meta),
+  onChange(room) {
+    broker.notify({ tenantId, roomId: room.roomId, includeLobby: room.closed });
+  },
   onEffect(room, effect) {
     if (effect.type === 'remove') coordinator.delete(room.roomId);
-    broker.notify({ tenantId: 'tenant-a', roomId: room.roomId, includeLobby: effect.type === 'remove' });
   },
-  timerResolutionMs: 1000,
 });
-const room = coordinator.add(createRoomState({ roomId, creatorId: actor.userId, creatorName: actor.name }));
-coordinator.run(room, { type: 'join', actor, viewerId });          // presence, readiness and starting are events
-await coordinator.dispatch(room, { type: 'command', actor, command: { action: 'media.play' } });
+const room = coordinator.add(createRoomState({
+  tenantId, roomId, creatorId: actor.userId, media: { id: mediaId, duration: 60 },
+}));
+const joined = await coordinator.dispatch(room, { type: 'join', actor, viewerId });
+if (joined.error) throw joined.error;
 ```
+
+Register authorized clients with `broker.add(client)` and remove them with `broker.delete(client)`. Supply the verified tenant and room on each subscription. Recheck access before publishing. The example shows in-memory removal only. Durable deletion is a separate host operation.
 
 ### Tenant identity, ownership/billing, and cross-tenant room invitations
 
-Cephalopod services must keep three identity and authorization concepts distinct:
+A global `userId` identifies a person. The room's `tenantId` identifies who owns and pays for storage and concurrency. Neither alone grants room access.
 
-1. **Global user identity (`userId`):** The authenticated person's canonical Cephalopod account identity across the service.
-2. **Tenant ownership and billing (`tenantId`):** The organization or subscriber namespace that owns a room, governs storage/concurrency quotas and billing, and partitions `(tenantId, roomId)` durability.
-3. **Individual room access:** Whether a specific authenticated `userId` is authorized to join, view, or control a particular room.
-
-In cross-tenant invitation flows, a user whose personal account belongs to Tenant B can join an invited room owned and billed under Tenant A **only through a server-verified room grant** (for example, a Cephalopod-redeemed invitation record or room-scoped session grant verified on the server that binds that room context's authorized `tenantId` and `roomId` and validates ongoing access in `options.authorize`). Room invitations are unhandled by the core: `createRoomCoordinator` strictly enforces tenant isolation, never relaxes cross-tenant boundaries, and never allows clients to select arbitrary `tenantId` values.
+For a user from tenant B visiting a room owned by tenant A, verify a grant for that user and A's `(tenantId, roomId)` on the server. Route the request to A's coordinator and enforce the grant in `authorize`. The coordinator indexes its rooms by `roomId` alone. The host must select the tenant from verified context and prevent arbitrary client selection.
 
 ---
 
 ## 3. Persistence contract and remaining Cephalopod host responsibilities
 
-`createRoomCoordinator` enforces in-process per-room serialization and copy-on-write commit ordering around `onCreateRoom`, `onPersist`, and `onDeleteRoom`, while intentionally delegating database technology and cluster topology to its host service. Specifically:
+The [coordinator](../shared/sync/room-authority.mjs) serializes events per room. For a change requesting persistence, it waits for `onPersist` before commit. Rejection leaves the previous state in place and emits no effects. After commit it runs effects and schedules the next timer. `add` and `delete` only manage the live registry. Pending events for a removed room are refused.
 
-- **Guaranteed by `createRoomCoordinator`:** each room's events are reduced one at a time in arrival order (an event submitted by an effect waits for the event that caused it); a state that asks to persist is committed only after `onPersist` resolves, and a rejection leaves the room unchanged with no effects; effects run only after commit; timers are armed from the committed state and arrive as `timer` events; rooms are created by the host (`createRoomState`) and registered with `add`, and `delete` drops pending events.
-- **Remaining Cephalopod host responsibilities:**
-  1. **Transactional storage & monotonic revision guards:** Cephalopod's `onCreateRoom`, `onPersist`, and `onDeleteRoom` implementations must execute atomic database writes partitioned by `(tenantId, roomId)` with optimistic revision guards (`WHERE tenant_id = ? AND room_id = ? AND revision < ?`) so split-brain or stale worker writes cannot overwrite newer checkpoints.
-  2. **Wall-clock position checkpointing:** `onPersist` fires on discrete transitions, whereas playback between them is derived via `timelinePosition(room, now)`. For finer crash-resume granularity, read `coordinator.rooms` periodically and write bounded position bookmarks.
-  3. **Durable deletion tombstones & payload retention:** `onDeleteRoom` must persist a durable closure tombstone and purge any associated encrypted/plaintext `content` blobs before resolving so closed rooms cannot be resurrected from earlier checkpoints after a restart.
-  4. **Startup/lazy rehydration & safe crash recovery:** Skip tombstoned rooms; rebuild each active checkpoint with `createRoomState` (paused, at the checkpoint position, no viewers, a fresh `epoch` and process `clockEpoch`) and `add` it, so pre-crash command envelopes and client clock mappings cannot replay.
-  5. **Ambiguous-commit reconciliation:** If a write's outcome is unknown, `onPersist` should reject; the room stays at its last committed state. Reload the authoritative record and replace the room (`delete`, then `add`) before resuming.
-  6. **Single-owner residency, quotas & E2EE:** Horizontal scaling must route each active `(tenantId, roomId)` to a single authoritative worker/shard owner; connection authentication, WebSocket frame rate limits, per-tenant quotas, end-to-end `content` key exchange, and future server-verified cross-tenant room invitation grants remain Cephalopod service responsibilities outside `shared/sync/`.
+The host owns the following operations.
+
+1. Create records and write checkpoints atomically, partitioned by `(tenantId, roomId)` with revision guards against stale writers. Route each active room to one authoritative worker.
+2. Between transitions, derive position with `timelinePosition(room, now)`. For closer crash recovery set `checkpointMs` and handle the `checkpoint` effect separately from `onPersist`.
+3. For permanent deletion, persist a tombstone and purge associated content before acknowledging deletion. Skip tombstones on restart.
+4. Restore checkpoints paused at their saved positions with no viewers, a fresh room epoch and a new process clock epoch. If a write's outcome is unknown, reject it, reconcile against durable storage and replace the in-memory room before resuming.
+5. Authenticate connections, enforce quotas and rate limits, verify invitations and validate the command envelope before dispatch. See [the core contract](sync-core.md) for timing and command checks.

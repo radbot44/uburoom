@@ -1,6 +1,6 @@
 # UI design guide
 
-Use established components, styles and interactions. Follow [AGENTS.md](../AGENTS.md#authority-and-workflow) for approval thresholds and rendered review. This guide records reusable rules and exceptions. It does not restate values: sizes, colours, radii, layers and spacing live in the token file [`web/styles/tokens.css`](../web/styles/tokens.css) and the component stylesheets in [`web/styles/`](../web/styles/), and the development gallery (`/__dev/gallery`, demo mode) shows every shared control in both themes. Feature-specific approved interaction choices are collected in [screen behavior](ui-behavior.md); code and tests remain the source for implementation details.
+Use established components, styles and interactions. Follow [AGENTS.md](../AGENTS.md#authority-and-workflow) for approvals and rendered review. This guide covers shared rules and exceptions. See [approved screen behavior](ui-behavior.md) for individual features, [tokens](../web/styles/tokens.css) and [component styles](../web/styles/) for values, and `/__dev/gallery` in demo mode for shared controls in both themes.
 
 ## 1. Principles
 
@@ -51,20 +51,18 @@ Shared modal dialogs have a semantic header containing a heading, and follow one
 - **Small prompts and confirmations** (browser sign-in approval, account removal, room change): no close button; a footer with Cancel (quiet) on the left and the action (primary or destructive) on the right.
 - **Workspaces and settings** (player settings, account, rooms, room settings): a close button at the top right that takes initial focus. A Cancel button appears only when paired with an active counterpart (Submit, Create, Save, Schedule); browsing views have no footer and close from the header.
   - Room and Player settings use a lightly tinted, outlined panel for related controls. Separate rows with fine dividers and keep each hint beside its setting. Lists and permission matrices keep their own structure.
-  - Player settings has Playback, Subtitles and Media information sections. Lead Playback with Video and Audio, followed by Playback source and available Activity sharing controls. Pair related panels on wide screens and stack them on phones. Keep routine hints brief and show device, file and availability details beside the affected control.
   - The account dialog keeps Sign out in a divided footer below the scrolling body.
-  - Start a separate room keeps More options on the left of its footer, Cancel and Start room on the right.
   - Room settings uses section tabs that wrap onto a second row at phone width so every tab stays visible.
-- **Share:** a small-width workspace covering the invite and the Discord room post only (scheduling has its own dialog). The invite bar has a read-only link without the scheme (clicking copies the full link), a labelled Copy action, native Share when supported by the browser or Activity, and a one-line access hint stating whether guests or server members can join. The Discord preview shows the channel, the post card and its status (a room open for a night that is on Discord previews that event instead); unpublished rooms offer Publish now, published rooms View Discord post and Remove post.
+- **Share** is a small workspace for the invite and Discord room post. The read-only link omits the scheme but copies the full address. Offer Copy, native Share where supported and a one-line access hint. The Discord preview shows the channel, card and status, or the active night’s Discord event. Offer Publish now before publication, then View Discord post and Remove post.
 
 ### Watch nights
 
-See [approved screen behavior](ui-behavior.md#watch-nights) for this feature's accepted interactions and states.
+Use the [watch night planner](ui-rooms.md#watch-nights) beside Media for scheduling and adding titles. Editing an event’s other details uses a dialog.
 
 ## 4. Panels and navigation
 
-- **Section headings:** each panel heading leads with a plain `--muted` icon (`--night-text` for Watch nights, the planner and a night's lineup) with no badge background or extra padding (Room `armchair-2`, Watch nights `calendar-event`, Queue `queue-cards`, Media `clapperboard`). On phones the section tab carries the icon and name, and the panel repeats neither ([Header and phone layout](ui-behavior.md#header-and-phone-layout)). Sections are not collapsible and carry no chevron. The 20px room name takes up to two balanced lines, with the full name available on hover, and opens the [rooms menu](ui-behavior.md#rooms-menu). Keep the viewer count beside it and Share and Settings at the right.
-- **Room panel:** header actions, the viewer list and the room buttons, inside a room only; in the lobby and the lounge Watch nights takes its place ([Lobby](ui-behavior.md#lobby)); no permission controls (those are in Room settings → Permissions only). An action the person cannot use is shown disabled with its reason as tooltip; actions the server does not offer at all stay hidden.
+- **Section headings:** each panel heading leads with a plain `--muted` icon (`--night-text` for Watch nights, the planner and a night's lineup) with no badge background or extra padding (Room `armchair-2`, Watch nights `calendar-event`, Queue `queue-cards`, Media `clapperboard`). On phones the section tab carries the icon and name, and the panel repeats neither ([Header and phone layout](ui-rooms.md#header-and-phone-layout)). Sections are not collapsible and carry no chevron. The 20px room name takes up to two balanced lines, with the full name available on hover, and opens the [rooms menu](ui-rooms.md#rooms-menu). Keep the viewer count beside it and Share and Settings at the right.
+- **Room panel:** header actions, the viewer list and the room buttons, inside a room only; in the lobby and the lounge Watch nights takes its place ([Lobby](ui-rooms.md#lobby)); no permission controls (those are in Room settings → Permissions only). An action the person cannot use is shown disabled with its reason as tooltip; actions the server does not offer at all stay hidden.
 - **Queue header:** keep Upload and the labelled Auto-play switch together at the right. On desktop, show "N up next" beside Queue or tuck it under the heading when the actions leave too little space. On phones the tab supplies the heading.
 - **Room URLs:** rooms use path slugs (`/room/<slug>`). Slugs follow the room’s name ("Main room" is `/room/main-room`), with numeric suffixes for collisions. The root is where people land: the server sends them into the default room or to the lobby, and the address then shows `/room/<slug>` like any room. `/watch` redirects to the root or to the active room. An authorized room link renders straight into the room with no lobby flash; signed-out visits show sign-in and keep the destination; closed event rooms show Waiting for host.
 
@@ -72,7 +70,7 @@ See [approved screen behavior](ui-behavior.md#watch-nights) for this feature's a
 
 ### Control states
 
-- Disabled: the whole control dimmed and inert.
+- Disabled controls are inert and dimmed, except [unavailable main buttons](#2-controls), which use the gray treatment.
 - Unavailable with a status: no background, a readable reason, focusable and `aria-disabled`.
 - Available but ineffectual: normal background, dimmed icon, no hover or action.
 - Loading: keep the geometry, dim the control, show the shared spinner, and prevent duplicate actions.
@@ -82,41 +80,9 @@ See [approved screen behavior](ui-behavior.md#watch-nights) for this feature's a
 - Switch rows keep the label left and the switch right; text wraps without moving the switch, and the real state shows even when disabled.
 - Segmented selectors: arrows, Home and End move focus; Enter and Space select. Tabs activate on arrow. Selection never triggers a separate destructive or transfer action.
 
-### Player
+### Player and room controls
 
-- **Keyboard shortcuts** appear beside the current action on desktop hover and keyboard focus, above the timeline. Show keys only for supported actions and keep the control's accessible name and shortcut separate.
-
-- **Center overlay:** toggles play and pause on hover for people who may manage playback, and is hidden whenever it would do nothing.
-- **Personal toggles:** Mute, Captions, Picture-in-Picture and Theater report their state with `aria-pressed` and keep action labels.
-- **Desktop fullscreen idle:** with the mouse at rest during playback, controls and pointer hide; they stay while paused, over player chrome, or with a menu or drawer open.
-- **Phone transport:** the bar keeps Play, Previous, Next, Subtitles, Volume, Player settings and Fullscreen. Notifications and Picture-in-Picture move into a Player group in Player settings, shown only in the phone layout and mirroring the bar controls. Theater is not offered. In the lobby the bar also shows the settings gear, whose dialog then holds only the Notifications switch.
-- **Phone volume:** the speaker button alone, its icon showing the level. Tapping opens a vertical slider with mute at the bottom, closing after a few seconds idle once keyboard focus leaves it, on outside tap and on Escape. Browsers that ignore page-set volume (iOS Safari) never show a slider; the button mutes directly.
-- **iPhone fullscreen:** uses native video fullscreen with system controls; text subtitles become native captions and other formats need Burn-in.
-- **Discord Rich Presence:** a live Switch in Player settings beside Plex reporting, shown only inside a Discord Activity when enabled by server config, and off by default. Public rooms show the title with its year, then the night or room name. A Mystery title that has not started shows as "Mystery title" without progress, even for the host. Private rooms show only "Watching together".
-
-### Quality and delivery
-
-See [approved screen behavior](ui-behavior.md#quality-and-delivery) for this feature's accepted interactions and states.
-
-### Subtitles and audio
-
-See [approved screen behavior](ui-behavior.md#subtitles-and-audio) for this feature's accepted interactions and states.
-
-### Picture-in-Picture
-
-See [approved screen behavior](ui-behavior.md#picture-in-picture) for this feature's accepted interactions and states.
-
-### Queue
-
-See [approved screen behavior](ui-behavior.md#queue) for this feature's accepted interactions and states.
-
-### Viewers
-
-See [approved screen behavior](ui-behavior.md#viewers) for this feature's accepted interactions and states.
-
-### Library and ending
-
-See [approved screen behavior](ui-behavior.md#library-and-ending) for this feature's accepted interactions and states.
+See [playback controls](ui-player.md#shared-playback-and-room-controls), [player settings](ui-player.md#player-settings), [media](ui-player.md#library-and-ending), [queue actions](ui-rooms.md#queue) and [viewer permissions](ui-rooms.md#viewers).
 
 ## 6. Feedback
 
@@ -132,27 +98,14 @@ Reuse the shared toast system and its placement, dismissal, timing and keyboard 
 
 - **Two-line action toasts:** message first, compact action and Dismiss second. Deliberate dismissal suppresses repeats for the session.
 - **Fullscreen errors:** never open the drawer; they show as the error toast with one action, the direct fix or "Open menu". Outside fullscreen the error line stays in the menu.
-- **Preference recovery:** after a reconnect or reload, quality, volume, subtitles and audio language restore from saved preferences; fullscreen is re-entered by the viewer.
 
 ### Anchored popovers
 
 The shared popover is a single-line capsule with a status icon and a caret pointing at its trigger, placed above or below and clamped to the viewport, on a solid card surface. Success uses the success colour, loading the shared spinner, and errors the danger surface matching the error toast. It auto-dismisses after a moment or on outside click or scroll, announces politely to assistive technology, and respects reduced motion.
 
-### Subtitle loading
+### Playback feedback
 
-Loading and catch-up show a delayed spinner over the subtitle button, without a toast, and the button stays usable so subtitles can be turned off. A failed or unauthorized window never clears its error as if covered; subtitle recovery stays independent of video playback.
-
-### Buffering and outages
-
-- **Buffering notice:** In rooms that keep playing, people who may manage playback get a toast after a few seconds of a remote viewer's sustained buffering. It offers Pause to wait, followed by Resume playback when that viewer is ready. Dismissal suppresses repeats for that viewer until they recover. Rooms that pause together use the stage readiness status and choices.
-- **Degradation warnings:** the choppy playback toast with Lower quality fires once per episode and rearms only after healthy playback. Dismissal lasts for the viewing session and survives stream replacement, resetting on new media, room or exit.
-- **Outages:** a media server outage (Plex, Jellyfin or another provider) stays silent while buffered playback covers it. If anyone is affected, everyone sees one shared "Media server connection problem" toast after a short delay, clearing once nobody is. Never say "room ended" for a server or provider outage.
-
-### Video check and diagnostics
-
-- **Delivery line:** Media information shows both the source stream summary and how the stream reaches the viewer directly under Source ("Original file", "Original picture, converted sound", "Media server conversion", or "uburoom conversion"), while keeping the diagnostic report under Technical details.
-- **Video check:** hosts get it in Player settings under Media information, listing file checks and media-server checks most serious first (or a passed status row when clean) with an icon each and Check again. A problem or warning gives one action toast per video with View. Viewers never see it.
-- **Diagnostic report:** "Copy diagnostic report" in Technical details copies a recent report and confirms with a popover, downloading a file if the clipboard is blocked. When the server keeps diagnostics, the hint states for how long.
+See [subtitle loading](ui-player.md#captions), [buffering and outages](ui-player.md#buffering-and-outages) and [Video check and diagnostics](ui-player.md#video-check-and-diagnostics).
 
 ## 7. Review and maintenance
 

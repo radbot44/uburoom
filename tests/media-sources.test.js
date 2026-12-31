@@ -1,8 +1,7 @@
 'use strict';
 const { accessPolicy } = require('./helpers/access');
-// Any number of sources (phase 2 of docs/media-sources-plan.md): every source is equal, media is
-// routed by the server identity it is recorded under, and a source that is gone leaves its media
-// unavailable rather than deleted.
+// Multiple sources (phase 2 of docs/archive/media-sources-plan.md) have equal standing.
+// Route media by its recorded server identity. Removing a source leaves its media unavailable.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

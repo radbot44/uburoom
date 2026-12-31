@@ -13,13 +13,13 @@ For a Discord Activity, choose a public HTTPS route so Discord can reach uburoom
 
 ## Route 1: Tailscale
 
-Tailscale supports two modes with uburoom—**Funnel** for friends over the internet (no Tailscale needed on their device), or **Serve** for a private tailnet only. The main Funnel and Serve steps below are for a **bare-metal host** (Windows, macOS, or Linux where uburoom and Tailscale run directly on the same machine); for Docker on a Linux host, see [Tailscale on a Linux Docker host](#tailscale-on-a-linux-docker-host) right below.
+The Funnel and Serve instructions assume Tailscale and uburoom run directly on the same machine. If uburoom runs in Docker, see [Tailscale on a Linux Docker host](#tailscale-on-a-linux-docker-host).
 
 ### Tailscale Funnel (friends over the internet — simplest)
 
 1. Install [Tailscale](https://tailscale.com/download) on the bare-metal uburoom host and sign in.
-2. **In first-run setup (Step 5):** choose **The internet** (which selects **Tailscale** by default). uburoom detects your `https://<host>.<tailnet>.ts.net` address, fills in the Public HTTPS address, and offers **Enable Tailscale Funnel on this port**. If Funnel is not enabled on your tailnet yet, setup gives you the direct Tailscale approval link to turn on MagicDNS, HTTPS certificates, and Funnel in one click—return to the setup tab and click **Enable Tailscale Funnel on this port** again. [Tailscale Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
-3. **Or configure `config.yaml` manually (bare-metal host):**
+2. In step 5 of setup, choose **The internet → Tailscale**. When setup detects your `*.ts.net` address, select **Enable Tailscale Funnel on this port**. If Tailscale requests approval, follow its link, return to setup and select the button again. [Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
+3. For manual setup, use the following `config.yaml` settings and restart uburoom.
 
    ```yaml
    server:
@@ -37,7 +37,7 @@ Tailscale supports two modes with uburoom—**Funnel** for friends over the inte
    tailscale funnel --bg 5756
    ```
 
-4. **Verify.** After setup, check `https://media.tail1234.ts.net/health` once uburoom finishes starting. Confirm external reachability by opening `https://media.tail1234.ts.net/watch` from outside your home network (for example, on a phone using mobile data with Wi-Fi off).
+4. **Verify.** After setup, check `https://media.tail1234.ts.net/health` once uburoom finishes starting. Confirm external reachability by opening `https://media.tail1234.ts.net/` from outside your home network (for example, on a phone using mobile data with Wi-Fi off).
 
 > [!NOTE]
 > Funnel publishes your `*.ts.net` address to the internet so friends can join without installing Tailscale. Keep your uburoom access rules (Step 4 / `access:` in `config.yaml`) set to allow only the people you intend. To stop Funnel later, run `tailscale funnel --https=443 off`.
@@ -69,11 +69,11 @@ If you want only people invited to your tailnet to be able to reach the server a
 1. Install Tailscale on the uburoom host and on every viewer's device, invite viewers to your tailnet (admin console → Users), and turn on HTTPS certificates in DNS settings.
 2. Use the same bare-metal `config.yaml` settings as above (`listen: 'http-proxy'`, `host: '127.0.0.1'`, `public_url: 'https://media.tail1234.ts.net'`, `trusted_proxies: ['127.0.0.1', '::1']`, `trusted_proxy_header: 'x-forwarded-for'`).
 3. On the host run `tailscale serve --bg --https=443 http://127.0.0.1:5756` (do not run `tailscale funnel`).
-4. Verify from a device on the tailnet: `https://media.tail1234.ts.net/health`, then `/watch`. A device without Tailscale will not be able to connect.
+4. Verify from a device on the tailnet: `https://media.tail1234.ts.net/health`, then `https://media.tail1234.ts.net/`. A device without Tailscale will not be able to connect.
 
 ## Before you connect a custom-domain proxy
 
-If you already run uburoom, play a video locally first so you know the media source works. If you're using the first-run wizard, choose **The internet** on the network screen. Use your actual host name wherever the examples show `watch.example.com` or `media.tail1234.ts.net`.
+If you already run uburoom, play a video locally first. On a new installation open the wizard locally and choose **The internet**. Replace `watch.example.com` or `media.tail1234.ts.net` with your actual host name.
 
 In these recipes the proxy handles HTTPS for viewers. It connects to uburoom using `server.listen: 'http-proxy'`. For a manual setup:
 
@@ -174,17 +174,8 @@ Check whether your plan permits the video traffic you intend to send through the
 ## Route 3: Your own domain and Caddy
 
 1. Point `watch.example.com` at your public IP (an A record) and forward TCP 80 and 443 from the router to the Caddy machine. If your ISP gives you no public IPv4 address (CGNAT), use Tailscale Funnel or Cloudflare Tunnel instead.
-2. In the Compose file from [docker.md](docker.md), change uburoom to `expose` only, set `server.listen: 'http-proxy'`, and put both services on a fixed-subnet network as in Route 2.
-3. `Caddyfile`:
-
-   ```caddy
-   watch.example.com {
-       reverse_proxy uburoom:5756
-   }
-   ```
-
-   Caddy gets a trusted certificate by itself, sends `X-Forwarded-For` and `X-Forwarded-Proto`, and passes WebSockets without extra settings. Set `trusted_proxy_header: 'x-forwarded-for'` and `trusted_proxies` to the Compose subnet.
-4. `docker compose up -d`, then check `https://watch.example.com/health` from outside your network.
+2. Follow the [Docker Caddy recipe](docker.md#optional-caddy-reverse-proxy-recipe) for the Compose network, `Caddyfile` and trusted proxy settings. On a new installation, use its [local setup instructions](docker.md#configyaml-behind-caddy) before opening the public address.
+3. Check `https://watch.example.com/health` and try a room link from outside your network.
 
 ## Direct LAN access alongside remote access (optional)
 
