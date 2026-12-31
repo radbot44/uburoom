@@ -23,6 +23,50 @@ export function dayLabel(start, now = Date.now()) {
 export function whenLabel(start, now = Date.now()) {
   return dayLabel(start, now) + ' · ' + clockLabel(start);
 }
+const isDay = (at, now, ahead) => {
+  const day = new Date(now);
+  day.setDate(day.getDate() + ahead);
+  return sameDay(new Date(at), day);
+};
+export const isTomorrow = (start, now = Date.now()) => isDay(start, now, 1);
+
+/** Its time is over and nobody started it. */
+export const isMissed = (night, now = Date.now()) => Date.parse(night.end) <= now;
+/** Its start passed and it is still waiting for a host. */
+export const isLate = (night, now = Date.now()) => Date.parse(night.start) <= now && !isMissed(night, now);
+/** The night a room's queue stops at: the soonest one that can still happen. */
+export const leadNight = (nights = [], now = Date.now()) => nights.find(night => !isMissed(night, now));
+/** When any of these nights next reads differently: a start, an end or midnight. */
+export function nextChange(nights, now = Date.now()) {
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  return Math.min(
+    midnight.getTime(),
+    ...nights.flatMap(night => [Date.parse(night.start), Date.parse(night.end)]).filter(at => at > now),
+  );
+}
+/** "Tomorrow 8:00 PM", "Fri, Jan 8, 8:00 PM", "Planned for 8:00 PM" or "Was planned for Sat 8:00 PM" */
+export function plannedLabel(night, now = Date.now()) {
+  const clock = clockLabel(night.start);
+  if (isLate(night, now)) return 'Planned for ' + clock;
+  const missed = isMissed(night, now);
+  if (missed && isToday(night.start, now)) return 'Was planned for ' + clock;
+  if (missed && now - Date.parse(night.start) < 6 * DAY)
+    return 'Was planned for ' + new Date(night.start).toLocaleDateString(undefined, { weekday: 'short' }) + ' ' + clock;
+  const day = dayLabel(night.start, now);
+  return (missed ? 'Was planned for ' : '') + day + (day.includes(' ') ? ', ' : ' ') + clock;
+}
+/** "8:25": to the next five minutes, beside a time that already says AM or PM. */
+export function roundClock(at) {
+  const step = 5 * 60000;
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+    .formatToParts(new Date(Math.ceil(at / step) * step))
+    .filter(part => part.type !== 'dayPeriod')
+    .map(part => part.value)
+    .join('')
+    .trim();
+}
+
 /** Beside a date tile: "Tonight · 9:00 PM", then the time alone while the tile's weekday and date say which day. */
 export function besideTileLabel(start, now = Date.now()) {
   const ahead = Date.parse(start) - now;

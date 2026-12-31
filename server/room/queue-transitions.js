@@ -713,6 +713,7 @@ module.exports = {
             expectedRevision: record.queueRevision,
             guard: valid,
             initialAdd,
+            requeueAfter: options.requeueAfter,
           });
         else if (action === 'media.previous') saving = queue.previous(id, actor.userId, oldPosition, 5);
         else

@@ -108,9 +108,9 @@ class RoomCards {
     }
   }
   /** Reads the years a room's lineup names, so describing it stays synchronous. */
-  async prepare(roomId) {
+  async prepare(roomId, night = this.night(roomId, this.watch.rooms.get(roomId))) {
     await Promise.all(
-      this.entries(roomId)
+      (night ? this.events.lineupEntries(night) : this.entries(roomId))
         .slice(0, LINEUP_TITLES)
         .map(entry => this.year(roomId, entry)),
     );
@@ -133,7 +133,7 @@ class RoomCards {
   }
   /** One line naming a night's lineup. Under Mystery: a title that has started, then a count and runtime. */
   lineup(record, night) {
-    const entries = this.entries(record.id);
+    const entries = this.events.lineupEntries(night);
     if (!entries.length) return '';
     if (!this.mystery.active(record, night)) return this.titles(entries);
     const [current] = entries;
@@ -196,18 +196,16 @@ class RoomCards {
       };
     }
     if (!night) return { ...card, state: 'idle' };
-    // While the room is open for something else, its queue is not this night's lineup.
-    const lineup = room ? '' : this.lineup(record, night);
     return {
       ...card,
       state: 'planned',
-      lineup,
-      art: card.art || (room ? undefined : this.lineupArt(record, night)),
+      lineup: this.lineup(record, night),
+      art: card.art || this.lineupArt(record, night),
     };
   }
   /** The first title's picture stands for a lineup, except under Mystery. */
   lineupArt(record, night) {
-    return this.mystery.active(record, night) ? undefined : this.source(record.id, this.entries(record.id)[0]);
+    return this.mystery.active(record, night) ? undefined : this.source(record.id, this.events.lineupEntries(night)[0]);
   }
   playing(record, night, room, cover) {
     const media = room.media;

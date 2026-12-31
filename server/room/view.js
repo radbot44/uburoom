@@ -593,15 +593,11 @@ module.exports = {
           discord: presentNight.discord,
         }
       : null;
-    if (!view.night && eventsSvc?.manager(record, actor)) {
-      const qualifying = eventsSvc
-        .forRoom(room.roomId, now)
-        .filter(e => e.state === 'scheduled' && eventsSvc.withinShowtimeWindow(e, now))
-        .map(e => {
-          const p = eventsSvc.present(e, record, actor, now);
-          return { key: p.key, title: p.title, start: p.start, end: p.end, eventVersion: p.eventVersion };
-        });
-      if (qualifying.length) view.qualifyingNights = qualifying;
+    // The nights still to come wait at the bottom of the queue, each with its own lineup.
+    const nights = eventsSvc?.waiting(record, actor) || [];
+    if (nights.length) {
+      view.nights = nights;
+      view.queueSeconds = Math.round(this.roomState.queue.pendingSeconds(room.roomId));
     }
     // Curators see the real title, but nothing they share outside the room may name it before it starts.
     const curator = { curator: true, ...(mystery.currentHidden(room) ? { unrevealed: true } : {}) };

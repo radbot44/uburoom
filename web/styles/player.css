@@ -47,6 +47,21 @@
   .empty-hint:empty {
     display: none;
   }
+  /* The night a room's queue stops at, in place of the mark. */
+  .empty-kicker {
+    margin: 0 0 var(--space-4);
+    color: var(--secondary);
+    font-size: var(--font-size-14);
+    font-weight: 700;
+  }
+  .empty-kicker[hidden],
+  .empty-stage.night-stage .empty-symbol {
+    display: none;
+  }
+  .night-stage h1#empty-title {
+    font-size: var(--font-size-24);
+    overflow-wrap: anywhere;
+  }
   /* Chrome's hardware video overlay can keep a stale position for a paused fullscreen frame.
    A filter keeps that frame in the normal compositor; playback is unaffected. */
   .stage.paused:fullscreen video {
@@ -325,7 +340,7 @@
     margin: 0 0 var(--space-8);
     font-size: var(--font-size-20);
   }
-  body.idle-player .empty-symbol {
+  body.idle-player .empty-stage:not(.night-stage) .empty-symbol {
     display: block;
     margin-bottom: var(--space-16);
   }

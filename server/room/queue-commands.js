@@ -98,7 +98,7 @@ function sameMedia(a, b) {
 // already suggested agrees with it instead (server/room-suggestions.js). Under Mystery a suggester
 // who can't see the lineup is never told a hidden title is in it, so a refusal can't reveal one:
 // a matching suggestion leaves when the current title is revealed.
-function duplicateSuggestionReason(queue, roomId, room, item, hidden) {
+function duplicateSuggestionReason(queue, roomId, room, item, hidden, night) {
   const current = queue.current(roomId);
   if (hidden) {
     return current?.revealedAt && sameMedia(current, item) ? 'This item is already playing' : null;
@@ -106,7 +106,8 @@ function duplicateSuggestionReason(queue, roomId, room, item, hidden) {
   if (sameMedia(room?.media, item) || sameMedia(current, item)) {
     return 'This item is already playing';
   }
-  if (queue.pending(roomId).some(entry => sameMedia(entry, item))) {
+  const waiting = [...queue.pending(roomId), ...(night ? queue.nights.entries(night.id) : [])];
+  if (waiting.some(entry => sameMedia(entry, item))) {
     return 'This item is already in the queue';
   }
   return null;
@@ -219,8 +220,11 @@ module.exports = {
       );
       await check();
       const hidden = this.roomState.mystery.hiddenFor(id, actor, { room });
+      // In a closed room's lounge, suggestions are for the night it waits for, whose lineup may be hidden.
+      const next = room ? null : this.events.selected(id);
+      const night = next && !this.roomState.mystery.hides(queue.room(id), actor, next) ? next : null;
       const suggestion = suggestions.suggest(id, item, supporter, () =>
-        duplicateSuggestionReason(queue, id, room, item, hidden),
+        duplicateSuggestionReason(queue, id, room, item, hidden, night),
       );
       await touched();
       return { status: 'applied', suggestion: suggestions.view(suggestion, canonical) };
@@ -242,6 +246,61 @@ module.exports = {
     }
     return this.runQueueCommand(id, command, actor, ticket, initialRoom);
   },
+  /**
+   * A change to a watch night's lineup, which its hosts may make in an open room or a closed room's lounge:
+   * adding titles or a show, accepting a suggestion, reordering or removing. Playback is not touched.
+   */
+  async nightQueueCommand(id, command, actor, ticket, room, eventKey) {
+    const { action, args } = command,
+      { queue, suggestions, store } = this.roomState,
+      nights = queue.nights;
+    const check = async () => {
+      const current = async () =>
+        this.hub.current(ticket) && (!actor.watchCurrent || (await actor.watchCurrent())) && this.hub.current(ticket);
+      if (!(await current()) || this.rooms.get(id) !== room)
+        throw Object.assign(new Error('Room access changed; retry manually'), { status: 403 });
+      const event = this.events.get(eventKey);
+      if (event?.roomId !== id || event.state !== 'scheduled')
+        throw Object.assign(new Error('That watch night is no longer scheduled.'), { status: 409 });
+      if (!this.events.manager(store.get(id), actor))
+        throw Object.assign(new Error('Only the night’s hosts can change its lineup.'), { status: 403 });
+      if (room?.transition) throw Object.assign(new Error('Wait for the current queue operation'), { status: 409 });
+      return event;
+    };
+    await this.roomState.eligible(actor, async () => this.hub.current(ticket));
+    let event = await check();
+    const revision = args.expectedRevision ?? queue.room(id).queueRevision;
+    queue.assertRevision(queue.room(id), revision);
+    let items = [];
+    const suggestion = action === 'queue.suggestion.accept' ? suggestions.get(id, args.suggestionId) : undefined;
+    if (action === 'queue.suggestion.accept' && !suggestion)
+      throw Object.assign(new Error('Suggestion not found'), { status: 404 });
+    if (action === 'queue.bulk') items = await this.events.episodes(actor, args, nights.selection(event.id));
+    else if (['queue.add', 'queue.playNow'].includes(action) || suggestion)
+      items = [await this.resolvePlayableQueueItem(actor, suggestion?.item || args.item, { roomId: id })];
+    event = await check();
+    const listing = this.events.queueLobbyStamp(id);
+    let added = [];
+    this.roomState.registry.transaction(() => {
+      queue.assertRevision(queue.room(id), revision);
+      if (action === 'queue.move') nights.moveWithin(event, args.entryId, args.targetRank);
+      else if (action === 'queue.remove') nights.removeWithin(queue.getEntry(args.entryId));
+      else {
+        added = nights.appendWithin(event, items, { first: action === 'queue.playNow' });
+        if (!added.length && action !== 'queue.bulk')
+          throw Object.assign(new Error('It’s already in the lineup.'), { status: 409 });
+      }
+      if (suggestion) suggestions.takeWithin(id, suggestion.id);
+    });
+    await store.commit();
+    await this.events.adoptQueue(id);
+    if (listing !== this.events.queueLobbyStamp(id)) this.changed(undefined, { lobby: true });
+    return {
+      status: 'applied',
+      queueRevision: queue.room(id).queueRevision,
+      ...(added.length ? { addedCount: added.length } : {}),
+    };
+  },
   async runQueueCommand(id, command, actor, ticket, room) {
     const { action, args } = command,
       declared = /** @type {NonNullable<ReturnType<typeof Engine.command>>} */ (Engine.command(action)),
@@ -253,6 +312,9 @@ module.exports = {
     if (['queue.suggest', 'queue.suggestion.dismiss', 'queue.suggestion.agree'].includes(action)) {
       return this.suggestionCommand(id, command, actor, ticket);
     }
+    const planned = ['queue.move', 'queue.remove'].includes(action) ? queue.getEntry(args.entryId)?.eventId : undefined;
+    const nightKey = args.eventKey || planned;
+    if (nightKey) return this.nightQueueCommand(id, command, actor, ticket, room, nightKey);
     const accepting = action === 'queue.suggestion.accept' || action === 'queue.suggestion.playNow';
     const playNext = action === 'queue.add' && args.playNext === true;
     if (action === 'queue.suggestion.playNow' && !room) {

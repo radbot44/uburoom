@@ -152,7 +152,7 @@ function createApp(config, options = {}) {
       if (!queue) return false;
       for (const room of watch.rooms.values()) {
         if (
-          [queue.current(room.roomId), ...queue.pending(room.roomId)].some(
+          [queue.current(room.roomId), ...queue.pending(room.roomId), ...queue.planned(room.roomId)].some(
             item => item?.serverId === serverId && item.mediaId === mediaId,
           )
         )
@@ -296,7 +296,9 @@ function createApp(config, options = {}) {
           try {
             const current = queue.current(entry.roomId);
             if (current && current.mediaId === entry.id && current.serverId === serverId) return true;
-            return queue.pending(entry.roomId).some(item => item.mediaId === entry.id && item.serverId === serverId);
+            return [...queue.pending(entry.roomId), ...queue.planned(entry.roomId)].some(
+              item => item.mediaId === entry.id && item.serverId === serverId,
+            );
           } catch {
             return false;
           }

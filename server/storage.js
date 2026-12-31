@@ -3,7 +3,7 @@ const { repositories } = require('./repositories');
 // First-release baseline. Future published schemas add explicit forward migrations.
 // Never repair or upgrade an unpublished layout implicitly: earlier pre-release
 // layouts move forward only through reviewed, explicitly run transfer scripts.
-const SCHEMA_VERSION = 24;
+const SCHEMA_VERSION = 25;
 const AUDIT_INDEX_SQL = 'CREATE INDEX audit_at_id ON audit(at DESC,id DESC)';
 const COLUMNS = Object.freeze({
   users: ['id', 'name', 'revision', 'retiredInto', 'signedInAt', 'guest'],
@@ -77,6 +77,7 @@ const COLUMNS = Object.freeze({
     'revealedAt',
     'uploadState',
     'uploadProgress',
+    'eventId',
   ],
   watch_room_invites: ['roomId', 'userId', 'createdAt'],
   watch_room_invite_blocks: ['roomId', 'subject', 'createdAt'],
@@ -195,10 +196,14 @@ const UPLOADS_ITEMS_SQL = `CREATE TABLE uploads_items(
 // Queue entries that are uploads: blocked while 'uploading', 'fetching' or 'probing'; playable while
 // 'arriving' (the file is still coming in); 'failed'/'interrupted' in history; NULL once complete.
 const UPLOAD_STATES = Object.freeze(['uploading', 'fetching', 'probing', 'arriving', 'failed', 'interrupted']);
-/** The watch_queue_entries table and its indexes, accepting `states` as upload states. */
+/**
+ * The watch_queue_entries table and its indexes, accepting `states` as upload states. A 'planned' entry is
+ * in a watch night's lineup (its eventId), ranked within that night, and not in the room's queue.
+ */
 function queueEntriesSql(states = UPLOAD_STATES) {
   return `CREATE TABLE watch_queue_entries(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES watch_rooms(id) ON DELETE CASCADE,state TEXT NOT NULL,rank INTEGER,serverId TEXT NOT NULL,mediaId TEXT NOT NULL,type TEXT NOT NULL,title TEXT NOT NULL,parentTitle TEXT,grandparentTitle TEXT,thumb TEXT,duration REAL NOT NULL,position REAL NOT NULL DEFAULT 0,outcome TEXT,provenance TEXT,createdAt INTEGER NOT NULL,startedAt INTEGER,endedAt INTEGER,updatedAt INTEGER NOT NULL,revealedAt INTEGER,
-      uploadState TEXT CHECK(uploadState IN (${states.map(state => `'${state}'`).join(',')})),uploadProgress INTEGER CHECK(uploadProgress BETWEEN 0 AND 100));
+      uploadState TEXT CHECK(uploadState IN (${states.map(state => `'${state}'`).join(',')})),uploadProgress INTEGER CHECK(uploadProgress BETWEEN 0 AND 100),eventId TEXT REFERENCES watch_room_events(id) ON DELETE CASCADE);
+    CREATE INDEX watch_queue_event_rank ON watch_queue_entries(eventId, rank) WHERE eventId IS NOT NULL;
     CREATE INDEX watch_queue_room_state_rank ON watch_queue_entries(roomId, state, rank);
     CREATE INDEX watch_queue_room_history ON watch_queue_entries(roomId, state, endedAt DESC);
     CREATE UNIQUE INDEX watch_queue_current ON watch_queue_entries(roomId) WHERE state='current';`;

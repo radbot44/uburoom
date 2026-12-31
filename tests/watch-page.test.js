@@ -422,14 +422,13 @@ test('a planned night’s link previews that night, and sign-in rooms preview on
   await app.watch.remove(id);
   const { queue, store } = app.watch.roomState;
   const serverId = await app.watch.providers.primary.identity();
-  await queue.add(id, store.get(id).creatorId, {
-    serverId,
-    mediaId: '42',
-    type: 'movie',
-    title: 'The General',
-    duration: 4786,
-  });
   const events = (await host.request('/api/watch/events')).body.events;
+  const planned = events.find(event => event.title === 'Second *night*');
+  store.registry.transaction(() =>
+    queue.nights.appendWithin({ id: planned.key, roomId: id }, [
+      { serverId, mediaId: '42', type: 'movie', title: 'The General', duration: 4786 },
+    ]),
+  );
   const link = title => new URL(events.find(event => event.title === title).invite);
   const second = link('Second *night*');
   const card = async url => (await visitor.request(url.pathname + url.search)).body.split('</head>')[0];
@@ -464,12 +463,10 @@ test('a planned night’s link previews that night, and sign-in rooms preview on
   // Opening the room before the first title starts keeps that title's picture.
   assert.match(await card(second), /invite-art/, 'closed');
   await host.post('/api/watch/rooms/' + id + '/reopen', {});
-  // The host picks this night on opening; a day ahead is outside the automatic window.
-  const first = app.watch.events.forRoom(id).find(event => event.title === 'First night');
-  app.watch.rooms.get(id).night = first.id;
+  await app.watch.events.activateForShowtime(id, planned.key);
   const opened = app.watch.cards.describe(store.get(id));
   assert.equal(opened.state, 'next');
-  assert.equal(opened.name, 'First night');
+  assert.equal(opened.name, 'Second *night*');
   assert.equal(opened.art.id, '42');
   assert.match(await card(new URL(second.pathname, second)), /invite-art/, 'open, with nothing playing yet');
   assert.equal(app.watch.publications.art(id), undefined, 'the post keeps the uburoom cover between titles');

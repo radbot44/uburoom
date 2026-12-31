@@ -347,6 +347,7 @@
                       stroke-linecap="butt"
                     /></svg
                 ></span>
+                <p id="empty-kicker" class="empty-kicker" hidden></p>
                 <h1 id="empty-title">Join or create a room</h1>
                 <p id="empty-hint" class="empty-hint">Choose an active room or create your own.</p>
                 <p id="copy-ready-status" class="hint" role="status" hidden></p>
@@ -469,7 +470,17 @@
                 <div id="empty-actions" class="empty-actions">
                   <button id="peer-watch" class="primary" type="button" hidden>Watch directly</button>
                   <button id="peer-copy" class="quiet" type="button" hidden>Use my own copy</button>
-                  <button id="empty-browse" class="empty-browse primary" type="button" hidden>
+                  <button id="empty-start" class="empty-browse primary" type="button" hidden>
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="player-play"
+                    >
+                      <use href="#icon-player-play"></use></svg
+                    >Start watch night</button
+                  ><button id="empty-browse" class="empty-browse primary" type="button" hidden>
                     <svg
                       viewBox="0 0 24 24"
                       fill="currentColor"
@@ -2443,9 +2454,9 @@
         </div>
         <p id="room-share-error" class="room-share-error" role="alert"></p>
       </dialog>
-      <dialog id="event-dialog" class="watch-dialog dialog-small" aria-labelledby="event-dialog-title">
+      <dialog id="event-dialog" class="watch-dialog" aria-labelledby="event-dialog-title">
         <header>
-          <h2 id="event-dialog-title">Schedule event</h2>
+          <h2 id="event-dialog-title">Schedule a watch night</h2>
           <button id="event-dismiss" class="icon-button" type="button" aria-label="Close" title="Close" autofocus>
             <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="x">
               <use href="#icon-x"></use>
@@ -2453,183 +2464,135 @@
           </button>
         </header>
         <form id="event-form" class="event-form dialog-form">
-          <div class="event-group event-group-basics">
-            <div class="dialog-field">
-              <div class="dialog-field-header">
-                <label for="event-title">Event title</label><span id="event-title-count" class="hint">0 / 100</span>
-              </div>
-              <input id="event-title" maxlength="100" required placeholder="Event title" />
+          <div class="event-lineup" id="event-lineup">
+            <div class="dialog-field-header">
+              <label id="event-lineup-label" for="event-lineup-search">What are you watching?</label
+              ><button id="event-lineup-browse" class="event-link" type="button">Browse</button>
             </div>
-            <div class="dialog-field">
-              <label for="event-description">Description <span class="hint">(optional)</span></label
-              ><textarea
-                id="event-description"
-                maxlength="1000"
-                rows="3"
-                placeholder="Add watch party notes, links, or what to expect…"
-              ></textarea>
+            <div class="event-lineup-picker" id="event-lineup-picker">
+              <input
+                id="event-lineup-search"
+                class="room-person-search"
+                type="search"
+                autocomplete="off"
+                placeholder="Search movies and shows"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="event-lineup-results"
+              />
             </div>
-            <div class="dialog-field">
-              <div class="dialog-field-header">
-                <label id="event-starts-label">Starts</label
-                ><button
-                  id="event-zone-toggle"
-                  type="button"
-                  class="event-zone-btn"
-                  aria-expanded="false"
-                  aria-controls="event-zone-wrapper"
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                    fill-rule="evenodd"
-                    aria-hidden="true"
-                    data-ubu-icon="clock"
-                  >
-                    <use href="#icon-clock"></use></svg
-                  ><span id="event-zone-display">Time zone</span><span class="event-zone-change">· Change</span>
-                </button>
-              </div>
-              <div id="event-zone-wrapper" hidden class="event-zone-wrapper">
-                <select id="event-zone" required aria-label="Time zone"></select>
-              </div>
-              <div
-                id="event-start-group"
-                class="button-group watch-segmented event-presets"
-                role="group"
-                aria-label="Start time presets"
-              >
-                <button id="event-chip-next30" class="group-button" type="button" data-preset="next30">
-                  Next half-hour</button
-                ><button id="event-chip-tonight8" class="group-button" type="button" data-preset="tonight8">
-                  Tonight 8:00 PM</button
-                ><button id="event-chip-tomorrow8" class="group-button" type="button" data-preset="tomorrow8">
-                  Tomorrow 8:00 PM
-                </button>
-              </div>
-              <div class="event-datetime-row">
-                <input id="event-date" type="date" required aria-label="Event date" /><select
-                  id="event-time"
-                  required
-                  aria-label="Event time"
-                ></select>
-              </div>
+            <div
+              id="event-lineup-results"
+              class="event-lineup-results"
+              popover="manual"
+              role="listbox"
+              aria-label="Titles matching your search"
+            ></div>
+            <p id="event-lineup-status" class="hint event-lineup-status" role="status"></p>
+            <ol id="event-lineup-list" class="event-lineup-list" aria-labelledby="event-lineup-label"></ol>
+          </div>
+          <div class="event-field">
+            <label for="event-title">Name</label>
+            <input id="event-title" maxlength="100" required placeholder="Movie night" />
+          </div>
+          <div class="event-field">
+            <span id="event-when-label" class="event-label">When</span>
+            <div
+              id="event-day-group"
+              class="button-group watch-segmented"
+              role="group"
+              aria-labelledby="event-when-label"
+            >
+              <button class="group-button" type="button" data-day="tonight">Tonight</button
+              ><button class="group-button" type="button" data-day="tomorrow">Tomorrow</button
+              ><button class="group-button" type="button" data-day="date">Pick a day</button>
             </div>
-            <div class="dialog-field">
-              <div class="dialog-field-header">
-                <label id="event-duration-label">Duration</label
-                ><span id="event-end-badge" class="event-end-badge"></span>
-              </div>
-              <div
-                id="event-duration-group"
-                class="button-group watch-segmented event-presets"
-                role="group"
-                aria-label="Event duration"
-              >
-                <button class="group-button" type="button" data-duration="runtime" id="event-duration-runtime" hidden>
-                  Runtime + 15m</button
-                ><button class="group-button" type="button" data-duration="60">1h</button
-                ><button class="group-button" type="button" data-duration="120">2h</button
-                ><button class="group-button" type="button" data-duration="180">3h</button
-                ><button class="group-button" type="button" data-duration="custom">Custom</button>
-              </div>
-              <div id="event-custom-duration-row" class="event-custom-row" hidden>
-                <label for="event-custom-duration">Custom duration</label
-                ><select id="event-custom-duration" aria-label="Custom duration"></select>
-              </div>
+            <input id="event-date" type="date" required aria-label="Day" hidden />
+            <div class="event-time-row">
+              <select id="event-time" required aria-label="Start time"></select>
+              <p id="event-end" class="hint" role="status"></p>
             </div>
           </div>
-          <div class="event-group event-group-setup settings-panel">
-            <div class="event-room-row dialog-field" id="event-room-row">
-              <label for="event-room">Room</label
-              ><select id="event-room" aria-describedby="event-room-audience"></select>
-              <span id="event-room-audience" class="hint" hidden></span>
+          <div class="event-field">
+            <span id="event-where-label" class="event-label">Where</span>
+            <div id="event-where-row" class="event-where-row">
+              <span id="event-where-icon" class="event-where-icon" aria-hidden="true"></span>
+              <div><strong id="event-where-name"></strong><span id="event-where-detail" class="hint"></span></div>
+              <button id="event-where-change" class="quiet" type="button" aria-describedby="event-where-name">
+                Change
+              </button>
             </div>
-            <div class="event-room-row dialog-field" id="event-visibility-row" hidden>
-              <label for="event-visibility">Visibility</label>
-              <select id="event-visibility">
-                <option value="public">Public · All server members</option>
-                <option value="private">Private · Invite only</option>
-              </select>
-            </div>
-            <details id="event-room-options" class="event-room-options" hidden>
-              <summary>
-                <svg
-                  class="event-room-options-chevron"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  fill-rule="evenodd"
-                  aria-hidden="true"
-                  data-ubu-icon="chevron-down"
-                >
-                  <use href="#icon-chevron-down"></use>
-                </svg>
-                <span class="event-room-options-label">Room options</span>
-                <span id="event-room-options-summary" class="event-room-options-summary hint"></span>
-              </summary>
-              <div class="dialog-field">
-                <label for="event-host-search">Hosts</label
-                ><input
-                  id="event-host-search"
-                  class="room-person-search"
-                  type="search"
-                  autocomplete="off"
-                  placeholder="Search by name"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="false"
-                  aria-controls="event-host-results"
-                />
-                <div
-                  id="event-host-results"
-                  class="room-person-results"
-                  role="listbox"
-                  aria-label="People matching your search"
-                ></div>
-                <p id="event-host-status" class="hint" role="status"></p>
-                <ul id="event-host-list" class="event-host-list" aria-label="Hosts"></ul>
-              </div>
-              <div class="settings-row event-guests-row" id="event-guests-row" hidden>
-                <div>
-                  <label for="event-allow-guests">Allow guests</label>
-                </div>
-                <input id="event-allow-guests" type="checkbox" role="switch" class="watch-switch" />
-              </div>
-            </details>
-            <div class="event-lineup dialog-field" id="event-lineup">
-              <div class="dialog-field-header">
-                <label id="event-lineup-label" for="event-lineup-search">Lineup</label
-                ><span id="event-lineup-note" class="hint"></span>
-              </div>
-              <div class="event-lineup-picker" id="event-lineup-picker">
-                <input
-                  id="event-lineup-search"
-                  class="room-person-search"
-                  type="search"
-                  autocomplete="off"
-                  placeholder="Search movies, shows, or episodes…"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded="false"
-                  aria-controls="event-lineup-results"
-                />
-                <button id="event-lineup-browse" class="quiet" type="button">Browse</button>
-              </div>
+            <div id="event-where" class="event-where" hidden>
               <div
-                id="event-lineup-results"
-                class="event-lineup-results"
-                popover="manual"
-                role="listbox"
-                aria-label="Titles matching your search"
+                id="event-room-group"
+                class="button-group watch-segmented"
+                role="group"
+                aria-labelledby="event-where-label"
               ></div>
-              <p id="event-lineup-status" class="hint event-lineup-status" role="status"></p>
-              <ol id="event-lineup-list" class="event-lineup-list" aria-labelledby="event-lineup-label"></ol>
+              <select id="event-room" aria-label="Saved room" hidden></select>
+              <div id="event-separate" class="event-separate" hidden>
+                <p class="hint">For a private night or a second group. It goes away afterwards unless you keep it.</p>
+                <div class="event-field">
+                  <label for="event-visibility">Who can join</label>
+                  <select id="event-visibility">
+                    <option value="public">All server members</option>
+                    <option value="private">Only people with an invite</option>
+                  </select>
+                </div>
+                <div class="event-field">
+                  <label for="event-host-search">Other hosts</label>
+                  <input
+                    id="event-host-search"
+                    class="room-person-search"
+                    type="search"
+                    autocomplete="off"
+                    placeholder="Search by name"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls="event-host-results"
+                  />
+                  <div
+                    id="event-host-results"
+                    class="room-person-results"
+                    role="listbox"
+                    aria-label="People matching your search"
+                  ></div>
+                  <p id="event-host-status" class="hint" role="status"></p>
+                  <ul id="event-host-list" class="event-host-list" aria-label="Other hosts"></ul>
+                </div>
+                <div class="settings-row" id="event-guests-row" hidden>
+                  <div><label for="event-allow-guests">Allow guests</label></div>
+                  <input id="event-allow-guests" type="checkbox" role="switch" class="watch-switch" />
+                </div>
+              </div>
+              <div id="event-discord-section" class="event-field" hidden>
+                <label for="event-discord-dest">Post to Discord</label>
+                <select id="event-discord-dest"></select>
+              </div>
+              <p id="event-discord-note" class="event-discord-note hint" hidden>
+                <span id="event-discord-note-text"></span
+                ><button id="event-discord-note-action" class="quiet" type="button" hidden></button>
+              </p>
             </div>
-            <div class="event-mystery dialog-field">
+            <p id="event-discord-status" class="hint event-discord-status" hidden></p>
+          </div>
+          <div id="event-options" class="event-options" hidden>
+            <div class="event-field">
+              <label for="event-description">Description</label>
+              <textarea
+                id="event-description"
+                maxlength="1000"
+                rows="2"
+                placeholder="Anything people should know"
+              ></textarea>
+            </div>
+            <div class="event-settings">
               <div class="settings-row">
                 <div>
                   <label for="event-mystery">Mystery night</label>
-                  <p id="event-mystery-hint" class="hint">Hides titles from guests until each one starts.</p>
+                  <p id="event-mystery-hint" class="hint">Hides each title until it starts.</p>
                 </div>
                 <input
                   id="event-mystery"
@@ -2639,60 +2602,69 @@
                   aria-describedby="event-mystery-hint"
                 />
               </div>
-              <p id="event-mystery-warning" class="event-mystery-warning" hidden>
-                <span>Guests can already see this room’s lineup.</span
-                ><button id="event-mystery-new-room" class="quiet" type="button">Use a new room</button>
-              </p>
-            </div>
-          </div>
-          <div id="event-discord-card" class="event-group event-group-extras settings-panel" hidden>
-            <p id="event-discord-note" class="event-discord-note hint" hidden>
-              <span id="event-discord-note-text"></span
-              ><button id="event-discord-note-action" class="quiet" type="button" hidden></button>
-            </p>
-            <div id="event-discord-section" class="event-discord-section dialog-field" hidden>
-              <div class="dialog-field">
-                <label for="event-discord-dest">Discord destination</label>
-                <select id="event-discord-dest"></select>
+              <div class="settings-row">
+                <div>
+                  <label for="event-length">Length</label>
+                  <p id="event-length-hint" class="hint"></p>
+                </div>
+                <button id="event-length-change" class="quiet" type="button" aria-label="Change length">Change</button>
+                <select id="event-length" hidden></select>
               </div>
-              <div class="event-cover dialog-field" id="event-cover-row">
-                <div class="dialog-field-header">
-                  <label id="event-cover-label">Cover</label><span id="event-cover-note" class="hint"></span>
+              <div class="settings-row">
+                <div>
+                  <label for="event-zone">Time zone</label>
+                  <p id="event-zone-hint" class="hint"></p>
                 </div>
-                <div
-                  id="event-cover-group"
-                  class="button-group watch-segmented event-presets"
-                  role="group"
-                  aria-labelledby="event-cover-label"
-                >
-                  <button id="event-cover-lineup" class="group-button" type="button" aria-pressed="true">
-                    From lineup</button
-                  ><button id="event-cover-own" class="group-button" type="button" aria-pressed="false">
-                    Own image
-                  </button>
-                </div>
-                <div id="event-cover-own-row" class="event-cover-own" hidden>
+                <button id="event-zone-change" class="quiet" type="button" aria-label="Change time zone">Change</button>
+                <select id="event-zone" required hidden></select>
+              </div>
+              <div class="settings-row" id="event-cover-row" hidden>
+                <div>
+                  <span id="event-cover-label" class="event-label">Cover</span>
+                  <p id="event-cover-note" class="hint" role="status"></p>
                   <img id="event-cover-preview" class="event-cover-preview" alt="Cover preview" hidden />
-                  <button id="event-cover-upload" class="quiet" type="button">Upload image</button>
-                  <input id="event-cover-file" type="file" accept="image/jpeg,image/png,image/webp" hidden />
                 </div>
+                <div class="event-cover-actions">
+                  <button id="event-cover-lineup" class="quiet" type="button" hidden>Remove</button
+                  ><button id="event-cover-upload" class="quiet" type="button">Upload image</button>
+                </div>
+                <input id="event-cover-file" type="file" accept="image/jpeg,image/png,image/webp" hidden />
               </div>
-              <div id="event-card-row" class="event-card-row" hidden>
-                <label for="event-card-channel">Announce in channel</label>
-                <div
-                  id="event-card-when"
-                  class="event-card-when"
-                  role="group"
-                  aria-label="When to announce the night"
-                ></div>
-                <select id="event-card-channel" class="event-card-channel" hidden></select>
+              <div class="settings-row" id="event-announce-row" hidden>
+                <div>
+                  <label for="event-announce">Announce in the channel when scheduled</label>
+                </div>
+                <input id="event-announce" type="checkbox" role="switch" class="watch-switch" />
               </div>
-              <p id="event-discord-status" class="hint event-discord-status" hidden></p>
+              <div class="settings-row" id="event-showtime-row" hidden>
+                <div><label for="event-showtime">Announce again when it starts</label></div>
+                <input id="event-showtime" type="checkbox" role="switch" class="watch-switch" />
+              </div>
+              <div class="settings-row" id="event-card-row" hidden>
+                <div><label for="event-card-channel">Announce in</label></div>
+                <select id="event-card-channel"></select>
+              </div>
             </div>
           </div>
           <p id="event-error" class="event-error" role="alert"></p>
-          <div class="dialog-footer with-divider event-form-actions">
-            <button id="event-discard" class="quiet" type="button">Cancel</button
+          <div class="dialog-footer event-form-actions">
+            <button
+              id="event-more"
+              class="quiet event-more"
+              type="button"
+              aria-expanded="false"
+              aria-controls="event-options"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                fill-rule="evenodd"
+                aria-hidden="true"
+                data-ubu-icon="settings"
+              >
+                <use href="#icon-settings"></use></svg
+              ><span id="event-more-label">More options</span></button
+            ><button id="event-discard" class="quiet" type="button">Cancel</button
             ><button id="event-save" class="primary" type="submit">Schedule</button>
           </div>
         </form>

@@ -693,7 +693,7 @@ test(
 
     let grantActive = true;
     const mockRecord = { ...record };
-    f.app.watch.roomState.queue.appendWithin(record.id, [
+    f.app.watch.roomState.queue.nights.appendWithin(baseEv, [
       {
         serverId: 'srv',
         mediaId: 'med-1',
@@ -929,7 +929,7 @@ function windowTimes(minutesFromNow, durationMinutes = 120) {
 }
 
 test(
-  'showtime enforces 60m window, explicit multi-night selection on reopen and open-room start, auto-publishes cards, and scopes close completion to the selected night',
+  'opening for a night keeps the 60m window, starting one does not; explicit multi-night selection on reopen and open-room start, auto-publishes cards, and scopes close completion to the selected night',
   tls,
   async t => {
     const GUILD_A = '100000000000000010';
@@ -994,8 +994,10 @@ test(
     const joinedPlain = await host.call('/api/watch/rooms/' + roomId + '?viewer=' + viewerId);
     assert.equal(joinedPlain.status, 200);
     assert.equal(joinedPlain.body.night, null);
-    assert.equal(joinedPlain.body.qualifyingNights.length, 1);
-    assert.equal(joinedPlain.body.qualifyingNights[0].key, night1.key);
+    assert.deepEqual(
+      joinedPlain.body.nights.map(night => night.key),
+      [night1.key, night2.key],
+    );
 
     const staleStart = await host.call('/api/watch/rooms/' + roomId + '/events', {
       action: 'room.event.start',

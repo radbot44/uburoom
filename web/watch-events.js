@@ -4,18 +4,26 @@ import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomPopover from './watch-popover.js';
 import { durationLabel, titleRuntime } from './watch/night-time.js';
+import { poster } from './watch/lobby-art.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
-const NEW_ROOM = 'new';
+const NEW_ROOM = 'new',
+  // The segment for a room picked from the list below it.
+  SAVED = 'saved';
 // The neutral title a Mystery night suggests in place of the title it was scheduled from.
 const MYSTERY_TITLE = 'Mystery night';
 // Hosts a new room's draft can name (server/room-events.js).
 const MAX_DRAFT_HOSTS = 10;
 // Titles a scheduler draft can stage at once (server/room-events.js).
 const MAX_DRAFT_SEED = 20;
-// How much of a room's current lineup the preview lists before summarizing the rest.
+// How much of an edited night's lineup is listed before summarizing the rest.
 const LINEUP_SHOWN = 6;
+// What a night lasts when its lineup cannot say, and the shortest one worth announcing.
+const USUAL_MINUTES = 120,
+  SHORTEST_MINUTES = 15;
+const LENGTHS = [30, 60, 90, 120, 150, 180, 210, 240, 300, 360];
+const EVENING = '20:00';
 const CONTAINER_TYPES = new Set(['show', 'season', 'collection', 'folder']);
 const NON_STAGEABLE_TYPES = new Set(['collection', 'folder', 'playlist']);
 // Discord shows event covers at 2.5:1; uploads are cropped to that here, at a size it keeps sharp.
@@ -58,14 +66,18 @@ function mount({
   const form = $('event-form'),
     heading = $('event-dialog-title'),
     errorEl = $('event-error');
-  const roomSelect = $('event-room'),
-    roomAudience = $('event-room-audience'),
-    visibilityRow = $('event-visibility-row'),
+  const whereRow = $('event-where-row'),
+    whereIcon = $('event-where-icon'),
+    whereName = $('event-where-name'),
+    whereDetail = $('event-where-detail'),
+    whereChange = $('event-where-change'),
+    where = $('event-where'),
+    roomGroup = $('event-room-group'),
+    roomSelect = $('event-room'),
+    separate = $('event-separate'),
     visibility = $('event-visibility');
-  const lineupRow = $('event-lineup'),
-    lineupPicker = $('event-lineup-picker'),
+  const lineupPicker = $('event-lineup-picker'),
     lineupList = $('event-lineup-list'),
-    lineupNote = $('event-lineup-note'),
     lineupSearch = $('event-lineup-search'),
     lineupBrowse = $('event-lineup-browse'),
     lineupResults = $('event-lineup-results'),
@@ -81,44 +93,42 @@ function mount({
     browseCount = $('event-browse-count'),
     browseDone = $('event-browse-done');
   const title = $('event-title'),
-    titleCount = $('event-title-count'),
     description = $('event-description');
-  const zoneToggle = $('event-zone-toggle'),
-    zoneDisplay = $('event-zone-display'),
-    zoneWrapper = $('event-zone-wrapper'),
-    zone = $('event-zone');
-  const chips = [...$('event-start-group').querySelectorAll('button')],
+  const days = [...$('event-day-group').querySelectorAll('button')],
     date = $('event-date'),
-    time = $('event-time');
-  const pills = [...$('event-duration-group').querySelectorAll('button')],
-    runtimePill = $('event-duration-runtime'),
-    endBadge = $('event-end-badge');
-  const customRow = $('event-custom-duration-row'),
-    customSelect = $('event-custom-duration');
-  const discordCard = $('event-discord-card'),
-    discordNote = $('event-discord-note'),
+    time = $('event-time'),
+    ends = $('event-end');
+  const more = $('event-more'),
+    moreLabel = $('event-more-label'),
+    options = $('event-options');
+  const length = $('event-length'),
+    lengthHint = $('event-length-hint'),
+    lengthChange = $('event-length-change'),
+    zone = $('event-zone'),
+    zoneHint = $('event-zone-hint'),
+    zoneChange = $('event-zone-change');
+  const discordNote = $('event-discord-note'),
     discordNoteText = $('event-discord-note-text'),
     discordNoteAction = $('event-discord-note-action'),
     discordSection = $('event-discord-section'),
     discordDest = $('event-discord-dest'),
-    cardRow = $('event-card-row'),
-    cardChannel = $('event-card-channel'),
     discordStatus = $('event-discord-status');
-  const roomOptions = $('event-room-options'),
-    roomOptionsSummary = $('event-room-options-summary'),
-    hostSearch = $('event-host-search'),
+  const announceRow = $('event-announce-row'),
+    announce = $('event-announce'),
+    showtimeRow = $('event-showtime-row'),
+    showtime = $('event-showtime'),
+    cardRow = $('event-card-row'),
+    cardChannel = $('event-card-channel');
+  const hostSearch = $('event-host-search'),
     hostResults = $('event-host-results'),
     hostStatus = $('event-host-status'),
     hostList = $('event-host-list'),
     guestsRow = $('event-guests-row'),
     allowGuests = $('event-allow-guests');
-  const mystery = $('event-mystery'),
-    mysteryWarning = $('event-mystery-warning');
+  const mystery = $('event-mystery');
   const coverRow = $('event-cover-row'),
     coverNote = $('event-cover-note'),
     coverLineup = $('event-cover-lineup'),
-    coverOwn = $('event-cover-own'),
-    coverOwnRow = $('event-cover-own-row'),
     coverUpload = $('event-cover-upload'),
     coverFile = $('event-cover-file'),
     coverPreview = $('event-cover-preview');
@@ -132,8 +142,10 @@ function mount({
     zone,
     date,
     time,
-    customSelect,
+    length,
     discordDest,
+    announce,
+    showtime,
     cardChannel,
     mystery,
     hostSearch,
@@ -149,13 +161,14 @@ function mount({
     originalDiscordKey,
     originalCardKey,
     originalTimeOption,
-    getDuration,
+    // Which day the start follows: tonight and tomorrow move with the time zone.
+    day = 'tomorrow',
     changed,
     opener,
     useStructuredDiscord = false,
     // Titles staged in this scheduler draft to seed or append on save.
     draftLineup = [],
-    // The chosen existing room's lineup preview and revision, which an append must match.
+    // An edited night's lineup and its queue's revision, which an append must match.
     preview,
     // The title the night was suggested from, which Mystery swaps for a neutral one.
     suggestedTitle,
@@ -183,8 +196,6 @@ function mount({
   // soon as it is chosen; Schedule or Save names it by the token the server returns.
   const cover = { choice: 'lineup', original: 'lineup', token: undefined, uploading: false, url: undefined };
   const popover = (anchor, options) => uburoomPopover.show(anchor, options);
-  let duration = 60,
-    customMinutes = 90;
 
   dialogs.register(dialog, { busy: () => busy, dirty: () => dirty });
   dialogs.register(browseDialog, {});
@@ -208,53 +219,52 @@ function mount({
     field.addEventListener('input', () => {
       dirty = true;
     });
-  title.addEventListener('input', () => {
-    titleCount.textContent = title.value.length + ' / 100';
-  });
-  zoneToggle.addEventListener('click', () => {
-    const expanded = zoneToggle.getAttribute('aria-expanded') === 'true';
-    zoneToggle.setAttribute('aria-expanded', String(!expanded));
-    zoneWrapper.hidden = expanded;
-  });
+  more.addEventListener('click', () => showOptions(options.hidden));
+  function showOptions(open) {
+    options.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+    moreLabel.textContent = open ? 'Fewer options' : 'More options';
+  }
+  // A setting most nights never touch: its value and Change, then its choices.
+  function choosing(select, button, open) {
+    select.hidden = !open;
+    button.hidden = open;
+  }
+  for (const [select, button] of [
+    [length, lengthChange],
+    [zone, zoneChange],
+  ])
+    button.addEventListener('click', () => {
+      choosing(select, button, true);
+      select.focus();
+    });
   zone.addEventListener('change', () => {
-    zoneDisplay.textContent = zoneLabel(zone.value);
-    const selectedIndex = chips.findIndex(chip => chip.getAttribute('aria-pressed') === 'true');
-    updateStartPresets();
-    if (selectedIndex >= 0) preset(chips[selectedIndex].dataset.preset);
-    else updateEnd();
+    pickDay(day);
+    zoneHint.textContent = zoneLabel(zone.value);
   });
-  for (const chip of chips)
-    chip.addEventListener('click', () => {
+  for (const button of days)
+    button.addEventListener('click', () => {
       dirty = true;
-      preset(chip.dataset.preset);
+      pickDay(button.dataset.day);
+      if (day === 'date') {
+        date.focus();
+        try {
+          date.showPicker?.();
+        } catch {
+          // The field alone is enough where a picker cannot open.
+        }
+      }
     });
-  for (const field of [date, time])
-    field.addEventListener('change', () => {
-      pressChip(null);
-      updateEnd();
-    });
-  for (const pill of pills)
-    pill.addEventListener('click', () => {
-      dirty = true;
-      const value = pill.dataset.duration;
-      setDuration(value === 'custom' || value === 'runtime' ? value : Number(value));
-    });
+  for (const field of [date, time, length]) field.addEventListener('change', () => updateEnd());
+  whereChange.addEventListener('click', () => {
+    openWhere(true);
+    (roomGroup.querySelector('[aria-pressed="true"]') || discordDest).focus();
+  });
   mystery.addEventListener('change', () => {
     dirty = true;
     if (mystery.checked && title.value === suggestedTitle) title.value = MYSTERY_TITLE;
     else if (!mystery.checked && title.value === MYSTERY_TITLE && suggestedTitle) title.value = suggestedTitle;
-    titleCount.textContent = title.value.length + ' / 100';
-    renderMystery();
     renderCover();
-  });
-  allowGuests.addEventListener('change', () => {
-    dirty = true;
-    renderRoomOptionsSummary();
-  });
-  $('event-mystery-new-room').addEventListener('click', () => {
-    dirty = true;
-    roomSelect.value = NEW_ROOM;
-    void updateLineup();
   });
   hostSearch.addEventListener('input', () => {
     clearTimeout(searchTimer);
@@ -283,24 +293,9 @@ function mount({
       }
     }
   });
-  customSelect.addEventListener('change', () => {
-    customMinutes = Number(customSelect.value) || 90;
-    updateEnd();
-  });
-  // The night is posted in one channel: when it is scheduled, at showtime, or both.
-  const cardWhen = $('event-card-when');
-  const postPill = label =>
-    uburoomControls.switchPill(document, {
-      label,
-      onChange: () => {
-        dirty = true;
-        render();
-      },
-    });
-  const announcePill = postPill('When scheduled'),
-    showtimePill = postPill('At showtime');
-  cardWhen.replaceChildren(announcePill.element, showtimePill.element);
-  const posting = () => announcePill.input.checked || showtimePill.input.checked;
+  // The night is posted in one channel: when it is scheduled, when it starts, or both.
+  for (const input of [announce, showtime]) input.addEventListener('change', () => render());
+  const posting = () => announce.checked || showtime.checked;
   // Until someone picks a post channel, it follows the event's Discord server.
   let cardTouched = false,
     cardFollows = false,
@@ -309,8 +304,8 @@ function mount({
     cardTouched = true;
   });
   function cardKey() {
-    if (cardRow.hidden || !posting()) return '';
-    return [cardChannel.value, announcePill.input.checked, showtimePill.input.checked].join('|');
+    if (announceRow.hidden || !posting()) return '';
+    return [cardChannel.value, announce.checked, showtime.checked].join('|');
   }
   function followCard() {
     if (!cardFollows || cardTouched || !textTargets.length) return;
@@ -333,172 +328,106 @@ function mount({
   function clock(hours, minutes) {
     return (hours % 12 || 12) + ':' + pad(minutes) + ' ' + (hours >= 12 ? 'PM' : 'AM');
   }
+  function zoneName(name, at = new Date()) {
+    return new Intl.DateTimeFormat('en-US', { timeZone: name, timeZoneName: 'short' })
+      .formatToParts(at)
+      .find(part => part.type === 'timeZoneName')?.value;
+  }
+  // "New York (EST)"
   function zoneLabel(name) {
-    try {
-      const short = new Intl.DateTimeFormat('en-US', { timeZone: name, timeZoneName: 'short' })
-        .formatToParts(new Date())
-        .find(part => part.type === 'timeZoneName')?.value;
-      return short ? name + ' (' + short + ')' : name;
-    } catch {
-      return name;
-    }
+    const place = name.split('/').pop().replaceAll('_', ' '),
+      short = zoneName(name);
+    return short && short !== place ? place + ' (' + short + ')' : place;
   }
-  function videoMinutes() {
-    if (draftLineup.length) {
-      const total = draftLineup.reduce((sum, item) => {
-        const seconds = Number(item.duration);
-        return Number.isFinite(seconds) && seconds > 0 ? sum + seconds : sum;
-      }, 0);
-      return total > 60 ? Math.ceil(total / 60) : undefined;
-    }
-    const seconds = Number(getDuration?.());
-    return Number.isFinite(seconds) && seconds > 60 ? Math.ceil(seconds / 60) : undefined;
+
+  /* How long the night runs: as long as its lineup, unless someone says otherwise. */
+  function lineupMinutes() {
+    const added = draftLineup.filter(item => !existingKeys().has(mediaKey(item)));
+    // A show or a season is read when the night is saved.
+    if (added.some(item => item.type === 'show' || item.type === 'season')) return undefined;
+    const seconds = added.reduce((sum, item) => sum + (Number(item.duration) || 0), (preview?.runtime || 0) * 60);
+    return seconds > 0 ? Math.min(MAX_EVENT_MINUTES, Math.max(SHORTEST_MINUTES, Math.ceil(seconds / 60))) : undefined;
   }
-  // The video's runtime plus a quarter hour, when known and short enough for one night.
-  function runtimeMinutes() {
-    const video = videoMinutes();
-    return video && video + 15 <= MAX_EVENT_MINUTES ? video + 15 : undefined;
-  }
-  function refreshRuntimePill() {
-    const runtime = !editing && runtimeMinutes();
-    runtimePill.hidden = !runtime;
-    if (runtime) runtimePill.title = 'Runtime ' + durationLabel(videoMinutes()) + ' + 15m = ' + durationLabel(runtime);
-    if (duration === 'runtime') {
-      if (!runtime) setDuration(60);
-      else updateEnd();
-    }
-  }
-  function customOptions(selected = customMinutes) {
-    const options = [30, 45, 75, 90, 105, 135, 150, 165, 210, 240],
-      video = videoMinutes();
-    if (video && !options.includes(video)) options.push(video);
-    if (!options.includes(selected)) options.push(selected);
-    customSelect.replaceChildren(
-      ...options
-        .sort((a, b) => a - b)
-        .map(minutes => {
-          const element = option(String(minutes), durationLabel(minutes));
-          element.selected = minutes === selected;
-          return element;
-        }),
+  const durationMinutes = () => Number(length.value) || lineupMinutes() || USUAL_MINUTES;
+  function setLength(minutes) {
+    const values = minutes && !LENGTHS.includes(minutes) ? [...LENGTHS, minutes].sort((a, b) => a - b) : LENGTHS;
+    length.replaceChildren(
+      option('', 'From the lineup'),
+      ...values.map(value => option(String(value), durationLabel(value))),
     );
+    length.value = minutes ? String(minutes) : '';
   }
-  function setDuration(value) {
-    duration = value;
-    for (const pill of pills) pill.setAttribute('aria-pressed', String(pill.dataset.duration === String(value)));
-    customRow.hidden = value !== 'custom';
-    if (value === 'custom') customOptions();
-    updateEnd();
-  }
-  function pressChip(name) {
-    for (const chip of chips) chip.setAttribute('aria-pressed', String(chip.dataset.preset === name));
-  }
-  function eveningPresets(now, timeZone) {
-    const format = formatter(timeZone);
-    const today = wallTime(format, now).slice(0, 10);
-    const cutoff = wallTime(format, new Date(now.getTime() + 120000));
-    const dayAfter = days => new Date(Date.parse(today + 'T00:00Z') + days * 86400000);
-    const tomorrow = dayAfter(1).toISOString().slice(0, 10);
-    if (today + 'T20:00' > cutoff) {
-      return [
-        { id: 'tonight8', label: 'Tonight 8:00 PM', target: today + 'T20:00' },
-        { id: 'tomorrow8', label: 'Tomorrow 8:00 PM', target: tomorrow + 'T20:00' },
-      ];
-    }
-    if (today + 'T22:00' > cutoff) {
-      return [
-        { id: 'tonight10', label: 'Tonight 10:00 PM', target: today + 'T22:00' },
-        { id: 'tomorrow8', label: 'Tomorrow 8:00 PM', target: tomorrow + 'T20:00' },
-      ];
-    }
-    let weekend = dayAfter(2);
-    for (let offset = 2; offset <= 8; offset++) {
-      const candidate = dayAfter(offset);
-      const day = candidate.getUTCDay();
-      if (day === 0 || day === 6) {
-        weekend = candidate;
-        break;
+
+  /* When it starts. */
+  const today = () => wallTime(formatter(zone.value), new Date()).slice(0, 10);
+  const dayAfter = value => new Date(Date.parse(value + 'T00:00Z') + 86400000).toISOString().slice(0, 10);
+  // The next half-hour left today in the night's zone; undefined once the day is nearly over.
+  function nextHalfHour() {
+    const format = formatter(zone.value),
+      now = Date.now(),
+      day = today();
+    // Advance real time through clock changes, then name a valid half-hour in the event zone.
+    for (let minutes = 3; minutes <= 180; minutes++) {
+      const candidate = wallTime(format, new Date(now + minutes * 60000));
+      if (!candidate.startsWith(day)) return undefined;
+      if (!candidate.endsWith(':00') && !candidate.endsWith(':30')) continue;
+      try {
+        eventTime(candidate, zone.value);
+        return candidate.slice(11);
+      } catch {
+        // A repeated wall time cannot be scheduled without choosing UTC.
       }
     }
-    const weekday = weekend.getUTCDay() === 0 ? 'Sun' : 'Sat';
-    return [
-      { id: 'tomorrow8', label: 'Tomorrow 8:00 PM', target: tomorrow + 'T20:00' },
-      { id: 'weekend8', label: weekday + ' 8:00 PM', target: weekend.toISOString().slice(0, 10) + 'T20:00' },
-    ];
+    return undefined;
   }
-  function updateStartPresets(now = new Date()) {
-    const slots = eveningPresets(now, zone.value);
-    for (let i = 0; i < slots.length; i++) {
-      const chip = chips[i + 1];
-      if (!chip) continue;
-      chip.dataset.preset = slots[i].id;
-      chip.textContent = slots[i].label;
-    }
-  }
-  function preset(name) {
-    pressChip(name);
-    const now = new Date(),
-      format = formatter(zone.value);
-    let target;
-    if (name === 'next30') {
-      // Advance real time through clock changes, then display a valid half-hour in the event zone.
-      for (let minutes = 3; minutes <= 180; minutes++) {
-        const candidate = wallTime(format, new Date(now.getTime() + minutes * 60000));
-        if (!candidate.endsWith(':00') && !candidate.endsWith(':30')) continue;
-        try {
-          eventTime(candidate, zone.value);
-          target = candidate;
-          break;
-        } catch {
-          // A repeated wall time cannot be scheduled without choosing UTC.
-        }
-      }
-    } else {
-      target = eveningPresets(now, zone.value).find(slot => slot.id === name)?.target;
-    }
-    if (!target) return;
-    [date.value, time.value] = target.split('T');
+  const passed = value => value <= wallTime(formatter(zone.value), new Date(Date.now() + 120000));
+  function pickDay(name) {
+    day = name;
+    const first = today();
+    if (name === 'tonight') {
+      date.value = first;
+      const next = passed(startLocal()) && nextHalfHour();
+      if (next) time.value = next;
+    } else if (name === 'tomorrow') date.value = dayAfter(first);
+    date.hidden = name !== 'date';
+    for (const button of days) button.setAttribute('aria-pressed', String(button.dataset.day === name));
     updateEnd();
   }
   const startLocal = () => date.value + 'T' + time.value;
   const startKey = () => JSON.stringify([zone.value, startLocal()]);
-  const durationMinutes = () =>
-    duration === 'custom'
-      ? Number(customSelect.value) || 90
-      : duration === 'runtime'
-        ? (runtimeMinutes() ?? 60)
-        : duration;
   function updateEnd() {
-    endBadge.textContent = '';
+    const lineup = lineupMinutes();
+    lengthHint.textContent = length.value
+      ? durationLabel(Number(length.value))
+      : lineup
+        ? 'From the lineup, ' + durationLabel(lineup)
+        : 'About ' + durationLabel(USUAL_MINUTES);
+    ends.textContent = '';
     if (!date.value || !time.value) return;
     const keepStart = editing && startKey() === originalStart;
-    let end;
+    let start, end;
     try {
-      const start = keepStart ? editing.start : eventTime(startLocal(), zone.value);
+      start = new Date(keepStart ? editing.start : eventTime(startLocal(), zone.value));
       end =
         keepStart && durationMinutes() === originalDuration
           ? new Date(editing.end)
-          : new Date(Date.parse(start) + durationMinutes() * 60000);
+          : new Date(start.getTime() + durationMinutes() * 60000);
     } catch (error) {
-      endBadge.textContent = error.message;
+      ends.textContent = error.message;
       return;
     }
-    const format = formatter(zone.value),
-      now = new Date(),
-      today = wallTime(format, now).slice(0, 10),
-      tomorrow = new Date(Date.parse(today + 'T00:00Z') + 86400000).toISOString().slice(0, 10),
-      [endDay, endTime] = wallTime(format, end).split('T'),
-      [hours, minutes] = endTime.split(':').map(Number);
-    const when =
-      endDay === today
-        ? 'today'
-        : endDay === tomorrow
-          ? 'tomorrow'
-          : end.toLocaleDateString('en-US', { timeZone: zone.value, month: 'short', day: 'numeric' });
-    const short = new Intl.DateTimeFormat('en-US', { timeZone: zone.value, timeZoneName: 'short' })
-      .formatToParts(end)
-      .find(part => part.type === 'timeZoneName')?.value;
-    endBadge.textContent = 'Ends ' + when + ' at ' + clock(hours, minutes) + (short ? ' ' + short : '');
+    if (end.getTime() <= Date.now() || (!keepStart && passed(startLocal()))) {
+      ends.textContent = 'That time has passed.';
+      return;
+    }
+    const [hours, minutes] = wallTime(formatter(zone.value), end).slice(11).split(':').map(Number);
+    const elsewhere = zone.value !== Intl.DateTimeFormat().resolvedOptions().timeZone && zoneName(zone.value, end);
+    ends.textContent =
+      start.toLocaleDateString('en-US', { timeZone: zone.value, weekday: 'short', month: 'short', day: 'numeric' }) +
+      '. Ends about ' +
+      clock(hours, minutes) +
+      (elsewhere ? ' ' + elsewhere : '') +
+      '.';
   }
   function showCover(blob) {
     if (cover.url) URL.revokeObjectURL(cover.url);
@@ -509,37 +438,28 @@ function mount({
   // The night has an image of its own: one uploaded now, or the one it was saved with.
   const hasOwnCover = () => !!cover.token || (!!editing && cover.original === 'custom');
   // Covers show on the Discord event, so the row appears only when the night posts there.
-  // Own image shows its preview and the Upload button; choosing a segment never opens the picker.
   function renderCover() {
-    const posting = useStructuredDiscord && !discordSection.hidden && !!discordDest.value;
-    coverRow.hidden = !posting;
-    coverLineup.setAttribute('aria-pressed', String(cover.choice === 'lineup'));
-    coverOwn.setAttribute('aria-pressed', String(cover.choice === 'custom'));
-    coverOwnRow.hidden = cover.choice !== 'custom';
-    coverPreview.hidden = !cover.url;
-    coverUpload.textContent = hasOwnCover() ? 'Change image' : 'Upload image';
+    const own = cover.choice === 'custom' && hasOwnCover();
+    coverRow.hidden = !(useStructuredDiscord && !discordSection.hidden && !!discordDest.value);
+    coverLineup.hidden = !own;
+    coverPreview.hidden = !own || !cover.url;
+    coverUpload.textContent = own ? 'Change image' : 'Upload image';
     if (!cover.uploading)
-      coverNote.textContent =
-        cover.choice === 'lineup'
-          ? mystery.checked
-            ? 'Uses the uburoom cover while Mystery night is on'
-            : 'The first title’s artwork, or the uburoom cover'
-          : hasOwnCover()
-            ? ''
-            : 'JPEG, PNG or WebP, cropped to fit';
+      coverNote.textContent = own
+        ? 'Your image'
+        : mystery.checked
+          ? 'The uburoom picture, so nothing is given away'
+          : 'The first title’s picture';
   }
-  for (const [control, choice] of [
-    [coverLineup, 'lineup'],
-    [coverOwn, 'custom'],
-  ])
-    control.addEventListener('click', () => {
-      if (cover.choice === choice || cover.uploading) return;
-      cover.choice = choice;
-      dirty = true;
-      renderCover();
-    });
-  for (const group of ['event-start-group', 'event-duration-group', 'event-cover-group'])
-    uburoomControls.segmented($(group));
+  coverLineup.addEventListener('click', () => {
+    if (cover.uploading) return;
+    cover.choice = 'lineup';
+    cover.token = undefined;
+    dirty = true;
+    renderCover();
+    coverUpload.focus();
+  });
+  for (const group of [$('event-day-group'), roomGroup]) uburoomControls.segmented(group);
   coverUpload.addEventListener('click', () => {
     if (!cover.uploading) coverFile.click();
   });
@@ -556,11 +476,11 @@ function mount({
       const token = await uploadCover(blob);
       if (ticket !== generation) return;
       cover.token = token;
+      cover.choice = 'custom';
       showCover(blob);
       dirty = true;
-      coverNote.textContent = '';
     } catch (error) {
-      if (ticket === generation) coverNote.textContent = error.message;
+      if (ticket === generation) popover(coverUpload, { text: error.message, state: 'error' });
     } finally {
       if (ticket === generation) {
         cover.uploading = false;
@@ -572,22 +492,17 @@ function mount({
   discordDest.addEventListener('change', () => {
     followCard();
     renderCover();
+    renderWhere();
   });
   discordNoteAction.addEventListener('click', () => discordNoteRun?.());
   function render() {
     for (const field of fields) field.disabled = busy;
-    coverLineup.disabled = coverOwn.disabled = coverUpload.disabled = busy || cover.uploading;
-    roomSelect.disabled = busy || !!editing || roomSelect.options.length < 2;
+    coverLineup.disabled = coverUpload.disabled = busy || cover.uploading;
     lineupBrowse.disabled = busy;
-    cardChannel.hidden = !posting();
-    cardChannel.disabled = busy || !posting();
-    announcePill.update({ disabled: busy });
-    showtimePill.update({ disabled: busy });
+    cardRow.hidden = announceRow.hidden || !posting() || cardChannel.options.length < 2;
+    for (const button of [...days, ...roomGroup.children, whereChange]) button.disabled = busy;
     save.disabled = discard.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
-  }
-  function syncDiscordCard() {
-    discordCard.hidden = discordNote.hidden && discordSection.hidden;
   }
   function discordValueFromEvent(ev) {
     if (!ev?.discord || ev.discord.failed) return '';
@@ -630,7 +545,6 @@ function mount({
     discordNoteText.textContent = text;
     discordNoteAction.hidden = !action;
     discordNoteAction.textContent = action;
-    syncDiscordCard();
   }
   // Only the owner and admins are offered servers they are not in; the note says so.
   const outsideNote = item => (item.outside ? ' (you’re not in this server)' : '');
@@ -641,38 +555,36 @@ function mount({
     useStructuredDiscord = !!(targets && (ext.length || voice.length || text.length || event?.discord));
     showDiscordNote(targets);
     if (!useStructuredDiscord) {
-      discordSection.hidden = true;
+      discordSection.hidden = announceRow.hidden = showtimeRow.hidden = true;
       originalDiscordKey = '';
       originalCardKey = '';
-      syncDiscordCard();
       return;
     }
     discordSection.hidden = false;
-    syncDiscordCard();
-    const destOptions = [option('', "Don't post to Discord")];
+    const destOptions = [option('', 'Don’t post')];
     let defaultDest = '';
     for (const item of ext) {
       const value = `external:${item.guildId}`;
-      destOptions.push(option(value, `${item.guildName} · No voice channel` + outsideNote(item)));
+      destOptions.push(option(value, `${item.guildName}, no voice channel` + outsideNote(item)));
       if (item.isDefault && !defaultDest) defaultDest = value;
     }
     for (const item of voice) {
       const value = `voice:${item.guildId}:${item.channelId}`;
-      destOptions.push(option(value, `${item.guildName} · Voice: ${item.channelName}` + outsideNote(item)));
+      destOptions.push(option(value, `${item.channelName} in ${item.guildName}` + outsideNote(item)));
       if (item.isDefault && !defaultDest) defaultDest = value;
     }
     // Voice is the usual home for a night: its Activity link opens uburoom in that channel.
     if (!defaultDest && voice.length === 1) defaultDest = `voice:${voice[0].guildId}:${voice[0].channelId}`;
     const desiredDest = event ? discordValueFromEvent(event) : defaultDest;
     if (desiredDest && !destOptions.some(o => o.value === desiredDest)) {
-      destOptions.push(option(desiredDest, 'Current Discord destination'));
+      destOptions.push(option(desiredDest, 'its current Discord channel'));
     }
     discordDest.replaceChildren(...destOptions);
     discordDest.value = desiredDest;
     originalDiscordKey = desiredDest;
 
     const textOptions = text.map(item =>
-      option(`${item.guildId}:${item.channelId}`, `${item.guildName} · #${item.channelName}` + outsideNote(item)),
+      option(`${item.guildId}:${item.channelId}`, `#${item.channelName} in ${item.guildName}` + outsideNote(item)),
     );
     const desiredCard = event ? cardValueFromTarget(event.cardTarget) : '';
     if (desiredCard && !textOptions.some(o => o.value === desiredCard)) {
@@ -681,24 +593,17 @@ function mount({
     textTargets = text;
     cardTouched = false;
     cardFollows = !desiredCard;
-    if (textOptions.length) {
-      cardRow.hidden = false;
-      cardChannel.replaceChildren(...textOptions);
-      if (desiredCard) cardChannel.value = desiredCard;
-      else followCard();
-      announcePill.update({ checked: !!event?.cardTarget?.announce });
-      showtimePill.update({ checked: Boolean(event?.cardTarget && event.cardTarget.autoPublish !== false) });
-      originalCardKey = cardKey();
-    } else {
-      cardRow.hidden = true;
-      cardChannel.replaceChildren();
-      announcePill.update({ checked: false });
-      showtimePill.update({ checked: false });
-      originalCardKey = '';
-    }
+    announceRow.hidden = showtimeRow.hidden = !textOptions.length;
+    cardChannel.replaceChildren(...textOptions);
+    if (desiredCard) cardChannel.value = desiredCard;
+    else followCard();
+    announce.checked = !!textOptions.length && !!event?.cardTarget?.announce;
+    showtime.checked = !!textOptions.length && !!event?.cardTarget && event.cardTarget.autoPublish !== false;
+    originalCardKey = cardKey();
 
     const pub = event?.discord;
     let statusText = '';
+    // One that is simply there needs no line of its own.
     if (pub) {
       if (pub.failed) statusText = 'Refused: ' + (pub.error || 'Discord refused the event.');
       else if (pub.ended) statusText = 'Discord event ended.';
@@ -707,27 +612,82 @@ function mount({
           ? 'Move pending — waiting to cancel previous Discord event.'
           : 'Moving Discord event…';
       else if (pub.pending) statusText = 'Pending sync to Discord…';
-      else if (pub.confirmed)
-        statusText =
-          'Confirmed in Discord' + (Number.isInteger(pub.interested) ? ` · ${pub.interested} interested` : '');
     }
     discordStatus.textContent = statusText;
     discordStatus.hidden = !statusText;
   }
   let canCreateRooms = true,
-    defaultRoomId;
+    home;
+  /** Where the night can be: the Main room, or the room it was opened from, and a room of its own. */
   function fillRooms(rooms, selected, selectedName) {
+    const place = selected ? { id: selected, name: selectedName } : home;
+    const choices = [];
+    if (place)
+      choices.push(option(place.id, place.name || rooms.find(room => room.id === place.id)?.name || 'This room'));
     // An event stays in its room; only a new one chooses.
-    const options = editing || !canCreateRooms ? [] : [option(NEW_ROOM, 'New room · Separate lineup')];
-    for (const room of rooms) if (!editing || room.id === selected) options.push(option(room.id, room.name));
-    if (selected && !options.some(item => item.value === selected))
-      options.push(option(selected, selectedName || 'This room'));
-    roomSelect.replaceChildren(...options);
-    // Tools targets this room. A general plan starts apart from live playback when possible.
-    const fallback = options.find(item => item.value === defaultRoomId) || options[0];
-    roomSelect.value = selected || (canCreateRooms ? NEW_ROOM : fallback?.value || '');
-    return options.length;
+    if (!editing && canCreateRooms) choices.push(option(NEW_ROOM, home || place ? 'Separate room' : 'New room'));
+    if (!editing && !place) for (const room of rooms) choices.push(option(room.id, room.name));
+    roomSelect.replaceChildren(...choices);
+    if (choices.length) roomSelect.value = choices[0].value;
+    const segment = (value, label, icon) => {
+      const button = uburoomControls.button(document, { label, icon, responsive: false });
+      button.className = 'group-button';
+      button.dataset.room = value;
+      button.addEventListener('click', () => {
+        dirty = true;
+        roomSelect.value =
+          value === SAVED ? [...roomSelect.options].find(item => item.value !== NEW_ROOM).value : value;
+        renderWhere();
+      });
+      return button;
+    };
+    const segments = place
+      ? choices.map(item =>
+          segment(
+            item.value,
+            item.textContent,
+            item.value === NEW_ROOM ? 'users' : item.value === home?.id ? 'home' : 'armchair-2',
+          ),
+        )
+      : [
+          ...(canCreateRooms ? [segment(NEW_ROOM, 'New room', 'users')] : []),
+          ...(choices.some(item => item.value !== NEW_ROOM) ? [segment(SAVED, 'A saved room', 'armchair-2')] : []),
+        ];
+    roomGroup.replaceChildren(...segments);
+    return choices.length;
   }
+  const newRoom = () => !editing && roomSelect.value === NEW_ROOM;
+  function openWhere(open) {
+    where.hidden = !open;
+    whereRow.hidden = open;
+  }
+  // The room and what Discord hears about it, as one line until someone changes it.
+  function renderWhere() {
+    const value = roomSelect.value,
+      listed = !!roomGroup.querySelector('[data-room="' + SAVED + '"]'),
+      apart = newRoom();
+    for (const button of roomGroup.children)
+      button.setAttribute(
+        'aria-pressed',
+        String(button.dataset.room === value || (button.dataset.room === SAVED && !apart)),
+      );
+    roomGroup.hidden = roomGroup.children.length < 2;
+    roomSelect.hidden = !listed || apart;
+    for (const item of roomSelect.options) item.hidden = listed && item.value === NEW_ROOM;
+    separate.hidden = !apart;
+    whereIcon.replaceChildren(
+      uburoomIcons.icon(document, apart ? 'users' : value && value === home?.id ? 'home' : 'armchair-2'),
+    );
+    whereName.textContent = roomSelect.selectedOptions[0]?.textContent || '';
+    whereDetail.textContent = !useStructuredDiscord
+      ? ''
+      : discordDest.value
+        ? 'Posts to ' + discordDest.selectedOptions[0].textContent
+        : 'Doesn’t post to Discord';
+    whereDetail.hidden = !whereDetail.textContent;
+    whereChange.hidden = !!editing && !useStructuredDiscord;
+  }
+  roomSelect.addEventListener('change', renderWhere);
   function fillForm(event, suggested) {
     originalTimeOption?.remove();
     originalTimeOption = undefined;
@@ -737,12 +697,10 @@ function mount({
       zones.push(name);
     }
     zone.value = name;
-    zoneDisplay.textContent = zoneLabel(name);
-    zoneWrapper.hidden = true;
-    zoneToggle.setAttribute('aria-expanded', 'false');
-    updateStartPresets();
+    zoneHint.textContent = zoneLabel(name);
+    choosing(zone, zoneChange, false);
+    choosing(length, lengthChange, false);
     title.value = event?.title || suggested || '';
-    titleCount.textContent = title.value.length + ' / 100';
     description.value = event?.description || '';
     if (event) {
       const [startDate, startTime] = wallTime(formatter(name), new Date(event.start)).split('T');
@@ -754,47 +712,19 @@ function mount({
       date.value = startDate;
       time.value = startTime;
       originalStart = startKey();
-      pressChip(null);
-      const minutes = Math.max(1, Math.round((Date.parse(event.end) - Date.parse(event.start)) / 60000));
-      originalDuration = minutes;
-      if ([60, 120, 180].includes(minutes)) setDuration(minutes);
-      else {
-        customMinutes = minutes;
-        setDuration('custom');
-      }
-    } else {
-      const video = videoMinutes();
-      setDuration(
-        runtimeMinutes() ? 'runtime' : !video || video <= 75 ? 60 : video <= 135 ? 120 : video <= 195 ? 180 : 120,
+      originalDuration = Math.max(1, Math.round((Date.parse(event.end) - Date.parse(event.start)) / 60000));
+      setLength(originalDuration);
+      const first = today();
+      pickDay(
+        startDate === dayAfter(first) ? 'tomorrow' : startDate === first && !passed(startLocal()) ? 'tonight' : 'date',
       );
-      preset('next30');
+    } else {
+      originalStart = originalDuration = undefined;
+      setLength();
+      time.value = EVENING;
+      // This evening while there is still time to tell people, then tomorrow's.
+      pickDay(passed(today() + 'T' + EVENING) ? 'tomorrow' : 'tonight');
     }
-    const runtime = !event && runtimeMinutes();
-    runtimePill.hidden = !runtime;
-    if (runtime) runtimePill.title = 'Runtime ' + durationLabel(videoMinutes()) + ' + 15m = ' + durationLabel(runtime);
-  }
-  function renderRoomOptionsSummary() {
-    const parts = [draftHosts.length ? draftHosts.length + 1 + ' hosts' : 'Just you'];
-    if (!guestsRow.hidden) parts.push(allowGuests.checked ? 'Guests allowed' : 'Members only');
-    roomOptionsSummary.textContent = '· ' + parts.join(' · ');
-  }
-  // Room options belong to a new room; an existing room changes in its own Settings.
-  function renderRoomOptions() {
-    const isNewRoom = !editing && roomSelect.value === NEW_ROOM;
-    visibilityRow.hidden = roomOptions.hidden = !isNewRoom;
-    roomAudience.hidden = true;
-    roomAudience.textContent = '';
-    renderRoomOptionsSummary();
-  }
-  // A Mystery night on a room whose lineup guests can already see would keep no secret.
-  function renderMystery() {
-    mysteryWarning.hidden = !(
-      mystery.checked &&
-      !editing &&
-      roomSelect.value !== NEW_ROOM &&
-      preview?.roomId === roomSelect.value &&
-      preview.visible
-    );
   }
   const personKey = person => (person.userId ? 'u:' + person.userId : 'p:' + person.provider + ':' + person.subject);
   function showResults(results) {
@@ -872,7 +802,6 @@ function mount({
         return row;
       }),
     );
-    renderRoomOptionsSummary();
   }
   function normalizeLineupItem(item) {
     return {
@@ -881,6 +810,7 @@ function mount({
       title: item.title,
       type: item.type,
       duration: item.duration,
+      thumb: item.thumb,
       year: item.year,
       grandparentTitle: item.showTitle || item.grandparentTitle,
       parentTitle: item.parentTitle,
@@ -933,122 +863,101 @@ function mount({
     button.addEventListener('click', onClick);
     return button;
   }
-  function lineupEntry(item, { adding = false, index = -1, totalAdded = 0 } = {}) {
-    const row = document.createElement('li');
-    row.className = 'event-lineup-item' + (adding ? ' event-lineup-add' : '');
-    const copy = document.createElement('div');
+  function lineupEntry(item, index = -1) {
+    const row = document.createElement('li'),
+      copy = document.createElement('div'),
+      name = document.createElement('strong'),
+      detail = document.createElement('span');
+    row.className = 'event-lineup-item';
     copy.className = 'event-lineup-copy';
-    const name = document.createElement('span');
-    name.className = 'event-lineup-title';
+    detail.className = 'hint';
     const episode = item.type === 'episode';
     const series = episode && (item.showTitle || item.grandparentTitle);
+    const whole = item.type === 'show' || item.type === 'season';
     name.textContent = series || item.title;
-    copy.append(name);
-    const subtitle = episode
-      ? [episodeNumber(item), series && item.title].filter(Boolean).join(' · ')
-      : item.grandparentTitle;
-    const identity = [name.textContent, subtitle].filter(Boolean).join(' · ');
+    // A show or a season adds its episodes in order.
+    detail.textContent = [
+      episode ? episodeNumber(item) : item.grandparentTitle,
+      series && item.title,
+      whole ? 'Every episode' : titleRuntime(Number(item.duration)),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const identity = [name.textContent, episode && series ? item.title : ''].filter(Boolean).join(' · ');
     copy.title = identity;
-    if (subtitle) {
-      const detail = document.createElement('span');
-      detail.className = 'hint';
-      detail.textContent = subtitle;
-      copy.append(detail);
-    }
-    row.append(copy);
-    if (adding) {
-      const badge = document.createElement('span');
-      badge.className = 'event-lineup-badge';
-      // A show or a season adds its episodes in order.
-      badge.textContent = item.type === 'show' || item.type === 'season' ? 'Adds every episode' : 'Adds';
-      row.append(badge);
-      const actions = document.createElement('div');
-      actions.className = 'event-lineup-actions';
-      if (totalAdded > 1) {
-        if (index > 0)
-          actions.append(smallIconButton('Move ' + identity + ' up', 'arrow-up', () => moveLineup(item, -1)));
-        if (index < totalAdded - 1)
-          actions.append(smallIconButton('Move ' + identity + ' down', 'arrow-down', () => moveLineup(item, 1)));
-      }
-      actions.append(smallIconButton('Remove ' + identity, 'x', () => removeFromLineup(item)));
-      row.append(actions);
-    }
+    copy.append(name, detail);
+    const art = poster(document, { fetchArtwork: artwork, icon: episode || whole ? 'tv' : 'film' });
+    const id = String(item.mediaId || item.id || '');
+    art.update(
+      item.thumb !== 'none' && id !== 'demo'
+        ? { item: id, type: item.type || 'movie', server: item.serverId }
+        : undefined,
+    );
+    row.append(art.element, copy);
+    if (index < 0) return row;
+    const actions = document.createElement('div');
+    actions.className = 'event-lineup-actions';
+    if (index > 0) actions.append(smallIconButton('Move ' + identity + ' up', 'arrow-up', () => moveLineup(item, -1)));
+    actions.append(smallIconButton('Remove ' + identity, 'x', () => removeFromLineup(item)));
+    row.append(actions);
     return row;
   }
-  function renderLineup(existing, adds, note) {
+  // An edited night's own videos come first; what this draft adds follows and can still be taken out.
+  function renderLineup() {
+    const existing = preview?.items || [],
+      present = existingKeys(),
+      adds = draftLineup.filter(item => !present.has(mediaKey(item)));
     const rows = existing.slice(0, LINEUP_SHOWN).map(item => lineupEntry(item));
-    if (existing.length > LINEUP_SHOWN) {
+    const rest = (preview?.total || 0) - rows.length;
+    if (rest > 0) {
       const more = document.createElement('li');
       more.className = 'event-lineup-more hint';
-      more.textContent = '+' + (existing.length - LINEUP_SHOWN) + ' more';
+      more.textContent = '+' + rest + ' more';
       rows.push(more);
     }
-    const addedRows = adds.map((item, index) => lineupEntry(item, { adding: true, index, totalAdded: adds.length }));
-    lineupList.replaceChildren(...rows, ...addedRows);
-    lineupNote.textContent = note;
+    lineupList.replaceChildren(...rows, ...adds.map((item, index) => lineupEntry(item, index)));
+    updateEnd();
   }
-  function renderCurrentLineup() {
-    const room = editing ? editing.roomId : roomSelect.value;
-    if (!editing && room === NEW_ROOM) {
-      renderLineup([], draftLineup, 'Playback waits for a host to open the room');
-      return;
-    }
-    const existing = preview?.roomId === room ? preview.items : [];
-    const present = new Set(existing.map(mediaKey));
-    const adds = draftLineup.filter(item => !present.has(mediaKey(item)));
-    const note =
-      draftLineup.length && !adds.length
-        ? 'Already in this room’s queue'
-        : preview?.open
-          ? 'Live queue · Skipping a title changes this lineup'
-          : editing
-            ? 'To reorder or remove, choose Manage lineup in the night’s menu'
-            : 'Uses this room’s queue';
-    renderLineup(existing, adds, note);
+  // The name follows the first title until someone writes their own.
+  function suggestName() {
+    if (editing || (title.value.trim() && title.value !== suggestedTitle && title.value !== MYSTERY_TITLE)) return;
+    const own = title.value === MYSTERY_TITLE && !mystery.checked;
+    if (own) return;
+    suggestedTitle = suggestTitleFromItem(draftLineup[0]);
+    title.value = (suggestedTitle && mystery.checked ? MYSTERY_TITLE : suggestedTitle)?.slice(0, 100) || '';
+  }
+  function lineupChanged() {
+    dirty = true;
+    suggestName();
+    renderLineup();
+    updateBrowseCount();
+    if (browseDialog.open) renderBrowseList();
   }
   function addToLineup(raw) {
     const item = normalizeLineupItem(raw);
     if (!item.serverId || !item.mediaId) return;
     if (isPresent(item)) return;
     if (draftLineup.length >= MAX_DRAFT_SEED) {
-      lineupStatus.textContent = 'You can stage up to ' + MAX_DRAFT_SEED + ' titles at once.';
+      lineupStatus.textContent = 'You can add up to ' + MAX_DRAFT_SEED + ' titles at once.';
       return;
     }
-    dirty = true;
     draftLineup.push(item);
     lineupStatus.textContent = '';
-    if (!editing && (!title.value.trim() || title.value === suggestedTitle)) {
-      const next = suggestTitleFromItem(draftLineup[0]);
-      if (next) {
-        suggestedTitle = next;
-        if (!mystery.checked) {
-          title.value = next;
-          titleCount.textContent = title.value.length + ' / 100';
-        }
-      }
-    }
-    renderCurrentLineup();
-    refreshRuntimePill();
-    updateBrowseCount();
-    if (browseDialog.open) renderBrowseList();
+    lineupChanged();
   }
   function removeFromLineup(target) {
     const index = typeof target === 'number' ? target : draftLineup.indexOf(target);
     if (index < 0 || index >= draftLineup.length) return;
-    dirty = true;
     draftLineup.splice(index, 1);
-    renderCurrentLineup();
-    refreshRuntimePill();
-    updateBrowseCount();
-    if (browseDialog.open) renderBrowseList();
+    lineupChanged();
+    if (!browseDialog.open) lineupSearch.focus();
   }
   function moveLineup(target, delta) {
-    const index = typeof target === 'number' ? target : draftLineup.indexOf(target);
-    const next = index + delta;
-    if (index < 0 || next < 0 || index >= draftLineup.length || next >= draftLineup.length) return;
-    dirty = true;
+    const index = draftLineup.indexOf(target),
+      next = index + delta;
+    if (index < 0 || next < 0 || next >= draftLineup.length) return;
     [draftLineup[index], draftLineup[next]] = [draftLineup[next], draftLineup[index]];
-    renderCurrentLineup();
+    lineupChanged();
   }
   const artCache = new Map(),
     artPending = new Map();
@@ -1337,7 +1246,7 @@ function mount({
   });
   function updateBrowseCount() {
     const n = draftLineup.length;
-    browseCount.textContent = n === 0 ? 'No titles staged' : n === 1 ? '1 title staged' : n + ' titles staged';
+    browseCount.textContent = n === 0 ? 'Nothing added yet' : n === 1 ? '1 title added' : n + ' titles added';
   }
   function renderBrowseList() {
     const atRoot = !browseStack.length && !browseSearch.value.trim();
@@ -1487,54 +1396,24 @@ function mount({
     browseGeneration++;
     clearTimeout(browseSearchTimer);
   });
-  // Shows exactly what scheduling will add: the new room's lineup, or an existing room's queue
-  // (which every night in that room shares) followed by what this night appends.
-  async function updateLineup({ preOpen = false } = {}) {
-    const ticket = ++lineupGeneration,
-      room = editing ? editing.roomId : roomSelect.value;
+  /** Reads an edited night's lineup: what it already holds, and the revision an addition must match. */
+  async function loadLineup() {
+    const ticket = ++lineupGeneration;
     preview = undefined;
-    renderRoomOptions();
-    renderMystery();
-    if (!editing && (room === NEW_ROOM || !room)) {
-      renderCurrentLineup();
-      return;
-    }
-    if (!preOpen) renderLineup([], draftLineup, 'Loading…');
-    try {
-      const view = await request('room.staged', { roomId: room });
-      if (ticket !== lineupGeneration || (!preOpen && !dialog.open)) return;
-      // Guests already see this lineup unless the room's own Mystery hides it.
-      preview = {
-        roomId: room,
-        queueRevision: view.lineup.queueRevision,
-        open: view.room.open,
-        visible: view.lineup.total > 0 && !view.mystery?.room,
-        items: view.lineup.items,
-      };
-      roomAudience.textContent =
-        (view.room.visibility === 'private' ? 'Private' : 'Public') +
-        (view.room.guestsAllowed ? ' · Guests allowed' : ' · Members only');
-      roomAudience.hidden = false;
-      renderMystery();
-      renderCurrentLineup();
-    } catch (error) {
-      if (ticket === lineupGeneration && (preOpen || dialog.open)) {
-        renderLineup([], draftLineup, error.message);
-      }
-    }
+    if (!editing) return;
+    const view = await request('room.staged', { roomId: editing.roomId, args: { eventKey: editing.key } });
+    if (ticket !== lineupGeneration) return;
+    preview = {
+      queueRevision: view.lineup.queueRevision,
+      items: view.lineup.items,
+      total: view.lineup.total,
+      runtime: view.lineup.runtime,
+    };
   }
-  roomSelect.addEventListener('change', () => void updateLineup());
   // Opens the scheduler. roomId preselects a room; event edits that event in its room.
   // media: a movie or episode ({serverId, mediaId, title, type, duration, ...}) to seed the lineup.
-  async function open({
-    roomId,
-    roomName,
-    event,
-    title: suggested,
-    duration: currentDuration,
-    media: seed,
-    onChange,
-  } = {}) {
+  // focus: 'when' or 'lineup' for someone who came to change just that.
+  async function open({ roomId, roomName, event, media: seed, focus, onChange } = {}) {
     if (busy || dialog.open) return;
     const ticket = ++generation;
     const selected = event ? event.roomId : roomId;
@@ -1542,7 +1421,8 @@ function mount({
     editing = event;
     draftLineup = !event && seed ? [normalizeLineupItem(seed)] : [];
     submission = undefined;
-    if (draftLineup.length && !suggested) suggested = suggestTitleFromItem(draftLineup[0]);
+    preview = undefined;
+    const suggested = suggestTitleFromItem(draftLineup[0])?.slice(0, 100);
     suggestedTitle = suggested;
     draftHosts = [];
     hostResultsQuery = '';
@@ -1555,32 +1435,30 @@ function mount({
     lineupSearch.value = '';
     lineupStatus.textContent = '';
     showLineupResults([]);
-    roomOptions.open = false;
+    openWhere(false);
+    showOptions(false);
     visibility.value = 'public';
     guestsRow.hidden = true;
     mystery.checked = !!event?.mystery;
-    mysteryWarning.hidden = true;
     cover.choice = cover.original = event?.cover === 'custom' ? 'custom' : 'lineup';
     cover.token = undefined;
     cover.uploading = false;
     showCover(undefined);
-    getDuration = currentDuration;
     changed = onChange;
     dirty = false;
-    heading.textContent = event ? 'Edit event' : 'Schedule event';
+    heading.textContent = event ? 'Edit watch night' : 'Schedule a watch night';
     save.textContent = event ? 'Save' : 'Schedule';
     errorEl.textContent = '';
     fillRooms([], selected, event?.roomName || roomName);
     fillForm(event, suggested);
-    lineupRow.hidden = false;
-    renderCurrentLineup();
-    discordNote.hidden = true;
-    discordSection.hidden = true;
-    syncDiscordCard();
+    renderLineup();
+    discordNote.hidden = discordStatus.hidden = true;
+    discordSection.hidden = announceRow.hidden = showtimeRow.hidden = true;
     useStructuredDiscord = false;
     busy = true;
     render();
     renderCover();
+    renderWhere();
     let showedLoader = false;
     const loaderTimer = setTimeout(() => {
       if (ticket === generation && !dialog.open && opener?.isConnected) {
@@ -1594,20 +1472,23 @@ function mount({
         event ? { rooms: [], live: [] } : request('rooms.saved'),
         request('discord.targets').catch(() => null),
         event?.cover === 'custom' && event.coverUrl ? coverImage(event.coverUrl).catch(() => null) : null,
+        loadLineup(),
       ]);
       if (ticket !== generation) return;
       if (existingCover && !cover.token) showCover(existingCover);
       canCreateRooms = lobby.canCreateRooms !== false;
-      defaultRoomId = lobby.defaultRoomId;
+      home = lobby.home?.canSchedule ? lobby.home : undefined;
       const choices = fillRooms([...saved.live, ...saved.rooms], selected, event?.roomName || roomName);
-      if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule events in it.';
+      if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule watch nights in it.';
       fillDiscord(targets, lobby, event);
       renderCover();
       guestsRow.hidden = !lobby.draft?.canAllowGuests;
       allowGuests.checked = !!lobby.draft?.allowGuests;
-      renderRoomOptions();
-      if (!event && !lobby.canSchedule) errorEl.textContent = 'Scheduling events is limited on this server.';
-      await updateLineup({ preOpen: true });
+      if (!event && !lobby.canSchedule) errorEl.textContent = 'Scheduling watch nights is limited on this server.';
+      // A night as long as its lineup stays that way when its lineup changes.
+      if (event && lineupMinutes() === originalDuration) setLength();
+      renderLineup();
+      renderWhere();
     } catch (error) {
       if (ticket === generation) errorEl.textContent = error.message;
     } finally {
@@ -1619,7 +1500,8 @@ function mount({
         if (!dialog.open) dialogs.open(dialog);
         const active = dialog.ownerDocument.activeElement;
         if (dialog.open && (!dialog.contains(active) || active === dialog || active === $('event-dismiss')))
-          title.focus();
+          (focus === 'when' ? time : focus === 'lineup' || !event ? lineupSearch : title).focus();
+        if (focus === 'when') time.scrollIntoView({ block: 'center' });
       }
     }
   }
@@ -1643,7 +1525,7 @@ function mount({
       const [guildId, channelId] = cardChannel.value.split(':');
       const cardTarget =
         nextCardKey && guildId && channelId
-          ? { guildId, channelId, autoPublish: showtimePill.input.checked, announce: announcePill.input.checked }
+          ? { guildId, channelId, autoPublish: showtime.checked, announce: announce.checked }
           : null;
       if (!editing ? cardTarget : nextCardKey !== originalCardKey) args.cardTarget = cardTarget;
     }
@@ -1652,13 +1534,9 @@ function mount({
       popover(save, { text: 'Wait for the cover to upload.', state: 'error' });
       return;
     }
-    if (!coverRow.hidden && cover.choice === 'custom' && !hasOwnCover()) {
-      popover(coverUpload, { text: 'Upload a cover image, or choose From lineup.', state: 'error' });
-      return;
-    }
     if (!coverRow.hidden && cover.choice === 'custom' && cover.token) args.cover = cover.token;
     else if (editing && cover.original === 'custom' && cover.choice === 'lineup') args.cover = 'lineup';
-    if (!editing && !roomOptions.hidden) {
+    if (newRoom()) {
       if (visibility.value === 'private') args.visibility = 'private';
       if (draftHosts.length)
         args.hosts = draftHosts.map(person =>
@@ -1666,19 +1544,17 @@ function mount({
         );
       if (!guestsRow.hidden) args.allowGuests = allowGuests.checked;
     }
-    const targetRoom = editing ? editing.roomId : room;
     const present = existingKeys();
-    const pendingSeed =
-      editing || room !== NEW_ROOM ? draftLineup.filter(item => !present.has(mediaKey(item))) : draftLineup;
+    const pendingSeed = draftLineup.filter(item => !present.has(mediaKey(item)));
     if (pendingSeed.length) {
       args.seed = pendingSeed.map(item =>
         item.type === 'show' || item.type === 'season'
           ? { serverId: item.serverId, mediaId: item.mediaId, type: item.type }
           : { serverId: item.serverId, mediaId: item.mediaId },
       );
-      if (editing || room !== NEW_ROOM) {
-        if (preview?.roomId !== targetRoom) {
-          popover(save, { text: 'Wait for the lineup to load.', state: 'error' });
+      if (editing) {
+        if (!preview) {
+          popover(save, { text: 'The lineup didn’t load. Close this and try again.', state: 'error' });
           return;
         }
         args.expectedQueueRevision = preview.queueRevision;
@@ -1703,16 +1579,23 @@ function mount({
         : await request('events.schedule', { args: { room, ...args } });
       if (result.status !== 'applied') {
         // A changed lineup needs a fresh look before the night can append to it.
-        if (args.expectedQueueRevision !== undefined) void updateLineup();
+        if (args.expectedQueueRevision !== undefined)
+          void loadLineup()
+            .then(renderLineup)
+            .catch(() => {});
         throw new Error(result.message || 'The event could not be saved.');
       }
       if (ticket !== generation) return;
       const anchor = opener;
       const confirmation = [
         result.message.replace(/\.$/, ''),
-        date.value,
+        new Date(date.value + 'T00:00Z').toLocaleDateString('en-US', {
+          timeZone: 'UTC',
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+        }),
         time.selectedOptions[0]?.text,
-        zone.value,
       ].join(' · ');
       dirty = false;
       busy = false;

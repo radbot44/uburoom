@@ -123,11 +123,15 @@ class RoomsRepo {
     );
     this.statements.saveLiveState = db.prepare('UPDATE watch_rooms SET liveState=? WHERE id=?');
     this.statements.findRoomEventsById = db.prepare('SELECT * FROM watch_room_events WHERE id=?');
+    // A night that never started keeps its room, and its place there, while it still has videos to play.
+    const planned =
+      "(state='scheduled' AND EXISTS(SELECT 1 FROM watch_queue_entries WHERE eventId=watch_room_events.id))";
+    const standing = `(end>? OR ${planned}) AND state IN ('scheduled','active','canceling')`;
     this.statements.listRoomEventsByRoomIdEnd = db.prepare(
-      "SELECT * FROM watch_room_events WHERE roomId=? AND end>? AND state IN ('scheduled','active','canceling') ORDER BY start,id",
+      `SELECT * FROM watch_room_events WHERE roomId=? AND ${standing} ORDER BY start,id`,
     );
     this.statements.findRoomEventsByRoomIdEnd = db.prepare(
-      "SELECT 1 FROM watch_room_events WHERE roomId=? AND end>? AND state IN ('scheduled','active','canceling') LIMIT 1",
+      `SELECT 1 FROM watch_room_events WHERE roomId=? AND ${standing} LIMIT 1`,
     );
     this.statements.insertRoomEvents =
       db.prepare(`INSERT INTO watch_room_events(id,roomId,creatorId,title,description,start,end,timeZone,state,createdAt,updatedAt,discord,mystery,cardTarget,autoPublishActorId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -137,7 +141,9 @@ class RoomsRepo {
     this.statements.listRoomEventsByEndState = db.prepare(
       "SELECT * FROM watch_room_events WHERE end>? AND state IN ('scheduled','active') ORDER BY start,id",
     );
-    this.statements.listRoomEventsByEnd = db.prepare('SELECT id,roomId FROM watch_room_events WHERE end<=?');
+    this.statements.listRoomEventsByEnd = db.prepare(
+      `SELECT id,roomId FROM watch_room_events WHERE end<=? AND (discord IS NOT NULL OR NOT ${planned})`,
+    );
     this.statements.listRoomEventsByDiscordEnd = db.prepare(
       "SELECT DISTINCT roomId FROM watch_room_events WHERE discord IS NOT NULL AND end>? AND state IN ('scheduled','active','canceling')",
     );

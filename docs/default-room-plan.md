@@ -57,7 +57,7 @@ Server tiers and room roles stay separate in the code, because who can get in, w
 - **Absent leader:** a leader who has never signed in isn't listed. After that, they appear under their real name.
 - **Default room settings:** no Keep this room, Close room or Transfer. Viewer limit, Mystery lineup, Permissions, Playback and Reset stay. A full room gets a clear screen.
 - **Invite:** shown only when guests are allowed. Otherwise there is a plain way to copy the server's link.
-- **Upcoming watch nights:** shown in the room as well as the lobby. The scheduler defaults to this room, and New room there appears only for people who can create rooms.
+- **Upcoming watch nights:** shown in the room as well as the lobby. The scheduler defaults to this room, their videos wait below its queue, and Separate room appears only for people who can create rooms.
 - **Naming:** the default room can be renamed like any other room.
 
 ## Upgrades

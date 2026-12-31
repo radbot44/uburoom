@@ -541,13 +541,13 @@ class WatchRooms {
     const { id } = record,
       admin = this.watch.hub.isAdmin(actor),
       resume = this.unfinished(record),
-      pending = this.queue.pending(id),
+      night = group === 'night' ? this.watch.events.forRoom(id)[0] : undefined,
+      pending = night ? this.watch.events.lineupEntries(night) : this.queue.pending(id),
       shown = resume || pending[0],
-      concealed = !!shown && this.mystery.hides(record, actor, this.mystery.night(id));
+      concealed = !!shown && this.mystery.hides(record, actor, night || this.mystery.night(id));
     // A title that has already started stays named under Mystery.
     const hidden = concealed && !(resume && this.queue.current(id)?.revealedAt);
     if (shown && !hidden) await this.watch.cards.year(id, shown);
-    const night = group === 'night' ? this.watch.events.forRoom(id)[0] : undefined;
     return {
       id,
       name: record.name,
@@ -566,7 +566,15 @@ class WatchRooms {
         ? { position: resume.position, remaining: Math.max(0, resume.duration - resume.position) }
         : {}),
       queued: pending.length,
-      ...(night ? { night: { title: night.title, start: night.start } } : {}),
+      ...(night
+        ? {
+            night: {
+              title: night.title,
+              start: night.start,
+              ...(this.watch.events.missed(night) ? { missed: true } : {}),
+            },
+          }
+        : {}),
       lastAccessedAt: record.lastAccessedAt,
       ...(group === 'unfinished' && !record.untidied ? { expiresAt: this.expiresAt(record) } : {}),
       canKeep: !record.keepEmpty && (admin || Policy.allowed(record, actor.userId, 'roomSettings')),

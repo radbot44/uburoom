@@ -174,13 +174,18 @@ function event(a, action) {
   if (action !== 'room.event.create') {
     if (typeof a.eventKey !== 'string' || !/^[0-9a-f-]{36}$/i.test(a.eventKey)) throw new Error('Choose the event');
     args.eventKey = a.eventKey;
-    if (action === 'room.event.edit' || action === 'room.event.start') {
+    if (action !== 'room.event.cancel') {
       if (typeof a.eventVersion !== 'string' || !/^[0-9a-f]{64}$/.test(a.eventVersion))
         throw new Error('Refresh the event');
       args.eventVersion = a.eventVersion;
     }
+    // A night starts when the video that is on ends, or right now in its place.
+    if (action === 'room.event.start') {
+      if (a.when !== undefined && !['next', 'now'].includes(a.when)) throw new Error('Choose when the night starts');
+      args.when = a.when || 'next';
+    }
   }
-  if (action !== 'room.event.cancel' && action !== 'room.event.start') {
+  if (action === 'room.event.create' || action === 'room.event.edit') {
     if (
       typeof a.title !== 'string' ||
       !a.title.trim() ||
@@ -277,6 +282,7 @@ const COMMANDS = Object.freeze({
   'room.event.edit': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
   'room.event.cancel': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
   'room.event.start': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
+  'room.event.release': { scope: 'room', capability: 'roomSettings', service: 'event', args: event },
   'media.play': {
     scope: 'room',
     capability: 'playPause',
@@ -725,6 +731,7 @@ const COMMANDS = Object.freeze({
 function command(action) {
   return typeof action === 'string' && Object.hasOwn(COMMANDS, action) ? COMMANDS[action] : undefined;
 }
+const LINEUP_ACTIONS = new Set(['queue.add', 'queue.playNow', 'queue.bulk', 'queue.suggestion.accept']);
 function validate(input) {
   const syncValidated = validateSyncCommand(input);
   if (syncValidated) return syncValidated;
@@ -733,6 +740,11 @@ function validate(input) {
   if (!declared?.args) throw new Error('Unsupported command');
   const a = input.args || {};
   const args = declared.args(a, action);
+  // Lineup changes name their watch night; without one they change the room's queue.
+  if (LINEUP_ACTIONS.has(action) && a.eventKey !== undefined) {
+    if (typeof a.eventKey !== 'string' || !ENTRY.test(a.eventKey)) throw new Error('Choose a watch night');
+    args.eventKey = a.eventKey;
+  }
   if (action.startsWith('queue.') && a.expectedRevision !== undefined) {
     if (!Number.isSafeInteger(a.expectedRevision) || a.expectedRevision < 0) throw new Error('Invalid queue revision');
     args.expectedRevision = a.expectedRevision;

@@ -10,6 +10,8 @@ function artUrl(art, kind) {
   if (!art || typeof art !== 'object') return undefined;
   const params = new URLSearchParams({ item: art.item, kind, type: art.type || 'movie' });
   if (art.server) params.set('server', art.server);
+  // Asked within a room, which is what lets its uploads answer.
+  if (art.room) params.set('room', art.room);
   return '/api/watch/library/art?' + params;
 }
 // One fetch per picture; a failed one is not kept, so it can be tried again.

@@ -17,6 +17,8 @@ const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 // setTimeout's longest wait; a later boundary is checked again when this one fires.
 const LONGEST_WAIT = 2 ** 31 - 1;
 
+const ADDS = new Set(['add', 'playNow', 'bulk', 'suggestion.accept']);
+
 export function mount(host, deps) {
   const section = $('lounge'),
     list = $('lounge-lineup'),
@@ -195,6 +197,9 @@ export function mount(host, deps) {
   async function queueCommand(args, options) {
     const lounge = store.lobby.lounge;
     if (!lounge) throw new Error('Room unavailable');
+    // What is added here belongs to the night, not to the room's queue.
+    const { night } = lounge.view;
+    if (night?.state === 'scheduled' && ADDS.has(args.action)) args = { ...args, eventKey: night.key };
     const result = await deps.call(
       'room.queue.command',
       { roomId: lounge.roomId, args: { ...args, expectedRevision: lounge.view.lineup.queueRevision } },
@@ -437,6 +442,8 @@ export function mount(host, deps) {
     // "Starting now" begins at the start; at the end the server picks the next night or none.
     clearTimeout(timer);
     const next = (start > now ? start : end) - now;
+    // One whose time passed stays until its hosts decide.
+    if (next <= 0) return true;
     timer = setTimeout(() => (start > now ? render() : void refresh()), Math.min(Math.max(next, 1000), LONGEST_WAIT));
     return true;
   }

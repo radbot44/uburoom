@@ -11,6 +11,7 @@ const { mediaIdentity } = require('../shared/room-protocol.mjs');
 
 const { randomUUID, randomInt } = require('node:crypto');
 const Policy = require('./room-policy');
+const { NightLineups } = require('./night-lineups');
 
 /**
  * Options shared by the queue-advancing operations.
@@ -119,6 +120,7 @@ function rowToEntry(row) {
     updatedAt: row.updatedAt,
     revealedAt: row.revealedAt || null,
     ...(row.uploadState ? { uploadState: row.uploadState, uploadProgress: row.uploadProgress } : {}),
+    ...(row.eventId ? { eventId: row.eventId } : {}),
   };
 }
 
@@ -137,6 +139,7 @@ class RoomQueue {
     this.uploadReadyIn = new Map();
     this.maxPending = store.limits.maxQueue;
     this.maxHistory = store.limits.maxHistory;
+    this.nights = new NightLineups(this);
     let lastNow = 0;
     this.now =
       typeof now === 'function'
@@ -164,6 +167,11 @@ class RoomQueue {
 
   healthy() {
     this.store.healthy();
+  }
+
+  /** @param {any} row */
+  entry(row) {
+    return rowToEntry(row);
   }
 
   room(roomId) {
@@ -319,6 +327,11 @@ class RoomQueue {
     return { added: this.getEntry(id), queueRevision: room.queueRevision + 1 };
   }
 
+  /** Every video waiting in a room's watch nights. */
+  planned(roomId) {
+    return repositories(this.db).queue.listPlannedByRoom(roomId).map(rowToEntry);
+  }
+
   pending(roomId) {
     return repositories(this.db).queue.listPending(roomId).map(rowToEntry);
   }
@@ -431,8 +444,19 @@ class RoomQueue {
     return { pendingCount: pending.length, remember, has: (serverId, mediaId) => seen.has(serverId + '\0' + mediaId) };
   }
 
+  /** Validated items without repeats, or anything among `entries`. */
+  distinct(entries, rawItems) {
+    const selection = this.bulkSelection(undefined);
+    for (const entry of entries) selection.remember(entry);
+    return this.unseen(selection, rawItems);
+  }
+
   uniqueItems(roomId, rawItems, unfinished = false) {
     const selection = this.bulkSelection(roomId, unfinished);
+    return { items: this.unseen(selection, rawItems), pendingCount: selection.pendingCount };
+  }
+
+  unseen(selection, rawItems) {
     const items = [];
     for (const raw of rawItems) {
       const item = validateItem(raw);
@@ -440,7 +464,7 @@ class RoomQueue {
       selection.remember(item);
       items.push(item);
     }
-    return { items, pendingCount: selection.pendingCount };
+    return items;
   }
 
   /**
@@ -690,7 +714,8 @@ class RoomQueue {
     this.registry.transaction(() => {
       // Highest rank first, so each closed gap leaves the lower ranks still correct.
       for (const entry of entries.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1))) {
-        if (entry.state === 'pending') {
+        if (entry.state === 'planned') this.nights.removeWithin(entry, at);
+        else if (entry.state === 'pending') {
           repo.queue.deleteQueueEntriesById(entry.id);
           repo.queue.closeRankGap(at, entry.roomId, entry.rank);
         } else if (!keepCurrent.has(entry.roomId)) {
@@ -871,13 +896,14 @@ class RoomQueue {
    * @param {string} roomId
    * @param {string} userId
    * @param {string} entryId
-   * @param {QueueAdvanceOptions} [options]
+   * @param {QueueAdvanceOptions & {requeueAfter?: number}} [options] requeueAfter puts the video this one
+   *   replaces back in the queue, where it was left, after that many of the next ones
    */
   async playEntry(
     roomId,
     userId,
     entryId,
-    { skipPrevious = false, currentPosition = 0, expectedRevision, guard, initialAdd = false } = {},
+    { skipPrevious = false, currentPosition = 0, expectedRevision, guard, initialAdd = false, requeueAfter } = {},
   ) {
     this.healthy();
     const room = this.room(roomId);
@@ -895,11 +921,11 @@ class RoomQueue {
     const current = this.current(roomId);
     const at = this.now();
 
+    const clampedPosition = current ? Math.min(Math.max(0, currentPosition || 0), current.duration) : 0;
+
     this.registry.transaction(() => {
-      if (current) {
-        const clamped = Math.min(Math.max(0, currentPosition || 0), current.duration);
-        repositories(this.db).queue.interruptCurrent(clamped, at, at, current.id);
-      }
+      if (current && requeueAfter === undefined)
+        repositories(this.db).queue.interruptCurrent(clampedPosition, at, at, current.id);
 
       if (skipPrevious) {
         repositories(this.db).queue.skipBefore(at, at, roomId, target.rank);
@@ -909,6 +935,11 @@ class RoomQueue {
         repositories(this.db).queue.closeSuccessorGap(at, roomId, target.rank);
       }
 
+      if (current && requeueAfter !== undefined) {
+        const rank = Math.min(requeueAfter, repositories(this.db).queue.countPending(roomId).count - 1);
+        repositories(this.db).queue.shiftRanksAfter(-1, at, roomId, rank - 1);
+        repositories(this.db).queue.requeueCurrent(current.id, { rank, position: clampedPosition, at });
+      }
       repositories(this.db).queue.startEntry(at, at, target.id);
 
       const bookmark = {
@@ -1261,6 +1292,12 @@ class RoomQueue {
       at,
       roomId,
     );
+  }
+
+  /** How long everything still queued runs, in seconds. */
+  pendingSeconds(roomId) {
+    this.healthy();
+    return repositories(this.db).queue.pendingSeconds(roomId);
   }
 
   pendingRanks(roomId, serverId, mediaId) {

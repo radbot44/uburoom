@@ -971,6 +971,12 @@ function watchOperations({
       const mystery = watch.roomState.mystery,
         hidden = mystery.hiddenFor(roomId, auth.actor, { room });
       if (kind === 'queue') {
+        if (args.eventKey !== undefined) {
+          if (typeof args.eventKey !== 'string' || !UUID.test(args.eventKey) || !watch.events)
+            return result(400, { error: 'Choose a watch night' });
+          const record = watch.roomState.store.get(roomId);
+          return result(200, watch.events.nightQueue(record, auth.actor, args.eventKey, page));
+        }
         if (args.rankFor) {
           const { serverId, mediaId } = args.rankFor;
           if (typeof serverId !== 'string' || !mediaIdentity(mediaId)) return result(400, { error: 'Invalid media' });

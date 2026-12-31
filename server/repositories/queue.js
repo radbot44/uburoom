@@ -7,7 +7,7 @@ class QueueRepo {
     this.statements.deleteQueueEntriesByRoomId = db.prepare('DELETE FROM watch_queue_entries WHERE roomId=?');
     this.statements.findEntry = db.prepare('SELECT * FROM watch_queue_entries WHERE id = ?');
     this.statements.findActiveByMedia = db.prepare(
-      "SELECT * FROM watch_queue_entries WHERE serverId = ? AND mediaId = ? AND state IN ('pending', 'current') ORDER BY roomId, rank DESC",
+      "SELECT * FROM watch_queue_entries WHERE serverId = ? AND mediaId = ? AND state IN ('pending', 'current', 'planned') ORDER BY roomId, rank DESC",
     );
     this.statements.findCurrent = db.prepare(
       "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'current'",
@@ -29,6 +29,32 @@ class QueueRepo {
       "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'pending' ORDER BY rank ASC",
     );
     this.insertStatement = this.statements.insertQueueEntries;
+    // A watch night's own lineup (server/night-lineups.js): 'planned' entries, ranked within their night.
+    this.statements.listPlanned = db.prepare('SELECT * FROM watch_queue_entries WHERE eventId = ? ORDER BY rank ASC');
+    this.statements.listPlannedByRoom = db.prepare(
+      "SELECT * FROM watch_queue_entries WHERE roomId = ? AND state = 'planned' ORDER BY rank ASC",
+    );
+    this.statements.summarizePlanned = db.prepare(
+      'SELECT COUNT(*) AS count, COALESCE(SUM(duration), 0) AS seconds FROM watch_queue_entries WHERE eventId = ?',
+    );
+    this.statements.plan = db.prepare("UPDATE watch_queue_entries SET state = 'planned', eventId = ? WHERE id = ?");
+    this.statements.shiftPlanned = db.prepare(
+      'UPDATE watch_queue_entries SET rank = rank + ?, updatedAt = ? WHERE eventId = ? AND rank >= ?',
+    );
+    this.statements.releasePlanned = db.prepare(
+      "UPDATE watch_queue_entries SET state = 'pending', eventId = NULL, rank = rank + ?, updatedAt = ? WHERE eventId = ?",
+    );
+    this.statements.requeueCurrent = db.prepare(`
+        UPDATE watch_queue_entries
+        SET state = 'pending', rank = ?, position = ?, updatedAt = ?
+        WHERE id = ? AND state = 'current'
+      `);
+    this.statements.revealQueue = db.prepare(
+      "UPDATE watch_queue_entries SET revealedAt = ? WHERE roomId = ? AND state IN ('current', 'pending') AND revealedAt IS NULL",
+    );
+    this.statements.pendingSeconds = db.prepare(
+      "SELECT COALESCE(SUM(duration), 0) AS seconds FROM watch_queue_entries WHERE roomId = ? AND state = 'pending'",
+    );
     this.statements.listRoomProgressByRoomId = db.prepare(
       'SELECT serverId,mediaId FROM watch_room_progress WHERE roomId=?',
     );
@@ -195,6 +221,34 @@ class QueueRepo {
   }
   listPending(...values) {
     return this.statements.listPending.all(...values);
+  }
+  listPlanned(eventId) {
+    return this.statements.listPlanned.all(eventId);
+  }
+  listPlannedByRoom(roomId) {
+    return this.statements.listPlannedByRoom.all(roomId);
+  }
+  /** @returns {{count: number, seconds: number}} */
+  summarizePlanned(eventId) {
+    return this.statements.summarizePlanned.get(eventId);
+  }
+  plan(id, eventId) {
+    return this.statements.plan.run(eventId, id);
+  }
+  shiftPlanned(eventId, from, by, at) {
+    return this.statements.shiftPlanned.run(by, at, eventId, from);
+  }
+  releasePlanned(eventId, startRank, at) {
+    return this.statements.releasePlanned.run(startRank, at, eventId);
+  }
+  requeueCurrent(id, { rank, position, at }) {
+    return this.statements.requeueCurrent.run(rank, position, at, id);
+  }
+  revealQueue(roomId, at) {
+    return this.statements.revealQueue.run(at, roomId);
+  }
+  pendingSeconds(roomId) {
+    return this.statements.pendingSeconds.get(roomId).seconds;
   }
   listRoomProgressByRoomId(...values) {
     return this.statements.listRoomProgressByRoomId.all(...values);

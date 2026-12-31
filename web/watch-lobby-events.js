@@ -129,7 +129,7 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
   }
   const started = event => Date.parse(event.start) <= Date.now();
   const when = (event, label = whenLabel) =>
-    started(event) ? (event.active ? 'On now' : 'Starting now') : label(event.start);
+    started(event) ? (event.state === 'active' ? 'On now' : 'Starting now') : label(event.start);
 
   /** The header button says when the next night is: the one to act on, not the one already being watched. */
   function renderOpenButton(events) {
@@ -224,6 +224,7 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
         const previous = room;
         if (
           previous &&
+          previous !== event.roomId &&
           !(await dialogs.confirm('Leave the current room to reorder or remove titles for “' + event.title + '”?', {
             title: 'Manage lineup?',
             cancelLabel: 'Stay here',
@@ -232,7 +233,7 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
         )
           return;
         const latest = latestEvents.get(event.key);
-        if (room !== previous || !latest?.canManage || latest.active)
+        if (room !== previous || !latest?.canManage || latest.state === 'active')
           throw new Error('This watch night changed. Check the calendar again.');
         await actions.manageLineup(latest);
       }),
@@ -273,12 +274,16 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
       event.discord && !event.discord.failed && !event.discord.ended
         ? ' uburoom will also request cancellation of the Discord event.'
         : '';
-    const confirmed = await dialogs.confirm('“' + event.title + '” will be removed from the schedule.' + where, {
-      title: 'Cancel watch night?',
-      cancelLabel: 'Keep night',
-      confirmLabel: 'Cancel night',
-      destructive: true,
-    });
+    const videos = event.lineup?.total ? ' and its videos' : '';
+    const confirmed = await dialogs.confirm(
+      '“' + event.title + '”' + videos + ' will be removed from the schedule.' + where,
+      {
+        title: 'Cancel watch night?',
+        cancelLabel: 'Keep night',
+        confirmLabel: 'Cancel night',
+        destructive: true,
+      },
+    );
     if (!confirmed) return;
     popover(anchor, { text: 'Canceling…', state: 'loading' });
     const result = await request('room.events.command', {
@@ -342,7 +347,8 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
     refs.menuButton.setAttribute('aria-label', 'Options for ' + event.title);
     refs.menuButton.title = 'Options';
     refs.menuButton.hidden = !event.canManage;
-    refs.manage.hidden = event.active;
+    // In its own room the lineup waits at the bottom of the queue; another open room keeps it there.
+    refs.manage.hidden = event.state === 'active' || (event.active && event.roomId !== room);
     refs.open.hidden = event.active;
     refs.edit.hidden = !event.canEdit;
     refs.invite.hidden = !event.invite;
@@ -414,6 +420,7 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
     refresh,
     hydrate,
     render,
+    cancel: cancelNight,
     canSchedule: () => !!value?.canSchedule,
     events: () => value?.events || [],
   };

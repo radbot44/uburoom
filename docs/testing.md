@@ -4,11 +4,19 @@
 
 ---
 
+### Watch nights in the queue and the short schedule form, December 30, 2026
+
+**B, isolated Windows fixtures.** On the uncommitted tree based on `7d259b8`, tests covered a night's own lineup below the queue, Auto-play stopping before it, host-only edits, starting when the current video ends with a later end time, starting right away with the current video put back at its position, a Mystery title revealed by that start, and a missed night kept, re-timed and released. A populated schema 22 database migrated through 25: a separate room's waiting queue moved to its next night and the default room's queue stayed.
+
+`node scripts/room-ui-smoke.js` passed in Chrome and Firefox. It now plans a night in the default room through the form, plays something above it and starts it from its menu. The upload and Plex library smokes passed. ESLint, Prettier, `npm run typecheck` and `git diff --check` passed. Rendered checks at 1360 and 390 px covered the form, the pink groups, the clock note, the start dialog, a late and a missed night, the stage once the queue ran out, a viewer's Mystery card and the light theme.
+
+The full suite passed 1,139 of 1,140 tests. "a browser reconnects across restarts during a stalled check" passed its 10-second limit only when run alone, in about 5.5 seconds; it timed out the same way in a full run of `7d259b8`. Live Discord has not shown a night's later end time, and schema 25 has not run on a production database.
+
 ### Main room, rooms menu and saved queues, December 30, 2026
 
 **B, isolated Windows fixtures.** On the uncommitted tree based on `9ac8a72`, tests covered plain and numbered room names, deletion of an unkept room with only a queue, the 7-day limit for an unfinished video, kept rooms beyond it, and old rooms staying until their creator chose. The tidy-up kept open rooms and rooms with a watch night, and refused rooms belonging to someone else. A populated schema 22 database migrated through 24, with existing rooms marked and the default room renamed.
 
-`node scripts/room-ui-smoke.js` passed in Chrome and Firefox, including keeping an unfinished room, deleting it from its menu, reopening a kept room at its saved position, and leaving and rejoining the default room. Rendered checks at 1360 and 390 px covered the rooms menu, Start a separate room, Saved queues, the tidy-up and the lobby, with and without a default room. The schema change has not run on a production database.
+`node scripts/room-ui-smoke.js` passed in Chrome and Firefox, including keeping an unfinished room, deleting it from its menu, reopening a kept room at its saved position, and leaving and rejoining the default room. Rendered checks at 1360 and 390 px covered the rooms menu, Start a separate room, Saved queues, the tidy-up and the lobby, with and without a default room. Schema 24 later ran on the production database with `7d259b8`.
 
 ### Shared public room card, December 30, 2026
 

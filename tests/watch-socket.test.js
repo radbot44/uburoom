@@ -1576,7 +1576,8 @@ test(
     assert.equal(view.value.lineup.items.length, 1);
     assert.equal(view.value.room.open, false);
     const cleared = await host.call('/api/watch/rooms/' + roomId + '/queue', {
-      action: 'clear',
+      action: 'remove',
+      entryId: view.value.lineup.items[0].id,
       expectedRevision: view.value.lineup.queueRevision,
     });
     assert.equal(cleared.status, 200, JSON.stringify(cleared));

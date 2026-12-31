@@ -43,7 +43,7 @@ import * as lobby from './watch/lobby.js';
 import * as lobbyStage from './watch/lobby-stage.js';
 import * as rooms from './watch/rooms.js';
 import * as lounge from './watch/lounge.js';
-import * as nightStrip from './watch/night-strip.js';
+import * as nightQueue from './watch/night-queue.js';
 import * as account from './watch/account.js';
 import * as offline from './watch/offline.js';
 import { createOfflineCatalog } from './watch/offline-catalog.js';
@@ -399,6 +399,7 @@ deps.nightActions = {
     if (!store.room.selected && store.lobby.lounge?.roomId === event.roomId) deps.selectSection('queue');
   },
   async manageLineup(event) {
+    if (store.room.selected === event.roomId && deps.nightQueue.show(event.key, { arrange: true })) return;
     if (store.room.selected && !(await deps.leaveToLobby())) return;
     await deps.nightActions.lineup(event);
   },
@@ -420,7 +421,7 @@ const lobbyEvents = uburoomLobbyEvents.mount({
   currentState: () => store.room.state,
   changed: () => {
     renderScheduleButton();
-    deps.nightStrip?.render();
+    deps.nightQueue?.render();
     deps.lounge.resolve();
     deps.lobbyStage.render();
   },
@@ -753,7 +754,7 @@ Object.assign(deps, rooms.mount(document, deps));
 Object.assign(deps, lobbyStage.mount($('room-lobby'), deps));
 Object.assign(deps, lobby.mount(document, deps));
 Object.assign(deps, lounge.mount($('lounge'), deps));
-Object.assign(deps, nightStrip.mount(deps));
+Object.assign(deps, nightQueue.mount(deps));
 Object.assign(deps, offline.mount(document, deps));
 deps.offlinePlayer = offlinePlayerModule.mount(document, deps);
 deps.downloadsUI = downloadsUIModule.mount(document, {

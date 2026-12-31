@@ -31,8 +31,9 @@ class RoomMystery {
     return repositories(this.rooms.store.db).queue;
   }
   /**
-   * The night whose preference applies: a live room's associated night, or the night a closed
-   * room's lounge shows. A live room opened without a night uses the room preference alone.
+   * The night whose preference applies to a room's queue: the one it is showing. A night still to come
+   * has its own lineup, so its preference says nothing about the queue. A live room opened without a
+   * night uses the room preference alone.
    * @param {string} roomId @param {{room?: any, eventKey?: string}} [context]
    */
   night(roomId, { room, eventKey } = {}) {
@@ -42,7 +43,8 @@ class RoomMystery {
       const event = this.events.get(room.night);
       return event && event.roomId === roomId && ['scheduled', 'active'].includes(event.state) ? event : null;
     }
-    return this.events.selected(roomId, eventKey);
+    const event = this.events.selected(roomId, eventKey);
+    return event?.state === 'active' ? event : null;
   }
   /** Whether Mystery is on for this room and night. */
   active(record, night) {
@@ -72,12 +74,12 @@ class RoomMystery {
   pendingEntries(roomId) {
     return this.rooms.queue.pending(roomId);
   }
-  /** A closed room's staged lineup for someone who sees it hidden. */
-  lineup(roomId, items) {
+  /** A night's lineup for someone who sees it hidden: `items` as listed, `entries` in full. */
+  lineup(entries, items) {
     const current = items.find(item => item.current);
     return {
       items: current?.revealedAt ? [current] : [],
-      mystery: this.summary([...(current && !current.revealedAt ? [current] : []), ...this.pendingEntries(roomId)]),
+      mystery: this.summary(entries),
     };
   }
   /** A live queue summary as someone who sees it hidden reads it. */
@@ -89,7 +91,10 @@ class RoomMystery {
       current:
         current ||
         (summary.current ? { hidden: true, title: MYSTERY_TITLE, position: summary.current.position } : null),
-      next: summary.next ? { hidden: true, title: MYSTERY_TITLE } : null,
+      next:
+        summary.next && !this.revealedEntry(roomId, summary.next.id)
+          ? { hidden: true, title: MYSTERY_TITLE }
+          : summary.next,
       lastHistory: summary.lastHistory?.revealedAt ? summary.lastHistory : null,
       mystery: this.summary([
         ...(summary.current && !summary.current.revealedAt ? [summary.current] : []),
@@ -147,14 +152,14 @@ class RoomMystery {
           ? { hidden: true, title: MYSTERY_TITLE, subtitle: '', outcome: completed.outcome }
           : completed,
         next:
-          next?.source === 'queue'
+          next?.source === 'queue' && !this.revealedEntry(room.roomId, next.entryId)
             ? { hidden: true, source: 'queue', title: MYSTERY_TITLE, subtitle: '', uploadState: next.uploadState }
             : offerHidden
               ? null
               : next,
       };
     }
-    if (view.autoplay?.countdown)
+    if (view.autoplay?.countdown && !this.revealedEntry(room.roomId, room.autoplayCountdown?.nextEntryId))
       masked.autoplay = { ...view.autoplay, countdown: { ...view.autoplay.countdown, title: MYSTERY_TITLE } };
     masked.mystery = { ...masked.queueSummary?.mystery, current: !hiddenNow };
     return masked;
@@ -171,10 +176,13 @@ class RoomMystery {
     const entry = entryId && this.rooms.queue.getEntry(entryId);
     return !!entry && entry.roomId === roomId && !!entry.revealedAt;
   }
-  /** A queue page for someone who sees it hidden: nothing but the summary. */
+  /**
+   * A queue page for someone who sees it hidden: the summary, and what was already public when a
+   * Mystery night started over it.
+   */
   queuePage(roomId, page) {
     return {
-      items: [],
+      items: page.items.filter(item => item.revealedAt),
       total: page.total,
       queueRevision: page.queueRevision,
       mystery: this.summary(this.pendingEntries(roomId)),

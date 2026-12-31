@@ -29,6 +29,23 @@ const MIGRATIONS = Object.freeze([
       );
     },
   },
+  // A watch night has its own lineup. Before, it was whatever its room had queued, so a room made for
+  // a night hands its queue to the next one. The default room's queue stays: it is not one night's.
+  {
+    version: 25,
+    up: db => {
+      const next =
+        "SELECT id FROM watch_room_events WHERE roomId=watch_queue_entries.roomId AND state='scheduled' AND end>strftime('%Y-%m-%dT%H:%M:%fZ','now') ORDER BY start,id LIMIT 1";
+      db.exec(
+        'ALTER TABLE watch_queue_entries ADD COLUMN eventId TEXT REFERENCES watch_room_events(id) ON DELETE CASCADE;' +
+          'CREATE INDEX watch_queue_event_rank ON watch_queue_entries(eventId, rank) WHERE eventId IS NOT NULL;' +
+          `UPDATE watch_queue_entries SET state='planned',eventId=(${next}) WHERE state='pending' AND EXISTS(${next})
+            AND roomId NOT IN (SELECT value FROM meta WHERE key='defaultRoomId')
+            AND roomId NOT IN (SELECT roomId FROM watch_room_events WHERE state='active')
+            AND roomId NOT IN (SELECT roomId FROM watch_queue_entries WHERE state='pending' AND uploadState IS NOT NULL);`,
+      );
+    },
+  },
 ]);
 
 // Publish complete ownership records atomically. Holding the descriptor also

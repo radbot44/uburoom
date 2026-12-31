@@ -364,7 +364,7 @@ class DiscordEventSync {
       if (inviteUrl) links.push(`[Watch in browser](${inviteUrl})`);
       if (links.length) lines.push(links.join(' · '));
     }
-    await cards.prepare(record.id);
+    await cards.prepare(record.id, event);
     const lineup = cards.lineup(record, event);
     if (lineup) lines.push(lineup + LINEUP_MARK);
     if (!lines.length) return hostText.slice(0, 1000);
@@ -485,14 +485,11 @@ class DiscordEventSync {
     const own = this.events.covers.get(event.id);
     if (own) return { image: previousCoverKey === own.key ? undefined : own.image, coverKey: own.key };
     if (this.events.watch.roomState.mystery.active(record, event)) return placeholder();
-    const queue = this.events.queue;
     const live = this.events.watch.rooms.get(record.id);
     const targetItem =
-      (live && !live.closed && live.media
+      (live && !live.closed && live.media && live.night === event.id
         ? { serverId: live.media.roomServerId, mediaId: live.media.id, type: live.media.type }
-        : null) ||
-      queue.current(record.id) ||
-      queue.pending(record.id)[0];
+        : null) || this.events.lineupEntries(event)[0];
     if (!targetItem || !targetItem.mediaId || targetItem.mediaId === 'demo') return placeholder();
     const coverKey = `${targetItem.serverId || ''}:${targetItem.mediaId}`;
     if (previousCoverKey && previousCoverKey === coverKey) return { image: undefined, coverKey };
@@ -549,7 +546,11 @@ class DiscordEventSync {
       title: remote.name,
       description: stripManagedFooter(remote.description || ''),
       start: iso(remote.scheduledStartTimestamp),
-      end: iso(remote.scheduledEndTimestamp),
+      // A night that started late runs past the end Discord was given.
+      end:
+        event.state === 'active' && Date.parse(event.end) > remote.scheduledEndTimestamp
+          ? event.end
+          : iso(remote.scheduledEndTimestamp),
       discord: {
         ...event.discord,
         ...(kind === 'voice' || event.discord?.kind ? { kind } : {}),
@@ -661,11 +662,15 @@ class DiscordEventSync {
       () => !this.events.stopped,
     );
   }
-  async activate(guild, discord, current) {
+  async activate(guild, discord, current, { end } = {}) {
     const remote = await this.remote(guild, discord);
     if (remote.status === GuildScheduledEventStatus.Active || ENDED.includes(remote.status)) return remote;
     return this.request(
-      () => guild.scheduledEvents.edit(discord.eventId, { status: GuildScheduledEventStatus.Active }),
+      () =>
+        guild.scheduledEvents.edit(discord.eventId, {
+          status: GuildScheduledEventStatus.Active,
+          ...(end && Date.parse(end) > remote.scheduledEndTimestamp ? { scheduledEndTime: end } : {}),
+        }),
       current,
     );
   }

@@ -1529,9 +1529,11 @@ async function main() {
       await run(pressId('lobby-schedule'));
       await until(shown('#event-title'), 'Night scheduler');
       await until(
-        byId('event-room') + '.value==="new" && ' + shown('#event-visibility'),
-        'Planning from Watch nights starts with a separate lineup and an audience choice',
+        byId('event-room') + '.value==="new" && ' + shown('#event-where-change') + ' && ' + hidden('#event-visibility'),
+        'Without a default room, a night gets its own',
       );
+      await run(pressId('event-where-change'));
+      await until(shown('#event-visibility'), 'Who can join a separate room');
       await checkNightPreview(run, until);
       await run(choose('event-title', 'Saturday matinee'));
       await until(enabled('#event-save'), 'Night can be scheduled');
@@ -1659,16 +1661,24 @@ async function checkNightPreview(run, until) {
   );
   await run(press('#event-lineup-list .event-lineup-actions button'));
   await until(count('#event-lineup-list li') + '===0', 'Remove the staged episode before scheduling');
-  // Two one-minute episodes qualify for the runtime preset. Discarding that
-  // draft must not leave the next empty night calculating an invalid end date.
+  // A night runs as long as its lineup. Discarding that draft must leave
+  // the next empty night with the usual length.
   await browseEpisodes('Episode 1', 'Episode 2');
-  await until(shown('#event-duration-runtime'), 'Runtime available for the lineup');
-  await run(pressId('event-duration-runtime'));
-  await until(attr('#event-duration-runtime', 'aria-pressed') + '==="true"', 'Runtime selected');
+  await until(hasText('#event-length-hint', 'From the lineup, 15m'), 'The lineup sets the length');
   await run(pressId('event-dismiss'));
-  await until('!' + isOpen('#event-dialog'), 'Discard the runtime draft');
+  await until('!' + isOpen('#event-dialog'), 'Discard the draft');
   await run(pressId('lobby-schedule'));
-  await until(shown('#event-title') + ' && ' + count('#event-lineup-list li') + '===0', 'Fresh night after discard');
+  await until(
+    shown('#event-title') +
+      ' && ' +
+      count('#event-lineup-list li') +
+      '===0 && ' +
+      hasText('#event-end', 'Ends about 10:00') +
+      ' && ' +
+      text('#event-title') +
+      '===""',
+    'Fresh night after discard',
+  );
 }
 
 async function checkPlaybackReconnect(watch, id, run, until) {
@@ -2278,6 +2288,56 @@ async function checkPlayerInputs(browser, page, run, until) {
  * goes back in, and someone watching in another room turns arriving into a choice. The main run above
  * covers a server with no default room.
  */
+/** Plans a night in the default room, queues something ahead of it, then starts it. */
+async function checkQueuedNight(browser, host, viewer) {
+  const run = expression => browser.evaluate(host, expression),
+    until = (expression, label) => browser.until(host, expression, label);
+  const group = '.queue-night[data-night-key]';
+  await browser.activate(host);
+  await browser.viewport(host, 1360, 943);
+  await run(pressId('room-schedule'));
+  await until(
+    isOpen('#event-dialog') + ' && ' + hasText('#event-where-row', 'Main room'),
+    'A night is in the default room unless someone changes it',
+  );
+  await run(choose('event-lineup-search', 'Queue fixture movie 1'));
+  const result = '#event-lineup-results button[role="option"]';
+  await until(shown(result), 'Search results for the night');
+  await run(press(result));
+  await until(byId('event-title') + '.value==="Queue fixture movie 1"', 'The night is named after its first title');
+  await run(press('#event-day-group [data-day="tomorrow"]'));
+  await run(pressId('event-save'));
+  await until(
+    '!' +
+      isOpen('#event-dialog') +
+      ' && ' +
+      hasText(group, 'Tomorrow 8:00') +
+      ' && ' +
+      count('.queue-night-item') +
+      '===1 && ' +
+      hasText('#queue-empty-screen', 'Nothing before Queue fixture movie 1'),
+    'The night waits below an empty queue',
+  );
+  await browser.until(viewer, count('.queue-night-item') + '===1', 'Everyone in the room sees the lineup');
+  await run('execute({action:"media.load",args:{mediaId:"demo",quality:"direct"}});true');
+  await until(hasText('.queue-now-playing', 'synchronization test'), 'Something plays before the night');
+  await until(count('.queue-night-item') + '===1', 'The night stays put');
+  await run(press('.queue-night-more'));
+  await until(shown('.queue-night .room-tools-menu:popover-open button'), 'Night menu');
+  await run(
+    '[...document.querySelectorAll(".queue-night .room-tools-menu:popover-open button")].find(b=>b.textContent.includes("Start watch night")).click();true',
+  );
+  await until(
+    isOpen('#night-start-dialog') + ' && document.querySelector("#night-start-dialog [value=next]").checked',
+    'Starting over a video asks when',
+  );
+  await run(press('#night-start-dialog button[type="submit"]'));
+  await until(
+    count(group) + '===0 && ' + hasText('#queue-upcoming-list', 'Queue fixture movie 1'),
+    'A started night is the front of the queue',
+  );
+  await run('execute({action:"queue.clear",args:{}}).then(()=>true)');
+}
 async function defaultRoomEntry(name) {
   const { app, config, subjects } = await startFixtureServer({
     operator: true,
@@ -2315,6 +2375,7 @@ async function defaultRoomEntry(name) {
     // Being removed is the same lobby as leaving, saying why, with a notification that stays.
     const other = await openPage(browser, config.publicUrl + '/?demo=host');
     await browser.until(other, text('#viewers') + '.includes("2 viewers")', 'Host joins the default room');
+    await checkQueuedNight(browser, other, page);
     const removed = app.registry.identity('discord', subjects.guest2).userId;
     await browser.evaluate(other, 'execute({action:"room.kick",args:{userId:' + JSON.stringify(removed) + '}});true');
     // A background tab holds a dismissed notification until it is in front.

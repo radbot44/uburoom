@@ -6,6 +6,7 @@ import { embeddedSubtitleOptions } from '../watch-subtitles.js';
 import { UbuPlayer, HttpRangeReader, HybridRangeReader, warmUbuPlayerGpu } from '../ubuplayer.js';
 import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
+import * as uburoomIcons from '../icons.js';
 import { panelFor } from '../watch-menu.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomPopover from '../watch-popover.js';
@@ -32,11 +33,57 @@ export function mount(host, deps) {
       !state && store.identity.directRoomEntry && store.identity.pageBootstrap?.targetRoom?.media,
     );
     const isPlaying = Boolean((state?.mediaUrl && store.stream.mediaSource) || state?.offlineLocal || bootingMedia);
-    const isEnding = Boolean(!isPlaying && state && !state.mediaUrl && state.ending && !store.connection.reconnecting);
+    const isEnding = Boolean(
+      !isPlaying &&
+      state &&
+      !state.mediaUrl &&
+      state.ending &&
+      !store.connection.reconnecting &&
+      !deps.nightQueue?.stage(state),
+    );
     $('stage').classList.toggle('ending-active', isEnding);
     $('ending-stage').hidden = !isEnding;
     $('empty-stage').hidden = isPlaying || isEnding;
     deps.renderEnding(isEnding ? state : { ending: null });
+  }
+  // An idle room says what to do next; one whose queue stops at a watch night says which night that is.
+  function idleText(state) {
+    return {
+      title: 'Choose something to watch',
+      hint: state.serverLink
+        ? 'Copy the link to invite people.'
+        : state.invite
+          ? 'Send the invite to bring people in.'
+          : '',
+    };
+  }
+  function renderNightStage() {
+    const state = store.room.state,
+      stage = $('empty-stage'),
+      night = store.connection.reconnecting ? undefined : deps.nightQueue?.stage(state);
+    const was = stage.classList.contains('night-stage');
+    if (!night && !was) return;
+    stage.classList.toggle('night-stage', !!night);
+    $('empty-kicker').hidden = !night;
+    $('empty-start').hidden = !night?.start;
+    const browse = $('empty-browse'),
+      label = night?.browse || 'Browse media';
+    if (browse.textContent.trim() !== label)
+      browse.replaceChildren(
+        uburoomIcons.icon(document, label === 'Browse media' ? 'media' : 'playlist-add'),
+        document.createTextNode(label),
+      );
+    browse.classList.toggle('primary', !night?.start);
+    browse.classList.toggle('quiet', !!night?.start);
+    if (!night && (!state || state.mediaId || store.connection.reconnecting)) return;
+    const text = night || idleText(state);
+    for (const [id, value] of [
+      ['empty-kicker', night?.kicker || ''],
+      ['empty-title', text.title],
+      ['empty-hint', text.hint],
+    ])
+      if ($(id).textContent !== value) $(id).textContent = value;
+    if (night) $('empty-share').hidden = true;
   }
   function renderVisibility() {
     renderStageMode();
@@ -113,7 +160,8 @@ export function mount(host, deps) {
     deps.roomUI.render();
     renderHumanCheckPrompt();
     deps.queueUI.render(store.room.state?.queueSummary);
-    deps.nightStrip.render();
+    deps.nightQueue.render();
+    renderNightStage();
     deps.roomUploadsUI?.syncRoomState?.(store.room.state);
     deps.library?.refreshSuggestions?.();
     for (const id of ['nights-panel', 'options-panel', 'queue-panel', 'library-panel'])
@@ -283,7 +331,6 @@ export function mount(host, deps) {
     void deps.roomEvents.open({
       roomId: store.room.selected,
       roomName: store.room.state?.roomName,
-      duration: () => store.room.state?.state?.duration,
       onChange: () => deps.lobbyEvents.refresh(),
     });
   });
@@ -1109,17 +1156,15 @@ export function mount(host, deps) {
     renderStageMode();
     $('title').textContent = isIdle ? next.roomName || 'Room' : next.title;
     $('details').textContent = isIdle ? '' : next.subtitle;
-    $('viewers').textContent = next.viewers + (next.viewers === 1 ? ' viewer' : ' viewers');
+    $('viewers').textContent =
+      (next.night?.state === 'active' && next.mediaId ? next.night.title + ' · ' : '') +
+      next.viewers +
+      (next.viewers === 1 ? ' viewer' : ' viewers');
     $('viewers').title = (next.roomName ? next.roomName + ' · ' : '') + 'Live controller: ' + next.hostName;
     if (!next.peerRoom?.media || mediaChanged || !$('stage').classList.contains('direct-unsupported'))
-      $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch';
+      $('empty-title').textContent = next.peerRoom?.media ? next.title : idleText(next).title;
     // The peer transfer renderer owns the progress hint between room updates.
-    if (!next.peerRoom?.media)
-      $('empty-hint').textContent = next.serverLink
-        ? 'Copy the link to invite people.'
-        : next.invite
-          ? 'Send the invite to bring people in.'
-          : '';
+    if (!next.peerRoom?.media) $('empty-hint').textContent = idleText(next).hint;
     else if (mediaChanged) $('empty-hint').textContent = '';
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
     if ($('empty-share')) {

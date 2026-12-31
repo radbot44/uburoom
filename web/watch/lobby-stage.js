@@ -3,7 +3,16 @@ import { roomFeature } from '../../shared/room-text.mjs';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { backdrop } from './lobby-art.js';
-import { dateTile, dayLabel, clockLabel, patchDateTile, untilLabel, whenLabel } from './night-time.js';
+import {
+  dateTile,
+  dayLabel,
+  clockLabel,
+  isMissed,
+  patchDateTile,
+  plannedLabel,
+  untilLabel,
+  whenLabel,
+} from './night-time.js';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -63,13 +72,16 @@ export function mount(host, deps) {
     // Close enough to count down; further out, the night's own name says more than "Starts in 163h".
     const counting = ahead < DAY;
     const ask = can.open ? 'Open the room when everyone’s ready' : 'Waiting for host';
+    const invite = listed(night.key)?.invite || night.invite;
+    if (isMissed(night, now))
+      return { mode: 'lounge', label: plannedLabel(night, now), title: night.title, detail: ask, art: night, invite };
     return {
       mode: 'lounge',
       label: ahead > 0 ? whenLabel(night.start, now) : 'Now',
       title: ahead <= 0 ? 'Starting now' : counting ? 'Starts in ' + untilLabel(night.start, now) : night.title,
       detail: counting ? night.title + ' · ' + ask : ask,
       art: night,
-      invite: listed(night.key)?.invite || night.invite,
+      invite,
     };
   }
   function roomView(room, now) {
@@ -176,7 +188,11 @@ export function mount(host, deps) {
     patchDateTile(tile, next.start, !!feature.room);
     const lead = feature.room ? 'Next watch night' : 'After that';
     $('lobby-next-lead').textContent = lead + ' · ';
-    $('lobby-next-when').textContent = started ? (next.active ? 'On now' : 'Starting now') : whenLabel(next.start, now);
+    $('lobby-next-when').textContent = started
+      ? next.state === 'active'
+        ? 'On now'
+        : 'Starting now'
+      : whenLabel(next.start, now);
     $('lobby-next').classList.toggle('lobby-next-soon', !!feature.room);
     $('lobby-next-title').textContent = next.title;
     nextButton.hidden = next.active && next.roomId === feature.room?.id;

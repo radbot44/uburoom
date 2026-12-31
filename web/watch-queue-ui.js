@@ -6,6 +6,7 @@ import * as uburoomPopover from './watch-popover.js';
 import { playbackPaused } from './playback-policy.js';
 import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
+import { leadNight } from './watch/night-time.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import {
   ENDING_COUNTDOWN_MS,
@@ -505,15 +506,17 @@ function mount(
       ? Math.ceil(rowHeight + (sticks() ? nowPlayingBox.offsetHeight : rowHeight / 2) + gap + 4)
       : parseFloat(styles.getPropertyValue('--queue-min-height')) || 188;
     const panel = host.closest('.queue-panel') || host;
-    const chrome = panel.offsetHeight - layout.offsetHeight;
+    // The nights below the queue are extra: they never squeeze the rows people are using.
+    const nights = doc.getElementById('queue-nights')?.offsetHeight || 0;
+    const chrome = panel.offsetHeight - layout.offsetHeight - nights;
     let above = 0;
     if (innerWidth > 1100 && !doc.body.classList.contains('immersive')) {
       const header = doc.getElementById('account');
       const options = doc.getElementById('options-panel');
-      const nights = doc.getElementById('nights-panel');
+      const lobbyNights = doc.getElementById('nights-panel');
       above += header && !header.hidden ? header.offsetHeight : 0;
       if (options && !options.hidden) above += options.offsetHeight + 18;
-      else if (nights && !nights.hidden) above += nights.offsetHeight + 18;
+      else if (lobbyNights && !lobbyNights.hidden) above += lobbyNights.offsetHeight + 18;
     }
     const maxBoxHeight = Math.max(minBoxHeight, Math.min(rowsHeight, innerHeight - above - chrome - 24));
     const maxText = maxBoxHeight + 'px';
@@ -994,13 +997,19 @@ function mount(
     emptyScreen.hidden = !noEntries;
     host.classList.toggle('queue-is-empty', noEntries);
     const shared = !canCreateRooms?.();
+    const night = leadNight(state?.nights);
+    host.classList.toggle('queue-before-night', noEntries && !!night);
     emptyTitle.textContent = state
-      ? 'The queue is empty'
+      ? night
+        ? 'Nothing before ' + night.title
+        : 'The queue is empty'
       : shared
         ? 'The queue lives in the room'
         : 'The queue lives in a room';
     emptyText.textContent = state
-      ? 'Add movies and episodes to play in order.'
+      ? night
+        ? 'Add anything. It plays first.'
+        : 'Add movies and episodes to play in order.'
       : (homeRoom?.() ? 'Join ' + homeRoom() : shared ? 'Join the room' : 'Join or start a room') +
         ' to see what’s next.';
     dropHint.hidden = !noEntries || !canDropVideo(state);
@@ -2713,6 +2722,7 @@ function mount(
     renderNowPlaying(state);
     renderSuggestions();
     renderHeaderBadge(queueSummary);
+    updateViewsVisibility();
     if (queueSummary) {
       if (queueSummary.queueRevision > lastFetchedRevision || state.id !== lastFetchedRoomId) {
         const pages = fetchData();

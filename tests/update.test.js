@@ -42,7 +42,48 @@ async function populated(t, port) {
       VALUES ('queued-entry',?,'pending',0,'uploads:fixture','a1','movie','Queued',1,1,1,'uploading')`,
     )
     .run(room.id);
+  // Another room's queue is the lineup of its next watch night, which takes it over in schema 25.
+  const nightRoom = await app.watch.roomState.store.create(userId, { name: 'Night room', visibility: 'public' });
+  const night = {
+    creatorId: userId,
+    title: 'Night',
+    description: '',
+    timeZone: 'UTC',
+    state: 'scheduled',
+    discord: null,
+  };
+  const later = hours => new Date(Date.now() + hours * 3600000).toISOString();
+  const row = app.registry.db.prepare(
+    `INSERT INTO watch_queue_entries(id,roomId,state,rank,serverId,mediaId,type,title,duration,createdAt,updatedAt)
+      VALUES (?,?,'pending',?,'fixture','a1','movie','Planned',1,1,1)`,
+  );
+  app.registry.transaction(() => {
+    for (const [id, hours] of Object.entries({ 'second-night': 48, 'first-night': 24 }))
+      app.watch.events.write({
+        ...night,
+        id,
+        roomId: nightRoom.id,
+        start: later(hours),
+        end: later(hours + 2),
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    // The default room's queue is everyone's, night or not.
+    app.watch.events.write({
+      ...night,
+      id: 'default-night',
+      roomId: app.watch.roomState.defaultId,
+      start: later(24),
+      end: later(26),
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    row.run('planned-0', nightRoom.id, 0);
+    row.run('planned-1', nightRoom.id, 1);
+    row.run('default-queued', app.watch.roomState.defaultId, 0);
+  });
   app.registry.db.exec('BEGIN');
+  app.registry.db.exec('DROP INDEX watch_queue_event_rank; ALTER TABLE watch_queue_entries DROP COLUMN eventId;');
   // Recorded under the names schema 23 retires, the way a single-room server has it.
   app.registry.db.exec(
     "UPDATE meta SET key='singleRoomId' WHERE key='defaultRoomId'; UPDATE meta SET key='singleRoomDefaultHosts' WHERE key='defaultRoomHosts';",
@@ -68,6 +109,15 @@ function verifyState(fixture, version) {
     assert.deepEqual(fs.readFileSync(config.credentialKeyFile), key);
     const queued = db.prepare("SELECT state,rank,uploadState FROM watch_queue_entries WHERE id='queued-entry'").get();
     assert.deepEqual({ ...queued }, { state: 'pending', rank: 0, uploadState: 'uploading' });
+    const waiting = db.prepare("SELECT * FROM watch_queue_entries WHERE id<>'queued-entry' ORDER BY id").all();
+    assert.deepEqual(
+      waiting.map(item => [item.id, item.state, item.rank, item.eventId ?? null]),
+      [
+        ['default-queued', 'pending', 0, null],
+        ['planned-0', version >= 25 ? 'planned' : 'pending', 0, version >= 25 ? 'first-night' : null],
+        ['planned-1', version >= 25 ? 'planned' : 'pending', 1, version >= 25 ? 'first-night' : null],
+      ],
+    );
     assert.equal(
       /'arriving'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='watch_queue_entries'").get().sql),
       version >= 22,
@@ -97,7 +147,7 @@ function verifyState(fixture, version) {
           "SELECT count(*) AS n FROM sqlite_master WHERE type='index' AND tbl_name='watch_queue_entries' AND name LIKE 'watch_queue_%'",
         )
         .get().n,
-      3,
+      version >= 25 ? 4 : 3,
     );
   } finally {
     db.close();
@@ -202,7 +252,7 @@ test('config migration preserves quoted and numeric-looking Discord server keys 
   assert.equal(again.updated, plan.updated);
   assert.equal(again.updated, again.original);
   assert.deepEqual(again.config.discordGuildDefaults, saved.discordGuildDefaults);
-  verifyState(fixture, 24);
+  verifyState(fixture, 25);
 });
 
 test('an update removes discord.share_channel_id and names a channel no destination lists', async t => {
@@ -237,14 +287,14 @@ test('explicit update migrates populated schema 22 and activates only after list
   const targetPort = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const fixture = await populated(t, targetPort);
-  assert.equal(planUpdate(fixture.file).pending.length, 2);
+  assert.equal(planUpdate(fixture.file).pending.length, 3);
   assert.match(
     spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
     /needs an update\..*update-host\.js migrate/,
   );
   const backup = prepareUpdate(fixture.file, updateBuild());
   assert.ok(fs.existsSync(path.join(backup, 'accounts.sqlite')));
-  verifyState(fixture, 24);
+  verifyState(fixture, 25);
   const migrated = fs.readFileSync(fixture.file, 'utf8');
   assert.match(migrated, /# Keep this comment/);
   assert.match(migrated, /max_saved: 14 # Keep this choice/);
@@ -295,8 +345,8 @@ test('an installation updated in place migrates with one command, recovers, and 
 
   const migrated = host('migrate');
   assert.equal(migrated.status, 0, migrated.stderr);
-  assert.match(migrated.stdout, /database changes: 2/);
-  verifyState(fixture, 24);
+  assert.match(migrated.stdout, /database changes: 3/);
+  verifyState(fixture, 25);
   assert.equal(pendingUpdate(fixture.file).record.armed, true);
   assert.notEqual(host('migrate').status, 0, 'a second migration waits for the first to finish');
 
@@ -329,7 +379,7 @@ test('an installation updated in place migrates with one command, recovers, and 
       await exited;
     }
   }
-  verifyState(fixture, 24);
+  verifyState(fixture, 25);
   assert.notEqual(host('migrate-recover').status, 0, 'a started version owns the database');
   const again = host('migrate');
   assert.equal(again.status, 0, again.stderr);

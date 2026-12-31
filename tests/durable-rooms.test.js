@@ -336,38 +336,28 @@ test(
     assert.equal(count('watch_room_events'), 1);
     assert.equal(count('watch_request_receipts'), 1);
     assert.equal(f.app.watch.rooms.has(roomId), false, 'scheduling opens no room and starts no stream');
-    const [entry] = queue.pending(roomId);
+    const [entry] = queue.nights.entries(a.eventKey);
+    assert.equal(queue.pending(roomId).length, 0, 'the lineup is the night’s, not the queue');
     assert.equal(entry.title, f.app.watch.demoMedia.title || 'Test video');
     assert.equal(entry.duration, f.app.watch.demoMedia.duration);
     const retry = await schedule(host, first);
     assert.deepEqual([retry.status, retry.eventKey, retry.appended], ['applied', a.eventKey, 1], 'a lost response');
     assert.equal(count('watch_room_events'), 1);
-    assert.equal(queue.pending(roomId).length, 1);
+    assert.equal(queue.nights.entries(a.eventKey).length, 1);
     const reused = await schedule(host, { ...first, title: 'Another night' });
     assert.equal(reused.status, 'failed', 'a request ID names one payload');
     assert.equal(count('watch_room_events'), 1);
 
-    // An existing room appends to its lineup only at the revision the host saw.
-    const revision = f.app.watch.roomState.store.get(roomId).queueRevision;
-    const stale = await schedule(host, {
-      room: roomId,
-      requestId: randomUUID(),
-      seed: [{ serverId: 'local-demo', mediaId: 'demo' }],
-      expectedQueueRevision: revision - 1,
-      ...night({ title: 'Saturday', startLocal: at(24) }),
-    });
-    assert.equal(stale.status, 'failed');
-    assert.equal(count('watch_room_events'), 1, 'a queue conflict writes no night');
+    // Another night in the same room has its own lineup, whatever the first one plays.
     const second = await schedule(host, {
       room: roomId,
       requestId: randomUUID(),
       seed: [{ serverId: 'local-demo', mediaId: 'demo' }],
-      expectedQueueRevision: revision,
       ...night({ title: 'Saturday', startLocal: at(24) }),
     });
     assert.equal(second.status, 'applied', JSON.stringify(second));
-    assert.equal(second.appended, 0, 'a video already in the lineup is not added twice');
-    assert.equal(f.app.watch.roomState.store.get(roomId).queueRevision, revision);
+    assert.equal(second.appended, 1);
+    assert.equal(queue.nights.entries(a.eventKey).length, 1);
 
     // A failure inside the transaction leaves nothing behind.
     const limits = f.app.watch.roomState.store.limits;
@@ -1922,7 +1912,7 @@ test('scheduling goes to the default room when nobody can create rooms, and open
     timeZone: 'UTC',
   });
   const listed = (await host.call('/api/watch/events')).body;
-  assert.deepEqual([listed.canCreateRooms, listed.defaultRoomId], [false, id]);
+  assert.deepEqual([listed.canCreateRooms, listed.home.id, listed.home.canSchedule], [false, id, true]);
   assert.notEqual((await host.call('/api/watch/events', night('new'))).body.status, 'applied');
   const before = f.app.watch.roomState.store.db.prepare('SELECT COUNT(*) AS n FROM watch_rooms').get().n;
   const scheduled = await host.call('/api/watch/events', night(id));
