@@ -107,6 +107,10 @@
     overflow: visible;
     padding-top: 0;
   }
+  /* Empty page below, only as much as it takes to scroll Media up (watch-library-scroll.js). */
+  body:not(.immersive) #library-panel {
+    margin-bottom: var(--scroll-room, 0);
+  }
   .library-heading {
     display: flex;
     align-items: center;
@@ -126,6 +130,29 @@
       align-self: start;
       max-height: none;
       overflow: visible;
+    }
+    /* While a watch night is planned, the column stays by Media with the planner first, and scrolls by itself when the window is too short for
+       all three. The room around it is for the panels' glow, which scrolling would cut off. */
+    body[data-planning]:not(.immersive) .room-column {
+      --column-edge: var(--space-22);
+      box-sizing: border-box;
+      top: 0;
+      max-height: 100dvh;
+      margin: calc(-1 * var(--column-edge));
+      padding: var(--column-edge);
+      overflow: hidden auto;
+      scrollbar-width: none;
+
+      > * {
+        flex: none;
+      }
+    }
+    body.theater[data-planning]:not(.immersive) .room-column {
+      margin-right: calc(var(--space-24) - var(--column-edge));
+    }
+    /* Scrolled to, Media stops level with that column. */
+    body:not(.immersive) .library-panel {
+      scroll-margin-top: var(--space-22);
     }
   }
   @media (max-width: 700px) {

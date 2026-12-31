@@ -1594,6 +1594,143 @@
           </section>
         </section>
         <div class="room-column below-video" id="room-column">
+          <section
+            id="night-planner"
+            class="night-planner night-accent below-video card"
+            aria-labelledby="planner-heading"
+            tabindex="-1"
+            hidden
+          >
+            <form id="planner-form" class="planner-form" novalidate>
+              <header class="planner-header watch-panel-header">
+                <h2 class="watch-panel-heading">
+                  <span class="watch-panel-symbol" aria-hidden="true"
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="calendar-event"
+                    >
+                      <use href="#icon-calendar-event"></use></svg></span
+                  ><span id="planner-heading" class="watch-panel-title">Watch night</span>
+                </h2>
+                <select id="planner-room" aria-label="Room"></select>
+                <button
+                  id="planner-close"
+                  class="icon-button"
+                  type="button"
+                  aria-label="Stop planning"
+                  title="Stop planning"
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="x">
+                    <use href="#icon-x"></use>
+                  </svg>
+                </button>
+              </header>
+              <div class="planner-film">
+                <div id="planner-art" class="planner-art">
+                  <p class="planner-empty"><strong>Pick a movie</strong>Press + on a poster</p>
+                </div>
+                <div class="planner-copy">
+                  <div class="planner-name">
+                    <textarea
+                      id="planner-name"
+                      rows="2"
+                      maxlength="100"
+                      aria-label="Name of the night"
+                      placeholder="Name the night"
+                      spellcheck="false"
+                    ></textarea
+                    ><span id="planner-name-text" class="planner-name-text" aria-hidden="true"
+                      >Name the night<svg
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        fill-rule="evenodd"
+                        aria-hidden="true"
+                        data-ubu-icon="edit"
+                      >
+                        <use href="#icon-edit"></use></svg
+                    ></span>
+                  </div>
+                  <p id="planner-length" class="hint" role="status"></p>
+                  <ol id="planner-titles" class="planner-titles" aria-label="Titles"></ol>
+                  <button
+                    id="planner-secret"
+                    class="planner-secret"
+                    type="button"
+                    aria-pressed="false"
+                    aria-label="Keep titles secret"
+                    title="Hides each title until it starts"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="lock"
+                    >
+                      <use href="#icon-lock"></use></svg
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="check"
+                    >
+                      <use href="#icon-check"></use></svg
+                    ><span class="planner-secret-long">Keep titles secret</span
+                    ><span class="planner-secret-short">Secret</span>
+                  </button>
+                </div>
+              </div>
+              <div class="planner-when" role="group" aria-label="When">
+                <div class="planner-clock">
+                  <button id="planner-earlier" type="button" aria-label="15 minutes earlier" title="15 minutes earlier">
+                    −
+                  </button>
+                  <select id="planner-time" aria-label="Start time"></select>
+                  <button id="planner-later" type="button" aria-label="15 minutes later" title="15 minutes later">
+                    +
+                  </button>
+                </div>
+                <p id="planner-when" class="hint" role="status"></p>
+                <div id="planner-days" class="planner-days">
+                  <label class="planner-date"
+                    ><span id="planner-date-label">Later</span
+                    ><input id="planner-date" type="date" aria-label="Another day"
+                  /></label>
+                </div>
+              </div>
+              <div id="planner-discord-row" class="planner-discord is-held">
+                <div>
+                  <label for="planner-discord">Tell Discord</label>
+                  <p id="planner-discord-detail" class="hint"></p>
+                </div>
+                <button id="planner-discord-action" class="quiet" type="button" hidden></button>
+                <input
+                  id="planner-discord"
+                  type="checkbox"
+                  role="switch"
+                  class="watch-switch"
+                  aria-describedby="planner-discord-detail"
+                />
+              </div>
+              <button id="planner-save" class="primary planner-save" type="submit">Schedule</button>
+            </form>
+            <div
+              id="planner-channels"
+              class="planner-channels"
+              popover="auto"
+              role="group"
+              aria-label="Discord channels"
+            >
+              <label for="planner-event">Event in</label
+              ><select id="planner-event"></select>
+              <label for="planner-post">Post now and when it starts</label
+              ><select id="planner-post"></select>
+            </div>
+          </section>
           <!-- Takes the Room panel's place in the lobby and the lounge. In a room the list moves to the header's popover. -->
           <section
             id="nights-panel"
@@ -1975,7 +2112,7 @@
                   ><span id="lounge-label" class="watch-panel-title">Queue</span>
                 </h2>
                 <span id="lounge-runtime" class="queue-up-next"></span>
-                <button id="lounge-browse" class="quiet watch-control" type="button" hidden>
+                <button id="lounge-browse" class="quiet watch-control queue-browse" type="button" hidden>
                   <svg
                     viewBox="0 0 24 24"
                     fill="currentColor"
@@ -2000,143 +2137,6 @@
                 <ol id="lounge-suggestion-list" class="lounge-lineup"></ol>
               </section>
             </section>
-          </section>
-          <section
-            id="night-planner"
-            class="night-planner night-accent below-video card"
-            aria-labelledby="planner-heading"
-            tabindex="-1"
-            hidden
-          >
-            <form id="planner-form" class="planner-form" novalidate>
-              <header class="planner-header watch-panel-header">
-                <h2 class="watch-panel-heading">
-                  <span class="watch-panel-symbol" aria-hidden="true"
-                    ><svg
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      fill-rule="evenodd"
-                      aria-hidden="true"
-                      data-ubu-icon="calendar-event"
-                    >
-                      <use href="#icon-calendar-event"></use></svg></span
-                  ><span id="planner-heading" class="watch-panel-title">Watch night</span>
-                </h2>
-                <select id="planner-room" aria-label="Room"></select>
-                <button
-                  id="planner-close"
-                  class="icon-button"
-                  type="button"
-                  aria-label="Stop planning"
-                  title="Stop planning"
-                >
-                  <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="x">
-                    <use href="#icon-x"></use>
-                  </svg>
-                </button>
-              </header>
-              <div class="planner-film">
-                <div id="planner-art" class="planner-art">
-                  <p class="planner-empty"><strong>Pick a movie</strong>Press + on a poster</p>
-                </div>
-                <div class="planner-copy">
-                  <div class="planner-name">
-                    <textarea
-                      id="planner-name"
-                      rows="2"
-                      maxlength="100"
-                      aria-label="Name of the night"
-                      placeholder="Name the night"
-                      spellcheck="false"
-                    ></textarea
-                    ><span id="planner-name-text" class="planner-name-text" aria-hidden="true"
-                      >Name the night<svg
-                        viewBox="0 0 24 24"
-                        fill="currentColor"
-                        fill-rule="evenodd"
-                        aria-hidden="true"
-                        data-ubu-icon="edit"
-                      >
-                        <use href="#icon-edit"></use></svg
-                    ></span>
-                  </div>
-                  <p id="planner-length" class="hint" role="status"></p>
-                  <ol id="planner-titles" class="planner-titles" aria-label="Titles"></ol>
-                  <button
-                    id="planner-secret"
-                    class="planner-secret"
-                    type="button"
-                    aria-pressed="false"
-                    aria-label="Keep titles secret"
-                    title="Hides each title until it starts"
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      fill-rule="evenodd"
-                      aria-hidden="true"
-                      data-ubu-icon="lock"
-                    >
-                      <use href="#icon-lock"></use></svg
-                    ><svg
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      fill-rule="evenodd"
-                      aria-hidden="true"
-                      data-ubu-icon="check"
-                    >
-                      <use href="#icon-check"></use></svg
-                    ><span class="planner-secret-long">Keep titles secret</span
-                    ><span class="planner-secret-short">Secret</span>
-                  </button>
-                </div>
-              </div>
-              <div class="planner-when" role="group" aria-label="When">
-                <div class="planner-clock">
-                  <button id="planner-earlier" type="button" aria-label="15 minutes earlier" title="15 minutes earlier">
-                    −
-                  </button>
-                  <select id="planner-time" aria-label="Start time"></select>
-                  <button id="planner-later" type="button" aria-label="15 minutes later" title="15 minutes later">
-                    +
-                  </button>
-                </div>
-                <p id="planner-when" class="hint" role="status"></p>
-                <div id="planner-days" class="planner-days">
-                  <label class="planner-date"
-                    ><span id="planner-date-label">Later</span
-                    ><input id="planner-date" type="date" aria-label="Another day"
-                  /></label>
-                </div>
-              </div>
-              <div id="planner-discord-row" class="planner-discord is-held">
-                <div>
-                  <label for="planner-discord">Tell Discord</label>
-                  <p id="planner-discord-detail" class="hint"></p>
-                </div>
-                <button id="planner-discord-action" class="quiet" type="button" hidden></button>
-                <input
-                  id="planner-discord"
-                  type="checkbox"
-                  role="switch"
-                  class="watch-switch"
-                  aria-describedby="planner-discord-detail"
-                />
-              </div>
-              <button id="planner-save" class="primary planner-save" type="submit">Schedule</button>
-            </form>
-            <div
-              id="planner-channels"
-              class="planner-channels"
-              popover="auto"
-              role="group"
-              aria-label="Discord channels"
-            >
-              <label for="planner-event">Event in</label
-              ><select id="planner-event"></select>
-              <label for="planner-post">Post now and when it starts</label
-              ><select id="planner-post"></select>
-            </div>
           </section>
         </div>
       </section>

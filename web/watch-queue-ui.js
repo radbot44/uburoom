@@ -262,6 +262,7 @@ function mount(
   const emptyActions = node('div', emptyScreen, undefined, 'queue-empty-actions');
   const emptyBrowse = button(emptyActions, 'Browse media', 'media', () => browseMedia());
   node('span', emptyBrowse, 'Browse media');
+  emptyBrowse.classList.add('queue-browse');
   const emptyUpload = button(emptyActions, 'Add a file to this room', 'upload', () => openRoomUploads?.(emptyUpload));
   emptyUpload.id = 'queue-empty-upload';
   emptyUpload.hidden = true;
@@ -1081,6 +1082,7 @@ function mount(
         endingTitle = node('strong', nowPlayingBox, '', 'queue-ending-title');
         const browse = button(nowPlayingBox, 'Browse media', 'media', () => browseMedia(), false);
         node('span', browse, 'Browse media');
+        browse.classList.add('queue-browse');
         nowPlayingEmptyBrowse = browse;
         currentKey = 'empty';
       }

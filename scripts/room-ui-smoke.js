@@ -2301,8 +2301,8 @@ async function checkQueuedNight(browser, host, viewer) {
   await browser.viewport(host, 1360, 943);
   await run(pressId('room-schedule'));
   await until(
-    shown('#night-planner') + ' && ' + hasText('#planner-room', 'Main room') + ' && !' + shown('#queue-panel'),
-    'A night takes the Queue’s place and is in the room it was planned from',
+    shown('#night-planner') + ' && ' + hasText('#planner-room', 'Main room') + ' && ' + shown('#queue-panel'),
+    'A night is planned above the Queue and is in the room it was planned from',
   );
   const movie = nightAdd('Queue fixture movie 1');
   await until('!!' + movie + '?.dataset.night', 'Night button on a poster');

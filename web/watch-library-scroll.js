@@ -97,14 +97,30 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
   function reserveHeight() {
     host.style.minHeight = Math.max(host.getBoundingClientRect().height, scrollElement().clientHeight) + 'px';
   }
-  /** Height enough to scroll to `desired`, and no more than the page needs beyond that. */
+  /**
+   * Room enough to scroll to `desired`, and no more than the page needs beyond that. On the page it is empty
+   * space below Media (--scroll-room), which keeps its natural height; where Media scrolls inside something
+   * else, the content itself is made taller.
+   */
   function roomForScroll(desired) {
     const root = scrollElement(),
       box = viewport(root),
       rect = host.getBoundingClientRect(),
-      hostTop = root.scrollTop + rect.top - box.top;
+      hostTop = root.scrollTop + rect.top - box.top,
+      panel = host.closest('#library-panel'),
+      onPage = !!panel && root === doc.scrollingElement;
     const end = Math.max(...ends.map(element => (element.hidden ? -Infinity : element.getBoundingClientRect().bottom)));
-    host.style.minHeight = Math.ceil(Math.max(0, end - rect.top + 8, desired + root.clientHeight - hostTop)) + 'px';
+    const content = Math.ceil(Math.max(0, end - rect.top + 8));
+    // More than enough first, then less what is spare, so the page never gets too short for where it is.
+    const set = value =>
+        onPage ? panel.style.setProperty('--scroll-room', value + 'px') : (host.style.minHeight = value + 'px'),
+      least = onPage ? 0 : content,
+      ample = Math.ceil(Math.max(least, desired + root.clientHeight - (onPage ? 0 : hostTop)));
+    set(ample);
+    if (onPage) host.style.minHeight = content + 'px';
+    else panel?.style.removeProperty('--scroll-room');
+    const spare = root.scrollHeight - root.clientHeight - Math.ceil(desired);
+    if (spare > 0) set(Math.max(least, ample - spare));
   }
   function restoreAnchor(anchor) {
     const root = scrollElement(),
@@ -149,7 +165,8 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
   }
   /**
    * Bring the page's content into view under the header, unless some of it already shows. With `toTop`, the
-   * page goes on down until Media starts at the top of the window; one already past that keeps its place.
+   * page goes on down until Media starts at the top of the window, level with the panels beside it
+   * (scroll-margin-top); one already past that keeps its place.
    */
   function position(behavior = 'instant', toTop = false) {
     const root = scrollElement(),
@@ -165,8 +182,8 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
       return bounds.width > 0 && bounds.height > 0 && bounds.bottom > contentTop && bounds.top < box.bottom;
     });
     const panel = host.closest('#library-panel') || host,
-      below = panel.getBoundingClientRect().top - box.top;
-    if ((visible || (rect.top >= box.top && rect.top < box.bottom)) && !(toTop && below > 0)) {
+      below = panel.getBoundingClientRect().top - box.top - (parseFloat(getComputedStyle(panel).scrollMarginTop) || 0);
+    if ((visible || (rect.top >= box.top && rect.top < box.bottom)) && !(toTop && below > 1)) {
       // Nothing to scroll to: keep only the height the current scroll position needs.
       roomForScroll(root.scrollTop);
       return;

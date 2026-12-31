@@ -606,6 +606,7 @@ export function mount(host, deps) {
   /** Brings Media into view beside the watch night planner, and points out the planner. */
   function showPlanner() {
     glow($('night-planner'));
+    $('room-column').scrollTop = 0;
     if (store.player.immersive) deps.toggleDrawer(true);
     deps.selectSection('media');
     if (store.player.immersive) return;

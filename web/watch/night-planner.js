@@ -444,8 +444,10 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     fillRooms(place, undefined, [], false);
     // A scheduled night stays in its room.
     room.hidden = !!event;
-    document.body.dataset.planning = 'true';
-    panel.hidden = false;
+    slide(() => {
+      document.body.dataset.planning = 'true';
+      panel.hidden = false;
+    });
     titlesChanged();
     showMedia();
     panel.focus({ preventScroll: true });
@@ -474,18 +476,52 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     }
     titlesChanged();
   }
+  let settled = Promise.resolve();
+  /** Opens or closes the panel, and slides the ones below it to where that puts them. */
+  function slide(change) {
+    const still =
+      document.body.dataset.tabs === 'on' ||
+      document.body.classList.contains('immersive') ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const below = still ? [] : [...panel.parentElement.children].filter(e => e !== panel && e.getClientRects().length);
+    const tops = below.map(element => element.getBoundingClientRect().top);
+    change();
+    if (still) return;
+    const timing = { duration: 250, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+    const moves = below.map((element, index) => {
+      for (const running of element.getAnimations()) if (running.id === 'planner-slide') running.cancel();
+      const by = tops[index] - element.getBoundingClientRect().top;
+      if (by)
+        return element.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], {
+          ...timing,
+          id: 'planner-slide',
+        });
+    });
+    settled = Promise.allSettled(moves.map(move => move?.finished));
+    if (!panel.hidden)
+      panel.animate(
+        [
+          { opacity: 0, transform: 'translateY(-24px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        timing,
+      );
+  }
   function close() {
     if (!open) return;
     ticket++;
     open = busy = false;
-    panel.hidden = true;
-    delete document.body.dataset.planning;
+    slide(() => {
+      panel.hidden = true;
+      delete document.body.dataset.planning;
+    });
     $('planner-channels').hidePopover?.();
     picked = [];
     existing = editing = submission = undefined;
     renderTitles();
     changed();
-    const back = opener?.isConnected && opener.getClientRects().length ? opener : $('queue-title');
+    const back =
+      opener?.isConnected && opener !== document.body && opener.getClientRects().length ? opener : $('queue-title');
     if (back === opener) back.focus({ preventScroll: true });
     return back;
   }
@@ -613,7 +649,15 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
       const anchor = close();
       showNight(target, { watch: startsNow });
       await done?.(result);
-      queueMicrotask(() => uburoomPopover.show(anchor, { text: confirmation, state }));
+      // Said once everything is back in place, beside something on screen: what opened this may have scrolled away.
+      void settled.then(() => {
+        const seen = element => {
+          const box = element?.getBoundingClientRect();
+          return box?.width > 0 && box.bottom > 0 && box.top < innerHeight;
+        };
+        const beside = [anchor, $('queue-title'), $('lounge-label'), $('lobby-events-title')].find(seen);
+        uburoomPopover.show(beside || anchor, { text: confirmation, state });
+      });
     } catch (error) {
       if (mine === ticket) uburoomPopover.show(save, { text: error.message, state: 'error' });
     } finally {

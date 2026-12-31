@@ -16,18 +16,33 @@
     --primary-hover: color-mix(in srgb, var(--night), var(--text) 10%);
     --accent-text: var(--night-text);
   }
-  /* The planner: stands where Queue was while Media's posters add to the night. Its size never changes. */
-  body[data-planning] #queue-panel {
-    display: none;
-  }
+  /* The planner: comes in at the top of the column, over Room and Queue, while Media's posters add to the night.
+     Its size never changes. */
   .night-planner {
-    position: sticky;
-    top: var(--space-16);
-    z-index: var(--z-local-7);
     min-width: 0;
-    max-height: calc(100dvh - var(--space-32));
-    overflow-y: auto;
     outline: 0;
+  }
+  /* What a poster's + adds to now is the night, so nothing here sends people to Media for the queue. */
+  body[data-planning] .queue-browse {
+    visibility: hidden;
+  }
+  @media (min-width: 1101px) {
+    .night-planner {
+      transition:
+        opacity 0.15s,
+        display 0.15s allow-discrete;
+    }
+    /* Leaving, it fades out of the way of what slides back up. */
+    body:not(.immersive) .night-planner[hidden] {
+      position: absolute;
+      inset: 0 0 auto;
+      opacity: 0;
+      pointer-events: none;
+    }
+    /* It glows as it lands. */
+    .night-planner.panel-glow {
+      animation-delay: 0.2s;
+    }
   }
   .night-planner[hidden],
   .night-planner [hidden] {
@@ -406,9 +421,15 @@
     margin-top: var(--space-14);
   }
   /* With one column, and in the drawer, it docks under Media so the posters stay in reach. */
+  body:is([data-tabs='on'], .immersive)[data-planning] #queue-panel {
+    display: none;
+  }
   body:is([data-tabs='on'], .immersive) .night-planner {
-    top: auto;
+    position: sticky;
     bottom: 0;
+    z-index: var(--z-local-7);
+    max-height: calc(100dvh - var(--space-32));
+    overflow-y: auto;
     order: 3;
     grid-column: 1;
     width: 100%;
