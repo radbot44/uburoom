@@ -34,10 +34,8 @@ export function libraryDetails(ui) {
     const pictures = node('div', top, undefined, 'library-detail-art');
     art(pictures, item, episode);
     const copy = node('div', top, undefined, 'library-detail-copy');
-    // On narrow screens the series heading stays beside the art while its actions span both columns.
-    const header = ['show', 'season'].includes(item.type)
-      ? node('div', copy, undefined, 'library-series-heading')
-      : copy;
+    // On narrow screens the heading stays beside a poster while the actions span both columns.
+    const header = episode ? copy : node('div', copy, undefined, 'library-title-heading');
     parentLine(header, item);
     const heading = node('h3', header);
     // A movie or show with a title logo shows it in place of the text once it loads; the logo carries the title.

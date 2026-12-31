@@ -7,6 +7,7 @@ import { playbackPaused } from './playback-policy.js';
 import { panelFor } from './watch-menu.js';
 import { bindFileDrop, videoDropError } from './watch-file-drop.js';
 import { leadNight } from './watch/night-time.js';
+import { bindDisabledReasons, deniedReason, explainDisabled, pickRole } from './watch/room-role.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import {
   ENDING_COUNTDOWN_MS,
@@ -14,6 +15,9 @@ import {
   QUEUE_UNDO_RETENTION_MS,
   queueRemainingSeconds,
 } from '../shared/queue-rules.mjs';
+
+const queueDenied = state => deniedReason(state, 'change the queue', 'editQueue');
+const playDenied = state => deniedReason(state, 'choose what plays', 'chooseMedia');
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -199,6 +203,7 @@ function mount(
   headerActions.append(autoplayLabel);
   const body = node('div', host);
   body.id = 'queue-body';
+  bindDisabledReasons(body);
   const timeline = node('div', body, undefined, 'queue-timeline');
   const layout = node('div', timeline, undefined, 'queue-layout');
   layout.id = 'queue-layout';
@@ -328,7 +333,7 @@ function mount(
         : autoplayPending
           ? 'Saving Auto-play…'
           : !state?.capabilities?.autoplay
-            ? 'Auto-play is unavailable for your role.'
+            ? deniedReason(state, 'turn Auto-play on or off', 'autoplay')
             : '',
     });
     if (state?.autoplay?.error && state.autoplay.error !== lastAutoplayError) {
@@ -999,6 +1004,7 @@ function mount(
     host.classList.toggle('queue-is-empty', noEntries);
     const shared = !canCreateRooms?.();
     const night = leadNight(state?.nights);
+    const role = pickRole(state);
     host.classList.toggle('queue-before-night', noEntries && !!night);
     emptyTitle.textContent = state
       ? night
@@ -1008,9 +1014,13 @@ function mount(
         ? 'The queue lives in the room'
         : 'The queue lives in a room';
     emptyText.textContent = state
-      ? night
-        ? 'Add anything. It plays first.'
-        : 'Add movies and episodes to play in order.'
+      ? role === 'watch'
+        ? 'Hosts choose what plays here.'
+        : role === 'suggest'
+          ? 'Suggest a video for this room.'
+          : night
+            ? 'Add anything. It plays first.'
+            : 'Add movies and episodes to play in order.'
       : (homeRoom?.() ? 'Join ' + homeRoom() : shared ? 'Join the room' : 'Join or start a room') +
         ' to see what’s next.';
     dropHint.hidden = !noEntries || !canDropVideo(state);
@@ -1190,11 +1200,35 @@ function mount(
       contactStale() || !state?.mediaId || !state.canPlayback || !state.capabilities?.playPause;
     nowPlayingRefs.skipBtn.disabled = contactStale() || !state?.hasNext || !state?.capabilities?.chooseMedia;
     const label = playbackPaused(state) ? 'Play' : 'Pause';
-    if (nowPlayingRefs.playBtn.title !== label) {
-      nowPlayingRefs.playBtn.title = label;
+    if (nowPlayingRefs.playBtn.getAttribute('aria-label') !== label) {
+      if (!nowPlayingRefs.playBtn.dataset.reason) nowPlayingRefs.playBtn.title = label;
       nowPlayingRefs.playBtn.setAttribute('aria-label', label);
       nowPlayingRefs.playBtn.replaceChildren(uburoomIcons.icon(doc, label === 'Play' ? 'play' : 'pause'));
     }
+    const can = contactStale() ? undefined : state?.capabilities;
+    explainDisabled(
+      nowPlayingRefs.removeBtn,
+      can && !(can.editQueue && can.chooseMedia)
+        ? deniedReason(state, 'remove the current video', 'editQueue', 'chooseMedia')
+        : '',
+      'Remove current video',
+    );
+    explainDisabled(
+      nowPlayingRefs.playBtn,
+      can && !can.playPause ? deniedReason(state, 'play or pause', 'playPause') : '',
+      label,
+    );
+    explainDisabled(
+      nowPlayingRefs.skipBtn,
+      !can
+        ? ''
+        : !can.chooseMedia
+          ? deniedReason(state, 'skip', 'chooseMedia')
+          : !state.hasNext
+            ? 'Nothing is queued next.'
+            : '',
+      'Skip to next video',
+    );
     if (centerPending) requestAnimationFrame(() => centerCurrent());
   }
 
@@ -1589,6 +1623,9 @@ function mount(
         setPageActionState(refs.upBtn, !canEdit || i === 0, rowStale);
         setPageActionState(refs.downBtn, !canEdit || item.rank === currentQueue.total - 1, rowStale);
         setPageActionState(refs.removeBtn, !canEdit, rowStale);
+        explainDisabled(refs.upBtn, canEdit ? '' : queueDenied(getState()), 'Move earlier');
+        explainDisabled(refs.downBtn, canEdit ? '' : queueDenied(getState()), 'Move later');
+        explainDisabled(refs.removeBtn, canEdit ? '' : queueDenied(getState()), 'Remove from queue');
         patchArt(refs.artRefs, item);
         patchTitle(refs.titleRefs, item);
         const durText =
@@ -1610,10 +1647,12 @@ function mount(
         const blocked = !!item.uploadState && item.uploadState !== 'arriving';
         setPageActionState(refs.playBtn, !canChoose || blocked, rowStale);
         setPageActionState(refs.skipBtn, !canChoose || blocked, rowStale);
-        if (refs.skipBtn.title !== skipLabel) {
-          refs.skipBtn.title = skipLabel;
+        if (refs.skipBtn.getAttribute('aria-label') !== skipLabel) {
+          if (!refs.skipBtn.dataset.reason) refs.skipBtn.title = skipLabel;
           refs.skipBtn.setAttribute('aria-label', skipLabel);
         }
+        explainDisabled(refs.playBtn, canChoose ? '' : playDenied(getState()), 'Play now');
+        explainDisabled(refs.skipBtn, canChoose ? '' : playDenied(getState()), skipLabel);
       },
     });
     updateUpcomingTimes();
@@ -1648,7 +1687,7 @@ function mount(
     shuffle.title = shuffle.disabled
       ? canEdit
         ? 'Add at least two upcoming videos to shuffle.'
-        : 'Queue editing is unavailable for your role.'
+        : queueDenied(getState())
       : 'Shuffle queue';
     let clear = actions.querySelector('#queue-clear-queue');
     if (!clear) {
@@ -1661,7 +1700,7 @@ function mount(
     clear.title = clear.disabled
       ? canEdit
         ? 'There are no upcoming videos to clear.'
-        : 'Queue editing is unavailable for your role.'
+        : queueDenied(getState())
       : 'Clear queue';
   }
 
@@ -1690,7 +1729,7 @@ function mount(
     clear.title = clear.disabled
       ? state?.capabilities?.editQueue
         ? 'There is no playback history to clear.'
-        : 'Queue editing is unavailable for your role.'
+        : queueDenied(getState())
       : 'Clear history';
     let older = historyView.querySelector(':scope > .queue-history-older');
     if (items.length < currentHistory.total) {

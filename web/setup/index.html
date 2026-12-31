@@ -276,9 +276,7 @@
           <!-- Add YouTube -->
           <form class="setup-panel" data-part="add-youtube" id="yt-form" hidden>
             <h2>Add YouTube</h2>
-            <p class="hint setup-lead">
-              Play pasted YouTube links with synced room playback and Web Audio using uburoom’s built-in yt-dlp cache.
-            </p>
+            <p class="hint setup-lead">Paste a YouTube link in a room and everyone watches it together.</p>
             <p class="hint" id="yt-probe-status" role="status" hidden></p>
             <div class="setup-field">
               <label for="yt-name">Name</label>
@@ -294,6 +292,7 @@
           <!-- Add Uploads -->
           <form class="setup-panel" data-part="add-uploads" id="uploads-form" hidden>
             <h2>Add Uploads</h2>
+            <p class="hint setup-lead">Let people add their own video files to a room.</p>
             <div class="setup-field">
               <label for="uploads-name">Name</label>
               <input id="uploads-name" class="setup-text-input" maxlength="60" placeholder="Uploads" />
@@ -567,8 +566,8 @@
           <div class="setup-panel setup-where" id="network-local-panel">
             <p id="network-computer">Open uburoom at <strong></strong></p>
             <p class="hint" id="network-computer-hint" hidden>
-              Only this computer can open uburoom—for testing only. Others can’t join until you switch to Home network
-              or The internet.
+              Only this computer can open uburoom—for testing only. You can change this later in Server settings →
+              Network.
             </p>
             <p id="network-home" hidden>Viewers open <strong></strong></p>
             <p class="hint" id="network-home-missing" hidden></p>
@@ -577,8 +576,13 @@
             </p>
           </div>
           <p class="hint setup-gap" id="network-remote-guide">
-            Need help configuring Tailscale, Cloudflare Tunnel, or Caddy? See
-            <code>docs/remote-access.md</code> in the uburoom folder.
+            Need help with Tailscale, Cloudflare Tunnel or Caddy? See the
+            <a
+              href="https://github.com/radbot44/uburoom/blob/main/docs/remote-access.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              >remote access guide</a
+            >.
           </p>
           <p class="setup-error" role="alert" hidden><span data-icon="alert-triangle"></span><span></span></p>
         </div>
@@ -616,8 +620,8 @@
         <h1 id="h-ready" tabindex="-1">uburoom is ready</h1>
         <p id="ready-subtitle"></p>
         <p class="hint" id="ready-computer" hidden>
-          Only this computer can connect. To invite people on other devices, configure <code>server.host</code> and
-          <code>server.public_url</code> in <code>config.yaml</code>, then restart uburoom.
+          Only this computer can connect. To invite people on other devices, open Server settings → Network and choose
+          My home network or The internet.
         </p>
         <div class="setup-panel setup-gap" id="ready-proxy-box" hidden>
           <p class="setup-flush" id="ready-proxy-status" role="status"></p>

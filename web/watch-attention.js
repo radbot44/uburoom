@@ -86,7 +86,7 @@ export function describeNowItem(activity, state, now) {
       };
     }
     return {
-      title: 'Readiness check',
+      title: 'Ready check',
       meta: `${readyCount}/${admitted.length} ready`,
       symbol: 'users-check',
     };

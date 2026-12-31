@@ -57,11 +57,11 @@ node server/index.js --config /path/to/config.yaml
 
 ## Network and deployment
 
-The server listens on `127.0.0.1:5756` by default. Set `server.host` and `server.port` for the chosen [network route](remote-access.md). In Docker, bind to `0.0.0.0` inside the container and limit which ports you publish.
+The server listens on `127.0.0.1:5756` by default. Change where people watch under **Server settings → Network**, or set `server.host` and `server.port` for the chosen [network route](remote-access.md) in `config.yaml`. After a change in Server settings, sign in at the new address within 15 minutes of the restart, or uburoom goes back to the previous one. Edits to `config.yaml` are not reverted. In Docker, bind to `0.0.0.0` inside the container and limit which ports you publish.
 
 Keep uburoom’s HTTP port private behind a reverse proxy. Forward WebSocket upgrades on `/watch-socket` and send `X-Forwarded-Proto: https` in `http-proxy` mode. [Proxy checks](tls-and-remote-access.md)
 
-Only list proxy addresses or CIDRs you control in `server.trusted_proxies`. With an empty list, uburoom uses the socket address for rate limits and LAN delivery. Set `server.trusted_proxy_header` to `x-forwarded-for` (default, read from the right past trusted proxies), `cf-connecting-ip` or `x-real-ip`. Both settings are YAML-only and require a restart.
+Only list proxy addresses or CIDRs you control in `server.trusted_proxies`. With an empty list, uburoom uses the socket address for rate limits and LAN delivery. Set `server.trusted_proxy_header` to `x-forwarded-for` (default, read from the right past trusted proxies), `cf-connecting-ip` or `x-real-ip`. **Server settings → Network** sets both for the route you choose. Changes require a restart.
 
 Set `server.name` under **Server settings → System & backup → Server name**. A blank name uses the host of `server.public_url`. Restart to apply it. An installed app may retain the old title until its next refresh. Installation and offline viewing require a browser-trusted certificate. A LAN site with an untrusted self-signed certificate still works in a browser.
 
@@ -96,7 +96,7 @@ Removing a source also removes its membership entry rule. Changes are validated 
 - **Add Plex** — Sign in with an account that can reach the server. uburoom checks connections from the host, local addresses first, excluding Plex relays. Choose a reachable server or type its address, then select libraries.
 - **Add Jellyfin** — Choose a discovered server or enter its address. Sign in once as an administrator with a password or Quick Connect. Choose the user and libraries to share. uburoom creates a revocable API key named “uburoom” and signs the administrator out without retaining the password.
 - **Add a folder** — Browse the host’s folders (mounted paths in Docker), name the library and choose Movies or Shows.
-- **Add YouTube** — Accept links and playlists. Automatic delivery tries the yt-dlp cache first and falls back to the embedded player. See [delivery modes, cache and API key](../config.example.yaml).
+- **Add YouTube** — Accept links and playlists. **Automatic** downloads with yt-dlp first and falls back to YouTube’s own player. See [delivery modes, cache and API key](../config.example.yaml).
 - **Add Uploads** — Offer [temporary room files, saved videos or web links](#uploads-and-media-storage).
 
 ### Plex source

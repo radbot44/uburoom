@@ -82,10 +82,12 @@ function mount({ request, share, openLink, canNativeShare = false }) {
             ? 'Guests must sign in before joining this room.'
             : 'Anyone with this link can join, including guests.'
           : 'Only server members can use this link.';
+      const control = value?.invite?.viewersControl ? ' Everyone here can control playback.' : '';
       hintEl.textContent = value?.computerOnly
         ? access +
-          ' This link opens on this computer only. Set a home network or internet address to invite another device.'
-        : access;
+          control +
+          ' This link opens on this computer only. To invite other devices, the server’s owner can change the address in Server settings → Network.'
+        : access + control;
     }
 
     if (hintEl && value?.networkHint) hintEl.textContent += ' ' + value.networkHint;

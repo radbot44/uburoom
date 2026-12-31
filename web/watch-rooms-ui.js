@@ -626,7 +626,7 @@ function mount({
     if (check && !onShowHumanCheck(check.id))
       uburoomPopover.show(toolsButton, { text: 'Finish the playback prompt first.' });
   });
-  controls.content(humanCheckButton, { icon: 'users-check', label: 'Readiness check' });
+  controls.content(humanCheckButton, { icon: 'users-check', label: 'Break or ready check' });
   if (announceButton) controls.content(announceButton, { icon: 'speakerphone', label: 'Announce' });
   if (pollButton) controls.content(pollButton, { icon: 'chart-bar', label: 'Poll' });
   humanCheckButton.addEventListener('click', () => {
@@ -801,8 +801,11 @@ function mount({
     const check = state?.activities?.find(activity => activity.kind === 'check') || state?.humanCheck;
     const active = !!check;
     const admitted = (state?.participants || []).some(person => person.present && !person.pending);
-    const label = active ? 'Cancel ready check' : 'Ask if everyone is ready';
-    controls.content(humanCheckButton, { icon: 'users-check', label: active ? 'Cancel check' : 'Readiness check' });
+    const label = !active ? 'Break or ready check' : check.mode === 'break' ? 'End break' : 'Cancel ready check';
+    controls.content(humanCheckButton, {
+      icon: 'users-check',
+      label,
+    });
     showCheckButton.hidden = !active || check.mode === 'break';
     humanCheckButton.hidden = !state?.canCheck;
     humanCheckButton.disabled = humanCheckBusy || (!active && !admitted);

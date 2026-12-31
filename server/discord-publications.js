@@ -478,6 +478,7 @@ class DiscordPublications {
         defaultRoom: this.watch.roomState.isDefault(record.id),
         guestsAllowed: Boolean(this.hub.guestsEnabled?.() && record.allowGuests),
         signInRequired: Boolean(this.config.guests?.requireSignIn),
+        viewersControl: !!(record.permissions?.viewer?.playPause && record.permissions.viewer.chooseMedia),
       },
       preview: this.preview(record),
       canManage,

@@ -154,10 +154,8 @@ function key(config) {
     status: 'pass',
     title,
     detail:
-      (inside
-        ? 'Back it up with the folder above.'
-        : 'Back it up with the folder above: ' + config.credentialKeyFile + '.') +
-      ' Without it, saved sign-ins are lost.',
+      (inside ? 'Stored in the folder above.' : 'Stored at ' + config.credentialKeyFile + '.') +
+      ' Without it, saved sign-ins are lost. After setup, Server settings → System & backup saves a copy with everything else.',
   };
 }
 

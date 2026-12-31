@@ -2,6 +2,7 @@ import * as uburoomIcons from '../icons.js';
 import * as uburoomPlayback from '../playback-policy.js';
 import { $ } from './page.js';
 import { store } from './store.js';
+import { bindDisabledReasons, deniedReason, explainDisabled } from './room-role.js';
 import { shortcutHelp } from '../watch-shortcuts.js';
 import { captureCommand, sameCommandTarget } from './commands.js';
 
@@ -53,6 +54,23 @@ export function mount(host, deps) {
         action: { label: 'Retry', run: fileRetry },
       });
   }
+  // A control waiting on the connection or a command is briefly disabled; only a lasting cause is explained.
+  function explainTransport(available) {
+    const state = store.room.state,
+      can = available && state?.durable ? state.capabilities : undefined;
+    const seek = !can
+      ? ''
+      : !can.seek
+        ? deniedReason(state, 'seek', 'seek')
+        : state.durationUnknown
+          ? 'This video can’t be seeked.'
+          : '';
+    const skip = can && !can.chooseMedia ? deniedReason(state, 'skip', 'chooseMedia') : '';
+    explainDisabled($('player-play'), can && !can.playPause ? deniedReason(state, 'play or pause', 'playPause') : '');
+    for (const id of ['seek-back', 'seek-forward', 'timeline']) explainDisabled($(id), seek);
+    explainDisabled($('previous'), skip, 'Restart / previous episode');
+    explainDisabled($('next'), skip || (can && !state.hasNext ? 'Nothing is queued next.' : ''), 'Next video');
+  }
   function renderTransport() {
     const stale = store.connection.contactStale && !store.room.state?.offlineLocal;
     const available = !store.connection.reconnecting && !stale && !!store.room.state?.mediaUrl,
@@ -80,6 +98,7 @@ export function mount(host, deps) {
     if (store.room.state?.durable)
       $('next').disabled =
         !available || !store.room.state.hasNext || !store.room.state.capabilities.chooseMedia || store.room.pending;
+    explainTransport(available);
     const isEmbed = store.room.state?.format === 'youtube-embed';
     $('quality').disabled =
       !available ||
@@ -401,6 +420,7 @@ export function mount(host, deps) {
     const left = event.clientX - rowRect.left;
     tooltip.style.setProperty('--x', Math.max(24, Math.min(rowRect.width - 24, left)) + 'px');
   }
+  bindDisabledReasons($('timeline').closest('.transport'));
   $('timeline').addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary) return;
     if (store.room.pending || !store.room.state) {

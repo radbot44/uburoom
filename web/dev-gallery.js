@@ -134,7 +134,12 @@ import * as uburoomToasts from '/watch-toasts.js';
     ['Switch pill · read-only', { label: 'Auto-play', checked: true, editable: false }],
     [
       'Switch pill · disabled',
-      { label: 'Auto-play', checked: false, disabled: true, reason: 'Auto-play is unavailable for your role.' },
+      {
+        label: 'Auto-play',
+        checked: false,
+        disabled: true,
+        reason: 'Only hosts can turn Auto-play on or off in this room.',
+      },
     ],
     [
       'Switch pill · with action',

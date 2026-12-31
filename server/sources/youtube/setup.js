@@ -272,11 +272,11 @@ function summary(saved) {
     address:
       delivery === 'embed'
         ? saved.apiKey
-          ? 'IFrame embed (API key)'
-          : 'IFrame embed (oEmbed)'
+          ? 'YouTube’s player only (API key added)'
+          : 'YouTube’s player only'
         : delivery === 'ytdlp'
-          ? 'Built-in yt-dlp cache'
-          : 'Auto (yt-dlp cache + IFrame fallback)',
+          ? 'Always download'
+          : 'Automatic',
     offered: null,
     delivery,
     ytDlp: saved.ytDlp || '',

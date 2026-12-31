@@ -26,7 +26,7 @@ const { createGuests } = require('./guests');
 const { createHubPorts } = require('./hub-ports');
 const { createSessions } = require('./http/sessions');
 const { createStaticFiles } = require('./http/static');
-const { createHttpServer } = require('./http/server');
+const { createHttpServer, trackUnusedConnections } = require('./http/server');
 const { createLocalAccounts } = require('./identity/accounts');
 const { localAccountRoutes } = require('./http/local-accounts');
 const { sourceSettings } = require('./source-settings');
@@ -35,6 +35,8 @@ const { createLanHandoff } = require('./http/lan-handoff');
 const { createBootId } = require('./http/health');
 const { createDownloads } = require('./downloads');
 const { ConnectionCapacity } = require('./connection-capacity');
+const { isServerOperator } = require('./operator-policy');
+const { isAllowedBrowserOrigin, requestHostOrigin } = require('./origins');
 const { clientAddress } = require('./client-address');
 const { YtDlpManager } = require('./ytdlp-manager');
 
@@ -220,6 +222,12 @@ function createApp(config, options = {}) {
       access,
       oauthFetch,
       onReplace: prevHash => watchRoutes?.logout(prevHash),
+      // An operator signed in at an address that works keeps a network change (server/network-settings.js).
+      onLogin(login, req) {
+        const trial = options.networkTrial;
+        if (!trial?.active || !isServerOperator(registry, config, login.userId)) return;
+        if (isAllowedBrowserOrigin(config, req.headers.origin || requestHostOrigin(req), req)) trial.confirm();
+      },
     });
     async function revokeAccountSessions(ids, { ownerChanged = false } = {}) {
       for (const id of ids) if (hub.adminUsers?.delete(id)) hub.adminEpoch++;
@@ -389,6 +397,7 @@ function createApp(config, options = {}) {
           onRestart: options.onRestart,
           canRestart: options.canRestart ?? (Boolean(process.send) && Boolean(options.onRestart)),
           canUpdate: options.canUpdate,
+          published: options.published,
           ...sessions,
         }),
       },
@@ -407,6 +416,7 @@ function createApp(config, options = {}) {
       bootId: instanceBootId,
     });
     const server = createHttpServer({ config, logger, tls, json: sessions.json, route });
+    const closeUnused = trackUnusedConnections(server);
     sockets = watchSockets({
       ...{ server, config, routes: watchRoutes, watch, hub, throttle: sessions.throttle, capacity },
       // Tests shorten the socket deadlines; production keeps the defaults.
@@ -448,7 +458,10 @@ function createApp(config, options = {}) {
       untapLogger?.();
       const serverClosed = server.listening
         ? new Promise(resolve => {
-            const nudge = () => server.closeIdleConnections?.();
+            const nudge = () => {
+              server.closeIdleConnections?.();
+              closeUnused();
+            };
             // Re-nudge briefly while draining so keep-alive sockets finishing in-flight work cannot stall WAL checkpoint.
             const timer = setInterval(nudge, 100);
             timer.unref();

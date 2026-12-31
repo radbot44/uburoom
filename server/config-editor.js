@@ -9,10 +9,21 @@ const { runningSettings } = require('./operator-settings');
 const { sourceType } = require('./sources');
 const { powershell, protectDirectory, protectFile } = require('./local-tls');
 const { serializeGuildDefaults } = require('./discord-policy');
+const {
+  NETWORK_KEYS,
+  assertPortFree,
+  beginTrial,
+  ensureNetworkCertificate,
+  networkChanges,
+  networkChoice,
+  networkContext,
+} = require('./network-settings');
 
 // Explicit YAML paths allowed in the saved operator settings dialog.
 const EDITABLE = new Set([
   'server.name',
+  // One choice for the address settings together (server/network-settings.js).
+  'server.network',
   'access.discord_server',
   'access.source_members',
   'access.accounts',
@@ -72,13 +83,13 @@ const messages = {
   CONFIG_EXISTS: 'A configuration file already exists there; it was left as it is',
 };
 class ConfigEditError extends Error {
-  constructor(code) {
-    super(messages[code]);
+  constructor(code, message = messages[code]) {
+    super(message);
     this.name = 'ConfigEditError';
     this.code = code;
   }
 }
-const failure = code => new ConfigEditError(code);
+const failure = (code, message) => new ConfigEditError(code, message);
 const revision = bytes => createHash('sha256').update(bytes).digest('hex');
 const metadata = stat =>
   [
@@ -96,6 +107,7 @@ const metadata = stat =>
 function editableSettings(config) {
   const values = {
     'server.name': config.serverName || '',
+    'server.network': networkChoice(config),
     'access.discord_server': !!config.accessPolicy.discordServer,
     'access.source_members': config.accessPolicy.sourceMembers.slice(),
     'access.accounts': !!config.accessPolicy.accounts,
@@ -347,8 +359,8 @@ function proposed(original, requested, file) {
   });
   for (const [key, value] of Object.entries(changes)) {
     const parts = key.split('.');
-    // Every library is the setting left out.
-    if (key === 'downloads.libraries' && value === null) {
+    // Every library is the setting left out, as is a network setting that was not there before.
+    if (value === null) {
       doc.deleteIn(parts);
       continue;
     }
@@ -359,12 +371,14 @@ function proposed(original, requested, file) {
       [
         'secrets.server_password',
         'server.name',
+        ...NETWORK_KEYS.map(name => 'server.' + name),
         'downloads.directory',
         'guests.issuers',
         'events.schedulers',
         'rooms.creators',
       ].includes(key) &&
-      YAML.isScalar(node)
+      YAML.isScalar(node) &&
+      typeof node.value === 'string'
     )
       node.type = 'QUOTE_SINGLE';
     if (key === 'discord.guild_defaults' && YAML.isMap(node)) {
@@ -394,7 +408,7 @@ function proposed(original, requested, file) {
             if (YAML.isScalar(item) && typeof item.value === 'string') item.type = 'QUOTE_SINGLE';
       }
     }
-    if (key === 'access.source_members' && YAML.isSeq(node)) {
+    if (['access.source_members', 'server.trusted_proxies'].includes(key) && YAML.isSeq(node)) {
       node.flow = true;
       for (const item of node.items)
         if (YAML.isScalar(item) && typeof item.value === 'string') item.type = 'QUOTE_SINGLE';
@@ -420,6 +434,46 @@ function proposed(original, requested, file) {
   }
   const bytes = Buffer.from(serializeYaml(doc, source), 'utf8');
   validate(bytes, file);
+  return bytes;
+}
+
+/**
+ * The file with a network choice applied: its certificate made and its port checked before anything is
+ * written, and what to return to recorded for the restart (server/network-settings.js).
+ */
+async function proposedNetwork(original, requested, file, context, onTrial) {
+  const { 'server.network': choice, ...rest } = requested;
+  const current = validate(original, file);
+  current.configFile = file;
+  let next;
+  try {
+    next = networkChanges(current, choice, context);
+    const { host = current.host, port } = next.changes;
+    if (port !== undefined && port !== context.runningPort) await assertPortFree(host, port);
+    if (Object.keys(next.changes).length) Object.assign(next.changes, ensureNetworkCertificate(current, next));
+  } catch (error) {
+    throw error.expose ? failure('CONFIG_NETWORK', error.message) : error;
+  }
+  const changes = Object.fromEntries(Object.entries(next.changes).map(([key, value]) => ['server.' + key, value]));
+  if (!Object.keys(changes).length && !Object.keys(rest).length) return original;
+  let bytes;
+  try {
+    bytes = proposed(original, { ...rest, ...changes }, file);
+  } catch (error) {
+    // The rest of the request on its own tells which part was refused.
+    if (Object.keys(rest).length) proposed(original, rest, file);
+    throw failure('CONFIG_NETWORK', 'Those network settings aren’t valid. Check the addresses');
+  }
+  if (Object.keys(changes).length) {
+    const doc = YAML.parseDocument(original.toString('utf8').replace(/^\uFEFF/, ''), { version: '1.2' });
+    const previous = Object.fromEntries(
+      NETWORK_KEYS.map(key => {
+        const value = doc.getIn(['server', key]);
+        return [key, value === undefined ? null : YAML.isNode(value) ? value.toJSON() : value];
+      }),
+    );
+    onTrial(beginTrial(current, previous, networkChoice(validate(bytes, file))));
+  }
   return bytes;
 }
 
@@ -738,11 +792,13 @@ function createConfigEditor(selectedPath = configPath(), { logger } = {}) {
           revision: original.revision,
           settings: editableSettings(config),
           access: accessContext(config, options),
+          ...(options?.network ? { network: networkContext(config, options.network) } : {}),
           ...(options?.runningConfig ? { restartPending: !sameRuntime(options.runningConfig, config) } : {}),
         };
       });
     },
-    save(request, { beforeReplace } = {}) {
+    /** `network` says where the page is open (server/network-settings.js), for a change to `server.network`. */
+    save(request, { beforeReplace, network } = {}) {
       const authorize = () => {
         if (beforeReplace && beforeReplace() !== true) throw failure('CONFIG_AUTHORIZATION');
       };
@@ -768,13 +824,30 @@ function createConfigEditor(selectedPath = configPath(), { logger } = {}) {
       } catch (error) {
         return Promise.reject(error instanceof ConfigEditError ? error : failure('CONFIG_INVALID'));
       }
-      return commit(expected, authorize, bytes => {
+      let cancelTrial;
+      return commit(expected, authorize, async bytes => {
         try {
-          return proposed(bytes, patch, file);
-        } catch {
-          throw failure('CONFIG_INVALID');
+          if (!Object.hasOwn(patch, 'server.network')) return proposed(bytes, patch, file);
+          if (!network) throw failure('CONFIG_FORBIDDEN');
+          return await proposedNetwork(bytes, patch, file, network, cancel => (cancelTrial = cancel));
+        } catch (error) {
+          throw error.code === 'CONFIG_NETWORK' ? error : failure('CONFIG_INVALID');
         }
+      }).catch(error => {
+        cancelTrial?.();
+        throw error;
       });
+    },
+    /** Puts back the network settings a trial replaced; everything saved since stays. */
+    restoreNetwork(previous) {
+      const changes = Object.fromEntries(NETWORK_KEYS.map(key => ['server.' + key, previous[key] ?? null]));
+      return sanitized(() => snapshot(file)).then(({ revision: expected }) =>
+        commit(
+          expected,
+          () => {},
+          bytes => proposed(bytes, changes, file),
+        ),
+      );
     },
     /** The saved `sources:` entries, normalized, with the file revision. Secrets included: server use only. */
     readSources() {
@@ -814,7 +887,7 @@ function createConfigEditor(selectedPath = configPath(), { logger } = {}) {
         authorize();
         const original = await snapshot(file);
         if (original.revision !== expected) throw failure('CONFIG_CONFLICT');
-        const bytes = build(original.bytes);
+        const bytes = await build(original.bytes);
         const nextRevision = revision(bytes);
         const directory = await fs.mkdtemp(path.join(path.dirname(file), '.uburoom-config-'));
         const backupPath = path.join(directory, 'original.yaml'),

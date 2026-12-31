@@ -341,7 +341,7 @@ test('unconfigured LAN sign-in gives an actionable error and new-dev-cert --lan 
   assert.equal(dStart.status, 302);
   assert.equal(dStart.headers.location, '/auth/error');
   const dErr = await lan.request('/api/account/auth-error');
-  assert.match(dErr.body.error, /server\.lan_url/);
+  assert.match(dErr.body.error, /Server settings → Network/);
   assert.ok(dErr.body.error.includes(config.publicUrl));
 
   const evil = makeClient(port, 'https://evil.example', 'evil.example');
@@ -352,7 +352,7 @@ test('unconfigured LAN sign-in gives an actionable error and new-dev-cert --lan 
   ]) {
     const lanRes = await lan.request(route, payload);
     assert.equal(lanRes.status, 403);
-    assert.match(lanRes.body.error, /server\.lan_url/);
+    assert.match(lanRes.body.error, /Server settings → Network/);
     assert.equal((await evil.request(route, payload)).status, evilStatus);
   }
 

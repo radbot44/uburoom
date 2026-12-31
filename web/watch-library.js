@@ -2367,9 +2367,14 @@ function mount(
     else if (!playable(item)) screen.parent = item.id;
     pushVisit();
     renderResults();
-    scroll.position();
+    scroll.position('instant', actionsBelow());
     void getDetails(item, screen);
     if (!playable(item)) await loadPage();
+  }
+  /** Whether a title just opened has its Play and queue buttons below the window. */
+  function actionsBelow() {
+    const row = host.querySelector('.library-detail-actions');
+    return !!row?.offsetHeight && row.getBoundingClientRect().bottom > innerHeight;
   }
   // Going back to a show or season already on the way here restores it as it was left.
   function openParent(target) {

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+const tls = require('node:tls');
 const http = require('node:http');
 const https = require('node:https');
 const { spawn, execFileSync } = require('node:child_process');
@@ -19,6 +20,7 @@ const { readBuildIdentity } = require('../server/build-identity');
 const { createCertificate } = require('../server/local-tls');
 const { createApp } = require('../server/app');
 const { runningSettings } = require('../server/operator-settings');
+const { networkChoice } = require('../server/network-settings');
 const { silentLogger } = require('../server/logger');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -274,8 +276,15 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
     assert.equal(playingConflict.body.activeViewers, 0);
     assert.equal(restartCalls, 0);
 
+    // Alone in a playing room, the operator is not asked: the next request gets past the first check
+    // until somebody else joins.
+    room.viewers.set('v-op', { userId: op.userId, actor: { userId: op.userId, name: 'Operator' } });
+    room.viewers.set('v-1', { userId: guestUser.userId, actor: { userId: guestUser.userId, name: 'Viewer' } });
+    const shared = await browser.post('/api/operator/restart', {}, { 'x-csrf-token': csrf });
+    assert.equal(shared.status, 409);
+    room.viewers.delete('v-1');
+
     // A newly active viewer must win if they join while the restart audit is being flushed.
-    room.state.paused = true;
     const { audit, flush } = app.registry;
     let requested = false;
     let reachedAuditFlush;
@@ -310,7 +319,7 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
     assert.equal(overlapping.status, 409, 'an unaccepted restart must not report success to another request');
     assert.equal(lateViewer.status, 409);
     assert.equal(lateViewer.body.code, 'ACTIVE_ROOMS');
-    assert.equal(lateViewer.body.activeViewers, 1);
+    assert.equal(lateViewer.body.activeViewers, 2);
     assert.equal(restartCalls, 0);
 
     const health = await browser.request('/health');
@@ -814,6 +823,15 @@ test('startServer() supports unsupervised in-process restart with config validat
   const afterEditSaved = (await browser.request('/api/operator/settings/saved')).body;
   assert.equal(afterEditSaved.restartPending, true);
 
+  // A spare connection, as browsers open ahead of time, must not hold up the restart.
+  const spare = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+  spare.on('error', () => {});
+  t.after(() => spare.destroy());
+  await new Promise(resolve => spare.once('secureConnect', resolve));
+  // A network change on trial (server/network-settings.js): an operator reaching the server keeps it.
+  const trialFile = path.join(dir, 'data', 'network-trial.json');
+  fs.writeFileSync(trialFile, JSON.stringify({ previous: {}, expected: networkChoice(loadConfig(configFile, [])) }));
+
   const beforeHealth = (await browser.request('/health')).body;
   const restartRes = await browser.post('/api/operator/restart', {}, { 'x-csrf-token': me.csrf });
   assert.equal(restartRes.status, 202);
@@ -832,6 +850,7 @@ test('startServer() supports unsupervised in-process restart with config validat
   }
   const afterHealth = (await browser.request('/health')).body;
   assert.ok(afterHealth.bootId && afterHealth.bootId !== beforeHealth.bootId, 'in-process restart creates new bootId');
+  assert.equal(fs.existsSync(trialFile), true, 'nobody has signed in yet');
 
   const afterBrowser = client(`https://localhost:${port}`);
   assert.equal(
@@ -845,6 +864,7 @@ test('startServer() supports unsupervised in-process restart with config validat
   );
   const afterRunning = (await afterBrowser.request('/api/operator/settings')).body;
   assert.equal(afterRunning.settings.rooms.limits.maxOpen, 9);
+  assert.equal(fs.existsSync(trialFile), false);
   const afterRestartSaved = (await afterBrowser.request('/api/operator/settings/saved')).body;
   assert.equal(afterRestartSaved.restartPending, false);
 });

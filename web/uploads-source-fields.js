@@ -15,8 +15,10 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     parent.append(element);
     return element;
   };
+  // Fields go to the form itself, then to its Advanced options.
+  let target = host;
   const field = label => {
-    const wrapper = node('label', host, '', fieldClass);
+    const wrapper = node('label', target, '', fieldClass);
     node('span', wrapper, label);
     return wrapper;
   };
@@ -41,34 +43,42 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
       .map(entry => entry.trim())
       .filter(Boolean);
   const checkbox = (label, checked) => {
-    const wrapper = node('label', host, '', 'form-checkbox');
+    const wrapper = node('label', target, '', 'form-checkbox');
     const control = Object.assign(node('input', wrapper), { type: 'checkbox', checked });
     node('span', wrapper, label);
     return control;
   };
-  const directory = input('Storage folder', 'text', settings.directory || '', {
-    placeholder: 'uploads in the data folder',
-  });
-  const total = input('Storage limit (GiB)', 'number', settings.max_total_gb ?? 20, {
+  const total = input('Storage limit (GB)', 'number', settings.max_total_gb ?? 20, {
     min: '0',
     max: '10000',
     step: 'any',
     required: true,
   });
-  const files = checkbox('Allow file uploads', settings.files?.enabled ?? true);
   const fileTier = select('Who can upload files', tiers, settings.files?.allow || 'admins');
-  const size = input('Max file size (MiB)', 'number', settings.files?.max_file_mb ?? 4096, {
+  const webEnabled = checkbox('Also allow links to videos on other websites', settings.web_links?.enabled ?? false);
+
+  const setup = fieldClass === 'setup-field';
+  const advanced = node('details', host, '', setup ? 'setup-manual' : 'server-source-advanced');
+  node('summary', advanced, 'Advanced options');
+  target = node('div', advanced, '', setup ? '' : 'server-source-advanced-body');
+  // An invalid field cannot take focus while its section is closed.
+  advanced.addEventListener('invalid', () => (advanced.open = true), true);
+  const directory = input('Storage folder', 'text', settings.directory || '', {
+    placeholder: 'uploads in the data folder',
+  });
+  const files = checkbox('Allow file uploads', settings.files?.enabled ?? true);
+  const size = input('Largest file (MB)', 'number', settings.files?.max_file_mb ?? 4096, {
     min: '1',
     max: '65536',
     required: true,
   });
-  const library = checkbox('Offer saved videos', settings.library?.enabled ?? true);
-  const room = checkbox('Allow room-only uploads', settings.room?.enabled ?? true);
-  const expiry = input('Room upload expiry (hours)', 'number', settings.room?.expire_hours ?? 24, {
+  const room = checkbox('Allow uploads for one room only', settings.room?.enabled ?? true);
+  const expiry = input('Delete room uploads after (hours)', 'number', settings.room?.expire_hours ?? 24, {
     min: '1',
     max: '720',
     required: true,
   });
+  const library = checkbox('Allow saving uploads to the library', settings.library?.enabled ?? true);
   const saveTier = select('Who can save videos', tiers, settings.library?.allow || 'admins');
   const deletion = select(
     'Who can delete saved videos',
@@ -78,22 +88,26 @@ export function mountUploadsSourceFields(host, settings = {}, fieldClass = 'serv
     ],
     settings.library?.delete_policy || 'uploader_or_admin',
   );
-  const webEnabled = checkbox('Allow public web video links', settings.web_links?.enabled ?? false);
-  const webTier = select('Who can fetch web links', tiers, settings.web_links?.allow || 'admins');
-  const webSize = input('Max web item size (MiB)', 'number', settings.web_links?.max_item_mb ?? 1024, {
+  const webTier = select('Who can add website links', tiers, settings.web_links?.allow || 'admins');
+  const webSize = input('Largest website video (MB)', 'number', settings.web_links?.max_item_mb ?? 1024, {
     min: '1',
     max: '65536',
     required: true,
   });
-  const webDuration = input('Max web duration (minutes)', 'number', settings.web_links?.max_duration_minutes ?? 60, {
-    min: '1',
-    max: '1440',
-    required: true,
-  });
-  const webAllowedUrls = textarea('Allowed URLs or domains', settings.web_links?.allowed_urls, {
+  const webDuration = input(
+    'Longest website video (minutes)',
+    'number',
+    settings.web_links?.max_duration_minutes ?? 60,
+    {
+      min: '1',
+      max: '1440',
+      required: true,
+    },
+  );
+  const webAllowedUrls = textarea('Allowed websites', settings.web_links?.allowed_urls, {
     placeholder: 'Any public site when blank (e.g. vimeo.com, clips.twitch.tv)',
   });
-  const webBlockedUrls = textarea('Blocked URLs or domains', settings.web_links?.blocked_urls, {
+  const webBlockedUrls = textarea('Blocked websites', settings.web_links?.blocked_urls, {
     placeholder: 'None (e.g. tiktok.com, example.com/ads/)',
   });
   return () => ({

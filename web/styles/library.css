@@ -1798,26 +1798,24 @@
     .episode-detail {
       grid-template-columns: 1fr;
     }
+    /* A narrow poster beside the title keeps the actions on the first screen. */
     .movie-detail {
-      grid-template-columns: 1fr;
-    }
-    .movie-detail .library-detail-art {
-      width: var(--library-poster-width, 160px);
+      grid-template-columns: 104px minmax(0, 1fr);
     }
     .library-detail-copy h3 {
       font-size: var(--font-size-20);
     }
-    .library-detail-copy:has(> .library-series-heading) {
+    .library-detail-copy:has(> .library-title-heading) {
       display: contents;
     }
-    .library-series-heading {
+    .library-title-heading {
       min-width: 0;
     }
-    .library-series-heading ~ :is(.library-detail-actions, .library-detail-body) {
+    .library-title-heading ~ * {
       grid-column: 1 / -1;
       margin-top: 0;
     }
-    .library-series-heading ~ .library-detail-body:empty {
+    .library-title-heading ~ .library-detail-body:empty {
       display: none;
     }
     .library-detail-actions > button {

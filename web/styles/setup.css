@@ -261,7 +261,9 @@
   .setup-field:first-child {
     margin-top: 0;
   }
-  #uploads-fields {
+  #uploads-fields,
+  #edit-youtube,
+  #yt-fields {
     margin-top: var(--space-14);
   }
   .setup-field .setup-text-input,

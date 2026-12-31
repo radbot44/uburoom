@@ -11,6 +11,8 @@ const { createApp } = require('./app');
 const { startBot } = require('./discord');
 const { Logger } = require('./logger');
 const { configPath, loadConfig } = require('./config');
+const { createConfigEditor } = require('./config-editor');
+const { createNetworkTrial } = require('./network-settings');
 const { startSetup, setupOptions, needsSetup } = require('./setup');
 const { publishOperator } = require('./setup/provision');
 const { pendingUpdate, clearPending, updateBuild } = require('./update-state');
@@ -88,12 +90,22 @@ async function startServer(
       }
     : undefined;
   let requestRestart;
+  const networkTrial = configFile
+    ? createNetworkTrial(config, {
+        restore: previous => createConfigEditor(configFile, { logger }).restoreNetwork(previous),
+        restart: () => requestRestart?.(),
+        logger,
+        delay: appOptions.networkTrialMs,
+      })
+    : undefined;
   publishOperator(config);
   const app = createApp(config, {
     ...appOptions,
     logger,
     tls,
     setupHandoff,
+    networkTrial,
+    published: args.includes('--setup-published'),
     validateRestart: appOptions.validateRestart || validateRestart,
     onRestart: appOptions.onRestart || (() => requestRestart?.()),
     canRestart: appOptions.canRestart ?? (Boolean(process.send) || inProcessRestart),
@@ -122,10 +134,17 @@ async function startServer(
     } catch (cleanupError) {
       logger.error('Server', 'Cleanup failed after listen error: ' + cleanupError.message);
     }
+    // A new address or port this computer cannot listen on must not leave uburoom down.
+    if (error.syscall === 'listen' && (await networkTrial?.revert(`Could not start there (${error.code}).`)))
+      return startServer(loadConfig(configFile, args), {
+        ...{ logger, botStarter, signals, appOptions, configFile, args, onRestarted },
+        retryListen: true,
+      });
     throw error;
   }
   logger.info('Server', `uburoom ${readBuildIdentity().buildLabel} listening`);
   logger.info('Server', `Server address: ${config.publicUrl}`);
+  networkTrial?.start();
   if (typeof process.send === 'function') {
     try {
       process.send({
@@ -166,6 +185,7 @@ async function startServer(
       if (onIpcMessage) process.off('message', onIpcMessage);
     }
     clearTimeout(retry);
+    networkTrial?.stop();
     // Hard-exit beyond Watch.close()'s 35s mediaDrainMs so a stuck dependency cannot wedge shutdown forever.
     const forceExit = setTimeout(() => {
       process.exit(1);

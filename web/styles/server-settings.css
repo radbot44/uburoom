@@ -128,6 +128,30 @@
   .server-settings-dialog .server-settings-footer {
     flex-wrap: wrap;
   }
+  /* Alternatives share one cell, as tall as the largest: switching moves nothing. */
+  .server-network-places {
+    display: grid;
+    margin-block: var(--space-10);
+  }
+  .server-network-place {
+    grid-area: 1 / 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* Four route names do not fit in one row on a phone. */
+  @media (max-width: 560px) {
+    .server-network-routes.button-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      height: auto;
+    }
+  }
+  .server-network-hidden {
+    visibility: hidden;
+  }
+  .server-network-route-hint {
+    min-height: 4.5em;
+  }
   .server-settings-footer[hidden],
   .server-settings-dialog .server-settings-grid[hidden] {
     display: none;

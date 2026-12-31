@@ -9,8 +9,6 @@
  * the account's password hash) stay here and in the written file; `view()` and every step's answer
  * leave them out.
  */
-const os = require('node:os');
-const net = require('node:net');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { validateSources, sourceType } = require('../sources');
@@ -18,30 +16,17 @@ const flowsCore = require('../source-flows');
 const { normalizeUsername, hashPassword, PROVIDER: LOCAL } = require('../identity/accounts');
 const discord = require('./discord');
 const { probeTailscale, enableTailscaleFunnel } = require('./tailscale');
+const {
+  LOOPBACK,
+  LOOPBACK_PROXIES,
+  PUBLISHED_PROXIES,
+  networkOptions,
+  resolveNetwork,
+} = require('../network-settings');
 
 const OWNER = 'setup';
 const DEFAULT_PORT = 5756;
 const fail = (message, status = 400) => Object.assign(new Error(message), { status, expose: true });
-const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
-
-/** Whether an IPv4 address is in a private (home network) range. */
-const privateV4 = address =>
-  /^10\./.test(address) || /^192\.168\./.test(address) || /^172\.(1[6-9]|2\d|3[01])\./.test(address);
-
-/**
- * This machine's address on the home network: the address the owner's browser used to reach setup,
- * when that is one (a container or NAS), otherwise this machine's private IPv4 address.
- * @param {string|undefined} requestHost - the hostname the setup page was opened at
- */
-function homeAddress(requestHost, interfaces = os.networkInterfaces()) {
-  const literal = requestHost?.replace(/^\[|\]$/g, '');
-  if (literal && net.isIP(literal) && !LOOPBACK.has(literal) && literal !== '0.0.0.0') return literal;
-  const found = Object.values(interfaces)
-    .flat()
-    .filter(entry => entry && entry.family === 'IPv4' && !entry.internal)
-    .map(entry => entry.address);
-  return found.find(privateV4) || found[0];
-}
 
 /**
  * @param {{configFile: string, setupHost: string, setupPort: () => number, published: boolean, plexTv: any, plexFetch?: typeof fetch,
@@ -259,7 +244,7 @@ function createWizard({
     return { ...chosen, sourceMembers: chosen.sourceMembers.filter(id => ids.has(id)) };
   };
   /** Where uburoom will be opened, as chosen in step 5 (or the default until then). */
-  const publicUrl = () => draft.network?.publicUrl || networkOptions(setupPort()).computer;
+  const publicUrl = () => draft.network?.publicUrl || optionsAt(setupPort()).computer;
   const accessView = () => {
     const { password: _password, ...chosen } = rules();
     return {
@@ -330,51 +315,7 @@ function createWizard({
 
   // ----- Step 5: where people watch -----
 
-  function networkOptions(port) {
-    const browser = new URL(origin());
-    const browserHost = browser.hostname.replace(/^\[|\]$/g, '');
-    const loopback = LOOPBACK.has(browserHost);
-    const home = published ? (loopback ? undefined : browserHost) : homeAddress(browserHost);
-    const computer = wide || loopback ? browserHost : 'localhost';
-    const visiblePort = published ? browser.port : String(port);
-    const where = (/** @type {string} */ address) =>
-      new URL(
-        'https://' + (net.isIPv6(address) ? '[' + address + ']' : address) + (visiblePort ? ':' + visiblePort : ''),
-      ).origin;
-    return {
-      computer: where(computer),
-      home: home ? where(home) : undefined,
-      computerAddress: computer,
-      homeAddress: home,
-    };
-  }
-  const localHostname = () => {
-    const raw = String(os.hostname() || '')
-      .trim()
-      .toLowerCase();
-    if (!raw || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(raw)) return [];
-    return raw.includes('.') ? [raw] : [raw, raw + '.local'];
-  };
-  const parseHttpsOrigin = raw => {
-    const text = typeof raw === 'string' ? raw.trim() : '';
-    let parsed;
-    try {
-      parsed = new URL(text);
-    } catch {
-      throw fail('Enter an HTTPS address like https://watch.example.com (no path)');
-    }
-    if (
-      parsed.protocol !== 'https:' ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash ||
-      parsed.pathname !== '/'
-    ) {
-      throw fail('Enter an HTTPS address like https://watch.example.com (no path)');
-    }
-    return parsed.origin;
-  };
+  const optionsAt = port => networkOptions({ origin: origin(), port, published, wide });
   const parsePort = raw => {
     const port = typeof raw === 'string' && /^\d{1,5}$/.test(raw.trim()) ? Number(raw) : raw;
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail('Use a port from 1 to 65535');
@@ -384,8 +325,8 @@ function createWizard({
   const network = {
     view() {
       const port = draft.network?.port ?? setupPort();
-      const options = networkOptions(port);
-      const defaultProxies = published ? ['172.30.0.0/24'] : ['127.0.0.1', '::1'];
+      const options = optionsAt(port);
+      const defaultProxies = published ? PUBLISHED_PROXIES : LOOPBACK_PROXIES;
       return {
         where: draft.network?.where || (options.home ? 'home' : 'computer'),
         port,
@@ -406,83 +347,17 @@ function createWizard({
       return enableTailscaleFunnel(port, tailscaleRunner ? { runner: tailscaleRunner } : undefined);
     },
     set(data) {
-      if (!['computer', 'home', 'internet'].includes(data.where)) throw fail('Choose where people watch');
       const port = parsePort(data.port);
-      const options = networkOptions(port);
-      if (data.where === 'home' && !options.home)
-        throw fail(
-          published
-            ? 'Open setup using the Docker host’s LAN address and published port, then choose My home network'
-            : 'uburoom couldn’t find this computer’s address on the network; choose This computer',
-        );
-      if (data.where === 'internet') {
-        const publicUrl = parseHttpsOrigin(data.publicUrl);
-        const route = data.route || 'tailscale';
-        if (!['cloudflare', 'tailscale', 'caddy', 'https'].includes(route)) throw fail('Choose how people connect');
-        if (route === 'https') {
-          const allowLan = data.allowLan !== false;
-          const pubHost = new URL(publicUrl).hostname.replace(/^\[|\]$/g, '');
-          const lanNames = allowLan && !published ? [options.homeAddress, ...localHostname()].filter(Boolean) : [];
-          draft.networkRoutes.https = { publicUrl, allowLan };
-          draft.network = {
-            where: 'internet',
-            route,
-            port,
-            listen: 'https',
-            host: wide ? setupHost : '0.0.0.0',
-            publicUrl,
-            lanUrl: allowLan && !published ? 'auto' : '',
-            allowLan,
-            trustedProxies: [],
-            trustedProxyHeader: 'x-forwarded-for',
-            names: [...new Set(['localhost', pubHost, ...lanNames])],
-          };
-          return network.view();
-        }
-        // Bare-metal Tailscale Funnel/Serve always proxies from the local tailscaled daemon over loopback;
-        // ignore any hidden stale proxy draft carried over from another route.
-        const rawProxies =
-          route === 'tailscale' && !published
-            ? ['127.0.0.1', '::1']
-            : Array.isArray(data.trustedProxies)
-              ? data.trustedProxies
-              : String(data.trustedProxies ?? (published ? '172.30.0.0/24' : '127.0.0.1, ::1'))
-                  .split(',')
-                  .map(s => s.trim())
-                  .filter(Boolean);
-        if (!rawProxies.length) throw fail('Enter at least one trusted proxy address or CIDR');
-        draft.networkRoutes[route] = { publicUrl, trustedProxies: rawProxies };
-        draft.network = {
-          where: 'internet',
-          route,
-          port,
-          listen: 'http-proxy',
-          host: wide ? setupHost : '127.0.0.1',
-          publicUrl,
-          lanUrl: '',
-          allowLan: false,
-          trustedProxies: rawProxies,
-          trustedProxyHeader: route === 'cloudflare' ? 'cf-connecting-ip' : 'x-forwarded-for',
-          names: [],
-        };
-        return network.view();
-      }
-      const homeNames =
-        data.where === 'home'
-          ? ['localhost', options.homeAddress, ...(!published ? localHostname() : [])].filter(Boolean)
-          : ['localhost', options.computerAddress].filter(Boolean);
-      draft.network = {
-        where: data.where,
+      draft.network = resolveNetwork(data, {
         port,
-        listen: 'https',
-        // A container or NAS is reached through its published port either way.
-        host: wide ? setupHost : data.where === 'home' ? '0.0.0.0' : setupHost,
-        publicUrl: data.where === 'home' ? options.home : options.computer,
-        lanUrl: data.where === 'home' && !published ? 'auto' : '',
-        trustedProxies: [],
-        trustedProxyHeader: 'x-forwarded-for',
-        names: [...new Set(homeNames)],
-      };
+        options: optionsAt(port),
+        published,
+        bindHost: wide ? setupHost : undefined,
+        loopbackHost: setupHost,
+      });
+      const { route, publicUrl, allowLan, trustedProxies } = draft.network;
+      if (route)
+        draft.networkRoutes[route] = route === 'https' ? { publicUrl, allowLan } : { publicUrl, trustedProxies };
       return network.view();
     },
   };
@@ -528,4 +403,4 @@ function createWizard({
   };
 }
 
-module.exports = { createWizard, homeAddress, DEFAULT_PORT };
+module.exports = { createWizard, DEFAULT_PORT };

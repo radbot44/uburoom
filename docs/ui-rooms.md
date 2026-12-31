@@ -43,7 +43,7 @@ Owner-approved 2026-12-30. Most servers use one room at a time, so other rooms a
 - **Opening:** the room name in the Room panel, and "N more rooms" in the lobby. The name is plain text when there is nowhere else to go, and always for room guests.
 - **Contents:** open rooms, the default room first, each with what is playing and its viewers; the current one reads "You’re here". Then **Saved queues** with its counts and **Start a separate room**. A locked room can't be pressed.
 - **Refreshing** updates rows in place, so focus stays on the row someone is on.
-- **An empty room's stage** reads "Choose something to watch" with Browse media and Copy link, or Invite where the room has only an invite.
+- **An empty room's stage** says what this viewer can do. Someone who can choose or queue videos sees "Choose something to watch". Otherwise it reads "Nothing is playing yet" with "Suggest a video for this room." or, for watch-only viewers, "Hosts choose what plays here." The text follows permission changes. Beside Browse media is Copy link, or Invite where the room has only an invite.
 - Inside a Discord Activity without an explicit room query parameter, **Activity chooser** lets members pick when multiple live or showtime rooms match their guild.
 
 ## Start a separate room
@@ -111,7 +111,7 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 
 ### Readiness
 
-- **Human readiness check** — People with playback control can start a check from Tools. The stage asks “Ready to play?” and the roster shows an answer icon beside each name. Ready and Need a moment answer for the viewer.
+- **Ready check** — People with playback control can start a check from Tools. The stage asks “Ready to play?” and the roster shows an answer icon beside each name. Ready and Need a moment answer for the viewer.
   - People with playback control get a separate group with Play for everyone and Cancel. During a break, I’m back and Resume for everyone follow the same distinction. Answering the check never starts playback.
   - Tools and Activity can reopen the same check after Hide. Activity records when a video change ends the check. A check expires after 120 seconds or clears on Play. Decoder readiness, recovery and playback consent remain independent and take precedence.
 - The stage can tell someone who can choose how playback continues that a blocking viewer is preparing video or lining up playback. The live status shows a reason for a single blocker. After the wait times out, the readiness card shows known reasons beside the people still waiting. A viewer without a current reason uses the generic waiting text. Stage readiness cards take precedence over toasts.
@@ -119,13 +119,13 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 
 ## Activity hub and room tools
 
-- **Tools** (`tools` icon and chevron, highlighted in primary accent while open) sits beside Activity in the room bar. Hide the button when the viewer has no tools. Its popover menu lists Schedule in this room, Readiness check (`users-check`), Announce, Poll and Room sync (`graph`). Keep text labels beside the icons inside the menu at every width.
+- **Tools** (`tools` icon and chevron, highlighted in primary accent while open) sits beside Activity in the room bar. Hide the button when the viewer has no tools. Its popover menu lists Schedule in this room, Break or ready check (`users-check`), Announce, Poll and Room sync (`graph`). Keep text labels beside the icons inside the menu at every width.
 - **Activity hub.** Inside a room, Activity (`wood` icon with an attention badge) and Tools (`tools` icon) sit on the left of a single row with Leave on the right. Switch to icons when the panel is too narrow for the available buttons, keeping labels longer when Tools is hidden. The badge never changes the row width.
   - The Activity dialog shows active cards above the filters and history. The history uses the shared OverlayScrollbars theme. When someone scrolls away from the latest entries, the header counts new entries. Preserve the reading position and keyboard focus.
   - In fullscreen, Activity and Tools stay inside the drawer. The fullscreen menu button (`#drawer-open`) displays a badge dot for unread or unanswered live items.
-- **Stage card precedence:** At most one activity card shows on the stage. System readiness and recovery always come first. The stage normally shows Break, Poll, Readiness check, Announcement, or ordinary toasts in that order. Choosing a card in Activity opens that card for the viewer. Hiding it returns the stage to its normal order.
+- **Stage card precedence:** At most one activity card shows on the stage. System readiness and recovery always come first. The stage normally shows Break, Poll, Ready check, Announcement, or ordinary toasts in that order. Choosing a card in Activity opens that card for the viewer. Hiding it returns the stage to its normal order.
 - **Announcements:** Announce (`speakerphone` icon) opens a plain-text stage banner composer (`<= 140` chars, optional pin, 10 s per-actor rate limit, ignores "Hide notifications"), gated by the `announce` capability (host default). The banner's X hides it for that viewer, who can reopen an active announcement from Activity. Use the available stage width for the banner. If the message is too tall, scroll its contents while keeping the X visible.
-- **Breaks:** Merged into the Readiness check button (`playPause` capability). The dialog offers **Ask now** (default) or **Break first** (5/10/15/custom min + **Auto-resume** toggle, off by default). Auto-resume only fires after the timer ends, all present viewers are ready, a visible 3 s countdown completes, and host presence rules are satisfied.
+- **Breaks:** Merged with the ready check in one tool, **Break or ready check** (`playPause` capability), because a break ends with one. Once started, name each for what it is: Activity, notifications and Tools (End break, Cancel ready check). The dialog offers **Ask now** (default) or **Break first** (5/10/15/custom min + **Auto-resume** toggle, off by default). Auto-resume only fires after the timer ends, all present viewers are ready, a visible 3 s countdown completes, and host presence rules are satisfied.
 
 - **Polls** require `runPolls` (host default). Any admitted viewer or guest can vote once per account and change that vote until close.
   - **Choices.** Use text or media options. Quick-fill from suggestions or the queue, or choose "Poll these" on suggestions. Typing in the last blank row adds a text option in place and opens the next blank row up to the six-option limit.
@@ -137,7 +137,7 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 
 - **No auto-queue.** The queue holds only what people add.
 - **Outside a room** keep Queue visible with "The queue lives in a room", "Join the main room to see what’s next." (use the default room’s own name once renamed, or "Join or start a room…" without one), Browse media and no room buttons.
-- **Empty queue.** Inside a room, show "The queue is empty", "Add movies and episodes to play in order." and Browse media. Desktop viewers who can drop a file also see "Drop a video anywhere on the page." Dropping opens the review step.
+- **Empty queue.** Inside a room, show "The queue is empty", "Add movies and episodes to play in order." and Browse media. Viewers who can only suggest or watch see the same sentence as the empty stage instead. Desktop viewers who can drop a file also see "Drop a video anywhere on the page." Dropping opens the review step.
 - **First title.** In an empty live room the queue action reads **Add and play** with Auto-play on and **Add paused** with it off. A closed room uses **Add to lineup**. The live queue names any upcoming watch night affected by a skip or edit. People who can only suggest see Suggest on the title instead of Play now.
 - **Now playing in Media** marks the current title in the library. The primary button returns focus to the player and keeps the room’s position. Keep the progress bar and hide the redundant Resume action. Match the server and media ID together.
 - **Already queued** shows the upcoming positions beside the runtime. Each position opens Queue, loads any missing pages, focuses its own row and highlights it for two seconds. Positions follow reorders, including Shuffle and Undo. Add to queue becomes Add again for intentional repeats. Never reveal a hidden Mystery lineup.

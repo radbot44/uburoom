@@ -96,7 +96,7 @@ function mount({
   const urlSection = node('section', dialog, undefined, 'room-upload-url-section');
   urlSection.id = 'room-upload-url-section';
   const urlField = node('label', urlSection, undefined, 'room-upload-field');
-  node('span', urlField, 'Video or YouTube link');
+  const urlLabel = node('span', urlField, 'Video or YouTube link');
   const urlRow = node('div', urlField, undefined, 'room-upload-url-row');
   const urlInput = node('input', urlRow);
   urlInput.id = 'room-upload-url-input';
@@ -424,7 +424,18 @@ function mount({
     const webEnabled = Boolean(intakeSnapshot?.webLinks?.enabled);
     renderDestinations();
     renderLimits();
-    urlSection.hidden = mode === 'library' && !fixedTarget?.managed && !ytConfigured && !webEnabled;
+    // In a room its own state answers at once, so the field is right before the intake arrives.
+    const state = getState();
+    const youtube = mode === 'room' ? !!state?.canAddYouTube : ytConfigured;
+    const web = mode === 'room' ? !!state?.canFetchWebLinks : webEnabled;
+    const unknown = mode === 'library' && !intakeSnapshot && (!fixedTarget || fixedTarget.managed);
+    urlSection.hidden = !youtube && !web && !unknown && !hasUrlDraft();
+    const linkLabel = youtube === web ? 'Video or YouTube link' : youtube ? 'YouTube link' : 'Video link';
+    if (urlLabel.textContent !== linkLabel) {
+      urlLabel.textContent = linkLabel;
+      urlInput.placeholder =
+        youtube === web ? 'Paste a video or YouTube link…' : 'Paste a ' + (youtube ? 'YouTube' : 'video') + ' link…';
+    }
     urlInput.disabled = actionBusy;
     urlClearBtn.hidden = !hasUrlDraft() || actionBusy;
     renderUrlPanel();

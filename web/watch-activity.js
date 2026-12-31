@@ -150,14 +150,14 @@ export function formatJournalEntry(entry) {
     case 'suggestion.accepted':
       return `${actor} accepted suggestion: ${mediaTitle}`;
     case 'check.start':
-      return `${actor} started a readiness check`;
+      return `${actor} started a ready check`;
     case 'check.end':
-      if (data.reason === 'media-changed') return 'Readiness check ended when the video changed';
+      if (data.reason === 'media-changed') return 'Ready check ended when the video changed';
       return data.reason === 'cancelled'
-        ? `${actor} cancelled the readiness check`
+        ? `${actor} cancelled the ready check`
         : data.reason === 'expired'
-          ? 'Readiness check expired'
-          : 'Readiness check finished';
+          ? 'Ready check expired'
+          : 'Ready check finished';
     case 'break.start':
       return `${actor} started a ${data.minutes || ''}-minute break`;
     case 'break.extend':

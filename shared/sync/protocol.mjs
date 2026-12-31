@@ -18,7 +18,7 @@ export function createProtocolApi() {
   const checkIdentity = (a, { readinessIdPattern }) => {
     if (a.checkId === undefined) return {};
     if (typeof a.checkId !== 'string' || !readinessIdPattern.test(a.checkId)) {
-      throw new Error('Readiness check expired.');
+      throw new Error('Ready check expired.');
     }
     return { checkId: a.checkId };
   };

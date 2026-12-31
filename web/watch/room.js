@@ -12,6 +12,7 @@ import * as uburoomPlayback from '../playback-policy.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { $ } from './page.js';
 import { store } from './store.js';
+import { pickRole } from './room-role.js';
 import { busyElsewhere } from '../../shared/landing.mjs';
 
 /* The room as shown: applying each new view of the room, the stage and panels that follow it, viewers who are buffering, invites and room notices. */
@@ -52,18 +53,23 @@ export function mount(host, deps) {
     if (!state || state.mediaId || state.viewers > 1 || state.id !== store.identity.me?.defaultRoomId) return undefined;
     return busyElsewhere(store.lobby.knownRooms);
   }
-  // An idle room says what to do next; one whose queue stops at a watch night says which night that is.
+  // An idle room says what this person can do next; one whose queue stops at a watch night says which night that is.
   function idleText(state) {
-    const busy = elsewhere(state);
+    const busy = elsewhere(state),
+      role = pickRole(state);
+    const hint =
+      role === 'suggest'
+        ? 'Suggest a video for this room.'
+        : role === 'watch'
+          ? 'Hosts choose what plays here.'
+          : state.serverLink
+            ? 'Copy the link to invite people.'
+            : state.invite
+              ? 'Send the invite to bring people in.'
+              : '';
     return {
-      title: 'Choose something to watch',
-      hint: busy
-        ? `${busy.viewers} ${busy.viewers === 1 ? 'person' : 'people'} in ${busy.name}`
-        : state.serverLink
-          ? 'Copy the link to invite people.'
-          : state.invite
-            ? 'Send the invite to bring people in.'
-            : '',
+      title: role === 'choose' ? 'Choose something to watch' : 'Nothing is playing yet',
+      hint: busy ? `${busy.viewers} ${busy.viewers === 1 ? 'person' : 'people'} in ${busy.name}` : hint,
     };
   }
   /** Keeps the way to a busier room current as the room list changes. */
@@ -92,6 +98,12 @@ export function mount(host, deps) {
       button.disabled = false;
     }
   });
+  // Browsing is the main action only where it can lead to a video for the room.
+  function renderBrowseWeight(nightStart = false) {
+    const quiet = nightStart || pickRole(store.room.state) === 'watch';
+    $('empty-browse').classList.toggle('primary', !quiet);
+    $('empty-browse').classList.toggle('quiet', quiet);
+  }
   function renderNightStage() {
     const state = store.room.state,
       stage = $('empty-stage'),
@@ -108,8 +120,7 @@ export function mount(host, deps) {
         uburoomIcons.icon(document, label === 'Browse media' ? 'media' : 'playlist-add'),
         document.createTextNode(label),
       );
-    browse.classList.toggle('primary', !night?.start);
-    browse.classList.toggle('quiet', !!night?.start);
+    renderBrowseWeight(!!night?.start);
     if (!night && (!state || state.mediaId || store.connection.reconnecting)) return;
     const text = night || idleText(state);
     for (const [id, value] of [
@@ -1203,6 +1214,7 @@ export function mount(host, deps) {
     if (!next.peerRoom?.media) $('empty-hint').textContent = idleText(next).hint;
     else if (mediaChanged) $('empty-hint').textContent = '';
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
+    if (!$('empty-stage').classList.contains('night-stage')) renderBrowseWeight();
     if ($('empty-share')) {
       $('empty-share').hidden = !isIdle || !(next.invite || next.serverLink);
       const shareLabel = next.serverLink ? 'Copy link' : 'Invite';

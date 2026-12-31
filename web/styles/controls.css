@@ -320,6 +320,12 @@
     background: var(--hover);
     color: var(--text);
   }
+  /* A tap on a disabled control reaches its container, which shows the reason (web/watch/room-role.js). */
+  @media (pointer: coarse) {
+    [data-reason]:disabled {
+      pointer-events: none;
+    }
+  }
   .button-group {
     display: flex;
     gap: var(--space-4);

@@ -21,7 +21,7 @@ The December 2, 2026 follow-up pairs libraries and entry rules in **Who can watc
 
 ## Server settings
 
-Server settings opens from the header (`adjustments-horizontal` beside Account) for operators in a normal browser. Admin mode is a separate switch in Account. While active, `shield-check` replaces the account button’s `user` icon. Use wrapping tabs for the seven sections on phones. Use a left rail on desktop and in short landscape windows at least 561 px wide and at most 500 px tall.
+Server settings opens from the header (`adjustments-horizontal` beside Account) for operators in a normal browser. Admin mode is a separate switch in Account. While active, `shield-check` replaces the account button’s `user` icon. Use wrapping tabs for the eight sections on phones. Use a left rail on desktop and in short landscape windows at least 561 px wide and at most 500 px tall.
 
 Keep the footer compact so there’s room to edit unsaved changes. It names sections with unsaved changes and offers **Discard**, **Save** and, when available, **Save & restart**. Discard restores saved values in place. After saving, show “Restart to apply saved changes” and **Restart uburoom** when available. Hide the idle footer.
 
@@ -31,6 +31,14 @@ Narrow conversion controls stack their options. The server and room permission t
 - **Access & Discord** shows [entry rules](media-sources.md#admission), a write-only server password of at least eight characters, the Discord exclusion list with the same large-server warning as setup, and independent host directory search. Require a way in and warn if the operator’s sign-in loses coverage. Discord text and voice destinations have separate searchable lists, bulk selection of usable filtered channels and inline defaults.
 - **Sources** shows yt-dlp outside the editor. Dragged rows track the pointer. Adding Plex or Jellyfin offers to allow that server’s members to sign in.
 - **Accounts** links back to Access when local accounts are off in saved or running settings.
+
+### Network
+
+- **Where people watch** offers My home network, The internet and This computer only, the same choices as setup. The internet adds the route (Tailscale, Cloudflare Tunnel, Caddy / proxy or Direct HTTPS) and the public address. The choices share one area, so switching moves nothing. In a container the port is read-only.
+- The panel saves one choice that uburoom expands into the `server.*` address settings. It keeps hand-written details the panel does not show while the place and route stay the same. It makes a certificate for a direct address when needed and never replaces one it did not make. A port in use is refused before saving.
+- **A change is on trial after the restart.** Unless a server operator signs in at the new address within 15 minutes, uburoom restores the previous address and restarts. It also goes back at once if it cannot listen there. See [network settings](../server/network-settings.js).
+- While restarting, show the new address as a link and move the page there once it answers. Say so first when browsers will warn about its certificate.
+- Restarting asks for confirmation only when it would interrupt someone other than the operator.
 
 ### System & backup
 
@@ -45,7 +53,7 @@ The owner accepted the Sources panel on 2026-11-21 and updated it on 2026-11-28 
 
 - **Server settings → Sources:** a section between Downloads and Accounts. Changes save immediately to `config.yaml` and surface through the dialog footer's single restart control. The panel can load independently of the saved settings form.
 - **List** shows each source in config order with its mark, name or ID, library count or folder path and a compact Pending pill if different from the running config. Let long source names and paths wrap. Reserve a warning action for failed checks. Checks leave Edit, Remove and later rows in place. Name removed sources below until restart. Use `grip-vertical` handles to reorder multiple entries. Offer **Add Plex**, **Add Jellyfin**, **Add a folder**, **Enable YouTube** and **Enable Uploads & web links**.
-- **Uploads** uses the Upload icon. Include name, storage folder, capacity, file and web intake, temporary room uploads, saved library and deletion policy. Use the standard source Save and restart flow.
+- **YouTube and Uploads** open with one plain sentence and only the usual choices: name and storage limit, plus who can upload and web links for Uploads. Everything else is under **Advanced options**, which opens by itself when a field inside needs attention. Setup shows the same fields. Uploads uses the Upload icon. Use the standard source Save and restart flow.
 
 ### Editing and removal
 
@@ -89,7 +97,7 @@ See [browser downloads](ui-player.md#browser-downloads) for saving and playing c
 ### One-time password links
 
 - After **Add account** or **New link**, show the link once in a bordered box below the form. Use `Send this link to Name. It works once, until <time>. It won’t be shown again.` Include a selected read-only field and Copy link. Closing the dialog forgets the link.
-- For a one-time link pointing to loopback, tell the operator to use it on this computer. To invite someone on another device, configure `server.host` and `server.public_url` in `config.yaml`, restart uburoom and choose **New link** in Accounts. On phones the Copy link button sits below the link.
+- For a one-time link pointing to loopback, tell the operator to use it on this computer. To invite someone on another device, change the address under **Network**, restart uburoom and choose **New link** in Accounts. On phones the Copy link button sits below the link.
 - With Accounts open, completing setup withdraws the link without clearing the next username draft.
 - The **set-password page** (`/account/password`) uses the handoff card. Show “Set your password” (“Choose a new password” for recovery), “For Name (username).”, New password, Confirm password, “At least 10 characters.” and Set password. Open uburoom signed in. A used or expired link shows only its message and Back to uburoom.
 - Following a corrected password link in the same tab starts a fresh check. The form clears the previous account and passwords and ignores late responses from the old link.

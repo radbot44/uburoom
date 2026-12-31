@@ -4,6 +4,7 @@ import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomIcons from './icons.js';
 import * as uburoomServerAccounts from './server-settings-accounts.js';
 import * as uburoomServerSources from './server-settings-sources.js';
+import { mountNetworkSettings, networkAddress } from './server-settings-network.js';
 import { mountSharingPreview } from './sharing-preview.js';
 import { CAPABILITIES, VIEWER_BLOCKED } from '../shared/sync/policy.mjs';
 
@@ -119,6 +120,7 @@ function mount({ request, trigger, getCsrf }) {
     draft,
     revision,
     accessMeta,
+    networkMeta,
     serverPasswordDraft = '',
     sourcesDirty = false,
     restartPending = false,
@@ -218,6 +220,7 @@ function mount({ request, trigger, getCsrf }) {
     const modifiedSections = new Set(
       Object.keys(changes()).map(key => {
         const [group] = key.split('.');
+        if (key === 'server.network') return 'network';
         if (group === 'server') return 'backup';
         if (['rooms', 'uploads'].includes(group)) return 'rooms';
         return group === 'downloads' || group === 'transcoding' ? group : 'access';
@@ -318,6 +321,7 @@ function mount({ request, trigger, getCsrf }) {
   for (const [key, label, icon] of [
     ['rooms', 'Rooms', 'armchair-2'],
     ['access', 'Access & Discord', 'shield-check'],
+    ['network', 'Network', 'wifi'],
     ['transcoding', 'Transcoding', 'video'],
     ['downloads', 'Downloads', 'download'],
     ['sources', 'Sources', 'photo-video'],
@@ -823,6 +827,12 @@ function mount({ request, trigger, getCsrf }) {
       if (token === storageGeneration) refresh.removeAttribute('aria-busy');
     }
   }
+  labels['server.network'] = 'Network';
+  const networkPanel = mountNetworkSettings(settingsPanel(panels.network, 'Where people watch'), {
+    node,
+    onChange: value => set('server.network', value),
+  });
+  writers.set('server.network', value => networkPanel.write(value, base['server.network']));
   const identity = settingsPanel(panels.backup);
   const serverName = field(identity, 'server.name', 'Server name', 'text');
   serverName.maxLength = 60;
@@ -1325,10 +1335,15 @@ function mount({ request, trigger, getCsrf }) {
   maxTotalInput.max = '1048576';
   const expireHoursInput = field(roomUploadsGrid, 'uploads.expire_hours', 'Expire after (hours)', 'number');
   expireHoursInput.max = '720';
-  const permissions = settingsPanel(panels.rooms, 'Default room permissions');
-  node('p', permissions, 'Defaults for new rooms. Hosts also receive viewer permissions.', 'hint');
+  const permissions = settingsPanel(panels.rooms, 'New room permissions');
+  node(
+    'p',
+    permissions,
+    'For rooms created from now on. Hosts also receive viewer permissions. To change Main room or another existing room, open it and use its room settings.',
+    'hint',
+  );
   const table = node('table', permissions, null, 'room-permission-table');
-  table.setAttribute('aria-label', 'Default room permissions');
+  table.setAttribute('aria-label', 'New room permissions');
   const head = node('tr', node('thead', table));
   for (const text of ['Permission', 'Host', 'Viewer']) {
     const cell = node('th', head, text);
@@ -1634,26 +1649,28 @@ function mount({ request, trigger, getCsrf }) {
       const row = node('div', resolutions, null, 'server-conflict');
       node('strong', row, labels[key]);
       const describe = value =>
-        typeof value === 'boolean'
-          ? value
-            ? 'Enabled'
-            : 'Disabled'
-          : Array.isArray(value)
-            ? key === 'transcoding.qualities'
-              ? value.map(pair => pair[0] + 'p / ' + pair[1] + ' Mbps').join(', ')
-              : key === 'access.source_members'
-                ? value.map(id => (accessMeta?.sources || []).find(s => s.id === id)?.name || id).join(', ') || 'None'
-                : value.map(name => PERMISSION_LABELS[name] || name.toUpperCase()).join(', ') || 'None'
-            : {
-                follow_provider: 'Follow media server settings',
-                override: 'Allow conversion',
-                disabled: 'Disable conversion',
-                auto: 'Automatic',
-                hardware: 'Hardware',
-                qsv: 'Intel Quick Sync',
-                nvenc: 'NVIDIA NVENC',
-                software: 'Software',
-              }[value] || String(value);
+        key === 'server.network'
+          ? networkAddress(value, networkMeta) + ', port ' + value.port
+          : typeof value === 'boolean'
+            ? value
+              ? 'Enabled'
+              : 'Disabled'
+            : Array.isArray(value)
+              ? key === 'transcoding.qualities'
+                ? value.map(pair => pair[0] + 'p / ' + pair[1] + ' Mbps').join(', ')
+                : key === 'access.source_members'
+                  ? value.map(id => (accessMeta?.sources || []).find(s => s.id === id)?.name || id).join(', ') || 'None'
+                  : value.map(name => PERMISSION_LABELS[name] || name.toUpperCase()).join(', ') || 'None'
+              : {
+                  follow_provider: 'Follow media server settings',
+                  override: 'Allow conversion',
+                  disabled: 'Disable conversion',
+                  auto: 'Automatic',
+                  hardware: 'Hardware',
+                  qsv: 'Intel Quick Sync',
+                  nvenc: 'NVIDIA NVENC',
+                  software: 'Software',
+                }[value] || String(value);
       node('p', row, 'Saved: ' + describe(base[key]) + '. Your draft: ' + describe(draft[key]) + '.', 'hint');
       for (const [label, useSaved] of [
         ['Use saved value', true],
@@ -1693,6 +1710,8 @@ function mount({ request, trigger, getCsrf }) {
       restartPending = Boolean(value.restartPending);
       joinedGuilds = Array.isArray(guilds?.servers) ? guilds.servers : undefined;
       accessMeta = value.access;
+      networkMeta = value.network;
+      networkPanel.setContext(networkMeta);
       sourcesDirty = false;
       const keepPassword = rebase ? patch['secrets.server_password'] : undefined;
       delete patch['secrets.server_password'];
@@ -1734,7 +1753,26 @@ function mount({ request, trigger, getCsrf }) {
     }
   }
   review.addEventListener('click', () => void load(!!base));
+  /** The address uburoom moves to at this restart, when it is a different one. */
+  function newAddress() {
+    const saved = base?.['server.network']?.publicUrl;
+    return saved && saved !== networkMeta?.current ? saved : '';
+  }
   async function waitForRestart(id, previousBoot) {
+    const moved = newAddress();
+    if (moved) {
+      const box = node('div', resolutions, null, 'server-conflict');
+      node('strong', box, 'uburoom is moving to a new address');
+      const line = node('p', box, 'In a few seconds, open ');
+      const link = node('a', line, moved);
+      link.href = moved;
+      line.append(
+        ` and sign in within ${networkMeta.trialMinutes} minutes to keep it. Otherwise it goes back to ${networkMeta.current}.`,
+      );
+      if (networkMeta.certificateWarning)
+        node('p', box, 'Your browser may show a security warning there first. Accept it to continue.', 'hint');
+      link.focus();
+    }
     const deadline = Date.now() + 20000;
     await new Promise(resolve => setTimeout(resolve, 400));
     while (id === generation && dialog.open && Date.now() < deadline) {
@@ -1750,7 +1788,8 @@ function mount({ request, trigger, getCsrf }) {
           health.bootId &&
           health.bootId !== previousBoot
         ) {
-          location.reload();
+          if (moved) location.assign(moved);
+          else location.reload();
           return;
         }
       } catch {}
@@ -1758,9 +1797,12 @@ function mount({ request, trigger, getCsrf }) {
     }
     if (id === generation && dialog.open) {
       restarting = false;
+      // The old address may simply be gone: the link is the way on, not another restart.
+      if (moved) restartPending = sourcesPending = false;
       state();
-      message.textContent = 'Could not confirm uburoom restarted. Refresh the page to check.';
-      if (document.activeElement === document.body) (restartButton.hidden ? manualRestart : restartButton).focus();
+      message.textContent = moved ? '' : 'Could not confirm uburoom restarted. Refresh the page to check.';
+      if (!moved && document.activeElement === document.body)
+        (restartButton.hidden ? manualRestart : restartButton).focus();
     }
   }
   async function triggerRestart(confirmActive) {
@@ -1910,6 +1952,8 @@ function mount({ request, trigger, getCsrf }) {
         const latest = await request('/api/operator/settings/saved');
         if (id !== generation || !dialog.open) return;
         accessMeta = latest.access;
+        networkMeta = latest.network;
+        networkPanel.setContext(networkMeta);
         base = structuredClone(latest.settings);
         draft = structuredClone(base);
         revision = latest.revision;

@@ -9,6 +9,8 @@ Choose how friends will reach your server from outside your home. A public addre
 | [Cloudflare Tunnel](#route-2-cloudflare-tunnel) | Anyone with the public link. | A domain on Cloudflare and a tunnel connector. Read the [video delivery caveat](#caveat-about-cloudflare-and-video) before choosing this route. |
 | [Your own domain and Caddy](#route-3-your-own-domain-and-caddy) | Anyone with the public link. | A domain, a public IP, and router access to forward ports 80 and 443. |
 
+Already set up? Choose the route under **Server settings → Network** and restart. Sign in at the new address within 15 minutes, or uburoom goes back to the previous one.
+
 For a Discord Activity, choose a public HTTPS route so Discord can reach uburoom. If your router cannot accept incoming connections, Tailscale Funnel and Cloudflare Tunnel both work without port forwarding.
 
 ## Route 1: Tailscale

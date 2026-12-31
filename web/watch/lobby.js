@@ -668,13 +668,19 @@ export function mount(host, deps) {
       .replace(/[^a-z]/g, '');
     return letters.length === 12 ? letters.slice(0, 6) + '-' + letters.slice(6) : undefined;
   }
+  function inviteCodeError(message) {
+    $('invite-code-error').textContent = message;
+    $('invite-code').setAttribute('aria-invalid', String(!!message));
+  }
   function showInviteCodeBox() {
     $('invite-code-form').hidden = false;
+    $('invite-code').oninput = () => inviteCodeError('');
     $('invite-code-form').onsubmit = event => {
       event.preventDefault();
       const code = inviteInput($('invite-code').value, location.origin);
       if (!code) {
-        $('entry-status').textContent = 'Enter a link for this server or a code like ubumfa-ogdave.';
+        inviteCodeError('That isn’t a link for this server or a code like ubumfa-ogdave.');
+        $('invite-code').focus();
         return;
       }
       location.assign('/join/' + code);

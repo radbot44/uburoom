@@ -9,6 +9,7 @@ import * as uburoomPopover from './watch-popover.js';
 import { createGrip, attachDragReorder, moveItem, rememberSourceGrip } from './drag-reorder.js';
 import { mountFolderBrowser } from './folder-browser.js';
 import { mountUploadsSourceFields } from './uploads-source-fields.js';
+import { YOUTUBE_MODES, youtubeStatus } from './youtube-source-text.js';
 
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube', uploads: 'Uploads' };
 const TYPE_PICTURE = {
@@ -436,41 +437,45 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
     name.addEventListener('input', () => (draft.sourceName = name.value));
 
     const mode = draft.delivery || 'auto';
-    if (draft.probe && mode !== 'embed') {
+    if (draft.probe)
       node(
         'p',
         parent,
-        draft.probe.ok
-          ? `Detected yt-dlp ${draft.probe.ytdlp}` +
-              (draft.probe.ffmpeg
-                ? ' · FFmpeg ready for high-bitrate downloads.'
-                : ' · FFmpeg not found (will use single-stream MP4 fallback).')
-          : mode === 'auto'
-            ? 'yt-dlp was not found on PATH — Auto mode will use IFrame embed playback until yt-dlp is installed.'
-            : draft.probe.error || 'yt-dlp was not found on PATH.',
-        draft.probe.ok || mode === 'auto' ? 'hint' : 'server-source-problem',
+        youtubeStatus(mode, draft.probe),
+        mode === 'ytdlp' && !draft.probe.ok ? 'server-source-problem' : 'hint',
       );
-    }
 
-    const deliverySet = node('fieldset', parent, null, 'server-source-servers');
-    node('legend', deliverySet, 'Delivery mode');
-    for (const [value, title, hint] of [
-      [
-        'auto',
-        'Auto — yt-dlp cache with IFrame fallback (recommended)',
-        'Uses built-in yt-dlp cache for full sync and Web Audio, and falls back to YouTube’s IFrame player if yt-dlp fails or isn’t installed.',
-      ],
-      [
-        'ytdlp',
-        'Built-in yt-dlp cache only',
-        'Always downloads to disk on this server. Keeps YouTube scripts and iframes blocked by CSP.',
-      ],
-      [
-        'embed',
-        'IFrame embed only',
-        'Streams directly from YouTube in each viewer’s browser with zero server downloads or disk cache.',
-      ],
-    ]) {
+    const field = (target, label, type, id, value, placeholder, onInput, extraHint, autocomplete = 'off') => {
+      const wrapper = node('label', target, null, 'server-settings-field');
+      node('span', wrapper, label);
+      const input = node('input', wrapper);
+      Object.assign(input, { type, id, autocomplete, value: value ?? '' });
+      if (placeholder) input.placeholder = placeholder;
+      input.addEventListener('input', () => onInput(input.value));
+      if (extraHint) node('small', wrapper, extraHint, 'hint');
+      return input;
+    };
+    const limitInput = field(
+      parent,
+      'Storage limit (GB)',
+      'number',
+      'server-youtube-max-cache-gb',
+      draft.maxCacheGb ?? '20',
+      '20',
+      v => (draft.maxCacheGb = v),
+      'The oldest downloaded videos are deleted when this is full.',
+    );
+    Object.assign(limitInput, { min: '0.1', max: '2000', step: 'any', disabled: mode === 'embed' });
+
+    const advanced = node('details', parent, null, 'server-source-advanced');
+    advanced.open = !!draft.advancedOpen;
+    advanced.addEventListener('toggle', () => (draft.advancedOpen = advanced.open));
+    advanced.addEventListener('invalid', () => (advanced.open = true), true);
+    node('summary', advanced, 'Advanced options');
+    const inner = node('div', advanced, null, 'server-source-advanced-body');
+    const deliverySet = node('fieldset', inner, null, 'server-source-servers');
+    node('legend', deliverySet, 'How videos play');
+    for (const [value, title, hint] of YOUTUBE_MODES) {
       const row = node('label', deliverySet, null, 'server-source-server');
       const radio = node('input', row);
       Object.assign(radio, {
@@ -482,105 +487,39 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
       radio.addEventListener('change', () => {
         draft.delivery = value;
         render();
+        body.querySelector('input[name="youtube-delivery"]:checked')?.focus({ preventScroll: true });
       });
       const text = node('span', row, null, 'server-account-who');
       node('strong', text, title);
       node('span', text, hint, 'hint');
     }
-
-    const field = (target, label, type, id, value, placeholder, onInput, extraHint, autocomplete = 'off') => {
-      const wrapper = node('label', target, null, 'server-settings-field');
-      node('span', wrapper, label);
-      const input = node('input', wrapper);
-      Object.assign(input, { type, id, autocomplete, value: value ?? '' });
-      if (placeholder) input.placeholder = placeholder;
-      input.addEventListener('input', () => onInput(input.value));
-      if (extraHint) node('span', wrapper, extraHint, 'hint');
-      return input;
-    };
-
-    const usesCache = mode === 'auto' || mode === 'ytdlp';
-    if (usesCache) {
-      const limitInput = field(
-        parent,
-        'Cache limit (GB)',
-        'number',
-        'server-youtube-max-cache-gb',
-        draft.maxCacheGb ?? '20',
-        '20',
-        v => (draft.maxCacheGb = v),
-        'Oldest downloaded videos are evicted automatically above this disk limit.',
-      );
-      limitInput.min = '0.1';
-      limitInput.max = '2000';
-      limitInput.step = '0.5';
-    }
-
     field(
-      parent,
-      'YouTube Data API v3 key (optional)',
+      inner,
+      'YouTube Data API key (optional)',
       'password',
       'server-youtube-api-key',
       draft.apiKey,
       editing && source?.hasApiKey ? 'Saved — leave blank to keep existing' : 'AIza...',
       v => (draft.apiKey = v),
-      mode === 'embed'
-        ? 'Optional: enables playlists and upfront duration/embeddable checks. Without a key, single videos use YouTube oEmbed.'
-        : 'Optional: fast metadata & playlist lookup without spawning yt-dlp.',
+      mode === 'embed' ? 'Needed for playlists.' : 'Loads titles and playlists faster.',
       'new-password',
     );
     if (editing && source?.hasApiKey) {
-      const clearKeyRow = node('label', parent, null, 'form-checkbox');
+      const clearKeyRow = node('label', inner, null, 'form-checkbox');
       const box = node('input', clearKeyRow);
       box.type = 'checkbox';
       box.checked = !!draft.clearApiKey;
       box.addEventListener('change', () => (draft.clearApiKey = box.checked));
       node('span', clearKeyRow, 'Remove saved API key');
     }
-
-    if (usesCache) {
-      const advanced = node('details', parent, null, 'server-source-advanced');
-      advanced.open = !!draft.advancedOpen;
-      advanced.addEventListener('toggle', () => (draft.advancedOpen = advanced.open));
-      node('summary', advanced, 'Advanced options');
-      const inner = node('div', advanced, null, 'server-source-advanced-body');
-      field(
-        inner,
-        'yt-dlp executable (optional)',
-        'text',
-        'server-youtube-ytdlp',
-        draft.ytDlp,
-        'Searches PATH when blank',
-        v => (draft.ytDlp = v),
-      );
-      field(
-        inner,
-        'Cache directory (optional)',
-        'text',
-        'server-youtube-cache-dir',
-        draft.cacheDirectory,
-        'Defaults to data/youtube-cache',
-        v => (draft.cacheDirectory = v),
-      );
-      field(
-        inner,
-        'Cookies file (optional)',
-        'text',
-        'server-youtube-cookies-file',
-        draft.cookiesFile,
-        'Path to Netscape cookies.txt',
-        v => (draft.cookiesFile = v),
-      );
-      field(
-        inner,
-        'PO token provider URL (optional)',
-        'url',
-        'server-youtube-po-token-url',
-        draft.poTokenUrl,
-        'http://127.0.0.1:4416',
-        v => (draft.poTokenUrl = v),
-      );
-    }
+    if (mode === 'embed') return;
+    for (const [label, type, id, key, placeholder] of [
+      ['yt-dlp location (optional)', 'text', 'ytdlp', 'ytDlp', 'Found automatically when blank'],
+      ['Download folder (optional)', 'text', 'cache-dir', 'cacheDirectory', 'youtube-cache in the data folder'],
+      ['Cookies file (optional)', 'text', 'cookies-file', 'cookiesFile', 'Path to a cookies.txt file'],
+      ['PO token provider URL (optional)', 'url', 'po-token-url', 'poTokenUrl', 'http://127.0.0.1:4416'],
+    ])
+      field(inner, label, type, 'server-youtube-' + id, draft[key], placeholder, v => (draft[key] = v));
   }
   function renderEditYouTube(state) {
     const { source } = state;
@@ -1377,12 +1316,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   function renderAddYouTube() {
     node('h3', body, 'Add YouTube');
     if (!view.flow) return node('p', body, 'Starting…', 'hint');
-    node(
-      'p',
-      body,
-      'Play pasted YouTube links with synced room playback and Web Audio using uburoom’s built-in yt-dlp cache.',
-      'hint',
-    );
+    node('p', body, 'Paste a YouTube link in a room and everyone watches it together.', 'hint');
     youtubeFormFields(body, view);
     previewDraft = () => ({ id: '@new', source: { id: '@new', type: 'youtube', name: view.sourceName || 'YouTube' } });
     inlineActions(body, 'Add YouTube', () =>
@@ -1404,6 +1338,7 @@ export function mount(panel, { request, onSaved, onWriting, onPendingChange, can
   function renderUploads(source) {
     node('h3', body, source ? 'Edit ' + sourceLabel(source) : 'Add Uploads');
     if (!source && !view.flow) return node('p', body, 'Starting…', 'hint');
+    if (!source) node('p', body, 'Let people add their own video files to a room.', 'hint');
     const name = nameField(body, source?.name || '', 'Uploads');
     const read = mountUploadsSourceFields(body, source?.settings);
     trackDraft(() => [name.value, read()]);

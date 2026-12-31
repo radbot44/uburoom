@@ -8,6 +8,7 @@ import { mountFolderBrowser } from '/folder-browser.js';
 import { mountUploadsSourceFields } from '/uploads-source-fields.js';
 import { mountSharingPreview } from '/sharing-preview.js';
 import { createNetworkRouteDrafts } from '/setup/network-drafts.js';
+import { YOUTUBE_MODES, youtubeStatus } from '/youtube-source-text.js';
 import { createSourceFlow, SourceFlowClosed } from '/setup/source-flow.js';
 
 const POLL_MS = 2000;
@@ -913,27 +914,26 @@ $('folder-form').addEventListener('submit', event => {
 // Add YouTube & shared YouTube fields (also used by Edit).
 function renderYouTubeFields(container, draft, { editing = false, source = null, onModeChange } = {}) {
   const mode = draft.delivery || 'auto';
+  const cacheLimit = youTubeField(
+    'Storage limit (GB)',
+    'number',
+    editing ? 'edit-yt-max-cache-gb' : 'yt-max-cache-gb',
+    draft.maxCacheGb ?? '20',
+    '20',
+    v => (draft.maxCacheGb = v),
+    'The oldest downloaded videos are deleted when this is full.',
+  );
+  const limit = cacheLimit.querySelector('input');
+  limit.min = '0.1';
+  limit.max = '2000';
+  // The server accepts any finite fractional size within these bounds.
+  limit.step = 'any';
+  limit.disabled = mode === 'embed';
   const deliveryFieldset = el(
     'fieldset',
     { class: 'setup-servers setup-gap' },
-    el('legend', {}, 'Delivery mode'),
-    ...[
-      [
-        'auto',
-        'Auto — yt-dlp cache with IFrame fallback (recommended)',
-        'Uses built-in yt-dlp cache when available, and falls back to YouTube’s IFrame player otherwise.',
-      ],
-      [
-        'ytdlp',
-        'Built-in yt-dlp cache only',
-        'Always downloads to disk on this server. Keeps YouTube scripts and iframes blocked by CSP.',
-      ],
-      [
-        'embed',
-        'IFrame embed only',
-        'Streams directly from YouTube in each viewer’s browser with zero server downloads or disk cache.',
-      ],
-    ].map(([value, title, hint]) =>
+    el('legend', {}, 'How videos play'),
+    ...YOUTUBE_MODES.map(([value, title, hint]) =>
       el(
         'label',
         { class: 'setup-server' },
@@ -944,6 +944,7 @@ function renderYouTubeFields(container, draft, { editing = false, source = null,
           checked: mode === value,
           onchange: () => {
             draft.delivery = value;
+            limit.disabled = value === 'embed';
             // Keep the focused radio and its group in place during keyboard navigation.
             while (deliveryFieldset.nextElementSibling) deliveryFieldset.nextElementSibling.remove();
             deliveryFieldset.after(...youTubeOptions(draft, value, { editing, source }));
@@ -954,59 +955,47 @@ function renderYouTubeFields(container, draft, { editing = false, source = null,
       ),
     ),
   );
-  container.replaceChildren(deliveryFieldset, ...youTubeOptions(draft, mode, { editing, source }));
+  const advanced = el(
+    'details',
+    { class: 'setup-manual' },
+    el('summary', {}, 'Advanced options'),
+    deliveryFieldset,
+    ...youTubeOptions(draft, mode, { editing, source }),
+  );
+  advanced.addEventListener('invalid', () => (advanced.open = true), true);
+  container.replaceChildren(cacheLimit, advanced);
 }
 
+const youTubeField = (label, type, id, value, placeholder, onInput, extraHint, autocomplete = 'off') =>
+  el(
+    'div',
+    { class: 'setup-field' },
+    el('label', { for: id }, label),
+    el('input', {
+      id,
+      class: 'setup-text-input',
+      type,
+      autocomplete,
+      value: value ?? '',
+      placeholder,
+      oninput: event => onInput(event.target.value),
+    }),
+    extraHint ? el('span', { class: 'hint' }, extraHint) : undefined,
+  );
+
 function youTubeOptions(draft, mode, { editing, source }) {
-  const field = (label, type, id, value, placeholder, onInput, extraHint, autocomplete = 'off') =>
-    el(
-      'div',
-      { class: 'setup-field' },
-      el('label', { for: id }, label),
-      el('input', {
-        id,
-        class: 'setup-text-input',
-        type,
-        autocomplete,
-        value: value ?? '',
-        placeholder,
-        oninput: event => onInput(event.target.value),
-      }),
-      extraHint ? el('span', { class: 'hint' }, extraHint) : undefined,
-    );
-  const usesCache = mode === 'auto' || mode === 'ytdlp';
-  const nodes = [];
-  if (usesCache) {
-    const cacheLimit = field(
-      'Cache limit (GB)',
-      'number',
-      editing ? 'edit-yt-max-cache-gb' : 'yt-max-cache-gb',
-      draft.maxCacheGb ?? '20',
-      '20',
-      v => (draft.maxCacheGb = v),
-      'Oldest downloaded videos are evicted automatically above this disk limit.',
-    );
-    const input = cacheLimit.querySelector('input');
-    input.min = '0.1';
-    input.max = '2000';
-    // The server accepts any finite fractional size within these bounds.
-    input.step = 'any';
-    nodes.push(cacheLimit);
-  }
-  nodes.push(
-    field(
-      'YouTube Data API v3 key (optional)',
+  const nodes = [
+    youTubeField(
+      'YouTube Data API key (optional)',
       'password',
       editing ? 'edit-yt-api-key' : 'yt-api-key',
       draft.apiKey || '',
       editing && source?.hasApiKey ? 'Saved — leave blank to keep existing' : 'AIza...',
       v => (draft.apiKey = v),
-      mode === 'embed'
-        ? 'Optional: enables playlists and upfront duration/embeddable checks. Without a key, single videos use oEmbed.'
-        : 'Optional: fast metadata & playlist lookup without spawning yt-dlp.',
+      mode === 'embed' ? 'Needed for playlists.' : 'Loads titles and playlists faster.',
       'new-password',
     ),
-  );
+  ];
   if (editing && source?.hasApiKey) {
     nodes.push(
       el(
@@ -1021,50 +1010,16 @@ function youTubeOptions(draft, mode, { editing, source }) {
       ),
     );
   }
-  if (usesCache) {
-    const advanced = el(
-      'details',
-      {
-        class: 'setup-manual',
-        open: !!draft.advancedOpen,
-        ontoggle: event => (draft.advancedOpen = event.target.open),
-      },
-      el('summary', {}, 'Advanced options'),
-      field(
-        'yt-dlp executable (optional)',
-        'text',
-        editing ? 'edit-yt-ytdlp' : 'yt-ytdlp',
-        draft.ytDlp || '',
-        'Searches PATH when blank',
-        v => (draft.ytDlp = v),
-      ),
-      field(
-        'Cache directory (optional)',
-        'text',
-        editing ? 'edit-yt-cache-dir' : 'yt-cache-dir',
-        draft.cacheDirectory || '',
-        'Defaults to data/youtube-cache',
-        v => (draft.cacheDirectory = v),
-      ),
-      field(
-        'Cookies file (optional)',
-        'text',
-        editing ? 'edit-yt-cookies-file' : 'yt-cookies-file',
-        draft.cookiesFile || '',
-        'Path to Netscape cookies.txt',
-        v => (draft.cookiesFile = v),
-      ),
-      field(
-        'PO token provider URL (optional)',
-        'url',
-        editing ? 'edit-yt-po-token-url' : 'yt-po-token-url',
-        draft.poTokenUrl || '',
-        'http://127.0.0.1:4416',
-        v => (draft.poTokenUrl = v),
-      ),
+  if (mode === 'embed') return nodes;
+  for (const [label, type, id, key, placeholder] of [
+    ['yt-dlp location (optional)', 'text', 'yt-ytdlp', 'ytDlp', 'Found automatically when blank'],
+    ['Download folder (optional)', 'text', 'yt-cache-dir', 'cacheDirectory', 'youtube-cache in the data folder'],
+    ['Cookies file (optional)', 'text', 'yt-cookies-file', 'cookiesFile', 'Path to a cookies.txt file'],
+    ['PO token provider URL (optional)', 'url', 'yt-po-token-url', 'poTokenUrl', 'http://127.0.0.1:4416'],
+  ])
+    nodes.push(
+      youTubeField(label, type, (editing ? 'edit-' : '') + id, draft[key] || '', placeholder, v => (draft[key] = v)),
     );
-    nodes.push(advanced);
-  }
   return nodes;
 }
 
@@ -1077,15 +1032,7 @@ function renderYouTubeProbe(draft) {
     status.hidden = true;
     return;
   }
-  status.textContent =
-    draft.delivery === 'embed'
-      ? 'IFrame embed mode does not use yt-dlp.'
-      : probe.ok
-        ? `Detected yt-dlp ${probe.ytdlp}` +
-          (probe.ffmpeg ? ' · FFmpeg ready.' : ' · FFmpeg not found (single-stream fallback).')
-        : draft.delivery === 'ytdlp'
-          ? 'yt-dlp was not found on PATH. Cache-only playback needs yt-dlp. Install it or set its path under Advanced options.'
-          : 'yt-dlp was not found on PATH. Auto mode uses IFrame playback when yt-dlp is unavailable.';
+  status.textContent = youtubeStatus(draft.delivery, probe);
   status.hidden = false;
 }
 async function addYouTube() {
@@ -1098,7 +1045,6 @@ async function addYouTube() {
     cookiesFile: '',
     poTokenUrl: '',
     apiKey: '',
-    advancedOpen: false,
     probe: null,
   };
   ytDraft = draft;
@@ -1445,7 +1391,6 @@ function editSource(source) {
       poTokenUrl: source.poTokenUrl || '',
       apiKey: '',
       clearApiKey: false,
-      advancedOpen: false,
     };
     renderYouTubeFields($('edit-youtube'), editYoutubeDraft, { editing: true, source });
   } else {

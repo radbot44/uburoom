@@ -192,12 +192,16 @@ function unconfiguredOriginMessage(config, req) {
   }
   if (LOOPBACK_HOSTS.has(host) && LOOPBACK_HOSTS.has(pubHost)) return undefined;
   if (!isLikelyLanHost(host)) return undefined;
-  return config.lanUrl
-    ? `This address is not configured for sign-in. Open ${config.publicUrl} or check server.lan_url in config.yaml.`
-    : `This address is not enabled for sign-in. Open ${config.publicUrl}, or set server.lan_url in config.yaml.`;
+  if (config.lanUrl)
+    return `This address is not configured for sign-in. Open ${config.publicUrl} or check server.lan_url in config.yaml.`;
+  // Server settings offers a LAN address only where uburoom serves HTTPS itself.
+  return config.listen === 'http-proxy'
+    ? `This address is not enabled for sign-in. Open ${config.publicUrl}, or set server.lan_url in config.yaml.`
+    : `This address is not enabled for sign-in. Open ${config.publicUrl}. The host can change this in Server settings → Network.`;
 }
 
 module.exports = {
+  isLikelyLanHost,
   detectLanOrigins,
   isLanOrigin,
   isAllowedBrowserOrigin,

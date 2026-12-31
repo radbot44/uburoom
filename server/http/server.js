@@ -71,6 +71,27 @@ function guardProxy(server, config) {
 }
 
 /**
+ * Browsers open spare connections ahead of time. Node does not count one that never carried a request as
+ * idle, so `closeIdleConnections()` leaves it and shutdown waits for it to time out.
+ * Returns a function that closes them.
+ * @param {import('node:http').Server | import('node:https').Server} server
+ */
+function trackUnusedConnections(server) {
+  // The request's socket is the TLS one; both ends of the address name the same connection.
+  const name = socket => socket.remoteAddress + ' ' + socket.remotePort;
+  const unused = new Map();
+  server.on('connection', socket => {
+    const key = name(socket);
+    unused.set(key, socket);
+    socket.once('close', () => unused.get(key) === socket && unused.delete(key));
+  });
+  for (const event of ['request', 'upgrade']) server.prependListener(event, req => unused.delete(name(req.socket)));
+  return () => {
+    for (const socket of unused.values()) socket.destroy();
+  };
+}
+
+/**
  * The HTTPS server (or, behind a trusted proxy, plain HTTP): every request gets its security headers, a lifetime that ends with its connection, an
  * access-log line, and the route table's answer (or a 404).
  * @param {{config: any, logger: any, tls: {cert: any, key: any}, json: Function,
@@ -178,4 +199,4 @@ function createHttpServer({ config, logger, tls, json, route: dispatch }) {
   server.headersTimeout = 10000;
   return server;
 }
-module.exports = { createHttpServer, bodyDeadline, BODY_DEADLINE_MS };
+module.exports = { trackUnusedConnections, createHttpServer, bodyDeadline, BODY_DEADLINE_MS };

@@ -670,4 +670,12 @@
   .invite-code-submit {
     min-height: 44px;
   }
+  /* Its line is always there, so an error moves nothing. */
+  .invite-code-error {
+    min-height: 3em;
+    margin: 0;
+    font-size: var(--font-size-12);
+    line-height: 1.5;
+    color: var(--error);
+  }
 }

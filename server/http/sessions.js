@@ -18,7 +18,7 @@ const COOKIES = Object.freeze({
  * Browser sign-in state: cookies, logins, renewal of Discord logins, request throttling and the JSON/body helpers
  * every route shares. `access` is the admission gate (server/access.js).
  */
-function createSessions({ config, logger, registry, accounts, oauthFetch, onReplace }) {
+function createSessions({ config, logger, registry, accounts, oauthFetch, onReplace, onLogin }) {
   // Server logins have no fixed lifetime; Discord renewal/revocation governs them.
   const loginSeconds = 365 * 24 * 60 * 60,
     renewals = new Map(),
@@ -124,6 +124,7 @@ function createSessions({ config, logger, registry, accounts, oauthFetch, onRepl
     if (!login || !validIdentity(login) || (login.expires !== null && login.expires <= Date.now())) return;
     if (logins.get(id) !== login || !validIdentity(login) || (login.expires !== null && login.expires <= Date.now()))
       return;
+    onLogin?.(login, req);
     if (login.oauth && login.oauth.expires <= Date.now()) {
       if (!renewals.has(id)) {
         const renewal = (async () => {

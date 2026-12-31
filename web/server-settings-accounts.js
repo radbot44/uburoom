@@ -144,7 +144,7 @@ export function mount(panel, { request, onOpenAccess }) {
       node(
         'p',
         linkBox,
-        'For another device, configure server.host and server.public_url in config.yaml, restart uburoom, then choose New link.',
+        'This link opens on this computer only. For another device, change the address under Network, restart uburoom, then choose New link.',
         'hint',
       );
     }

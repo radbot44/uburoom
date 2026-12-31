@@ -5,7 +5,7 @@ const { spawn } = require('node:child_process');
 const { hash } = require('./core');
 const { isServerOperator } = require('./operator-policy');
 const { runningSettings } = require('./operator-settings');
-const { isAllowedBrowserOrigin } = require('./origins');
+const { isAllowedBrowserOrigin, requestHostOrigin } = require('./origins');
 const { bootId: defaultBootId } = require('./http/health');
 const { createBackupArchive } = require('./backup');
 const { findUpdate } = require('./update-release');
@@ -24,6 +24,7 @@ function operatorHttp({
   onRestart,
   canRestart = Boolean(process.send),
   canUpdate = false,
+  published = false,
   user,
   protectedPost,
   validIdentity,
@@ -37,6 +38,13 @@ function operatorHttp({
   let offeredUpdate;
   let updateProcess;
   let preparingBackup = false;
+  // Where this page is open: a container knows its outside address only from here.
+  const networkRequest = req => ({
+    origin: requestHostOrigin(req) || config.publicUrl,
+    published,
+    runningPort: config.port,
+    runningUrl: config.publicUrl,
+  });
   function roomActivity() {
     let openRooms = 0;
     let activeViewers = 0;
@@ -48,6 +56,19 @@ function operatorHttp({
       if (room.playing || (room.media && !room.state?.paused)) anyPlaying = true;
     }
     return { openRooms, activeViewers, anyPlaying };
+  }
+  /** Whether a restart would interrupt anyone but `userId`. */
+  function othersActive(userId) {
+    for (const room of watch?.rooms?.values?.() || []) {
+      if (room.closed) continue;
+      const connected = [...(room.viewers?.values() || [])];
+      if (connected.some(viewer => viewer.userId !== userId)) return true;
+      if (!room.playing && !(room.media && !room.state?.paused)) continue;
+      // Playing: someone may be reconnecting.
+      const away = [...(room.disconnectedViewers?.values() || [])];
+      if (!connected.length || away.some(viewer => viewer.userId !== userId)) return true;
+    }
+    return false;
   }
   // The settings this process is running with. Flush before the final checks, rather than deferring
   // the response: logout, account changes or operator removal during persistence must win.
@@ -305,7 +326,7 @@ function operatorHttp({
         }
       }
       const confirmActive = data.confirmActive === true;
-      const needsConfirmation = snapshot => !confirmActive && (snapshot.activeViewers > 0 || snapshot.anyPlaying);
+      const needsConfirmation = () => !confirmActive && othersActive(login.userId);
       const askToConfirm = ({ openRooms, activeViewers }) =>
         reply(409, {
           code: 'ACTIVE_ROOMS',
@@ -320,7 +341,7 @@ function operatorHttp({
         return true;
       }
       const before = roomActivity();
-      if (needsConfirmation(before)) {
+      if (needsConfirmation()) {
         askToConfirm(before);
         return true;
       }
@@ -351,7 +372,7 @@ function operatorHttp({
       // A viewer may have joined while the request audit was being persisted. Check
       // again at the final decision boundary, without awaiting any more work.
       const after = roomActivity();
-      if (needsConfirmation(after)) {
+      if (needsConfirmation()) {
         restartState = undefined;
         askToConfirm(after);
         return true;
@@ -513,6 +534,7 @@ function operatorHttp({
         const result = await editor.readEditable({
           runningConfig: config,
           verifiedIdentities: registry.identities(login.userId),
+          network: networkRequest(req),
           pinnedSourceId: id => registry.meta?.('source:' + id + ':identity') || undefined,
         });
         await registry.flush();
@@ -534,7 +556,7 @@ function operatorHttp({
           isAllowedBrowserOrigin(config, req.headers.origin, req) &&
           req.headers['x-csrf-token'] === login.csrf &&
           (!login.oauth || login.oauth.expires > Date.now());
-        await editor.save(data, { beforeReplace: canSave });
+        await editor.save(data, { beforeReplace: canSave, network: networkRequest(req) });
         saved = true;
         // YAML replacement and audit persistence are separate operations. A
         // later audit failure must never be reported as an unsaved YAML file.
@@ -553,6 +575,8 @@ function operatorHttp({
         reply(409, { code: 'CONFIG_CONFLICT', error: 'Saved configuration changed; read it again before saving' });
       } else if (error.code === 'CONFIG_AUTHORIZATION') {
         reply(current() ? 403 : 401, { error: 'Operator authorization changed; no settings were saved' });
+      } else if (error.code === 'CONFIG_NETWORK') {
+        reply(400, { code: error.code, error: error.message + '. No settings were saved.' });
       } else if (['CONFIG_INVALID', 'CONFIG_FORBIDDEN'].includes(error.code)) {
         reply(400, { code: error.code, error: 'Invalid or noneditable settings; no settings were saved' });
       } else {

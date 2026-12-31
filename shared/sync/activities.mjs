@@ -381,7 +381,7 @@ export const CHECK_ACTIVITY = registerActivity({
       const check = createCheck(room, actor, { now, createId });
       return {
         status: 'applied',
-        message: 'Readiness check started.',
+        message: 'Ready check started.',
         changed: true,
         journal: [{ kind: 'check.start', actor, data: { checkId: check.id } }],
       };
@@ -453,13 +453,16 @@ export const CHECK_ACTIVITY = registerActivity({
         (action === 'break.end' && current?.mode !== 'break') ||
         (args.checkId !== undefined && current?.id !== args.checkId)
       ) {
-        return { status: 'expired', message: 'This readiness check has ended.' };
+        return {
+          status: 'expired',
+          message: action === 'break.end' ? 'This break has ended.' : 'This ready check has ended.',
+        };
       }
       const changed = activities.delete('check');
       const wasBreak = current?.mode === 'break';
       return {
         status: 'applied',
-        message: wasBreak ? 'Break ended.' : 'Readiness check cleared.',
+        message: wasBreak ? 'Break ended.' : 'Ready check cleared.',
         changed,
         ...(changed
           ? {
@@ -477,9 +480,9 @@ export const CHECK_ACTIVITY = registerActivity({
         return { status: 'unavailable', message: 'No viewer is connected.' };
       }
       const current = activities.get('check');
-      if (!current) return { status: 'expired', message: 'Readiness check expired.' };
+      if (!current) return { status: 'expired', message: 'Ready check expired.' };
       if (args.checkId !== undefined && args.checkId !== current.id) {
-        return { status: 'expired', message: 'Readiness check expired.' };
+        return { status: 'expired', message: 'Ready check expired.' };
       }
       const userId = actor?.userId;
       if (typeof userId !== 'string' || ![...room.viewers.values()].some(viewer => viewer.userId === userId)) {
