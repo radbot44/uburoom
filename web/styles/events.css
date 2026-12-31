@@ -106,28 +106,71 @@
   }
   .planner-copy {
     display: grid;
-    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
     justify-items: start;
     min-width: 0;
   }
   .planner-name {
-    box-sizing: border-box;
+    --edit-size: 18px;
+    position: relative;
+    display: grid;
     width: 100%;
     height: 2.5em;
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
-    background: none;
     font-family: var(--font-heading);
     font-size: var(--font-size-24);
     font-weight: 700;
     line-height: 1.15;
+  }
+  /* Both lay the same text out the same way: one to type in, one to stand the icon after its last letter. */
+  .planner-name > :is(textarea, .planner-name-text) {
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0 solid transparent;
+    /* The icon's place: a border, since cut text would still show in padding. */
+    border-width: 0 calc(var(--edit-size) + var(--space-8)) 2px 0;
+    border-radius: 0;
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow: hidden;
     resize: none;
   }
-  .planner-name:is(:hover, :focus) {
-    border-color: var(--border);
+  .planner-name:is(:hover, :focus-within) > textarea {
+    border-bottom-color: var(--border);
+  }
+  .planner-name > .planner-name-text {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  /* Out of the flow, it stands where the text ends without taking any width of its own. */
+  .planner-name-text > svg {
+    position: absolute;
+    display: inline;
+    width: var(--edit-size);
+    height: var(--edit-size);
+    margin: calc((1.15em - var(--edit-size)) / 2) 0 0 var(--space-8);
+    color: var(--muted);
+    visibility: visible;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .planner-name.is-cut > .planner-name-text > svg {
+    right: 0;
+    bottom: calc(0.1em + 2px);
+  }
+  .planner-name:hover > .planner-name-text > svg {
+    color: var(--text);
+  }
+  .planner-name > textarea:is(:focus, :disabled) + .planner-name-text > svg {
+    visibility: hidden;
   }
   .planner-copy > .hint {
     width: 100%;
@@ -169,8 +212,9 @@
   .planner-secret-short {
     display: none;
   }
+  /* Its place is kept with one title or none, so the button under it never moves. */
   .planner-titles {
-    align-self: end;
+    align-self: center;
     display: flex;
     gap: var(--space-6);
     width: 100%;
@@ -417,10 +461,12 @@
     }
     .planner-name {
       grid-column: 1 / 3;
+      --edit-size: 16px;
       height: 1.3em;
       font-size: var(--font-size-18);
+    }
+    .planner-name > :is(textarea, .planner-name-text) {
       white-space: nowrap;
-      overflow: hidden;
     }
     .planner-copy > .hint {
       grid-row: 2;

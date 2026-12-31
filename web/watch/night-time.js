@@ -20,6 +20,8 @@ export function isToday(start, now = Date.now()) {
   const at = new Date(start);
   return sameDay(at, new Date(now)) || isAfterMidnight(at, now);
 }
+/** Whether a clock hour is evening, up to when the night ends. */
+export const isEvening = hour => hour >= 17 || hour < NIGHT_ENDS;
 /** "Tonight", "Today", "Tomorrow" or "Fri, Dec 18" */
 export function dayLabel(start, now = Date.now()) {
   const at = new Date(start);

@@ -2040,16 +2040,28 @@
                   <p class="planner-empty"><strong>Pick a movie</strong>Press + on a poster</p>
                 </div>
                 <div class="planner-copy">
-                  <textarea
-                    id="planner-name"
-                    class="planner-name"
-                    rows="2"
-                    maxlength="100"
-                    aria-label="Name of the night"
-                    placeholder="Name the night"
-                    spellcheck="false"
-                  ></textarea>
+                  <div class="planner-name">
+                    <textarea
+                      id="planner-name"
+                      rows="2"
+                      maxlength="100"
+                      aria-label="Name of the night"
+                      placeholder="Name the night"
+                      spellcheck="false"
+                    ></textarea
+                    ><span id="planner-name-text" class="planner-name-text" aria-hidden="true"
+                      >Name the night<svg
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        fill-rule="evenodd"
+                        aria-hidden="true"
+                        data-ubu-icon="edit"
+                      >
+                        <use href="#icon-edit"></use></svg
+                    ></span>
+                  </div>
                   <p id="planner-length" class="hint" role="status"></p>
+                  <ol id="planner-titles" class="planner-titles" aria-label="Titles"></ol>
                   <button
                     id="planner-secret"
                     class="planner-secret"
@@ -2077,7 +2089,6 @@
                     ><span class="planner-secret-long">Keep titles secret</span
                     ><span class="planner-secret-short">Secret</span>
                   </button>
-                  <ol id="planner-titles" class="planner-titles" aria-label="Titles"></ol>
                 </div>
               </div>
               <div class="planner-when" role="group" aria-label="When">

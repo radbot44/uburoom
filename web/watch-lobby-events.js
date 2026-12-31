@@ -98,7 +98,11 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
 
   uburoomMenu.attach(openButton, nightsPopover, { align: 'end' });
   for (const button of [scheduleButton, phoneSchedule])
-    button.addEventListener('click', () => void schedule({ onChange: refresh }));
+    button.addEventListener('click', () => {
+      // Its part is done; left open it would cover the room. Closed first, it hands focus back to its button.
+      if (nightsPopover.matches(':popover-open')) nightsPopover.hidePopover();
+      void schedule({ onChange: refresh });
+    });
   more.addEventListener('click', () => {
     expanded = !expanded;
     render();

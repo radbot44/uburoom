@@ -4,7 +4,7 @@ import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { eventTime, formatter, wallTime } from '../../shared/event-time.mjs';
 import { poster } from './lobby-art.js';
-import { NIGHT_ENDS, clockLabel, durationLabel, nightOf, whenLabel } from './night-time.js';
+import { isEvening, NIGHT_ENDS, clockLabel, durationLabel, nightOf, whenLabel } from './night-time.js';
 import {
   MYSTERY_TITLE,
   USUAL_MINUTES,
@@ -55,6 +55,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     form = $('planner-form'),
     room = $('planner-room'),
     name = $('planner-name'),
+    nameText = $('planner-name-text'),
     length = $('planner-length'),
     secret = $('planner-secret'),
     titles = $('planner-titles'),
@@ -259,12 +260,13 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     }
     const now = Date.now(),
       ahead = daysAhead(start, now),
-      hour = new Date(now).getHours(),
+      // "Tonight" is an evening's word: an afternoon time makes the same button Today.
+      tonight = [new Date(now).getHours(), startsNow ? NaN : parseInt(wanted ?? clockValue(start))].some(isEvening),
       night = nightOf(start);
     for (const [index, button] of dayButtons.entries()) {
       const label =
         index === 0
-          ? hour >= 12 || hour < NIGHT_ENDS
+          ? tonight
             ? 'Tonight'
             : 'Today'
           : onDay(new Date(2000, 0, 1, 12), index, now).toLocaleDateString(undefined, { weekday: 'short' });
@@ -365,7 +367,20 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     discordDetail.title = discordDetail.textContent;
   }
 
+  // The same text laid out beneath the field, so its edit icon follows the last letter (events.css). Text cut
+  // short keeps the icon at the corner.
+  function placeEdit() {
+    const box = nameText.parentElement;
+    nameText.firstChild.data = name.value || name.placeholder;
+    box.classList.toggle(
+      'is-cut',
+      nameText.scrollHeight > nameText.clientHeight || nameText.scrollWidth > nameText.clientWidth,
+    );
+  }
+  new ResizeObserver(placeEdit).observe(nameText);
+
   function render() {
+    placeEdit();
     for (const control of [room, name, secret, time, later, date, discord, eventSelect, postSelect, ...dayButtons])
       control.disabled = busy;
     // A night being added to is started from the queue.
@@ -623,6 +638,13 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     control.addEventListener('change', () => {
       chosen = true;
     });
+  // The field itself is the control; its icon is a bigger way in, with the text ready to be replaced.
+  nameText.addEventListener('pointerdown', event => event.preventDefault());
+  nameText.addEventListener('click', () => {
+    if (name.disabled) return;
+    name.focus({ preventScroll: true });
+    name.select();
+  });
   name.addEventListener('input', () => {
     ownName = !!name.value.trim();
     render();

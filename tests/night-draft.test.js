@@ -5,7 +5,7 @@ const test = require('node:test'),
 const draft = import('../web/watch/night-draft.js');
 const minutes = 60 * 1000;
 
-test('a night starts at the quarter-hour about an hour away and keeps its time on another day', async () => {
+test('a night starts at 8 PM, or about an hour away once that is later, and keeps its time on another day', async () => {
   const { suggestedStart, onDay, daysAhead } = await draft;
   const now = new Date(2026, 11, 30, 23, 10).getTime();
   const start = suggestedStart(now);
@@ -23,6 +23,18 @@ test('a night starts at the quarter-hour about an hour away and keeps its time o
   }
   assert.equal(nextQuarter(now).getTime(), new Date(2026, 11, 30, 23, 15).getTime());
   assert.equal(nextQuarter(new Date(2026, 11, 30, 23, 15).getTime()).getMinutes(), 30);
+  // 8 PM while that is at least an hour off, whichever side of midnight and 4 AM it is asked on.
+  for (const [hour, minute, expected] of [
+    [4, 0, '20:0'],
+    [12, 16, '20:0'],
+    [19, 0, '20:0'],
+    [19, 1, '20:15'],
+    [1, 0, '2:0'],
+  ]) {
+    const at = suggestedStart(new Date(2026, 5, 1, hour, minute).getTime());
+    assert.equal(at.getHours() + ':' + at.getMinutes(), expected);
+    assert.equal(at.getDate(), 1);
+  }
   // An exact quarter-hour is already an hour away.
   assert.equal((suggestedStart(new Date(2026, 5, 1, 19, 0).getTime()).getTime() / minutes) % 60, 0);
 });

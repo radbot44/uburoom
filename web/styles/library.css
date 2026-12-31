@@ -231,11 +231,12 @@
   .library-content .library-tile .library-queue-add[data-night]:not([hidden]) {
     opacity: 1;
     pointer-events: auto;
-    background: var(--night);
-    color: var(--on-primary);
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    color: var(--night-text);
   }
-  .library-content .library-tile .library-queue-add[data-night]:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--night), var(--text) 14%);
+  .library-content .library-tile .library-queue-add[data-night]:hover:not(:disabled),
+  .library-content .library-tile .library-queue-add[data-night='true']:not([hidden]) {
+    background: var(--night);
     color: var(--on-primary);
   }
   .library-detail-actions .library-queue-add[data-night] {

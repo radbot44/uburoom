@@ -42,8 +42,12 @@ export function lineupMinutes(items, runtimeMinutes = 0) {
   const seconds = items.reduce((sum, item) => sum + (Number(item.duration) || 0), runtimeMinutes * 60);
   return seconds > 0 ? Math.min(MAX_EVENT_MINUTES, Math.max(SHORTEST_MINUTES, Math.ceil(seconds / 60))) : undefined;
 }
-/** The quarter-hour about an hour from now, when most nights start. */
-export const suggestedStart = (now = Date.now()) => new Date(Math.ceil((now + 60 * 60 * 1000) / QUARTER) * QUARTER);
+/** 8 PM tonight, when most nights start, or the quarter-hour about an hour from now once that is later. */
+export function suggestedStart(now = Date.now()) {
+  const evening = nightOf(now);
+  evening.setHours(20);
+  return new Date(Math.max(evening.getTime(), Math.ceil((now + 60 * 60 * 1000) / QUARTER) * QUARTER));
+}
 /** When a night starting now is said to start: the next whole minute with time to reach Discord, which takes no past one. */
 export const nowStart = (now = Date.now()) => new Date(Math.ceil((now + 60 * 1000) / 60000) * 60000);
 /** The first quarter-hour still ahead. */
