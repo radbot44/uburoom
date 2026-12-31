@@ -8,9 +8,7 @@ import { poster } from './watch/lobby-art.js';
 import { syncPosterFill } from './watch-library-pictures.js';
 import { eventTime, formatter, wallTime, MAX_EVENT_MINUTES } from '../shared/event-time.mjs';
 
-const NEW_ROOM = 'new',
-  // The segment for a room picked from the list below it.
-  SAVED = 'saved';
+const NEW_ROOM = 'new';
 // The neutral title a Mystery night suggests in place of the title it was scheduled from.
 const MYSTERY_TITLE = 'Mystery night';
 // Hosts a new room's draft can name (server/room-events.js).
@@ -66,22 +64,17 @@ function mount({
   const form = $('event-form'),
     heading = $('event-dialog-title'),
     errorEl = $('event-error');
-  const whereRow = $('event-where-row'),
-    whereIcon = $('event-where-icon'),
-    whereName = $('event-where-name'),
-    whereDetail = $('event-where-detail'),
-    whereChange = $('event-where-change'),
-    where = $('event-where'),
-    roomGroup = $('event-room-group'),
+  const roomGroup = $('event-room-group'),
     roomSelect = $('event-room'),
-    separate = $('event-separate'),
+    whereHint = $('event-where-hint'),
+    visibilityRow = $('event-visibility-row'),
+    hostsRow = $('event-hosts-row'),
     visibility = $('event-visibility');
   const lineupPicker = $('event-lineup-picker'),
     lineupList = $('event-lineup-list'),
     lineupSearch = $('event-lineup-search'),
     lineupBrowse = $('event-lineup-browse'),
-    lineupResults = $('event-lineup-results'),
-    lineupStatus = $('event-lineup-status');
+    lineupResults = $('event-lineup-results');
   const browseDialog = $('event-browse-dialog'),
     browseClose = $('event-browse-close'),
     browseBack = $('event-browse-back'),
@@ -99,14 +92,12 @@ function mount({
     time = $('event-time'),
     ends = $('event-end');
   const more = $('event-more'),
-    moreLabel = $('event-more-label'),
+    main = $('event-main'),
     options = $('event-options');
   const length = $('event-length'),
     lengthHint = $('event-length-hint'),
-    lengthChange = $('event-length-change'),
     zone = $('event-zone'),
-    zoneHint = $('event-zone-hint'),
-    zoneChange = $('event-zone-change');
+    zoneHint = $('event-zone-hint');
   const discordNote = $('event-discord-note'),
     discordNoteText = $('event-discord-note-text'),
     discordNoteAction = $('event-discord-note-action'),
@@ -163,6 +154,7 @@ function mount({
     originalTimeOption,
     // Which day the start follows: tonight and tomorrow move with the time zone.
     day = 'tomorrow',
+    moved,
     changed,
     opener,
     useStructuredDiscord = false,
@@ -219,25 +211,21 @@ function mount({
     field.addEventListener('input', () => {
       dirty = true;
     });
-  more.addEventListener('click', () => showOptions(options.hidden));
+  more.addEventListener('click', () => showOptions(options.inert));
+  // The two panes share one frame, so the window and its buttons stay where they are.
   function showOptions(open) {
-    options.hidden = !open;
+    options.inert = !open;
+    main.inert = open;
+    if (open) options.scrollTop = 0;
     more.setAttribute('aria-expanded', String(open));
-    moreLabel.textContent = open ? 'Fewer options' : 'More options';
-  }
-  // A setting most nights never touch: its value and Change, then its choices.
-  function choosing(select, button, open) {
-    select.hidden = !open;
-    button.hidden = open;
-  }
-  for (const [select, button] of [
-    [length, lengthChange],
-    [zone, zoneChange],
-  ])
-    button.addEventListener('click', () => {
-      choosing(select, button, true);
-      select.focus();
+    uburoomControls.content(more, {
+      label: open ? 'Back' : 'More options',
+      icon: open ? 'arrow-left' : 'settings',
+      responsive: false,
     });
+  }
+  // A field that needs attention has to be on screen to say so.
+  form.addEventListener('invalid', event => showOptions(options.contains(event.target)), true);
   zone.addEventListener('change', () => {
     pickDay(day);
     zoneHint.textContent = zoneLabel(zone.value);
@@ -247,7 +235,7 @@ function mount({
       dirty = true;
       pickDay(button.dataset.day);
       if (day === 'date') {
-        date.focus();
+        date.focus({ preventScroll: true });
         try {
           date.showPicker?.();
         } catch {
@@ -255,11 +243,8 @@ function mount({
         }
       }
     });
-  for (const field of [date, time, length]) field.addEventListener('change', () => updateEnd());
-  whereChange.addEventListener('click', () => {
-    openWhere(true);
-    (roomGroup.querySelector('[aria-pressed="true"]') || discordDest).focus();
-  });
+  for (const field of [time, length]) field.addEventListener('change', () => updateEnd());
+  date.addEventListener('change', () => pickDay(namedDay()));
   mystery.addEventListener('change', () => {
     dirty = true;
     if (mystery.checked && title.value === suggestedTitle) title.value = MYSTERY_TITLE;
@@ -381,15 +366,21 @@ function mount({
     return undefined;
   }
   const passed = value => value <= wallTime(formatter(zone.value), new Date(Date.now() + 120000));
+  const namedDay = () => (date.value === today() ? 'tonight' : date.value === dayAfter(today()) ? 'tomorrow' : 'date');
   function pickDay(name) {
     day = name;
     const first = today();
+    // Tonight can move a passed time on; another day gets it back.
+    if (name !== 'tonight' && moved?.to === time.value) time.value = moved.from;
+    if (name !== 'tonight') moved = undefined;
     if (name === 'tonight') {
       date.value = first;
       const next = passed(startLocal()) && nextHalfHour();
-      if (next) time.value = next;
+      if (next) {
+        moved = { from: time.value, to: next };
+        time.value = next;
+      }
     } else if (name === 'tomorrow') date.value = dayAfter(first);
-    date.hidden = name !== 'date';
     for (const button of days) button.setAttribute('aria-pressed', String(button.dataset.day === name));
     updateEnd();
   }
@@ -397,11 +388,9 @@ function mount({
   const startKey = () => JSON.stringify([zone.value, startLocal()]);
   function updateEnd() {
     const lineup = lineupMinutes();
-    lengthHint.textContent = length.value
-      ? durationLabel(Number(length.value))
-      : lineup
-        ? 'From the lineup, ' + durationLabel(lineup)
-        : 'About ' + durationLabel(USUAL_MINUTES);
+    lengthHint.textContent = lineup
+      ? 'The lineup is ' + durationLabel(lineup)
+      : durationLabel(USUAL_MINUTES) + ' without a lineup';
     ends.textContent = '';
     if (!date.value || !time.value) return;
     const keepStart = editing && startKey() === originalStart;
@@ -441,14 +430,14 @@ function mount({
   function renderCover() {
     const own = cover.choice === 'custom' && hasOwnCover();
     coverRow.hidden = !(useStructuredDiscord && !discordSection.hidden && !!discordDest.value);
-    coverLineup.hidden = !own;
-    coverPreview.hidden = !own || !cover.url;
+    coverLineup.classList.toggle('event-held', !own);
+    coverPreview.classList.toggle('event-held', !own || !cover.url);
     coverUpload.textContent = own ? 'Change image' : 'Upload image';
     if (!cover.uploading)
       coverNote.textContent = own
         ? 'Your image'
         : mystery.checked
-          ? 'The uburoom picture, so nothing is given away'
+          ? 'The uburoom picture'
           : 'The first title’s picture';
   }
   coverLineup.addEventListener('click', () => {
@@ -492,15 +481,15 @@ function mount({
   discordDest.addEventListener('change', () => {
     followCard();
     renderCover();
-    renderWhere();
   });
   discordNoteAction.addEventListener('click', () => discordNoteRun?.());
   function render() {
     for (const field of fields) field.disabled = busy;
     coverLineup.disabled = coverUpload.disabled = busy || cover.uploading;
     lineupBrowse.disabled = busy;
-    cardRow.hidden = announceRow.hidden || !posting() || cardChannel.options.length < 2;
-    for (const button of [...days, ...roomGroup.children, whereChange]) button.disabled = busy;
+    cardRow.hidden = announceRow.hidden || cardChannel.options.length < 2;
+    cardChannel.disabled = busy || !posting();
+    for (const button of [...days, ...roomGroup.children]) button.disabled = busy;
     save.disabled = discard.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
   }
@@ -617,6 +606,7 @@ function mount({
     discordStatus.hidden = !statusText;
   }
   let canCreateRooms = true,
+    canAllowGuests = false,
     home;
   /** Where the night can be: the Main room, or the room it was opened from, and a room of its own. */
   function fillRooms(rooms, selected, selectedName) {
@@ -635,57 +625,34 @@ function mount({
       button.dataset.room = value;
       button.addEventListener('click', () => {
         dirty = true;
-        roomSelect.value =
-          value === SAVED ? [...roomSelect.options].find(item => item.value !== NEW_ROOM).value : value;
+        roomSelect.value = value;
         renderWhere();
       });
       return button;
     };
-    const segments = place
-      ? choices.map(item =>
-          segment(
-            item.value,
-            item.textContent,
-            item.value === NEW_ROOM ? 'users' : item.value === home?.id ? 'home' : 'armchair-2',
-          ),
-        )
-      : [
-          ...(canCreateRooms ? [segment(NEW_ROOM, 'New room', 'users')] : []),
-          ...(choices.some(item => item.value !== NEW_ROOM) ? [segment(SAVED, 'A saved room', 'armchair-2')] : []),
-        ];
-    roomGroup.replaceChildren(...segments);
+    // Two places are side by side; a list of saved rooms, or the only choice, is one field.
+    const paired = !!place && choices.length === 2;
+    roomGroup.hidden = !paired;
+    roomSelect.hidden = paired;
+    roomGroup.replaceChildren(
+      ...(paired ? choices : []).map(item =>
+        segment(
+          item.value,
+          item.textContent,
+          item.value === NEW_ROOM ? 'users' : item.value === home?.id ? 'home' : 'armchair-2',
+        ),
+      ),
+    );
     return choices.length;
   }
   const newRoom = () => !editing && roomSelect.value === NEW_ROOM;
-  function openWhere(open) {
-    where.hidden = !open;
-    whereRow.hidden = open;
-  }
-  // The room and what Discord hears about it, as one line until someone changes it.
   function renderWhere() {
-    const value = roomSelect.value,
-      listed = !!roomGroup.querySelector('[data-room="' + SAVED + '"]'),
-      apart = newRoom();
+    const apart = newRoom();
     for (const button of roomGroup.children)
-      button.setAttribute(
-        'aria-pressed',
-        String(button.dataset.room === value || (button.dataset.room === SAVED && !apart)),
-      );
-    roomGroup.hidden = roomGroup.children.length < 2;
-    roomSelect.hidden = !listed || apart;
-    for (const item of roomSelect.options) item.hidden = listed && item.value === NEW_ROOM;
-    separate.hidden = !apart;
-    whereIcon.replaceChildren(
-      uburoomIcons.icon(document, apart ? 'users' : value && value === home?.id ? 'home' : 'armchair-2'),
-    );
-    whereName.textContent = roomSelect.selectedOptions[0]?.textContent || '';
-    whereDetail.textContent = !useStructuredDiscord
-      ? ''
-      : discordDest.value
-        ? 'Posts to ' + discordDest.selectedOptions[0].textContent
-        : 'Doesn’t post to Discord';
-    whereDetail.hidden = !whereDetail.textContent;
-    whereChange.hidden = !!editing && !useStructuredDiscord;
+      button.setAttribute('aria-pressed', String(button.dataset.room === roomSelect.value));
+    whereHint.textContent = apart ? 'More options has who can join.' : 'It waits in this room’s queue.';
+    visibilityRow.hidden = hostsRow.hidden = !apart;
+    guestsRow.hidden = !apart || !canAllowGuests;
   }
   roomSelect.addEventListener('change', renderWhere);
   function fillForm(event, suggested) {
@@ -698,8 +665,6 @@ function mount({
     }
     zone.value = name;
     zoneHint.textContent = zoneLabel(name);
-    choosing(zone, zoneChange, false);
-    choosing(length, lengthChange, false);
     title.value = event?.title || suggested || '';
     description.value = event?.description || '';
     if (event) {
@@ -715,12 +680,11 @@ function mount({
       originalDuration = Math.max(1, Math.round((Date.parse(event.end) - Date.parse(event.start)) / 60000));
       setLength(originalDuration);
       const first = today();
-      pickDay(
-        startDate === dayAfter(first) ? 'tomorrow' : startDate === first && !passed(startLocal()) ? 'tonight' : 'date',
-      );
+      pickDay(startDate === first && passed(startLocal()) ? 'date' : namedDay());
     } else {
       originalStart = originalDuration = undefined;
       setLength();
+      moved = undefined;
       time.value = EVENING;
       // This evening while there is still time to tell people, then tomorrow's.
       pickDay(passed(today() + 'T' + EVENING) ? 'tomorrow' : 'tonight');
@@ -915,7 +879,9 @@ function mount({
       more.textContent = '+' + rest + ' more';
       rows.push(more);
     }
+    const { scrollTop } = lineupList;
     lineupList.replaceChildren(...rows, ...adds.map((item, index) => lineupEntry(item, index)));
+    lineupList.scrollTop = scrollTop;
     updateEnd();
   }
   // The name follows the first title until someone writes their own.
@@ -938,19 +904,19 @@ function mount({
     if (!item.serverId || !item.mediaId) return;
     if (isPresent(item)) return;
     if (draftLineup.length >= MAX_DRAFT_SEED) {
-      lineupStatus.textContent = 'You can add up to ' + MAX_DRAFT_SEED + ' titles at once.';
+      popover(lineupPicker, { text: 'You can add up to ' + MAX_DRAFT_SEED + ' titles at once.', state: 'error' });
       return;
     }
     draftLineup.push(item);
-    lineupStatus.textContent = '';
     lineupChanged();
+    lineupList.scrollTop = lineupList.scrollHeight;
   }
   function removeFromLineup(target) {
     const index = typeof target === 'number' ? target : draftLineup.indexOf(target);
     if (index < 0 || index >= draftLineup.length) return;
     draftLineup.splice(index, 1);
     lineupChanged();
-    if (!browseDialog.open) lineupSearch.focus();
+    if (!browseDialog.open) lineupList.focus({ preventScroll: true });
   }
   function moveLineup(target, delta) {
     const index = draftLineup.indexOf(target),
@@ -1046,7 +1012,7 @@ function mount({
     followLineupResults?.abort();
     followLineupResults = new AbortController();
     const { signal } = followLineupResults;
-    dialog.addEventListener('scroll', placeLineupResults, { passive: true, signal });
+    dialog.addEventListener('scroll', placeLineupResults, { passive: true, capture: true, signal });
     window.addEventListener('resize', placeLineupResults, { passive: true, signal });
     document.addEventListener(
       'pointerdown',
@@ -1153,7 +1119,6 @@ function mount({
           lineupResultsQuery = '';
           lineupSearch.value = '';
           showLineupResults([]);
-          lineupStatus.textContent = '';
           lineupSearch.focus();
         });
         return button;
@@ -1164,7 +1129,6 @@ function mount({
   async function searchLineup(query) {
     const ticket = ++lineupSearchGeneration;
     lineupResultsQuery = '';
-    lineupStatus.textContent = '';
     showLineupMessage('Searching…');
     try {
       const found = await request('library.browse', { args: { q: query, limit: 12 } });
@@ -1181,7 +1145,7 @@ function mount({
       if (ticket === lineupSearchGeneration && dialog.open) {
         lineupResultsQuery = '';
         showLineupResults([]);
-        lineupStatus.textContent = error.message;
+        popover(lineupPicker, { text: error.message, state: 'error' });
       }
     }
   }
@@ -1190,7 +1154,6 @@ function mount({
     lineupSearchGeneration++;
     lineupResultsQuery = '';
     showLineupResults([]);
-    lineupStatus.textContent = '';
     const query = lineupSearch.value.trim();
     if (!query) return;
     lineupSearchTimer = setTimeout(() => void searchLineup(query), 250);
@@ -1433,12 +1396,10 @@ function mount({
     lineupResultsQuery = '';
     suppressLineupFocusOpen = false;
     lineupSearch.value = '';
-    lineupStatus.textContent = '';
     showLineupResults([]);
-    openWhere(false);
     showOptions(false);
     visibility.value = 'public';
-    guestsRow.hidden = true;
+    canAllowGuests = false;
     mystery.checked = !!event?.mystery;
     cover.choice = cover.original = event?.cover === 'custom' ? 'custom' : 'lineup';
     cover.token = undefined;
@@ -1482,7 +1443,7 @@ function mount({
       if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule watch nights in it.';
       fillDiscord(targets, lobby, event);
       renderCover();
-      guestsRow.hidden = !lobby.draft?.canAllowGuests;
+      canAllowGuests = !!lobby.draft?.canAllowGuests;
       allowGuests.checked = !!lobby.draft?.allowGuests;
       if (!event && !lobby.canSchedule) errorEl.textContent = 'Scheduling watch nights is limited on this server.';
       // A night as long as its lineup stays that way when its lineup changes.

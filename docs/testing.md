@@ -10,7 +10,9 @@
 
 `node scripts/room-ui-smoke.js` passed in Chrome and Firefox. It now plans a night in the default room through the form, plays something above it and starts it from its menu. The upload and Plex library smokes passed. ESLint, Prettier, `npm run typecheck` and `git diff --check` passed. Rendered checks at 1360 and 390 px covered the form, the pink groups, the clock note, the start dialog, a late and a missed night, the stage once the queue ran out, a viewer's Mystery card and the light theme.
 
-The full suite passed 1,139 of 1,140 tests. "a browser reconnects across restarts during a stalled check" passed its 10-second limit only when run alone, in about 5.5 seconds; it timed out the same way in a full run of `7d259b8`. Live Discord has not shown a night's later end time, and schema 25 has not run on a production database.
+The full suite passed 1,139 of 1,140 tests. "a browser reconnects across restarts during a stalled check" passed its 10-second limit only when run alone, in about 5.5 seconds; it timed out the same way in a full run of `7d259b8`. Live Discord has not shown a night's later end time. Schema 25 later ran on the production database with `de1afd0`.
+
+**Follow-up to `de1afd0`.** The schedule form now keeps one size. With Discord destinations shown, the position and size of the window and its controls were compared before and after picking three titles, changing the day, room, Discord destination and options, and removing a title. Nothing moved at 1360×943, 1280×640, 390×844 or 320×568. The room smoke repeats the main steps in Chrome and Firefox.
 
 ### Main room, rooms menu and saved queues, December 30, 2026
 

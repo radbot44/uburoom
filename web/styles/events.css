@@ -1,13 +1,58 @@
 /* Watch nights: event scheduler, the nights list and header button, and a closed room's lounge. Owned by web/watch-events.js,
    web/watch-lobby-events.js and web/watch/lounge.js. */
 @layer components {
-  /* The scheduler: what, when and where in one column, everything else behind More options. */
+  /* The scheduler: one frame that keeps its size. More options swaps the pane inside it; nothing on it grows. */
+  #event-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
   .watch-dialog .event-form {
+    flex: 0 1 auto;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
     align-items: stretch;
     justify-content: stretch;
     gap: var(--space-20);
+    min-height: 0;
+  }
+  .event-panes {
+    --ring: var(--space-6);
+    position: relative;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    min-height: 0;
+    /* Room for focus rings inside the scrolling panes. */
+    margin: calc(-1 * var(--ring));
+  }
+  .event-pane {
+    display: grid;
+    align-content: start;
+    gap: var(--space-16);
+    min-width: 0;
+    min-height: 0;
+    padding: var(--ring);
+    overflow-y: auto;
+  }
+  .event-options {
+    position: absolute;
+    inset: 0;
+  }
+  .event-pane[inert],
+  .event-held {
+    visibility: hidden;
+  }
+  /* One line that is always there, whatever it says. */
+  .event-form .event-line {
+    margin: 0;
+    min-height: 1.4em;
+    font-size: var(--font-size-14);
+    line-height: 1.4;
+  }
+  @media (max-width: 360px) {
+    .event-form .event-line {
+      min-height: 2.8em;
+    }
   }
   .event-form [hidden] {
     display: none;
@@ -43,67 +88,9 @@
     text-underline-offset: 3px;
   }
   .event-time-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-8) var(--space-12);
-  }
-  .event-time-row > select {
-    flex: 1 1 150px;
-  }
-  .event-time-row > .hint {
-    flex: 1 1 220px;
-    margin: 0;
-    font-size: var(--font-size-14);
-  }
-  .event-where-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-12);
-    padding: var(--space-10) var(--space-10) var(--space-10) var(--space-14);
-    border-radius: var(--radius-12);
-    background: var(--elevated);
-  }
-  .event-where-row > div {
-    flex: 1;
-    min-width: 0;
     display: grid;
-    gap: var(--space-2);
-    overflow-wrap: anywhere;
-  }
-  .event-where-row strong {
-    font-size: var(--font-size-14);
-    font-weight: 600;
-  }
-  .event-where-row .hint {
-    font-size: var(--font-size-12);
-  }
-  .event-where-row > button {
-    flex: none;
-    background: var(--hover);
-  }
-  .event-where-icon {
-    display: grid;
-    flex: none;
-    color: var(--muted);
-  }
-  .event-where-icon svg {
-    width: 20px;
-    height: 20px;
-  }
-  .event-where,
-  .event-separate,
-  .event-options {
-    display: grid;
-    gap: var(--space-14);
-    min-width: 0;
-  }
-  .event-separate > .hint {
-    margin: 0;
-    font-size: var(--font-size-14);
-  }
-  .event-options {
-    gap: var(--space-16);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-8);
   }
   .event-settings {
     display: grid;
@@ -122,24 +109,40 @@
   .event-cover-actions {
     flex: none;
   }
+  /* A choice never changes its row's width or height. */
   .event-settings > .settings-row > select {
-    flex: 0 1 240px;
+    flex: 0 0 min(240px, 55%);
+  }
+  .event-settings :is(#event-length-hint, #event-zone-hint, #event-cover-note) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .event-settings > .settings-row > div:first-child {
+    min-width: 0;
+  }
+  body[data-layout='phone'] #event-cover-row {
+    flex-wrap: wrap;
+  }
+  body[data-layout='phone'] #event-cover-row > div {
+    flex: 1 1 100%;
   }
   .event-cover-actions {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     justify-content: flex-end;
     gap: var(--space-8);
   }
   /* Discord shows event covers at 2.5:1; the preview is that crop. */
   .event-cover-preview {
-    display: block;
-    width: min(240px, 100%);
+    width: 90px;
     aspect-ratio: 5 / 2;
-    margin-top: var(--space-8);
     object-fit: cover;
-    border-radius: var(--radius-8);
+    border-radius: var(--radius-6);
     background: var(--elevated);
+  }
+  body[data-layout='phone'] .event-cover-preview {
+    display: none;
   }
   .event-error {
     margin: 0;
@@ -159,8 +162,22 @@
   .event-more {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: var(--space-8);
+    min-width: 150px;
     margin-inline-end: auto;
+  }
+  /* One row of buttons on a phone. */
+  body[data-layout='phone'] .event-form-actions {
+    flex-wrap: nowrap;
+    gap: var(--space-8);
+  }
+  body[data-layout='phone'] .event-more {
+    min-width: 110px;
+    padding-inline: var(--space-8);
+  }
+  body[data-layout='phone'] .event-more svg {
+    display: none;
   }
   .event-more svg {
     width: 18px;
@@ -603,11 +620,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .event-form .hint:is(.event-lineup-status, #event-host-status) {
+  .event-form #event-host-status {
     margin: var(--space-4) 0 0;
     font-size: var(--font-size-12);
   }
-  .event-form .hint:is(.event-lineup-status, #event-host-status):empty {
+  .event-form #event-host-status:empty {
     display: none;
   }
   .event-lineup-list,
@@ -618,12 +635,26 @@
     display: grid;
     gap: var(--space-4);
   }
+  /* Two titles high from the start, and scrolls past that. */
   .event-lineup-list {
+    box-sizing: border-box;
+    align-content: start;
+    height: 132px;
     gap: var(--space-8);
-    margin-top: var(--space-12);
+    margin-top: var(--space-8);
+    padding: var(--space-8);
+    overflow-y: auto;
+    border-radius: var(--radius-10);
+    background: color-mix(in srgb, var(--elevated) 45%, transparent);
   }
   .event-lineup-list:empty {
-    display: none;
+    align-content: center;
+    justify-items: center;
+  }
+  .event-lineup-list:empty::before {
+    content: 'Nothing picked yet';
+    color: var(--muted);
+    font-size: var(--font-size-14);
   }
   .event-lineup-item {
     display: flex;

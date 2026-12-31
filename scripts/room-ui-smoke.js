@@ -1529,11 +1529,13 @@ async function main() {
       await run(pressId('lobby-schedule'));
       await until(shown('#event-title'), 'Night scheduler');
       await until(
-        byId('event-room') + '.value==="new" && ' + shown('#event-where-change') + ' && ' + hidden('#event-visibility'),
+        byId('event-room') + '.value==="new" && ' + hidden('#event-visibility'),
         'Without a default room, a night gets its own',
       );
-      await run(pressId('event-where-change'));
-      await until(shown('#event-visibility'), 'Who can join a separate room');
+      await run(pressId('event-more'));
+      await until(shown('#event-visibility') + ' && ' + hidden('#event-title'), 'Who can join a separate room');
+      await run(pressId('event-more'));
+      await until(shown('#event-title'), 'Back to the night');
       await checkNightPreview(run, until);
       await run(choose('event-title', 'Saturday matinee'));
       await until(enabled('#event-save'), 'Night can be scheduled');
@@ -1664,7 +1666,7 @@ async function checkNightPreview(run, until) {
   // A night runs as long as its lineup. Discarding that draft must leave
   // the next empty night with the usual length.
   await browseEpisodes('Episode 1', 'Episode 2');
-  await until(hasText('#event-length-hint', 'From the lineup, 15m'), 'The lineup sets the length');
+  await until(text('#event-length-hint') + '==="The lineup is 15m"', 'The lineup sets the length');
   await run(pressId('event-dismiss'));
   await until('!' + isOpen('#event-dialog'), 'Discard the draft');
   await run(pressId('lobby-schedule'));
@@ -2297,7 +2299,7 @@ async function checkQueuedNight(browser, host, viewer) {
   await browser.viewport(host, 1360, 943);
   await run(pressId('room-schedule'));
   await until(
-    isOpen('#event-dialog') + ' && ' + hasText('#event-where-row', 'Main room'),
+    isOpen('#event-dialog') + ' && ' + hasText('#event-room-group [aria-pressed="true"]', 'Main room'),
     'A night is in the default room unless someone changes it',
   );
   await run(choose('event-lineup-search', 'Queue fixture movie 1'));
@@ -2305,7 +2307,23 @@ async function checkQueuedNight(browser, host, viewer) {
   await until(shown(result), 'Search results for the night');
   await run(press(result));
   await until(byId('event-title') + '.value==="Queue fixture movie 1"', 'The night is named after its first title');
-  await run(press('#event-day-group [data-day="tomorrow"]'));
+  // Nothing in the form moves, whatever is chosen.
+  const places = `JSON.stringify([...document.querySelectorAll('#event-dialog, #event-dialog header > *, #event-main :is(input, select, button, label, ol), #event-dialog .dialog-footer > *')]
+    .filter(e => !e.closest('ol') || e.matches('ol')).map(e => { const r = e.getBoundingClientRect(); return [e.id, r.x, r.y, r.width, r.height].map(v => Math.round(v) || v) }))`;
+  const before = await run(places);
+  for (const selector of [
+    '#event-day-group [data-day="tonight"]',
+    '#event-day-group [data-day="tomorrow"]',
+    '#event-room-group [data-room="new"]',
+    '#event-more',
+    '#event-mystery',
+    '#event-mystery',
+    '#event-more',
+    '#event-room-group button',
+  ]) {
+    await run(press(selector));
+    assert.equal(await run(places), before, selector + ' moves nothing');
+  }
   await run(pressId('event-save'));
   await until(
     '!' +
