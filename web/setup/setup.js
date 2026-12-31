@@ -8,6 +8,7 @@ import { mountFolderBrowser } from '/folder-browser.js';
 import { mountUploadsSourceFields } from '/uploads-source-fields.js';
 import { mountSharingPreview } from '/sharing-preview.js';
 import { createNetworkRouteDrafts } from '/setup/network-drafts.js';
+import { NO_TAILSCALE, describeTailscale, sameTailscaleStatus, tailscaleAddress } from '/tailscale-status.js';
 import { YOUTUBE_MODES, youtubeStatus } from '/youtube-source-text.js';
 import { createSourceFlow, SourceFlowClosed } from '/setup/source-flow.js';
 
@@ -1608,26 +1609,11 @@ const ROUTE_HINTS = {
   caddy: 'Uses http-proxy mode with x-forwarded-for. Point Caddy or nginx at HTTP on this port.',
   https: 'uburoom serves HTTPS itself with its own certificate and can also accept direct LAN connections.',
 };
-function sameTailscaleStatus(a, b) {
-  return (
-    Boolean(a && typeof a === 'object' && b && typeof b === 'object') &&
-    a.installed === b.installed &&
-    a.loggedIn === b.loggedIn &&
-    a.dnsName === b.dnsName &&
-    a.funnelEnabled === b.funnelEnabled &&
-    a.funnelActive === b.funnelActive &&
-    a.funnelPort === b.funnelPort
-  );
-}
 function currentNetworkPort() {
   const raw = $('setup-port').value.trim();
   return /^\d{1,5}$/.test(raw) ? raw : String(networkView?.port ?? 5756);
 }
-function detectedTailscaleDnsName() {
-  return tailscaleStatus && tailscaleStatus !== 'loading' && tailscaleStatus.loggedIn && tailscaleStatus.dnsName
-    ? tailscaleStatus.dnsName
-    : '';
-}
+const detectedTailscaleDnsName = () => tailscaleAddress(tailscaleStatus);
 function applyTailscaleAutofill() {
   if (where !== 'internet' || remoteRoute !== 'tailscale') return;
   const dnsName = detectedTailscaleDnsName();
@@ -1641,116 +1627,21 @@ function renderTailscalePanel(port) {
   const visible = where === 'internet' && remoteRoute === 'tailscale';
   panel.hidden = !visible;
   if (!visible) return;
-  const statusEl = $('tailscale-status');
-  const detailEl = $('tailscale-detail');
-  const downloadRow = $('tailscale-download-row');
-  const dnsLinkRow = $('tailscale-dns-link-row');
-  const linkRow = $('tailscale-enable-link-row');
-  const linkEl = $('tailscale-enable-link');
-  const cmdRow = $('tailscale-command-row');
-  const cmdEl = $('tailscale-command');
-  const enableButton = $('tailscale-enable-funnel');
-  const refreshButton = $('tailscale-refresh');
-  const numericPort = Number(port);
-  const command = tailscaleFunnelResult?.command || `tailscale funnel --bg ${port}`;
-  cmdEl.textContent = command;
-  downloadRow.hidden = true;
-  dnsLinkRow.hidden = true;
-  linkRow.hidden = true;
-  if (tailscaleStatus === 'loading' || tailscaleStatus === null) {
-    statusEl.textContent = 'Checking Tailscale on this computer…';
-    detailEl.hidden = true;
-    cmdRow.hidden = true;
-    enableButton.hidden = true;
-    refreshButton.disabled = true;
-    return;
-  }
-  refreshButton.disabled = false;
-  const ts = tailscaleStatus;
-  if (tailscaleFunnelResult && !tailscaleFunnelResult.ok) {
-    if (tailscaleFunnelResult.needsApproval && tailscaleFunnelResult.enableUrl) {
-      statusEl.textContent = 'Allow Tailscale Funnel for your tailnet.';
-      detailEl.hidden = true;
-      linkEl.href = tailscaleFunnelResult.enableUrl;
-      linkRow.hidden = false;
-      cmdRow.hidden = Boolean(!networkView?.published);
-      enableButton.hidden = !(ts.installed && ts.loggedIn && ts.dnsName && !networkView?.published);
-      return;
-    }
-    statusEl.textContent = 'Could not enable Tailscale Funnel automatically.';
-    detailEl.textContent = tailscaleFunnelResult.error || 'Run the command below in a terminal instead.';
-    detailEl.hidden = false;
-    if (tailscaleFunnelResult.enableUrl) {
-      linkEl.href = tailscaleFunnelResult.enableUrl;
-      linkRow.hidden = false;
-    }
-    cmdRow.hidden = false;
-    enableButton.hidden = !(ts.installed && ts.loggedIn && ts.dnsName && !networkView?.published);
-    return;
-  }
-  if (!ts.installed) {
-    statusEl.textContent = networkView?.published
-      ? 'Install Tailscale on the Docker host to share over HTTPS without a custom domain.'
-      : 'Tailscale was not detected on this computer.';
-    detailEl.textContent = networkView?.published
-      ? 'Run Tailscale on the Docker host and enter your https://*.ts.net address below.'
-      : 'Install Tailscale and sign in to fill in your https://*.ts.net address automatically.';
-    detailEl.hidden = false;
-    downloadRow.hidden = Boolean(networkView?.published);
-    cmdRow.hidden = !networkView?.published;
-    enableButton.hidden = true;
-    return;
-  }
-  if (!ts.loggedIn) {
-    statusEl.textContent = 'Tailscale is installed, but not signed in.';
-    detailEl.textContent = 'Open Tailscale on this computer and sign in, then return here or click Recheck.';
-    detailEl.hidden = false;
-    cmdRow.hidden = true;
-    enableButton.hidden = true;
-    return;
-  }
-  if (!ts.dnsName) {
-    statusEl.textContent = 'Tailscale is running, but MagicDNS and HTTPS are not enabled yet.';
-    detailEl.hidden = true;
-    dnsLinkRow.hidden = false;
-    cmdRow.hidden = true;
-    enableButton.hidden = true;
-    return;
-  }
-  if (ts.funnelActive && (ts.funnelPort === null || ts.funnelPort === numericPort)) {
-    statusEl.textContent = `Tailscale Funnel is active at ${ts.dnsName} (port ${port}).`;
-    detailEl.textContent = 'Friends can open this HTTPS address in any browser—no Tailscale needed on their device.';
-    detailEl.hidden = false;
-    cmdRow.hidden = true;
-    enableButton.hidden = true;
-    return;
-  }
-  if (ts.funnelActive && ts.funnelPort && ts.funnelPort !== numericPort) {
-    statusEl.textContent = `Tailscale detected (${ts.dnsName}). Funnel currently points to port ${ts.funnelPort}.`;
-    detailEl.textContent = `Enable Funnel on port ${port} below, or run the command in a terminal.`;
-    detailEl.hidden = false;
-    cmdRow.hidden = Boolean(networkView?.published);
-    enableButton.hidden = !!networkView?.published;
-    return;
-  }
-  if (tailscaleFunnelResult?.ok && tailscaleFunnelResult.verified === false) {
-    statusEl.textContent = `Tailscale Funnel configured for port ${port}, not yet verified.`;
-    detailEl.textContent =
-      'Tailscale accepted the command, but the follow-up status check did not confirm an active Funnel yet. Click Recheck or run tailscale funnel status.';
-    detailEl.hidden = false;
-    cmdRow.hidden = false;
-    enableButton.hidden = !!networkView?.published;
-    return;
-  }
-  statusEl.textContent = `Tailscale ready: ${ts.dnsName}`;
-  detailEl.textContent = networkView?.published
-    ? 'Publish this port on the Docker host with Tailscale Funnel (or Tailscale Serve for your tailnet only).'
-    : ts.funnelEnabled
-      ? 'Click below to turn on Tailscale Funnel for friends over the internet (or run tailscale serve for your tailnet only).'
-      : 'Click below to enable Tailscale Funnel for friends over the internet.';
-  detailEl.hidden = false;
-  cmdRow.hidden = !networkView?.published;
-  enableButton.hidden = !!networkView?.published;
+  const view = describeTailscale(tailscaleStatus, tailscaleFunnelResult, {
+    port: Number(port),
+    published: !!networkView?.published,
+  });
+  $('tailscale-status').textContent = view.status;
+  $('tailscale-detail').textContent = view.detail;
+  $('tailscale-detail').hidden = !view.detail;
+  $('tailscale-download-row').hidden = view.link !== 'download';
+  $('tailscale-dns-link-row').hidden = view.link !== 'dns';
+  $('tailscale-enable-link-row').hidden = view.link !== 'approve';
+  if (view.approveUrl) $('tailscale-enable-link').href = view.approveUrl;
+  $('tailscale-command').textContent = view.command;
+  $('tailscale-command-row').hidden = !view.showCommand;
+  $('tailscale-enable-funnel').hidden = !view.canEnable;
+  $('tailscale-refresh').disabled = !!view.checking;
 }
 async function refreshTailscale({ quiet = false } = {}) {
   const mine = ++tailscaleProbeSeq;
@@ -1767,14 +1658,7 @@ async function refreshTailscale({ quiet = false } = {}) {
     nextStatus = result;
   } catch (error) {
     if (error instanceof SessionEnded || mine !== tailscaleProbeSeq) return;
-    nextStatus = {
-      installed: false,
-      loggedIn: false,
-      dnsName: '',
-      funnelEnabled: false,
-      funnelActive: false,
-      funnelPort: null,
-    };
+    nextStatus = NO_TAILSCALE;
   }
   if (quiet && sameTailscaleStatus(previousStatus, nextStatus)) return;
   tailscaleStatus = nextStatus;

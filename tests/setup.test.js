@@ -26,6 +26,7 @@ const { needsSetup, allowedHost, startSetup } = require('../server/setup');
 const { createSetupGuard, MAX_WRONG, SESSION_MS } = require('../server/setup/code');
 const { runTailscale, probeTailscale, enableTailscaleFunnel } = require('../server/setup/tailscale');
 const { createNetworkRouteDrafts } = require('../web/setup/network-drafts.js');
+const { NO_TAILSCALE, describeTailscale } = require('../web/tailscale-status.js');
 const { createSourceFlow, SourceFlowClosed } = require('../web/setup/source-flow.js');
 const { createConfigFile } = require('../server/config-editor');
 const { loadConfig } = require('../server/config');
@@ -965,6 +966,17 @@ test('tailscale probe and funnel helper detect state, degrade cleanly, and rejec
   // Blocking CLI approval prompt returns needsApproval + enableUrl immediately without waiting for timeoutMs
   let childKilled = false;
   const startedAt = Date.now();
+  const ready = { ...NO_TAILSCALE, installed: true, loggedIn: true, dnsName: 'https://box.ts.net' };
+  assert.equal(describeTailscale(NO_TAILSCALE, null, { port: 5756 }).link, 'download');
+  assert.equal(describeTailscale(ready, null, { port: 5756 }).canEnable, true);
+  // A container cannot run Tailscale on its host: show the command instead.
+  const inDocker = describeTailscale(ready, null, { port: 5756, published: true });
+  assert.deepEqual([inDocker.canEnable, inDocker.showCommand], [false, true]);
+  // Funnel serving another port still needs turning on here.
+  const elsewhere = { ...ready, funnelActive: true, funnelPort: 8096 };
+  assert.equal(describeTailscale(elsewhere, null, { port: 5756 }).canEnable, true);
+  assert.equal(describeTailscale(elsewhere, null, { port: 8096 }).canEnable, false);
+
   const approval = await enableTailscaleFunnel(5756, {
     timeoutMs: 5000,
     runner: (args, opts) =>

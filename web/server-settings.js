@@ -315,6 +315,7 @@ function mount({ request, trigger, getCsrf }) {
     if ((key === 'sources' || key === 'access') && dialog.open) void sourcesPanel.load(focusLibraries);
     if (key === 'sources' && dialog.open) void loadYtDlpStatus();
     if (key === 'backup' && dialog.open) void loadStorage();
+    if (key === 'network' && dialog.open) networkPanel.opened();
     state();
     refreshAfterSourceSave();
   }
@@ -831,6 +832,7 @@ function mount({ request, trigger, getCsrf }) {
   const networkPanel = mountNetworkSettings(settingsPanel(panels.network, 'Where people watch'), {
     node,
     onChange: value => set('server.network', value),
+    request,
   });
   writers.set('server.network', value => networkPanel.write(value, base['server.network']));
   const identity = settingsPanel(panels.backup);

@@ -1,7 +1,7 @@
 'use strict';
 // @ts-check
 /**
- * Bounded Tailscale CLI probe and Funnel helper for first-run setup (docs/remote-access.md).
+ * Bounded Tailscale CLI probe and Funnel helper for first-run setup and Server settings → Network (docs/remote-access.md).
  * Invokes `tailscale` directly with an argument array (never through a shell) and short timeouts
  * so missing, logged-out, or unresponsive daemons degrade cleanly.
  */

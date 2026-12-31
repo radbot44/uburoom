@@ -35,6 +35,7 @@ Narrow conversion controls stack their options. The server and room permission t
 ### Network
 
 - **Where people watch** offers My home network, The internet and This computer only, the same choices as setup. The internet adds the route (Tailscale, Cloudflare Tunnel, Caddy / proxy or Direct HTTPS) and the public address. The choices share one area, so switching moves nothing. In a container the port is read-only.
+- The Tailscale route shows what Tailscale on the server needs next, in setup's words (`web/tailscale-status.js`), and can turn Funnel on. It fills in the detected address unless one was typed. Its buttons sit above the changing text, and the area has room for the longest status.
 - The panel saves one choice that uburoom expands into the `server.*` address settings. It keeps hand-written details the panel does not show while the place and route stay the same. It makes a certificate for a direct address when needed and never replaces one it did not make. A port in use is refused before saving.
 - **A change is on trial after the restart.** Unless a server operator signs in at the new address within 15 minutes, uburoom restores the previous address and restarts. It also goes back at once if it cannot listen there. See [network settings](../server/network-settings.js).
 - While restarting, show the new address as a link and move the page there once it answers. Say so first when browsers will warn about its certificate.

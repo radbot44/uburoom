@@ -8,6 +8,7 @@ const { runningSettings } = require('./operator-settings');
 const { isAllowedBrowserOrigin, requestHostOrigin } = require('./origins');
 const { bootId: defaultBootId } = require('./http/health');
 const { createBackupArchive } = require('./backup');
+const { probeTailscale, enableTailscaleFunnel } = require('./setup/tailscale');
 const { findUpdate } = require('./update-release');
 const { version } = require('../package.json');
 
@@ -25,6 +26,7 @@ function operatorHttp({
   canRestart = Boolean(process.send),
   canUpdate = false,
   published = false,
+  tailscaleRunner,
   user,
   protectedPost,
   validIdentity,
@@ -38,6 +40,8 @@ function operatorHttp({
   let offeredUpdate;
   let updateProcess;
   let preparingBackup = false;
+  let enablingFunnel = false;
+  const tailscale = tailscaleRunner ? { runner: tailscaleRunner } : undefined;
   // Where this page is open: a container knows its outside address only from here.
   const networkRequest = req => ({
     origin: requestHostOrigin(req) || config.publicUrl,
@@ -116,6 +120,48 @@ function operatorHttp({
           return { installed: version, error: 'Could not check for updates. Try again later.' };
         }
       });
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/operator/network/tailscale') {
+      res.setHeader('Cache-Control', 'no-store');
+      await running(req, res, reply, () => probeTailscale(tailscale));
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/operator/network/tailscale/funnel') {
+      const login = await protectedPost(req);
+      const current = () =>
+        !!login &&
+        logins.get(hash(cookies(req)[COOKIES.session] || '')) === login &&
+        validIdentity(login) &&
+        (login.expires === null || login.expires > Date.now()) &&
+        isServerOperator(registry, config, login.userId);
+      if (!current()) {
+        reply(403, { error: 'Server operator and valid request proof required' });
+        return true;
+      }
+      const port = (await body(req))?.port;
+      await registry.flush();
+      if (!current() || !isAllowedBrowserOrigin(config, req.headers.origin, req)) {
+        reply(403, { error: 'Operator authorization changed' });
+        return true;
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        reply(400, { error: 'Use a port from 1 to 65535' });
+        return true;
+      }
+      if (published || enablingFunnel) {
+        reply(409, {
+          error: published ? 'Run Tailscale on the Docker host instead' : 'Tailscale Funnel is already being enabled',
+        });
+        return true;
+      }
+      enablingFunnel = true;
+      try {
+        registry.audit(login.userId, 'operator-tailscale-funnel', { port });
+        reply(200, await enableTailscaleFunnel(port, tailscale));
+      } finally {
+        enablingFunnel = false;
+      }
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/operator/updates/install') {

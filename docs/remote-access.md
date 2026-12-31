@@ -4,7 +4,7 @@ Choose how friends will reach your server from outside your home. A public addre
 
 | Route | Who can reach the server? | What you need |
 | --- | --- | --- |
-| [Tailscale Funnel](#route-1-tailscale) | Anyone with the public link. Friends can use an ordinary browser. | Tailscale on the host (free, no domain or port forwarding). Setup can detect the address and help you enable Funnel. |
+| [Tailscale Funnel](#route-1-tailscale) | Anyone with the public link. Friends can use an ordinary browser. | Tailscale on the host (free, no domain or port forwarding). Setup and Server settings can detect the address and help you enable Funnel. |
 | [Tailscale Serve](#tailscale-serve-private-tailnet-only) | Devices on your private Tailscale network. For browser viewing only. | Tailscale on the host and each viewer's device. |
 | [Cloudflare Tunnel](#route-2-cloudflare-tunnel) | Anyone with the public link. | A domain on Cloudflare and a tunnel connector. Read the [video delivery caveat](#caveat-about-cloudflare-and-video) before choosing this route. |
 | [Your own domain and Caddy](#route-3-your-own-domain-and-caddy) | Anyone with the public link. | A domain, a public IP, and router access to forward ports 80 and 443. |
@@ -19,8 +19,13 @@ The Funnel and Serve instructions assume Tailscale and uburoom run directly on t
 
 ### Tailscale Funnel (friends over the internet — simplest)
 
+Before you start:
+
+- **Video quality may be limited.** Tailscale limits Funnel's bandwidth, does not publish the figure and offers no way to raise it. If friends see buffering that you do not see at home, lower the playback quality or use [your own domain](#route-3-your-own-domain-and-caddy).
+- **Your computer's name becomes public.** It is part of the address and is recorded permanently in public certificate logs. To use another name, [rename the machine in Tailscale](https://tailscale.com/docs/concepts/machine-names) before you enable Funnel.
+
 1. Install [Tailscale](https://tailscale.com/download) on the bare-metal uburoom host and sign in.
-2. In step 5 of setup, choose **The internet → Tailscale**. When setup detects your `*.ts.net` address, select **Enable Tailscale Funnel on this port**. If Tailscale requests approval, follow its link, return to setup and select the button again. [Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
+2. In step 5 of setup, choose **The internet → Tailscale**. When setup detects your `*.ts.net` address, select **Enable Tailscale Funnel on this port**. If Tailscale requests approval, follow its link, return to setup and select the button again. After setup, **Server settings → Network** has the same help. [Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
 3. For manual setup, use the following `config.yaml` settings and restart uburoom.
 
    ```yaml
@@ -39,7 +44,9 @@ The Funnel and Serve instructions assume Tailscale and uburoom run directly on t
    tailscale funnel --bg 5756
    ```
 
-4. **Verify.** After setup, check `https://media.tail1234.ts.net/health` once uburoom finishes starting. Confirm external reachability by opening `https://media.tail1234.ts.net/` from outside your home network (for example, on a phone using mobile data with Wi-Fi off).
+   If Linux refuses permission, whether you use the button or the command, run it with `sudo`.
+
+4. **Verify.** After setup, check `https://media.tail1234.ts.net/health` once uburoom finishes starting. Confirm external reachability by opening `https://media.tail1234.ts.net/` from outside your home network (for example, on a phone using mobile data with Wi-Fi off). A new address can take up to 10 minutes to work outside your tailnet. The server computer is already on Tailscale, so sign in there first if you changed the address in Server settings.
 
 > [!NOTE]
 > Funnel publishes your `*.ts.net` address to the internet so friends can join without installing Tailscale. Keep your uburoom access rules (Step 4 / `access:` in `config.yaml`) set to allow only the people you intend. To stop Funnel later, run `tailscale funnel --https=443 off`.

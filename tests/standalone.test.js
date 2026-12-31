@@ -177,9 +177,24 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
     logging: { level: 'error', requests: false, file: '' },
   };
   let restartCalls = 0;
+  const tailscaleCalls = [];
   const app = createApp(config, {
     logger: silentLogger,
     tls: { cert: certPem, key: keyPem },
+    tailscaleRunner: async args => {
+      tailscaleCalls.push(args);
+      const active = tailscaleCalls.some(call => call.includes('--bg'));
+      const value =
+        args[0] === 'status'
+          ? { BackendState: 'Running', Self: { DNSName: 'box.tail1234.ts.net.' } }
+          : active
+            ? {
+                AllowFunnel: { 'box.tail1234.ts.net:443': true },
+                Web: { 'box.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:5756' } } } },
+              }
+            : {};
+      return { code: 0, stdout: JSON.stringify(value), stderr: '' };
+    },
     onRestart: () => {
       restartCalls++;
     },
@@ -218,6 +233,26 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
       403,
     );
 
+    // Tailscale: operators may look, and turn Funnel on for a valid port with a valid proof
+    const funnel = '/api/operator/network/tailscale/funnel';
+    assert.equal((await anon.request('/api/operator/network/tailscale')).status, 401);
+    assert.equal(
+      (await browser.request('/api/operator/network/tailscale')).body.dnsName,
+      'https://box.tail1234.ts.net',
+    );
+    assert.equal((await browser.post(funnel, { port: 5756 })).status, 403);
+    assert.equal((await browser.post(funnel, { port: '5756 && echo' }, { 'x-csrf-token': csrf })).status, 400);
+    assert.equal(
+      tailscaleCalls.some(args => args.includes('--bg')),
+      false,
+    );
+    const funnelled = await browser.post(funnel, { port: 5756 }, { 'x-csrf-token': csrf });
+    assert.equal(funnelled.body.verified, true);
+    assert.deepEqual(
+      tailscaleCalls.filter(args => args.includes('--bg')),
+      [['funnel', '--bg', '5756']],
+    );
+
     // Unsupervised createApp() keeps canRestart false
     const running = (await browser.request('/api/operator/settings')).body;
     assert.equal(running.canRestart, false);
@@ -243,6 +278,8 @@ test('createApp() unsupervised hides Restart now (canRestart === false) and guar
     );
     const viewerCsrf = (await viewerBrowser.request('/api/me')).body.csrf;
     assert.equal((await viewerBrowser.post('/api/operator/restart', {}, { 'x-csrf-token': viewerCsrf })).status, 403);
+    assert.equal((await viewerBrowser.request('/api/operator/network/tailscale')).status, 403);
+    assert.equal((await viewerBrowser.post(funnel, { port: 5756 }, { 'x-csrf-token': viewerCsrf })).status, 403);
 
     // Active viewer in room requires confirmActive: true
     const roomId = await app.watch.roomState.create(

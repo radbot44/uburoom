@@ -146,6 +146,20 @@
       height: auto;
     }
   }
+  .server-network-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-8);
+  }
+  /* Room for the longest status, so a new one moves nothing. */
+  .server-network-tailscale {
+    min-height: 10.5em;
+  }
+  @media (max-width: 560px) {
+    .server-network-tailscale {
+      min-height: 14em;
+    }
+  }
   .server-network-hidden {
     visibility: hidden;
   }

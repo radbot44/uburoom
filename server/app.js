@@ -398,6 +398,7 @@ function createApp(config, options = {}) {
           canRestart: options.canRestart ?? (Boolean(process.send) && Boolean(options.onRestart)),
           canUpdate: options.canUpdate,
           published: options.published,
+          tailscaleRunner: options.tailscaleRunner,
           ...sessions,
         }),
       },
