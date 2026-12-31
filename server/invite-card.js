@@ -55,20 +55,23 @@ function inviteCard(origin, invite) {
       picture: { ...picture, alt: 'uburoom' },
       discord: discordCard(origin, {
         head: ['### ' + markdown(name), markdown(line)],
-        buttons: invite?.access === 'sign-in' ? [['Watch in browser', link]] : [],
+        buttons: invite?.access === 'sign-in' ? [['Sign in', link]] : [],
         color: invite ? ORANGE : GRAY,
       }),
     };
   }
   const { state, night } = invite;
-  const name = short(invite.name);
   const welcome = 'Guests welcome. No sign-in needed.';
   const title = short(invite.title);
   const lineup = short(invite.lineup, 320);
   const upNext = ['starting', 'next'].includes(state);
   const planned = !!night && ['planned', 'next', 'idle'].includes(state);
-  const when = planned ? `**<t:${seconds(night.start)}:F> · <t:${seconds(night.start)}:R>**` : '';
+  const when = planned ? `<t:${seconds(night.start)}:F> · <t:${seconds(night.start)}:R>` : '';
   const what = planned ? '' : title && (upNext ? 'Up next: ' : '') + title;
+  // A night named after its only title says it once, in the heading, with the year.
+  const line = planned ? lineup : what;
+  const same = line.replace(/ \(\d{4}\)$/, '').toLowerCase() === short(invite.name).toLowerCase();
+  const name = same ? line : short(invite.name);
   const started = invite.startedAt && !upNext ? `Started <t:${seconds(invite.startedAt)}:R>` : '';
   const buttons =
     planned && !invite.open
@@ -81,7 +84,7 @@ function inviteCard(origin, invite) {
           ['Watch in browser', link],
         ];
   const plain = planned
-    ? [zonedTime(night) + '.', lineup && lineup + '.', 'Guests welcome.']
+    ? [zonedTime(night) + '.', !same && lineup && lineup + '.', 'Guests welcome.']
     : [what && (upNext ? what : 'Watching ' + what) + '.', what ? welcome : 'Watch together on uburoom. ' + welcome];
   return {
     link,
@@ -92,13 +95,13 @@ function inviteCard(origin, invite) {
       head: [
         '### ' + markdown(name),
         when,
-        what ? `**${markdown(what)}**` : '',
+        what && !same ? `**${markdown(what)}**` : '',
         started,
         !planned && !what ? 'Watch together on uburoom\\.' : '',
       ],
       // A room with nothing on keeps the small icon; everything else has a wide picture.
       picture: planned || what ? picture : undefined,
-      foot: [planned ? markdown(lineup) : '', '-# ' + welcome],
+      foot: [planned && !same ? markdown(lineup) : '', '-# ' + welcome],
       buttons,
       color: ORANGE,
     }),

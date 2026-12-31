@@ -317,7 +317,10 @@ class DiscordPublications {
   art(id) {
     const record = this.getRecord(id),
       room = this.watch.rooms.get(id);
-    return record && room && !room.closed ? this.watch.cards.describe(record).art : undefined;
+    if (!record || !room || room.closed) return undefined;
+    const card = this.watch.cards.describe(record);
+    // Between titles the post shows the night's own cover or uburoom's, not the next title's picture.
+    return card.art?.cover || room.media ? card.art : undefined;
   }
   posterUrl(id) {
     const poster = this.posters.get(id);

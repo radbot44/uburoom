@@ -187,13 +187,27 @@ class RoomCards {
     if (showing) {
       const next = this.queue.pending(record.id)[0];
       const title = next && (this.mystery.active(record, night) ? MYSTERY_TITLE : this.title(next));
-      return { ...card, state: next ? 'next' : 'idle', title, lineup: night ? this.lineup(record, night) : '' };
+      return {
+        ...card,
+        state: next ? 'next' : 'idle',
+        title,
+        lineup: night ? this.lineup(record, night) : '',
+        art: card.art || (night ? this.lineupArt(record, night) : undefined),
+      };
     }
     if (!night) return { ...card, state: 'idle' };
     // While the room is open for something else, its queue is not this night's lineup.
     const lineup = room ? '' : this.lineup(record, night);
-    const first = !room && !this.mystery.active(record, night) ? this.entries(record.id)[0] : undefined;
-    return { ...card, state: 'planned', lineup, art: card.art || this.source(record.id, first) };
+    return {
+      ...card,
+      state: 'planned',
+      lineup,
+      art: card.art || (room ? undefined : this.lineupArt(record, night)),
+    };
+  }
+  /** The first title's picture stands for a lineup, except under Mystery. */
+  lineupArt(record, night) {
+    return this.mystery.active(record, night) ? undefined : this.source(record.id, this.entries(record.id)[0]);
   }
   playing(record, night, room, cover) {
     const media = room.media;

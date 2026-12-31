@@ -434,6 +434,11 @@ test('a planned night’s link previews that night, and sign-in rooms preview on
   const second = link('Second *night*');
   const card = async url => (await visitor.request(url.pathname + url.search)).body.split('</head>')[0];
 
+  t.mock.method(app.watch.providers.primary.root, 'artwork', async () => ({
+    type: 'image/png',
+    bytes: fs.readFileSync(path.join(__dirname, '../web/assets/app-icon-512.png')),
+  }));
+
   const html = await card(second);
   assert.match(tag(html, 'og:title', 'property'), /Second \*night\*/);
   assert.match(tag(html, 'og:description', 'property'), /The General.*Guests welcome/);
@@ -453,6 +458,21 @@ test('a planned night’s link previews that night, and sign-in rooms preview on
   assert.match(tag(signIn, 'og:title', 'property'), /Keaton Room/);
   assert.match(tag(signIn, 'og:description', 'property'), /"Sign in to join\."/);
   assert.doesNotMatch(signIn, /The General|Second/);
+  assert.equal(embedOf(signIn).components.at(-1).components[0].label, 'Sign in');
+  config.guests.requireSignIn = false;
+
+  // Opening the room before the first title starts keeps that title's picture.
+  assert.match(await card(second), /invite-art/, 'closed');
+  await host.post('/api/watch/rooms/' + id + '/reopen', {});
+  // The host picks this night on opening; a day ahead is outside the automatic window.
+  const first = app.watch.events.forRoom(id).find(event => event.title === 'First night');
+  app.watch.rooms.get(id).night = first.id;
+  const opened = app.watch.cards.describe(store.get(id));
+  assert.equal(opened.state, 'next');
+  assert.equal(opened.name, 'First night');
+  assert.equal(opened.art.id, '42');
+  assert.match(await card(new URL(second.pathname, second)), /invite-art/, 'open, with nothing playing yet');
+  assert.equal(app.watch.publications.art(id), undefined, 'the post keeps the uburoom cover between titles');
 });
 
 test('an invite card stays inside Discord’s limits and cannot close its own script', () => {
@@ -472,6 +492,11 @@ test('an invite card stays inside Discord’s limits and cannot close its own sc
   });
   assert.match(plain.description, /^Sat, Jan 2, 8:00\sPM EST\. The General \(1926\)\. Guests welcome\.$/);
   assert.ok(!plain.discord.includes('<'));
+  // A night named after its only title says it once.
+  const once = inviteCard('https://x.example', { ...base, name: 'The General', lineup: 'The General (1926)' });
+  assert.equal(once.title, 'The General (1926)');
+  assert.equal(once.discord.match(/The General/g).length, 1);
+  assert.doesNotMatch(once.description, /The General/);
 });
 
 test('the lobby paints its watch nights escaped, without times only the viewer’s zone can give', () => {
