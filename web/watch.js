@@ -348,8 +348,10 @@ const roomEvents = uburoomEvents.mount({
   every: scheduler.every,
   showMedia: () => deps.showPlanner(),
   showNight: (...args) => deps.showNight(...args),
-  // Only the room someone is in can be asked about before its night is saved.
-  askStart: (roomId, title) => (store.room.selected === roomId ? deps.nightQueue.askStart({ title }) : undefined),
+  async askStart(roomId, title, asking) {
+    await deps.nightActions.enter(roomId);
+    return deps.nightQueue.askStart({ title }, asking);
+  },
   startNight: (night, when) => deps.nightActions.start(night, when),
   planningChanged: () => {
     deps.library?.refreshNight();
@@ -413,18 +415,20 @@ deps.nightActions = {
     if (store.room.selected && !(await deps.leaveToLobby())) return;
     await deps.nightActions.lineup(event);
   },
-  // A night planned for now: into its room, opening it if need be, and its first video ready to play.
-  async start(night, when) {
-    if (store.room.selected !== night.roomId) {
-      if (store.lobby.outside && night.roomId === store.identity.me?.defaultRoomId) await deps.rejoinHome();
-      else {
-        const opened = await deps.call('room.reopen', { roomId: night.roomId, args: {} }, { timeoutMs: 35000 });
-        await deps.selectRoom(opened.id);
-      }
-      if (!store.room.state || store.room.selected !== night.roomId) throw new Error('Room unavailable');
+  // Into a room, opening it if need be, without starting any of its nights.
+  async enter(roomId) {
+    if (store.room.selected === roomId) return;
+    if (store.lobby.outside && roomId === store.identity.me?.defaultRoomId) await deps.rejoinHome();
+    else {
+      const opened = await deps.call('room.reopen', { roomId, args: {} }, { timeoutMs: 35000 });
+      await deps.selectRoom(opened.id);
     }
-    const how = when || (await deps.nightQueue.askStart(night));
-    return how && deps.nightQueue.begin(night, { when: how, paused: true });
+    if (!store.room.state || store.room.selected !== roomId) throw new Error('Room unavailable');
+  },
+  // A night planned for now: into its room, and its first video ready to play.
+  async start(night, when) {
+    await deps.nightActions.enter(night.roomId);
+    return deps.nightQueue.begin(night, { when, paused: true });
   },
   // Opening from a night opens the room for that night (its Mystery applies while it is live).
   async open(event) {

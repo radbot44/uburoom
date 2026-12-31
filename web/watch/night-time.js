@@ -1,34 +1,41 @@
 /* How a watch night's start reads, in the viewer's own zone. Shared by the lobby, the lounge, the header button and the Queue strip. */
 const DAY = 24 * 60 * 60 * 1000;
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
+// A night runs on past midnight: until this hour it is still the evening before.
+export const NIGHT_ENDS = 4;
+/** The day whose night a moment belongs to, at its midnight. */
+export function nightOf(at) {
+  const day = new Date(at);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() - (day.getHours() < NIGHT_ENDS ? 1 : 0));
+}
 
 /** "9:00 PM" */
 export function clockLabel(start) {
   return new Date(start).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
+// After midnight, before the night is over, and part of the night `now` is in or heading for.
+const isAfterMidnight = (at, now) => at.getHours() < NIGHT_ENDS && sameDay(nightOf(at), nightOf(now));
+/** Today, or later tonight past midnight. */
 export function isToday(start, now = Date.now()) {
-  return sameDay(new Date(start), new Date(now));
+  const at = new Date(start);
+  return sameDay(at, new Date(now)) || isAfterMidnight(at, now);
 }
 /** "Tonight", "Today", "Tomorrow" or "Fri, Dec 18" */
 export function dayLabel(start, now = Date.now()) {
-  const at = new Date(start),
-    today = new Date(now),
-    tomorrow = new Date(now);
-  tomorrow.setDate(today.getDate() + 1);
-  if (sameDay(at, today)) return at.getHours() >= 17 ? 'Tonight' : 'Today';
-  if (sameDay(at, tomorrow)) return 'Tomorrow';
+  const at = new Date(start);
+  if (isToday(at, now)) return at.getHours() >= 17 || isAfterMidnight(at, now) ? 'Tonight' : 'Today';
+  if (isTomorrow(at, now)) return 'Tomorrow';
   return at.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 /** "Tonight · 9:00 PM" */
 export function whenLabel(start, now = Date.now()) {
   return dayLabel(start, now) + ' · ' + clockLabel(start);
 }
-const isDay = (at, now, ahead) => {
+export function isTomorrow(start, now = Date.now()) {
   const day = new Date(now);
-  day.setDate(day.getDate() + ahead);
-  return sameDay(new Date(at), day);
-};
-export const isTomorrow = (start, now = Date.now()) => isDay(start, now, 1);
+  day.setDate(day.getDate() + 1);
+  return sameDay(new Date(start), day) && !isToday(start, now);
+}
 
 /** Its time is over and nobody started it. */
 export const isMissed = (night, now = Date.now()) => Date.parse(night.end) <= now;
@@ -36,12 +43,15 @@ export const isMissed = (night, now = Date.now()) => Date.parse(night.end) <= no
 export const isLate = (night, now = Date.now()) => Date.parse(night.start) <= now && !isMissed(night, now);
 /** The night a room's queue stops at: the soonest one that can still happen. */
 export const leadNight = (nights = [], now = Date.now()) => nights.find(night => !isMissed(night, now));
-/** When any of these nights next reads differently: a start, an end or midnight. */
+/** When any of these nights next reads differently: a start, an end, midnight or the end of the night. */
 export function nextChange(nights, now = Date.now()) {
   const midnight = new Date(now);
   midnight.setHours(24, 0, 0, 0);
+  const nightEnds = new Date(now);
+  nightEnds.setHours(nightEnds.getHours() < NIGHT_ENDS ? NIGHT_ENDS : 24 + NIGHT_ENDS, 0, 0, 0);
   return Math.min(
     midnight.getTime(),
+    nightEnds.getTime(),
     ...nights.flatMap(night => [Date.parse(night.start), Date.parse(night.end)]).filter(at => at > now),
   );
 }

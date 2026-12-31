@@ -4,7 +4,7 @@ import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { eventTime, formatter, wallTime } from '../../shared/event-time.mjs';
 import { poster } from './lobby-art.js';
-import { clockLabel, durationLabel, whenLabel } from './night-time.js';
+import { NIGHT_ENDS, clockLabel, durationLabel, nightOf, whenLabel } from './night-time.js';
 import {
   MYSTERY_TITLE,
   USUAL_MINUTES,
@@ -215,7 +215,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
   function pickDay(ahead) {
     const [hours, mins] = wanted.split(':').map(Number);
     let at = onDay(new Date(2000, 0, 1, hours, mins), ahead);
-    // Tonight moves a passed time on; near midnight that can be tomorrow already.
+    // Tonight moves a passed time on; near the end of the night that can be tomorrow already.
     if (at.getTime() <= Date.now()) at = suggestedStart();
     setStart(at, { keepWanted: true });
   }
@@ -224,29 +224,31 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     const at = new Date(start.getTime() + by);
     if (at.getTime() > Date.now()) setStart(at);
   }
-  // Day names change at midnight, and "In 45 min" by the minute, without disturbing anything else.
+  // Day names change when the night ends, and "In 45 min" by the minute, without disturbing anything else.
   function renderTime() {
     if (startsNow) start = nowStart();
     const now = Date.now(),
-      ahead = daysAhead(start, now);
+      ahead = daysAhead(start, now),
+      hour = new Date(now).getHours(),
+      night = nightOf(start);
     for (const [index, button] of dayButtons.entries()) {
       const label =
         index === 0
-          ? new Date(now).getHours() >= 12
+          ? hour >= 12 || hour < NIGHT_ENDS
             ? 'Tonight'
             : 'Today'
-          : onDay(start, index, now).toLocaleDateString(undefined, { weekday: 'short' });
+          : onDay(new Date(2000, 0, 1, 12), index, now).toLocaleDateString(undefined, { weekday: 'short' });
       if (button.textContent !== label) button.textContent = label;
       button.setAttribute('aria-pressed', String(!startsNow && index === ahead));
     }
     nowButton.setAttribute('aria-pressed', String(startsNow));
     const far = !startsNow && (ahead < 0 || ahead >= DAY_BUTTONS);
     $('planner-date-label').textContent = far
-      ? start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+      ? night.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
       : 'Later';
     date.parentElement.classList.toggle('is-chosen', far);
-    date.min = dateValue(new Date(now));
-    date.value = dateValue(start);
+    date.min = dateValue(nightOf(now));
+    date.value = dateValue(night);
     const value = startsNow ? 'now' : clockValue(start);
     if (![...time.options].some(item => item.value === value)) {
       const after = [...time.options].find(item => item.value > value);
@@ -258,7 +260,14 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     const text =
       left <= 0
         ? 'That time has passed.'
-        : (!startsNow && left < 24 * 60 ? 'In ' + durationLabel(left) + ', ends' : 'Ends') +
+        : (startsNow
+            ? 'Ends'
+            : ahead > 0 && start.getHours() < NIGHT_ENDS
+              ? // Another night's small hours are the next day's: said in full, so nobody comes a day early.
+                'Early ' + start.toLocaleDateString(undefined, { weekday: 'long' }) + ', ends'
+              : left < 24 * 60
+                ? 'In ' + durationLabel(left) + ', ends'
+                : 'Ends') +
           ' about ' +
           clockLabel(end);
     if (when.textContent !== text) when.textContent = text;
@@ -436,15 +445,12 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
       await loading;
       if (mine !== ticket) return;
       let how;
-      if (startsNow) {
-        how = askStart(room.value, name.value.trim() || suggestedName(picked[0]));
-        // Something is on in this room: what gives way is settled before anything is saved or posted.
-        if (how) {
-          uburoomPopover.dismiss();
-          how = await how;
-          if (!how || mine !== ticket) return;
-          working();
-        }
+      // A room that already exists is entered first, so what is on there is settled before anything is saved or
+      // posted. A new one has nothing on.
+      if (startsNow && room.value !== NEW_ROOM && room.value !== PRIVATE_ROOM) {
+        how = await askStart(room.value, name.value.trim() || suggestedName(picked[0]), () => uburoomPopover.dismiss());
+        if (!how || mine !== ticket) return;
+        working();
       }
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       const args = {
@@ -571,13 +577,13 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     const [hours, mins] = time.value.split(':').map(Number),
       ahead = Math.max(0, daysAhead(start));
     const at = onDay(new Date(2000, 0, 1, hours, mins), ahead);
-    // An hour already gone today is after midnight.
+    // An hour already gone tonight is tomorrow's.
     setStart(at.getTime() > Date.now() ? at : onDay(at, 1));
   });
   date.addEventListener('change', () => {
     if (!date.value) return renderTime();
     const [year, month, day] = date.value.split('-').map(Number);
-    pickDay(Math.max(0, daysAhead(new Date(year, month - 1, day))));
+    pickDay(Math.max(0, daysAhead(new Date(year, month - 1, day, 12))));
   });
   date.addEventListener('click', () => {
     try {

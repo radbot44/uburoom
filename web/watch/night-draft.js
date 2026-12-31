@@ -1,5 +1,6 @@
 /* What scheduling and editing a watch night share: its titles, its length and where it is posted. No DOM. */
 import { MAX_EVENT_MINUTES } from '../../shared/event-time.mjs';
+import { NIGHT_ENDS, nightOf } from './night-time.js';
 
 // What a night lasts when its lineup cannot say, and the shortest one worth announcing.
 export const USUAL_MINUTES = 120,
@@ -47,15 +48,17 @@ export const suggestedStart = (now = Date.now()) => new Date(Math.ceil((now + 60
 export const nowStart = (now = Date.now()) => new Date(Math.ceil((now + 60 * 1000) / 60000) * 60000);
 /** The first quarter-hour still ahead. */
 export const nextQuarter = (now = Date.now()) => new Date((Math.floor(now / QUARTER) + 1) * QUARTER);
-/** The same clock time on the day `ahead` of today. */
+/** The same clock time on the night `ahead` of tonight; past midnight that is the next date. */
 export function onDay(start, ahead, now = Date.now()) {
-  const day = new Date(now);
-  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + ahead, start.getHours(), start.getMinutes());
+  const night = nightOf(now),
+    late = start.getHours() < NIGHT_ENDS ? 1 : 0;
+  night.setDate(night.getDate() + ahead + late);
+  night.setHours(start.getHours(), start.getMinutes());
+  return night;
 }
-/** How many days after today a start falls. */
+/** How many nights after tonight a start falls. */
 export function daysAhead(start, now = Date.now()) {
-  const day = value => new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  return Math.round((day(start) - day(new Date(now))) / 86400000);
+  return Math.round((nightOf(start).getTime() - nightOf(now).getTime()) / 86400000);
 }
 
 /* Discord. */

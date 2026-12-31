@@ -3,7 +3,7 @@
 import * as uburoomControls from './watch-controls.js';
 import * as uburoomDialogs from './watch-dialogs.js';
 import * as uburoomPopover from './watch-popover.js';
-import { durationLabel } from './watch/night-time.js';
+import { NIGHT_ENDS, durationLabel } from './watch/night-time.js';
 import {
   MYSTERY_TITLE,
   USUAL_MINUTES,
@@ -155,7 +155,13 @@ function mount({
         }
       }
     });
-  for (const field of [time, length]) field.addEventListener('change', () => updateEnd());
+  length.addEventListener('change', () => updateEnd());
+  // Moving a time across midnight stays on the night that is chosen.
+  time.addEventListener('change', () => {
+    moved = undefined;
+    if (day !== 'date') date.value = dateOn(day === 'tonight' ? tonight() : dayFrom(tonight(), 1));
+    updateEnd();
+  });
   date.addEventListener('change', () => pickDay(namedDay()));
   mystery.addEventListener('change', () => {
     dirty = true;
@@ -218,17 +224,23 @@ function mount({
   }
 
   /* When it starts. */
-  const today = () => wallTime(formatter(zone.value), new Date()).slice(0, 10);
-  const dayAfter = value => new Date(Date.parse(value + 'T00:00Z') + 86400000).toISOString().slice(0, 10);
-  // The next half-hour left today in the night's zone; undefined once the day is nearly over.
+  const dayFrom = (value, days) => new Date(Date.parse(value + 'T00:00Z') + days * 86400000).toISOString().slice(0, 10);
+  // A night runs on past midnight: its small hours carry the next date.
+  const isSmall = clockTime => Number(clockTime.slice(0, 2)) < NIGHT_ENDS;
+  const tonight = () => {
+    const now = wallTime(formatter(zone.value), new Date());
+    return dayFrom(now.slice(0, 10), isSmall(now.slice(11)) ? -1 : 0);
+  };
+  const dateOn = night => dayFrom(night, isSmall(time.value) ? 1 : 0);
+  // The next half-hour left tonight in the night's zone; undefined once the night is nearly over.
   function nextHalfHour() {
     const format = formatter(zone.value),
       now = Date.now(),
-      day = today();
+      last = dayFrom(tonight(), 1) + 'T' + pad(NIGHT_ENDS) + ':00';
     // Advance real time through clock changes, then name a valid half-hour in the event zone.
     for (let minutes = 3; minutes <= 180; minutes++) {
       const candidate = wallTime(format, new Date(now + minutes * 60000));
-      if (!candidate.startsWith(day)) return undefined;
+      if (candidate >= last) return undefined;
       if (!candidate.endsWith(':00') && !candidate.endsWith(':30')) continue;
       try {
         eventTime(candidate, zone.value);
@@ -240,21 +252,22 @@ function mount({
     return undefined;
   }
   const passed = value => value <= wallTime(formatter(zone.value), new Date(Date.now() + 120000));
-  const namedDay = () => (date.value === today() ? 'tonight' : date.value === dayAfter(today()) ? 'tomorrow' : 'date');
+  const namedDay = () =>
+    date.value === dateOn(tonight()) ? 'tonight' : date.value === dateOn(dayFrom(tonight(), 1)) ? 'tomorrow' : 'date';
   function pickDay(name) {
     day = name;
-    const first = today();
     // Tonight can move a passed time on; another day gets it back.
     if (name !== 'tonight' && moved?.to === time.value) time.value = moved.from;
     if (name !== 'tonight') moved = undefined;
     if (name === 'tonight') {
-      date.value = first;
+      date.value = dateOn(tonight());
       const next = passed(startLocal()) && nextHalfHour();
       if (next) {
         moved = { from: time.value, to: next };
         time.value = next;
+        date.value = dateOn(tonight());
       }
-    } else if (name === 'tomorrow') date.value = dayAfter(first);
+    } else if (name === 'tomorrow') date.value = dateOn(dayFrom(tonight(), 1));
     for (const button of days) button.setAttribute('aria-pressed', String(button.dataset.day === name));
     updateEnd();
   }
@@ -464,7 +477,7 @@ function mount({
     originalStart = startKey();
     originalDuration = Math.max(1, Math.round((Date.parse(event.end) - Date.parse(event.start)) / 60000));
     setLength(originalDuration);
-    pickDay(startDate === today() && passed(startLocal()) ? 'date' : namedDay());
+    pickDay(passed(startLocal()) ? 'date' : namedDay());
   }
   const planner = uburoomNightPlanner.mount({
     request,

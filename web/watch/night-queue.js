@@ -215,8 +215,12 @@ export function mount(deps) {
       next.input.focus();
     });
   }
-  /** Asks how a night gives way to what is on; an idle room has nothing to ask. Undefined when called off. */
-  const askStart = async night => (store.room.state?.mediaId ? ask(night, store.room.state) : 'next');
+  /** Asks how a night gives way to what is on, or takes an idle room as it is. Undefined when called off. */
+  async function askStart(night, asking) {
+    if (!store.room.state?.mediaId) return 'next';
+    asking?.();
+    return ask(night, store.room.state);
+  }
   /** Starts a night in the current room. `paused` leaves its first video waiting where nothing was on. */
   async function begin(night, { when = 'next', paused = false } = {}) {
     const idle = !store.room.state?.mediaId;

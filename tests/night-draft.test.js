@@ -10,9 +10,9 @@ test('a night starts at the quarter-hour about an hour away and keeps its time o
   const now = new Date(2026, 11, 30, 23, 10).getTime();
   const start = suggestedStart(now);
   assert.equal(start.getTime(), new Date(2026, 11, 31, 0, 15).getTime());
-  assert.equal(daysAhead(start, now), 1);
+  assert.equal(daysAhead(start, now), 0, 'past midnight is still tonight');
   const later = onDay(start, 3, now);
-  assert.equal(later.getTime(), new Date(2027, 0, 2, 0, 15).getTime());
+  assert.equal(later.getTime(), new Date(2027, 0, 3, 0, 15).getTime());
   assert.equal(daysAhead(later, now), 3);
   // Starting now leaves Discord a start that is still ahead, and + goes on to the next quarter-hour.
   const { nowStart, nextQuarter } = await draft;
@@ -25,6 +25,28 @@ test('a night starts at the quarter-hour about an hour away and keeps its time o
   assert.equal(nextQuarter(new Date(2026, 11, 30, 23, 15).getTime()).getMinutes(), 30);
   // An exact quarter-hour is already an hour away.
   assert.equal((suggestedStart(new Date(2026, 5, 1, 19, 0).getTime()).getTime() / minutes) % 60, 0);
+});
+
+test('a night runs until 4 AM, wherever its day is named', async () => {
+  const { onDay, daysAhead } = await draft;
+  const { dayLabel, isToday, isTomorrow, nextChange } = await import('../web/watch/night-time.js');
+  const at = (day, hours, mins = 0) => new Date(2026, 11, day, hours, mins).getTime();
+  const evening = at(30, 23, 10);
+  assert.equal(dayLabel(at(31, 0, 15), evening), 'Tonight');
+  assert.equal(dayLabel(at(31, 3, 45), evening), 'Tonight');
+  assert.equal(dayLabel(at(31, 4), evening), 'Tomorrow');
+  assert.equal(dayLabel(at(31, 20), evening), 'Tomorrow');
+  assert.deepEqual([isToday(at(31, 0, 15), evening), isTomorrow(at(31, 0, 15), evening)], [true, false]);
+  // Once it is past midnight, that night and the coming evening are both ahead.
+  const small = at(31, 0, 5);
+  assert.equal(dayLabel(at(31, 1), small), 'Tonight');
+  assert.equal(dayLabel(at(31, 20), small), 'Tonight');
+  assert.equal(daysAhead(new Date(at(31, 20)), small), 1, 'the planner offers it under its own day');
+  assert.equal(dayLabel(at(31, 0, 30), at(31, 15)), 'Today', 'not tonight again that afternoon');
+  // The small hours of a later night carry the next date.
+  assert.equal(onDay(new Date(at(30, 0, 30)), 1, evening).getTime(), at(32, 0, 30));
+  assert.equal(nextChange([], evening), at(31, 0));
+  assert.equal(nextChange([], small), at(31, 4));
 });
 
 test('a night is named and timed from its titles', async () => {
