@@ -37,6 +37,7 @@ Keep action, selection, navigation and status distinct. Reuse established except
 - **Targets:** every interactive control is at least the shared minimum target size, and sign-in actions use the larger entry size. Approved exceptions: the viewer sync badge in the roster; the compact account-bar identity, Admin mode, library filter chip and toast action controls; and inline titles and row action buttons on queue timeline rows. Range sliders keep their slim visual track inside a full-height hit area.
 - **Shared classes:** primary, quiet, icon, destructive and title-bar buttons; the standard control, switch row, form checkbox, dialog footer and panel header. Use these instead of recreating their sizing in feature CSS; the gallery shows each.
 - **Accents:** the primary accent (orange) marks primary actions, active states and Now Playing. The secondary accent (pink) marks section heading icons and continuation offers, and is the accent for watch nights: inside anything about a night, the primary buttons, switches and picked choices are pink instead of orange (the `:is(.night-accent, …)` scope in `web/styles/events.css`). Nothing else uses pink buttons.
+- **Unavailable main buttons** turn gray (`--elevated` with `--muted` text at full opacity). They keep their accent only while working (`aria-busy` or `.is-busy`).
 
 ### Typography
 

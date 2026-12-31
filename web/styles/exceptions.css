@@ -225,8 +225,16 @@
     max-width: var(--watch-control-height);
     height: var(--watch-control-height);
   }
+  /* An unavailable main button turns gray with readable text; one that is working keeps its color. */
   :is(.primary, .solid-button):disabled {
+    background: var(--elevated);
+    color: var(--muted);
+    opacity: 1;
+  }
+  :is(.primary, .solid-button):is(.is-busy, [aria-busy='true'], [aria-busy='true'] *):disabled {
     background: var(--primary);
+    color: var(--on-primary);
+    opacity: 0.78;
   }
   .danger-button:disabled {
     background: var(--danger);

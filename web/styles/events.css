@@ -76,6 +76,33 @@
     background: none;
     color: var(--secondary);
   }
+  /* The empty slot says what goes in it, so the name beside it is plainly the night's. */
+  .planner-art {
+    position: relative;
+  }
+  .planner-empty {
+    position: absolute;
+    inset: auto 0 var(--space-28);
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--font-size-12);
+    text-align: center;
+    pointer-events: none;
+  }
+  .planner-empty > strong {
+    display: block;
+    color: var(--text);
+    font-size: var(--font-size-14);
+  }
+  .night-planner:not([data-empty='true']) .planner-empty {
+    display: none;
+  }
+  .night-planner[data-empty='true'] .planner-art .lobby-art svg {
+    translate: 0 calc(-1 * var(--space-28));
+  }
+  .night-planner[data-empty='true'] .planner-copy > .hint {
+    visibility: hidden;
+  }
   .planner-copy {
     display: grid;
     grid-template-rows: auto auto auto minmax(0, 1fr);
@@ -290,11 +317,6 @@
   .planner-save {
     min-height: 48px;
   }
-  .night-planner .planner-save:disabled {
-    background: var(--elevated);
-    color: var(--muted);
-    opacity: 1;
-  }
   .planner-channels {
     position: fixed;
     box-sizing: border-box;
@@ -353,6 +375,16 @@
     }
     .planner-art .lobby-art {
       height: 84px;
+    }
+    /* Too small for words here; the line under the name says it. */
+    .planner-empty {
+      display: none;
+    }
+    &[data-empty='true'] .planner-art .lobby-art svg {
+      translate: none;
+    }
+    &[data-empty='true'] .planner-copy > .hint {
+      visibility: visible;
     }
     .planner-copy {
       grid-template-columns: auto minmax(0, 1fr);
