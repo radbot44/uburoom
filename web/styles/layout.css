@@ -435,7 +435,7 @@
   [data-layout='phone']:not(.immersive) :is(.app, .screen-column) > .library-panel {
     grid-row: auto;
   }
-  @keyframes media-glow {
+  @keyframes panel-glow {
     0% {
       box-shadow: 0 0 0 0 transparent;
       outline: 2px solid transparent;
@@ -457,8 +457,9 @@
       outline-offset: 0;
     }
   }
-  .library-panel.media-glow {
-    animation: media-glow 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  /* In the panel's own accent: pink for the watch night planner. */
+  .panel-glow {
+    animation: panel-glow 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   .room-settings-dialog .room-mobile-section {
     display: none;

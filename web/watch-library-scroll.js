@@ -147,8 +147,11 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
     }
     return result;
   }
-  /** Bring the page's content into view under the header, unless some of it already shows. */
-  function position(behavior = 'instant') {
+  /**
+   * Bring the page's content into view under the header, unless some of it already shows. With `toTop`, the
+   * page goes on down until Media starts at the top of the window; one already past that keeps its place.
+   */
+  function position(behavior = 'instant', toTop = false) {
     const root = scrollElement(),
       box = viewport(root),
       rect = host.getBoundingClientRect();
@@ -161,15 +164,16 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
       const bounds = item.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.bottom > contentTop && bounds.top < box.bottom;
     });
-    if (visible || (rect.top >= box.top && rect.top < box.bottom)) {
+    const panel = host.closest('#library-panel') || host,
+      below = panel.getBoundingClientRect().top - box.top;
+    if ((visible || (rect.top >= box.top && rect.top < box.bottom)) && !(toTop && below > 0)) {
       // Nothing to scroll to: keep only the height the current scroll position needs.
       roomForScroll(root.scrollTop);
       return;
     }
     // The content host starts after the header. Aligning it to the viewport
     // would put the first row underneath that sticky header.
-    const panel = host.closest('#library-panel') || host;
-    const desired = Math.max(0, root.scrollTop + panel.getBoundingClientRect().top - box.top);
+    const desired = Math.max(0, root.scrollTop + below);
     roomForScroll(desired);
     root.scrollTo({ top: desired, behavior });
   }

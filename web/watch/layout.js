@@ -135,7 +135,7 @@ export function mount(host, deps) {
     return { element, marker };
   });
   function toggleDrawer(show = drawer.hidden) {
-    $('library-panel').classList.remove('media-glow');
+    $('library-panel').classList.remove('panel-glow');
     show = !!show && store.player.immersive && !document.body.classList.contains('activity-pip');
     const parent = document.fullscreenElement === $('stage') ? $('stage') : document.body;
     if (drawer.parentElement !== parent) parent.append(drawer);

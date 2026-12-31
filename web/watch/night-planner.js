@@ -411,7 +411,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
       open &&
       (picked.length || chosen || startChanged || startsNow || (editing ? name.value !== editing.title : ownName))
     ) {
-      panel.scrollIntoView({ block: 'nearest' });
+      showMedia();
       name.focus({ preventScroll: true });
       if (event?.key !== editing?.key || (roomId && roomId !== room.value))
         uburoomPopover.show(save, { text: 'Finish this night or close it first.', state: 'error' });

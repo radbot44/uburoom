@@ -2783,7 +2783,7 @@ function mount(
       else openUploadsDialog?.();
       return true;
     },
-    reveal: behavior => scroll.position(behavior),
+    reveal: (behavior, toTop) => scroll.position(behavior, toTop),
     refreshSuggestions: syncSuggestions,
     /** The watch night being planned started, ended or changed its titles. */
     refreshNight: () => setBusy(busy),

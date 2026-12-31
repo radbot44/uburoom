@@ -585,14 +585,33 @@ export function mount(host, deps) {
     store.lobby.roomVisibilityDraft = $('room-create-visibility').value;
     syncCreateFormHints();
   });
-  /** Brings Media into view beside the watch night planner. */
+  // Media fills the window for choosing from, unless that would take a video off the screen.
+  const revealMedia = () => {
+    const { state } = store.room;
+    deps.library.reveal(
+      'smooth',
+      !(state?.mediaId || state?.mediaUrl || state?.offlineLocal || state?.peerRoom?.media),
+    );
+  };
+  /** Points out the panel a button just brought up. */
+  function glow(panel) {
+    panel.classList.remove('panel-glow');
+    void panel.offsetWidth;
+    panel.classList.add('panel-glow');
+  }
+  for (const panel of [$('library-panel'), $('night-planner')])
+    panel.addEventListener('animationend', event => {
+      if (event.animationName === 'panel-glow') panel.classList.remove('panel-glow');
+    });
+  /** Brings Media into view beside the watch night planner, and points out the planner. */
   function showPlanner() {
+    glow($('night-planner'));
     if (store.player.immersive) deps.toggleDrawer(true);
     deps.selectSection('media');
     if (store.player.immersive) return;
     // The tabs start the page, so the posters have the room above the docked planner.
     if (!$('section-tabs').hidden) $('section-tabs').scrollIntoView({ block: 'start', behavior: 'smooth' });
-    else deps.library.reveal('smooth');
+    else revealMedia();
   }
   /** Where a night just planned can be seen: its room's queue, or the nights list. One that is on is up on the stage. */
   function showNight(roomId, { watch = false } = {}) {
@@ -600,21 +619,15 @@ export function mount(host, deps) {
     if (!$('section-tabs').hidden) deps.selectSection(store.room.selected === roomId ? 'queue' : 'room');
   }
   function browseMedia() {
-    const panel = $('library-panel');
     if (store.player.immersive) {
       deps.toggleDrawer(true);
       deps.selectSection('media');
     } else {
       deps.selectSection('media');
-      deps.library.reveal('smooth');
+      revealMedia();
     }
-    panel.classList.remove('media-glow');
-    void panel.offsetWidth;
-    panel.classList.add('media-glow');
+    glow($('library-panel'));
   }
-  $('library-panel').addEventListener('animationend', event => {
-    if (event.animationName === 'media-glow') $('library-panel').classList.remove('media-glow');
-  });
   if (!$('empty-browse').querySelector('svg')) $('empty-browse').prepend(uburoomIcons.icon(document, 'media'));
   $('empty-browse').addEventListener('click', browseMedia);
   async function leaveToLobby() {
