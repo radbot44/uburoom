@@ -288,10 +288,16 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
     popover(anchor, { text: 'Canceling…', state: 'loading' });
     const result = await request('room.events.command', {
       roomId: event.roomId,
-      args: { action: 'room.event.cancel', eventKey: event.key },
+      // The night as this question described it: one changed since is asked about again.
+      args: {
+        action: 'room.event.cancel',
+        eventKey: event.key,
+        eventVersion: event.eventVersion,
+        lineupVersion: event.lineupVersion,
+      },
     });
-    if (result.status !== 'applied') throw new Error(result.message || 'The event could not be canceled.');
     await refresh();
+    if (result.status !== 'applied') throw new Error(result.message || 'The event could not be canceled.');
     // The row is gone, and with the last one a room's header button too: what is left of the list says so.
     const left = room
       ? [openButton, $('room-tools-btn')]

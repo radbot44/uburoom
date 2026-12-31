@@ -2,6 +2,21 @@
 'use strict';
 const { repositories } = require('./repositories');
 
+// Where a queue entry came from once its night released it, with that night's id after a colon. A Mystery
+// night's title stays secret until it starts, even after that night ends or another begins.
+const FROM_NIGHT = 'watch-night';
+const FROM_MYSTERY = 'mystery-night';
+// In place of a start time: everyone could already read this title before it started.
+const PUBLIC_EARLY = 1;
+
+/** The provenance of the videos a night releases. @param {{id: string, mystery?: boolean}} event */
+const fromNight = event => (event.mystery ? FROM_MYSTERY : FROM_NIGHT) + ':' + event.id;
+/** Whether a title came from a Mystery night. @param {any} entry */
+const isSecret = entry => String(entry?.provenance || '').startsWith(FROM_MYSTERY);
+
+/** Whether a Mystery night's title has yet to start: its name is secret, even once it leaves the queue. @param {any} entry */
+const isUnseen = entry => isSecret(entry) && !entry.revealedAt;
+
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
 /**
@@ -14,6 +29,17 @@ class NightLineups {
   /** @param {InstanceType<typeof import('./room-queue').RoomQueue>} queue */
   constructor(queue) {
     this.queue = queue;
+    /** @type {Map<string, number>} places held in a lineup for an edit still being posted (reserve) */
+    this.held = new Map();
+  }
+  /**
+   * Holds places in a night's lineup while its host's edit waits for Discord, so nobody else fills them and
+   * the edit can be saved once Discord has it. Returns what lets them go.
+   * @param {string} eventId @param {number} count
+   */
+  reserve(eventId, count) {
+    this.held.set(eventId, count);
+    return () => void this.held.delete(eventId);
   }
   get repo() {
     return repositories(this.queue.db).queue;
@@ -43,7 +69,8 @@ class NightLineups {
   planAppend(eventId, rawItems) {
     const planned = eventId ? this.entries(eventId) : [];
     const items = this.queue.distinct(planned, rawItems);
-    if (planned.length + items.length > this.queue.maxPending)
+    const held = (eventId && this.held.get(eventId)) || 0;
+    if (planned.length + held + items.length > this.queue.maxPending)
       throw fail('The lineup would exceed the queue limit (maximum ' + this.queue.maxPending + ' videos)');
     return { items, count: planned.length };
   }
@@ -84,19 +111,28 @@ class NightLineups {
   /**
    * Moves a night's videos into its room's queue: ahead of everything there when the night starts, or after
    * it when the host only wants them queued. What the queue already held stays public if the night is a
-   * Mystery, which hides the queue from then on. The room's own limit is for adding, not for this.
-   * @param {{id: string, roomId: string, mystery?: boolean}} event @param {{first?: boolean, at?: number}} [options]
+   * Mystery, which hides the queue from then on, unless one was hiding it already (`hidden`). The room's own
+   * limit is for adding, not for this.
+   * @param {{id: string, roomId: string, mystery?: boolean}} event
+   * @param {{first?: boolean, hidden?: boolean, at?: number}} [options]
    * @returns {string[]} the entries, in order
    */
-  releaseWithin(event, { first = true, at = this.queue.now() } = {}) {
+  releaseWithin(event, { first = true, hidden = false, at = this.queue.now() } = {}) {
     const ids = this.entries(event.id).map(entry => entry.id);
-    if (first && event.mystery && !this.queue.room(event.roomId).mystery) this.repo.revealQueue(event.roomId, at);
+    if (first && event.mystery && !hidden && !this.queue.room(event.roomId).mystery)
+      this.repo.revealQueue(event.roomId, PUBLIC_EARLY);
     if (!ids.length) return ids;
     const pending = this.repo.countPending(event.roomId).count;
     if (first) this.repo.shiftPendingRanks(ids.length, at, event.roomId);
-    this.repo.releasePlanned(event.id, first ? 0 : pending, at);
+    this.repo.releasePlanned(event.id, first ? 0 : pending, fromNight(event), at);
     this.queue.bumpQueueRevision(event.roomId, at);
     return ids;
   }
+  /** A night already on was made a Mystery, or stopped being one: its titles still to start follow. */
+  setMystery(event) {
+    this.repo.relabelReleased(event.roomId, fromNight({ ...event, mystery: !event.mystery }), fromNight(event));
+  }
 }
-module.exports = { NightLineups };
+/** The provenance of a fresh occurrence of something played before: a title that has shown stays shown. */
+const replayed = entry => (entry.revealedAt && isSecret(entry) ? FROM_NIGHT : entry.provenance || null);
+module.exports = { NightLineups, PUBLIC_EARLY, fromNight, isSecret, isUnseen, replayed };

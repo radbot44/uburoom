@@ -56,6 +56,15 @@ export function onDay(start, ahead, now = Date.now()) {
   night.setHours(start.getHours(), start.getMinutes());
   return night;
 }
+/**
+ * When a night `ahead` of tonight starts at a clock time ("02:30"). Where the clocks skip that time there is
+ * no such start: `at` is the moment after, and `skipped` says so.
+ */
+export function startAt(clock, ahead, now = Date.now()) {
+  const [hours, minutes] = clock.split(':').map(Number);
+  const at = onDay(new Date(2000, 0, 1, hours, minutes), ahead, now);
+  return { at, skipped: at.getHours() !== hours || at.getMinutes() !== minutes };
+}
 /** How many nights after tonight a start falls. */
 export function daysAhead(start, now = Date.now()) {
   return Math.round((nightOf(start).getTime() - nightOf(now).getTime()) / 86400000);
@@ -74,31 +83,55 @@ export function discordChoices(targets) {
       value: 'external:' + item.guildId,
       label: item.guildName + ', no voice channel' + outsideNote(item),
       short: item.guildName,
+      guildId: item.guildId,
+      guildName: item.guildName,
       isDefault: item.isDefault,
     })),
     ...voice.map(item => ({
       value: 'voice:' + item.guildId + ':' + item.channelId,
       label: item.channelName + ' in ' + item.guildName + outsideNote(item),
       short: item.channelName,
+      guildId: item.guildId,
+      guildName: item.guildName,
       isDefault: item.isDefault,
     })),
   ];
   // Voice is the usual home for a night: its Activity link opens uburoom in that channel.
-  const event = events.find(item => item.isDefault) || (voice.length === 1 ? events.at(-1) : undefined);
+  const event =
+    events.find(item => item.isDefault) ||
+    (voice.length === 1 ? events.at(-1) : events.length === 1 ? events[0] : undefined);
   const posts = text.map(item => ({
     value: item.guildId + ':' + item.channelId,
     label: '#' + item.channelName + ' in ' + item.guildName + outsideNote(item),
     short: '#' + item.channelName,
     guildId: item.guildId,
+    guildName: item.guildName,
     isDefault: item.isDefault,
   }));
   return { events, posts, defaultEvent: event?.value || '' };
 }
-/** The post channel that goes with an event: one in its server where there is one. */
+/**
+ * The post channel that goes with an event: one in its server, or none where that server has none. Without
+ * an event it is the usual one.
+ */
 export function postFor(posts, eventValue) {
-  const inServer = posts.filter(item => item.guildId === String(eventValue).split(':')[1]);
-  return (inServer.find(item => item.isDefault) || inServer[0] || posts.find(item => item.isDefault) || posts[0])
-    ?.value;
+  const guildId = String(eventValue || '').split(':')[1],
+    offered = guildId ? posts.filter(item => item.guildId === guildId) : posts;
+  return (offered.find(item => item.isDefault) || offered[0])?.value || '';
+}
+/** Where a night is told of in Discord. The servers are named whenever there is more than one to mix up. */
+export function discordSummary({ events, posts }, event, post) {
+  if (!event && !post) return 'Choose a channel';
+  const several = new Set([...events, ...posts].map(item => item.guildId)).size > 1,
+    split = !!event && !!post && event.guildId !== post.guildId;
+  const named = (item, server) =>
+    item.short + (server && item.short !== item.guildName ? ' (' + item.guildName + ')' : '');
+  return [
+    event && 'Event in ' + named(event, several && (split || !post)),
+    post && (event ? 'posts in ' : 'Posts in ') + named(post, several),
+  ]
+    .filter(Boolean)
+    .join(', ');
 }
 export function discordArg(value) {
   const [kind, guildId, channelId] = String(value || '').split(':');

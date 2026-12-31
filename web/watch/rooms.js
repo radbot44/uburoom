@@ -69,8 +69,13 @@ export function oldText(room) {
   const film = room.title
     ? room.title + (room.position === undefined ? '' : ', ' + progressLabel(room.position).toLowerCase())
     : '';
-  return [film, room.queued ? queued(room.queued) : ''].filter(Boolean).join(' · ') || 'Nothing playing';
+  return (
+    [room.creatorName, film, room.queued ? queued(room.queued) : ''].filter(Boolean).join(' · ') || 'Nothing playing'
+  );
 }
+
+// Rooms one tidy-up request can name and stay under the server's size limit.
+const TIDY_BATCH = 50;
 
 export function mount(host, deps) {
   const doc = document;
@@ -424,7 +429,7 @@ export function mount(host, deps) {
       if (!tidy.open) return;
       $('tidy-rooms-status').textContent = rooms.length ? '' : 'No old rooms left to tidy up.';
       tidyList.replaceChildren(
-        ...rooms.map(room => {
+        ...rooms.flatMap((room, index) => {
           const row = element('label', 'tidy-room'),
             box = element('input'),
             copy = element('span', 'saved-room-copy');
@@ -433,7 +438,10 @@ export function mount(host, deps) {
           box.checked = !!room.suggested;
           copy.append(element('strong', '', room.name), element('small', 'hint', oldText(room)));
           row.append(box, copy, element('small', 'hint', shortDate(room.lastAccessedAt)));
-          return row;
+          // Rooms an administrator didn't start come last, under their own heading.
+          return room.creatorName && !rooms[index - 1]?.creatorName
+            ? [element('h3', 'tidy-rooms-others', 'Other people’s rooms'), row]
+            : [row];
         }),
       );
       countTidy();
@@ -452,16 +460,21 @@ export function mount(host, deps) {
     tidy.setAttribute('aria-busy', 'true');
     $('tidy-rooms-error').textContent = '';
     try {
-      await deps.call(
-        'rooms.tidy',
-        {
-          args: {
-            keep: chosen.filter(box => all || box.checked).map(box => box.value),
-            remove: all ? [] : chosen.filter(box => !box.checked).map(box => box.value),
+      for (let start = 0; start < chosen.length; start += TIDY_BATCH) {
+        const batch = chosen.slice(start, start + TIDY_BATCH);
+        await deps.call(
+          'rooms.tidy',
+          {
+            args: {
+              keep: batch.filter(box => all || box.checked).map(box => box.value),
+              remove: all ? [] : batch.filter(box => !box.checked).map(box => box.value),
+            },
           },
-        },
-        { timeoutMs: 35000 },
-      );
+          { timeoutMs: 35000 },
+        );
+        // Done with: trying again after a failure sends only the rest.
+        for (const box of batch) box.closest('.tidy-room').remove();
+      }
       tidying = false;
       tidy.close('done');
     } catch (failure) {

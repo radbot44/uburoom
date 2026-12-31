@@ -458,6 +458,11 @@ test('a planned night’s link previews that night, and sign-in rooms preview on
   assert.match(tag(signIn, 'og:description', 'property'), /"Sign in to join\."/);
   assert.doesNotMatch(signIn, /The General|Second/);
   assert.equal(embedOf(signIn).components.at(-1).components[0].label, 'Sign in');
+  assert.equal(
+    embedOf(signIn).components.at(-1).components[0].url,
+    config.publicUrl + second.pathname + second.search,
+    'signing in still leads to that night',
+  );
   config.guests.requireSignIn = false;
 
   // Opening the room before the first title starts keeps that title's picture.

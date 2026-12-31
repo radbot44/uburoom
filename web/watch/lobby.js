@@ -677,13 +677,14 @@ export function mount(host, deps) {
     };
     const signIn = visible => {
       for (const button of [discordButton, $('plex-login')])
-        button.href = button.href.split('?')[0] + '?return=' + encodeURIComponent('/join/' + code);
+        button.href =
+          button.href.split('?')[0] + '?return=' + encodeURIComponent('/join/' + code + deps.lounge.nightQuery());
       discordButton.hidden = !visible.discord;
       $('plex-login').hidden = !visible.plex;
       $('account-sign-in-open').hidden = !visible.accounts;
       showJellyfin(visible.jellyfin || []);
     };
-    const enter = room => location.replace('/room/' + room.slug);
+    const enter = room => location.replace('/room/' + room.slug + deps.lounge.nightQuery());
     const joinFailed = error => {
       if (error.status !== 404) {
         $('entry-status').textContent = error.message;

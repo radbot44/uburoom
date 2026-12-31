@@ -1001,7 +1001,7 @@ function mount(
     host.classList.toggle('queue-before-night', noEntries && !!night);
     emptyTitle.textContent = state
       ? night
-        ? 'Nothing before ' + night.title
+        ? 'Nothing queued before this night'
         : 'The queue is empty'
       : shared
         ? 'The queue lives in the room'

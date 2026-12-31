@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { Accounts, credentialVault } = require('../server/accounts');
 const { Hub } = require('../server/core');
 const { Watch } = require('../server/watch');
-const { version } = require('../server/room-events');
+const { version, lineupVersion } = require('../server/room-events');
 const { MYSTERY_TITLE } = require('../server/room-mystery');
 const { watchOperations } = require('../server/watch-operations');
 const { wireRooms } = require('./helpers/live-room');
@@ -237,7 +237,7 @@ test('a Mystery lineup hides titles from everyone but its curators until each oc
     kind: 'queue.add',
     data: { media: { title: 'Movie 103', subtitle: '', entryId: f.watch.roomState.queue.pending(f.roomId)[0].id } },
   };
-  assert.equal(mystery.journalEntry(f.roomId, added).data.media.title, MYSTERY_TITLE);
+  assert.equal(mystery.journalEntry(f.roomId, added, 2).data.media.title, MYSTERY_TITLE);
   const lobby = (await f.watch.list(f.viewer)).find(entry => entry.id === f.roomId);
   assert.equal(lobby.title, MYSTERY_TITLE);
   // The lobby row's poster is the uburoom mark, never the hidden title's art; curators see the title's.
@@ -351,8 +351,8 @@ test('hidden titles stay out of library progress, saved-room cards and continuat
   const current = queue.current(f.roomId);
   const progress = repositories(store.db).queue;
   const pair = [[current.serverId, '101']];
-  assert.equal(progress.libraryProgress(f.roomId, pair, true).length, 0);
-  assert.equal(progress.listProgress(f.roomId, true).length, 0);
+  assert.equal(progress.libraryProgress(f.roomId, pair, 2).length, 0);
+  assert.equal(progress.listProgress(f.roomId, 2).length, 0);
   assert.equal(progress.libraryProgress(f.roomId, pair).length, 1, 'curators read it as usual');
 
   const saved = { ...store.get(f.roomId), bookmark: { title: 'Movie 101', mediaId: '101' } };
@@ -376,7 +376,7 @@ test('hidden titles stay out of library progress, saved-room cards and continuat
   mystery.repo.reveal(current.id, f.clock.now());
   assert.notEqual(audience(f.viewer), before[0]);
   assert.equal(audience(f.host), before[1]);
-  assert.equal(progress.libraryProgress(f.roomId, pair, true).length, 1);
+  assert.equal(progress.libraryProgress(f.roomId, pair, 2).length, 1);
   assert.equal(mystery.savedTitle(saved, f.viewer), 'Movie 101');
   assert.equal(masked().next.title, 'Movie 102');
   assert.equal(masked().state, 'offer');
@@ -799,7 +799,15 @@ async function planned(f, ids, { offset = 24 * 60, length = 120, ...extra } = {}
 const eventCommand = (f, key, action, args = {}, actor = f.host) =>
   f.watch.events.command(
     f.roomId,
-    { action, args: { eventKey: key, eventVersion: version(f.watch.events.get(key)), ...args } },
+    {
+      action,
+      args: {
+        eventKey: key,
+        eventVersion: version(f.watch.events.get(key)),
+        lineupVersion: lineupVersion(f.watch.roomState.queue.nights.entries(key)),
+        ...args,
+      },
+    },
     actor,
     ticket(f, actor),
   );
@@ -953,4 +961,394 @@ test('a night that never started waits for its hosts, who can queue its videos o
   assert.deepEqual(queued(f), ['101', '103']);
   assert.ok(!events.get(key));
   assert.ok(store.get(f.roomId));
+});
+
+/** What an ordinary viewer is told of the queue: its shown titles and how many are hidden. */
+const seenQueue = f => {
+  const page = f.watch.roomState.queue.list(f.roomId);
+  const { mystery } = f.watch.roomState;
+  if (!mystery.hiddenFor(f.roomId, f.viewer, { room: f.room })) return [page.items.map(item => item.mediaId), 0];
+  const shown = mystery.queuePage(f.roomId, page);
+  return [shown.items.map(item => item.mediaId), shown.mystery.count];
+};
+
+test('a Mystery night’s titles stay hidden until each plays, whatever happens to the night', async t => {
+  const f = await fixture(t);
+  const { queue, mystery } = f.watch.roomState;
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  await startPlayback(f);
+  f.clock.advance(10000);
+  f.watch.roomState.mystery.observe(f.room);
+  const first = await planned(f, ['103'], { mystery: true });
+  assert.equal((await eventCommand(f, first, 'room.event.start')).status, 'applied');
+  assert.deepEqual(seenQueue(f), [[], 1]);
+  // Another Mystery takes over before the first one's film played.
+  const second = await planned(f, ['105'], { mystery: true });
+  assert.equal((await eventCommand(f, second, 'room.event.start')).status, 'applied');
+  assert.deepEqual(queued(f), ['105', '103']);
+  assert.deepEqual(seenQueue(f), [[], 2], 'the earlier surprise is still one');
+  // The night itself ends.
+  await eventCommand(f, second, 'room.event.cancel');
+  assert.deepEqual(seenQueue(f), [[], 2]);
+  assert.equal(mystery.night(f.roomId, { room: f.room })?.mystery, undefined);
+  // An ordinary video added now is nobody's secret.
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '106' } })).status, 'applied');
+  assert.deepEqual(seenQueue(f), [['106'], 2]);
+  assert.equal(f.watch.cards.watched(f.roomId, 0), 'Movie 101', 'only what played was watched');
+  // Each shows when it plays, and what played before stays shown.
+  const [secret] = queue.pending(f.roomId);
+  assert.equal((await f.dispatch(f.host, 'queue.playEntry', { entryId: secret.id })).status, 'applied');
+  assert.equal(f.view(f.viewer).title, MYSTERY_TITLE);
+  await startPlayback(f);
+  f.clock.advance(10000);
+  f.watch.roomState.mystery.observe(f.room);
+  assert.equal(f.view(f.viewer).title, 'Movie 105');
+});
+
+test('making a night that is on a Mystery, or stopping, changes its titles still to play', async t => {
+  const f = await fixture(t);
+  f.hub.canScheduleEvents = () => true;
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  const key = await planned(f, ['103'], { mystery: true });
+  await eventCommand(f, key, 'room.event.start');
+  const edit = mystery =>
+    eventCommand(f, key, 'room.event.edit', { title: 'Silent Saturday', description: '', mystery });
+  assert.equal((await edit(false)).status, 'applied');
+  assert.deepEqual(seenQueue(f), [['103'], 0]);
+  assert.equal((await edit(true)).status, 'applied');
+  assert.equal(seenQueue(f)[1], 1);
+});
+
+test('a passed-over Mystery title stays secret in the room’s history, and one night’s setting is its own', async t => {
+  const f = await fixture(t);
+  f.hub.canScheduleEvents = () => true;
+  const { queue } = f.watch.roomState;
+  const first = await planned(f, ['103', '105'], { mystery: true });
+  assert.equal((await eventCommand(f, first, 'room.event.start', { paused: true })).status, 'applied');
+  const second = await planned(f, ['106'], { mystery: true });
+  assert.equal((await eventCommand(f, second, 'room.event.start')).status, 'applied');
+  const open = await eventCommand(f, second, 'room.event.edit', {
+    title: 'Silent Saturday',
+    description: '',
+    mystery: false,
+  });
+  assert.equal(open.status, 'applied');
+  assert.deepEqual(seenQueue(f), [['106'], 1], 'only the second night’s film became public');
+  assert.equal(f.view(f.viewer).title, MYSTERY_TITLE);
+  assert.doesNotMatch(JSON.stringify(f.watch.cards.describe(f.watch.roomState.store.get(f.roomId))), /Movie 10[35]/);
+  // The first film is passed over before it plays, and the other leaves the queue: nothing is hidden any more.
+  const pending = queue.pending(f.roomId);
+  const last = pending.find(entry => entry.mediaId === '105');
+  assert.equal((await f.dispatch(f.host, 'queue.remove', { entryId: last.id })).status, 'applied');
+  const play = pending.find(entry => entry.mediaId === '106');
+  assert.equal((await f.dispatch(f.host, 'queue.playEntry', { entryId: play.id })).status, 'applied');
+  assert.deepEqual(
+    queue.history(f.roomId).items.map(item => item.mediaId),
+    ['103'],
+  );
+  const { hiding } = f.watch.roomState.mystery;
+  const level = actor => hiding.call(f.watch.roomState.mystery, f.roomId, actor, { room: f.room });
+  assert.deepEqual([level(f.host), level(f.viewer)], [0, 1]);
+  assert.equal(queue.history(f.roomId, { hiding: level(f.viewer) }).total, 0);
+  const view = f.view(f.viewer);
+  assert.equal(view.queueSummary.lastHistory, null);
+  assert.equal(view.queueSummary.historyCount, 0);
+  assert.doesNotMatch(JSON.stringify(view), /Movie 103/);
+  assert.equal(f.view(f.host).queueSummary.lastHistory.mediaId, '103', 'its hosts still see it');
+  const entry = { data: { media: { entryId: queue.history(f.roomId).items[0].id, title: 'Movie 103' } } };
+  assert.equal(f.watch.roomState.mystery.journalEntry(f.roomId, entry, 1).data.media.title, MYSTERY_TITLE);
+});
+
+test('the Activity log never names a Mystery title that left before it started', async t => {
+  const f = await fixture(t);
+  const { queue, store } = f.watch.roomState;
+  const { journalAudience } = require('../server/room/journal-audience');
+  const log = actor => {
+    const { hiding } = journalAudience(f.watch, f.hub, f.room, actor);
+    return JSON.stringify(
+      f.watch
+        .journal(f.room)
+        .snapshot()
+        .entries.map(entry => f.watch.roomState.mystery.journalEntry(f.roomId, entry, hiding)),
+    );
+  };
+  const first = await planned(f, ['103', '105'], { mystery: true });
+  await eventCommand(f, first, 'room.event.start', { paused: true });
+  const second = await planned(f, ['106', '101']);
+  await eventCommand(f, second, 'room.event.start', { when: 'next' });
+  const entry = id => queue.pending(f.roomId).find(item => item.mediaId === id).id;
+  assert.equal((await f.dispatch(f.host, 'queue.playEntry', { entryId: entry('106') })).status, 'applied');
+  assert.equal((await f.dispatch(f.host, 'queue.remove', { entryId: entry('105') })).status, 'applied');
+  assert.equal((await f.dispatch(f.host, 'queue.remove', { entryId: entry('101') })).status, 'applied');
+  assert.match(log(f.host), /Movie 105/);
+  assert.doesNotMatch(log(f.viewer), /Movie 10[35]/);
+  assert.match(log(f.viewer), /Movie 101/, 'a public title is still named');
+  await queue.historyClear(f.roomId, f.host.userId);
+  assert.doesNotMatch(log(f.viewer), /Movie 10[35]/, 'nor once the history is cleared');
+
+  // One that did start stays named, though the entries from before it did are older than that.
+  const third = await planned(f, ['103'], { mystery: true });
+  await eventCommand(f, third, 'room.event.start', { when: 'now' });
+  assert.doesNotMatch(log(f.viewer), /Movie 103/);
+  await f.watch.roomState.save(f.room);
+  await startPlayback(f);
+  f.clock.advance(10000);
+  assert.equal(f.watch.roomState.mystery.observe(f.room), true);
+  f.registry.transaction(() => store.db.prepare('DELETE FROM watch_queue_entries WHERE roomId=?').run(f.roomId));
+  await eventCommand(f, third, 'room.event.cancel');
+  assert.match(log(f.viewer), /Movie 103/);
+  const saved = store.db.prepare('SELECT entry FROM watch_room_journal WHERE roomId=?').all(f.roomId);
+  assert.ok(saved.some(row => row.entry.includes('Movie 103') && !JSON.parse(row.entry).data.media.secret));
+});
+
+test('a leftover secret title hides itself, not an ordinary video in the history', async t => {
+  const f = await fixture(t);
+  const { mystery, queue } = f.watch.roomState;
+  const first = await planned(f, ['103'], { mystery: true });
+  const second = await planned(f, ['101', '106']);
+  await eventCommand(f, first, 'room.event.start', { paused: true });
+  await eventCommand(f, second, 'room.event.start', { when: 'next' });
+  // Put the secret one back in the queue, unplayed, and pass over an ordinary one.
+  const at = id => queue.pending(f.roomId).find(item => item.mediaId === id).id;
+  await f.dispatch(f.host, 'queue.playEntry', { entryId: at('101') });
+  await f.dispatch(f.host, 'queue.add', { item: { id: '103' } });
+  f.registry.transaction(() =>
+    f.registry.db
+      .prepare("UPDATE watch_queue_entries SET provenance='mystery-night:x' WHERE mediaId='103' AND state='pending'")
+      .run(),
+  );
+  await f.dispatch(f.host, 'queue.playEntry', { entryId: at('106') });
+  const hiding = mystery.hiding(f.roomId, f.viewer, { room: f.room });
+  assert.equal(mystery.hiddenFor(f.roomId, f.viewer, { room: f.room }), true, 'its lineup is still a mystery');
+  assert.deepEqual(
+    queue.history(f.roomId, { hiding }).items.map(item => item.mediaId),
+    ['101'],
+  );
+  assert.equal(f.view(f.viewer).queueSummary.lastHistory.mediaId, '101', 'the summary agrees');
+});
+
+test('a waiting night keeps its place while its new end is being saved, and can be canceled as shown', async t => {
+  const f = await fixture(t);
+  f.hub.canScheduleEvents = () => true;
+  const { events, roomState } = f.watch;
+  const discord = { kind: 'voice', guildId: 'g', channelId: 'c' };
+  const key = await planned(f, ['101'], { offset: -30, length: 60, discord });
+  await eventCommand(f, key, 'room.event.start', { paused: true });
+  assert.equal(f.room.nightWaits.key, key, 'held for Play, it has not started');
+  const past = () => events.write({ ...events.get(key), end: new Date(Date.now() - 1000).toISOString() });
+  past();
+  const shown = () => events.present(events.forRoom(f.roomId)[0], roomState.store.get(f.roomId), f.host).eventVersion;
+  const before = shown();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(shown(), before);
+  assert.equal(before, version(events.get(key)), 'what is shown is what canceling asks about');
+  // The first video begins while the room's nights are busy with something else.
+  let release;
+  const busy = events.lane(f.roomId, () => new Promise(resolve => (release = resolve)));
+  await new Promise(resolve => setImmediate(resolve));
+  const swept = events.reconcile();
+  await startPlayback(f);
+  Object.assign(f.room, { startAt: undefined });
+  f.room.state.paused = false;
+  events.began(f.room);
+  const clash = { id: randomUUID(), roomId: randomUUID(), discord };
+  assert.throws(() => events.liveClash(clash, f.host), /is on in that voice channel now/);
+  assert.equal(events.forRoom(f.roomId).length, 1);
+  release();
+  await Promise.all([busy, swept]);
+  await events.lane(f.roomId, async () => {});
+  assert.equal(events.get(key)?.state, 'active', 'the sweep behind it leaves it be');
+  assert.ok(Date.parse(events.get(key).end) > Date.now() + 3500000);
+  assert.equal(f.room.nightWaits, undefined);
+});
+
+test('a night started days early is that night now, and frees its channel when it is over', async t => {
+  const f = await fixture(t);
+  const key = await planned(f, ['101'], { offset: 72 * 60 });
+  assert.equal((await eventCommand(f, key, 'room.event.start')).status, 'applied');
+  const night = f.watch.events.get(key);
+  assert.ok(Math.abs(Date.parse(night.start) - Date.now()) < 60000);
+  assert.ok(Math.abs(Date.parse(night.end) - Date.now() - 7200000) < 60000);
+  // A few minutes early is no different, and opening the doors early leaves the plan as it is.
+  for (const begins of [true, false]) {
+    const g = await fixture(t);
+    const soon = await planned(g, ['103'], { offset: 45 });
+    const { start, end } = g.watch.events.get(soon);
+    if (begins) await eventCommand(g, soon, 'room.event.start');
+    else await g.watch.events.markActive(g.roomId, soon);
+    const night = g.watch.events.get(soon);
+    if (begins) assert.ok(Math.abs(Date.parse(night.end) - Date.now() - 7200000) < 60000);
+    else assert.deepEqual([night.start, night.end], [start, end]);
+  }
+});
+
+test('a night waiting behind a video does not end before its own first one', async t => {
+  const f = await fixture(t);
+  const { events } = f.watch;
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  await startPlayback(f);
+  const key = await planned(f, ['105'], { offset: -20, length: 60, mystery: true });
+  assert.equal((await eventCommand(f, key, 'room.event.start')).status, 'applied');
+  assert.equal(f.room.nightWaits.key, key);
+  // The video before it was paused for hours: the night's time passes with nothing of it played.
+  events.write({ ...events.get(key), end: new Date(Date.now() - 1000).toISOString() });
+  await events.reconcile();
+  assert.equal(events.get(key)?.state, 'active');
+  assert.ok(Date.parse(events.get(key).end) > Date.now() + 3500000);
+  assert.deepEqual(seenQueue(f), [[], 1]);
+  // Nor does another night take its voice channel in the moment before that is written down.
+  const discord = { kind: 'voice', guildId: 'g', channelId: 'c', eventId: 'e1' };
+  const late = () => events.write({ ...events.get(key), discord, end: new Date(Date.now() - 1000).toISOString() });
+  late();
+  const clash = { id: randomUUID(), roomId: randomUUID(), discord };
+  assert.throws(() => events.liveClash(clash, f.host), /is on in that voice channel now/);
+  assert.ok(events.standing(events.get(key)));
+  events.write({ ...events.get(key), discord: null });
+  // Up next and still paused is not started either.
+  const [first] = f.watch.roomState.queue.pending(f.roomId);
+  assert.equal((await f.dispatch(f.host, 'queue.playEntry', { entryId: first.id })).status, 'applied');
+  assert.equal(f.watch.roomState.queue.pending(f.roomId).length, 0);
+  await events.reconcile();
+  assert.ok(Date.parse(events.get(key).end) > Date.now() + 3500000);
+  // Once it plays, it has its whole length from then, and ends like any other.
+  events.write({ ...events.get(key), end: new Date(Date.now() + 1000).toISOString() });
+  await startPlayback(f);
+  f.clock.advance(10000);
+  events.began(f.room);
+  await events.lane(f.roomId, async () => {});
+  assert.equal(f.room.nightWaits, undefined);
+  assert.ok(Date.parse(events.get(key).end) > Date.now() + 3500000);
+});
+
+test('hosts change and cancel the night they were shown, through the command every client sends', async t => {
+  const f = await fixture(t);
+  f.hub.canScheduleEvents = () => true;
+  const { events, roomState } = f.watch;
+  const key = await planned(f, ['101'], { offset: -30, length: 120 });
+  const { start } = events.get(key);
+  const night = () => events.present(events.get(key), roomState.store.get(f.roomId), f.host);
+  const shown = night();
+  const send = (action, args) =>
+    f.watch.hub.dispatch(f.host, {
+      roomId: f.roomId,
+      action,
+      args: { eventKey: key, eventVersion: shown.eventVersion, ...args },
+    });
+  const add = revision =>
+    send('room.event.edit', {
+      title: 'Silent Saturday',
+      description: '',
+      durationMinutes: 150,
+      seed: [{ serverId: 'fixture-plex', mediaId: '103' }],
+      expectedQueueRevision: revision,
+    });
+  const { queueRevision } = roomState.store.get(f.roomId);
+  const stale = await add(queueRevision + 1);
+  assert.notEqual(stale.status, 'applied');
+  assert.deepEqual(lineup(f, key), ['101']);
+  const added = await add(queueRevision);
+  assert.equal(added.status, 'applied', added.message);
+  assert.deepEqual(lineup(f, key), ['101', '103'], 'the picks arrive');
+  assert.equal(events.get(key).start, start, 'a start that has passed is kept');
+  // The question named a night with one video.
+  const refused = await send('room.event.cancel', { lineupVersion: shown.lineupVersion });
+  assert.notEqual(refused.status, 'applied');
+  assert.deepEqual(lineup(f, key), ['101', '103']);
+  const now = night();
+  const canceled = await send('room.event.cancel', {
+    eventVersion: now.eventVersion,
+    lineupVersion: now.lineupVersion,
+  });
+  assert.equal(canceled.status, 'applied', canceled.message);
+  assert.equal(events.get(key), undefined);
+});
+
+test('a voice channel holds one night at a time, however early they start', async t => {
+  const f = await fixture(t);
+  const { events } = f.watch;
+  const discord = { kind: 'voice', guildId: 'g', channelId: 'c', eventId: 'e1', confirmed: true };
+  const other = await f.watch.roomState.createClosed(f.host, {
+    name: 'Next door',
+    visibility: 'public',
+    keepEmpty: true,
+  });
+  const key = await planned(f, ['101'], { discord });
+  const busy = await planned({ ...f, roomId: other }, [], { offset: -10, discord: { ...discord, eventId: 'e2' } });
+  events.write({ ...events.get(busy), state: 'active' });
+  await assert.rejects(eventCommand(f, key, 'room.event.start'), /is on in that voice channel now/);
+  assert.equal(events.get(key).state, 'scheduled');
+  assert.deepEqual(lineup(f, key), ['101']);
+});
+
+test('an invite’s night is the one its lounge shows, and an old missed one waits its turn', async t => {
+  const f = await fixture(t);
+  const { events } = f.watch;
+  const { nightCode } = require('../server/room-card');
+  const missed = await planned(f, ['101'], { offset: -600 }),
+    next = await planned(f, ['103'], { offset: 600 }),
+    later = await planned(f, ['105'], { offset: 6000 });
+  const lounge = options => events.staged(f.roomId, f.viewer, options);
+  assert.equal(lounge().night.key, next);
+  assert.equal(lounge({ code: nightCode(later) }).night.key, later);
+  assert.equal(lounge({ code: nightCode(later) }).linked, true);
+  assert.equal(lounge({ code: 'AAAAAAAA' }).night.key, next, 'a link to a night that is over shows the next one');
+  assert.equal(lounge({ code: nightCode(missed) }).night.key, missed);
+});
+
+test('the lobby hears of a seek and a pause, and not of time passing', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  await startPlayback(f);
+  f.clock.advance(20000);
+  const stamp = () => f.watch.progressStamp(f.room);
+  const before = stamp();
+  f.clock.advance(3000);
+  assert.equal(stamp(), before);
+  Object.assign(f.room, { position: 1500, changedAt: f.clock.now() });
+  assert.notEqual(stamp(), before);
+  const sought = stamp();
+  f.room.state.paused = true;
+  assert.notEqual(stamp(), sought);
+});
+
+test('clearing a queue a night left over its limit can be undone', async t => {
+  const f = await fixture(t);
+  const { queue, store } = f.watch.roomState;
+  assert.equal((await f.dispatch(f.host, 'queue.add', { item: { id: '101' } })).status, 'applied');
+  const key = await planned(f, ['103', '105', '106']);
+  assert.equal((await eventCommand(f, key, 'room.event.start')).status, 'applied');
+  queue.maxPending = 2;
+  const items = queue.pending(f.roomId);
+  await queue.clear(f.roomId, f.host.userId, store.get(f.roomId).queueRevision);
+  const restored = { kind: 'clear', items };
+  await queue.undoEdit(f.roomId, f.host.userId, restored, store.get(f.roomId).queueRevision);
+  assert.deepEqual(queued(f), ['103', '105', '106']);
+});
+
+test('a retry finds the night it already made, even once its start has passed', async t => {
+  const f = await fixture(t);
+  f.hub.canScheduleEvents = () => true;
+  const { events } = f.watch;
+  const real = Date.now,
+    startsAt = new Date(Math.ceil((real() + 60000) / 60000) * 60000);
+  const args = {
+    room: f.roomId,
+    requestId: randomUUID(),
+    title: 'Right now',
+    description: '',
+    startLocal: startsAt.toISOString().slice(0, 16),
+    timeZone: 'UTC',
+    durationMinutes: 120,
+    seed: [{ serverId: 'fixture-plex', mediaId: '101' }],
+  };
+  const schedule = body => events.schedule(f.host, body, async () => true);
+  const first = await schedule(args);
+  assert.equal(first.status, 'applied', first.message);
+  t.mock.method(Date, 'now', () => real() + 10 * 60000);
+  const retry = await schedule(args);
+  assert.equal(retry.eventKey, first.eventKey, retry.message);
+  assert.equal(events.forRoom(f.roomId).length, 1);
+  const unseen = await schedule({ ...args, requestId: randomUUID() }).catch(error => error);
+  assert.match(unseen.message, /must start in the future/);
+  assert.equal(events.forRoom(f.roomId).length, 1);
 });

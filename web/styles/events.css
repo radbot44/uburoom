@@ -79,6 +79,7 @@
   /* The empty slot says what goes in it, so the name beside it is plainly the night's. */
   .planner-art {
     position: relative;
+    border-radius: var(--radius-12);
   }
   .planner-empty {
     position: absolute;
@@ -139,8 +140,10 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-6);
-    min-height: var(--space-28);
-    padding: 0;
+    min-height: var(--watch-control-height);
+    padding: 0 var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
     background: none;
     color: var(--muted);
     font-size: var(--font-size-14);
@@ -150,11 +153,21 @@
     height: 16px;
   }
   .planner-secret:hover {
-    background: none;
+    background: var(--hover);
     color: var(--text);
   }
+  /* On, it fills and its lock becomes a check, so color is not the only sign. */
   .planner-secret[aria-pressed='true'] {
-    color: var(--night-text);
+    border-color: var(--night);
+    background: var(--night);
+    color: var(--on-primary);
+  }
+  .planner-secret[aria-pressed='true'] [data-ubu-icon='lock'],
+  .planner-secret[aria-pressed='false'] [data-ubu-icon='check'] {
+    display: none;
+  }
+  .planner-secret-short {
+    display: none;
   }
   .planner-titles {
     align-self: end;
@@ -172,6 +185,7 @@
     position: relative;
     flex: 0 0 40px;
     height: 60px;
+    border-radius: var(--radius-6);
   }
   .planner-titles .lobby-art {
     width: 40px;
@@ -182,7 +196,7 @@
     width: 18px;
     height: 18px;
   }
-  .planner-titles button {
+  :is(.planner-titles, .planner-art) button {
     position: absolute;
     inset: 0;
     display: grid;
@@ -190,15 +204,21 @@
     width: 100%;
     min-height: 0;
     padding: 0;
-    border-radius: var(--radius-6);
+    border-radius: inherit;
     background: color-mix(in srgb, var(--black) 65%, transparent);
     color: var(--white);
     opacity: 0;
   }
-  .planner-titles button:is(:hover, :focus-visible) {
+  :is(.planner-titles, .planner-art) button:is(:hover, :focus-visible) {
     opacity: 1;
   }
-  .planner-titles button svg {
+  @media (hover: none) {
+    :is(.planner-titles, .planner-art) button {
+      background: color-mix(in srgb, var(--black) 40%, transparent);
+      opacity: 1;
+    }
+  }
+  :is(.planner-titles, .planner-art) button svg {
     width: 20px;
     height: 20px;
   }
@@ -365,16 +385,19 @@
     .planner-header .watch-panel-title {
       font-size: var(--font-size-18);
     }
+    .planner-header > h2 {
+      flex: none;
+    }
     .planner-header > select {
-      flex-basis: 140px;
+      flex: 1;
     }
     .planner-film {
-      grid-template-columns: 56px minmax(0, 1fr);
+      grid-template-columns: 50px minmax(0, 1fr);
       gap: var(--space-12);
-      height: 84px;
+      height: 75px;
     }
     .planner-art .lobby-art {
-      height: 84px;
+      height: 75px;
     }
     /* Too small for words here; the line under the name says it. */
     .planner-empty {
@@ -387,26 +410,34 @@
       visibility: visible;
     }
     .planner-copy {
-      grid-template-columns: auto minmax(0, 1fr);
-      grid-template-rows: auto auto minmax(0, 1fr);
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: var(--watch-control-height) minmax(0, 1fr);
+      align-items: center;
       column-gap: var(--space-12);
     }
     .planner-name {
-      grid-column: 1 / -1;
+      grid-column: 1 / 3;
       height: 1.3em;
       font-size: var(--font-size-18);
       white-space: nowrap;
       overflow: hidden;
     }
     .planner-copy > .hint {
+      grid-row: 2;
       margin: 0;
-      align-self: center;
+      white-space: nowrap;
     }
     .planner-secret {
-      justify-self: end;
+      grid-area: 1 / 3;
+    }
+    .planner-secret-long {
+      display: none;
+    }
+    .planner-secret-short {
+      display: inline;
     }
     .planner-titles {
-      grid-column: 1 / -1;
+      grid-area: 2 / 2 / auto / -1;
       height: 30px;
     }
     .planner-titles > li {
@@ -443,23 +474,114 @@
       min-height: 44px;
     }
   }
-  /* The narrowest phones. */
-  @media (max-width: 359px) {
+  /* A phone held upright: where it is posted gets a line of its own, so it is read before Schedule is pressed. */
+  @media (max-width: 479px) {
+    body[data-tabs='on'] .night-planner :is(.planner-discord, .planner-save) {
+      grid-column: 1 / -1;
+    }
+  }
+  /* The smallest phones: the room, the time and where it is posted stay readable, and posters keep about
+     half the screen. The film gives way: its poster and the rest of the lineup share one strip. */
+  @media (max-width: 359px), (max-width: 639px) and (max-height: 600px) {
     body[data-tabs='on'] .night-planner {
-      .planner-header > select {
-        flex-basis: 100px;
+      padding: var(--space-10) var(--space-12);
+
+      .planner-form {
+        gap: var(--space-6);
       }
-      .planner-copy {
-        column-gap: var(--space-6);
+      .planner-header .watch-panel-title {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
       }
-      :is(.planner-copy > .hint, .planner-secret, .planner-discord label) {
-        font-size: var(--font-size-12);
-        white-space: nowrap;
+      .planner-film {
+        display: flex;
+        gap: var(--space-8);
+        height: 44px;
       }
-      .planner-discord .hint {
+      .planner-art,
+      .planner-titles > li {
+        flex: 0 0 30px;
+        height: 44px;
+      }
+      :is(.planner-art, .planner-titles) .lobby-art {
+        width: 30px;
+        height: 44px;
+        border-radius: var(--radius-6);
+      }
+      &[data-many='true'] .planner-art {
         display: none;
       }
-      :is(.planner-discord button, .planner-save) {
+      .planner-copy {
+        flex: 1;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-rows: 24px 20px;
+        column-gap: var(--space-8);
+      }
+      .planner-name {
+        grid-area: 1 / 2;
+        height: 24px;
+        font-size: var(--font-size-16);
+      }
+      .planner-copy > .hint {
+        grid-area: 2 / 2;
+        min-height: 0;
+        overflow: hidden;
+        font-size: var(--font-size-12);
+        text-overflow: ellipsis;
+      }
+      .planner-titles {
+        grid-area: 1 / 1 / 3;
+        width: auto;
+        max-width: 102px;
+        height: 44px;
+      }
+      .planner-secret {
+        grid-area: 1 / 3 / 3;
+        justify-content: center;
+        width: var(--watch-control-height);
+        padding: 0;
+
+        > span {
+          display: none;
+        }
+        /* With no room for the word, the lock stays beside the check. */
+        &[aria-pressed='true'] [data-ubu-icon='lock'] {
+          display: block;
+        }
+      }
+      .planner-when {
+        grid-template-columns: 172px minmax(0, 1fr);
+        align-items: center;
+        padding: 0;
+        background: none;
+      }
+      .planner-clock > select {
+        font-size: 22px;
+      }
+      .planner-when > .hint {
+        display: grid;
+        align-content: center;
+        min-height: 2.6em;
+        font-size: var(--font-size-12);
+        line-height: 1.3;
+      }
+      .planner-days {
+        grid-column: 1 / -1;
+      }
+      .planner-discord {
+        height: 60px;
+      }
+      .planner-discord .hint {
+        -webkit-line-clamp: 3;
+        line-clamp: 3;
+      }
+      :is(.planner-discord label, .planner-discord button) {
+        font-size: var(--font-size-14);
+      }
+      .planner-discord button {
         padding-inline: var(--space-8);
       }
     }

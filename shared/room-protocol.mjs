@@ -174,10 +174,14 @@ function event(a, action) {
   if (action !== 'room.event.create') {
     if (typeof a.eventKey !== 'string' || !/^[0-9a-f-]{36}$/i.test(a.eventKey)) throw new Error('Choose the event');
     args.eventKey = a.eventKey;
-    if (action !== 'room.event.cancel') {
-      if (typeof a.eventVersion !== 'string' || !/^[0-9a-f]{64}$/.test(a.eventVersion))
+    if (typeof a.eventVersion !== 'string' || !/^[0-9a-f]{64}$/.test(a.eventVersion))
+      throw new Error('Refresh the event');
+    args.eventVersion = a.eventVersion;
+    // Canceling deletes the lineup, so it names the one that was seen.
+    if (action === 'room.event.cancel') {
+      if (typeof a.lineupVersion !== 'string' || !/^[0-9a-f]{64}$/.test(a.lineupVersion))
         throw new Error('Refresh the event');
-      args.eventVersion = a.eventVersion;
+      args.lineupVersion = a.lineupVersion;
     }
     // A night starts when the video that is on ends, or right now in its place.
     if (action === 'room.event.start') {
@@ -224,6 +228,14 @@ function event(a, action) {
       if (!newStart || typeof a.endLocal !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(a.endLocal))
         throw new Error('Choose the event end time');
       args.endLocal = a.endLocal;
+    }
+    // More videos for a night already planned; the server checks each one (RoomEvents.parseSeed).
+    if (action === 'room.event.edit' && a.seed !== undefined) {
+      if (!Array.isArray(a.seed)) throw new Error('Choose titles for the lineup');
+      if (!Number.isSafeInteger(a.expectedQueueRevision) || a.expectedQueueRevision < 0)
+        throw new Error('Refresh the lineup and try again.');
+      args.seed = a.seed;
+      args.expectedQueueRevision = a.expectedQueueRevision;
     }
     const discord = discordDestination(a.discord);
     if (discord !== undefined) args.discord = discord;

@@ -408,6 +408,21 @@ test('Discord Rich Presence formatter redacts private rooms, gates timestamps on
     nowMs,
   });
   assert.deepEqual(unrevealed, { type: 3, details: 'Mystery title', state: 'Mystery Saturday' });
+  // Everyone else's page says so its own way: no times from them either.
+  assert.deepEqual(
+    buildPresenceActivity({
+      enabled: true,
+      activity: true,
+      room: {
+        ...publicRoom,
+        title: 'Mystery title',
+        night: { title: 'Mystery Saturday' },
+        mystery: { current: false },
+      },
+      nowMs,
+    }),
+    unrevealed,
+  );
 
   // Continuous playback 10s later yields identical timestamps; small 1s clock jitter stays equivalent.
   const tenSecondsLater = buildPresenceActivity({

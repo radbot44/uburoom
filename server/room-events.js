@@ -7,6 +7,7 @@ const { mediaIdentity } = require('../shared/room-protocol.mjs');
 const { eventDetails } = require('./event-time');
 const { retryDelay } = require('./discord-request');
 const { DiscordEventSync, nightCode } = require('./discord-events');
+const { fromNight } = require('./night-lineups');
 const { EventCovers } = require('./event-covers');
 const { currentSignal } = require('./operation');
 const path = require('node:path');
@@ -31,20 +32,26 @@ const destKey = discord =>
   discord
     ? [discord.kind || (discord.channelId ? 'voice' : 'external'), discord.guildId, discord.channelId || null]
     : null;
-const version = ({ title, description, start, end, mystery, discord, cardTarget }) =>
+const version = ({ title, description, start, end, savedEnd, mystery, discord, cardTarget }) =>
   createHash('sha256')
     .update(
       JSON.stringify({
         title,
         description,
         start,
-        end,
+        // What is stored, where a waiting night's end is worked out (waitingNight).
+        end: savedEnd || end,
         mystery: !!mystery,
         dest: destKey(discord),
         // Which message announced the night is a record, not part of what was scheduled.
         cardTarget: cardTarget ? { ...cardTarget, announced: undefined } : null,
       }),
     )
+    .digest('hex');
+/** Which videos a night holds, in order: canceling it deletes them, so it names the lineup that was seen. */
+const lineupVersion = entries =>
+  createHash('sha256')
+    .update(entries.map(entry => entry.id).join())
     .digest('hex');
 const applied = message => ({ status: 'applied', message });
 const refusal = (message, httpStatus, status = httpStatus === 403 ? 'forbidden' : 'failed') => ({
@@ -111,7 +118,8 @@ class RoomEvents {
    * the lineup over.
    */
   lineupEntries(event) {
-    if (event.state !== 'active') return this.queue.nights.entries(event.id);
+    // `adding` is what an edit still being posted will add.
+    if (event.state !== 'active') return [...this.queue.nights.entries(event.id), ...(event.adding || [])];
     const current = this.queue.current(event.roomId);
     return [...(current ? [current] : []), ...this.queue.pending(event.roomId)];
   }
@@ -163,9 +171,35 @@ class RoomEvents {
     await this.registry.flush();
   }
   forRoom(roomId, now = Date.now()) {
-    return repositories(this.db)
-      .rooms.listRoomEventsByRoomIdEnd(roomId, iso(now))
-      .map(row => this.decode(row));
+    const rows = repositories(this.db).rooms.listRoomEventsByRoomIdEnd(roomId, iso(now));
+    return this.withWaiting(rows, [this.watch.rooms.get(roomId)], now);
+  }
+  /** Stored nights, each that still waits in one of these rooms with the end it will really have. */
+  withWaiting(rows, rooms, now) {
+    const waiting = rooms.flatMap(room => this.waitingNight(room, now) || []);
+    return rows
+      .filter(row => !waiting.some(event => event.id === row.id))
+      .map(row => this.decode(row))
+      .concat(waiting);
+  }
+  /**
+   * The night an open room is on that waits for its first video, or whose first video has just begun, when
+   * the end stored for it is too soon. It has its whole length to run, so it still stands and still holds its
+   * voice channel until that is written down (extend).
+   */
+  waitingNight(room, now = Date.now()) {
+    const event = room?.nightWaits && this.get(room.nightWaits.key);
+    if (event?.state !== 'active' || !this.waitingStart(event)) return undefined;
+    const { started, length } = room.nightWaits,
+      end = Date.parse(event.end);
+    // One still waiting is left as planned until that time comes.
+    if (started ? end >= started + length : end > now) return undefined;
+    return { ...event, end: iso((started || now) + length), savedEnd: event.end };
+  }
+  /** Every night coming up or on, in every room. */
+  nightsAhead(now = Date.now()) {
+    const rows = repositories(this.db).rooms.listRoomEventsByEndState(iso(now));
+    return this.withWaiting(rows, [...this.watch.rooms.values()], now);
   }
   upcoming(roomId, now = Date.now()) {
     return !!repositories(this.db).rooms.findRoomEventsByRoomIdEnd(roomId, iso(now));
@@ -198,8 +232,11 @@ class RoomEvents {
     this.store.healthy();
     clearTimeout(this.cancelTimers.get(key));
     this.cancelTimers.delete(key);
+    const roomId = this.get(key)?.roomId;
     repositories(this.db).rooms.deleteRoomEventsById(key);
     await this.registry.flush();
+    // The room may have stayed only for this night, however it went.
+    this.watch.roomState.settle?.(roomId);
     this.covers.remove(key);
   }
   touched(roomId) {
@@ -326,6 +363,7 @@ class RoomEvents {
       canManage: manage,
       canEdit: manage && this.canSchedule(actor),
       eventVersion: version(event),
+      ...(manage ? { lineupVersion: lineupVersion(this.queue.nights.entries(event.id)) } : {}),
       ...this.coverView(event),
       ...this.artView(event, record, actor),
       ...this.lineupView(event, record, actor),
@@ -432,12 +470,15 @@ class RoomEvents {
       ]),
     ]);
   }
-  selected(roomId, eventKey, now = Date.now()) {
+  /** The night a room's lounge shows: the one asked for, else the one on, coming up, or missed, in that order. */
+  selected(roomId, eventKey, now = Date.now(), code) {
     const nights = this.forRoom(roomId, now).filter(event => ['scheduled', 'active'].includes(event.state));
+    const linked = code && nights.find(event => nightCode(event.id) === code);
+    if (linked) return linked;
     if (eventKey) return nights.find(event => event.id === eventKey) || null;
     return (
       nights.find(event => event.state === 'active') ||
-      nights.find(event => Date.parse(event.start) <= now) ||
+      nights.find(event => !this.missed(event, now)) ||
       nights[0] ||
       null
     );
@@ -445,10 +486,10 @@ class RoomEvents {
   projection(actor, now = Date.now()) {
     const rooms = new Map(),
       events = [];
-    for (const row of repositories(this.db).rooms.listRoomEventsByEndState(iso(now))) {
-      if (!rooms.has(row.roomId)) rooms.set(row.roomId, this.room(row.roomId));
-      const record = rooms.get(row.roomId);
-      if (record && this.visible(record, actor)) events.push(this.present(this.decode(row), record, actor, now));
+    for (const event of this.nightsAhead(now)) {
+      if (!rooms.has(event.roomId)) rooms.set(event.roomId, this.room(event.roomId));
+      const record = rooms.get(event.roomId);
+      if (record && this.visible(record, actor)) events.push(this.present(event, record, actor, now));
     }
     return {
       events,
@@ -480,13 +521,14 @@ class RoomEvents {
     if (!(await current())) throw fail('Room access changed', 403);
     return value;
   }
-  staged(id, actor, { eventKey } = {}) {
+  /** `code` is a night's code from an invite link; one that is over falls back to the room's next night. */
+  staged(id, actor, { eventKey, code } = {}) {
     const record = this.store.get(id);
     if (!this.visible(record, actor)) throw fail('Room unavailable or private', 403);
     const now = Date.now(),
       manage = this.manager(record, actor),
       open = this.open(id),
-      night = this.selected(id, eventKey, now);
+      night = this.selected(id, eventKey, now, code);
     if (eventKey && !night) throw fail('That watch night is no longer scheduled.', 404);
     // With no night to wait for, the room's own queue is what it would play.
     const entries = this.lineupEntries(night || { state: 'active', roomId: id });
@@ -531,6 +573,7 @@ class RoomEvents {
         open,
       },
       night: night ? this.present(night, record, actor, now) : null,
+      ...(code && night && nightCode(night.id) === code ? { linked: true } : {}),
       nights,
       lineup: {
         queueRevision: record.queueRevision,
@@ -638,15 +681,26 @@ class RoomEvents {
     }
     throw fail('Choose a Discord event destination.', 400);
   }
+  /** Starting a night early must not put two at once in one voice channel. */
+  liveClash(event, actor) {
+    const target = event.discord;
+    if (!target?.channelId || target.failed) return;
+    for (const other of this.nightsAhead()) {
+      if (other.state !== 'active' || other.roomId === event.roomId) continue;
+      if (other.discord?.channelId !== target.channelId || other.discord.failed) continue;
+      const record = this.room(other.roomId);
+      const name = record && actor && this.visible(record, actor) ? `“${other.title}”` : 'Another watch night';
+      throw fail(name + ' is on in that voice channel now. Pick another channel, or start when it’s over.', 409);
+    }
+  }
   // One night per voice channel at a time: the channel's Activity invite cannot say which
   // room it means, so uburoom picks the room from the channel (resolveActivity).
   channelClash(target, { start, end, timeZone }, exceptId, actor) {
     if (target?.kind !== 'voice') return;
     const from = Date.parse(start),
       to = Date.parse(end);
-    for (const row of repositories(this.db).rooms.listRoomEventsByEndState(iso(Date.now()))) {
-      if (row.id === exceptId) continue;
-      const other = this.decode(row);
+    for (const other of this.nightsAhead()) {
+      if (other.id === exceptId) continue;
       if (other.discord?.guildId !== target.guildId || other.discord?.channelId !== target.channelId) continue;
       if (other.discord.failed || !(Date.parse(other.start) < to && from < Date.parse(other.end))) continue;
       const record = this.room(other.roomId);
@@ -924,6 +978,9 @@ class RoomEvents {
     return true;
   }
   async command(id, command, actor, ticket) {
+    // Lets go of places held in the lineup for an edit (NightLineups.reserve).
+    let release = () => {};
+    let kept = false;
     return this.lane(id, async () => {
       const { action, args } = command,
         now = Date.now(),
@@ -944,14 +1001,34 @@ class RoomEvents {
       )
         throw fail('Event unavailable. Refresh and try again.', 404);
       if (action === 'room.event.start') {
-        return this.startInOpenRoom(id, event, args, current);
+        return this.startInOpenRoom(id, event, args, current, actor);
       }
+      // Asked of the night as it is stored, before a refused post is set aside below.
+      if (version(event) !== args.eventVersion && event.state !== 'canceling')
+        throw fail(
+          action === 'room.event.cancel'
+            ? 'This watch night changed. Check it, then cancel again.'
+            : 'The event changed. Refresh and try again.',
+          409,
+        );
       if (action === 'room.event.release') {
-        if (version(event) !== args.eventVersion) throw fail('The event changed. Refresh and try again.', 409);
         if (event.state !== 'scheduled') throw fail('This watch night has already started.', 409);
-        await this.releaseLineup(id, event);
+        ({ kept, event } = await this.releaseLineup(id, event));
       }
       const ending = action === 'room.event.cancel' || action === 'room.event.release';
+      // Canceling takes only what its host saw. Asked again right before the night goes, with nothing
+      // awaited in between: a lineup may change while Discord answers.
+      const confirmed = () => {
+        const stored = this.get(event.id);
+        if (stored?.state === 'canceling') return;
+        if (
+          !stored ||
+          version(stored) !== args.eventVersion ||
+          lineupVersion(this.queue.nights.entries(event.id)) !== args.lineupVersion
+        )
+          throw fail('This watch night changed. Check it, then cancel again.', 409);
+      };
+      if (ending) confirmed();
       if (event.discord?.failed) event = { ...event, discord: null };
       const pub = this.getPub(event.id);
       if (event.discord && !event.discord.eventId && !ending)
@@ -961,12 +1038,14 @@ class RoomEvents {
         // background repair finds its event (or a move's old one) and cancels it.
         if (!event.discord?.eventId && event.discord && (pub?.pendingOp || pub?.previous?.eventId)) {
           await current();
+          confirmed();
           await this.detachAndRemove(event, { ...pub, nextRetryAt: 0 });
           this.touched(id);
           return applied('Event canceled.');
         }
         if (!event.discord?.eventId || !(this.config.botToken || this.hub.discord.client)) {
           await current();
+          confirmed();
           await this.remove(event.id);
           await this.deletePub('event:' + event.id);
           this.touched(id);
@@ -974,6 +1053,7 @@ class RoomEvents {
         }
         const guild = await this.discord.fetchGuild(event.discord.guildId).catch(() => null);
         await current();
+        confirmed();
         event = { ...event, state: 'canceling', updatedAt: now };
         await this.save(event);
         const pubId = 'event:' + event.id;
@@ -1022,7 +1102,6 @@ class RoomEvents {
         this.touched(id);
         return applied('Event canceled.');
       }
-      if (version(event) !== args.eventVersion) throw fail('The event changed. Refresh before editing it.', 409);
       const editSeed = args.seed !== undefined ? this.parseSeed(args.seed) : [];
       let editExpectedQueueRevision;
       if (editSeed.length) {
@@ -1069,20 +1148,15 @@ class RoomEvents {
       const nextCover =
         args.cover && args.cover !== 'lineup' ? this.covers.take(this.store.account(actor.userId), args.cover) : null;
       record = await current();
+      let adding = [];
       if (editSeedItems.length) {
         if (this.watch.rooms.get(id)?.transition) throw fail('Wait for the current queue operation.', 409);
-        this.store.healthy();
-        this.registry.transaction(() => {
-          const options = { expectedRevision: editExpectedQueueRevision, at: now };
-          if (event.state === 'active') this.queue.appendWithin(id, editSeedItems, options);
-          else this.queue.nights.appendWithin(event, editSeedItems, options);
-        });
-        await this.registry.flush();
-        await this.adoptQueue(id);
-        record = this.store.get(id);
+        this.queue.assertRevision(this.queue.room(id), editExpectedQueueRevision);
+        adding = (event.state === 'active' ? this.queue : this.queue.nights)
+          .planAppend(event.state === 'active' ? id : event.id, editSeedItems)
+          .items.map(item => ({ ...item, roomId: id, eventId: event.id, state: 'planned' }));
+        if (event.state !== 'active') release = this.queue.nights.reserve(event.id, adding.length);
       }
-      if (nextCover) this.covers.save(event.id, nextCover);
-      else if (args.cover === 'lineup') this.covers.remove(event.id);
       const actorId = this.store.account(actor.userId);
       let next = {
         ...event,
@@ -1090,6 +1164,13 @@ class RoomEvents {
         cardTarget: nextCardTarget,
         autoPublishActorId: nextCardTarget ? actorId : null,
         updatedAt: now,
+        // What Discord is told about before any of it is saved (commitEdit).
+        ...(adding.length ? { adding } : {}),
+        ...(args.cover === undefined ? {} : { cover: nextCover ? this.covers.describe(nextCover) : null }),
+      };
+      const commit = () => {
+        release();
+        return this.commitEdit(event, next, nextCover);
       };
       const oldKind = event.discord ? event.discord.kind || (event.discord.channelId ? 'voice' : 'external') : null;
       const newKind = requestedTarget ? requestedTarget.kind : null;
@@ -1184,7 +1265,7 @@ class RoomEvents {
           nextRetryAt: 0,
           updatedAt: now,
         });
-        await this.save(next);
+        await commit();
         const outcome = await this.post(next, record, actor, current);
         const updatedPub = this.getPub(event.id);
         if (outcome === 'posted' && updatedPub?.previous?.eventId) {
@@ -1197,28 +1278,56 @@ class RoomEvents {
         return applied(outcome === 'pending' ? 'Event updated. Confirming the Discord move…' : 'Event updated.');
       } else if (requestedTarget) {
         next.discord = { ...requestedTarget, invite: this.discord.link(record, event.id, requestedTarget.kind) };
-        await this.save(next);
+        await commit();
         const outcome = await this.post(next, record, actor, current);
         this.touched(id);
         if (outcome === 'failed') return applied('Event updated. Discord refused the post; try again from Edit.');
         return applied(outcome === 'pending' ? 'Event updated. Confirming the Discord post…' : 'Event updated.');
       }
-      await this.save(next);
+      await commit();
       this.errors.delete(id);
       this.touched(id);
       return applied('Event updated.');
     })
       .then(async result => {
         // An edit can turn on the post when scheduled, or move it to another channel.
-        if (command.action === 'room.event.release') return applied('Moved to the queue.');
-        if (command.action === 'room.event.start') return this.playNight(id, result, command.args, actor);
+        if (command.action === 'room.event.release')
+          return applied(kept ? 'Moved to the queue. The room is kept.' : 'Moved to the queue.');
+        if (command.action === 'room.event.start') return this.playNight(id, result, command.args, actor, ticket);
         if (command.action === 'room.event.edit')
           await this.lane(id, () => this.announce(command.args.eventKey)).catch(() => {});
         return result;
       })
       .catch(error => {
+        release();
         throw fail(this.safeError(error), error.status || 503);
       });
+  }
+  /**
+   * Saves an edit as one change: the night, whether it is secret, its cover and the videos added to it. When
+   * Discord has a copy to change, that comes first, so a refusal leaves everything as it was.
+   */
+  async commitEdit(event, next, cover) {
+    const { adding = [] } = next;
+    this.store.healthy();
+    this.registry.transaction(() => {
+      if (event.state !== 'active') this.queue.nights.appendWithin(next, adding);
+      else {
+        if (!!event.mystery !== !!next.mystery) this.queue.nights.setMystery(next);
+        this.queue.appendWithin(
+          event.roomId,
+          adding.map(item => ({ ...item, provenance: fromNight(next) })),
+        );
+      }
+      this.write(next);
+    });
+    if (cover) this.covers.save(event.id, cover);
+    else if (next.cover === null) this.covers.remove(event.id);
+    delete next.adding;
+    delete next.cover;
+    await this.registry.flush();
+    if (adding.length || (event.state === 'active' && !!event.mystery !== !!next.mystery))
+      await this.adoptQueue(event.roomId);
   }
   /** The live room takes up a queue changed from here, as it does a queue command's. */
   async adoptQueue(roomId, change) {
@@ -1243,9 +1352,18 @@ class RoomEvents {
   async releaseLineup(roomId, event) {
     if (this.watch.rooms.get(roomId)?.transition) throw fail('Wait for the current queue operation.', 409);
     this.store.healthy();
-    this.registry.transaction(() => void this.queue.nights.releaseWithin(event, { first: false }));
+    // A queue alone keeps no closed room, and its host has just asked to keep this one's.
+    const kept = !this.watch.rooms.get(roomId) && !this.store.get(roomId).keepEmpty;
+    // The night takes nothing more once its lineup has gone.
+    const released = { ...event, state: 'canceling', updatedAt: Date.now() };
+    this.registry.transaction(() => {
+      this.queue.nights.releaseWithin(event, { first: false });
+      this.write(released);
+      if (kept) repositories(this.db).rooms.updateRoomsSetKeepEmptyById(1, this.store.now(), roomId);
+    });
     await this.registry.flush();
     await this.adoptQueue(roomId);
+    return { kept, event: released };
   }
   /** An open room stays with the night it was opened for until that night is over. */
   assertNoOtherNight(roomId, eventKey) {
@@ -1259,7 +1377,7 @@ class RoomEvents {
    * A host starts a night in its open room: at any time, since only a host starts one. Its videos take the
    * front of the queue, and the night the room was on until now is over.
    */
-  async startInOpenRoom(id, event, { eventVersion: expectedVersion }, current) {
+  async startInOpenRoom(id, event, { eventVersion: expectedVersion, when, paused }, current, actor) {
     const live = this.watch.rooms.get(id);
     if (!live || live.closed || live.frozen) throw fail('Open the room before attaching a watch night.', 409);
     if (version(event) !== expectedVersion) throw fail('The event changed. Refresh before starting it.', 409);
@@ -1267,13 +1385,19 @@ class RoomEvents {
       throw fail('This watch night has already ended or been canceled.', 409);
     if (live.transition) throw fail('Wait for the current queue operation.', 409);
     if (!(await current())) throw fail('Room access changed.', 403);
+    if (event.state !== 'active') this.liveClash(event, actor);
     const earlier = live.night && live.night !== event.id ? this.get(live.night) : null;
     if (earlier && ['scheduled', 'active'].includes(earlier.state)) {
       const done = await this.markCompleted(id, { eventKey: earlier.id });
       if (done) void this.lane(id, () => this.completeRemote(this.get(done.eventId), done)).catch(() => {});
     }
     const lineup = this.queue.nights.entries(event.id).map(entry => entry.id);
-    await this.showtime(id, await this.markActive(id, event.id));
+    // Behind a video that plays on, or with its first one held for Play, the night counts from that first one.
+    const behind = !!live.media && when !== 'now',
+      waits = lineup.length > 0 && (behind || (!live.media && !!paused));
+    live.nightWaits = waits ? { key: event.id, length: this.nightLength(event), entries: lineup } : undefined;
+    const delay = waits && behind ? Math.max(0, (live.media.duration || 0) - this.watch.position(live)) * 1000 : 0;
+    await this.showtime(id, await this.markActive(id, event.id, { delay, hidden: !!earlier?.mystery, begins: true }));
     return { ...applied('Watch night started.'), lineup };
   }
   /**
@@ -1281,14 +1405,14 @@ class RoomEvents {
    * so, and otherwise when the video that is on ends. A video it cuts short goes back in the queue, after
    * the night, where it was left. In an idle room, `paused` leaves the first video waiting for Play.
    */
-  async playNight(id, { lineup, ...result }, { when, paused = false }, actor) {
+  async playNight(id, { lineup, ...result }, { when, paused = false }, actor, ticket) {
     const live = this.watch.rooms.get(id);
     if (!lineup?.length || !live || live.closed || (live.media && when !== 'now')) return result;
     const played = await this.watch.changeQueueMedia(
       live,
       { action: 'queue.playEntry', args: { entryId: lineup[0] } },
       actor,
-      undefined,
+      ticket,
       live.media ? { forcePlay: true, requeueAfter: lineup.length - 1 } : { forcePlay: !paused, startPaused: paused },
     );
     return played?.status === 'applied'
@@ -1300,7 +1424,52 @@ class RoomEvents {
   async activateForShowtime(roomId, eventKey, options = {}) {
     return this.showtime(roomId, await this.lane(roomId, () => this.markActive(roomId, eventKey, options)));
   }
-  async markActive(roomId, eventKey, { expectedVersion } = {}) {
+  /** How long a night runs: as planned, or as long as its lineup. */
+  nightLength(event) {
+    return Math.max(
+      Date.parse(event.end) - Date.parse(event.start),
+      this.queue.nights.summary(event.id).seconds * 1000,
+    );
+  }
+  /**
+   * A night that waited for the video before it runs its whole length from its own first one, however long
+   * that took. Called after every room change.
+   */
+  began(room) {
+    const waits = room.nightWaits;
+    if (!waits || waits.started || !room.media || room.state?.paused || room.startAt > this.watch.clock.now()) return;
+    if (!waits.entries.includes(room.mediaEntryId)) return;
+    // It holds its place (waitingNight) until its new end is saved; a failure is tried again on the next change.
+    waits.started = Date.now();
+    void this.lane(room.roomId, () => this.extend(waits)).then(
+      () => {
+        if (room.nightWaits === waits) room.nightWaits = undefined;
+      },
+      () => {
+        waits.started = undefined;
+      },
+    );
+  }
+  async extend({ key, length, started }) {
+    const event = this.get(key);
+    if (event?.state !== 'active') return;
+    const end = Math.max(Date.parse(event.end), (started || Date.now()) + length);
+    await this.save({ ...event, end: iso(end), updatedAt: Date.now() });
+    this.touched(event.roomId);
+    // Discord's copy ends when the night now does (sync), at once or when Discord is back.
+    this.inviteChanged(event.roomId);
+  }
+  /** What an open room's night still waits behind, while any of its videos are left to play. */
+  waitingStart(event) {
+    const live = this.watch.rooms.get(event.roomId),
+      waits = live && !live.closed && !live.frozen && live.nightWaits;
+    if (!waits || waits.key !== event.id) return undefined;
+    if (waits.started) return waits;
+    // One already up but not yet playing has not started the night either.
+    const left = [this.queue.current(event.roomId), ...this.queue.pending(event.roomId)];
+    return left.some(entry => entry && waits.entries.includes(entry.id)) ? waits : undefined;
+  }
+  async markActive(roomId, eventKey, { expectedVersion, delay = 0, hidden = false, begins = false, actor } = {}) {
     const event = this.get(eventKey);
     if (!event || event.roomId !== roomId) throw fail('That watch night does not belong to this room.', 404);
     if (!['scheduled', 'active'].includes(event.state)) throw fail('That watch night is no longer scheduled.', 409);
@@ -1308,15 +1477,21 @@ class RoomEvents {
       throw fail('The watch night changed. Refresh before opening it.', 409);
     this.assertNoOtherNight(roomId, eventKey);
     if (event.state === 'active') return event;
-    const now = Date.now(),
-      planned = Date.parse(event.end) - Date.parse(event.start),
-      runtime = this.queue.nights.summary(eventKey).seconds * 1000;
-    // Watch nights rarely start on the dot: one that starts late still gets its whole length.
-    const end = Math.max(Date.parse(event.end), now + Math.max(planned, runtime));
-    const updated = { ...event, state: 'active', end: iso(end), updatedAt: now };
+    this.liveClash(event, actor);
+    const now = Date.now();
+    // A night its host starts (`begins`) is on from now for its whole length, early or late. Opening its
+    // room ahead of time only opens the doors: it still runs to its planned end.
+    const whole = now + delay + this.nightLength(event);
+    const updated = {
+      ...event,
+      state: 'active',
+      ...(begins && Date.parse(event.start) > now ? { start: iso(now) } : {}),
+      end: iso(begins ? whole : Math.max(Date.parse(event.end), whole)),
+      updatedAt: now,
+    };
     this.store.healthy();
     this.registry.transaction(() => {
-      this.queue.nights.releaseWithin(event);
+      this.queue.nights.releaseWithin(event, { hidden });
       this.write(updated);
     });
     await this.registry.flush();
@@ -1486,11 +1661,9 @@ class RoomEvents {
       return { action: 'lobby' };
     await this.watch.roomState.eligible(auth.actor, current);
     const now = Date.now();
-    const rows = repositories(this.db).rooms.listRoomEventsByEndState(iso(now));
     const roomCache = new Map();
     const matches = [];
-    for (const row of rows) {
-      const event = this.decode(row);
+    for (const event of this.nightsAhead(now)) {
       if (!event?.discord || event.discord.guildId !== loc.guildId || event.discord.channelId !== loc.channelId)
         continue;
       if (!roomCache.has(event.roomId)) roomCache.set(event.roomId, this.room(event.roomId));
@@ -1526,7 +1699,8 @@ class RoomEvents {
     if (typeof data.requestId !== 'string' || !UUID.test(data.requestId))
       throw fail('Reload uburoom and schedule again.');
     const event = Engine.validate({ action: 'room.event.create', args: data }).args;
-    eventDetails(event);
+    // A start that has passed since the first try is refused only once no night answers to this request.
+    eventDetails(event, undefined, { anyStart: true });
     const room = data.room;
     if (room !== 'new' && (typeof room !== 'string' || !UUID.test(room))) throw fail('Choose a room.');
     const options = {};
@@ -1704,6 +1878,7 @@ class RoomEvents {
   async submit(actor, actorId, input, current) {
     const done = this.receipt(actorId, input.requestId);
     if (done) return this.replay(done, input, actor);
+    eventDetails(input.event);
     const roomState = this.watch.roomState,
       scope = { ...actor, watchCurrent: current };
     await roomState.eligible(actor, current);
@@ -1815,8 +1990,9 @@ class RoomEvents {
       const live = this.watch.rooms.get(roomId);
       if (live && committed.record) await this.adoptQueue(roomId);
     } else
-      committed = await this.lane(roomId, () =>
-        roomState.withClosedLock(roomId, () => {
+      // The closed room's lock, then its night lane: the order deleting a room takes them in.
+      committed = await roomState.withClosedLock(roomId, () =>
+        this.lane(roomId, () => {
           if (this.watch.rooms.get(roomId) || roomState.opening.has(roomId))
             throw fail('The room opened. Try again.', 409);
           return write();
@@ -1886,7 +2062,14 @@ class RoomEvents {
       confirmed: event.discord,
       intended: event.discord,
     };
-    const record = { ...base, intended: { ...(base.intended || event.discord), night: nightCode(event.id) } };
+    const record = {
+      ...base,
+      intended: {
+        ...(base.intended || event.discord),
+        night: nightCode(event.id),
+        ...(event.state === 'active' ? { over: event.end } : {}),
+      },
+    };
     this.store.healthy();
     this.registry.transaction(() => {
       if (pub?.id) repositories(this.db).rooms.deletePublicationById(pub.id);
@@ -1905,6 +2088,7 @@ class RoomEvents {
       else repositories(this.db).rooms.deleteRoomEventsById(event.id);
     });
     await this.registry.flush();
+    if (!keep) this.watch.roomState.settle?.(event.roomId);
   }
   // Ends extra copies of a night that a create retried after a lost reply made.
   async dropDuplicates(guild, duplicates = []) {
@@ -2023,6 +2207,16 @@ class RoomEvents {
         continue;
       }
       if (kind === 'voice') await this.discord.ensureActivityInvite(guild, event.discord.channelId);
+      // A night that ran on, perhaps while Discord was away, ends there when it does here.
+      if (event.state === 'active' && Date.parse(event.end) > remote.scheduledEndTimestamp)
+        try {
+          remote = Object.assign(await this.discord.extend(guild, event.discord, event.end), {
+            userCount: remote.userCount,
+          });
+        } catch (error) {
+          if (retryDelay(error) || !(error.status >= 400 && error.status < 500)) throw error;
+          this.errors.set(id, this.safeError(error));
+        }
       // Text edited in Discord wins; uburoom's own lines (links, lineup) follow the room.
       const merged = this.discord.merge(event, remote);
       const desiredDesc = await this.discord.composeDescription(record, merged, { kind, inviteUrl: invite });
@@ -2074,11 +2268,13 @@ class RoomEvents {
       this.errors.delete(id);
     }).catch(error => this.errors.set(id, this.safeError(error)));
   }
-  async cancelForRoom(id) {
+  /** @param {string} id @param {() => boolean} [still] asked again in the lane; false leaves the nights be */
+  async cancelForRoom(id, still) {
     if (!id) return;
-    for (const existing of this.forRoom(id)) clearTimeout(this.cancelTimers.get(existing.id));
     let removed = false;
-    await this.lane(id, async () => {
+    const went = await this.lane(id, async () => {
+      if (still && !still()) return false;
+      for (const existing of this.forRoom(id)) clearTimeout(this.cancelTimers.get(existing.id));
       for (const event of this.forRoom(id)) {
         const pub = this.getPub(event.id);
         if (event.discord?.eventId && this.discord.ready()) {
@@ -2108,8 +2304,10 @@ class RoomEvents {
         removed = true;
       }
       this.errors.delete(id);
+      return true;
     });
     if (removed) this.touched(id);
+    return went;
   }
   async syncPosted(id, record, options) {
     const ids = new Set(
@@ -2311,7 +2509,13 @@ class RoomEvents {
           });
           if (remote && remote.status === GuildScheduledEventStatus.Scheduled) {
             await this.discord.cancel(guild, { eventId: remoteId }, () => !this.stopped);
-          }
+          } else if (
+            // A live one is left to end at its own time, unless that is later than the night's, which its host
+            // started early.
+            remote?.status === GuildScheduledEventStatus.Active &&
+            remote.scheduledEndTimestamp > Date.parse(pub.intended?.over) + 60000
+          )
+            await this.discord.complete(guild, { eventId: remoteId }, () => !this.stopped);
         }
         if (pub.previous?.eventId) {
           const prevGuild = await this.discord.fetchGuild(pub.previous.guildId);
@@ -2444,9 +2648,13 @@ class RoomEvents {
     for (const row of ended) {
       await this.lane(row.roomId, async () => {
         const event = this.get(row.id);
-        if (!event) return;
+        // It may have been moved or started while this waited for its turn.
+        if (!event || Date.parse(event.end) > Date.now()) return;
+        const waits = this.waitingStart(event);
+        if (waits) return this.extend(waits);
         const pub = this.getPub(row.id);
-        if (this.missed(event, now) && this.queue.nights.summary(event.id).count) return this.detachMissed(event, pub);
+        if (this.missed(event) && this.queue.nights.summary(event.id).count)
+          return event.discord ? this.detachMissed(event, pub) : undefined;
         if (pub && pub.state !== 'ended' && pub.state !== 'failed' && (pub.remoteId || pub.pendingOp)) {
           await this.detachAndRemove(event, {
             ...pub,
@@ -2484,7 +2692,10 @@ class RoomEvents {
           ]
         : []),
     ]);
-    for (const roomId of new Set(ended.map(row => row.roomId))) this.touched(roomId);
+    for (const roomId of new Set(ended.map(row => row.roomId))) {
+      this.touched(roomId);
+      this.watch.roomState.settle(roomId);
+    }
   }
   async close() {
     this.stopped = true;
@@ -2501,4 +2712,4 @@ class RoomEvents {
     ]);
   }
 }
-module.exports = { RoomEvents, version, MAX_SEED, SHOWTIME_EARLY_MS };
+module.exports = { RoomEvents, version, lineupVersion, MAX_SEED, SHOWTIME_EARLY_MS };

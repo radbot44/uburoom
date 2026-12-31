@@ -19,6 +19,8 @@ const LONGEST_WAIT = 2 ** 31 - 1;
 
 const ADDS = new Set(['add', 'playNow', 'bulk', 'suggestion.accept']);
 
+const nightCode = value => (/^[\w-]{8}$/.test(value || '') ? value : undefined);
+
 export function mount(host, deps) {
   const section = $('lounge'),
     list = $('lounge-lineup'),
@@ -41,7 +43,9 @@ export function mount(host, deps) {
     generation = 0,
     busy = false,
     timer,
-    selectedOpenNightKey;
+    selectedOpenNightKey,
+    // The night the link that opened this page names (?n=), until it has been shown.
+    linked = nightCode(deps.params.get('n'));
 
   nightSelect.addEventListener('change', () => {
     selectedOpenNightKey = nightSelect.value;
@@ -77,12 +81,19 @@ export function mount(host, deps) {
     const ticket = ++generation;
     let view;
     try {
-      view = await deps.call('room.staged', { roomId: id, args: { watch: true, ...(eventKey ? { eventKey } : {}) } });
+      view = await deps.call('room.staged', {
+        roomId: id,
+        args: { watch: true, ...(eventKey ? { eventKey } : linked ? { code: linked } : {}) },
+      });
     } catch (error) {
       if (ticket === generation && store.lobby.lounge?.roomId === id) leave({ message: error.message });
       return false;
     }
     if (ticket !== generation || store.room.selected) return false;
+    if (view.linked && !view.room.open) {
+      eventKey = view.night.key;
+      linked = undefined;
+    }
     return show(id, eventKey, view);
   }
   // The room and night lists changed: a slug link waiting on them may now resolve.
@@ -123,8 +134,24 @@ export function mount(host, deps) {
         });
       return;
     }
-    if (store.room.selected === id) close();
+    if (store.room.selected !== id) return;
+    close();
+    void showLinked(id);
   }
+  /** Brings the night a link named into view in its open room's queue. */
+  async function showLinked(id) {
+    const code = linked;
+    if (!code) return;
+    linked = undefined;
+    try {
+      const view = await deps.call('room.staged', { roomId: id, args: { code } });
+      if (view.linked && store.room.selected === id) deps.nightQueue.show(view.night.key);
+    } catch {
+      // The room itself is open; the night is in its queue.
+    }
+  }
+  /** What keeps the link's night on the way through sign-in and joining. */
+  const nightQuery = () => (linked ? '?n=' + linked : '');
   // Stops showing the lounge; the room's own join ends the server's watch.
   function close() {
     generation++;
@@ -524,6 +551,21 @@ export function mount(host, deps) {
   backButton.addEventListener('click', () => leave());
 
   return {
-    lounge: { enter, resolve, receive, rewatch, render, player, stage, suggestion, bulk, leave, close, showQueueEntry },
+    lounge: {
+      enter,
+      resolve,
+      receive,
+      rewatch,
+      showLinked,
+      nightQuery,
+      render,
+      player,
+      stage,
+      suggestion,
+      bulk,
+      leave,
+      close,
+      showQueueEntry,
+    },
   };
 }

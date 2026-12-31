@@ -166,10 +166,14 @@ function watchSockets({
     });
 
   // ---- Publication -------------------------------------------------------
-  // A lobby change wakes everyone; a room change wakes that room's subscribers.
+  // A lobby change wakes everyone; a room change wakes that room's subscribers. How far in a room is goes to
+  // the lobby of everyone outside it.
   function notify(change) {
     if (change?.includeLobby !== false || !change?.roomId) lobbyVersion++;
     broker.notify(change);
+    if (!change?.progress) return;
+    lobbyVersion++;
+    for (const client of clients) if (client.room?.roomId !== change.roomId) void client.lanes?.lobby.request(false);
   }
   // Commands, room events and timers are published by their room (Watch.changed).
   watch.onPublish = (_room, change) => notify(change);
@@ -285,7 +289,10 @@ function watchSockets({
       perform(client, signal, ctx =>
         operations.call(ctx, 'room.staged', {
           roomId: staged.roomId,
-          args: staged.eventKey ? { eventKey: staged.eventKey } : {},
+          args: {
+            ...(staged.eventKey ? { eventKey: staged.eventKey } : {}),
+            ...(staged.code ? { code: staged.code } : {}),
+          },
         }),
       ),
       signal,
@@ -619,7 +626,12 @@ function watchSockets({
         // Reading a lounge with watch set keeps this tab told of that room's changes, for the
         // night it chose; watch false ends it, and a plain read (the scheduler's preview) leaves it.
         if (message.op === 'room.staged' && result.status === 200 && message.args?.watch === true)
-          client.staged = { roomId: message.roomId, eventKey: message.args.eventKey, sent: stagedKey(result.value) };
+          client.staged = {
+            roomId: message.roomId,
+            eventKey: message.args.eventKey,
+            code: message.args.code,
+            sent: stagedKey(result.value),
+          };
         else if (message.op === 'room.staged' && message.args?.watch === false) client.staged = undefined;
         return result.value;
       },

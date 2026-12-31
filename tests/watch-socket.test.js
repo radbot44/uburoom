@@ -788,7 +788,11 @@ test(
         ['room'],
         'a pause is one room message per tab',
       );
-    assert.deepEqual(pushes(bystander), [], 'a connection outside the room hears nothing of its playback');
+    assert.deepEqual(
+      pushes(bystander).map(event => event.type),
+      ['lobby'],
+      'a connection outside the room hears once that it paused',
+    );
     // A scheduled pause can fall due inside admission for the next personal
     // edit. Its room update must survive even without an additional journal entry.
     for (const tab of tabs) tab.client.events.length = 0;
@@ -1586,6 +1590,25 @@ test(
       message => message.type === 'staged' && message.view?.lineup.items.length === 0,
     );
     assert.ok(pushed, 'the waiting tab hears about the staged change');
+    // A tab that came by a night's own link keeps that night when something changes.
+    const { events } = f.app.watch;
+    const [first] = events.forRoom(roomId);
+    const second = { ...first, id: randomUUID(), title: 'The later one' };
+    const later = hours => new Date(Date.parse(first.start) + hours * 3600000).toISOString();
+    await events.save({ ...second, start: later(48), end: later(50) });
+    const { nightCode } = require('../server/room-card');
+    const linked = await waiting.call('/api/watch/rooms/' + roomId + '/staged', {
+      watch: true,
+      code: nightCode(second.id),
+    });
+    assert.equal(linked.value.night.key, second.id);
+    waiting.events.length = 0;
+    await events.save({ ...events.get(second.id), title: 'Renamed' });
+    events.touched(roomId);
+    const again = await until(waiting, message => message.type === 'staged');
+    assert.equal(again.view.night.key, second.id);
+    assert.equal(again.view.linked, true);
+    await events.remove(second.id);
     assert.ok(
       await until(
         browsing,

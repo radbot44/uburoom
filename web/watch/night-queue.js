@@ -98,10 +98,20 @@ export function mount(deps) {
     const entry = { page: kept?.page, wanted, error: undefined };
     pages.set(night.key, entry);
     try {
-      entry.page = await deps.call('room.queue', {
-        roomId: state.id,
-        args: { eventKey: night.key, offset: 0, limit: PAGE },
-      });
+      let items = [],
+        page;
+      // A long lineup comes a page at a time; one that changes meanwhile is read from the start again.
+      do {
+        const next = await deps.call('room.queue', {
+          roomId: state.id,
+          args: { eventKey: night.key, offset: items.length, limit: PAGE },
+        });
+        if (pages.get(night.key) !== entry) return;
+        items = page && page.queueRevision !== next.queueRevision ? [] : [...items, ...next.items];
+        page = items.length || !next.total ? next : undefined;
+        if (page && !next.items.length) break;
+      } while (!page || items.length < page.total);
+      entry.page = { ...page, items };
     } catch (error) {
       entry.error = error.message;
     }
@@ -438,7 +448,7 @@ export function mount(deps) {
       refs.note.hidden = !night.open || !night.overrun;
       if (night.overrun) setText(refs.noteText, 'Your queue may run until about ' + roundClock(night.overrun));
 
-      const items = night.open && !night.hidden ? entry?.page?.items || [] : [];
+      const items = night.open && !night.hidden && night.count ? entry?.page?.items || [] : [];
       const shown = whole.has(night.key) || arranging ? items : items.slice(0, SHOWN);
       refs.list.hidden = !shown.length;
       uburoomControls.reconcileList(
@@ -458,7 +468,8 @@ export function mount(deps) {
       if (rest) uburoomControls.content(refs.showAll, { label: 'Show ' + rest + ' more', responsive: false });
       refs.retime.hidden = !night.open || !missed || !night.canEdit || arranging;
       refs.release.hidden = !night.open || !missed || !night.canManage || arranging;
-      refs.add.hidden = !arranging || !night.canEdit;
+      // With nothing in it yet, videos are what it needs.
+      refs.add.hidden = !night.open || !night.canEdit || (!arranging && !!night.count);
       refs.done.hidden = !arranging;
       refs.footer.hidden = [...refs.footer.children].every(button => button.hidden);
     },
@@ -485,7 +496,9 @@ export function mount(deps) {
         ends = at + (current + (state.queueSeconds || 0)) * 1000;
       if ((current || state.queueSeconds) && ends > Date.parse(lead.start)) rows[0].overrun = ends;
     }
-    for (const key of pages.keys()) if (!nights.some(night => night.key === key)) pages.delete(key);
+    // An emptied lineup has nothing to read, and a page on its way for it is dropped.
+    for (const key of pages.keys()) if (!nights.some(night => night.key === key && night.count)) pages.delete(key);
+    if (editing && !nights.some(night => night.key === editing && night.count)) editing = undefined;
     uburoomControls.reconcileList(host, rows, groups);
     host.hidden = !rows.length;
     for (const night of rows) if (night.open && night.count) void read(state, night);

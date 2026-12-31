@@ -85,23 +85,29 @@ class Watch extends WatchParts {
       onChange: (room, _event, viewerId) => {
         // An occurrence whose accepted start has passed is revealed before anyone reads the change.
         const revealed = this.roomState.mystery.observe(room);
+        this.events?.began(room);
         const stamp = this.lobbyStamp(room),
           lobby = revealed || stamp !== this.lobbyStamps.get(room);
         this.lobbyStamps.set(room, stamp);
-        if (viewerId && !lobby) return this.viewerChanged(room, viewerId);
-        this.changed(room, { lobby });
+        const at = this.progressStamp(room),
+          progress = at !== this.progressStamps.get(room);
+        this.progressStamps.set(room, at);
+        if (viewerId && !lobby && !progress) return this.viewerChanged(room, viewerId);
+        this.changed(room, { lobby, progress });
       },
       onError: error =>
         this.hub.logger.warn('Room', 'Room effect failed: ' + (error instanceof Error ? error.message : String(error))),
     });
     this.rooms = this.coordinator.rooms;
-    /** @type {((room: any, change: {roomId?: string, viewerId?: string, includeLobby: boolean}) => void) | undefined} Set by the socket layer when it starts. */
+    /** @type {((room: any, change: {roomId?: string, viewerId?: string, includeLobby: boolean, progress?: boolean}) => void) | undefined} Set by the socket layer when it starts. */
     this.onPublish = undefined;
     /** @type {WeakMap<Room, number>} Each room's shared-lane version (roomVersion). */
     this.roomVersions = new WeakMap();
     this.publicationCount = 0;
     /** @type {WeakMap<Room, string>} What the lobby last listed for each room (lobbyStamp). */
     this.lobbyStamps = new WeakMap();
+    /** @type {WeakMap<Room, string>} How far in the lobby last said each room is (progressStamp). */
+    this.progressStamps = new WeakMap();
     this.reporting = this.providers.reporting({
       hub,
       now: () => this.clock.now(),

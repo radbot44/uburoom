@@ -12,8 +12,9 @@ import { store } from './store.js';
 const RETURN_TARGETS = [
   /^\/auth\/native#[a-f0-9]{64}$/,
   /^\/watch\?room=[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/,
-  /^\/room\/[a-z0-9-]+$/,
-  /^\/(?:join\/[a-z]{6}-[a-z]{6})?$/,
+  // An invite or room link can name one of the room's nights (?n=).
+  /^\/room\/[a-z0-9-]+(?:\?n=[\w-]{8})?$/,
+  /^\/(?:join\/[a-z]{6}-[a-z]{6}(?:\?n=[\w-]{8})?)?$/,
 ];
 const safeReturn = target => (target && RETURN_TARGETS.some(pattern => pattern.test(target)) ? target : undefined);
 
@@ -388,7 +389,7 @@ export function mount(host, deps) {
     } else if (!deps.activity && initialRoom) {
       const returnSlug =
         store.identity.pageBootstrap?.targetRoom?.slug || (roomPathMatch ? roomPathMatch[1] : undefined);
-      const roomReturn = encodeURIComponent(returnSlug ? '/room/' + returnSlug : '/room/' + initialRoom);
+      const roomReturn = encodeURIComponent('/room/' + (returnSlug || initialRoom) + deps.lounge.nightQuery());
       if (discordButton) discordButton.href = '/auth/discord?return=' + roomReturn;
       if ($('plex-login')) $('plex-login').href = '/auth/plex?return=' + roomReturn;
     }
@@ -578,6 +579,7 @@ export function mount(host, deps) {
           }
           try {
             await deps.selectRoom(targetId);
+            void deps.lounge.showLinked(targetId);
           } catch (error) {
             finishDirectEntry();
             if (deps.roomOutside('unopened', targetId, error)) return;

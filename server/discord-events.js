@@ -482,7 +482,7 @@ class DiscordEventSync {
         ? { image: undefined, coverKey: PLACEHOLDER_KEY }
         : { image: this.placeholderCover(), coverKey };
     // A cover the host chose wins, even for a Mystery night.
-    const own = this.events.covers.get(event.id);
+    const own = event.cover === undefined ? this.events.covers.get(event.id) : event.cover;
     if (own) return { image: previousCoverKey === own.key ? undefined : own.image, coverKey: own.key };
     if (this.events.watch.roomState.mystery.active(record, event)) return placeholder();
     const live = this.events.watch.rooms.get(record.id);
@@ -545,12 +545,9 @@ class DiscordEventSync {
       ...event,
       title: remote.name,
       description: stripManagedFooter(remote.description || ''),
-      start: iso(remote.scheduledStartTimestamp),
-      // A night that started late runs past the end Discord was given.
-      end:
-        event.state === 'active' && Date.parse(event.end) > remote.scheduledEndTimestamp
-          ? event.end
-          : iso(remote.scheduledEndTimestamp),
+      // Once a night is on, uburoom keeps its times: it may have started early or late, or be waiting.
+      start: event.state === 'active' ? event.start : iso(remote.scheduledStartTimestamp),
+      end: event.state === 'active' ? event.end : iso(remote.scheduledEndTimestamp),
       discord: {
         ...event.discord,
         ...(kind === 'voice' || event.discord?.kind ? { kind } : {}),
@@ -642,7 +639,8 @@ class DiscordEventSync {
     const payload = {
       name: event.title,
       description: description ?? event.description,
-      scheduledStartTime: event.start,
+      // Discord takes no past start, even one it already has.
+      ...(Date.parse(event.start) > Date.now() ? { scheduledStartTime: event.start } : {}),
       scheduledEndTime: event.end,
       ...(image !== undefined ? { image } : {}),
       ...(kind === 'voice'
@@ -672,6 +670,13 @@ class DiscordEventSync {
           ...(end && Date.parse(end) > remote.scheduledEndTimestamp ? { scheduledEndTime: end } : {}),
         }),
       current,
+    );
+  }
+  /** Moves a live or coming event's end later. */
+  async extend(guild, discord, end) {
+    return this.request(
+      () => guild.scheduledEvents.edit(discord.eventId, { scheduledEndTime: end }),
+      () => !this.events.stopped,
     );
   }
   async complete(guild, discord, current) {

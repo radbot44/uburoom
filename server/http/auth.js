@@ -9,8 +9,9 @@ const { WEB } = require('./static');
 const RETURN_TARGETS = [
   /^\/auth\/native#[a-f0-9]{64}$/,
   /^\/watch\?room=[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/,
-  /^\/room\/[a-z0-9-]+$/,
-  /^\/(?:join\/[a-z]{6}-[a-z]{6})?$/,
+  // An invite or room link can name one of the room's nights (?n=).
+  /^\/room\/[a-z0-9-]+(?:\?n=[\w-]{8})?$/,
+  /^\/(?:join\/[a-z]{6}-[a-z]{6}(?:\?n=[\w-]{8})?)?$/,
 ];
 const safeReturn = target => (target && RETURN_TARGETS.some(pattern => pattern.test(target)) ? target : undefined);
 

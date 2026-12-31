@@ -42,7 +42,7 @@ class QueueRepo {
       'UPDATE watch_queue_entries SET rank = rank + ?, updatedAt = ? WHERE eventId = ? AND rank >= ?',
     );
     this.statements.releasePlanned = db.prepare(
-      "UPDATE watch_queue_entries SET state = 'pending', eventId = NULL, rank = rank + ?, updatedAt = ? WHERE eventId = ?",
+      "UPDATE watch_queue_entries SET state = 'pending', eventId = NULL, rank = rank + ?, provenance = ?, updatedAt = ? WHERE eventId = ?",
     );
     this.statements.requeueCurrent = db.prepare(`
         UPDATE watch_queue_entries
@@ -50,7 +50,13 @@ class QueueRepo {
         WHERE id = ? AND state = 'current'
       `);
     this.statements.revealQueue = db.prepare(
-      "UPDATE watch_queue_entries SET revealedAt = ? WHERE roomId = ? AND state IN ('current', 'pending') AND revealedAt IS NULL",
+      "UPDATE watch_queue_entries SET revealedAt = ? WHERE roomId = ? AND state IN ('current', 'pending') AND revealedAt IS NULL AND COALESCE(provenance, '') NOT LIKE 'mystery-night%'",
+    );
+    this.statements.relabelReleased = db.prepare(
+      "UPDATE watch_queue_entries SET provenance = ? WHERE roomId = ? AND state IN ('current', 'pending') AND revealedAt IS NULL AND provenance = ?",
+    );
+    this.statements.hasUnstarted = db.prepare(
+      "SELECT 1 FROM watch_queue_entries WHERE roomId = ? AND state IN ('current', 'pending') AND revealedAt IS NULL AND provenance LIKE 'mystery-night%' LIMIT 1",
     );
     this.statements.pendingSeconds = db.prepare(
       "SELECT COALESCE(SUM(duration), 0) AS seconds FROM watch_queue_entries WHERE roomId = ? AND state = 'pending'",
@@ -98,7 +104,7 @@ class QueueRepo {
         `);
     // An occurrence's accepted start reveals it once (server/room-mystery.js).
     this.statements.reveal = db.prepare(
-      'UPDATE watch_queue_entries SET revealedAt=? WHERE id=? AND revealedAt IS NULL',
+      'UPDATE watch_queue_entries SET revealedAt=? WHERE id=? AND (revealedAt IS NULL OR revealedAt=1)',
     );
     this.statements.startEntry = db.prepare(`
         UPDATE watch_queue_entries
@@ -149,10 +155,14 @@ class QueueRepo {
     this.statements.lineupSeconds = db.prepare(
       "SELECT COALESCE(SUM(duration), 0) AS seconds FROM watch_queue_entries WHERE roomId = ? AND state IN ('current', 'pending')",
     );
-    // Apply the same visibility rule before both counting and paging. Keep the ordinary
+    // What someone may read of a room's past, by how much is hidden from them (RoomMystery.hiding): at 1, all
+    // but a Mystery night's titles that never started; at 2, only what has started or was public before.
+    const readable =
+      "? < CASE WHEN revealedAt IS NOT NULL THEN 3 WHEN provenance LIKE 'mystery-night%' THEN 1 ELSE 2 END";
+    // Apply the same visibility rule before both counting and paging. Keep the curators'
     // count index-only for room snapshots that do not need to inspect revealedAt.
     const history = "FROM watch_queue_entries WHERE roomId = ? AND state = 'history'";
-    const revealed = history + ' AND revealedAt IS NOT NULL';
+    const revealed = history + ' AND ' + readable;
     const page = 'ORDER BY endedAt DESC, rowid DESC LIMIT ? OFFSET ?';
     this.statements.pageHistory = db.prepare(`SELECT * ${history} ${page}`);
     this.statements.pageRevealedHistory = db.prepare(`SELECT * ${revealed} ${page}`);
@@ -171,14 +181,14 @@ class QueueRepo {
       "SELECT roomId FROM watch_queue_entries WHERE state='history' GROUP BY roomId HAVING COUNT(*)>?",
     );
     this.statements.listProgress = db.prepare(
-      "SELECT serverId, mediaId, position, duration, outcome FROM watch_queue_entries WHERE roomId = ? AND (? = 0 OR revealedAt IS NOT NULL) AND state IN ('current', 'history') ORDER BY updatedAt ASC",
+      `SELECT serverId, mediaId, position, duration, outcome FROM watch_queue_entries WHERE roomId = ? AND ${readable} AND state IN ('current', 'history') ORDER BY updatedAt ASC`,
     );
     this.statements.libraryProgress = db.prepare(`
       SELECT serverId, mediaId, position, duration, outcome FROM (
         SELECT serverId, mediaId, position, duration, outcome,
                row_number() OVER (PARTITION BY serverId, mediaId ORDER BY updatedAt DESC, rowid DESC) AS latest
         FROM watch_queue_entries
-        WHERE roomId = ? AND (? = 0 OR revealedAt IS NOT NULL) AND state IN ('current', 'history') AND (serverId, mediaId) IN
+        WHERE roomId = ? AND ${readable} AND state IN ('current', 'history') AND (serverId, mediaId) IN
           (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
       ) WHERE latest = 1
     `);
@@ -186,7 +196,7 @@ class QueueRepo {
       SELECT serverId, mediaId, position, duration, outcome FROM (
         SELECT serverId, mediaId, position, duration, outcome, endedAt, rowid AS occurrence,
                row_number() OVER (PARTITION BY serverId, mediaId ORDER BY endedAt DESC, rowid DESC) AS latest
-        FROM watch_queue_entries WHERE roomId = ? AND (? = 0 OR revealedAt IS NOT NULL) AND state = 'history'
+        FROM watch_queue_entries WHERE roomId = ? AND ${readable} AND state = 'history'
       ) WHERE latest = 1 AND outcome IS NOT 'completed' AND position >= 10
         AND (duration = 0 OR position <= duration * 0.92)
       ORDER BY endedAt DESC, occurrence DESC LIMIT 10
@@ -238,14 +248,23 @@ class QueueRepo {
   shiftPlanned(eventId, from, by, at) {
     return this.statements.shiftPlanned.run(by, at, eventId, from);
   }
-  releasePlanned(eventId, startRank, at) {
-    return this.statements.releasePlanned.run(startRank, at, eventId);
+  releasePlanned(eventId, startRank, provenance, at) {
+    return this.statements.releasePlanned.run(startRank, provenance, at, eventId);
+  }
+  /** Marks the videos one night released as a Mystery's, or no longer a Mystery's. */
+  relabelReleased(roomId, from, to) {
+    return this.statements.relabelReleased.run(to, roomId, from);
+  }
+  /** Whether a room's queue still holds a title from a Mystery night that has not started. */
+  hasUnstarted(roomId) {
+    return !!this.statements.hasUnstarted.get(roomId);
   }
   requeueCurrent(id, { rank, position, at }) {
     return this.statements.requeueCurrent.run(rank, position, at, id);
   }
-  revealQueue(roomId, at) {
-    return this.statements.revealQueue.run(at, roomId);
+  /** Makes a queue public as it stands, except for a Mystery night's titles. */
+  revealQueue(roomId, mark) {
+    return this.statements.revealQueue.run(mark, roomId);
   }
   pendingSeconds(roomId) {
     return this.statements.pendingSeconds.get(roomId).seconds;
@@ -328,13 +347,13 @@ class QueueRepo {
   lineupSeconds(roomId) {
     return this.statements.lineupSeconds.get(roomId).seconds;
   }
-  pageHistory(roomId, limit, offset, revealedOnly = false) {
-    const query = revealedOnly ? this.statements.pageRevealedHistory : this.statements.pageHistory;
-    return query.all(roomId, limit, offset);
+  pageHistory(roomId, limit, offset, hiding = 0) {
+    return hiding
+      ? this.statements.pageRevealedHistory.all(roomId, hiding, limit, offset)
+      : this.statements.pageHistory.all(roomId, limit, offset);
   }
-  countHistory(roomId, revealedOnly = false) {
-    const query = revealedOnly ? this.statements.countRevealedHistory : this.statements.countHistory;
-    return query.get(roomId);
+  countHistory(roomId, hiding = 0) {
+    return hiding ? this.statements.countRevealedHistory.get(roomId, hiding) : this.statements.countHistory.get(roomId);
   }
   countPendingSummary(...values) {
     return this.statements.countPendingSummary.get(...values);
@@ -345,15 +364,15 @@ class QueueRepo {
   listOverHistoryLimit(...values) {
     return this.statements.listOverHistoryLimit.all(...values);
   }
-  // `revealedOnly` leaves out occurrences a Mystery lineup still hides from the asker.
-  listProgress(roomId, revealedOnly = false) {
-    return this.statements.listProgress.all(roomId, Number(revealedOnly));
+  // `hiding` leaves out occurrences a Mystery still hides from the asker.
+  listProgress(roomId, hiding = 0) {
+    return this.statements.listProgress.all(roomId, hiding);
   }
-  libraryProgress(roomId, items, revealedOnly = false) {
-    return this.statements.libraryProgress.all(roomId, Number(revealedOnly), JSON.stringify(items));
+  libraryProgress(roomId, items, hiding = 0) {
+    return this.statements.libraryProgress.all(roomId, hiding, JSON.stringify(items));
   }
-  libraryContinue(roomId, revealedOnly = false) {
-    return this.statements.libraryContinue.all(roomId, Number(revealedOnly));
+  libraryContinue(roomId, hiding = 0) {
+    return this.statements.libraryContinue.all(roomId, hiding);
   }
 }
 module.exports = { QueueRepo };

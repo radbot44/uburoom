@@ -243,12 +243,18 @@ module.exports = {
   },
   /**
    * Publishes a change: the room's subscribers are sent its lanes again, and with
-   * `lobby` (or no room) every connection is sent the lobby.
+   * `lobby` (or no room) every connection is sent the lobby. `progress` sends it only to people outside the
+   * room, who read there how far in it is.
    * @param {any} [room]
-   * @param {{lobby?: boolean}} [scope]
+   * @param {{lobby?: boolean, progress?: boolean}} [scope]
    */
-  changed(room, { lobby = false } = {}) {
-    this.announce(room, room && !lobby ? { roomId: room.roomId, includeLobby: false } : { includeLobby: true });
+  changed(room, { lobby = false, progress = false } = {}) {
+    this.announce(
+      room,
+      room && !lobby
+        ? { roomId: room.roomId, includeLobby: false, ...(progress ? { progress } : {}) }
+        : { includeLobby: true },
+    );
     if (room) this.publications?.notify(room.roomId);
   },
   // Only this tab needs to recheck its viewer stamp. Do not invalidate the shared version.
@@ -267,6 +273,15 @@ module.exports = {
     }
     this.onPublish?.(room, change);
   },
+  /** How far in the room is, as the lobby says it: changed by play, pause and seeks, never by itself. */
+  progressStamp(room) {
+    const { paused } = room.state;
+    return [
+      !!paused,
+      room.startAt,
+      paused ? Math.floor(room.position) : Math.round((room.changedAt - room.position * 1000) / 1000),
+    ].join(':');
+  },
   /** Include the source and title identity used for access and art, even when two titles share a name. */
   lobbyStamp(room) {
     return JSON.stringify([
@@ -279,7 +294,7 @@ module.exports = {
       room.media?.roomServerId,
       room.media?.id,
       // A repeated Mystery title is hidden again until this occurrence starts.
-      (room.saved?.mystery || room.night) && room.mediaEntryId,
+      room.mediaEntryId,
       room.media?.type,
       room.media?.title,
       !!room.frozen,
@@ -365,6 +380,7 @@ module.exports = {
     const mystery = this.roomState.mystery,
       record = this.roomState.store.get(room.roomId),
       night = mystery.night(room.roomId, { room }),
+      hiding = mystery.hiding(room.roomId, actor, { room }),
       hidden = mystery.hides(record, actor, night);
     const personal = lanes.viewer ? this.personalView(room, actor, viewer, hidden) : {};
     if (!lanes.room) {
@@ -427,7 +443,7 @@ module.exports = {
       providerNotice: this.providerNotice(room),
       qualities: this.providers.qualities(room.media),
       ...(() => {
-        const queueSummary = this.roomState.queue.summary(room.roomId, { revealedHistoryOnly: hidden });
+        const queueSummary = this.roomState.queue.summary(room.roomId, { hiding });
         const completed = queueSummary?.lastHistory;
         const next = queueSummary?.next || null;
         const endingOffer =
@@ -601,7 +617,8 @@ module.exports = {
     }
     // Curators see the real title, but nothing they share outside the room may name it before it starts.
     const curator = { curator: true, ...(mystery.currentHidden(room) ? { unrevealed: true } : {}) };
-    if (!hidden) return { ...view, mystery: mystery.active(record, night) ? curator : null };
+    if (!hiding) return { ...view, mystery: mystery.active(record, night) ? curator : null };
+    if (!hidden) return mystery.pastView(room, { ...view, mystery: null });
     return mystery.view(room, view);
   },
   personalView(room, actor, viewer, hidden) {

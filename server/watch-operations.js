@@ -26,17 +26,17 @@ const { libraryProgress } = require('../shared/library-progress.mjs');
 /** A room's progress as this person may see it: a Mystery title still hidden from them shows none. */
 function roomProgress(watch, roomId, actor, items = null) {
   const liveRoom = watch.rooms.get(roomId);
-  const hidden = watch.roomState.mystery.hiddenFor(roomId, actor, { room: liveRoom });
-  const currentHidden = hidden && watch.roomState.mystery.currentUnrevealed(roomId);
+  const hiding = watch.roomState.mystery.hiding(roomId, actor, { room: liveRoom });
+  const currentHidden = !!hiding && watch.roomState.mystery.currentUnrevealed(roomId);
   const bookmark = watch.roomState.store.get(roomId)?.bookmark;
   let history = [];
   try {
     const queue = repositories(watch.roomState.store.db).queue;
     history = items
       ? items.length
-        ? queue.libraryProgress(roomId, items, hidden)
+        ? queue.libraryProgress(roomId, items, hiding)
         : []
-      : queue.listProgress(roomId, hidden);
+      : queue.listProgress(roomId, hiding);
   } catch {}
   return {
     current: !currentHidden &&
@@ -72,8 +72,8 @@ function roomLibraryContinue(watch, roomId, actor, scopeFor) {
   if (!roomId) return [];
   let history = [];
   try {
-    const hidden = watch.roomState.mystery.hiddenFor(roomId, actor, { room: watch.rooms.get(roomId) });
-    history = repositories(watch.roomState.store.db).queue.libraryContinue(roomId, hidden);
+    const hiding = watch.roomState.mystery.hiding(roomId, actor, { room: watch.rooms.get(roomId) });
+    history = repositories(watch.roomState.store.db).queue.libraryContinue(roomId, hiding);
   } catch {
     /* A room without saved history has nothing to continue. */
   }
@@ -518,7 +518,7 @@ function watchOperations({
       const journal = watch.journal(room);
       if (journal) {
         const visible = entry => !entry.audience || hub.authorize(auth.actor, room, entry.audience).ok;
-        const { key: audienceKey, hidden } = journalAudience(watch, hub, room, auth.actor);
+        const { key: audienceKey, hiding } = journalAudience(watch, hub, room, auth.actor);
         const reset =
           wantJournal.full || wantJournal.journalId !== journal.journalId || wantJournal.audienceKey !== audienceKey;
         const delta = journal.changesSince(reset ? undefined : wantJournal.sinceSeq || 0);
@@ -528,7 +528,7 @@ function watchOperations({
           head: journal.head,
           entries: delta.entries
             .filter(visible)
-            .map(entry => (hidden ? watch.roomState.mystery.journalEntry(room.roomId, entry) : entry)),
+            .map(entry => watch.roomState.mystery.journalEntry(room.roomId, entry, hiding)),
           removed: delta.removed.filter(visible).map(entry => entry.seq),
           audienceKey,
         };
@@ -969,6 +969,7 @@ function watchOperations({
     if (!write) {
       const page = { offset: Number(args.offset || 0), limit: Number(args.limit || 50) };
       const mystery = watch.roomState.mystery,
+        hiding = mystery.hiding(roomId, auth.actor, { room }),
         hidden = mystery.hiddenFor(roomId, auth.actor, { room });
       if (kind === 'queue') {
         if (args.eventKey !== undefined) {
@@ -988,7 +989,7 @@ function watchOperations({
         const value = watch.roomState.queue.list(roomId, page);
         return result(200, hidden ? mystery.queuePage(roomId, value) : value);
       }
-      return result(200, watch.roomState.queue.history(roomId, { ...page, revealedOnly: hidden }));
+      return result(200, watch.roomState.queue.history(roomId, { ...page, hiding }));
     }
     if (!throttle('room-queue:' + auth.actor.userId, 60)) return result(429, { error: 'Too many queue operations' });
     if (!(kind === 'queue' ? QUEUE_ACTIONS : HISTORY_ACTIONS).includes(args.action))
@@ -1041,15 +1042,11 @@ function watchOperations({
     'rooms.list': async ({ auth }) => result(200, { rooms: await listRooms(auth) }),
     async 'rooms.saved'({ auth, current, args }) {
       await watch.roomState.eligible(auth.actor, current);
-      const rooms = await watch.roomState.list(auth.actor, { offset: Number(args.offset || 0) });
-      if (!(await current())) return result(403, { error: 'Room access changed' });
-      return result(200, rooms);
+      return result(200, await watch.roomState.list(auth.actor, { offset: Number(args.offset || 0), current }));
     },
     async 'rooms.old'({ auth, current }) {
       await watch.roomState.eligible(auth.actor, current);
-      const rooms = await watch.roomState.old(auth.actor);
-      if (!(await current())) return result(403, { error: 'Room access changed' });
-      return result(200, rooms);
+      return result(200, await watch.roomState.old(auth.actor, current));
     },
     async 'rooms.tidy'({ auth, current, args }) {
       return result(200, await watch.roomState.tidy(auth.actor, args, current));
@@ -1096,8 +1093,10 @@ function watchOperations({
       if (!watch.events) return result(404, { error: 'Events are unavailable' });
       if (args.eventKey !== undefined && (typeof args.eventKey !== 'string' || !UUID.test(args.eventKey)))
         return result(400, { error: 'Choose a watch night' });
+      if (args.code !== undefined && (typeof args.code !== 'string' || !/^[\w-]{8}$/.test(args.code)))
+        return result(400, { error: 'Choose a watch night' });
       await watch.roomState.eligible(auth.actor, current);
-      const value = watch.events.staged(roomId, auth.actor, { eventKey: args.eventKey });
+      const value = watch.events.staged(roomId, auth.actor, { eventKey: args.eventKey, code: args.code });
       if (!(await current())) return result(403, { error: 'Room access changed' });
       return result(200, value);
     },

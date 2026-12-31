@@ -11,6 +11,9 @@ const { controlClient } = require('./helpers/control-client');
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
 const tls = { skip: !fs.existsSync(certFile) };
 
+/** What a client sends back about the night it is showing. */
+const seen = ({ key, eventVersion, lineupVersion }) => ({ eventKey: key, eventVersion, lineupVersion });
+
 test(
   'Discord scheduled events preserve explicit times and consent across closure/restart, reject stale edits and recover uncertain creation',
   tls,
@@ -107,8 +110,7 @@ test(
           await returning.call(root + '/events', {
             action: 'room.event.cancel',
             revision: args.revision,
-            eventKey: updated.key,
-            eventVersion: updated.eventVersion,
+            ...seen(updated),
           })
         ).body.status,
         'applied',
@@ -157,7 +159,7 @@ test(
     assert.equal(Date.parse(unlinked.end) - Date.parse(unlinked.start), 90 * 60000);
     assert.equal(unlinked.eventId, undefined);
     assert.equal(nativeOffGrid.status, 4);
-    await returning.call(root + '/events', { action: 'room.event.cancel', eventKey: unlinked.key });
+    await returning.call(root + '/events', { action: 'room.event.cancel', ...seen(unlinked) });
     assert.equal(
       (await schedule(returning, { title: 'First event at this time', revision: args.revision })).body.status,
       'applied',
@@ -170,7 +172,7 @@ test(
     );
     for (const event of (await returning.call(root + '/events')).body.events) {
       assert.equal(
-        (await returning.call(root + '/events', { action: 'room.event.cancel', eventKey: event.key })).body.status,
+        (await returning.call(root + '/events', { action: 'room.event.cancel', ...seen(event) })).body.status,
         'applied',
       );
     }
@@ -187,7 +189,7 @@ test(
     assert.equal(remote.calls.filter(call => call.method === 'event-create').length, creations);
     remote.channel.eventRateLimit = { remaining: 1, wait: 9000 };
     assert.equal(
-      (await returning.call(root + '/events', { action: 'room.event.cancel', eventKey: recovered[0].key })).body.status,
+      (await returning.call(root + '/events', { action: 'room.event.cancel', ...seen(recovered[0]) })).body.status,
       'applied',
     );
     const pending = (await returning.call(root + '/events')).body;
@@ -297,7 +299,8 @@ test(
       0,
       'an ended event leaves the lobby',
     );
-    assert.equal(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(created.roomId)), null);
+    await Promise.all(f.app.watch.roomState.pending);
+    assert.equal(f.app.watch.roomState.saved(created.roomId), undefined, 'and the room made for it goes with it');
   },
 );
 
@@ -417,8 +420,13 @@ test(
     assert.equal((await staged(guest, roomId)).status, 403, 'a private room stays hidden');
 
     // A canceled night answers its retry with that outcome.
-    for (const key of [a.eventKey, second.eventKey])
-      await host.call('/api/watch/rooms/' + roomId + '/events', { action: 'room.event.cancel', eventKey: key });
+    const keeping = (await host.call('/api/watch/rooms/' + roomId + '/settings')).body;
+    await host.call('/api/watch/rooms/' + roomId + '/settings', {
+      revision: keeping.revision,
+      change: { action: 'keepEmpty', enabled: true },
+    });
+    for (const event of (await host.call('/api/watch/rooms/' + roomId + '/events')).body.events)
+      await host.call('/api/watch/rooms/' + roomId + '/events', { action: 'room.event.cancel', ...seen(event) });
     const canceled = await schedule(host, first);
     assert.equal(canceled.status, 'canceled');
     assert.equal(count('watch_room_events'), 0);
@@ -429,7 +437,7 @@ test(
     await queue.playNow(roomId, userId, { ...entry, position: 0 });
     assert.equal(queue.pending(roomId).length, 0);
     assert.ok(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)));
-    db.prepare('UPDATE watch_rooms SET bookmark=NULL WHERE id=?').run(roomId);
+    db.prepare('UPDATE watch_rooms SET bookmark=NULL,keepEmpty=0 WHERE id=?').run(roomId);
     assert.equal(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)), 'unfinished');
     await f.app.watch.roomState.deleteEmpty(roomId);
     assert.ok(f.app.watch.roomState.store.get(roomId));
@@ -1707,6 +1715,7 @@ test('old rooms stay until their creator tidies up, which keeps the chosen, open
   const done = await tidy(creator, { keep: [ids.keep], remove: [ids.drop, ids.open, randomUUID()] });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.deepEqual(done.body, { kept: 3, deleted: 1 });
+  assert.ok(state.store.get(ids.keep).lastAccessedAt > 1000, 'keeping a room counts as using it');
   assert.throws(() => state.store.get(ids.drop), /unavailable/);
   for (const name of ['keep', 'open', 'night']) {
     const { keepEmpty, untidied } = state.store.get(ids[name]);
@@ -1714,6 +1723,134 @@ test('old rooms stay until their creator tidies up, which keeps the chosen, open
   }
   assert.equal(state.store.get(ids.later).untidied, true, 'a room not named stays undecided');
   assert.equal((await creator.call('/api/watch/rooms/saved')).body.old, 1);
+});
+
+test('a room’s cleanup, scheduling and reopening take turns, and each looks again before deleting', tls, async t => {
+  const f = await fixture(t, true, { roomLimits: { minRetained: 0, inactiveDays: 1 } }),
+    creator = await f.login('host'),
+    state = f.app.watch.roomState,
+    { events } = f.app.watch,
+    db = state.store.db;
+  const start = async name => {
+    const id = (await creator.call('/api/watch/rooms', { name, keepEmpty: true })).body.id;
+    await f.app.watch.remove(id);
+    return id;
+  };
+  const age = id => db.prepare('UPDATE watch_rooms SET lastAccessedAt=1000 WHERE id=?').run(id);
+  const hold = () => {
+    let release;
+    const held = new Promise(resolve => (release = resolve));
+    return { held, release };
+  };
+  const at = Date.now() + 86400000;
+  const plan = room =>
+    creator.call('/api/watch/events', {
+      room,
+      requestId: randomUUID(),
+      discord: false,
+      title: 'Saturday',
+      description: '',
+      startLocal: new Date(at).toISOString().slice(0, 16),
+      durationMinutes: 120,
+      timeZone: 'UTC',
+    });
+
+  // Tidying and scheduling the same room, both behind other night work, used to wait on each other for good.
+  const both = await start('Both');
+  db.prepare('UPDATE watch_rooms SET untidied=1 WHERE id=?').run(both);
+  const work = hold();
+  const busy = events.lane(both, () => work.held);
+  const tidied = creator.call('/api/watch/rooms/tidy', { remove: [both] }),
+    planned = plan(both);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  work.release();
+  await busy;
+  const [tidy, night] = await Promise.all([tidied, planned]);
+  assert.equal(tidy.status, 200, JSON.stringify(tidy.body));
+  assert.equal(night.body.status === 'applied', !!state.saved(both), 'one of them wins, and the other says so');
+
+  // Keeping a room someone is already deleting reports what became of it.
+  const contested = await start('Contested');
+  db.prepare('UPDATE watch_rooms SET untidied=1 WHERE id=?').run(contested);
+  const slow = hold();
+  const posts = f.app.watch.publications.removeForDeletedRoom;
+  let deleting;
+  const reached = new Promise(resolve => (deleting = resolve));
+  f.app.watch.publications.removeForDeletedRoom = async id => {
+    deleting();
+    await slow.held;
+    return posts.call(f.app.watch.publications, id);
+  };
+  const gone = state.destroy(contested, () => true);
+  await reached;
+  const keeping = creator.call('/api/watch/rooms/tidy', { keep: [contested] });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  slow.release();
+  assert.equal(await gone, true);
+  f.app.watch.publications.removeForDeletedRoom = posts;
+  assert.equal((await keeping).body.kept, 0);
+
+  // Old age: the room is opened, kept again or given a night while the sweep waits.
+  const kept = await start('Kept'),
+    old = await start('Old');
+  age(kept);
+  age(old);
+  const gate = hold();
+  const waiting = [kept, old].map(id => events.lane(id, () => gate.held));
+  const swept = state.maintain(Date.now());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  db.prepare('UPDATE watch_rooms SET lastAccessedAt=? WHERE id=?').run(Date.now(), kept);
+  gate.release();
+  await Promise.all([swept, ...waiting]);
+  assert.ok(state.saved(kept), 'used again meanwhile');
+  assert.equal(state.saved(old), undefined);
+
+  // Selecting Keep is using the room.
+  age(kept);
+  const { revision } = state.store.get(kept);
+  const edited = await creator.call('/api/watch/rooms/' + kept + '/settings', {
+    revision,
+    change: { action: 'keepEmpty', enabled: true },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  await state.maintain(Date.now());
+  assert.ok(state.saved(kept));
+
+  // An ended night's sweep, waiting while its host moves the night.
+  assert.equal((await plan(kept)).body.status, 'applied');
+  const [event] = events.forRoom(kept);
+  const move = (from, to) =>
+    db
+      .prepare('UPDATE watch_room_events SET start=?,end=? WHERE id=?')
+      .run(new Date(from).toISOString(), new Date(to).toISOString(), event.id);
+  move(Date.now() - 7200000, Date.now() - 60000);
+  const later = hold();
+  const moving = events.lane(kept, () => later.held.then(() => move(at, at + 7200000)));
+  const reconciled = events.reconcile();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  later.release();
+  await Promise.all([moving, reconciled]);
+  assert.ok(events.get(event.id), 'the moved night survives');
+});
+
+test('Saved queues and Tidy up show only what someone may still see, and whose room it is', tls, async t => {
+  const f = await fixture(t),
+    creator = await f.login('host'),
+    state = f.app.watch.roomState;
+  const id = (await creator.call('/api/watch/rooms', { name: 'Films', keepEmpty: true })).body.id;
+  const item = { serverId: 'fixture-server', mediaId: '9', type: 'movie', title: 'Next film', duration: 60 };
+  await state.queue.addBulk(id, state.store.get(id).creatorId, [item]);
+  await f.app.watch.remove(id);
+  const actor = { userId: state.store.get(id).creatorId, name: 'Host' };
+  const { cards } = f.app.watch;
+  const year = cards.year;
+  t.after(() => (cards.year = year));
+  let allowed = true;
+  cards.year = async () => void (allowed = false);
+  await assert.rejects(state.list(actor, { current: async () => allowed }), error => error.status === 403);
+  // A room deleted during the lookup is not in the answer either.
+  cards.year = async () => void (await state.destroy(id, () => true));
+  assert.deepEqual((await state.list(actor)).rooms, []);
 });
 
 test('inactivity cleanup respects its floor, occupied rooms and last access rather than checkpoints', tls, async t => {

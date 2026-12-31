@@ -79,7 +79,12 @@ module.exports = {
           ? {
               title: media.title || 'Untitled',
               subtitle: media.subtitle || '',
-              ...(room.mediaEntryId ? { entryId: room.mediaEntryId } : {}),
+              ...(room.mediaEntryId
+                ? {
+                    entryId: room.mediaEntryId,
+                    ...this.roomState?.mystery.secrecy(this.roomState.queue.getEntry(room.mediaEntryId)),
+                  }
+                : {}),
             }
           : null,
       // Only personal playback settings survive a short reconnect; streams and observations never do.

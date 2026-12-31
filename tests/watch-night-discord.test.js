@@ -11,6 +11,7 @@ const { ChannelType, Events, GuildScheduledEventEntityType, GuildScheduledEventS
 const { createApp } = require('../server/app');
 const { controlClient } = require('./helpers/control-client');
 const { stripManagedFooter } = require('../server/discord-events');
+const { version, lineupVersion } = require('../server/room-events');
 
 const certFile = path.join(__dirname, '../certs/server-cert.pem');
 const tls = { skip: !fs.existsSync(certFile) };
@@ -1255,6 +1256,8 @@ test(
     const cancel = await host.call('/api/watch/rooms/' + lost.roomId + '/events', {
       action: 'room.event.cancel',
       eventKey: lost.event.id,
+      eventVersion: version(lost.event),
+      lineupVersion: lineupVersion([]),
     });
     assert.equal(cancel.body.status, 'applied', JSON.stringify(cancel.body));
     assert.equal(events().forRoom(lost.roomId).length, 0, 'the night is gone at once');
@@ -1324,6 +1327,7 @@ test(
     events()
       .db.prepare('UPDATE watch_room_events SET start=?, end=? WHERE id=?')
       .run(new Date(Date.now() - 7200000).toISOString(), new Date(Date.now() - 1000).toISOString(), liveEvent.key);
+    liveRemote.scheduledEndTimestamp = Date.now() + 30000;
     await events().reconcile({ full: true });
     assert.equal(events().forRoom(liveRoom).length, 0);
     assert.equal(liveRemote.status, GuildScheduledEventStatus.Active, 'Discord ends it at its scheduled end');
@@ -1429,4 +1433,169 @@ test('the host text reads back from every event description layout', () => {
   assert.equal(stripManagedFooter(host + '\n\n───\nLineup: A'), host, 'the first footer layout');
   assert.equal(stripManagedFooter(header), '', 'no host text');
   assert.equal(stripManagedFooter(host), host, 'a description uburoom never wrote');
+});
+
+test('a night and its Discord post change together, and a refusal never strands or empties it', tls, async t => {
+  const GUILD = '100000000000000010';
+  const discord = makeMultiGuildDiscord();
+  discord.addGuild(GUILD, 'Guild Alpha');
+  const f = await createMultiFixture(t, {
+    mockDiscord: discord,
+    settings: { events: { schedulers: 'members' }, discordGuildDefaults: { [GUILD]: { externalEvents: true } } },
+  });
+  discord.setMember(GUILD, f.subjects.host, true);
+  const host = await f.login('host'),
+    guest = await f.login('guest');
+  const { events, roomState } = f.app.watch;
+  const refused = () => Object.assign(new Error('Missing Permissions'), { status: 403 });
+  const schedule = async title => {
+    const { body } = await host.call('/api/watch/events', {
+      room: 'new',
+      requestId: randomUUID(),
+      ...futureNight(40, { title }),
+      visibility: 'public',
+      discord: { kind: 'external', guildId: GUILD },
+    });
+    assert.equal(body.status, 'applied', JSON.stringify(body));
+    return body.roomId;
+  };
+  const shown = async roomId => (await host.call('/api/watch/rooms/' + roomId + '/events')).body.events[0];
+  const send = async (roomId, action, extra = {}) => {
+    const { key, title, eventVersion, lineupVersion: lineup } = await shown(roomId);
+    return host.call('/api/watch/rooms/' + roomId + '/events', {
+      action,
+      eventKey: key,
+      eventVersion,
+      ...(action === 'room.event.edit' ? { title, description: '' } : { lineupVersion: lineup }),
+      ...extra,
+    });
+  };
+  const picks = key => roomState.queue.nights.entries(key).length;
+
+  // Secret picks added to a public night: Discord refuses, so nothing of the edit is saved.
+  const secret = await schedule('Secret picks');
+  const { key } = await shown(secret);
+  const edit = () =>
+    send(secret, 'room.event.edit', {
+      mystery: true,
+      seed: [{ serverId: 'local-demo', mediaId: 'demo' }],
+      expectedQueueRevision: roomState.store.get(secret).queueRevision,
+    });
+  discord.failNextEdit.set(GUILD, refused());
+  assert.notEqual((await edit()).body.status, 'applied');
+  assert.equal(picks(key), 0);
+  assert.equal(events.get(key).mystery, false);
+  // The same edit then goes through whole, and Discord hears only of a mystery title.
+  const applied = await edit();
+  assert.equal(applied.body.status, 'applied', JSON.stringify(applied.body));
+  assert.equal(picks(key), 1);
+  assert.equal(events.get(key).mystery, true);
+  const lounge = (await guest.call('/api/watch/rooms/' + secret + '/staged', {})).body;
+  assert.equal(lounge.lineup.items.length, 0, JSON.stringify(lounge));
+  const remote = [...discord.guilds.get(GUILD).remotes.values()].find(item => item.name === 'Secret picks');
+  assert.match(remote.description, /1 mystery title/);
+
+  // A video added while Discord answers a cancel is not deleted with the night.
+  const busy = await schedule('Busy night');
+  const asSeen = await shown(busy),
+    busyKey = asSeen.key;
+  const { fetchGuild } = events.discord;
+  let release, asked;
+  const held = new Promise(resolve => (release = resolve)),
+    waiting = new Promise(resolve => (asked = resolve));
+  events.discord.fetchGuild = async id => {
+    asked();
+    await held;
+    return fetchGuild.call(events.discord, id);
+  };
+  const cancel = host.call('/api/watch/rooms/' + busy + '/events', {
+    action: 'room.event.cancel',
+    eventKey: busyKey,
+    eventVersion: asSeen.eventVersion,
+    lineupVersion: asSeen.lineupVersion,
+  });
+  await waiting;
+  f.app.watch.roomState.registry.transaction(() =>
+    roomState.queue.nights.appendWithin(events.get(busyKey), [
+      { serverId: 'local-demo', mediaId: 'demo', type: 'movie', title: 'Late', duration: 60 },
+    ]),
+  );
+  release();
+  assert.notEqual((await cancel).body.status, 'applied');
+  events.discord.fetchGuild = fetchGuild;
+  assert.equal(picks(busyKey), 1);
+  assert.equal((await send(busy, 'room.event.cancel')).body.status, 'applied', 'asked again, it goes');
+
+  // A post Discord refused leaves a night its host can still cancel or edit.
+  for (const action of ['room.event.cancel', 'room.event.edit']) {
+    discord.failNextCreate.set(GUILD, refused());
+    const roomId = await schedule('Refused ' + action);
+    assert.equal((await shown(roomId)).discord.failed, true);
+    const result = await send(
+      roomId,
+      action,
+      action === 'room.event.edit' ? { discord: { kind: 'external', guildId: GUILD } } : {},
+    );
+    assert.equal(result.body.status, 'applied', JSON.stringify(result.body));
+    if (action === 'room.event.edit') assert.ok((await shown(roomId)).discord.confirmed);
+  }
+
+  // The last place in a lineup is held for an edit while Discord answers it.
+  const full = await schedule('Nearly full');
+  const fullKey = (await shown(full)).key;
+  const { nights } = roomState.queue;
+  const film = n => ({ serverId: 'fixture', mediaId: String(n), type: 'movie', title: 'Film ' + n, duration: 60 });
+  const append = items => roomState.registry.transaction(() => nights.appendWithin(events.get(fullKey), items));
+  append(Array.from({ length: roomState.queue.maxPending - 1 }, (_, n) => film(n + 1)));
+  const seeded = { seed: [{ serverId: 'local-demo', mediaId: 'demo' }] };
+  for (const extra of [{ title: 'Renamed' }, { discord: null }]) {
+    const { edit: remoteEdit } = discord.guilds.get(GUILD).guild.scheduledEvents;
+    const { scheduledEvents } = discord.guilds.get(GUILD).guild;
+    let raced;
+    scheduledEvents.edit = async (...args) => {
+      // The host's own change, not a routine refresh of the event's text.
+      if (args[1].name || args[1].status) {
+        assert.throws(() => append([film(900)]), /exceed the queue limit/);
+        raced = true;
+      }
+      return remoteEdit(...args);
+    };
+    const saved = await send(full, 'room.event.edit', {
+      ...seeded,
+      ...extra,
+      expectedQueueRevision: roomState.queue.room(full).queueRevision,
+    });
+    scheduledEvents.edit = remoteEdit;
+    assert.equal(saved.body.status, 'applied', JSON.stringify(saved.body));
+    assert.equal(raced, true);
+    assert.equal(picks(fullKey), roomState.queue.maxPending);
+    roomState.registry.transaction(() => nights.removeWithin(nights.entries(fullKey).at(-1)));
+  }
+  assert.equal(events.get(fullKey).title, 'Renamed');
+  append([film(901)]);
+  assert.equal(picks(fullKey), roomState.queue.maxPending, 'the place is free again');
+
+  // A live night that ran on while Discord was away is extended there afterwards.
+  const running = await schedule('Runs on');
+  const [night] = events.forRoom(running);
+  const copy = discord.guilds.get(GUILD).remotes.get(night.discord.eventId);
+  copy.status = GuildScheduledEventStatus.Active;
+  const longer = new Date(Date.parse(night.end) + 3600000).toISOString();
+  await events.save({ ...night, state: 'active', end: longer });
+  await events.reconcile({ full: true });
+  assert.equal(copy.scheduledEndTimestamp, Date.parse(longer));
+  // One started days early is over here long before Discord's end: it is completed there too.
+  await events.save({ ...events.get(night.id), end: new Date(Date.now() - 1000).toISOString() });
+  await events.reconcile({ full: true });
+  await events.reconcile({ full: true });
+  assert.equal(copy.status, GuildScheduledEventStatus.Completed);
+
+  // Canceled from Discord's side, the night takes the empty room it kept with it.
+  const away = await schedule('Canceled there');
+  const eventId = events.forRoom(away)[0].discord.eventId;
+  discord.guilds.get(GUILD).remotes.delete(eventId);
+  await events.reconcile({ full: true });
+  assert.equal(events.forRoom(away).length, 0);
+  for (let n = 0; roomState.saved(away) && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(roomState.saved(away), undefined);
 });

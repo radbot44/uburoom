@@ -13,6 +13,7 @@ import {
   discordArg,
   discordChoices,
   discordReason,
+  discordSummary,
   isWhole,
   lineupItem,
   lineupMinutes,
@@ -21,6 +22,7 @@ import {
   nowStart,
   onDay,
   postFor,
+  startAt,
   suggestedName,
   suggestedStart,
 } from './night-draft.js';
@@ -70,7 +72,11 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     postSelect = $('planner-post'),
     save = $('planner-save');
   const lead = poster(document, { fetchArtwork: artwork, icon: 'film' });
-  $('planner-art').append(lead.element);
+  const leadRemove = removeButton(() => {
+    toggle(picked[0]);
+    name.focus({ preventScroll: true });
+  });
+  $('planner-art').append(lead.element, leadRemove);
 
   let open = false,
     busy = false,
@@ -86,10 +92,16 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     start = suggestedStart(),
     // The clock time asked for, which a passed Tonight can move on and another day gives back.
     wanted,
+    // The clocks skip the time asked for that night, so it is no start at all.
+    skipped = false,
     // Starting as soon as it is saved, whatever the clock says.
     startsNow = false,
     startChanged = false,
     ownName = false,
+    // Anything else chosen here by hand: secrecy, room or where it is posted.
+    chosen = false,
+    // Someone picked the post channel; until then it follows the event's server.
+    ownPost = false,
     choices = { events: [], posts: [] },
     help,
     // The request ID of the last submission, kept while its payload is unchanged so a retry after a timeout
@@ -97,6 +109,18 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     submission;
 
   const option = (value, label) => new Option(label, value);
+  function removeButton(remove) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.append(uburoomIcons.icon(document, 'x'));
+    button.addEventListener('click', remove);
+    return button;
+  }
+  const nameRemove = (button, item) => {
+    button.title = 'Remove ' + suggestedName(item);
+    button.setAttribute('aria-label', button.title);
+  };
+  const secretOn = () => secret.getAttribute('aria-pressed') === 'true';
   for (let minutes = 0; minutes < 24 * 60; minutes += 15) {
     const at = new Date(2000, 0, 1, 0, minutes);
     time.append(option(clockValue(at), clockLabel(at)));
@@ -142,11 +166,14 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     render();
     changed();
   }
+  // What the night is called as it stands. A secret one never falls back to its film.
+  const title = () =>
+    name.value.replace(/\s+/g, ' ').trim() || (secretOn() ? MYSTERY_TITLE : editing?.title || suggestedName(picked[0]));
   // The name follows the first title until someone writes their own.
   function suggest() {
     if (editing || ownName) return;
     const suggested = suggestedName(picked[0]);
-    name.value = suggested && secret.getAttribute('aria-pressed') === 'true' ? MYSTERY_TITLE : suggested;
+    name.value = suggested && secretOn() ? MYSTERY_TITLE : suggested;
   }
   const artOf = item =>
     item && item.thumb !== 'none' && item.mediaId !== 'demo'
@@ -156,6 +183,10 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     const all = [...(existing?.items || []), ...picked];
     lead.update(artOf(all[0]));
     panel.dataset.empty = String(!all.length);
+    panel.dataset.many = String(all.length > 1);
+    // With two or more, each has its own below.
+    leadRemove.hidden = all.length !== 1 || !picked.length;
+    if (!leadRemove.hidden) nameRemove(leadRemove, all[0]);
     const total = (existing?.total || 0) + picked.length,
       // What it really runs; the night itself lasts at least a quarter of an hour.
       runtime =
@@ -185,16 +216,12 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
         row.append(art.element);
         row.title = suggestedName(item);
         if (!locked(item)) {
-          const remove = document.createElement('button');
-          remove.type = 'button';
-          remove.title = 'Remove ' + suggestedName(item);
-          remove.setAttribute('aria-label', remove.title);
-          remove.append(uburoomIcons.icon(document, 'x'));
-          remove.addEventListener('click', () => {
+          const remove = removeButton(() => {
             const next = row.nextElementSibling || row.previousElementSibling;
             toggle(item);
             (next?.isConnected ? next.querySelector('button') : name)?.focus({ preventScroll: true });
           });
+          nameRemove(remove, item);
           row.append(remove);
         }
         return row;
@@ -204,8 +231,9 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
   }
 
   /* When. */
-  function setStart(at, { keepWanted = false } = {}) {
+  function setStart(at, { keepWanted = false, gap = false } = {}) {
     start = at;
+    skipped = gap;
     startsNow = false;
     startChanged = true;
     if (!keepWanted) wanted = clockValue(at);
@@ -213,11 +241,10 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     render();
   }
   function pickDay(ahead) {
-    const [hours, mins] = wanted.split(':').map(Number);
-    let at = onDay(new Date(2000, 0, 1, hours, mins), ahead);
+    const asked = startAt(wanted, ahead);
     // Tonight moves a passed time on; near the end of the night that can be tomorrow already.
-    if (at.getTime() <= Date.now()) at = suggestedStart();
-    setStart(at, { keepWanted: true });
+    if (asked.at.getTime() <= Date.now()) setStart(suggestedStart(), { keepWanted: true });
+    else setStart(asked.at, { keepWanted: true, gap: asked.skipped });
   }
   function step(by) {
     if (startsNow) return setStart(nextQuarter());
@@ -226,7 +253,10 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
   }
   // Day names change when the night ends, and "In 45 min" by the minute, without disturbing anything else.
   function renderTime() {
-    if (startsNow) start = nowStart();
+    if (startsNow) {
+      start = nowStart();
+      skipped = false;
+    }
     const now = Date.now(),
       ahead = daysAhead(start, now),
       hour = new Date(now).getHours(),
@@ -249,7 +279,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     date.parentElement.classList.toggle('is-chosen', far);
     date.min = dateValue(nightOf(now));
     date.value = dateValue(night);
-    const value = startsNow ? 'now' : clockValue(start);
+    const value = startsNow ? 'now' : skipped ? wanted : clockValue(start);
     if (![...time.options].some(item => item.value === value)) {
       const after = [...time.options].find(item => item.value > value);
       time.insertBefore(option(value, clockLabel(start)), after || null);
@@ -257,8 +287,9 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     time.value = value;
     const left = Math.round((start.getTime() - now) / 60000);
     const end = Math.ceil((start.getTime() + (minutes() || USUAL_MINUTES) * 60000) / 300000) * 300000;
-    const text =
-      left <= 0
+    const text = skipped
+      ? 'The clocks skip that time. Pick another.'
+      : left <= 0
         ? 'That time has passed.'
         : (startsNow
             ? 'Ends'
@@ -295,7 +326,11 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     try {
       localStorage.setItem(
         DISCORD_KEY,
-        JSON.stringify({ on: discord.checked, event: eventSelect.value, post: postSelect.value }),
+        JSON.stringify({
+          on: discord.checked,
+          event: eventSelect.value,
+          ...(ownPost ? { post: postSelect.value, ownPost } : {}),
+        }),
       );
     } catch {
       // The choice still holds for this night.
@@ -309,10 +344,8 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     eventSelect.replaceChildren(...choices.events.map(item => option(item.value, item.label)), option('', 'No event'));
     eventSelect.value = last.event === '' || offered(choices.events, last.event) ? last.event : choices.defaultEvent;
     postSelect.replaceChildren(...choices.posts.map(item => option(item.value, item.label)), option('', 'No post'));
-    postSelect.value =
-      last.post === '' || offered(choices.posts, last.post)
-        ? last.post
-        : postFor(choices.posts, eventSelect.value) || '';
+    ownPost = !!last.ownPost && (last.post === '' || offered(choices.posts, last.post));
+    postSelect.value = ownPost ? last.post : postFor(choices.posts, eventSelect.value);
     discord.checked = (last.on ?? true) && !!(eventSelect.value || postSelect.value);
   }
   function renderDiscord() {
@@ -328,9 +361,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
       ? help?.text || ''
       : !discord.checked
         ? 'Nothing is posted'
-        : [event && 'Event in ' + event.short, post && (event ? 'posts in ' : 'Posts in ') + post.short]
-            .filter(Boolean)
-            .join(', ') || 'Choose a channel';
+        : discordSummary(choices, event, post);
     discordDetail.title = discordDetail.textContent;
   }
 
@@ -341,8 +372,10 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     nowButton.disabled = busy || !!editing;
     earlier.disabled = busy || startsNow || start.getTime() - STEP <= Date.now();
     // A name alone is enough for later; only a video can start now.
-    save.disabled = busy || !(picked.length || editing || (!startsNow && name.value.trim()));
+    save.disabled = busy || skipped || !(picked.length || editing || (!startsNow && name.value.trim()));
     save.textContent = editing ? 'Save' : startsNow ? 'Start' : 'Schedule';
+    $('planner-close').disabled = busy;
+    for (const button of form.querySelectorAll('.planner-film li button, .planner-art button')) button.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
     renderDiscord();
   }
@@ -358,6 +391,17 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
       if (!has(lineupItem(media))) toggle(media);
       return;
     }
+    // What is already picked or typed here is kept: it goes only when someone closes it.
+    if (
+      open &&
+      (picked.length || chosen || startChanged || startsNow || (editing ? name.value !== editing.title : ownName))
+    ) {
+      panel.scrollIntoView({ block: 'nearest' });
+      name.focus({ preventScroll: true });
+      if (event?.key !== editing?.key || (roomId && roomId !== room.value))
+        uburoomPopover.show(save, { text: 'Finish this night or close it first.', state: 'error' });
+      return;
+    }
     const mine = ++ticket;
     open = true;
     opener = document.activeElement;
@@ -367,6 +411,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     picked = media ? [lineupItem(media)] : [];
     submission = undefined;
     ownName = !!event;
+    chosen = false;
     start = event ? new Date(event.start) : suggestedStart();
     wanted = clockValue(start);
     startChanged = false;
@@ -375,7 +420,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     secret.setAttribute('aria-pressed', String(!!event?.mystery));
     name.value = event?.title || '';
     $('planner-heading').textContent = event ? 'Add titles' : 'Watch night';
-    startsNow = false;
+    startsNow = skipped = ownPost = false;
     const place = event
       ? { id: event.roomId, name: event.roomName }
       : roomId
@@ -448,13 +493,13 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
       // A room that already exists is entered first, so what is on there is settled before anything is saved or
       // posted. A new one has nothing on.
       if (startsNow && room.value !== NEW_ROOM && room.value !== PRIVATE_ROOM) {
-        how = await askStart(room.value, name.value.trim() || suggestedName(picked[0]), () => uburoomPopover.dismiss());
+        how = await askStart(room.value, title(), () => uburoomPopover.dismiss());
         if (!how || mine !== ticket) return;
         working();
       }
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       const args = {
-        title: name.value.replace(/\s+/g, ' ').trim() || editing?.title || suggestedName(picked[0]),
+        title: title(),
         description: editing?.description || '',
       };
       const adding = picked.filter(item => !locked(item));
@@ -465,21 +510,22 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
             : { serverId: item.serverId, mediaId: item.mediaId },
         );
       const place = room.value;
-      // A retry says the same time while it still can, so it finds the night the first try made.
-      if (startsNow)
-        start = submission?.start && submission.start.getTime() - Date.now() > 20000 ? submission.start : nowStart();
+      // A retry says the same time as the try nobody answered, even once it has passed, so it finds the night
+      // that one may have made. The server refuses a passed time only when there is none.
+      const retry = !!submission && startsNow === submission.now;
+      if (startsNow) start = retry ? submission.start : nowStart();
       if (!editing || startChanged) {
-        if (start.getTime() <= Date.now()) throw new Error('That time has passed. Pick a later one.');
+        if (start.getTime() <= Date.now() && !retry) throw new Error('That time has passed. Pick a later one.');
         args.startLocal = wallTime(formatter(zone), start);
         args.timeZone = zone;
         // Names a clock change that this wall time cannot say.
         eventTime(args.startLocal, zone);
       }
-      const secretOn = secret.getAttribute('aria-pressed') === 'true';
+      const mystery = secretOn();
       if (editing) {
         if (!existing) throw new Error('The lineup didn’t load. Close this and try again.');
         if (args.seed) args.expectedQueueRevision = existing.queueRevision;
-        if (secretOn !== !!editing.mystery) args.mystery = secretOn;
+        if (mystery !== !!editing.mystery) args.mystery = mystery;
         const lasted = Math.round((Date.parse(editing.end) - Date.parse(editing.start)) / 60000);
         // A night as long as its lineup stays that way; one with a length of its own keeps it.
         const followed = lasted === (lineupMinutes([], existing.runtime) || USUAL_MINUTES);
@@ -487,7 +533,7 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
         if (args.startLocal || lasts !== lasted) args.durationMinutes = lasts;
       } else {
         args.durationMinutes = minutes() || USUAL_MINUTES;
-        args.mystery = secretOn;
+        args.mystery = mystery;
         if (place === PRIVATE_ROOM) args.visibility = 'private';
         if (choices.events.length + choices.posts.length) {
           args.discord = discord.checked && discordArg(eventSelect.value);
@@ -503,10 +549,28 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
         });
       else {
         const payload = { room: place === PRIVATE_ROOM ? NEW_ROOM : place, ...args };
-        const key = JSON.stringify(payload);
-        if (submission?.key !== key)
-          submission = { key, requestId: crypto.randomUUID(), start: startsNow ? start : undefined };
-        result = await request('events.schedule', { args: { ...payload, requestId: submission.requestId } });
+        const send = async () => {
+          const key = JSON.stringify(payload);
+          if (submission?.key !== key) submission = { key, requestId: crypto.randomUUID(), start, now: startsNow };
+          const sent = submission;
+          try {
+            const answer = await request('events.schedule', { args: { ...payload, requestId: sent.requestId } });
+            // Answered: whatever comes next is a new request.
+            submission = undefined;
+            return answer;
+          } catch (error) {
+            if (error.status >= 400 && error.status < 500) submission = undefined;
+            throw error;
+          }
+        };
+        const passed = () => start.getTime() <= Date.now();
+        result = await send();
+        if (result.status !== 'applied' && startsNow && retry && passed()) {
+          // The first try made nothing, and its time is gone: now is later.
+          start = nowStart();
+          payload.startLocal = wallTime(formatter(zone), start);
+          result = await send();
+        }
       }
       if (result.status !== 'applied') throw new Error(result.message || 'The watch night could not be saved.');
       if (mine !== ticket) return;
@@ -555,6 +619,10 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     event.stopPropagation();
     close();
   });
+  for (const control of [room, discord, eventSelect, postSelect])
+    control.addEventListener('change', () => {
+      chosen = true;
+    });
   name.addEventListener('input', () => {
     ownName = !!name.value.trim();
     render();
@@ -568,17 +636,19 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
   secret.addEventListener('click', () => {
     const on = secret.getAttribute('aria-pressed') !== 'true';
     secret.setAttribute('aria-pressed', String(on));
+    chosen = true;
     if (name.value === MYSTERY_TITLE) ownName = false;
     suggest();
+    render();
   });
   earlier.addEventListener('click', () => step(-STEP));
   later.addEventListener('click', () => step(STEP));
   time.addEventListener('change', () => {
-    const [hours, mins] = time.value.split(':').map(Number),
-      ahead = Math.max(0, daysAhead(start));
-    const at = onDay(new Date(2000, 0, 1, hours, mins), ahead);
+    wanted = time.value;
+    const ahead = Math.max(0, daysAhead(start)),
+      asked = startAt(wanted, ahead);
     // An hour already gone tonight is tomorrow's.
-    setStart(at.getTime() > Date.now() ? at : onDay(at, 1));
+    pickDay(asked.at.getTime() > Date.now() ? ahead : 1);
   });
   date.addEventListener('change', () => {
     if (!date.value) return renderTime();
@@ -594,27 +664,37 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
   });
   discord.addEventListener('change', () => {
     if (discord.checked && !eventSelect.value && !postSelect.value) {
+      ownPost = false;
       eventSelect.value = choices.defaultEvent;
-      postSelect.value = postFor(choices.posts, eventSelect.value) || '';
+      postSelect.value = postFor(choices.posts, eventSelect.value);
+      // Nothing is the obvious one: it stays off until a channel is picked.
+      if (!eventSelect.value && !postSelect.value) {
+        discord.checked = false;
+        openChannels();
+      }
     }
     remember();
     renderDiscord();
   });
   for (const select of [eventSelect, postSelect])
     select.addEventListener('change', () => {
+      if (select === postSelect) ownPost = true;
+      else if (!ownPost) postSelect.value = postFor(choices.posts, eventSelect.value);
       discord.checked = !!(eventSelect.value || postSelect.value);
       remember();
       renderDiscord();
     });
+  function openChannels() {
+    const menu = $('planner-channels'),
+      box = discordAction.getBoundingClientRect();
+    menu.togglePopover();
+    if (!menu.matches(':popover-open')) return;
+    menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, box.right - menu.offsetWidth)) + 'px';
+    menu.style.top = Math.max(8, box.top - menu.offsetHeight - 8) + 'px';
+  }
   discordAction.addEventListener('click', () => {
-    if (choices.events.length + choices.posts.length) {
-      const menu = $('planner-channels'),
-        box = discordAction.getBoundingClientRect();
-      menu.togglePopover();
-      if (!menu.matches(':popover-open')) return;
-      menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, box.right - menu.offsetWidth)) + 'px';
-      menu.style.top = Math.max(8, box.top - menu.offsetHeight - 8) + 'px';
-    } else help?.run?.();
+    if (choices.events.length + choices.posts.length) openChannels();
+    else help?.run?.();
   });
   every(15000, () => {
     if (open && !busy) renderTime();

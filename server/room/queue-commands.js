@@ -283,6 +283,9 @@ module.exports = {
     let added = [];
     this.roomState.registry.transaction(() => {
       queue.assertRevision(queue.room(id), revision);
+      // Canceling a night claims it: nothing joins a lineup about to go.
+      if (this.events.get(eventKey)?.state !== 'scheduled')
+        throw Object.assign(new Error('That watch night is no longer scheduled.'), { status: 409 });
       if (action === 'queue.move') nights.moveWithin(event, args.entryId, args.targetRank);
       else if (action === 'queue.remove') nights.removeWithin(queue.getEntry(args.entryId));
       else {
@@ -409,6 +412,7 @@ module.exports = {
             title: entry.title || 'Untitled',
             subtitle: entry.grandparentTitle || entry.parentTitle || '',
             ...(entry.id ? { entryId: entry.id } : {}),
+            ...this.roomState.mystery.secrecy(entry),
           }
         : undefined;
     try {
@@ -843,16 +847,19 @@ module.exports = {
     const matches = media => isMedia(media, identities);
     const inUse = room => matches(room.media) || matches(room.preload?.media);
     const touched = new Set();
+    const secret = new Set(
+      [...this.rooms.keys()].filter(roomId => this.roomState.mystery.keepsSecret(roomId, identities)),
+    );
     // A room changing videos as the file leaves is let finish, then looked at again.
     for (let pass = 0; pass < 3; pass++) {
       const loaded = [...this.rooms.values()].filter(room => matches(room.media));
       const changed = await this.roomState.queue.withdrawMedia(identities, {
         keepCurrent: new Set(loaded.map(room => room.roomId)),
       });
-      await Promise.all(changed.map(roomId => this.adoptWithdrawal(roomId, touched, { actor, title })));
+      await Promise.all(changed.map(roomId => this.adoptWithdrawal(roomId, touched, { actor, title, secret })));
       await Promise.all(
         loaded.map(async room => {
-          await this.adoptWithdrawal(room.roomId, touched, { actor, title });
+          await this.adoptWithdrawal(room.roomId, touched, { actor, title, secret });
           await this.finishQueueMedia(room, { interruptedVersion: room.mediaVersion, reason });
         }),
       );
@@ -882,7 +889,7 @@ module.exports = {
     };
   },
   /** A live room adopts the queue a withdrawal wrote, once per room records who deleted the video. */
-  async adoptWithdrawal(roomId, touched, { actor, title }) {
+  async adoptWithdrawal(roomId, touched, { actor, title, secret }) {
     const room = this.rooms.get(roomId);
     if (!room) return;
     const restart = await this.inRoom(
@@ -892,7 +899,11 @@ module.exports = {
         this.roomState.apply(room, this.roomState.store.get(roomId));
         if (!touched.has(roomId)) {
           touched.add(roomId);
-          this.record(room, { kind: 'media.deleted', actor, data: { media: { title: title || 'Untitled' } } });
+          this.record(room, {
+            kind: 'media.deleted',
+            actor,
+            data: { media: { title: title || 'Untitled', ...(secret.has(roomId) ? { secret: true } : {}) } },
+          });
         }
         const again = this.reconcileCountdown(room);
         room.revision++;

@@ -42,7 +42,7 @@ class RoomsRepo {
       'INSERT OR IGNORE INTO watch_room_host_grants VALUES(?,?,?,?,?,?)',
     );
     this.statements.updateRoomsSetKeepEmptyById = db.prepare(
-      'UPDATE watch_rooms SET keepEmpty=?,untidied=0 WHERE id=?',
+      'UPDATE watch_rooms SET keepEmpty=?,untidied=0,lastAccessedAt=MAX(lastAccessedAt,?) WHERE id=?',
     );
     this.statements.updateRoomsSetMaxMembersById = db.prepare('UPDATE watch_rooms SET maxMembers=? WHERE id=?');
     this.statements.setPauseOnBuffering = db.prepare('UPDATE watch_rooms SET pauseOnBuffering=? WHERE id=?');

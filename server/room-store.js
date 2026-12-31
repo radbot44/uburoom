@@ -492,7 +492,7 @@ class RoomStore {
           break;
         case 'keepEmpty':
           if (typeof change.enabled !== 'boolean') throw error('Choose whether to keep the room when empty');
-          repositories(this.db).rooms.updateRoomsSetKeepEmptyById(change.enabled ? 1 : 0, id);
+          repositories(this.db).rooms.updateRoomsSetKeepEmptyById(change.enabled ? 1 : 0, this.now(), id);
           break;
         case 'maxMembers':
           this.validateMembers(change.value);

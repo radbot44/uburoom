@@ -87,4 +87,35 @@ test('Discord choices start in the usual channel and post in the same server', a
   });
   assert.equal(cardArg('2:21', { announce: false, showtime: false }), null);
   assert.deepEqual(discordChoices(null), { events: [], posts: [], defaultEvent: '' });
+  assert.equal(postFor(posts, 'external:3'), '', 'a server with no channel to post in is not swapped for another');
+  const { defaultEvent: only } = discordChoices({ external: [{ guildId: '1', guildName: 'One' }] });
+  assert.equal(only, 'external:1', 'the only choice is the usual one');
+});
+
+test('the Discord line names both servers when the event and the post are apart', async () => {
+  const { discordChoices, discordSummary } = await draft;
+  const choices = discordChoices({
+    external: [{ guildId: '3', guildName: 'Three' }],
+    voice: [
+      { guildId: '1', guildName: 'One', channelId: '10', channelName: 'Lounge' },
+      { guildId: '2', guildName: 'Two', channelId: '20', channelName: 'Films' },
+    ],
+    text: [{ guildId: '1', guildName: 'One', channelId: '11', channelName: 'chat' }],
+  });
+  const [three, one, two] = choices.events,
+    [post] = choices.posts;
+  assert.equal(discordSummary(choices, two, post), 'Event in Films (Two), posts in #chat (One)');
+  assert.equal(discordSummary(choices, one, post), 'Event in Lounge, posts in #chat (One)');
+  assert.equal(discordSummary(choices, three, undefined), 'Event in Three');
+  assert.equal(discordSummary({ events: [one], posts: [post] }, one, post), 'Event in Lounge, posts in #chat');
+});
+
+test('a clock time that a spring change skips is no start', async () => {
+  const { startAt } = await draft;
+  // Whatever zone this runs in: a wall clock that reads back differently was skipped.
+  const now = new Date(2027, 2, 13, 20).getTime();
+  const { at, skipped } = startAt('02:30', 0, now);
+  assert.equal(skipped, at.getHours() !== 2 || at.getMinutes() !== 30);
+  assert.equal(startAt('21:15', 1, now).skipped, false);
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone === 'America/New_York') assert.equal(skipped, true);
 });

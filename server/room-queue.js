@@ -11,7 +11,7 @@ const { mediaIdentity } = require('../shared/room-protocol.mjs');
 
 const { randomUUID, randomInt } = require('node:crypto');
 const Policy = require('./room-policy');
-const { NightLineups } = require('./night-lineups');
+const { NightLineups, replayed } = require('./night-lineups');
 
 /**
  * Options shared by the queue-advancing operations.
@@ -646,7 +646,8 @@ class RoomQueue {
     this.assertRevision(room, expectedRevision);
     const repo = repositories(this.db).queue;
     const count = repo.countPending(roomId).count;
-    if (item.roomId !== roomId || item.state !== 'pending' || item.rank > count || count >= this.maxPending) {
+    // At the revision that removed it, so it fits wherever it was, even in a queue a watch night overfilled.
+    if (item.roomId !== roomId || item.state !== 'pending' || item.rank > count) {
       throw error('Cannot restore this video.', 409);
     }
     const at = this.now();
@@ -769,8 +770,8 @@ class RoomQueue {
         const history = edit.kind === 'history';
         const state = history ? 'history' : 'pending';
         const count = history ? repo.countHistory(roomId, false).count : repo.countPending(roomId).count;
-        if ((!history && count) || count + edit.items.length > (history ? this.maxHistory : this.maxPending))
-          throw error('The queue changed.', 409);
+        // A watch night can leave the queue longer than its limit; clearing it can still be undone.
+        if (history ? count + edit.items.length > this.maxHistory : count) throw error('The queue changed.', 409);
         // Another room may have reused a deleted rowid. In that case append in original order.
         const restore = this.db.prepare(`INSERT INTO watch_queue_entries
           (rowid,id,roomId,state,rank,serverId,mediaId,type,title,parentTitle,grandparentTitle,thumb,duration,
@@ -1131,7 +1132,7 @@ class RoomQueue {
         last.duration,
         0,
         null,
-        last.provenance,
+        replayed(last),
         at,
         at,
         null,
@@ -1210,7 +1211,7 @@ class RoomQueue {
         repositories(this.db).queue.shiftPendingRanks(restored.length, at, roomId);
         restoredIds = this.insertPending(
           roomId,
-          restored.map(item => ({ ...item, position: 0 })),
+          restored.map(item => ({ ...item, position: 0, provenance: replayed(item) })),
           0,
           at,
         );
@@ -1236,7 +1237,7 @@ class RoomQueue {
         historyEntry.duration,
         targetPosition,
         null,
-        historyEntry.provenance,
+        replayed(historyEntry),
         at,
         at,
         null,
@@ -1325,24 +1326,26 @@ class RoomQueue {
     return { items, total: count, queueRevision: room.queueRevision };
   }
 
-  history(roomId, { offset = 0, limit = 50, revealedOnly = false } = {}) {
+  /** @param {string} roomId @param {{offset?: number, limit?: number, hiding?: number}} [options] hiding: RoomMystery.hiding */
+  history(roomId, { offset = 0, limit = 50, hiding = 0 } = {}) {
     this.healthy();
     if (!UUID.test(roomId)) throw error('Room unavailable', 404);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw error('Invalid history page');
     }
     const queue = repositories(this.db).queue;
-    const rows = queue.pageHistory(roomId, limit, offset, revealedOnly);
-    const count = queue.countHistory(roomId, revealedOnly).count;
+    const rows = queue.pageHistory(roomId, limit, offset, hiding);
+    const count = queue.countHistory(roomId, hiding).count;
     return { items: rows.map(rowToEntry), total: count, queueRevision: this.room(roomId).queueRevision };
   }
 
-  summary(roomId, { revealedHistoryOnly = false } = {}) {
+  /** @param {string} roomId @param {{hiding?: number}} [options] hiding: RoomMystery.hiding */
+  summary(roomId, { hiding = 0 } = {}) {
     this.healthy();
     if (!UUID.test(roomId)) return null;
     const pendingCount =
       /** @type {{c:number}|undefined} */ (repositories(this.db).queue.countPendingSummary(roomId))?.c || 0;
-    const historyCount = repositories(this.db).queue.countHistory(roomId, revealedHistoryOnly).count;
+    const historyCount = repositories(this.db).queue.countHistory(roomId, hiding).count;
     const currentRow = repositories(this.db).queue.findCurrent(roomId);
     const nextRow = repositories(this.db).queue.findNextPending(roomId);
     // The ending card still describes the actual last occurrence, redacted by RoomMystery.

@@ -1647,6 +1647,8 @@ const nightAdd = title =>
 
 /** Media's posters add to and take from the night, and closing it leaves nothing behind. */
 async function checkNightPlanner(run, until) {
+  // Media keeps the page it was last on; the movies are on Libraries home.
+  if (!(await run(byId('library-home') + '.disabled'))) await run(pressId('library-home'));
   for (const title of ['Queue fixture movie 1', 'Queue fixture movie 2']) {
     await until('!!' + nightAdd(title) + '?.dataset.night', 'Night button on ' + title);
     await run(nightAdd(title) + '.click();true');
@@ -2304,9 +2306,9 @@ async function checkQueuedNight(browser, host, viewer) {
   );
   const movie = nightAdd('Queue fixture movie 1');
   await until('!!' + movie + '?.dataset.night', 'Night button on a poster');
-  // Nothing in the planner moves, whatever is chosen.
+  // Nothing in the planner moves, whatever is chosen. What belongs to the poster itself comes and goes with it.
   const places = `JSON.stringify([...document.querySelectorAll('#night-planner, #night-planner :is(button, select, textarea, input, p)')]
-    .filter(e => e.getClientRects().length && !e.closest('li')).map(e => { const r = e.getBoundingClientRect(); return [e.id, r.x, r.y, r.width, r.height].map(v => Math.round(v) || v) }))`;
+    .filter(e => e.getClientRects().length && !e.closest('li, .planner-art')).map(e => { const r = e.getBoundingClientRect(); return [e.id, r.x, r.y, r.width, r.height].map(v => Math.round(v) || v) }))`;
   const before = await run(places);
   await run(movie + '.click();true');
   await until(byId('planner-name') + '.value==="Queue fixture movie 1"', 'The night is named after its first title');
@@ -2327,11 +2329,12 @@ async function checkQueuedNight(browser, host, viewer) {
     '!' +
       shown('#night-planner') +
       ' && ' +
-      hasText(group, 'Tomorrow') +
+      // Which day it says depends on whether tonight has ended (4 AM).
+      hasText(group + ' .queue-night-when', ':') +
       ' && ' +
       count('.queue-night-item') +
       '===1 && ' +
-      hasText('#queue-empty-screen', 'Nothing before Queue fixture movie 1'),
+      hasText('#queue-empty-screen', 'Nothing queued before this night'),
     'The night waits below an empty queue',
   );
   await browser.until(viewer, count('.queue-night-item') + '===1', 'Everyone in the room sees the lineup');

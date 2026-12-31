@@ -94,6 +94,15 @@ class EventCovers {
       if (file !== keep) fs.rmSync(file, { force: true });
     }
   }
+  /** @param {{bytes: Buffer, type: string}} cover */
+  describe({ bytes, type }) {
+    return {
+      key: 'custom:' + createHash('sha256').update(bytes).digest('hex').slice(0, 16),
+      type,
+      bytes,
+      image: `data:${type};base64,${bytes.toString('base64')}`,
+    };
+  }
   /**
    * The night's cover, or null when it follows its lineup.
    * @param {string} eventId
@@ -102,18 +111,15 @@ class EventCovers {
     if (!EVENT_ID.test(eventId)) return null;
     if (this.cache.has(eventId)) return this.cache.get(eventId) || null;
     let found = null;
-    const describe = (/** @type {Buffer} */ bytes, /** @type {string} */ type) => ({
-      key: 'custom:' + createHash('sha256').update(bytes).digest('hex').slice(0, 16),
-      type,
-      bytes,
-      image: `data:${type};base64,${bytes.toString('base64')}`,
-    });
     const held = this.memory.get(eventId);
-    if (held) found = describe(held.bytes, held.type);
+    if (held) found = this.describe(held);
     else if (this.directory)
       for (const [type, extension] of Object.entries(EXTENSIONS)) {
         try {
-          found = describe(fs.readFileSync(path.join(this.directory, eventId + '.' + extension)), type);
+          found = this.describe({
+            bytes: fs.readFileSync(path.join(this.directory, eventId + '.' + extension)),
+            type,
+          });
           break;
         } catch (error) {
           if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error;

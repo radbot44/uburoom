@@ -60,7 +60,8 @@ function roomInvites({
     const base = { roomId: record.id, code: record.inviteCode };
     const access =
       entryPolicy?.public()?.publicWeb === false ? 'activity' : guestsAllowed && !signInRequired ? 'open' : 'sign-in';
-    if (access !== 'open') return { ...base, access, name: record.name };
+    // The link keeps the night it named, which says nothing about it.
+    if (access !== 'open') return { ...base, access, name: record.name, ...(night ? { night: { code: night } } : {}) };
     const card = watch.cards.describe(record, { code: night });
     return { ...base, access, ...card, night: card.night && { ...card.night, code: night } };
   }

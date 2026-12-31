@@ -2,6 +2,7 @@
 'use strict';
 const { createHash } = require('node:crypto');
 const { MYSTERY_TITLE } = require('./room-mystery');
+const { PUBLIC_EARLY } = require('./night-lineups');
 const { fromProvider } = require('./media-provider');
 const { imageType } = require('./image-type');
 const { waitFor } = require('./operation');
@@ -137,22 +138,22 @@ class RoomCards {
     if (!entries.length) return '';
     if (!this.mystery.active(record, night)) return this.titles(entries);
     const [current] = entries;
-    const hidden = entries.filter(entry => !entry.revealedAt);
+    const hidden = entries.filter(entry => !this.mystery.shown(entry));
     const length = runtime(hidden.reduce((sum, entry) => sum + (entry.duration || 0), 0));
     return [
-      ...(current.revealedAt ? [this.title(current)] : []),
+      ...(hidden.includes(current) ? [] : [this.title(current)]),
       ...(hidden.length ? [hidden.length + (hidden.length === 1 ? ' mystery title' : ' mystery titles'), length] : []),
     ]
       .filter(Boolean)
       .join(' · ');
   }
-  /** Titles that started since a moment, oldest first. */
+  /** Titles that started since a moment, oldest first. One that was only public, not played, has no start. */
   watched(roomId, since) {
     const current = this.queue.current(roomId);
     const seen = [
-      ...this.queue.history(roomId, { limit: 100, revealedOnly: true }).items.reverse(),
+      ...this.queue.history(roomId, { limit: 100, hiding: 2 }).items.reverse(),
       ...(current ? [current] : []),
-    ].filter(entry => entry.revealedAt && entry.revealedAt >= since);
+    ].filter(entry => entry.revealedAt > PUBLIC_EARLY && entry.revealedAt >= since);
     return this.titles(
       seen.filter((entry, index) => seen.findIndex(item => RoomCards.key(item) === RoomCards.key(entry)) === index),
     );
@@ -186,7 +187,7 @@ class RoomCards {
     if (showing && room.media) return { ...card, ...this.playing(record, night, room, card.art) };
     if (showing) {
       const next = this.queue.pending(record.id)[0];
-      const title = next && (this.mystery.active(record, night) ? MYSTERY_TITLE : this.title(next));
+      const title = next && (this.mystery.shown(next) ? this.title(next) : MYSTERY_TITLE);
       return {
         ...card,
         state: next ? 'next' : 'idle',
@@ -211,8 +212,8 @@ class RoomCards {
     const media = room.media;
     // During a transition the queue may already point to the next video. Only the loaded occurrence counts.
     const entry = room.mediaEntryId && this.queue.getEntry(room.mediaEntryId);
-    const started = entry?.roomId === record.id && entry.revealedAt ? entry.revealedAt : undefined;
-    const hidden = this.mystery.active(record, night) && !started;
+    const started = entry?.roomId === record.id && entry.revealedAt > PUBLIC_EARLY ? entry.revealedAt : undefined;
+    const hidden = this.mystery.active(record, night) && !(entry?.roomId === record.id && this.mystery.shown(entry));
     const shown = hidden
       ? { title: MYSTERY_TITLE, subtitle: '' }
       : publicTitle(

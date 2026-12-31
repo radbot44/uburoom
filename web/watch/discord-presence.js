@@ -98,7 +98,7 @@ export function buildPresenceActivity({
   // The room or its night, then the title as everyone outside would see it: a Mystery title stays
   // hidden until it starts, even for the host, whose own page shows it.
   const roomName = cleanText(room.night?.title) || cleanText(room.roomName);
-  const unrevealed = !!room.mystery?.unrevealed;
+  const unrevealed = !!room.mystery?.unrevealed || room.mystery?.current === false;
   const hasMedia = Boolean(room.mediaId) && Boolean(cleanText(room.title));
   const { title, subtitle } = unrevealed
     ? { title: 'Mystery title', subtitle: '' }

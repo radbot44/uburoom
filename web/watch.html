@@ -2055,6 +2055,7 @@
                     class="planner-secret"
                     type="button"
                     aria-pressed="false"
+                    aria-label="Keep titles secret"
                     title="Hides each title until it starts"
                   >
                     <svg
@@ -2065,7 +2066,16 @@
                       data-ubu-icon="lock"
                     >
                       <use href="#icon-lock"></use></svg
-                    ><span>Keep titles secret</span>
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="check"
+                    >
+                      <use href="#icon-check"></use></svg
+                    ><span class="planner-secret-long">Keep titles secret</span
+                    ><span class="planner-secret-short">Secret</span>
                   </button>
                   <ol id="planner-titles" class="planner-titles" aria-label="Titles"></ol>
                 </div>

@@ -377,7 +377,7 @@ function mount({
     for (const field of fields) field.disabled = busy;
     coverLineup.disabled = busy || cover.uploading;
     coverUpload.disabled = busy || cover.uploading || !discordDest.value;
-    cardRow.hidden = announceRow.hidden || cardChannel.options.length < 2;
+    cardRow.hidden = announceRow.hidden || (cardChannel.options.length < 3 && !!cardChannel.value);
     cardChannel.disabled = busy || !posting();
     for (const button of days) button.disabled = busy;
     save.disabled = discard.disabled = busy;
@@ -431,7 +431,9 @@ function mount({
     cardTouched = false;
     cardFollows = !desiredCard;
     announceRow.hidden = showtimeRow.hidden = !textOptions.length;
-    cardChannel.replaceChildren(...textOptions);
+    // The event's server can have no channel to post in: then someone says which, or nothing is posted.
+    cardChannel.replaceChildren(option('', 'Choose a channel'), ...textOptions);
+    cardChannel.options[0].hidden = true;
     if (desiredCard) cardChannel.value = desiredCard;
     else followCard();
     announce.checked = !!textOptions.length && !!event.cardTarget?.announce;
@@ -564,6 +566,10 @@ function mount({
         args.cardTarget = nextCardKey
           ? cardArg(cardChannel.value, { announce: announce.checked, showtime: showtime.checked })
           : null;
+    }
+    if (args.cardTarget === null && posting() && !announceRow.hidden && !cardChannel.value) {
+      popover(cardChannel, { text: 'Choose a channel for the post.', state: 'error' });
+      return;
     }
     if (mystery.checked !== !!editing.mystery) args.mystery = mystery.checked;
     if (cover.uploading) {
