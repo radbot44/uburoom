@@ -1211,7 +1211,7 @@ class RoomEvents {
       .then(async result => {
         // An edit can turn on the post when scheduled, or move it to another channel.
         if (command.action === 'room.event.release') return applied('Moved to the queue.');
-        if (command.action === 'room.event.start') return this.playNight(id, result, command.args.when, actor);
+        if (command.action === 'room.event.start') return this.playNight(id, result, command.args, actor);
         if (command.action === 'room.event.edit')
           await this.lane(id, () => this.announce(command.args.eventKey)).catch(() => {});
         return result;
@@ -1279,9 +1279,9 @@ class RoomEvents {
   /**
    * Plays a night that just started, outside the room's lane: at once in an idle room or when its host said
    * so, and otherwise when the video that is on ends. A video it cuts short goes back in the queue, after
-   * the night, where it was left.
+   * the night, where it was left. In an idle room, `paused` leaves the first video waiting for Play.
    */
-  async playNight(id, { lineup, ...result }, when, actor) {
+  async playNight(id, { lineup, ...result }, { when, paused = false }, actor) {
     const live = this.watch.rooms.get(id);
     if (!lineup?.length || !live || live.closed || (live.media && when !== 'now')) return result;
     const played = await this.watch.changeQueueMedia(
@@ -1289,9 +1289,11 @@ class RoomEvents {
       { action: 'queue.playEntry', args: { entryId: lineup[0] } },
       actor,
       undefined,
-      { forcePlay: true, ...(live.media ? { requeueAfter: lineup.length - 1 } : {}) },
+      live.media ? { forcePlay: true, requeueAfter: lineup.length - 1 } : { forcePlay: !paused, startPaused: paused },
     );
-    return played?.status === 'applied' ? result : { ...result, message: played?.message || result.message };
+    return played?.status === 'applied'
+      ? result
+      : { ...result, playing: false, message: played?.message || result.message };
   }
   // Opening a room for a night. The night's own record changes in the room's lane, so a
   // background sync holding an older copy cannot write it back over the change.

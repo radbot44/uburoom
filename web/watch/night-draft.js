@@ -43,6 +43,10 @@ export function lineupMinutes(items, runtimeMinutes = 0) {
 }
 /** The quarter-hour about an hour from now, when most nights start. */
 export const suggestedStart = (now = Date.now()) => new Date(Math.ceil((now + 60 * 60 * 1000) / QUARTER) * QUARTER);
+/** When a night starting now is said to start: the next whole minute with time to reach Discord, which takes no past one. */
+export const nowStart = (now = Date.now()) => new Date(Math.ceil((now + 60 * 1000) / 60000) * 60000);
+/** The first quarter-hour still ahead. */
+export const nextQuarter = (now = Date.now()) => new Date((Math.floor(now / QUARTER) + 1) * QUARTER);
 /** The same clock time on the day `ahead` of today. */
 export function onDay(start, ahead, now = Date.now()) {
   const day = new Date(now);

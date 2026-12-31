@@ -906,6 +906,23 @@ test('a night started right now puts the video that is on back in the queue wher
   assert.equal(page.mystery.count, 1);
 });
 
+test('a night started in an idle room can hold its first video for Play', async t => {
+  const f = await fixture(t);
+  const { queue } = f.watch.roomState;
+  const key = await planned(f, ['103', '105']);
+  assert.equal((await eventCommand(f, key, 'room.event.start', { when: 'next', paused: true })).status, 'applied');
+  assert.equal(queue.current(f.roomId).mediaId, '103');
+  assert.deepEqual(queued(f), ['105']);
+  assert.equal(f.room.manualPaused, true, 'it waits for a person, not for buffering');
+  assert.equal(f.room.state.paused, true);
+  assert.equal(f.watch.events.get(key).state, 'active');
+  // Started over a video, the people are already here: it plays.
+  const second = await planned(f, ['106']);
+  await eventCommand(f, second, 'room.event.start', { when: 'now', paused: true });
+  assert.equal(queue.current(f.roomId).mediaId, '106');
+  assert.equal(f.room.manualPaused, false);
+});
+
 test('a night that never started waits for its hosts, who can queue its videos or pick a new time', async t => {
   const f = await fixture(t);
   const { events } = f.watch;

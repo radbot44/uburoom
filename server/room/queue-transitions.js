@@ -757,6 +757,7 @@ module.exports = {
             forcePlay,
             preservePause:
               !!options.restoreCurrent ||
+              !!options.startPaused ||
               (!!options.replacePeer && (room.manualPaused || (room.state.paused && !room.initialGate))),
           });
           adopted = !!prepared && !(removing && !advance);

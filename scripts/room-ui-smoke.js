@@ -2317,7 +2317,7 @@ async function checkQueuedNight(browser, host, viewer) {
     '#planner-secret',
     '#planner-secret',
     '#planner-days button',
-    '#planner-days button:nth-of-type(2)',
+    '#planner-days button:nth-of-type(3)',
   ]) {
     await run(press(selector));
     assert.equal(await run(places), before, selector + ' moves nothing');

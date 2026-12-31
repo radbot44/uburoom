@@ -48,6 +48,8 @@ function mount({
   every,
   showMedia,
   showNight,
+  askStart,
+  startNight,
   planningChanged,
   uploadCover,
   coverImage,
@@ -470,6 +472,8 @@ function mount({
     every,
     showMedia,
     showNight,
+    askStart,
+    startNight,
     changed: planningChanged,
     discordHelp: { canOpenAccount, canOpenServerSettings, openAccount, openServerSettings },
   });

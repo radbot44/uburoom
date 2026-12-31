@@ -17,6 +17,8 @@ import {
   lineupItem,
   lineupMinutes,
   mediaKey,
+  nextQuarter,
+  nowStart,
   onDay,
   postFor,
   suggestedName,
@@ -29,17 +31,23 @@ const NEW_ROOM = 'new',
 const MAX_TITLES = 20;
 const STEP = 15 * 60 * 1000;
 // Days with a button of their own; Later opens the calendar.
-const DAY_BUTTONS = 4;
+const DAY_BUTTONS = 3;
+// What happened to a night started from here, by how its room was (night-queue.js begin).
+const STARTED = {
+  waiting: 'Ready. Press Play when everyone’s here.',
+  playing: 'Watch night started.',
+  next: 'It starts after this video.',
+};
 const DISCORD_KEY = 'uburoom.nightDiscord';
 const pad = value => String(value).padStart(2, '0');
 const dateValue = at => at.getFullYear() + '-' + pad(at.getMonth() + 1) + '-' + pad(at.getDate());
 const clockValue = at => pad(at.getHours()) + ':' + pad(at.getMinutes());
 
 /**
- * @param {{request: Function, artwork: Function, every: Function, showMedia: Function, showNight: Function, changed: Function,
+ * @param {{request: Function, artwork: Function, every: Function, showMedia: Function, showNight: Function, askStart: Function, startNight: Function, changed: Function,
  *   discordHelp: object}} deps `changed` runs whenever the panel opens, closes or its titles change.
  */
-export function mount({ request, artwork, every, showMedia, showNight, changed, discordHelp }) {
+export function mount({ request, artwork, every, showMedia, showNight, askStart, startNight, changed, discordHelp }) {
   const $ = id => document.getElementById(id),
     panel = $('night-planner'),
     form = $('planner-form'),
@@ -78,6 +86,8 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
     start = suggestedStart(),
     // The clock time asked for, which a passed Tonight can move on and another day gives back.
     wanted,
+    // Starting as soon as it is saved, whatever the clock says.
+    startsNow = false,
     startChanged = false,
     ownName = false,
     choices = { events: [], posts: [] },
@@ -97,7 +107,19 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
     button.addEventListener('click', () => pickDay(ahead));
     return button;
   });
-  days.prepend(...dayButtons);
+  const nowButton = document.createElement('button');
+  nowButton.type = 'button';
+  nowButton.textContent = 'Now';
+  nowButton.addEventListener('click', () => {
+    startsNow = true;
+    renderTime();
+    render();
+  });
+  days.prepend(nowButton, ...dayButtons);
+  // The clock's own word for it; chosen with the button, so the list never offers it.
+  const nowOption = option('now', 'Now');
+  nowOption.hidden = true;
+  time.prepend(nowOption);
 
   const present = () => new Set((existing?.items || []).map(mediaKey));
   const has = item => picked.some(entry => mediaKey(entry) === mediaKey(item)) || present().has(mediaKey(item));
@@ -184,9 +206,11 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
   /* When. */
   function setStart(at, { keepWanted = false } = {}) {
     start = at;
+    startsNow = false;
     startChanged = true;
     if (!keepWanted) wanted = clockValue(at);
     renderTime();
+    render();
   }
   function pickDay(ahead) {
     const [hours, mins] = wanted.split(':').map(Number);
@@ -196,11 +220,13 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
     setStart(at, { keepWanted: true });
   }
   function step(by) {
+    if (startsNow) return setStart(nextQuarter());
     const at = new Date(start.getTime() + by);
     if (at.getTime() > Date.now()) setStart(at);
   }
   // Day names change at midnight, and "In 45 min" by the minute, without disturbing anything else.
   function renderTime() {
+    if (startsNow) start = nowStart();
     const now = Date.now(),
       ahead = daysAhead(start, now);
     for (const [index, button] of dayButtons.entries()) {
@@ -211,28 +237,30 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
             : 'Today'
           : onDay(start, index, now).toLocaleDateString(undefined, { weekday: 'short' });
       if (button.textContent !== label) button.textContent = label;
-      button.setAttribute('aria-pressed', String(index === ahead));
+      button.setAttribute('aria-pressed', String(!startsNow && index === ahead));
     }
-    const far = ahead < 0 || ahead >= DAY_BUTTONS;
+    nowButton.setAttribute('aria-pressed', String(startsNow));
+    const far = !startsNow && (ahead < 0 || ahead >= DAY_BUTTONS);
     $('planner-date-label').textContent = far
       ? start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
       : 'Later';
     date.parentElement.classList.toggle('is-chosen', far);
     date.min = dateValue(new Date(now));
     date.value = dateValue(start);
-    const value = clockValue(start);
+    const value = startsNow ? 'now' : clockValue(start);
     if (![...time.options].some(item => item.value === value)) {
       const after = [...time.options].find(item => item.value > value);
       time.insertBefore(option(value, clockLabel(start)), after || null);
     }
     time.value = value;
-    earlier.disabled = busy || start.getTime() - STEP <= now;
     const left = Math.round((start.getTime() - now) / 60000);
     const end = Math.ceil((start.getTime() + (minutes() || USUAL_MINUTES) * 60000) / 300000) * 300000;
     const text =
       left <= 0
         ? 'That time has passed.'
-        : (left < 24 * 60 ? 'In ' + durationLabel(left) + ', ends' : 'Ends') + ' about ' + clockLabel(end);
+        : (!startsNow && left < 24 * 60 ? 'In ' + durationLabel(left) + ', ends' : 'Ends') +
+          ' about ' +
+          clockLabel(end);
     if (when.textContent !== text) when.textContent = text;
   }
 
@@ -300,9 +328,12 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
   function render() {
     for (const control of [room, name, secret, time, later, date, discord, eventSelect, postSelect, ...dayButtons])
       control.disabled = busy;
-    earlier.disabled = busy || start.getTime() - STEP <= Date.now();
-    // A name alone is enough: the titles can be settled later.
-    save.disabled = busy || !(picked.length || editing || name.value.trim());
+    // A night being added to is started from the queue.
+    nowButton.disabled = busy || !!editing;
+    earlier.disabled = busy || startsNow || start.getTime() - STEP <= Date.now();
+    // A name alone is enough for later; only a video can start now.
+    save.disabled = busy || !(picked.length || editing || (!startsNow && name.value.trim()));
+    save.textContent = editing ? 'Save' : startsNow ? 'Start' : 'Schedule';
     form.setAttribute('aria-busy', String(busy));
     renderDiscord();
   }
@@ -335,7 +366,7 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
     secret.setAttribute('aria-pressed', String(!!event?.mystery));
     name.value = event?.title || '';
     $('planner-heading').textContent = event ? 'Add titles' : 'Watch night';
-    save.textContent = event ? 'Save' : 'Schedule';
+    startsNow = false;
     const place = event
       ? { id: event.roomId, name: event.roomName }
       : roomId
@@ -395,10 +426,26 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
     const mine = ticket;
     busy = true;
     render();
-    uburoomPopover.show(save, { text: editing ? 'Saving…' : 'Scheduling…', state: 'loading' });
+    const working = () =>
+      uburoomPopover.show(save, {
+        text: editing ? 'Saving…' : startsNow ? 'Starting…' : 'Scheduling…',
+        state: 'loading',
+      });
+    working();
     try {
       await loading;
       if (mine !== ticket) return;
+      let how;
+      if (startsNow) {
+        how = askStart(room.value, name.value.trim() || suggestedName(picked[0]));
+        // Something is on in this room: what gives way is settled before anything is saved or posted.
+        if (how) {
+          uburoomPopover.dismiss();
+          how = await how;
+          if (!how || mine !== ticket) return;
+          working();
+        }
+      }
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
       const args = {
         title: name.value.replace(/\s+/g, ' ').trim() || editing?.title || suggestedName(picked[0]),
@@ -412,6 +459,9 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
             : { serverId: item.serverId, mediaId: item.mediaId },
         );
       const place = room.value;
+      // A retry says the same time while it still can, so it finds the night the first try made.
+      if (startsNow)
+        start = submission?.start && submission.start.getTime() - Date.now() > 20000 ? submission.start : nowStart();
       if (!editing || startChanged) {
         if (start.getTime() <= Date.now()) throw new Error('That time has passed. Pick a later one.');
         args.startLocal = wallTime(formatter(zone), start);
@@ -435,7 +485,7 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
         if (place === PRIVATE_ROOM) args.visibility = 'private';
         if (choices.events.length + choices.posts.length) {
           args.discord = discord.checked && discordArg(eventSelect.value);
-          const card = discord.checked && cardArg(postSelect.value, { announce: true, showtime: true });
+          const card = discord.checked && cardArg(postSelect.value, { announce: !startsNow, showtime: true });
           if (card) args.cardTarget = card;
         }
       }
@@ -448,19 +498,37 @@ export function mount({ request, artwork, every, showMedia, showNight, changed, 
       else {
         const payload = { room: place === PRIVATE_ROOM ? NEW_ROOM : place, ...args };
         const key = JSON.stringify(payload);
-        if (submission?.key !== key) submission = { key, requestId: crypto.randomUUID() };
+        if (submission?.key !== key)
+          submission = { key, requestId: crypto.randomUUID(), start: startsNow ? start : undefined };
         result = await request('events.schedule', { args: { ...payload, requestId: submission.requestId } });
       }
       if (result.status !== 'applied') throw new Error(result.message || 'The watch night could not be saved.');
       if (mine !== ticket) return;
       const target = editing?.roomId || place;
-      const confirmation = [result.message.replace(/\.$/, ''), whenLabel(start)].join(' · '),
-        done = onChange;
+      let confirmation = [result.message.replace(/\.$/, ''), whenLabel(start)].join(' · '),
+        state = 'success';
+      const done = onChange;
+      if (startsNow) {
+        const night = {
+          key: result.eventKey,
+          eventVersion: result.eventVersion,
+          roomId: result.roomId,
+          title: args.title,
+        };
+        try {
+          confirmation = STARTED[await startNight(night, how)] || 'It’s in the queue. Start it from there.';
+        } catch (error) {
+          // The night is saved either way: on, or waiting in the queue with a Start button of its own.
+          confirmation = error.message;
+          state = 'error';
+        }
+        if (mine !== ticket) return;
+      }
       uburoomPopover.dismiss();
       const anchor = close();
-      showNight(target);
+      showNight(target, { watch: startsNow });
       await done?.(result);
-      queueMicrotask(() => uburoomPopover.show(anchor, { text: confirmation, state: 'success' }));
+      queueMicrotask(() => uburoomPopover.show(anchor, { text: confirmation, state }));
     } catch (error) {
       if (mine === ticket) uburoomPopover.show(save, { text: error.message, state: 'error' });
     } finally {

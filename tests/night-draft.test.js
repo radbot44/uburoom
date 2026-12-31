@@ -14,6 +14,15 @@ test('a night starts at the quarter-hour about an hour away and keeps its time o
   const later = onDay(start, 3, now);
   assert.equal(later.getTime(), new Date(2027, 0, 2, 0, 15).getTime());
   assert.equal(daysAhead(later, now), 3);
+  // Starting now leaves Discord a start that is still ahead, and + goes on to the next quarter-hour.
+  const { nowStart, nextQuarter } = await draft;
+  for (const seconds of [0, 1, 59]) {
+    const at = now + seconds * 1000,
+      lead = nowStart(at).getTime() - at;
+    assert.ok(lead >= minutes && lead <= 2 * minutes && nowStart(at).getSeconds() === 0);
+  }
+  assert.equal(nextQuarter(now).getTime(), new Date(2026, 11, 30, 23, 15).getTime());
+  assert.equal(nextQuarter(new Date(2026, 11, 30, 23, 15).getTime()).getMinutes(), 30);
   // An exact quarter-hour is already an hour away.
   assert.equal((suggestedStart(new Date(2026, 5, 1, 19, 0).getTime()).getTime() / minutes) % 60, 0);
 });

@@ -215,6 +215,16 @@ export function mount(deps) {
       next.input.focus();
     });
   }
+  /** Asks how a night gives way to what is on; an idle room has nothing to ask. Undefined when called off. */
+  const askStart = async night => (store.room.state?.mediaId ? ask(night, store.room.state) : 'next');
+  /** Starts a night in the current room. `paused` leaves its first video waiting where nothing was on. */
+  async function begin(night, { when = 'next', paused = false } = {}) {
+    const idle = !store.room.state?.mediaId;
+    const result = await command('room.event.start', night, { when, ...(paused ? { paused } : {}) });
+    if (result.playing === false)
+      throw new Error('The night is on, but its first video didn’t load. ' + result.message);
+    return idle && paused ? 'waiting' : idle || when === 'now' ? 'playing' : 'next';
+  }
   async function start(night, anchor) {
     const state = store.room.state;
     if (!state || busy) return;
@@ -528,5 +538,5 @@ export function mount(deps) {
     const shown = stage(store.room.state);
     if (shown?.start) void start(shown.night, event.currentTarget);
   });
-  return { nightQueue: { render, stage, show } };
+  return { nightQueue: { render, stage, show, askStart, begin } };
 }

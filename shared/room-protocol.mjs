@@ -183,6 +183,11 @@ function event(a, action) {
     if (action === 'room.event.start') {
       if (a.when !== undefined && !['next', 'now'].includes(a.when)) throw new Error('Choose when the night starts');
       args.when = a.when || 'next';
+      // In an idle room the first video can wait, paused, for people to arrive.
+      if (a.paused !== undefined) {
+        if (typeof a.paused !== 'boolean') throw new Error('Choose whether the night waits for Play');
+        args.paused = a.paused;
+      }
     }
   }
   if (action === 'room.event.create' || action === 'room.event.edit') {

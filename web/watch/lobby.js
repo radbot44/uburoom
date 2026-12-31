@@ -594,8 +594,9 @@ export function mount(host, deps) {
     if (!$('section-tabs').hidden) $('section-tabs').scrollIntoView({ block: 'start', behavior: 'smooth' });
     else deps.library.reveal('smooth');
   }
-  /** Where a night just planned can be seen: its room's queue, or the nights list. */
-  function showNight(roomId) {
+  /** Where a night just planned can be seen: its room's queue, or the nights list. One that is on is up on the stage. */
+  function showNight(roomId, { watch = false } = {}) {
+    if (watch && !store.player.immersive) $('stage').scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (!$('section-tabs').hidden) deps.selectSection(store.room.selected === roomId ? 'queue' : 'room');
   }
   function browseMedia() {

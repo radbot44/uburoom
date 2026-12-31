@@ -10,6 +10,8 @@
 
 The full suite passed 1,143 tests with no skips. ESLint, Prettier, `npm run typecheck` and `git diff --check` passed. `scripts/room-ui-smoke.js` was rewritten for the planner but has not been run; Firefox and live Discord have not been checked.
 
+**Now, on the uncommitted tree based on `7223d46`.** In Chrome, a night was started from the planner in the current room, from the lobby and in a new room, and the synchronization test loaded paused each time. Over a loaded video it asked first, and calling that off saved nothing. The full suite passed 1,144 tests with no skips. Discord channels were stand-ins, so a live event starting within two minutes of its creation has not been checked.
+
 ### Watch nights in the queue and the short schedule form, December 30, 2026
 
 **B, isolated Windows fixtures.** On the uncommitted tree based on `7d259b8`, tests covered a night's own lineup below the queue, Auto-play stopping before it, host-only edits, starting when the current video ends with a later end time, starting right away with the current video put back at its position, a Mystery title revealed by that start, and a missed night kept, re-timed and released. A populated schema 22 database migrated through 25: a separate room's waiting queue moved to its next night and the default room's queue stayed.

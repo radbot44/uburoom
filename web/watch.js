@@ -347,7 +347,10 @@ const roomEvents = uburoomEvents.mount({
   artwork: fetchArtwork,
   every: scheduler.every,
   showMedia: () => deps.showPlanner(),
-  showNight: roomId => deps.showNight(roomId),
+  showNight: (...args) => deps.showNight(...args),
+  // Only the room someone is in can be asked about before its night is saved.
+  askStart: (roomId, title) => (store.room.selected === roomId ? deps.nightQueue.askStart({ title }) : undefined),
+  startNight: (night, when) => deps.nightActions.start(night, when),
   planningChanged: () => {
     deps.library?.refreshNight();
     deps.updateSectionTabs?.();
@@ -409,6 +412,19 @@ deps.nightActions = {
     if (store.room.selected === event.roomId && deps.nightQueue.show(event.key, { arrange: true })) return;
     if (store.room.selected && !(await deps.leaveToLobby())) return;
     await deps.nightActions.lineup(event);
+  },
+  // A night planned for now: into its room, opening it if need be, and its first video ready to play.
+  async start(night, when) {
+    if (store.room.selected !== night.roomId) {
+      if (store.lobby.outside && night.roomId === store.identity.me?.defaultRoomId) await deps.rejoinHome();
+      else {
+        const opened = await deps.call('room.reopen', { roomId: night.roomId, args: {} }, { timeoutMs: 35000 });
+        await deps.selectRoom(opened.id);
+      }
+      if (!store.room.state || store.room.selected !== night.roomId) throw new Error('Room unavailable');
+    }
+    const how = when || (await deps.nightQueue.askStart(night));
+    return how && deps.nightQueue.begin(night, { when: how, paused: true });
   },
   // Opening from a night opens the room for that night (its Mystery applies while it is live).
   async open(event) {
