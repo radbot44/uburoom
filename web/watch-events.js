@@ -11,6 +11,8 @@ import {
   discordArg,
   discordChoices,
   discordReason,
+  fillByServer,
+  serverLabel,
   lineupMinutes as minutesOf,
   postFor,
 } from './watch/night-draft.js';
@@ -174,10 +176,16 @@ function mount({
   // Until someone picks a post channel, it follows the event's Discord server.
   let cardTouched = false,
     cardFollows = false,
+    eventTargets = [],
     textTargets = [];
   cardChannel.addEventListener('change', () => {
     cardTouched = true;
+    nameServers();
   });
+  function nameServers() {
+    $('event-discord-dest-label').textContent = serverLabel('Discord event', eventTargets, discordDest.value);
+    $('event-card-channel-label').textContent = serverLabel('Post', textTargets, cardChannel.value);
+  }
   function cardKey() {
     if (announceRow.hidden || !posting()) return '';
     return [cardChannel.value, announce.checked, showtime.checked].join('|');
@@ -370,6 +378,7 @@ function mount({
   });
   discordDest.addEventListener('change', () => {
     followCard();
+    nameServers();
     renderCover();
   });
   discordNoteAction.addEventListener('click', () => discordNoteRun?.());
@@ -413,31 +422,36 @@ function mount({
       return;
     }
     discordSection.hidden = false;
-    const destOptions = [option('', 'No event'), ...events.map(item => option(item.value, item.label))];
-    const desiredDest = discordValueFromEvent(event);
-    if (desiredDest && !destOptions.some(o => o.value === desiredDest)) {
-      destOptions.push(option(desiredDest, 'its current Discord channel'));
-    }
-    discordDest.replaceChildren(...destOptions);
+    const desiredDest = discordValueFromEvent(event),
+      unlisted = desiredDest && !events.some(item => item.value === desiredDest);
+    eventTargets = events;
+    fillByServer(discordDest, events, [
+      ...(unlisted ? [option(desiredDest, 'Its current Discord channel')] : []),
+      option('', 'No event'),
+    ]);
     discordDest.value = desiredDest;
     originalDiscordKey = desiredDest;
 
-    const textOptions = posts.map(item => option(item.value, item.label));
-    const desiredCard = cardValueFromTarget(event.cardTarget);
-    if (desiredCard && !textOptions.some(o => o.value === desiredCard)) {
-      textOptions.push(option(desiredCard, 'Current post channel'));
-    }
+    const desiredCard = cardValueFromTarget(event.cardTarget),
+      unlistedCard = desiredCard && !posts.some(item => item.value === desiredCard),
+      canPost = posts.length > 0 || !!unlistedCard;
     textTargets = posts;
     cardTouched = false;
     cardFollows = !desiredCard;
-    announceRow.hidden = showtimeRow.hidden = !textOptions.length;
+    announceRow.hidden = showtimeRow.hidden = !canPost;
     // The event's server can have no channel to post in: then someone says which, or nothing is posted.
-    cardChannel.replaceChildren(option('', 'Choose a channel'), ...textOptions);
-    cardChannel.options[0].hidden = true;
+    const choose = option('', 'Choose a channel');
+    choose.hidden = true;
+    fillByServer(cardChannel, posts, unlistedCard ? [option(desiredCard, 'Current post channel')] : []);
+    cardChannel.prepend(choose);
     if (desiredCard) cardChannel.value = desiredCard;
-    else followCard();
-    announce.checked = !!textOptions.length && !!event.cardTarget?.announce;
-    showtime.checked = !!textOptions.length && !!event.cardTarget && event.cardTarget.autoPublish !== false;
+    else {
+      cardChannel.value = '';
+      followCard();
+    }
+    nameServers();
+    announce.checked = canPost && !!event.cardTarget?.announce;
+    showtime.checked = canPost && !!event.cardTarget && event.cardTarget.autoPublish !== false;
     originalCardKey = cardKey();
 
     const pub = event.discord;

@@ -75,7 +75,7 @@ test('a night is named and timed from its titles', async () => {
 });
 
 test('Discord choices start in the usual channel and post in the same server', async () => {
-  const { discordChoices, postFor, discordArg, cardArg } = await draft;
+  const { discordChoices, postFor, discordArg, cardArg, serverLabel } = await draft;
   const { events, posts, defaultEvent } = discordChoices({
     external: [{ guildId: '1', guildName: 'One' }],
     voice: [{ guildId: '2', guildName: 'Two', channelId: '20', channelName: 'General', outside: true }],
@@ -85,7 +85,12 @@ test('Discord choices start in the usual channel and post in the same server', a
     ],
   });
   assert.equal(defaultEvent, 'voice:2:20', 'the only voice channel');
-  assert.match(events[1].label, /^General in Two \(you’re not in this server\)$/);
+  assert.deepEqual(
+    events.map(item => item.label),
+    ['General', 'No channel, just a link'],
+  );
+  assert.equal(serverLabel('Event', events, 'voice:2:20'), 'Event in Two');
+  assert.equal(serverLabel('Post', posts, '', ' now'), 'Post now');
   assert.equal(postFor(posts, defaultEvent), '2:21');
   assert.equal(postFor(posts, ''), '1:11');
   assert.deepEqual(discordArg('voice:2:20'), { kind: 'voice', guildId: '2', channelId: '20' });
@@ -114,7 +119,7 @@ test('the Discord line names both servers when the event and the post are apart'
     ],
     text: [{ guildId: '1', guildName: 'One', channelId: '11', channelName: 'chat' }],
   });
-  const [three, one, two] = choices.events,
+  const [one, two, three] = choices.events,
     [post] = choices.posts;
   assert.equal(discordSummary(choices, two, post), 'Event in Films (Two), posts in #chat (One)');
   assert.equal(discordSummary(choices, one, post), 'Event in Lounge, posts in #chat (One)');

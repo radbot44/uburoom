@@ -411,8 +411,11 @@
   .planner-channels > label {
     display: block;
     margin: 0 0 var(--space-6);
+    overflow: hidden;
     font-size: var(--font-size-14);
     font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .planner-channels > select {
     width: 100%;

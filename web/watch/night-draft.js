@@ -83,36 +83,58 @@ export function discordChoices(targets) {
     voice = targets?.voice || [],
     text = targets?.text || [];
   const events = [
-    ...external.map(item => ({
-      value: 'external:' + item.guildId,
-      label: item.guildName + ', no voice channel' + outsideNote(item),
-      short: item.guildName,
-      guildId: item.guildId,
-      guildName: item.guildName,
-      isDefault: item.isDefault,
-    })),
     ...voice.map(item => ({
       value: 'voice:' + item.guildId + ':' + item.channelId,
-      label: item.channelName + ' in ' + item.guildName + outsideNote(item),
+      label: item.channelName,
       short: item.channelName,
       guildId: item.guildId,
       guildName: item.guildName,
+      outside: item.outside,
+      isDefault: item.isDefault,
+    })),
+    ...external.map(item => ({
+      value: 'external:' + item.guildId,
+      label: 'No channel, just a link',
+      short: item.guildName,
+      guildId: item.guildId,
+      guildName: item.guildName,
+      outside: item.outside,
       isDefault: item.isDefault,
     })),
   ];
   // Voice is the usual home for a night: its Activity link opens uburoom in that channel.
   const event =
     events.find(item => item.isDefault) ||
-    (voice.length === 1 ? events.at(-1) : events.length === 1 ? events[0] : undefined);
+    (voice.length === 1 ? events[0] : events.length === 1 ? events[0] : undefined);
   const posts = text.map(item => ({
     value: item.guildId + ':' + item.channelId,
-    label: '#' + item.channelName + ' in ' + item.guildName + outsideNote(item),
+    label: '#' + item.channelName,
     short: '#' + item.channelName,
     guildId: item.guildId,
     guildName: item.guildName,
+    outside: item.outside,
     isDefault: item.isDefault,
   }));
   return { events, posts, defaultEvent: event?.value || '' };
+}
+/** Fills a list with a heading for each server and its channels under it, then `rest`. */
+export function fillByServer(select, items, rest) {
+  const groups = new Map();
+  for (const item of items) {
+    let group = groups.get(item.guildId);
+    if (!group) {
+      group = select.ownerDocument.createElement('optgroup');
+      group.label = item.guildName + outsideNote(item);
+      groups.set(item.guildId, group);
+    }
+    group.append(new Option(item.label, item.value));
+  }
+  select.replaceChildren(...groups.values(), ...rest);
+}
+/** "Event in zoounit": a closed list shows only the channel, so what is above it names the server. */
+export function serverLabel(before, items, value, after = '') {
+  const server = items.find(item => item.value === value)?.guildName;
+  return before + (server ? ' in ' + server : '') + after;
 }
 /**
  * The post channel that goes with an event: one in its server, or none where that server has none. Without

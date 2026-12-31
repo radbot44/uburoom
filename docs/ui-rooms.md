@@ -207,6 +207,7 @@ A watch night is a time and a lineup in one saved room (owner-approved 2026-12-3
   - Save the night, start its Discord event and post once instead of twice, then enter the night’s room, opening it if needed. With nothing on, the first video loads and waits. Show "Press Play when everyone’s here."
   - If the first video can’t load, the night is still on and the message says why. If the start fails after saving, the night stays in the queue with its own Start button.
 - **Tell Discord** uses one switch for an event, a post now and a post when it starts. The line under it names both destinations and their Discord servers when there is more than one. **Channels** changes them.
+  - Both lists, here and in the edit form, have a heading for each server with its channels under it. Voice channels come before "No channel, just a link", an event that links to the room. The label above a list names the chosen server.
   - The post follows the event to another server until someone chooses its channel. If that server has none, nothing is posted. Remember the last choice on this browser.
   - With nowhere to post, explain what the person can do. They may need to connect a Discord account or join a server this uburoom posts to. The owner and admins can also set up channels or fix bot permissions.
   - Members see only servers their Discord account belongs to. The owner and admins see every allowed server, with "(you’re not in this server)" where applicable.

@@ -12,6 +12,8 @@ import {
   daysAhead,
   discordArg,
   discordChoices,
+  fillByServer,
+  serverLabel,
   discordReason,
   discordSummary,
   isWhole,
@@ -343,9 +345,9 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     help = discordReason(targets, discordHelp);
     const last = remembered();
     const offered = (items, value) => items.some(item => item.value === value);
-    eventSelect.replaceChildren(...choices.events.map(item => option(item.value, item.label)), option('', 'No event'));
+    fillByServer(eventSelect, choices.events, [option('', 'No event')]);
     eventSelect.value = last.event === '' || offered(choices.events, last.event) ? last.event : choices.defaultEvent;
-    postSelect.replaceChildren(...choices.posts.map(item => option(item.value, item.label)), option('', 'No post'));
+    fillByServer(postSelect, choices.posts, [option('', 'No post')]);
     ownPost = !!last.ownPost && (last.post === '' || offered(choices.posts, last.post));
     postSelect.value = ownPost ? last.post : postFor(choices.posts, eventSelect.value);
     discord.checked = (last.on ?? true) && !!(eventSelect.value || postSelect.value);
@@ -359,6 +361,13 @@ export function mount({ request, artwork, every, showMedia, showNight, askStart,
     discordAction.textContent = any ? 'Channels' : help?.action || '';
     const event = choices.events.find(item => item.value === eventSelect.value),
       post = choices.posts.find(item => item.value === postSelect.value);
+    for (const [select, items, before, after] of [
+      [eventSelect, choices.events, 'Event', ''],
+      [postSelect, choices.posts, 'Post', ' now and when it starts'],
+    ]) {
+      const label = $(select.id + '-label');
+      label.textContent = label.title = serverLabel(before, items, select.value, after);
+    }
     discordDetail.textContent = !any
       ? help?.text || ''
       : !discord.checked
