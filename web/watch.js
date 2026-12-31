@@ -345,6 +345,13 @@ function coverHeaders(extra = {}) {
 const roomEvents = uburoomEvents.mount({
   request: (...args) => deps.call(...args),
   artwork: fetchArtwork,
+  every: scheduler.every,
+  showMedia: () => deps.showPlanner(),
+  showNight: roomId => deps.showNight(roomId),
+  planningChanged: () => {
+    deps.library?.refreshNight();
+    deps.updateSectionTabs?.();
+  },
   async uploadCover(blob) {
     const response = await fetch('/api/watch/events/covers', {
       method: 'POST',
@@ -654,19 +661,15 @@ const library = uburoomLibrary.mount($('library-content'), {
     if (!rec) return;
     await deps.offlinePlayer?.playRecord(rec);
   },
-  // A movie or episode's details schedule a watch night around it, in a new room by default.
+  // A title's details schedule a watch night around it: here, or in the Main room from the lobby.
+  night: roomEvents.planner,
   canSchedule: () => lobbyEvents.canSchedule() && !store.identity.me?.guestRoomId,
   scheduleItem: item =>
     roomEvents.open({
-      media: {
-        serverId: item.serverId || 'local-demo',
-        mediaId: String(item.id),
-        type: item.type,
-        title: item.title,
-        duration: item.duration,
-        grandparentTitle: item.grandparentTitle,
-        parentTitle: item.parentTitle,
-      },
+      media: item,
+      ...(store.room.state?.durable && store.room.state.canManage
+        ? { roomId: store.room.selected, roomName: store.room.state.roomName }
+        : {}),
       onChange: () => lobbyEvents.refresh(),
     }),
 });

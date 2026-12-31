@@ -585,6 +585,19 @@ export function mount(host, deps) {
     store.lobby.roomVisibilityDraft = $('room-create-visibility').value;
     syncCreateFormHints();
   });
+  /** Brings Media into view beside the watch night planner. */
+  function showPlanner() {
+    if (store.player.immersive) deps.toggleDrawer(true);
+    deps.selectSection('media');
+    if (store.player.immersive) return;
+    // The tabs start the page, so the posters have the room above the docked planner.
+    if (!$('section-tabs').hidden) $('section-tabs').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    else deps.library.reveal('smooth');
+  }
+  /** Where a night just planned can be seen: its room's queue, or the nights list. */
+  function showNight(roomId) {
+    if (!$('section-tabs').hidden) deps.selectSection(store.room.selected === roomId ? 'queue' : 'room');
+  }
   function browseMedia() {
     const panel = $('library-panel');
     if (store.player.immersive) {
@@ -793,5 +806,7 @@ export function mount(host, deps) {
     selectRoom,
     showInviteCodeBox,
     browseMedia,
+    showPlanner,
+    showNight,
   };
 }

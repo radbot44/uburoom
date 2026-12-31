@@ -1527,19 +1527,15 @@ async function main() {
         'Leaving a room from the ending stage returns to the visible lobby',
       );
       await run(pressId('lobby-schedule'));
-      await until(shown('#event-title'), 'Night scheduler');
+      await until(shown('#night-planner'), 'Watch night planner');
       await until(
-        byId('event-room') + '.value==="new" && ' + hidden('#event-visibility'),
+        byId('planner-room') + '.value==="new" && ' + hasText('#planner-room', 'invite only'),
         'Without a default room, a night gets its own',
       );
-      await run(pressId('event-more'));
-      await until(shown('#event-visibility') + ' && ' + hidden('#event-title'), 'Who can join a separate room');
-      await run(pressId('event-more'));
-      await until(shown('#event-title'), 'Back to the night');
-      await checkNightPreview(run, until);
-      await run(choose('event-title', 'Saturday matinee'));
-      await until(enabled('#event-save'), 'Night can be scheduled');
-      await run(pressId('event-save'));
+      await checkNightPlanner(run, until);
+      await run(choose('planner-name', 'Saturday matinee'));
+      await until(enabled('#planner-save'), 'A name alone can be scheduled');
+      await run(pressId('planner-save'));
       await until(hasText('#lobby-event-list', 'Saturday matinee'), 'Scheduled night');
       await run(press('#lobby-event-list .night-copy'));
       await until(shown('#lounge-open'), 'Scheduled room opens in the lounge');
@@ -1646,39 +1642,43 @@ async function main() {
   }
 }
 
-async function checkNightPreview(run, until) {
-  const browseEpisodes = async (...episodes) => {
-    await run(pressId('event-lineup-browse'));
-    for (const title of ['TV Shows', 'Queue fixture show', 'Season 1', ...episodes]) {
-      const row = `Array.from(document.querySelectorAll('.event-browse-main')).find(b => b.querySelector('strong').textContent === ${JSON.stringify(title)})`;
-      await until('!!' + row, 'Browse ' + title);
-      await run(row + '.click();true');
-    }
-    await run(pressId('event-browse-done'));
-  };
-  await browseEpisodes('Episode 1');
+const nightAdd = title =>
+  `[...document.querySelectorAll('.library-tile')].find(tile => tile.textContent.includes(${JSON.stringify(title)}))?.querySelector('.library-queue-add')`;
+
+/** Media's posters add to and take from the night, and closing it leaves nothing behind. */
+async function checkNightPlanner(run, until) {
+  for (const title of ['Queue fixture movie 1', 'Queue fixture movie 2']) {
+    await until('!!' + nightAdd(title) + '?.dataset.night', 'Night button on ' + title);
+    await run(nightAdd(title) + '.click();true');
+    await until(nightAdd(title) + '.getAttribute("aria-pressed")==="true"', title + ' is in the night');
+  }
   await until(
-    hasText('#event-lineup-list', 'Queue fixture show') + ' && ' + hasText('#event-lineup-list', 'Episode 1'),
-    'A staged episode retains the series it was selected from',
+    count('#planner-titles li') +
+      '===2 && ' +
+      hasText('#planner-length', '2 titles') +
+      ' && ' +
+      byId('planner-name') +
+      '.value==="Queue fixture movie 1"',
+    'The night takes its name and length from its titles',
   );
-  await run(press('#event-lineup-list .event-lineup-actions button'));
-  await until(count('#event-lineup-list li') + '===0', 'Remove the staged episode before scheduling');
-  // A night runs as long as its lineup. Discarding that draft must leave
-  // the next empty night with the usual length.
-  await browseEpisodes('Episode 1', 'Episode 2');
-  await until(text('#event-length-hint') + '==="The lineup is 15m"', 'The lineup sets the length');
-  await run(pressId('event-dismiss'));
-  await until('!' + isOpen('#event-dialog'), 'Discard the draft');
+  await run(nightAdd('Queue fixture movie 1') + '.click();true');
+  await until(
+    byId('planner-name') + '.value==="Queue fixture movie 2"',
+    'The name follows the first title until someone writes one',
+  );
+  await run(pressId('planner-close'));
+  await until(
+    '!' + shown('#night-planner') + ' && ' + count('.library-queue-add[data-night]') + '===0',
+    'Media goes back to normal',
+  );
   await run(pressId('lobby-schedule'));
   await until(
-    shown('#event-title') +
+    shown('#night-planner') +
       ' && ' +
-      count('#event-lineup-list li') +
-      '===0 && ' +
-      hasText('#event-end', 'Ends about 10:00') +
-      ' && ' +
-      text('#event-title') +
-      '===""',
+      byId('planner-name') +
+      '.value==="" && ' +
+      count('.library-queue-add[data-night=true]') +
+      '===0',
     'Fresh night after discard',
   );
 }
@@ -2299,37 +2299,35 @@ async function checkQueuedNight(browser, host, viewer) {
   await browser.viewport(host, 1360, 943);
   await run(pressId('room-schedule'));
   await until(
-    isOpen('#event-dialog') + ' && ' + hasText('#event-room-group [aria-pressed="true"]', 'Main room'),
-    'A night is in the default room unless someone changes it',
+    shown('#night-planner') + ' && ' + hasText('#planner-room', 'Main room') + ' && !' + shown('#queue-panel'),
+    'A night takes the Queue’s place and is in the room it was planned from',
   );
-  await run(choose('event-lineup-search', 'Queue fixture movie 1'));
-  const result = '#event-lineup-results button[role="option"]';
-  await until(shown(result), 'Search results for the night');
-  await run(press(result));
-  await until(byId('event-title') + '.value==="Queue fixture movie 1"', 'The night is named after its first title');
-  // Nothing in the form moves, whatever is chosen.
-  const places = `JSON.stringify([...document.querySelectorAll('#event-dialog, #event-dialog header > *, #event-main :is(input, select, button, label, ol), #event-dialog .dialog-footer > *')]
-    .filter(e => !e.closest('ol') || e.matches('ol')).map(e => { const r = e.getBoundingClientRect(); return [e.id, r.x, r.y, r.width, r.height].map(v => Math.round(v) || v) }))`;
+  const movie = nightAdd('Queue fixture movie 1');
+  await until('!!' + movie + '?.dataset.night', 'Night button on a poster');
+  // Nothing in the planner moves, whatever is chosen.
+  const places = `JSON.stringify([...document.querySelectorAll('#night-planner, #night-planner :is(button, select, textarea, input, p)')]
+    .filter(e => e.getClientRects().length && !e.closest('li')).map(e => { const r = e.getBoundingClientRect(); return [e.id, r.x, r.y, r.width, r.height].map(v => Math.round(v) || v) }))`;
   const before = await run(places);
+  await run(movie + '.click();true');
+  await until(byId('planner-name') + '.value==="Queue fixture movie 1"', 'The night is named after its first title');
+  assert.equal(await run(places), before, 'Adding a title moves nothing');
   for (const selector of [
-    '#event-day-group [data-day="tonight"]',
-    '#event-day-group [data-day="tomorrow"]',
-    '#event-room-group [data-room="new"]',
-    '#event-more',
-    '#event-mystery',
-    '#event-mystery',
-    '#event-more',
-    '#event-room-group button',
+    '#planner-later',
+    '#planner-earlier',
+    '#planner-secret',
+    '#planner-secret',
+    '#planner-days button',
+    '#planner-days button:nth-of-type(2)',
   ]) {
     await run(press(selector));
     assert.equal(await run(places), before, selector + ' moves nothing');
   }
-  await run(pressId('event-save'));
+  await run(pressId('planner-save'));
   await until(
     '!' +
-      isOpen('#event-dialog') +
+      shown('#night-planner') +
       ' && ' +
-      hasText(group, 'Tomorrow 8:00') +
+      hasText(group, 'Tomorrow') +
       ' && ' +
       count('.queue-night-item') +
       '===1 && ' +

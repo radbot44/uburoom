@@ -4,6 +4,12 @@
 
 ---
 
+### Watch night planner in Media, December 30, 2026
+
+**B, isolated Windows fixtures.** On the uncommitted tree based on `3459d76`, the planner replaced the schedule form. In Chrome with stand-in Discord channels, a night was scheduled from posters at 1360×943 and 390×844, titles were added to an existing one, and Edit opened on a planned night. The position and size of the planner and its controls were compared before and after adding three titles, changing the time, day, secrecy and Discord switch, and removing a title: nothing moved at 1360×943. At 390×844 the only difference was the width of the length text. It was also looked at in 1280×640, 820×1100, 844×390 and 320×568 windows, in theater view, in the lobby and in the light theme.
+
+The full suite passed 1,143 tests with no skips. ESLint, Prettier, `npm run typecheck` and `git diff --check` passed. `scripts/room-ui-smoke.js` was rewritten for the planner but has not been run; Firefox and live Discord have not been checked.
+
 ### Watch nights in the queue and the short schedule form, December 30, 2026
 
 **B, isolated Windows fixtures.** On the uncommitted tree based on `7d259b8`, tests covered a night's own lineup below the queue, Auto-play stopping before it, host-only edits, starting when the current video ends with a later end time, starting right away with the current video put back at its position, a Mystery title revealed by that start, and a missed night kept, re-timed and released. A populated schema 22 database migrated through 25: a separate room's waiting queue moved to its next night and the default room's queue stayed.

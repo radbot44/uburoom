@@ -131,7 +131,8 @@
   body:has(.welcome:not([hidden])) .app {
     grid-template-columns: minmax(0, 1fr);
   }
-  body:has(.welcome:not([hidden])) :is(.room-column, .options-panel, .queue-panel, #library-panel, #section-tabs) {
+  body:has(.welcome:not([hidden]))
+    :is(.room-column, .options-panel, .queue-panel, .night-planner, #library-panel, #section-tabs) {
     display: none;
   }
   body:has(.welcome:not([hidden])) .stage {
@@ -357,7 +358,7 @@
       .library-tile,
       .saved-room,
       .night-row,
-      .event-lineup-result,
+      .planner-when,
       .queue-night,
       .queue-mystery,
       .night-start-choice,

@@ -1,0 +1,59 @@
+'use strict';
+const test = require('node:test'),
+  assert = require('node:assert/strict');
+
+const draft = import('../web/watch/night-draft.js');
+const minutes = 60 * 1000;
+
+test('a night starts at the quarter-hour about an hour away and keeps its time on another day', async () => {
+  const { suggestedStart, onDay, daysAhead } = await draft;
+  const now = new Date(2026, 11, 30, 23, 10).getTime();
+  const start = suggestedStart(now);
+  assert.equal(start.getTime(), new Date(2026, 11, 31, 0, 15).getTime());
+  assert.equal(daysAhead(start, now), 1);
+  const later = onDay(start, 3, now);
+  assert.equal(later.getTime(), new Date(2027, 0, 2, 0, 15).getTime());
+  assert.equal(daysAhead(later, now), 3);
+  // An exact quarter-hour is already an hour away.
+  assert.equal((suggestedStart(new Date(2026, 5, 1, 19, 0).getTime()).getTime() / minutes) % 60, 0);
+});
+
+test('a night is named and timed from its titles', async () => {
+  const { suggestedName, lineupMinutes } = await draft;
+  assert.equal(suggestedName({ type: 'movie', title: 'The General' }), 'The General');
+  assert.equal(suggestedName({ type: 'episode', title: 'Pilot', grandparentTitle: 'Show' }), 'Show: Pilot');
+  assert.equal(suggestedName({ type: 'season', title: 'Season 1', parentTitle: 'Show' }), 'Show: Season 1');
+  assert.equal(suggestedName(undefined), '');
+  assert.equal(lineupMinutes([{ type: 'movie', duration: 4501 }]), 76);
+  assert.equal(lineupMinutes([{ type: 'movie', duration: 60 }]), 15, 'the shortest night');
+  assert.equal(lineupMinutes([{ type: 'movie', duration: 3600 }], 30), 90, 'what the night already holds counts');
+  assert.equal(lineupMinutes([{ type: 'movie', duration: 3600 }, { type: 'show' }]), undefined);
+  assert.equal(lineupMinutes([]), undefined);
+});
+
+test('Discord choices start in the usual channel and post in the same server', async () => {
+  const { discordChoices, postFor, discordArg, cardArg } = await draft;
+  const { events, posts, defaultEvent } = discordChoices({
+    external: [{ guildId: '1', guildName: 'One' }],
+    voice: [{ guildId: '2', guildName: 'Two', channelId: '20', channelName: 'General', outside: true }],
+    text: [
+      { guildId: '1', guildName: 'One', channelId: '11', channelName: 'chat', isDefault: true },
+      { guildId: '2', guildName: 'Two', channelId: '21', channelName: 'movies' },
+    ],
+  });
+  assert.equal(defaultEvent, 'voice:2:20', 'the only voice channel');
+  assert.match(events[1].label, /^General in Two \(you’re not in this server\)$/);
+  assert.equal(postFor(posts, defaultEvent), '2:21');
+  assert.equal(postFor(posts, ''), '1:11');
+  assert.deepEqual(discordArg('voice:2:20'), { kind: 'voice', guildId: '2', channelId: '20' });
+  assert.deepEqual(discordArg('external:1'), { kind: 'external', guildId: '1' });
+  assert.equal(discordArg(''), false);
+  assert.deepEqual(cardArg('2:21', { announce: true, showtime: false }), {
+    guildId: '2',
+    channelId: '21',
+    autoPublish: false,
+    announce: true,
+  });
+  assert.equal(cardArg('2:21', { announce: false, showtime: false }), null);
+  assert.deepEqual(discordChoices(null), { events: [], posts: [], defaultEvent: '' });
+});

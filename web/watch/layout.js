@@ -123,6 +123,7 @@ export function mount(host, deps) {
     'options-panel',
     'queue-panel',
     'library-panel',
+    'night-planner',
     'status',
     'error',
     'diagnostic-actions',

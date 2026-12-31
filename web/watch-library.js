@@ -52,6 +52,7 @@ function mount(
     playOffline,
     scheduleItem,
     canSchedule = () => false,
+    night,
   },
 ) {
   const doc = host.ownerDocument;
@@ -630,8 +631,59 @@ function mount(
   function canAddQueue(p = getPlayer?.()) {
     return !!p?.durable && (p?.capabilities ? !!p.capabilities.addQueue : true);
   }
+  // While a watch night is planned beside Media, its add buttons add to that night and take titles out again.
+  const nightItems = new WeakMap();
+  const planning = () => !!night?.active();
+  function syncNightButton(b) {
+    const item = nightItems.get(b),
+      on = planning() && !!item;
+    if (b.classList.contains('library-night-only')) b.hidden = !on;
+    if (b.dataset.night === undefined && !on) return b.classList.contains('library-night-only');
+    const text = b.querySelector(':scope > span');
+    if (!on) {
+      delete b.dataset.night;
+      b.removeAttribute('aria-pressed');
+      b.querySelector('svg')?.replaceWith(uburoomIcons.icon(doc, 'queue'));
+      if (b.dataset.nightText) {
+        text.textContent = b.dataset.nightText;
+        delete b.dataset.nightText;
+      }
+      if (b.dataset.nightLabel) {
+        b.title = b.dataset.nightLabel;
+        b.setAttribute('aria-label', b.title);
+        delete b.dataset.nightLabel;
+      }
+      return b.classList.contains('library-night-only');
+    }
+    const added = night.has(item);
+    if (b.dataset.night === undefined) {
+      b.dataset.nightLabel = b.getAttribute('aria-label') || '';
+      if (text) b.dataset.nightText = text.textContent;
+    }
+    if (b.dataset.night !== String(added)) {
+      b.dataset.night = String(added);
+      b.querySelector('svg')?.replaceWith(uburoomIcons.icon(doc, added ? 'check' : 'plus'));
+      b.setAttribute('aria-pressed', String(added));
+      b.title = (added ? 'In the watch night: ' : 'Add to the watch night: ') + identity(item);
+      b.setAttribute('aria-label', b.title);
+      if (text) text.textContent = added ? 'In watch night' : 'Add to watch night';
+    }
+    b.hidden = false;
+    b.disabled = b.dataset.unavailable === 'true' || offline || night.locked(item);
+    return true;
+  }
+  function toggleNight(b, item) {
+    if (!planning()) return false;
+    try {
+      night.toggle(item);
+    } catch (error) {
+      uburoomPopover.show(b, { text: error.message, state: 'error' });
+    }
+    return true;
+  }
   function syncQueueButton(b, p = getPlayer?.()) {
     const next = b.dataset.queueItem === 'next';
+    if (syncNightButton(b)) return;
     if (!next && b.dataset.identity) {
       const label = b.dataset.queued === 'true' ? 'Add again' : uburoomControls.queueAddLabel(p);
       const name =
@@ -834,6 +886,7 @@ function mount(
     search.setAttribute('aria-disabled', String(offline));
     const durable = !!getPlayer()?.durable;
     for (const b of root.querySelectorAll('[data-queue]:not([data-queue-item])')) {
+      if (syncNightButton(b)) continue;
       b.hidden = !durable;
       b.disabled = b.dataset.unavailable === 'true' || busy || !canAddQueue();
     }
@@ -1059,10 +1112,12 @@ function mount(
     if (large && !playNext) b.dataset.fullLabel = 'Add to queue';
     b.dataset.identity = identity(item);
     if (large) b.append(node('span', null, playNext ? 'Play next' : 'Add to queue'));
+    if (!playNext && item.id !== 'demo') nightItems.set(b, item);
     syncQueueButton(b);
     b.addEventListener('click', async event => {
       event.stopPropagation();
       if (b.disabled || !addToQueue) return;
+      if (!playNext && toggleNight(b, item)) return;
       const keyboard = event.detail === 0;
       b.dataset.pending = 'true';
       b.disabled = true;
@@ -1129,8 +1184,10 @@ function mount(
     const b = button(parent, label, 'queue', 'library-queue-add quiet');
     b.dataset.queue = item.id;
     b.append(node('span', null, label));
+    if (item.id !== 'demo') nightItems.set(b, item);
+    syncNightButton(b);
     b.onclick = () => {
-      if (!b.disabled) void addBulkToQueue(item, b);
+      if (!b.disabled && !toggleNight(b, item)) void addBulkToQueue(item, b);
     };
     return b;
   }
@@ -1203,6 +1260,18 @@ function mount(
       const target = row ? node('div', card, undefined, 'library-row-actions') : picture;
       const b = button(target, 'Browse ' + item.title, 'right', 'library-browse');
       b.addEventListener('click', open);
+      // A whole show or season can be planned from its poster; the queue takes them from their page.
+      if (night && ['show', 'season'].includes(item.type)) {
+        const add = button(target, '', 'plus', 'library-queue-add library-night-only');
+        add.dataset.unavailable = String(item.available === false);
+        add.dataset.queue = item.id;
+        nightItems.set(add, item);
+        add.addEventListener('click', event => {
+          event.stopPropagation();
+          if (!add.disabled) toggleNight(add, item);
+        });
+        syncNightButton(add);
+      }
     }
     return card;
   }
@@ -2716,6 +2785,8 @@ function mount(
     },
     reveal: behavior => scroll.position(behavior),
     refreshSuggestions: syncSuggestions,
+    /** The watch night being planned started, ended or changed its titles. */
+    refreshNight: () => setBusy(busy),
     refreshQueuePosition,
     refreshUploadTargets,
     onUploadRemoved,
