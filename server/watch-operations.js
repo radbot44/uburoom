@@ -1035,7 +1035,18 @@ function watchOperations({
     'rooms.list': async ({ auth }) => result(200, { rooms: await listRooms(auth) }),
     async 'rooms.saved'({ auth, current, args }) {
       await watch.roomState.eligible(auth.actor, current);
-      return result(200, watch.roomState.list(auth.actor, { offset: Number(args.offset || 0) }));
+      const rooms = await watch.roomState.list(auth.actor, { offset: Number(args.offset || 0) });
+      if (!(await current())) return result(403, { error: 'Room access changed' });
+      return result(200, rooms);
+    },
+    async 'rooms.old'({ auth, current }) {
+      await watch.roomState.eligible(auth.actor, current);
+      const rooms = await watch.roomState.old(auth.actor);
+      if (!(await current())) return result(403, { error: 'Room access changed' });
+      return result(200, rooms);
+    },
+    async 'rooms.tidy'({ auth, current, args }) {
+      return result(200, await watch.roomState.tidy(auth.actor, args, current));
     },
     async 'rooms.create'({ auth, current, args }) {
       return result(201, { id: await watch.roomState.create(auth.actor, args, current) });

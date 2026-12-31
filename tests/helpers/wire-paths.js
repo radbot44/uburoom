@@ -15,6 +15,8 @@ const GLOBAL = {
   '/api/watch/library/filters': ['library.filters'],
   '/api/watch/rooms': ['rooms.list', 'rooms.create'],
   '/api/watch/rooms/saved': ['rooms.saved'],
+  '/api/watch/rooms/old': ['rooms.old'],
+  '/api/watch/rooms/tidy': [undefined, 'rooms.tidy'],
   '/api/watch/events': ['events.list', 'events.schedule'],
   '/api/watch/discord/targets': ['discord.targets'],
   '/api/watch/activity/resolve': ['activity.resolve', 'activity.resolve'],

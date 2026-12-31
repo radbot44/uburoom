@@ -1,4 +1,5 @@
 import { lobbyFeature } from '../../shared/lobby-feature.mjs';
+import { roomFeature } from '../../shared/room-text.mjs';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomPopover from '../watch-popover.js';
 import { backdrop } from './lobby-art.js';
@@ -50,7 +51,6 @@ export function mount(host, deps) {
       button.disabled = false;
     }
   }
-  const viewers = count => count + (count === 1 ? ' viewer' : ' viewers');
 
   /** Which watch night the lounge waits for, as the lists know it: its invite comes from there. */
   function listed(key) {
@@ -72,21 +72,17 @@ export function mount(host, deps) {
       invite: listed(night.key)?.invite || night.invite,
     };
   }
-  function roomView(room) {
+  function roomView(room, now) {
     const outside = store.lobby.outside;
-    const count = room.viewers || 0;
     return {
       mode: 'room',
       label: 'Open now',
-      title: room.name || room.hostName || 'Room',
-      detail:
-        (room.recovering ? 'Recovering · ' : '') +
-        (count ? (room.title ? 'Watching ' + room.title + ' · ' : '') + viewers(count) : 'Nobody’s here right now'),
+      ...roomFeature(room, now),
       // Why someone is out of the default room, unless they simply left it.
       note: outside?.note,
       art: room,
       room,
-      join: outside?.action || 'Join room',
+      join: outside?.action || 'Join',
     };
   }
   function nightView(night, now) {
@@ -139,7 +135,7 @@ export function mount(host, deps) {
     const view = store.lobby.lounge
       ? loungeView(now)
       : feature.room
-        ? roomView(feature.room)
+        ? roomView(feature.room, now)
         : feature.night
           ? nightView(feature.night, now)
           : emptyView();
@@ -184,7 +180,7 @@ export function mount(host, deps) {
     $('lobby-next').classList.toggle('lobby-next-soon', !!feature.room);
     $('lobby-next-title').textContent = next.title;
     nextButton.hidden = next.active && next.roomId === feature.room?.id;
-    setLabel(nextButton, next.active ? 'login' : 'chevron-right', next.active ? 'Join room' : 'See lineup');
+    setLabel(nextButton, next.active ? 'login' : 'chevron-right', next.active ? 'Join' : 'See lineup');
   }
 
   async function join() {
@@ -212,7 +208,6 @@ export function mount(host, deps) {
       uburoomPopover.show(inviteButton, { text: error.message, state: 'error' });
     }
   });
-  moreButton.addEventListener('click', () => void deps.chooseRoom());
   setLabel(inviteButton, 'copy', 'Copy invite');
   setLabel(lineupButton, 'list-details', 'See lineup');
   setLabel(openButton, 'door', 'Open room now');

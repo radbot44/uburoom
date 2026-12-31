@@ -41,10 +41,9 @@ const descriptions = {
 function presetPolicy(name) {
   return preset(PRESET_NAMES.includes(name) ? name : 'host-control');
 }
-// The chooser and Advanced preview the same policy. Only a deliberate edit
-// overrides the server's defaults. Keep Advanced edits off the account snapshot.
-function newRoomPolicy(defaults, draft = {}) {
-  return draft.permissionPreset ? preset(draft.permissionPreset) : policy(draft.permissions ?? defaults);
+// Only a deliberate edit overrides the server's defaults. Keep edits off the account snapshot.
+function newRoomPolicy(defaults) {
+  return policy(defaults);
 }
 function presetName(permissions) {
   return (
@@ -79,7 +78,7 @@ function mount({
   join,
   command,
   changed,
-  showChooser,
+  openSaved,
   fail,
   createDraft,
   draftChanged,
@@ -89,9 +88,7 @@ function mount({
   onClearHumanCheck,
 }) {
   const $ = id => document.getElementById(id),
-    dialog = $('room-settings-dialog'),
-    // The lobby travels with the stage into Document Picture-in-Picture.
-    lobbyReopen = $('lobby-reopen');
+    dialog = $('room-settings-dialog');
   const controls = uburoomControls;
   controls.keepFocusVisible($('room-settings-panels'));
   const visibilityHints = {
@@ -124,10 +121,7 @@ function mount({
     visibilityDraft,
     draftRoom,
     generation = 0,
-    busy = false,
-    offset = 0,
-    total = 0,
-    savedGeneration = 0;
+    busy = false;
   let activeTelemetryPersonId = null,
     activeTelemetryAnchor = null,
     activeTelemetryRoster = null,
@@ -1324,131 +1318,8 @@ function mount({
         (capacityDraft !== undefined &&
           Number(capacityDraft) !== Number(details.maxMembers || $('room-member-limit').max))),
   });
-  popups.register($('room-dialog'), { busy: () => busy });
-  async function loadSaved(nextOffset = offset) {
-    if (!getMe()?.durableRooms) {
-      $('room-reopen').hidden = true;
-      return;
-    }
-    const ticket = ++savedGeneration;
-    offset = nextOffset;
-    $('room-chooser-refresh').classList.add('spinning');
-    try {
-      const result = await request('rooms.saved', { args: { offset } });
-      if (ticket !== savedGeneration || !$('room-dialog').open || busy) return;
-      total = result.total;
-      const savedContainer = $('saved-rooms');
-      controls.reconcileList(savedContainer, result.rooms, {
-        key: room => String(room.id),
-        create(entry) {
-          const row = node('div', null, undefined, 'saved-room');
-          const copy = node('div', row);
-          const nameEl = node('strong', copy, '');
-          const statusEl = node('p', copy, '', 'hint');
-          const lastActiveEl = node('p', copy, '', 'hint');
-          const actions = node('div', row, undefined, 'room-actions');
-          const primaryBtn = button(actions, 'Reopen', async () => {
-            const room = entry.item;
-            const currentRoom = room.active && getState()?.id === room.id;
-            if (currentRoom) {
-              $('room-dialog').close('cancel');
-              return;
-            }
-            if (busy) return;
-            busy = true;
-            savedGeneration++;
-            const original = [...actions.querySelectorAll('button')];
-            original.forEach(control => (control.disabled = true));
-            $('room-saved-status').textContent = room.active ? 'Joining room…' : 'Opening room…';
-            $('room-dialog').setAttribute('aria-busy', 'true');
-            try {
-              const opened = room.active
-                ? room
-                : await request('room.reopen', { roomId: room.id }, { timeoutMs: 35000 });
-              await join(opened.id);
-              $('room-dialog').close('reopened');
-            } catch (error) {
-              $('room-dialog-error').textContent = error.message;
-            } finally {
-              busy = false;
-              $('room-chooser-refresh').classList.remove('spinning');
-              $('room-dialog').removeAttribute('aria-busy');
-              $('room-saved-status').textContent = '';
-              original.forEach(control => (control.disabled = false));
-            }
-          });
-          button(actions, 'Settings', () => {
-            openedFromSaved = true;
-            $('room-dialog').close('settings');
-            void open(entry.item.id);
-          });
-          return {
-            el: row,
-            refs: { nameEl, statusEl, retentionEl: null, lastActiveEl, primaryBtn, primaryLabel: 'Reopen' },
-          };
-        },
-        patch(entry) {
-          const { el: row, item: room, refs } = entry;
-          const roomId = String(room.id);
-          const currentRoom = room.active && getState()?.id === room.id;
-          if (row.dataset.roomId !== roomId) row.dataset.roomId = roomId;
-          if (refs.nameEl.textContent !== room.name) refs.nameEl.textContent = room.name;
-          const statusText =
-            (room.recovering ? 'Recovering' : room.active ? 'Open' : 'Closed') +
-            ' · ' +
-            (room.title ? room.title + ' · Paused at ' + format(room.position) : 'No video selected');
-          if (refs.statusEl.textContent !== statusText) refs.statusEl.textContent = statusText;
-          if (room.retentionReason) {
-            if (!refs.retentionEl) {
-              refs.retentionEl = node('small', null, '', 'hint');
-              refs.statusEl.after(refs.retentionEl);
-            }
-            if (refs.retentionEl.textContent !== room.retentionReason) {
-              refs.retentionEl.textContent = room.retentionReason;
-            }
-          } else if (refs.retentionEl) {
-            refs.retentionEl.remove();
-            refs.retentionEl = null;
-          }
-          const lastText =
-            'Last active ' +
-            new Date(room.lastAccessedAt).toLocaleString() +
-            ' · ' +
-            room.members +
-            ' / ' +
-            room.maxMembers +
-            ' people';
-          if (refs.lastActiveEl.textContent !== lastText) refs.lastActiveEl.textContent = lastText;
-          const nextLabel = currentRoom ? 'Cancel' : room.active ? 'Join' : 'Reopen';
-          if (refs.primaryLabel !== nextLabel) {
-            controls.content(refs.primaryBtn, {
-              label: nextLabel,
-              icon: nextLabel === 'Join' ? 'login' : nextLabel === 'Reopen' ? 'reopen' : undefined,
-            });
-            refs.primaryLabel = nextLabel;
-          }
-        },
-      });
-      $('room-saved-status').textContent =
-        total > 50
-          ? offset + 1 + '–' + Math.min(offset + 50, total) + ' of ' + total
-          : total
-            ? ''
-            : 'No saved rooms yet.';
-      $('room-saved-pagination').hidden = $('room-saved-previous').hidden = $('room-saved-next').hidden = total <= 50;
-      $('room-saved-previous').disabled = offset === 0;
-      $('room-saved-next').disabled = offset + 50 >= total;
-    } catch (error) {
-      if (ticket === savedGeneration) $('room-saved-status').textContent = error.message;
-    } finally {
-      if (ticket === savedGeneration) $('room-chooser-refresh').classList.remove('spinning');
-    }
-  }
-  function format(position) {
-    const seconds = Math.floor(position || 0);
-    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-  }
-  async function open(id, targetSection = 'general') {
+  async function open(id, targetSection = 'general', { fromSaved = false } = {}) {
+    if (!dialog.open) openedFromSaved = fromSaved;
     const switchingRoom = !dialog.open || details?.id !== id;
     if (switchingRoom) {
       $('room-settings-name').textContent = $('room-role').textContent = '';
@@ -1509,7 +1380,7 @@ function mount({
       hasLiveRoom: false,
       hasBookmark: false,
       revision: 0,
-      permissions: newRoomPolicy(getMe().roomPermissionDefaults, options),
+      permissions: newRoomPolicy(getMe().roomPermissionDefaults),
       autoplay: { enabled: true },
       queueSummary: { queueRevision: 0 },
       capabilities: Object.fromEntries(
@@ -1519,7 +1390,7 @@ function mount({
         ]),
       ),
     };
-    draftRecord = { ...base, name: options.name?.trim() || 'Room', visibility: options.visibility };
+    draftRecord = { ...base, ...options };
     details = draftRecord;
     capacityDraft = undefined;
     visibilityDraft = undefined;
@@ -1916,7 +1787,7 @@ function mount({
     if ($('room-settings-refresh')) $('room-settings-refresh').hidden = !!value.draft;
     const launch = $('room-settings-primary');
     launch.hidden = !(value.draft || !value.active || (openedFromSaved && getState()?.id !== value.id));
-    if (!busy) launch.textContent = value.draft ? 'Create room' : 'Reopen room';
+    if (!busy) launch.textContent = value.draft ? 'Start room' : 'Open room';
     controls.busy(launch, busy);
     ensurePermissionTable();
     permissionControls.get('allHosts')?.update({
@@ -2225,8 +2096,8 @@ function mount({
     if (
       !enabled &&
       !(await confirm(
-        'When everyone leaves and there is no unfinished video or upcoming queue, this room and its hosts, permissions and history will be deleted. Allow this?',
-        { title: 'Allow automatic deletion?', confirmLabel: 'Allow deletion', destructive: true },
+        'It goes when everyone leaves, or after 7 days if a video is unfinished. Its queue, hosts and history go with it.',
+        { title: 'Stop keeping this room?', confirmLabel: 'Stop keeping it', destructive: true },
       ))
     ) {
       $('room-keep-empty').checked = true;
@@ -2256,18 +2127,12 @@ function mount({
   $('room-people-open').addEventListener('click', () => {
     if (getState()?.durable) void open(getState().id, 'people');
   });
-  for (const [id, icon] of [
-    ['lobby-create', 'plus'],
-    ['lobby-reopen', 'reopen'],
-    ['room-chooser-new', 'plus'],
-    ['room-create-back', 'reopen'],
-  ])
+  for (const [id, icon] of [['lobby-create', 'plus']])
     if (!$(id).querySelector('svg')) $(id).prepend(uburoomIcons.icon(document, icon));
   for (const [id, icon, label] of [
     ['room-settings-open', 'settings', 'Room settings'],
     ['room-settings-refresh', 'refresh', 'Refresh settings'],
     ['room-settings-dismiss', 'close', 'Close settings'],
-    ['room-chooser-refresh', 'refresh', 'Refresh rooms'],
   ])
     controls.content($(id), { icon, label, iconOnly: true });
   for (const control of document.querySelectorAll('.room-header-actions button'))
@@ -2284,7 +2149,7 @@ function mount({
     details = undefined;
     if (openedFromSaved) {
       openedFromSaved = false;
-      void showChooser('saved');
+      void openSaved();
     }
   });
   $('room-settings-refresh').addEventListener('click', () => {
@@ -2406,11 +2271,7 @@ function mount({
       }
     }
   });
-  for (const id of ['reopen', 'lobby-reopen']) $(id).addEventListener('click', () => void showChooser('saved'));
-  $('room-saved-previous').addEventListener('click', () => void loadSaved(Math.max(0, offset - 50)));
-  $('room-saved-next').addEventListener('click', () => void loadSaved(offset + 50));
   return {
-    loadSaved,
     open,
     openDraft,
     draftOptions,
@@ -2419,23 +2280,14 @@ function mount({
     clearDraft() {
       draftRecord = undefined;
     },
-    updateDraftPreset(name) {
-      if (draftRecord) {
-        draftRecord.permissions = presetPolicy(name);
-        draftRecord.permissionsEdited = false;
-      }
-    },
     playbackContext() {
       return dialog.open && details ? { ...details, durable: true } : getState();
     },
     savePlayback,
     render() {
-      const reopenable = getMe()?.durableRooms && !getMe()?.guestRoomId && getMe()?.canCreateRooms !== false;
-      $('reopen').hidden = !!getState() || !reopenable;
-      lobbyReopen.hidden = !reopenable;
       renderLivePeople();
       $('room-create-details').hidden =
-        $('room-create-policy').hidden =
+        $('room-keep-row').hidden =
         $('room-create-settings').hidden =
           !getMe()?.durableRooms;
       $('room-people-open').disabled = !getState()?.durable;

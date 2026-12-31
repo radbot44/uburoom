@@ -295,7 +295,7 @@ test('locked storage rejects room mutations without acknowledging partial state,
   assert.equal(f.store.get(room.id).name, 'Durable acknowledgement');
 });
 
-test('New room previews configured permissions and keeps explicit choices separate from the defaults', async t => {
+test('A new room’s draft previews configured permissions without touching the defaults', async t => {
   const { roomPermissions } = Policy.configuration({
     host_permissions: ['playPause', 'seek', 'suggestMedia'],
     viewer_permissions: ['playPause', 'suggestMedia'],
@@ -307,16 +307,8 @@ test('New room previews configured permissions and keeps explicit choices separa
   assert.equal(advanced.host.editQueue, false);
   advanced.viewer.seek = true;
   assert.equal(roomPermissions.viewer.seek, false);
-  for (const draft of [
-    undefined,
-    { permissionPreset: 'host-control' },
-    { permissionPreset: 'queue' },
-    { permissions: advanced },
-  ]) {
-    const preview = newRoomPolicy(roomPermissions, draft);
-    const saved = await f.store.create(f.creator, draft);
-    assert.deepEqual(preview, saved.permissions);
-  }
+  assert.deepEqual((await f.store.create(f.creator)).permissions, newRoomPolicy(roomPermissions));
+  assert.deepEqual((await f.store.create(f.creator, { permissions: advanced })).permissions, advanced);
   assert.deepEqual(newRoomPolicy(roomPermissions), roomPermissions);
 });
 
@@ -398,11 +390,16 @@ test('prospective room settings save atomically and closed autoplay changes enfo
   }
 });
 
-test('room slug generation distinguishes default ubumfa names, deduplicates collisions, falls back on emojis, and reverts on rename clear', async t => {
+test('an unnamed room is its creator’s, numbered when taken, and clearing a name returns to that; slugs follow names', async t => {
   const f = fixture(t);
-  const defRoom = await f.store.create(f.creator, { isCustom: false });
-  assert.match(defRoom.name, /^Room [A-Z][a-z]{5}$/);
-  assert.equal(defRoom.slug, defRoom.ubumfaWord);
+  const defRoom = await f.store.create(f.creator, { name: 'Ignored suggestion', isCustom: false });
+  assert.equal(defRoom.name, 'Creator’s room');
+  assert.equal(defRoom.slug, 'creators-room');
+  assert.equal(f.store.suggestedName(f.creator), 'Creator’s room 2');
+  const second = await f.store.create(f.creator);
+  assert.equal(second.name, 'Creator’s room 2');
+  const own = await f.store.edit(second.id, f.creator, second.revision, { action: 'rename', name: '' });
+  assert.equal(own.name, 'Creator’s room 2', 'a room does not count its own name as taken');
   assert.equal(f.store.getBySlug(defRoom.slug).id, defRoom.id);
   assert.equal(f.store.getBySlug(defRoom.id).id, defRoom.id);
 
@@ -423,6 +420,6 @@ test('room slug generation distinguishes default ubumfa names, deduplicates coll
   assert.equal(renamed.slug, 'movie-night');
 
   let reverted = await f.store.edit(renamed.id, f.creator, renamed.revision, { action: 'rename', name: '' });
-  assert.equal(reverted.name, 'Room ' + custom1.ubumfaWord[0].toUpperCase() + custom1.ubumfaWord.slice(1));
-  assert.equal(reverted.slug, custom1.ubumfaWord);
+  assert.equal(reverted.name, 'Creator’s room 3');
+  assert.equal(reverted.slug, 'creators-room-3');
 });

@@ -219,16 +219,16 @@
                     </button>
                     <div id="lobby-actions" class="lobby-actions">
                       <button id="lobby-more-rooms" class="quiet lobby-glass" type="button" hidden></button
-                      ><button id="lobby-reopen" class="quiet lobby-glass" type="button" hidden>
+                      ><button id="lobby-saved" class="quiet lobby-glass" type="button" hidden>
                         <svg
                           viewBox="0 0 24 24"
                           fill="currentColor"
                           fill-rule="evenodd"
                           aria-hidden="true"
-                          data-ubu-icon="history"
+                          data-ubu-icon="queue-cards"
                         >
-                          <use href="#icon-history"></use></svg
-                        ><span>Reopen room</span></button
+                          <use href="#icon-queue-cards"></use></svg
+                        ><span>Saved queues</span></button
                       ><button id="lobby-create" class="primary lobby-glass" type="button">
                         <svg
                           viewBox="0 0 24 24"
@@ -238,7 +238,7 @@
                           data-ubu-icon="plus"
                         >
                           <use href="#icon-plus"></use></svg
-                        ><span>New room</span>
+                        ><span>Separate room</span>
                       </button>
                     </div>
                     <button id="lobby-invite" class="quiet lobby-glass" type="button" hidden></button>
@@ -1642,16 +1642,16 @@
                   <use href="#icon-plus"></use></svg
                 ><span>Schedule</span></button
               ><button id="choose-room" class="quiet" type="button" hidden></button
-              ><button id="reopen" class="quiet" type="button" hidden>
+              ><button id="saved" class="quiet" type="button" hidden>
                 <svg
                   viewBox="0 0 24 24"
                   fill="currentColor"
                   fill-rule="evenodd"
                   aria-hidden="true"
-                  data-ubu-icon="history"
+                  data-ubu-icon="queue-cards"
                 >
-                  <use href="#icon-history"></use></svg
-                ><span class="watch-control-label">Reopen room</span></button
+                  <use href="#icon-queue-cards"></use></svg
+                ><span class="watch-control-label">Saved queues</span></button
               ><button id="create" class="quiet" type="button">
                 <svg
                   viewBox="0 0 24 24"
@@ -1661,7 +1661,7 @@
                   data-ubu-icon="plus"
                 >
                   <use href="#icon-plus"></use></svg
-                ><span class="watch-control-label">New room</span>
+                ><span class="watch-control-label">Separate room</span>
               </button>
             </div>
           </section>
@@ -1672,16 +1672,28 @@
           >
             <header class="watch-panel-header" aria-label="Room controls">
               <h2 class="watch-panel-heading">
-                <span id="room-symbol" class="watch-panel-symbol" aria-hidden="true"
-                  ><svg
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                    fill-rule="evenodd"
-                    aria-hidden="true"
-                    data-ubu-icon="armchair-2"
-                  >
-                    <use href="#icon-armchair-2"></use></svg></span
-                ><span id="options-title" class="options-title watch-panel-title">Room</span>
+                <button id="rooms-open" class="rooms-open" type="button" disabled>
+                  <span id="room-symbol" class="watch-panel-symbol" aria-hidden="true"
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="armchair-2"
+                    >
+                      <use href="#icon-armchair-2"></use></svg></span
+                  ><span id="options-title" class="options-title watch-panel-title">Room</span
+                  ><span class="rooms-open-chevron" aria-hidden="true"
+                    ><svg
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      fill-rule="evenodd"
+                      aria-hidden="true"
+                      data-ubu-icon="chevron-down"
+                    >
+                      <use href="#icon-chevron-down"></use></svg
+                  ></span>
+                </button>
               </h2>
               <button
                 id="room-people-open"
@@ -1914,9 +1926,7 @@
                     <use href="#icon-playlist-add"></use>
                   </svg>
                   <h3 class="queue-empty-title">The queue lives in a room</h3>
-                  <p class="queue-empty-text">
-                    Join or create a room, then add movies and episodes here. They play in order for everyone.
-                  </p>
+                  <p class="queue-empty-text">Join or start a room to see what’s next.</p>
                   <button
                     id="queue-empty-browse"
                     type="button"
@@ -2193,7 +2203,7 @@
       </dialog>
       <dialog id="room-dialog" class="room-dialog watch-dialog" aria-labelledby="room-dialog-title">
         <header>
-          <h2 id="room-dialog-title">Rooms</h2>
+          <h2 id="room-dialog-title">Start a separate room</h2>
           <button id="room-dialog-close" class="icon-button" type="button" aria-label="Close" title="Close" autofocus>
             <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="x">
               <use href="#icon-x"></use>
@@ -2201,104 +2211,139 @@
           </button>
         </header>
         <p id="room-dialog-hint" class="hint"></p>
-        <nav id="room-chooser-nav" class="room-chooser-nav dialog-actions" aria-label="Room lists">
-          <button id="room-show-active" class="quiet" type="button">Active rooms</button
-          ><button id="room-show-saved" class="quiet" type="button">Your rooms</button
-          ><button id="room-chooser-new" class="primary" type="button">New room</button
-          ><button id="room-create-back" class="quiet" type="button" hidden>Reopen room</button
-          ><button
-            id="room-chooser-refresh"
-            class="room-chooser-refresh icon-button"
-            type="button"
-            aria-label="Refresh rooms"
-            title="Refresh rooms"
-          >
-            <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="refresh">
-              <use href="#icon-refresh"></use>
-            </svg>
-          </button>
-        </nav>
         <section id="room-create-form" hidden>
           <div id="room-create-details">
-            <label for="room-name">Room name</label
-            ><input id="room-name" maxlength="100" placeholder="Room name" autocomplete="off" />
+            <label for="room-name">Name</label><input id="room-name" maxlength="100" autocomplete="off" />
           </div>
-          <label for="room-create-visibility">Visibility</label
+          <label for="room-create-visibility">Who can find it</label
           ><select id="room-create-visibility" hidden>
-            <option value="public">Public</option>
-            <option value="private">Private · Invite only</option>
+            <option value="public">Everyone here</option>
+            <option value="private">Invite only</option>
           </select>
           <div
             id="room-create-visibility-group"
             class="button-group"
             role="group"
-            aria-label="Visibility"
+            aria-label="Who can find it"
             aria-describedby="room-create-visibility-hint"
           >
-            <button type="button" class="group-button" data-value="public" aria-pressed="true">Public</button
-            ><button type="button" class="group-button" data-value="private" aria-pressed="false">
-              Private · Invite only
-            </button>
+            <button type="button" class="group-button" data-value="public" aria-pressed="true">Everyone here</button
+            ><button type="button" class="group-button" data-value="private" aria-pressed="false">Invite only</button>
           </div>
           <p class="hint room-create-hint room-hint-stack">
             <span id="room-create-visibility-hint"></span>
           </p>
-          <div id="room-create-policy">
-            <label for="room-create-preset">Viewer controls</label
-            ><select id="room-create-preset" hidden>
-              <option value="host-control">Watch only</option>
-              <option value="play-pause">Play &amp; pause</option>
-              <option value="queue">Playback &amp; queue</option>
-              <option value="custom" hidden>Custom</option>
-            </select>
-            <div
-              id="room-create-preset-group"
-              class="button-group"
-              role="group"
-              aria-label="Viewer controls"
-              aria-describedby="room-create-preset-hint"
-            >
-              <button type="button" class="group-button" data-value="host-control">Watch only</button>
-              <button type="button" class="group-button" data-value="play-pause">Play &amp; pause</button>
-              <button type="button" class="group-button" data-value="queue">Playback &amp; queue</button>
+          <div class="settings-panel" id="room-keep-row">
+            <div class="settings-row">
+              <div>
+                <label for="room-keep">Keep this room</label>
+                <p id="room-keep-create-hint" class="hint">
+                  Otherwise it goes when everyone leaves, or after 7 days if a video is unfinished.
+                </p>
+              </div>
+              <input
+                id="room-keep"
+                type="checkbox"
+                role="switch"
+                class="watch-switch"
+                aria-describedby="room-keep-create-hint"
+              />
             </div>
-            <p class="hint room-create-hint room-hint-stack">
-              <span id="room-create-preset-hint"></span>
-            </p>
           </div>
         </section>
-        <section id="room-join"><div id="room-choices" aria-label="Active rooms"></div></section>
-        <section id="room-reopen" hidden tabindex="-1">
-          <p id="room-saved-status" class="hint" role="status"></p>
-          <div id="saved-rooms" class="saved-rooms"></div>
-          <div id="room-saved-pagination" class="dialog-actions" hidden>
-            <button id="room-saved-previous" class="quiet" type="button" disabled>Previous</button
-            ><button id="room-saved-next" class="quiet" type="button" disabled>Next</button>
-          </div>
+        <section id="room-join">
+          <h3 id="room-join-title">Or join one that’s open</h3>
+          <div id="room-choices" aria-label="Open rooms"></div>
         </section>
         <p id="room-dialog-error" role="alert"></p>
         <form method="dialog" id="room-dialog-footer" class="room-dialog-footer dialog-footer" hidden>
-          <button id="room-create-cancel" class="quiet" type="button" value="cancel">Cancel</button>
-          <div id="room-create-actions" class="room-create-actions">
-            <button
-              id="room-create-settings"
-              class="room-create-settings quiet"
-              type="button"
-              aria-label="More options"
-              title="Configure this room before creating it"
+          <button
+            id="room-create-settings"
+            class="room-create-settings quiet"
+            type="button"
+            aria-label="More options"
+            title="Configure this room before it starts"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              fill-rule="evenodd"
+              aria-hidden="true"
+              data-ubu-icon="settings"
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                fill-rule="evenodd"
-                aria-hidden="true"
-                data-ubu-icon="settings"
-              >
-                <use href="#icon-settings"></use></svg
-              ><span>More options</span></button
-            ><button id="room-create" class="primary" type="button">Create room</button>
+              <use href="#icon-settings"></use></svg
+            ><span>More options</span>
+          </button>
+          <div id="room-create-actions" class="room-create-actions">
+            <button id="room-create-cancel" class="quiet" type="button" value="cancel">Cancel</button
+            ><button id="room-create" class="primary" type="button">Start room</button>
           </div>
         </form>
+      </dialog>
+      <dialog id="saved-queues-dialog" class="saved-queues-dialog watch-dialog" aria-labelledby="saved-queues-title">
+        <header>
+          <h2 id="saved-queues-title">Saved queues</h2>
+          <button id="saved-queues-close" class="icon-button" type="button" aria-label="Close" title="Close" autofocus>
+            <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="x">
+              <use href="#icon-x"></use>
+            </svg>
+          </button>
+        </header>
+        <div id="saved-old" class="saved-old" hidden>
+          <p id="saved-old-text"></p>
+          <button id="saved-old-open" class="quiet" type="button">Tidy up</button>
+        </div>
+        <section id="saved-unfinished" class="saved-group" hidden>
+          <h3>Unfinished</h3>
+          <p class="hint">From rooms you didn’t keep.</p>
+          <div class="saved-rooms"></div>
+        </section>
+        <section id="saved-nights" class="saved-group" hidden>
+          <h3>For watch nights</h3>
+          <p class="hint">These stay until the night is over.</p>
+          <div class="saved-rooms"></div>
+        </section>
+        <section id="saved-kept" class="saved-group" hidden>
+          <h3>Kept</h3>
+          <p id="saved-kept-hint" class="hint">These stay until you delete them.</p>
+          <div class="saved-rooms"></div>
+        </section>
+        <p id="saved-queues-status" class="hint" role="status"></p>
+        <p id="saved-queues-error" class="dialog-error" role="alert"></p>
+        <div id="saved-queues-pages" class="dialog-actions" hidden>
+          <button id="saved-queues-previous" class="quiet" type="button">Previous</button
+          ><button id="saved-queues-next" class="quiet" type="button">Next</button>
+        </div>
+      </dialog>
+      <dialog
+        id="tidy-rooms-dialog"
+        class="saved-queues-dialog watch-dialog"
+        aria-labelledby="tidy-rooms-title"
+        aria-describedby="tidy-rooms-hint"
+        data-destructive="true"
+      >
+        <header>
+          <h2 id="tidy-rooms-title">Tidy up old rooms</h2>
+          <button id="tidy-rooms-close" class="icon-button" type="button" aria-label="Close" title="Close" autofocus>
+            <svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true" data-ubu-icon="x">
+              <use href="#icon-x"></use>
+            </svg>
+          </button>
+        </header>
+        <p id="tidy-rooms-hint" class="hint">
+          Choose the rooms to keep. The rest are deleted with their queues and history.
+        </p>
+        <p id="tidy-rooms-status" class="hint" role="status"></p>
+        <div id="tidy-rooms-list" class="tidy-rooms-list" role="group" aria-label="Rooms to keep"></div>
+        <p class="hint">Rooms with a watch night coming up are always kept.</p>
+        <p id="tidy-rooms-error" class="dialog-error" role="alert"></p>
+        <div class="dialog-footer tidy-rooms-footer">
+          <button id="tidy-rooms-later" class="quiet" type="button">Not now</button>
+          <div class="room-create-actions">
+            <button id="tidy-rooms-keep" class="quiet" type="button">Keep all</button
+            ><button id="tidy-rooms-apply" class="danger-button" type="button"></button>
+          </div>
+        </div>
       </dialog>
       <dialog id="room-share-dialog" class="watch-dialog dialog-small" aria-labelledby="room-share-title">
         <header>
@@ -2825,9 +2870,9 @@
               <div class="settings-panel">
                 <div class="settings-row">
                   <div>
-                    <label for="room-keep-empty">Keep room when empty</label>
+                    <label for="room-keep-empty">Keep this room</label>
                     <p id="room-keep-hint" class="hint">
-                      Keeps hosts, permissions, and history after everyone leaves. Inactive rooms can still expire.
+                      Otherwise it goes when everyone leaves, or after 7 days if a video is unfinished.
                     </p>
                   </div>
                   <input
@@ -2999,7 +3044,7 @@
           </div>
         </div>
         <footer id="room-settings-footer" class="room-settings-footer dialog-footer">
-          <button id="room-settings-primary" class="primary" type="button" hidden>Reopen room</button>
+          <button id="room-settings-primary" class="primary" type="button" hidden>Open room</button>
         </footer>
       </dialog>
       <dialog id="room-confirm-dialog" class="watch-dialog dialog-small" aria-labelledby="room-confirm-title">

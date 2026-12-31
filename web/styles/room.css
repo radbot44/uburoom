@@ -64,7 +64,6 @@
       max-width: 100%;
     }
   }
-  :is(#room-chooser-new, #room-create-back) > svg,
   .room-actions button:not(.icon-button) > svg,
   #room-settings-delete > svg {
     width: 19px;

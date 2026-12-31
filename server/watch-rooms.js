@@ -1,15 +1,19 @@
 // @ts-check
 'use strict';
 const { repositories } = require('./repositories');
-const { RoomStore, deduplicateSlug, newInviteCode } = require('./room-store');
+const { DEFAULT_ROOM_NAME, RoomStore, deduplicateSlug, newInviteCode } = require('./room-store');
+const ubumfa = require('../shared/ubumfa.mjs');
 const { RoomQueue } = require('./room-queue');
 const { RoomSuggestions } = require('./room-suggestions');
-const { RoomMystery } = require('./room-mystery');
+const { RoomMystery, MYSTERY_TITLE } = require('./room-mystery');
 const Policy = require('./room-policy');
 const { canWatch } = require('./core');
 const { aggregateParticipantSyncQuality: syncQualityParticipants, applyTimelineCommand } = require('../shared/sync');
 const failure = (message, status = 409) => Object.assign(new Error(message), { status });
 const DEFAULT_ROOM_RETRY_MS = 30000;
+// How long a room nobody kept waits for someone to finish its video.
+const UNFINISHED_MS = 7 * 86400000;
+const unfinished = item => !!item && item.position < item.duration * 0.9;
 
 // Durable lifecycle decisions. Watch retains the player, viewers and live clock.
 class WatchRooms {
@@ -72,16 +76,26 @@ class WatchRooms {
       for (const id of recovery.viewers) this.people.reserve(this.store.account(id), recovery.until);
     }
   }
+  /**
+   * Why an empty room stays, or null when it goes. Rooms are temporary unless someone keeps them: a watch
+   * night protects one until it ends, and an unfinished video for a week. A queue alone does not.
+   * @returns {'kept'|'night'|'untidied'|'unfinished'|null}
+   */
   reason(record) {
-    if (this.isDefault(record.id) || record.keepEmpty) return 'Kept when empty';
-    if (this.watch.events.upcoming(record.id)) return 'Event scheduled';
-    if (record.bookmark && record.bookmark.position < record.bookmark.duration * 0.9) return 'Video in progress';
-    // A staged lineup counts even when its only entry is a first video waiting at the start.
-    const current = this.queue.current(record.id);
-    if (current && current.position < current.duration * 0.9) return 'Queue pending';
-    if (this.queue.pending(record.id).length) return 'Queue pending';
-    if (this.suggestions.repo.count(record.id)) return 'Suggestions pending';
+    if (this.isDefault(record.id) || record.keepEmpty) return 'kept';
+    if (this.watch.events.upcoming(record.id)) return 'night';
+    if (record.untidied) return 'untidied';
+    if (this.unfinished(record) && this.expiresAt(record) > this.watch.clock.now()) return 'unfinished';
     return null;
+  }
+  /** The video someone could pick up again, playing or saved. */
+  unfinished(record) {
+    if (record.bookmark) return unfinished(record.bookmark) ? record.bookmark : undefined;
+    const current = this.queue.current(record.id);
+    return unfinished(current) ? current : undefined;
+  }
+  expiresAt(record) {
+    return record.lastAccessedAt + UNFINISHED_MS;
   }
   checkCapacity(room, userId) {
     const now = this.watch.clock.now(),
@@ -218,6 +232,8 @@ class WatchRooms {
               await this.deleteEmpty(id);
             }
           }
+        for (const { id } of repositories(this.store.db).rooms.listTemporaryRooms(tickNow - UNFINISHED_MS))
+          if (!this.closing.has(id)) await this.deleteEmpty(id);
         if (!this.limits.inactiveDays) continue;
         const cutoff = tickNow - this.limits.inactiveDays * 86400000;
         let count = /** @type {{n:number}} */ (repositories(this.store.db).rooms.count()).n;
@@ -229,13 +245,11 @@ class WatchRooms {
             this.closing.has(id) ||
             this.recoveries.has(id) ||
             this.watch.events.upcoming(id) ||
-            this.isDefault(id)
+            this.isDefault(id) ||
+            this.store.get(id).untidied
           )
             continue;
-          await this.watch.events?.cancelForRoom?.(id);
-          await this.watch.publications?.removeForDeletedRoom?.(id);
-          this.watch.onRoomClosed?.(id);
-          await this.store.destroy(id);
+          await this.destroy(id);
           count--;
         }
       }
@@ -252,12 +266,14 @@ class WatchRooms {
       if (error.status === 404) return;
       throw error;
     }
-    if (!this.reason(record)) {
-      await this.watch.events?.cancelForRoom?.(id);
-      await this.watch.publications?.removeForDeletedRoom?.(id);
-      this.watch.onRoomClosed?.(id);
-      await this.store.destroy(id);
-    }
+    if (!this.reason(record)) await this.destroy(id);
+  }
+  /** Deletes a closed room with everything published for it. */
+  async destroy(id) {
+    await this.watch.events?.cancelForRoom?.(id);
+    await this.watch.publications?.removeForDeletedRoom?.(id);
+    this.watch.onRoomClosed?.(id);
+    await this.store.destroy(id);
   }
   async eligible(actor, current = async () => true) {
     const hub = this.watch.hub;
@@ -473,30 +489,165 @@ class WatchRooms {
     this.store.restore(id, actor.userId);
     return opened;
   }
-  list(actor, page) {
-    if (actor.guestRoomId) return { rooms: [], total: 0 };
-    const result = this.store.list(actor.userId, page);
+  isOpen(id) {
+    const room = this.watch.rooms.get(id);
+    return this.recoveries.has(id) || (!!room && !room.frozen);
+  }
+  /**
+   * The saved queues someone can go back to: unfinished videos first, then rooms waiting for a watch night,
+   * then rooms that stay. The default room and open temporary rooms are in the list of rooms instead.
+   */
+  async list(actor, { offset = 0, limit = 50 } = {}) {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw failure('Invalid room page', 400);
+    if (actor.guestRoomId) return { rooms: [], total: 0, unfinished: 0, kept: 0, old: 0, live: [] };
+    const groups = { unfinished: [], night: [], kept: [] };
+    // Not saved for later, but still theirs to schedule in: the default room and open rooms nobody kept.
+    const live = [];
+    let old = 0;
+    for (const record of this.store.assigned(actor.userId)) {
+      if (this.isDefault(record.id)) {
+        live.push({ id: record.id, name: record.name });
+        continue;
+      }
+      if (this.tidies(record, actor) && !this.protectedRoom(record.id)) old++;
+      const reason = this.reason(record),
+        open = this.isOpen(record.id);
+      if (open && !['kept', 'night'].includes(reason)) {
+        live.push({ id: record.id, name: record.name });
+        continue;
+      }
+      const group =
+        reason === 'night'
+          ? 'night'
+          : reason === 'kept' || (record.untidied && !this.unfinished(record))
+            ? 'kept'
+            : 'unfinished';
+      groups[group].push({ record, group, open });
+    }
+    const all = [...groups.unfinished, ...groups.night, ...groups.kept];
     return {
-      ...result,
-      rooms: result.rooms.map(record => ({
-        id: record.id,
-        name: record.name,
-        slug: record.slug,
-        visibility: record.visibility,
-        active:
-          this.recoveries.has(record.id) ||
-          (!!this.watch.rooms.get(record.id) && !this.watch.rooms.get(record.id).frozen),
-        title: record.bookmark?.title,
-        position: record.bookmark?.position || 0,
-        updatedAt: record.updatedAt,
-        createdAt: record.createdAt,
-        lastAccessedAt: record.lastAccessedAt,
-        retentionReason: this.reason(record),
-        recovering: this.recoveries.has(record.id),
-        members: new Set([...(this.watch.rooms.get(record.id)?.viewers.values() || [])].map(v => v.userId)).size,
-        maxMembers: Math.min(record.maxMembers || this.limits.maxMembers, this.limits.maxMembers),
-      })),
+      rooms: await Promise.all(all.slice(offset, offset + limit).map(entry => this.savedRow(entry, actor))),
+      total: all.length,
+      unfinished: groups.unfinished.length,
+      kept: groups.kept.length,
+      old,
+      live,
+      suggestedName: this.store.suggestedName(actor.userId),
+      ...(this.limits.inactiveDays ? { inactiveDays: this.limits.inactiveDays } : {}),
     };
+  }
+  /** One saved room: what to resume, or what plays next. A hidden lineup is only counted. */
+  async savedRow({ record, group, open }, actor) {
+    const { id } = record,
+      admin = this.watch.hub.isAdmin(actor),
+      resume = this.unfinished(record),
+      pending = this.queue.pending(id),
+      shown = resume || pending[0],
+      concealed = !!shown && this.mystery.hides(record, actor, this.mystery.night(id));
+    // A title that has already started stays named under Mystery.
+    const hidden = concealed && !(resume && this.queue.current(id)?.revealedAt);
+    if (shown && !hidden) await this.watch.cards.year(id, shown);
+    const night = group === 'night' ? this.watch.events.forRoom(id)[0] : undefined;
+    return {
+      id,
+      name: record.name,
+      slug: record.slug,
+      visibility: record.visibility,
+      group,
+      active: open,
+      ...(record.creatorId === this.store.account(actor.userId)
+        ? {}
+        : { creatorName: this.registry.canonical(record.creatorId)?.name || 'Room member' }),
+      ...(shown ? { title: hidden ? MYSTERY_TITLE : this.watch.cards.title(shown) } : {}),
+      ...(shown && !hidden && shown.mediaId !== 'demo'
+        ? { art: { item: shown.mediaId, type: shown.type, server: shown.serverId } }
+        : {}),
+      ...(resume && !hidden
+        ? { position: resume.position, remaining: Math.max(0, resume.duration - resume.position) }
+        : {}),
+      queued: pending.length,
+      ...(night ? { night: { title: night.title, start: night.start } } : {}),
+      lastAccessedAt: record.lastAccessedAt,
+      ...(group === 'unfinished' && !record.untidied ? { expiresAt: this.expiresAt(record) } : {}),
+      canKeep: !record.keepEmpty && (admin || Policy.allowed(record, actor.userId, 'roomSettings')),
+      canDelete: admin || Policy.allowed(record, actor.userId, 'deleteRoom'),
+    };
+  }
+  /** Whether this person decides if a room from before rooms were temporary stays. */
+  tidies(record, actor) {
+    return record.untidied && (this.watch.hub.isAdmin(actor) || record.creatorId === this.store.account(actor.userId));
+  }
+  /** Rooms the tidy-up may not delete: someone is in one, or a watch night needs it. */
+  protectedRoom(id) {
+    return this.watch.rooms.has(id) || this.isOpen(id) || this.opening.has(id) || this.watch.events.upcoming(id);
+  }
+  /** The old rooms this person can choose between. */
+  async old(actor) {
+    if (actor.guestRoomId) return { rooms: [] };
+    const records = this.store
+      .assigned(actor.userId)
+      .filter(record => this.tidies(record, actor) && !this.protectedRoom(record.id));
+    return {
+      rooms: await Promise.all(
+        records.map(async record => ({
+          ...(await this.savedRow({ record, group: 'old', open: false }, actor)),
+          suggested: record.keepEmpty,
+        })),
+      ),
+    };
+  }
+  /**
+   * The one-time tidy-up: keeps the chosen old rooms and deletes the others named. Rooms that opened or
+   * gained a watch night since are kept. A room not named stays undecided.
+   */
+  async tidy(actor, { keep = [], remove = [] } = {}, current = async () => true) {
+    if (actor.guestRoomId) throw failure('Guests cannot change rooms', 403);
+    const ids = [keep, remove].flat();
+    if (!Array.isArray(keep) || !Array.isArray(remove) || ids.some(id => typeof id !== 'string'))
+      throw failure('Choose which rooms to keep', 400);
+    if (new Set(ids).size !== ids.length) throw failure('A room can’t be both kept and deleted', 400);
+    await this.eligible(actor, current);
+    const pending = id => {
+      const record = this.store.get(id);
+      if (!this.watch.hub.isAdmin(actor) && record.creatorId !== this.store.account(actor.userId))
+        throw failure('Only a room’s creator can tidy it up', 403);
+      return record.untidied;
+    };
+    const known = list =>
+      list.filter(id => {
+        try {
+          return pending(id);
+        } catch (error) {
+          // Deleted meanwhile, from another tab or by an administrator.
+          if (error.status === 404) return false;
+          throw error;
+        }
+      });
+    const kept = known(keep),
+      doomed = known(remove);
+    const guarded = this.store
+      .assigned(actor.userId)
+      .filter(record => this.tidies(record, actor) && this.protectedRoom(record.id))
+      .map(record => record.id);
+    let deleted = 0;
+    const saving = new Set([...kept, ...guarded]);
+    for (const id of doomed)
+      await this.withClosedLock(id, async () => {
+        if (!(await current())) throw failure('Room connection changed', 403);
+        if (!known([id]).length) return;
+        if (this.protectedRoom(id)) return void saving.add(id);
+        await this.destroy(id);
+        deleted++;
+      });
+    this.registry.transaction(() => {
+      for (const id of saving) repositories(this.store.db).rooms.updateRoomsSetKeepEmptyById(1, id);
+    });
+    for (const id of saving) {
+      const room = this.watch.rooms.get(id);
+      if (room) await this.watch.inRoom(room, () => this.apply(room, this.store.get(id)), undefined);
+    }
+    await this.registry.flush();
+    return { kept: saving.size, deleted };
   }
   participants(id) {
     const record = this.store.get(id),
@@ -554,7 +705,7 @@ class WatchRooms {
       mystery: record.mystery,
       canMystery: !actor.guestRoomId && (this.watch.hub.isAdmin(actor) || Policy.assigned(record, actor.userId)),
       serverMaxMembers: this.limits.maxMembers,
-      retentionReason: this.reason(record),
+      ...(record.keepEmpty ? {} : { unfinishedDays: UNFINISHED_MS / 86400000 }),
       defaultRoom: this.isDefault(id),
       name: record.name,
       slug: record.slug,
@@ -867,7 +1018,7 @@ class WatchRooms {
       const rooms = repositories(this.store.db).rooms;
       if (!record) {
         id = this.store.insert(leaderId, {
-          name: 'Room',
+          name: DEFAULT_ROOM_NAME,
           isCustom: true,
           visibility: 'public',
           keepEmpty: true,
@@ -1018,8 +1169,8 @@ class WatchRooms {
         this.registry.meta('defaultRoomHosts', JSON.stringify(hosts));
         repos.rooms.resetRoom(
           JSON.stringify(this.defaultRoomPermissions()),
-          'Room',
-          deduplicateSlug(this.store.db, 'room', id),
+          DEFAULT_ROOM_NAME,
+          deduplicateSlug(this.store.db, ubumfa.slugify(DEFAULT_ROOM_NAME), id),
           newInviteCode(this.store.db),
           id,
         );

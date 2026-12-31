@@ -25,6 +25,7 @@ const {
 } = require('../../shared/sync');
 const { REJOIN, formatEntrySubtitle, sourceMediaKey } = require('./common');
 const { uploadBlocked } = require('../room-queue');
+const { publicTitle } = require('../../shared/public-title.mjs');
 
 // A number for each object, so a stamp can tell one stream record from its replacement.
 const references = new WeakMap();
@@ -143,6 +144,10 @@ module.exports = {
         continue;
       const members = [...new Map([...room.viewers.values()].map(v => [v.userId, v.name])).values()];
       const shownTitle = accessible ? this.roomState.mystery.lobbyTitle(room, actor, room.media?.title || '') : '';
+      const concealed = !!room.media && shownTitle !== room.media.title;
+      // How far in it is, stated so that it only changes when playback does.
+      const now = this.clock.now(),
+        running = !room.state.paused && !room.frozen && !(room.startAt > now);
       rooms.push({
         maxMembers: Math.min(
           room.saved.maxMembers || this.roomState.limits.maxMembers,
@@ -156,9 +161,14 @@ module.exports = {
         viewers: members.length,
         ...(accessible
           ? {
-              title: shownTitle,
+              title: room.media && !concealed ? publicTitle(shownTitle, room.media.subtitle).title : shownTitle,
+              ...(room.media && !concealed
+                ? running
+                  ? { startedAt: Math.round((room.changedAt - room.position * 1000) / 1000) * 1000 }
+                  : { position: Math.floor(this.position(room, now)) }
+                : {}),
               // The lobby row's poster: the playing title's, or the uburoom mark while it is a Mystery.
-              ...(room.media && shownTitle !== room.media.title
+              ...(concealed
                 ? { art: 'mystery' }
                 : fromProvider(room.media) && /^[A-Za-z0-9_-]{1,64}(?::[A-Za-z0-9_-]{1,64})?$/.test(room.media.id)
                   ? { art: { item: room.media.id, type: room.media.type || 'movie', server: room.media.roomServerId } }
@@ -403,7 +413,7 @@ module.exports = {
           }),
       startAt: timeline.startAt,
       pauseAt: timeline.pauseAt,
-      title: room.media?.title || 'Choose something to watch…',
+      title: room.media?.title || 'Choose something to watch',
       subtitle: room.media?.subtitle || '',
       mediaId: room.media?.id,
       ...(room.media?.roomServerId || room.media?.serverId

@@ -181,7 +181,6 @@ async function captureBrowser(name, out, only) {
       open: async () => {
         await run(host, pressId('create'));
         await until(host, isOpen('#room-dialog') + ' && ' + shown('#room-name'), 'New room dialog');
-        // A fixed name instead of the random suggested placeholder.
         await run(host, byId('room-name') + '.value=' + JSON.stringify(ROOM_NAME) + ';true');
       },
       close: async () => {
@@ -192,16 +191,7 @@ async function captureBrowser(name, out, only) {
 
     await run(host, pressId('create'));
     await until(host, isOpen('#room-dialog') + ' && ' + shown('#room-name'), 'New room dialog');
-    await run(
-      host,
-      choose('room-create-preset', 'queue') +
-        ';' +
-        byId('room-name') +
-        '.value=' +
-        JSON.stringify(ROOM_NAME) +
-        ';' +
-        pressId('room-create'),
-    );
+    await run(host, byId('room-name') + '.value=' + JSON.stringify(ROOM_NAME) + ';' + pressId('room-create'));
     await until(
       host,
       text('#options-title') + '===' + JSON.stringify(ROOM_NAME) + ' && !' + isOpen('#room-dialog'),

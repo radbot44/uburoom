@@ -1591,7 +1591,7 @@ function mount({
     try {
       const [lobby, saved, targets, existingCover] = await Promise.all([
         request('events.list'),
-        event ? { rooms: [] } : request('rooms.saved'),
+        event ? { rooms: [], live: [] } : request('rooms.saved'),
         request('discord.targets').catch(() => null),
         event?.cover === 'custom' && event.coverUrl ? coverImage(event.coverUrl).catch(() => null) : null,
       ]);
@@ -1599,7 +1599,7 @@ function mount({
       if (existingCover && !cover.token) showCover(existingCover);
       canCreateRooms = lobby.canCreateRooms !== false;
       defaultRoomId = lobby.defaultRoomId;
-      const choices = fillRooms(saved.rooms, selected, event?.roomName || roomName);
+      const choices = fillRooms([...saved.live, ...saved.rooms], selected, event?.roomName || roomName);
       if (!choices) errorEl.textContent = 'Only a room’s hosts can schedule events in it.';
       fillDiscord(targets, lobby, event);
       renderCover();

@@ -35,13 +35,13 @@ If the saved video is missing or its source is unavailable, the room keeps its p
 
 ### Keeping a room for next time
 
-Enable **Keep room when empty** if you want to keep returning to it. A scheduled watch night also keeps its room until the event ends. Closed rooms use no active playback slot. A closed room with a watch night shows its lineup in a lounge, where its creator, assigned hosts and Admin mode can arrange the queue before opening it ([watch nights](self-hosting.md#watch-nights)). A title staged first waits as the current entry without playing; it also keeps the room until it is watched.
+A room goes when everyone leaves. If a video is unfinished, it stays under **Saved queues** for 7 days so you can resume. Turn on **Keep this room** when starting it or in Room settings, or select **Keep** in Saved queues, to come back to its queue later. A queue on its own does not keep a room. A scheduled watch night keeps its room until the event ends. Closed rooms use no active playback slot. A closed room with a watch night shows its lineup in a lounge, where its creator, assigned hosts and Admin mode can arrange the queue before opening it ([watch nights](self-hosting.md#watch-nights)). A title staged first waits as the current entry without playing; it also keeps the room until it is watched.
 
 ## Roles and permissions
 
 The room creator chooses who hosts and which controls viewers can use. By default viewers can play or pause. Hosts also get ordinary playback and queue controls. Guests always have viewer permissions, even in a room with **All hosts** enabled.
 
-**New room** starts with the server's configured permissions. Under **Viewer controls**, choose **Watch only**, **Play & pause** (also allows suggestions), or **Playback & queue** (also allows seeking, choosing videos, editing the queue and continuing without a host). Choosing a preset replaces the defaults for this room only. Open **More options → Permissions → Advanced** to review individual controls.
+**Start a separate room** (**New room** on servers without a main room) uses the server's configured permissions. Under **More options → Permissions**, choose **Watch only**, **Play & pause** (also allows suggestions), or **Playback & queue** (also allows seeking, choosing videos, editing the queue and continuing without a host). Choosing a preset replaces the defaults for this room only. Open **More options → Permissions → Advanced** to review individual controls.
 
 - **Add hosts** lets an assigned host appoint another host. It's off by default. The room’s creator or an active administrator can remove a host, and an assigned host can step down. Stepping down can cost you access to a closed or private room.
 - **All hosts** lets admitted members in the room use host controls. Only the room’s creator can switch it on or off. Turning it off restores the individual assignments. Assign a host explicitly if they need to reopen the room later.
@@ -94,7 +94,7 @@ Prepare the successor under current authority, recheck fences, then atomically c
 
 ## Room recovery details
 
-Empty-room retention, inactivity/capacity defaults and default room reset are defined in [self-hosting](self-hosting.md#rooms-and-retention). Playback in progress (< 90% of duration) retains an empty room; an upcoming [watch night](self-hosting.md#watch-nights) retains its room until the event ends; completed or idle rooms without keep-when-empty or single-room protection are reclaimed during cleanup. Room retention is independent of personal Plex watch-state reporting.
+Empty-room retention, inactivity/capacity defaults and default room reset are defined in [self-hosting](self-hosting.md#rooms-and-retention). A temporary room with playback in progress (< 90% of duration) stays 7 days after it was last used; an upcoming [watch night](self-hosting.md#watch-nights) retains its room until the event ends; other temporary rooms are deleted when they close. Kept rooms and the default room are not. Suggestions and queued items do not retain a room. Rooms from before schema 24 wait for their creator to choose in **Tidy up old rooms**. Room retention is independent of personal Plex watch-state reporting.
 
 Previously open rooms reserve recovery slots, return paused and admit original participants with fresh authorization. Auto-resume requires prior playing intent, all expected accounts back before expiry, fresh readiness and a present authorized controller; otherwise remain paused. No old stream or countdown is restored.
 

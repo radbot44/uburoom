@@ -236,8 +236,8 @@ rooms:
   direct_stun: ["stun:stun.cloudflare.com:3478"] # Set to [] to disable STUN.
   max_saved: 50
   max_open: 5
-  min_retained: 10 # Inactivity deletion stops here; empty disposable rooms can still be deleted.
-  inactive_days: 180 # 0 disables inactivity deletion.
+  min_retained: 10 # Inactivity deletion stops here. Rooms nobody kept are deleted regardless.
+  inactive_days: 0 # Also delete kept rooms nobody has used for this many days. 0 keeps them until someone deletes them.
   max_members: 20 # Leaders may choose a lower per-room limit.
   max_people: 100 # Connected people, including the lobby; counted once per account.
   recovery_seconds: 60

@@ -175,7 +175,7 @@ test('watchPage renders authenticated and unauthenticated bootstrap data safely 
   assert.equal(attr(offlineHtml, 'welcome', 'hidden'), true, 'offline shell keeps loading state until script runs');
 
   assert.throws(
-    () => watchPage(template.replace('id="reopen"', 'id="reopen-drifted"'), initial),
+    () => watchPage(template.replace('id="saved"', 'id="saved-drifted"'), initial),
     /watch\.html template target missing/,
   );
 });
@@ -522,6 +522,64 @@ test('the lobby paints its watch nights escaped, without times only the viewer�
   assert.match(html, /id="lobby-next-title"[^>]*>Later</);
   assert.equal(html.match(/class="night-row"/g).length, 2);
   assert.equal(attr(html, 'lobby-create', 'hidden'), true, 'no way to create a room is painted for someone who can’t');
+});
+
+test('an open room reads the same painted by the server and drawn by the page', () => {
+  const { roomFeature } = require('../shared/room-text.mjs');
+  const now = Date.now(),
+    playing = { id: 'home', name: 'Main room', title: 'The General (1926)', viewers: 3, startedAt: now - 24.5 * 60000 };
+  const paint = room =>
+    watchPage(template, {
+      config: {},
+      me: { status: 200, value: { defaultRoomId: 'home' } },
+      rooms: { status: 200, value: { rooms: [room] } },
+      lobby: true,
+    });
+  const html = paint(playing);
+  assert.match(html, /<h1 id="lobby-title"[^>]*>The General \(1926\)</);
+  assert.match(html, /id="lobby-detail"[^>]*>Main room · 24 minutes in · 3 viewers</);
+  assert.match(html, /queue-empty-text"[^>]*>Join the main room to see what’s next\.</);
+  assert.match(paint({ id: 'home', name: 'Film club' }), /Join Film club to see what’s next\./);
+
+  assert.equal(roomFeature({ ...playing, startedAt: now + 500 }, now).detail, 'Main room · Just started · 3 viewers');
+  assert.equal(
+    roomFeature({ name: 'Sam’s room', title: 'Long', position: 5040, viewers: 1 }, now).detail,
+    'Sam’s room · 1h 24m in · 1 viewer',
+  );
+  // A hidden Mystery title comes without its position.
+  assert.equal(roomFeature({ name: 'A', title: 'Mystery', viewers: 2 }, now).detail, 'A · 2 viewers');
+  assert.deepEqual(roomFeature({ name: 'A' }, now), { title: 'A', detail: 'Nobody’s here right now' });
+});
+
+test('saved queues say what is left, when it goes and when it was last watched', async () => {
+  const { savedText, oldText, dayAgo, goesAway } = await import('../web/watch/rooms.js');
+  const now = new Date(2026, 11, 30, 12).getTime(),
+    ago = (days, hours = 0) => now - days * 86400000 - hours * 3600000;
+  assert.deepEqual(
+    [dayAgo(ago(0, 11), now), dayAgo(ago(0, 13), now), dayAgo(ago(3), now), dayAgo(ago(7), now)],
+    ['today', 'yesterday', 'Sunday', 'Dec 23'],
+  );
+  assert.match(dayAgo(ago(400), now), /2025/);
+  assert.equal(goesAway(now + 4.2 * 86400000, now), 'Goes away in 5 days');
+  assert.equal(goesAway(now + 3600000, now), 'Goes away within a day');
+  const base = { name: 'Alex’s room', lastAccessedAt: ago(3), queued: 0 };
+  assert.deepEqual(
+    savedText(
+      { ...base, group: 'unfinished', title: 'The High Sign (1921)', remaining: 350, expiresAt: ago(-4.5) },
+      now,
+    ),
+    { title: 'The High Sign (1921)', line: '6 minutes left', meta: 'Alex’s room · Goes away in 5 days' },
+  );
+  assert.deepEqual(savedText({ ...base, group: 'kept', title: 'The General (1926)', queued: 4 }, now), {
+    title: 'Alex’s room',
+    line: 'Next: The General (1926)',
+    meta: '4 in the queue · Last watched Sunday',
+  });
+  assert.equal(
+    oldText({ title: 'The High Sign (1921)', position: 850, queued: 0 }),
+    'The High Sign (1921), 14 minutes in',
+  );
+  assert.equal(oldText({ queued: 0 }), 'Nothing playing');
 });
 
 test('the lobby features an open room before the next night, and never announces a night already showing', () => {

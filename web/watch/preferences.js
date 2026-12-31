@@ -694,7 +694,6 @@ export function mount(host, deps) {
     uburoomControls.bindSelect(select, group);
   }
   syncButtonGroup('room-create-visibility', 'room-create-visibility-group');
-  syncButtonGroup('room-create-preset', 'room-create-preset-group');
   syncButtonGroup('room-settings-visibility', 'room-settings-visibility-group');
   syncButtonGroup('room-permission-preset', 'room-permission-preset-group');
   syncButtonGroup('subtitle-bg', 'subtitle-bg-group');

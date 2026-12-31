@@ -9,7 +9,8 @@ For a maintainer release, follow the [release runbook](#release-runbook), build 
 - Direct upgrades now start at 0.12.0 (schema 22). Older supported releases must update through 0.12.0. Keep a matched backup for each step. See [upgrade paths](upgrading.md#choose-the-upgrade-path).
 - Server settings → System & backup shows media usage and a read-only cleanup preview. The [offline backup tool](upgrading.md#include-saved-uploads) pairs the state ZIP with saved videos and subtitles.
 
-- An update leaves omitted room settings alone, even when upgrading an older database. Set `rooms.default_room: false` to keep the lobby first. Explicit legacy room settings still migrate. The database schema remains 23.
+- An update leaves omitted room settings alone, even when upgrading an older database. Set `rooms.default_room: false` to keep the lobby first. Explicit legacy room settings still migrate. The database schema is now 24.
+- New rooms are temporary unless **Keep this room** is on: they go when everyone leaves, or after 7 days if a video is unfinished. Rooms from before the update stay until their creator chooses which to keep in **Saved queues → Tidy up old rooms**. New installations no longer delete kept rooms after 180 days; an explicit `rooms.inactive_days` still applies. New rooms are named after the person who starts them, and a default room still called "Room" becomes "Main room".
 - Use separate directories for original libraries, uploads, prepared downloads and the active YouTube cache. Overlap can now block startup or update planning. Review any paths named in the error before moving data. Keep saved uploads with their source ID and back them up separately.
 - Startup only removes marked, generated job directories from web import and YouTube staging areas. Unmarked leftovers from interrupted older jobs may need manual review with the server stopped.
 

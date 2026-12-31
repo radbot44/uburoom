@@ -481,11 +481,6 @@ function generateName(...lengths) {
   return lengths.map(l => word([2, 3, 4, 6].includes(l) ? l : 6, random, weights)).join(' ');
 }
 
-function roomName(seed, dialect) {
-  const w = generateWord(6, seed, dialect);
-  return 'Room ' + w[0] + w.slice(1).toLowerCase();
-}
-
 function slugify(text) {
   const raw = String(text ?? '')
     .normalize('NFKD')
@@ -494,13 +489,6 @@ function slugify(text) {
     .trim()
     .replace(/[-\s]+/g, '-');
   return raw || generateWord(6).toLowerCase();
-}
-
-function roomSlug(name, ubumfaWord) {
-  if (!name || typeof name !== 'string') return (ubumfaWord || generateWord(6)).toLowerCase();
-  const match = /^Room\s+([A-Za-z]+)$/i.exec(name.trim());
-  if (match) return match[1].toLowerCase();
-  return slugify(name);
 }
 
 const seededUbunym = (seed, dialect) => {
@@ -518,9 +506,7 @@ export {
   dialectMix,
   generateWord,
   generateName,
-  roomName,
   slugify,
-  roomSlug,
   word,
   word6,
   NameRandom,

@@ -249,7 +249,7 @@ test(
     assert.equal(f.app.watch.rooms.has(created.roomId), false, 'scheduling never opens a room');
     const record = f.app.watch.roomState.store.get(created.roomId);
     assert.equal(record.name, 'Movie night');
-    assert.equal(f.app.watch.roomState.reason(record), 'Event scheduled');
+    assert.equal(f.app.watch.roomState.reason(record), 'night');
     await f.app.watch.roomState.deleteEmpty(created.roomId);
     assert.ok(f.app.watch.roomState.store.get(created.roomId), 'an upcoming event keeps its room');
     const listed = (await member.call('/api/watch/events')).body.events;
@@ -440,7 +440,7 @@ test(
     assert.equal(queue.pending(roomId).length, 0);
     assert.ok(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)));
     db.prepare('UPDATE watch_rooms SET bookmark=NULL WHERE id=?').run(roomId);
-    assert.equal(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)), 'Queue pending');
+    assert.equal(f.app.watch.roomState.reason(f.app.watch.roomState.store.get(roomId)), 'unfinished');
     await f.app.watch.roomState.deleteEmpty(roomId);
     assert.ok(f.app.watch.roomState.store.get(roomId));
   },
@@ -1248,7 +1248,9 @@ test(
     const f = await fixture(t),
       creator = await f.login('host'),
       admin = await f.login('guest2');
-    const id = (await creator.call('/api/watch/rooms', { name: 'Private room', visibility: 'private' })).body.id;
+    const id = (
+      await creator.call('/api/watch/rooms', { name: 'Private room', visibility: 'private', keepEmpty: true })
+    ).body.id;
     assert.equal((await admin.call('/api/watch/me')).body.adminEligible, true);
     assert.equal((await admin.call('/api/watch/rooms/saved')).body.total, 0);
     assert.equal((await admin.call('/api/watch/rooms/' + id + '/settings')).status, 403);
@@ -1621,6 +1623,107 @@ test('empty disposal honors the keep toggle, queue and 90 percent retention boun
     if (fraction < 0.9) assert.ok(f.app.watch.roomState.store.get(id).bookmark);
     else assert.throws(() => f.app.watch.roomState.store.get(id), /unavailable/);
   }
+});
+
+test('a room nobody kept waits a week for its unfinished video, and a queue alone never saves it', tls, async t => {
+  const f = await fixture(t),
+    creator = await f.login('host'),
+    state = f.app.watch.roomState,
+    db = state.store.db,
+    day = 86400000;
+  const saved = async () => (await creator.call('/api/watch/rooms/saved')).body;
+  const start = async options => (await creator.call('/api/watch/rooms', options)).body.id;
+  const item = { serverId: 'fixture-server', mediaId: '9', type: 'movie', title: 'Next film', duration: 60 };
+  const queued = await start({}),
+    half = await start({}),
+    kept = await start({ name: 'Sunday films', keepEmpty: true });
+  const userId = state.store.get(queued).creatorId;
+  for (const id of [queued, kept]) await state.queue.addBulk(id, userId, [item]);
+  const viewer = randomUUID();
+  await command(creator, half, viewer, 'media.load', { mediaId: 'demo', quality: 'direct' });
+  await command(creator, half, viewer, 'media.pause');
+  await command(creator, half, viewer, 'media.seek.absolute', { seconds: 10 });
+  assert.equal((await saved()).unfinished, 0, 'an open room nobody kept is in the list of rooms instead');
+  for (const id of [queued, half, kept]) await f.app.watch.remove(id);
+  assert.throws(() => state.store.get(queued), /unavailable/, 'a queue alone does not save a room');
+
+  const list = await saved();
+  assert.deepEqual([list.total, list.unfinished, list.kept, list.old], [2, 1, 1, 0]);
+  assert.deepEqual(
+    list.rooms.map(room => [room.id, room.group, room.queued]),
+    [
+      [half, 'unfinished', 0],
+      [kept, 'kept', 1],
+    ],
+  );
+  assert.ok(list.rooms[0].remaining > 0);
+  assert.equal(list.rooms[0].expiresAt, state.store.get(half).lastAccessedAt + 7 * day);
+  assert.equal(list.rooms[1].title, 'Next film');
+  assert.equal(list.rooms[1].expiresAt, undefined);
+
+  const age = (id, days) =>
+    db.prepare('UPDATE watch_rooms SET lastAccessedAt=? WHERE id=?').run(f.app.watch.clock.now() - days * day, id);
+  age(half, 6.9);
+  age(kept, 400);
+  await state.maintain();
+  assert.ok(state.store.get(half), 'still within its week');
+  age(half, 7.1);
+  await state.maintain();
+  assert.throws(() => state.store.get(half), /unavailable/);
+  assert.ok(state.store.get(kept), 'a kept room stays until someone deletes it');
+});
+
+test('old rooms stay until their creator tidies up, which keeps the chosen, open and planned ones', tls, async t => {
+  const f = await fixture(t),
+    creator = await f.login('host'),
+    guest = await f.login('guest'),
+    state = f.app.watch.roomState,
+    db = state.store.db;
+  // Marked as the migration marks them, before any of them closes.
+  db.exec(
+    'CREATE TEMP TRIGGER old AFTER INSERT ON watch_rooms BEGIN UPDATE watch_rooms SET untidied=1 WHERE id=NEW.id; END',
+  );
+  const ids = {};
+  for (const name of ['open', 'keep', 'drop', 'later', 'night'])
+    ids[name] = (await creator.call('/api/watch/rooms', { name })).body.id;
+  await f.app.watch.remove(ids.keep);
+  ids.other = (await guest.call('/api/watch/rooms', { name: 'other' })).body.id;
+  db.prepare('UPDATE watch_rooms SET lastAccessedAt=1000').run();
+  for (const [name, id] of Object.entries(ids))
+    if (f.app.watch.rooms.has(id) && name !== 'open') await f.app.watch.remove(id);
+  const start = Date.now() + 86400000;
+  const scheduled = await creator.call('/api/watch/events', {
+    room: ids.night,
+    requestId: randomUUID(),
+    discord: false,
+    title: 'Saturday',
+    description: '',
+    startLocal: new Date(start).toISOString().slice(0, 16),
+    endLocal: new Date(start + 7200000).toISOString().slice(0, 16),
+    timeZone: 'UTC',
+  });
+  assert.equal(scheduled.body.status, 'applied', JSON.stringify(scheduled.body));
+  await state.maintain();
+  for (const id of Object.values(ids)) assert.ok(state.store.get(id), 'nothing old is deleted before the choice');
+
+  assert.deepEqual(
+    (await creator.call('/api/watch/rooms/old')).body.rooms.map(room => room.name).sort(),
+    ['drop', 'keep', 'later'],
+    'open rooms, planned rooms and other people’s rooms are not offered',
+  );
+  const tidy = (client, body) => client.call('/api/watch/rooms/tidy', body);
+  assert.equal((await tidy(creator, { remove: [ids.other] })).status, 403);
+  assert.equal((await tidy(creator, { keep: [ids.keep], remove: [ids.keep] })).status, 400);
+  const done = await tidy(creator, { keep: [ids.keep], remove: [ids.drop, ids.open, randomUUID()] });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.deepEqual(done.body, { kept: 3, deleted: 1 });
+  assert.throws(() => state.store.get(ids.drop), /unavailable/);
+  for (const name of ['keep', 'open', 'night']) {
+    const { keepEmpty, untidied } = state.store.get(ids[name]);
+    assert.deepEqual([keepEmpty, untidied], [true, false], name);
+  }
+  assert.equal(state.store.get(ids.later).untidied, true, 'a room not named stays undecided');
+  assert.equal((await creator.call('/api/watch/rooms/saved')).body.old, 1);
 });
 
 test('inactivity cleanup respects its floor, occupied rooms and last access rather than checkpoints', tls, async t => {

@@ -116,7 +116,7 @@ For a local operator, Finish saves and checks the account in a private `data/.ub
 
 "uburoom is ready. You're signed in." On Finish, setup creates a single-use ticket (about a minute) bound to the setup session. **Open uburoom** submits it by form POST to the new app, which hands the already-verified identity to the same sign-in completion code a normal sign-in uses, sets the normal session and opens the lobby. No second sign-in, and no setup-only account path.
 
-Select **New room** in the lobby. When you are ready to invite someone, open **Share room**. Computer-only links work on the host computer. To use a phone, configure a reachable address first. [Remote access](remote-access.md)
+You land in **Main room**, ready to choose something to watch. When you are ready to invite someone, open **Share room**. Computer-only links work on the host computer. To use a phone, configure a reachable address first. [Remote access](remote-access.md)
 
 ### Mockup
 

@@ -2,8 +2,8 @@ import * as uburoomControls from '../watch-controls.js';
 import * as uburoomDialogs from '../watch-dialogs.js';
 import * as uburoomIcons from '../icons.js';
 import * as uburoomUbumfa from '../ubumfa.js';
-import { newRoomPolicy, presetName, queuePresetHint } from '../watch-rooms-ui.js';
 import { landingRoom } from '../../shared/landing.mjs';
+import { viewersLabel } from '../../shared/room-text.mjs';
 import { $ } from './page.js';
 import { store } from './store.js';
 
@@ -27,7 +27,7 @@ export function inviteInput(text, origin) {
   return match ? (match[1] + '-' + match[2]).toLowerCase() : undefined;
 }
 
-/* Outside a room and choosing one: the room list, waiting for a host, opening rooms, the room chooser and new-room form, library loads and invites. */
+/* Outside a room and choosing one: the room list, waiting for a host, opening rooms, starting a separate room, library loads and invites. */
 export function mount(host, deps) {
   // Someone who arrives for a watch night before a host opens its room waits in its
   // lounge (web/watch/lounge.js) and joins from there as soon as the room opens.
@@ -190,11 +190,11 @@ export function mount(host, deps) {
       throw error;
     }
   }
-  // What the lobby's stage says above Rejoin, when someone didn't simply leave.
+  // What the lobby's stage says above Join, when someone didn't simply leave.
   const OUTSIDE = {
-    left: () => ({ action: 'Rejoin room' }),
-    removed: () => ({ note: 'You were removed from the room', action: 'Rejoin room' }),
-    lost: error => ({ note: 'You’re no longer in the room. ' + error.message, action: 'Rejoin room' }),
+    left: () => ({ action: 'Join' }),
+    removed: () => ({ note: 'You were removed from the room', action: 'Join' }),
+    lost: error => ({ note: 'You’re no longer in the room. ' + error.message, action: 'Join' }),
     unopened: error => ({
       note: (error.status === 429 ? 'The room is full. ' : 'The room didn’t open. ') + error.message,
       action: 'Try again',
@@ -212,7 +212,7 @@ export function mount(host, deps) {
     lostRoom = reason === 'lost' && roomId ? { id: roomId, message: error.message } : undefined;
     return !!store.lobby.outside;
   }
-  /** Back into the default room, as the lobby's Rejoin or Try again asks. */
+  /** Back into the default room, as the lobby's Join or Try again asks. */
   async function rejoinHome() {
     const id = store.identity.me.defaultRoomId;
     deps.toasts.dismiss('room-removed');
@@ -241,9 +241,7 @@ export function mount(host, deps) {
     if (store.room.selected) deps.syncRoomUrl(store.room.selected);
     $('lobby-error').textContent = '';
     renderRooms($('rooms'), rooms);
-    if ($('room-dialog').open && !store.lobby.creating) {
-      renderRoomChoices(rooms);
-    }
+    if ($('room-dialog').open && roomChoice && !store.lobby.creating) renderRoomChoices(rooms);
     // Loss of room access is confirmed through the joined room's responses.
     if (store.room.selected && !store.connection.reconnecting && !store.lobby.switchingRoom) {
       const listed = rooms.find(room => room.id === store.room.selected);
@@ -271,6 +269,7 @@ export function mount(host, deps) {
     }
     deps.placeRoomBar();
     deps.lobbyStage.render();
+    deps.rooms.render();
     renderBrowsing();
     deps.renderVisibility();
   }
@@ -302,7 +301,7 @@ export function mount(host, deps) {
     });
   }
   let roomChoice, roomChoiceOptions;
-  /** The room chooser's active rooms; the lobby itself features one (web/watch/lobby-stage.js). */
+  /** Open rooms to join in place of starting one, when a video was picked from the lobby. */
   function renderRoomChoices(rooms) {
     const container = $('room-choices');
     const key = JSON.stringify([
@@ -326,10 +325,7 @@ export function mount(host, deps) {
       empty: () => {
         const empty = document.createElement('p');
         empty.className = 'hint';
-        empty.textContent =
-          store.identity.me?.canCreateRooms === false
-            ? 'No active rooms.'
-            : 'No active rooms. Create a new room or reopen one of yours.';
+        empty.textContent = 'No open rooms.';
         return empty;
       },
       create(entry) {
@@ -348,13 +344,9 @@ export function mount(host, deps) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'quiet';
+        button.append(uburoomIcons.icon(document, 'login'), 'Join');
         button.addEventListener('click', async () => {
           const room = entry.item;
-          const currentRoom = room.id === store.room.selected;
-          if (currentRoom) {
-            $('room-dialog').close('cancel');
-            return;
-          }
           if (store.lobby.creating) return;
           store.lobby.creating = true;
           button.disabled = true;
@@ -382,8 +374,6 @@ export function mount(host, deps) {
             nameVal: null,
             info,
             button,
-            btnCurrentRoom: null,
-            loginIcon: null,
           },
         };
       },
@@ -403,25 +393,11 @@ export function mount(host, deps) {
         }
         const infoText =
           (room.recovering ? 'Recovering · ' : '') +
-          (room.title || 'No video selected') +
-          ' · ' +
-          room.viewers +
-          ' / ' +
-          (room.maxMembers || 20) +
-          ' viewers';
+          (room.title || 'Nothing playing') +
+          (room.viewers ? ' · ' + viewersLabel(room.viewers) : '');
         if (refs.info.textContent !== infoText) refs.info.textContent = infoText;
-        const currentRoom = room.id === store.room.selected;
         if (refs.button.dataset.joinRoom !== id) refs.button.dataset.joinRoom = id;
-        if (refs.btnCurrentRoom !== currentRoom) {
-          refs.btnCurrentRoom = currentRoom;
-          if (!currentRoom) {
-            refs.loginIcon ??= uburoomIcons.icon(document, 'login');
-            refs.button.replaceChildren(refs.loginIcon, 'Join');
-          } else {
-            refs.button.replaceChildren('Cancel');
-          }
-        }
-        refs.button.disabled = !currentRoom && !!room.locked;
+        refs.button.disabled = !!room.locked;
       },
     });
   }
@@ -441,60 +417,66 @@ export function mount(host, deps) {
   };
   for (const group of [
     'room-create-visibility-group',
-    'room-create-preset-group',
     'room-settings-visibility-group',
     'room-permission-preset-group',
   ]) {
     for (const button of $(group).querySelectorAll('button')) button.title = roomOptionHints[button.dataset.value];
   }
-  $('room-name').placeholder = uburoomUbumfa.roomName();
   store.lobby.roomNameDraft = '';
   store.lobby.roomVisibilityDraft = 'public';
-  store.lobby.roomPermissionDraft = undefined;
-  $('room-create-visibility').addEventListener('change', event => {
-    store.lobby.roomVisibilityDraft = event.target.value;
-  });
-  $('room-name').addEventListener('input', event => {
-    store.lobby.roomNameDraft = event.target.value;
-  });
-  function roomChooserSection(section) {
-    $('room-create-form').hidden = section !== 'new';
-    $('room-create-actions').hidden = section !== 'new';
-    $('room-dialog-footer').hidden = section !== 'new';
-    $('room-join').hidden = section !== 'active';
-    $('room-reopen').hidden = section !== 'saved' || !store.identity.me?.durableRooms;
-    $('room-chooser-nav').hidden = section === 'new';
-    $('room-chooser-new').hidden = section === 'new';
-    $('room-create-back').hidden = section !== 'new' || !store.identity.me?.durableRooms;
-    $('room-dialog-title').textContent = section === 'new' ? 'New room' : 'Rooms';
-    for (const [id, value] of [
-      ['room-show-active', 'active'],
-      ['room-show-saved', 'saved'],
-    ])
-      $(id).setAttribute('aria-pressed', String(section === value));
-    $('room-show-saved').hidden = !store.identity.me?.durableRooms;
-    $('room-dialog-hint').textContent = roomChoice
-      ? 'Create a room to watch ' +
-        roomChoice.title +
-        '. Joining follows current playback; reopening restores the saved video.'
-      : section === 'new'
-        ? 'Choose a name and who can join.'
-        : 'Choose an active room or restore one of your saved rooms.';
+  // The name it gets unless someone types another. Theirs already numbered, the server says once asked.
+  let suggested = '';
+  const typedName = () => ($('room-name').value.trim() === suggested ? '' : $('room-name').value.trim());
+  function suggest(name) {
+    const untouched = !store.lobby.roomNameDraft;
+    suggested = name;
+    if (!untouched || $('room-name').value === name) return;
+    const selected = document.activeElement === $('room-name');
+    $('room-name').value = name;
+    if (selected) $('room-name').select();
   }
-  let openedAsNew = false;
-  async function chooseRoom(item, section = 'active', options = {}) {
+  $('room-name').addEventListener('input', () => {
+    store.lobby.roomNameDraft = typedName();
+  });
+  /**
+   * Starts a room beside the others. With a video picked from the lobby, an open room can be joined instead.
+   * @param {any} [item] what to play once it opens @param {object} [options]
+   */
+  async function startRoom(item, options = {}) {
     const dialog = $('room-dialog');
     if (dialog.open || store.lobby.creating) return { status: 'cancelled' };
+    const canCreate = store.identity.me?.canCreateRooms !== false;
+    if (!canCreate && !item) return { status: 'cancelled' };
     deps.roomUI.clearDraft();
     roomChoice = item;
     roomChoiceOptions = options;
-    openedAsNew = section === 'new';
     $('room-dialog-error').textContent = '';
-    delete $('room-choices').dataset.roomList;
-    $('room-name').value = store.lobby.roomNameDraft;
+    const home = deps.rooms.homeName(),
+      separate = !!home || !!store.room.selected;
+    $('room-dialog-title').textContent = !canCreate
+      ? 'Join a room'
+      : separate
+        ? 'Start a separate room'
+        : 'Start a room';
+    $('room-dialog-hint').textContent = !canCreate
+      ? 'Join a room to watch together.'
+      : (item ? item.title + ' starts once it opens. ' : '') +
+        (home && !item
+          ? deps.rooms.homeInSentence().replace(/^t/, 'T') + ' keeps going. This one gets its own link and queue.'
+          : 'It gets its own link and queue.');
+    $('room-create-form').hidden = $('room-dialog-footer').hidden = !canCreate;
+    $('room-join').hidden = !item || (canCreate && !store.lobby.knownRooms?.length);
+    $('room-join-title').hidden = !canCreate;
+    if (item) {
+      delete $('room-choices').dataset.roomList;
+      renderRoomChoices(store.lobby.knownRooms);
+    }
+    const name = store.identity.me?.account?.name || store.identity.me?.name;
+    suggested = name ? name + '’s room' : '';
+    $('room-name').value = store.lobby.roomNameDraft || suggested;
     $('room-create-visibility').value = store.lobby.roomVisibilityDraft;
+    $('room-keep').checked = false;
     syncCreateFormHints();
-    roomChooserSection(section);
     const closed = new Promise(resolve =>
       dialog.addEventListener(
         'close',
@@ -507,18 +489,22 @@ export function mount(host, deps) {
       ),
     );
     uburoomDialogs.open(dialog);
-    (section === 'new' ? $('room-name') : section === 'saved' ? $('room-show-saved') : $('room-show-active')).focus();
-    void deps.roomUI.loadSaved(0);
-    renderRoomChoices(store.lobby.knownRooms);
+    if (canCreate) {
+      $('room-name').focus();
+      $('room-name').select();
+      if (store.identity.me?.durableRooms)
+        void deps
+          .call('rooms.saved')
+          .then(result => dialog.open && result.suggestedName && suggest(result.suggestedName))
+          .catch(() => {});
+    }
     return closed;
   }
   uburoomDialogs.register($('room-dialog'), {
     busy: () => store.lobby.creating,
     dirty: () =>
       !$('room-create-form').hidden &&
-      (!!$('room-name').value.trim() ||
-        store.lobby.roomVisibilityDraft !== 'public' ||
-        !!store.lobby.roomPermissionDraft),
+      (!!store.lobby.roomNameDraft || store.lobby.roomVisibilityDraft !== 'public' || $('room-keep').checked),
   });
   $('room-dialog-footer').addEventListener('submit', event => {
     event.preventDefault();
@@ -527,16 +513,15 @@ export function mount(host, deps) {
   async function createRoom(advanced = deps.roomUI.draftOptions()) {
     if (store.lobby.creating) return;
     store.lobby.creating = true;
-    uburoomControls.busy($('room-create'), true, { label: 'Creating room…' });
+    uburoomControls.busy($('room-create'), true, { label: 'Starting room…' });
     try {
-      const customTyped = $('room-name').value.trim();
+      const name = typedName();
       const created = await deps.call('rooms.create', {
         args: {
-          ...(store.identity.me?.durableRooms ? store.lobby.roomPermissionDraft : undefined),
           ...advanced,
           visibility: $('room-create-visibility').value,
-          name: customTyped || $('room-name').placeholder,
-          isCustom: Boolean(customTyped),
+          ...(store.identity.me?.durableRooms ? { keepEmpty: $('room-keep').checked } : {}),
+          ...(name ? { name, isCustom: true } : { name: undefined, isCustom: false }),
         },
       });
       await selectRoom(created.id);
@@ -545,9 +530,6 @@ export function mount(host, deps) {
         opts = roomChoiceOptions;
       store.lobby.roomNameDraft = '';
       store.lobby.roomVisibilityDraft = 'public';
-      store.lobby.roomPermissionDraft = undefined;
-      $('room-name').value = '';
-      $('room-name').placeholder = uburoomUbumfa.roomName();
       $('room-dialog').close('created');
       deps.roomUI.clearDraft();
       renderLibrary();
@@ -565,76 +547,43 @@ export function mount(host, deps) {
       uburoomControls.busy($('room-create'), false);
     }
   }
-  for (const id of ['create', 'lobby-create']) $(id).addEventListener('click', () => void chooseRoom(undefined, 'new'));
-  $('choose-room').addEventListener('click', () => void chooseRoom());
-  $('room-dialog-close').addEventListener('click', () => uburoomDialogs.close($('room-dialog')));
-  $('room-create-cancel').addEventListener('click', () => {
-    if (roomChoice || openedAsNew) uburoomDialogs.close($('room-dialog'), 'cancel');
-    else roomChooserSection('active');
-  });
+  /** More options edited the room before it exists: the short form follows. */
+  function draftEdited(options) {
+    store.lobby.roomNameDraft = options.name === suggested ? '' : options.name;
+    $('room-name').value = options.name;
+    $('room-create-visibility').value = store.lobby.roomVisibilityDraft = options.visibility;
+    $('room-keep').checked = options.keepEmpty;
+    syncCreateFormHints();
+  }
+  for (const id of ['create', 'lobby-create']) $(id).addEventListener('click', () => void startRoom());
+  for (const id of ['room-dialog-close', 'room-create-cancel'])
+    $(id).addEventListener('click', () => uburoomDialogs.close($('room-dialog'), 'cancel'));
   $('room-create').addEventListener('click', () => void createRoom().catch(error => deps.fail(error.message)));
   const VISIBILITY_HINTS = {
-    public: 'Listed in Active rooms for signed-in members.',
-    private: 'Hidden from Active rooms. Join by link or host invite.',
-  };
-  const PRESET_HINTS = {
-    'host-control': 'Only hosts control playback and the queue. Everyone else can watch.',
-    'play-pause': 'Viewers can also suggest videos. Hosts control seeking and the queue.',
-    custom: 'This room uses custom permissions. See More options → Permissions → Advanced.',
-    queue: queuePresetHint(),
+    public: 'Members see it in the list of rooms.',
+    private: 'Only people you invite can find it.',
   };
   uburoomControls.reserveHint($('room-create-visibility-hint'), VISIBILITY_HINTS);
-  uburoomControls.reserveHint($('room-create-preset-hint'), PRESET_HINTS);
   function syncCreateFormHints() {
-    const permissions = newRoomPolicy(store.identity.me?.roomPermissionDefaults, store.lobby.roomPermissionDraft);
-    const selected = permissions.allHosts ? 'custom' : presetName(permissions);
-    $('room-create-preset').value = selected;
-    const visHint = $('room-create-visibility-hint');
-    if (visHint) visHint.textContent = VISIBILITY_HINTS[$('room-create-visibility').value] || VISIBILITY_HINTS.public;
-    const presetHint = $('room-create-preset-hint');
-    if (presetHint) presetHint.textContent = PRESET_HINTS[selected];
+    $('room-create-visibility-hint').textContent =
+      VISIBILITY_HINTS[$('room-create-visibility').value] || VISIBILITY_HINTS.public;
   }
   uburoomControls.content($('room-create-settings'), {
     icon: 'settings',
     label: 'More options',
     responsive: false,
   });
-  $('room-create-settings').title = 'Configure this room before creating it';
+  $('room-create-settings').title = 'Configure this room before it starts';
   $('room-create-settings').addEventListener('click', () =>
     deps.roomUI.openDraft({
-      name: $('room-name').value,
+      name: $('room-name').value.trim() || suggested,
       visibility: $('room-create-visibility').value,
-      ...store.lobby.roomPermissionDraft,
+      keepEmpty: $('room-keep').checked,
     }),
   );
   $('room-create-visibility').addEventListener('change', () => {
     store.lobby.roomVisibilityDraft = $('room-create-visibility').value;
     syncCreateFormHints();
-  });
-  $('room-create-preset').addEventListener('change', () => {
-    const permissionPreset = $('room-create-preset').value;
-    store.lobby.roomPermissionDraft = { permissionPreset };
-    deps.roomUI.updateDraftPreset(permissionPreset);
-    syncCreateFormHints();
-  });
-  syncCreateFormHints();
-  uburoomControls.tabs($('room-chooser-nav'), {
-    selector: '#room-show-active, #room-show-saved',
-  });
-  $('room-chooser-new').addEventListener('click', () => {
-    roomChooserSection('new');
-    if (store.lobby.roomNameDraft) $('room-name').value = store.lobby.roomNameDraft;
-    $('room-name').focus();
-  });
-  $('room-create-back').addEventListener('click', () => {
-    roomChooserSection('saved');
-    void deps.roomUI.loadSaved(0);
-  });
-  $('room-show-active').addEventListener('click', () => roomChooserSection('active'));
-  $('room-show-saved').addEventListener('click', () => roomChooserSection('saved'));
-  $('room-chooser-refresh').addEventListener('click', () => {
-    void deps.roomUI.loadSaved(0);
-    void refreshRooms().catch(error => ($('room-dialog-error').textContent = error.message));
   });
   function browseMedia() {
     const panel = $('library-panel');
@@ -821,22 +770,14 @@ export function mount(host, deps) {
     document.body.classList.remove('auth-pending');
     $('empty-title').textContent = 'This room isn’t open right now';
     $('empty-hint').textContent = 'You can join once a host opens it again.';
-    for (const id of [
-      'lobby-create',
-      'lobby-reopen',
-      'room-chooser-new',
-      'create',
-      'reopen',
-      'choose-room',
-      'room-bar',
-    ])
+    for (const id of ['lobby-create', 'lobby-saved', 'create', 'saved', 'choose-room', 'room-bar'])
       if ($(id)) $(id).hidden = true;
   }
   return {
     applyRooms,
-    chooseRoom,
+    startRoom,
     createRoom,
-    syncCreateFormHints,
+    draftEdited,
     guestRoomClosed,
     inviteCode,
     inviteEntry,

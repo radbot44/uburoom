@@ -94,7 +94,7 @@ async function fixture(t, { fallback = false } = {}) {
   watch.autoplayDelayMs = 30;
   clearInterval(watch.roomState.timer);
   let controller = creator;
-  const id = await watch.roomState.create(creator, { name: 'Autoplay room' });
+  const id = await watch.roomState.create(creator, { name: 'Autoplay room', keepEmpty: true });
   const room = watch.rooms.get(id),
     queue = watch.roomState.queue,
     store = watch.roomState.store;

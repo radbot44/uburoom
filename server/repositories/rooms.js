@@ -41,7 +41,9 @@ class RoomsRepo {
     this.statements.insertRoomHostGrants = db.prepare(
       'INSERT OR IGNORE INTO watch_room_host_grants VALUES(?,?,?,?,?,?)',
     );
-    this.statements.updateRoomsSetKeepEmptyById = db.prepare('UPDATE watch_rooms SET keepEmpty=? WHERE id=?');
+    this.statements.updateRoomsSetKeepEmptyById = db.prepare(
+      'UPDATE watch_rooms SET keepEmpty=?,untidied=0 WHERE id=?',
+    );
     this.statements.updateRoomsSetMaxMembersById = db.prepare('UPDATE watch_rooms SET maxMembers=? WHERE id=?');
     this.statements.setPauseOnBuffering = db.prepare('UPDATE watch_rooms SET pauseOnBuffering=? WHERE id=?');
     this.statements.setMystery = db.prepare('UPDATE watch_rooms SET mystery=? WHERE id=?');
@@ -108,6 +110,10 @@ class RoomsRepo {
     this.statements.listRoomsByLastAccessedAt = db.prepare(
       'SELECT id FROM watch_rooms WHERE lastAccessedAt<=? ORDER BY lastAccessedAt,id',
     );
+    this.statements.listTemporaryRooms = db.prepare(
+      'SELECT id FROM watch_rooms WHERE keepEmpty=0 AND untidied=0 AND lastAccessedAt<=?',
+    );
+    this.statements.findRoomByName = db.prepare('SELECT 1 FROM watch_rooms WHERE name=? COLLATE NOCASE AND id<>?');
     this.statements.updateRoomsSetCreatorIdById = db.prepare('UPDATE watch_rooms SET creatorId=? WHERE id=?');
     this.statements.updateRoomsApplyDefaultRoomRules = db.prepare(
       "UPDATE watch_rooms SET visibility='public',keepEmpty=1 WHERE id=? AND (visibility<>'public' OR keepEmpty<>1)",
@@ -349,6 +355,13 @@ class RoomsRepo {
   }
   clearLiveState(...values) {
     return this.statements.clearLiveState.run(...values);
+  }
+  /** Closed-room cleanup: rooms nobody kept, last used at or before a moment. */
+  listTemporaryRooms(...values) {
+    return this.statements.listTemporaryRooms.all(...values);
+  }
+  findRoomByName(...values) {
+    return this.statements.findRoomByName.get(...values);
   }
   listRoomsByLastAccessedAt(...values) {
     return this.statements.listRoomsByLastAccessedAt.all(...values);

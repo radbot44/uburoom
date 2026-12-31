@@ -6,6 +6,8 @@ const { randomUUID } = require('node:crypto');
 const Policy = require('./room-policy');
 const { mediaIdentity } = require('../shared/room-protocol.mjs');
 const ubumfa = require('../shared/ubumfa.mjs');
+/** What the default room is called until someone renames it. */
+const DEFAULT_ROOM_NAME = 'Main room';
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function deduplicateSlug(db, baseSlug, currentRoomId) {
@@ -22,9 +24,9 @@ function deduplicateSlug(db, baseSlug, currentRoomId) {
 /** @typedef {{serverId:string,mediaId:string,type:'movie'|'episode',title:string,duration:number,position:number}} RoomBookmark */
 /**
  * A watch_rooms row as node:sqlite returns it.
- * @typedef {{id:string,creatorId:string,name:string,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,permissions:string,bookmark:string|null,autoplay:number,lastAccessedAt:number,keepEmpty:number,maxMembers:number|null,liveState:string|null,slug:string|null,ubumfaWord:string|null,inviteCode:string|null,allowGuests:number,pauseOnBuffering:number|null,mystery:number}} RoomRow
+ * @typedef {{id:string,creatorId:string,name:string,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,permissions:string,bookmark:string|null,autoplay:number,lastAccessedAt:number,keepEmpty:number,maxMembers:number|null,liveState:string|null,slug:string|null,ubumfaWord:string|null,inviteCode:string|null,allowGuests:number,pauseOnBuffering:number|null,mystery:number,untidied:number}} RoomRow
  */
-/** @typedef {{id:string,creatorId:string,hosts:string[],guests:string[],invited:string[],inviteCode:string,allowGuests:boolean,name:string,slug:string|null,ubumfaWord:string|null,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,lastAccessedAt:number,keepEmpty:boolean,maxMembers:number|null,pauseOnBuffering:boolean|null,mystery:boolean,liveState:{viewers:string[],wasPlaying:boolean}|null,permissions:Object,bookmark:RoomBookmark|null,autoplay:boolean}} SavedRoom */
+/** @typedef {{id:string,creatorId:string,hosts:string[],guests:string[],invited:string[],inviteCode:string,allowGuests:boolean,name:string,slug:string|null,ubumfaWord:string|null,visibility:'public'|'private',revision:number,checkpointRevision:number,queueRevision:number,createdAt:number,updatedAt:number,lastAccessedAt:number,keepEmpty:boolean,maxMembers:number|null,pauseOnBuffering:boolean|null,mystery:boolean,untidied:boolean,liveState:{viewers:string[],wasPlaying:boolean}|null,permissions:Object,bookmark:RoomBookmark|null,autoplay:boolean}} SavedRoom */
 
 // A room invite is two six-letter ubumfa words. People may type it in any case,
 // with a hyphen, a space or nothing between the words.
@@ -168,6 +170,7 @@ class RoomStore {
       maxMembers: row.maxMembers,
       pauseOnBuffering: row.pauseOnBuffering === null ? null : row.pauseOnBuffering === 1,
       mystery: row.mystery === 1,
+      untidied: row.untidied === 1,
       liveState: row.liveState ? JSON.parse(row.liveState) : null,
       permissions: Policy.policy(JSON.parse(row.permissions)),
       bookmark: row.bookmark === null ? null : bookmark(JSON.parse(row.bookmark)),
@@ -261,24 +264,10 @@ class RoomStore {
     if (name !== undefined) {
       name = text(name, 100, 'room name');
     }
-    const custom = isCustom === true || (isCustom === undefined && name !== undefined && name !== 'Room');
+    const custom = name !== undefined && (isCustom === true || (isCustom === undefined && name !== 'Room'));
     const ubumfaWord = ubumfa.generateWord(6).toLowerCase();
-    let finalName, finalSlug;
-    if (!custom) {
-      if (name && /^Room\s+[A-Za-z]+$/i.test(name)) {
-        const wordMatch = /^Room\s+([A-Za-z]+)$/i.exec(name);
-        const w = wordMatch[1].toLowerCase();
-        finalName = 'Room ' + w[0].toUpperCase() + w.slice(1);
-        finalSlug = deduplicateSlug(this.db, w, id);
-      } else {
-        finalName = 'Room ' + ubumfaWord[0].toUpperCase() + ubumfaWord.slice(1);
-        finalSlug = deduplicateSlug(this.db, ubumfaWord, id);
-      }
-    } else {
-      finalName = name;
-      const baseSlug = ubumfa.slugify(finalName);
-      finalSlug = deduplicateSlug(this.db, baseSlug, id);
-    }
+    const finalName = custom ? name : this.suggestedName(creatorId);
+    const finalSlug = deduplicateSlug(this.db, ubumfa.slugify(finalName), id);
     const allowGuestsValue = typeof allowGuests === 'boolean' ? (allowGuests ? 1 : 0) : this.defaultAllowGuests ? 1 : 0;
     repositories(this.db).rooms.insertRooms(
       id,
@@ -303,11 +292,19 @@ class RoomStore {
     );
     return id;
   }
-  list(userId, { offset = 0, limit = 50 } = {}) {
+  /** What a room is called until someone names it: its creator's, numbered when that name is taken. */
+  suggestedName(userId, id = '') {
+    const owner = (this.registry.canonical(userId)?.name || 'Someone').slice(0, 85).trim();
+    const base = owner + '’s room';
+    for (let number = 1; ; number++) {
+      const name = number === 1 ? base : base + ' ' + number;
+      if (!repositories(this.db).rooms.findRoomByName(name, id)) return name;
+    }
+  }
+  /** Every room this person holds a role in, most recently used first. */
+  assigned(userId) {
     this.healthy();
     userId = this.account(userId);
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-      throw error('Invalid room page');
     const rooms = [];
     // ken: scan saved memberships; use an indexed canonical-account lookup if
     // measured room listing exceeds 50 ms. Closed rooms consume no player slots.
@@ -315,6 +312,12 @@ class RoomStore {
       const room = this.get(row.id);
       if (this.isAdmin(userId) === true || Policy.assigned(room, userId)) rooms.push(room);
     }
+    return rooms;
+  }
+  list(userId, { offset = 0, limit = 50 } = {}) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw error('Invalid room page');
+    const rooms = this.assigned(userId);
     return { rooms: rooms.slice(offset, offset + limit), total: rooms.length };
   }
   /** Link previews need one indexed row, never the room's hosts, invitees, guest sessions or bookmark. */
@@ -505,16 +508,12 @@ class RoomStore {
           break;
         case 'rename': {
           const trimmed = typeof change.name === 'string' ? change.name.trim() : '';
-          const word = room.ubumfaWord || ubumfa.generateWord(6).toLowerCase();
-          const defaultDisplayName = 'Room ' + word[0].toUpperCase() + word.slice(1);
-          if (!trimmed || trimmed === defaultDisplayName || trimmed === 'Room') {
-            room.name = defaultDisplayName;
-            room.slug = deduplicateSlug(this.db, word, id);
-          } else {
-            room.name = text(trimmed, 100, 'room name');
-            const baseSlug = ubumfa.slugify(room.name);
-            room.slug = deduplicateSlug(this.db, baseSlug, id);
-          }
+          room.name = trimmed
+            ? text(trimmed, 100, 'room name')
+            : id === this.registry.meta('defaultRoomId')
+              ? DEFAULT_ROOM_NAME
+              : this.suggestedName(room.creatorId, id);
+          room.slug = deduplicateSlug(this.db, ubumfa.slugify(room.name), id);
           break;
         }
         case 'visibility':
@@ -670,4 +669,4 @@ class RoomStore {
   }
 }
 
-module.exports = { deduplicateSlug, inviteCode, newInviteCode, RoomStore };
+module.exports = { DEFAULT_ROOM_NAME, deduplicateSlug, inviteCode, newInviteCode, RoomStore };

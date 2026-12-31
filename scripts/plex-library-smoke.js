@@ -588,7 +588,7 @@ async function main(name) {
       'Leaving keeps search focus and hides the room queue action',
     );
     await evaluate(context, 'document.getElementById("choose-room").click()');
-    const rejoin = 'document.querySelector(`#room-choices [data-join-room="${window.mediaBeforeLeave.id}"]`)';
+    const rejoin = 'document.querySelector(`.rooms-menu:popover-open [data-room-id="${window.mediaBeforeLeave.id}"]`)';
     await until(context, rejoin, 'Previously joined room is available');
     await evaluate(context, rejoin + '.click()');
     await until(

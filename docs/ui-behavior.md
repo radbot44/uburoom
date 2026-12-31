@@ -139,7 +139,7 @@ In Now playing, upcoming and history rows, a clipped title or episode label gets
 - **Already queued** shows the upcoming positions beside the runtime. Each position opens Queue, loads any missing pages, focuses its own row and highlights it for two seconds. Positions follow reorders, including Shuffle and Undo. Add to queue becomes Add again for intentional repeats. Never reveal a hidden Mystery lineup.
 - **Shuffle:** Keep the current video playing. Offer the editor five seconds to undo the shuffle using the existing queue notification. Restore the exact previous order, including repeated titles. A later queue change cancels the offer.
 
-- **Outside a room:** the Queue panel stays, reading "The queue lives in a room" with one line of explanation and Browse media, and no room buttons. Inside a room an empty queue reads "The queue is empty" with Browse media. Desktop viewers who can drop a file also see "Drop a video anywhere on the page." Dropping opens the review step.
+- **Outside a room:** the Queue panel stays, reading "The queue lives in a room" and "Join the main room to see what’s next." (the default room’s own name once renamed; "Join or start a room…" without one), with Browse media and no room buttons. Inside a room an empty queue reads "The queue is empty", "Add movies and episodes to play in order.", with Browse media. Desktop viewers who can drop a file also see "Drop a video anywhere on the page." Dropping opens the review step.
 - **First title.** In an empty live room the queue action reads **Add and play** with Auto-play on and **Add paused** with it off. A closed room uses **Add to lineup**. The live queue names any upcoming watch night affected by a skip or edit. People who can only suggest see Suggest on the title instead of Play now.
 - **Header** keeps the title, “N up next”, Upload (when available) and Auto-play on one row. The count excludes history and disappears when empty. Activating the count scrolls to the first upcoming video, focuses it and highlights it for two seconds without starting playback. Keep the count as plain text while the list is refreshing or hidden by Mystery mode.
 - **One layout:** a single scrolling list of history, Now Playing and Upcoming; no card view or layout selector. It shows four and a half rows, never more than leaves the whole Queue panel inside the window, and uses the overlay scrollbar where a mouse or trackpad can use it.
@@ -173,22 +173,46 @@ Owner-approved 2026-12-10.
 - **Account window:** opens with this browser's own settings, above the account: the **Light theme** switch and, when the browser offers it, **Install app**. They work while the account below is still loading. The header has no theme switch on any layout.
 - **Phones:** the header is one row with a smaller wordmark; the name gives way first. The tab names its panel, so Watch nights, Queue and Media show no heading of their own, and a room shows its name without the icon. Schedule sits with Reopen room and New room under the nights list. The tabs stay under the video. The fullscreen drawer on phones follows the same rules, where Open in Browser may take a second row.
 
+## Rooms menu
+
+Owner-approved 2026-12-30. Most servers use one room at a time, so other rooms and saved queues stay one step away from the room's name.
+
+- **Opening:** the room name in the Room panel, and "N more rooms" in the lobby. The name is plain text when there is nowhere else to go, and always for room guests.
+- **Contents:** open rooms, the default room first, each with what is playing and its viewers; the current one reads "You’re here". Then **Saved queues** with its counts and **Start a separate room**. A locked room can't be pressed.
+- **Refreshing** updates rows in place, so focus stays on the row someone is on.
+- **An empty room's stage** reads "Choose something to watch" with Browse media and Copy link, or Invite where the room has only an invite.
+
+## Start a separate room
+
+- Name is filled in and selected: "Alex’s room", then "Alex’s room 2". Clearing it, or leaving it alone, uses the same name. **Who can find it** is Everyone here or Invite only.
+- **Keep this room** is off. Otherwise the room goes when everyone leaves, or after 7 days if a video is unfinished. Room settings has the same switch and says the same; turning it off there asks first.
+- Viewer controls and the rest are under More options, which edits the room before it starts. What it changes shows in the short form.
+- A video picked from the lobby starts once the room opens. Open rooms are listed underneath to join instead.
+
+## Saved queues
+
+- **Unfinished** comes from rooms nobody kept: the film first, the time left, the room and "Goes away in 5 days", with Keep and Resume.
+- **For watch nights** appears only when a room is waiting for one. **Kept** leads with the room's name and "Next: *title*". Its menu has Settings and Delete; delete always asks. Room settings opened from here comes back here.
+- An open room nobody kept is in the rooms menu, not here. A lineup under Mystery is named only to people who can see it.
+- With `rooms.inactive_days` set, the Kept line gives the number of days instead of promising to keep rooms for good.
+- **Tidy up old rooms** covers rooms from before this rule. It opens by itself the first time Saved queues finds any; **Not now** leaves a line at the top instead. Rooms someone had set to keep start ticked. Nothing is deleted before the button that counts it ("Keep 2, delete 3"), and rooms that are open or have a watch night coming up are always kept.
+
 ## Lobby
 
-The New room footer keeps Cancel, More options and Create room in keyboard order. More options shows its icon alone in the narrowest footers, then text alone, then both as space allows. The primary label stays visible.
+The Start a separate room footer keeps More options on the left, then Cancel and Start room, in keyboard order. More options shows its icon alone in the narrowest footers, then text alone, then both as space allows. The primary label stays visible.
 
 Watch night cancellation names the night and offers **Keep night** and **Cancel night**. Enter defaults to keeping the night. A linked or pending Discord event carries a notice that cancellation will also be requested there. Failed or ended posts omit that notice.
 
 Room management confirmations name the action. A transfer identifies both room and recipient and explains the creator’s remaining host role. Close room explains that progress is saved and viewers return to the lobby. During a watch night the optional completion checkbox remains available.
 
-Owner-approved 2026-12-10. The lobby keeps the player's 16:9 frame and features one thing, like a video would.
+Owner-approved 2026-12-10, with the film-first feature and plain room names approved 2026-12-30. The lobby keeps the player's 16:9 frame and features one thing, like a video would.
 
 - **What leads:** an open room: one whose watch night is on, then the one with the most viewers. With no room open, the next watch night. With neither, the uburoom mark, "Nothing on yet" and New room. Right after the default room, that room. `shared/lobby-feature.mjs` decides, for the server's first paint and the page alike.
-- **An open room:** "Open now", its name, "Watching *title* · N viewers" or "Nobody’s here right now", and **Join room** as the one primary action. The lobby gives the number of viewers, never their names. A reason for being out of the default room sits above it.
+- **An open room:** "Open now", the film with its year, then "Main room · 24 minutes in · 3 viewers" ("Just started" in the first minute), and **Join** as the one primary action. The lobby gives the number of viewers, never their names. A reason for being out of the default room sits above it.
 - **A night:** "Next watch night", its title, when it starts and its first titles, **See lineup**, and Open room now for its hosts.
-- **The night after** runs along the bottom as a strip with See lineup, or Join room when its room is open. Beside an open room it is "Next watch night" in the secondary color, so a night coming up is always plain to see.
+- **The night after** runs along the bottom as a strip with See lineup, or Join when its room is open. Beside an open room it is "Next watch night" in the secondary color, so a night coming up is always plain to see.
 - **Artwork:** the night's own cover, else the title's wide background art, else its poster blurred. A Mystery to this viewer, or a title without pictures, stays black. The stage is dark in both themes.
-- **Corner:** Reopen room, New room and Notifications. Another open room adds "1 more room", which opens the room chooser. The narrow phone stage shows the feature and the strip only; those buttons sit under Watch nights there. Fullscreen and the Activity add Menu, for the drawer.
+- **Corner:** Saved queues, Separate room and Notifications. Without a default room, Separate room reads New room. Another open room adds "1 more room", which opens the [rooms menu](#rooms-menu). The narrow phone stage shows the feature and the strip only; those buttons sit under Watch nights there. Fullscreen and the Activity add Menu, for the drawer.
 
 ## Entry
 
@@ -196,9 +220,9 @@ Owner-approved 2026-12-10. The lobby keeps the player's 16:9 frame and features 
 - Following a corrected password link in the same tab starts a fresh check. The form clears the previous account and passwords and ignores late responses from the old link.
 
 - **Landing:** with a [default room](default-room-plan.md), people land straight in it unless another room they can see is active, in which case they get the lobby. Without one, they get the lobby. A link to a room goes to that room, and an address that doesn't exist counts as arriving. The server chooses the first screen, so nothing swaps after the page appears. If the default room won't open, the stage says so with Try again.
-- **Leaving:** Leave always goes to the lobby. Out of the default room, the lobby leads with that room and **Rejoin room**. Arriving or reloading puts them back by the landing rule. Leave is disabled for the moment the page is still entering the room, so a press is never lost.
+- **Leaving:** Leave always goes to the lobby. Out of the default room, the lobby leads with that room and **Join**. Arriving or reloading puts them back by the landing rule. Leave is disabled for the moment the page is still entering the room, so a press is never lost.
 - **Room guests** get the same lobby holding only their own room and its nights, so leaving it or its lounge is never a dead end. With neither, it reads "This room isn’t open right now". A removed guest gets no lobby, because their sign-in ended with the room.
-- **Where someone can't create rooms,** New room and Reopen room aren't offered and no copy suggests creating one.
+- **Where someone can’t create rooms,** Separate room and Saved queues aren’t offered and no copy suggests creating one.
 
 
 - **One list of ways in, forms on demand** (decided 2026-11-21 under the owner's delegated discretion): the entry panel starts with one same-size provider-style button per enabled rule (`access:`), in this order: Sign in with Discord (`discord_server`), Sign in with Plex (a member rule naming a Plex source), Sign in with Jellyfin (one per Jellyfin member source), Sign in with a local account (`accounts`, `user` icon), Enter the server password (`password`, `lock` icon). The invite-code row comes after the list. The account form, the server-password form and Jellyfin's password form open inline directly under their button when it is chosen; one is open at a time, and choosing another way or pressing Escape closes it (Escape returns focus to its button). The opened form's first field is focused and the form scrolled into view. When the server password or local accounts is the only way in, its form opens by itself; a provider button never acts unasked. The title is "Enter uburoom" when the password is the only way in, else "Sign in to join"; the status line names the ways in that exist.
@@ -225,9 +249,9 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 - **Health alerts:** a viewer's sync icon becomes `alert-triangle` while they have an issue (warning, or danger for a player error), held briefly after it clears. On desktop the short issue label uses the empty second column for up to five viewers. At six viewers, in a narrow panel, on phones or during direct transfers, the icon alone opens the same details. Their card adds an issue line and host-only details. Issues and limits are defined once in sync core.
 - **Viewers count, 5×2 roster and Tools menu:** the room header tucks the `N/M` viewer count closely beside the room title (styled like Queue's count) and opens Room settings → Viewers when clicked. The viewer list uses a fixed 2-column × up to 5-row grid (column 1 stays at the same half-card track width even for 1–5 viewers, filling column 2 for 6–10 viewers, and showing 9 viewers plus a `+N more` button in the 10th slot for 11+ viewers, expanding all viewers with a borderless muted `Show less` toggle below). The **Tools** button (`tools` icon and chevron, highlighted in primary accent while open) sits beside Activity in the room bar (hidden when the viewer has no tools) and opens a popover menu listing Schedule in this room, Readiness check (`users-check`), Announce, Poll, and Room sync (`graph`). Keep text labels beside the icons inside the open menu at every width.
 - **Room sync:** people who can change room settings can open it from the Tools menu (`graph` icon, with the live spread summary in its tooltip). The dialog defaults to five minutes of room spread and can show one minute, fifteen minutes, all viewer offsets, or one tab. Inspect time shows how many players reported reliable timing at that point. Freeze holds the current view while inspecting it. Missing timing appears as gaps and buffering or reconnects appear beside the affected viewer. The graph uses the current video's in-memory reports and leaves out screen and speaker delay. Other viewers cannot open it.
-- **Viewer controls:** New room and Room settings show **Watch only**, **Play & pause** (including suggestions) and **Playback & queue** (including Auto-play and continuing without a host). The default room starts on Playback & queue. Only hosts can remove viewers and change other room settings in these presets. Show the matching preset without modifying server defaults. Identify custom permissions explicitly and open Advanced in Permissions for custom settings.
-- **Default room settings:** no Keep when empty, Visibility, Close room or Transfer. Viewer limit, Mystery lineup, Permissions, Playback and Reset stay. Someone assigned in configuration isn't listed in the room until they have signed in. Share copies the server's link unless guests are allowed, when it offers the invite.
-- **Removed from a room:** the person leaves the room and gets a persistent "You were removed from the room" notification, in every room. They land in the lobby; out of the default room it leads with that room, the reason and Rejoin room. Nothing puts them back until they ask; a reload counts as asking.
+- **Viewer controls:** Room settings, and More options for a room not started yet, show **Watch only**, **Play & pause** (including suggestions) and **Playback & queue** (including Auto-play and continuing without a host). The default room starts on Playback & queue. Only hosts can remove viewers and change other room settings in these presets. Show the matching preset without modifying server defaults. Identify custom permissions explicitly and open Advanced in Permissions for custom settings.
+- **Default room settings:** no Keep this room, Visibility, Close room or Transfer. Viewer limit, Mystery lineup, Permissions, Playback and Reset stay. Someone assigned in configuration isn't listed in the room until they have signed in. Share copies the server's link unless guests are allowed, when it offers the invite.
+- **Removed from a room:** the person leaves the room and gets a persistent "You were removed from the room" notification, in every room. They land in the lobby; out of the default room it leads with that room, the reason and Join. Nothing puts them back until they ask; a reload counts as asking.
 - **Room settings** has a stable header with the room name and active Admin mode. General shows field-level Save actions after edits and folds timestamps into Room details. Viewers leads with occupancy, sharing and the roster, followed by host search and, for hosts, the Invites panel (using the Share dialog's invite-link bar alongside invite rotation and guest controls). Permissions keeps the role headings visible while scrolling. Playback holds the Auto-play switch and the buffering policy. Room actions groups closing, leadership transfer, and permanent deletion or single-room reset with their consequences. A single-room server has no Visibility setting; its room is always public.
 - Under **Room settings → Playback & queue**, the **When someone buffers** segmented selector offers **Keep playing** and **Pause for everyone**. Select the room's effective policy. The stage uses the readiness status and choices during a shared buffering pause.
 - The stage can tell someone who can choose how playback continues that a blocking viewer is preparing video or lining up playback. The live status shows a reason for a single blocker. After the wait times out, the readiness card shows known reasons beside the people still waiting. A viewer without a current reason uses the generic waiting text. Stage readiness cards take precedence over toasts.
@@ -257,7 +281,7 @@ Server settings uses wrapping tabs on phones and a left navigation rail in short
 
 Keep the position and size of existing controls stable when asynchronous feedback or a changing explanation appears and clears. In browser checks, verify the previous center still hits the same action. Check focus, selection, draft and scroll as well as the control's rectangle.
 
-- New room and visibility hints share the height of their longest alternative at the current width. The creation footer keeps a bounded error area and compact More options button on narrow phones.
+- Start a separate room and visibility hints share the height of their longest alternative at the current width. The creation footer keeps a bounded error area and compact More options button on narrow phones.
 - A room save failure raises a dismissible error toast. Room settings carries a warning until the error clears. Repeat snapshots do not repeat the notification.
 - Add host shows suggestions and search guidance beside the field in a scrollable popup. Escape dismisses results and keeps the query. Invite stays in place.
 - A quality fallback exposes the server explanation through **Quality adjusted** in the Video heading.

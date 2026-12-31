@@ -512,6 +512,44 @@
   .options-panel .watch-panel-heading {
     font-size: var(--font-size-20);
   }
+  /* The name opens the rooms menu. Its hover surface overhangs, so the name keeps the panel's edge. */
+  .rooms-open {
+    display: flex;
+    align-items: center;
+    gap: var(--watch-control-gap);
+    min-width: 0;
+    min-height: var(--watch-control-height);
+    margin-inline: calc(-1 * var(--space-10)) calc(-1 * var(--space-6));
+    padding: 0 var(--space-10);
+    border: 0;
+    border-radius: var(--watch-control-radius);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    line-height: inherit;
+  }
+  .rooms-open:is(:hover, [aria-expanded='true']):not(:disabled) {
+    background: var(--elevated);
+  }
+  .rooms-open:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+  .rooms-open-chevron {
+    display: inline-flex;
+    flex: none;
+    color: var(--muted);
+  }
+  .rooms-open-chevron svg {
+    width: var(--space-16);
+    height: var(--space-16);
+  }
+  .rooms-open[aria-expanded='true'] .rooms-open-chevron {
+    rotate: 180deg;
+  }
+  .rooms-open:disabled .rooms-open-chevron {
+    visibility: hidden;
+  }
   .room-audience {
     flex: none;
     font-size: var(--font-size-12);

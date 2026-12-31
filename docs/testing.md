@@ -4,6 +4,12 @@
 
 ---
 
+### Main room, rooms menu and saved queues, December 30, 2026
+
+**B, isolated Windows fixtures.** On the uncommitted tree based on `9ac8a72`, tests covered plain and numbered room names, deletion of an unkept room with only a queue, the 7-day limit for an unfinished video, kept rooms beyond it, and old rooms staying until their creator chose. The tidy-up kept open rooms and rooms with a watch night, and refused rooms belonging to someone else. A populated schema 22 database migrated through 24, with existing rooms marked and the default room renamed.
+
+`node scripts/room-ui-smoke.js` passed in Chrome and Firefox, including keeping an unfinished room, deleting it from its menu, reopening a kept room at its saved position, and leaving and rejoining the default room. Rendered checks at 1360 and 390 px covered the rooms menu, Start a separate room, Saved queues, the tidy-up and the lobby, with and without a default room. The schema change has not run on a production database.
+
 ### Shared public room card, December 30, 2026
 
 **B, isolated Windows fixtures.** Invite previews, the Discord room post and event descriptions read one public card. Tests covered a planned night chosen by its link, a room that needs a sign-in, an unrevealed and then revealed Mystery title in the invite and post, a repeated title, a night's event link kept after the night ended first, a closed post staying the same after reopening, and a host's personal status hiding an unrevealed Mystery title. An outdated invite picture returned the uburoom cover. This replaces the icon fallback and the guest sign-in behavior in the entry below.

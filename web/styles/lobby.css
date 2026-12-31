@@ -1,4 +1,4 @@
-/* Lobby stage, room chooser, new-room form and invites. Owned by web/watch/lobby.js and web/watch/lobby-stage.js. */
+/* Lobby stage, starting a room, saved queues and invites. Owned by web/watch/lobby.js, lobby-stage.js and rooms.js. */
 @layer components {
   .lobby-auth h2 {
     font-size: var(--font-size-16);
@@ -453,10 +453,6 @@
   .room-dialog input:not([type='checkbox']) {
     width: 100%;
   }
-  .room-chooser-refresh {
-    margin-left: auto;
-    color: var(--muted);
-  }
   @keyframes spin {
     from {
       transform: rotate(0deg);
@@ -465,10 +461,6 @@
       transform: rotate(-360deg);
     }
   }
-  .room-chooser-refresh.spinning svg {
-    animation: spin 0.75s linear infinite;
-  }
-  #room-chooser-nav [aria-pressed='true'],
   #room-settings-nav [aria-current='true'] {
     background: var(--elevated);
     color: var(--accent-text);
@@ -477,13 +469,6 @@
     .room-dialog {
       padding: var(--space-18);
       width: calc(100vw - 20px);
-    }
-    .room-chooser-nav {
-      gap: var(--space-6);
-    }
-    .room-chooser-nav button {
-      padding: var(--space-10);
-      font-size: var(--font-size-12);
     }
   }
   .watch-dialog form.room-dialog-footer {
@@ -528,6 +513,120 @@
   }
   .room-create-hint {
     margin: calc(var(--space-6) * -1) 0 var(--space-12);
+  }
+  .room-dialog .settings-row label {
+    margin: 0;
+  }
+  .saved-queues-dialog {
+    width: min(680px, calc(100vw - 32px));
+    box-sizing: border-box;
+  }
+  .saved-queues-dialog header h2 {
+    margin-right: auto;
+  }
+  .saved-group {
+    margin-bottom: var(--space-24);
+  }
+  .saved-group h3 {
+    margin: 0;
+    font-size: var(--font-size-16);
+  }
+  .saved-group:not(:has(~ .saved-group:not([hidden]))) {
+    margin-bottom: 0;
+  }
+  .saved-queues-dialog .watch-control.primary {
+    background: var(--primary);
+    color: var(--on-primary);
+  }
+  .saved-queues-dialog .watch-control.primary:hover:not(:disabled) {
+    background: var(--primary-hover);
+    color: var(--on-primary);
+  }
+  .saved-group > .hint {
+    margin: var(--space-4) 0 var(--space-12);
+  }
+  .saved-old {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
+    margin-bottom: var(--space-20);
+    padding: var(--space-12);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-12);
+  }
+  .saved-old[hidden] {
+    display: none;
+  }
+  .saved-old p {
+    margin: 0;
+  }
+  .saved-old button {
+    flex: none;
+  }
+  .saved-queues-dialog .saved-room {
+    justify-content: flex-start;
+    gap: var(--space-14);
+    padding: var(--space-12) 0;
+  }
+  .saved-queues-dialog .lobby-art {
+    width: 56px;
+  }
+  .saved-queues-dialog .lobby-art svg {
+    width: var(--watch-icon-size);
+    height: var(--watch-icon-size);
+  }
+  .saved-room-copy {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    gap: var(--space-2);
+    overflow-wrap: anywhere;
+  }
+  .saved-queues-dialog .saved-room-copy :is(p, .hint) {
+    margin: 0;
+  }
+  .saved-queues-dialog .room-actions {
+    display: flex;
+    gap: var(--space-8);
+  }
+  .tidy-room {
+    display: flex;
+    align-items: center;
+    gap: var(--space-14);
+    padding: var(--space-14) var(--space-4);
+    border-top: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .tidy-room input {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    margin: 0;
+    accent-color: var(--primary);
+  }
+  .tidy-room > .hint {
+    flex: none;
+  }
+  .dialog-error:empty,
+  .saved-queues-dialog > .hint:empty {
+    display: none;
+  }
+  .dialog-error {
+    color: var(--error);
+  }
+  .tidy-rooms-footer {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  @media (max-width: 500px) {
+    .saved-queues-dialog .saved-room {
+      flex-flow: row wrap;
+      align-items: center;
+    }
+    .saved-queues-dialog .room-actions {
+      flex: 1 0 100%;
+    }
   }
   .room-create-settings {
     display: inline-flex;

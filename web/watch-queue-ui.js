@@ -63,6 +63,7 @@ function mount(
     contactStale = () => false,
     getMe,
     canCreateRooms,
+    homeRoom,
     fail,
     changed,
     execute,
@@ -998,10 +999,10 @@ function mount(
       : shared
         ? 'The queue lives in the room'
         : 'The queue lives in a room';
-    emptyText.textContent =
-      (shared ? 'Join the room' : 'Join or create a room') +
-      ', then add movies and episodes here. They play in order for everyone.';
-    emptyText.hidden = !!state;
+    emptyText.textContent = state
+      ? 'Add movies and episodes to play in order.'
+      : (homeRoom?.() ? 'Join ' + homeRoom() : shared ? 'Join the room' : 'Join or start a room') +
+        ' to see what’s next.';
     dropHint.hidden = !noEntries || !canDropVideo(state);
     emptyBrowse.disabled = !getMe?.() || (!!state && !state.canBrowse);
   }

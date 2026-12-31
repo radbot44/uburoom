@@ -87,11 +87,6 @@ async function main() {
       );
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Create chooser');
-      assert.equal(
-        await run(shown('#room-create-preset-group button[data-value="play-pause"][aria-pressed="true"]')),
-        true,
-        'New room shows the active server playback policy before any edits',
-      );
       await run(byId('room-name') + '.value="Friday room";' + pressId('room-create'));
       await until(text('#options-title') + '==="Friday room" && !' + isOpen('#room-dialog'), 'Named room');
       const id = roomIdByName('Friday room');
@@ -931,7 +926,7 @@ async function main() {
       await browser.until(guest, hasText('#identity', 'Demo guest') + ' && transport?.ready', 'Guest login');
       await browser.until(
         guest,
-        shown('#lobby-join') + ' && ' + text('#lobby-title') + '==="Friday room"',
+        shown('#lobby-join') + ' && ' + hasText('#lobby-screen', 'Friday room'),
         'Guest sees the room',
       );
       await browser.evaluate(guest, pressId('lobby-join'));
@@ -1295,17 +1290,20 @@ async function main() {
       await run(pressId('room-settings-close-live'));
       await until(isOpen('#room-confirm-dialog'), 'Close confirmation');
       await run(pressId('room-confirm-yes'));
-      await until('!' + isOpen('#room-settings-dialog') + ' && ' + shown('#lobby-reopen'), 'Room closes for everyone');
+      await until('!' + isOpen('#room-settings-dialog') + ' && ' + shown('#lobby-saved'), 'Room closes for everyone');
       await browser.until(
         guest,
         '!' + byId('room-lobby') + '.hidden && ' + video + '.paused && !' + video + '.hasAttribute("src")',
         'Room close clears guest playback',
       );
       assert.equal(app.watch.rooms.size, 0);
-      await run(pressId('reopen'));
-      await until(count('#saved-rooms .saved-room') + '===1', 'Saved room picker');
-      await run(press('#saved-rooms .room-actions button'));
-      await until(text('#title') + '==="uburoom synchronization test" && !' + isOpen('#room-dialog'), 'Restored media');
+      await run(pressId('saved'));
+      await until(count('#saved-kept .saved-room') + '===1', 'The kept room is saved');
+      await run(press('#saved-kept .room-actions > button:last-child'));
+      await until(
+        text('#title') + '==="uburoom synchronization test" && !' + isOpen('#saved-queues-dialog'),
+        'Restored media',
+      );
       assert.ok(app.watch.rooms.get(id), 'the same room reopened');
       // Reopening loads the saved video before it seeks; under load that takes longer than a page step.
       await until(pausedAt('0:17'), 'Restored paused at 17s', 45000);
@@ -1316,20 +1314,26 @@ async function main() {
       await run(pressId('room-settings-close-live'));
       await until(isOpen('#room-confirm-dialog'), 'Second close confirmation');
       await run(pressId('room-confirm-yes'));
-      await until(shown('#lobby-reopen'), 'Second close');
+      await until(shown('#lobby-saved'), 'Second close');
       await browser.activate(guest);
-      await browser.evaluate(guest, pressId('reopen'));
-      await browser.until(guest, count('#saved-rooms .room-actions button') + '===2', 'Creator saved room');
-      await browser.evaluate(guest, 'document.querySelectorAll("#saved-rooms .room-actions button")[1].click()');
+      // As if nobody had kept it: the video is unfinished, so it can still be kept.
+      app.registry.db.prepare('UPDATE watch_rooms SET keepEmpty=0 WHERE id=?').run(id);
+      await browser.evaluate(guest, pressId('saved'));
+      await browser.until(guest, count('#saved-unfinished .saved-room') + '===1', 'Creator saved room');
+      await browser.evaluate(guest, press('#saved-unfinished .room-actions > button'));
       await browser.until(
         guest,
-        isOpen('#room-settings-dialog') + ' && ' + enabled('#room-settings-delete'),
-        'Creator delete',
+        count('#saved-kept .saved-room') + '===1 && ' + hidden('#saved-unfinished'),
+        'Keeping it moves it to Kept',
       );
-      await browser.evaluate(guest, pressId('room-settings-delete'));
+      assert.equal(app.watch.roomState.store.get(id).keepEmpty, true);
+      await browser.evaluate(guest, press('#saved-kept .room-actions > button'));
+      await browser.until(guest, '!!document.querySelector(".room-tools-menu:popover-open")', 'Room menu');
+      await browser.evaluate(guest, press('.room-tools-menu:popover-open button:last-child'));
       await browser.until(guest, isOpen('#room-confirm-dialog'), 'Delete confirmation');
       await browser.evaluate(guest, pressId('room-confirm-yes'));
-      await browser.until(guest, '!' + isOpen('#room-settings-dialog'), 'Room deleted');
+      await browser.until(guest, count('#saved-queues-dialog .saved-room') + '===0', 'Room deleted');
+      await browser.evaluate(guest, pressId('saved-queues-close'));
       assert.equal(app.watch.roomState.store.list(app.registry.identity('discord', subjects.guest).userId).total, 0);
       await browser.activate(host);
       await run(pressId('create'));
@@ -1346,15 +1350,18 @@ async function main() {
         'New room actions fit at the compact label breakpoint',
       );
       await run(byId('room-create-cancel') + '.focus()');
-      for (const action of ['room-create-settings', 'room-create']) {
-        await browser.key(host, 'Tab');
-        assert.equal(await run('document.activeElement.id'), action);
-      }
+      await browser.key(host, 'Tab');
+      assert.equal(await run('document.activeElement.id'), 'room-create');
       const createBounds = await bounds('room-create');
-      await run(choose('room-create-preset', 'queue'));
-      assert.equal(await bounds('room-create'), createBounds, 'Changing permission hints keeps Create in place');
+      await run(choose('room-create-visibility', 'private'));
+      assert.equal(await bounds('room-create'), createBounds, 'Changing visibility hints keeps Start in place');
+      await run(choose('room-create-visibility', 'public'));
       await browser.viewport(host, 1360, 1000);
-      await run(byId('room-name') + '.value="Full permissions";' + pressId('room-create'));
+      await run(byId('room-name') + '.value="Full permissions";' + pressId('room-create-settings'));
+      await until(isOpen('#room-settings-dialog') + ' && ' + shown('#room-settings-content'), 'More options');
+      await run(choose('room-permission-preset', 'queue'));
+      await until(text('#room-settings-status') + '==="Updated"', 'Draft permissions');
+      await run(pressId('room-settings-primary'));
       await until(text('#options-title') + '==="Full permissions"', 'Full-permission creation');
       const largeRoom = roomByName('Full permissions');
       assert.equal(largeRoom.permissions.viewer.editQueue, true);
@@ -1415,9 +1422,8 @@ async function main() {
       assert.equal(app.watch.roomState.queue.current(largeRoom.roomId), null);
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Suggested room chooser');
-      const suggestion = await run(byId('room-name') + '.placeholder');
-      assert.match(suggestion, /^Room [A-Z][a-z]{5}$/);
-      assert.equal(await run(byId('room-name') + '.value'), '');
+      const suggestion = await run(byId('room-name') + '.value');
+      assert.match(suggestion, /^Demo host.*’s room$/);
       await run(byId('room-name') + '.value="   ";' + pressId('room-create'));
       await until(text('#options-title') + '===' + JSON.stringify(suggestion), 'Suggested name saved');
       const suggestedRoom = roomByName(suggestion);
@@ -2285,7 +2291,7 @@ async function defaultRoomEntry(name) {
     const until = (expression, label, timeout) => browser.until(page, expression, label, timeout);
     // The room's state has arrived once the viewer count shows; before that, Leave is only painted.
     const inRoom =
-      'location.pathname==="/room/room" && ' +
+      'location.pathname==="/room/main-room" && ' +
       shown('#close-room') +
       ' && ' +
       hidden('#room-lobby') +
@@ -2295,8 +2301,8 @@ async function defaultRoomEntry(name) {
     await until(inRoom, 'Arrival goes straight into the default room');
     await run(pressId('close-room'));
     await until(
-      shown('#room-lobby') + ' && ' + shown('#nights-panel') + ' && ' + text('#lobby-join') + '==="Rejoin room"',
-      'Leaving offers Rejoin',
+      shown('#room-lobby') + ' && ' + shown('#nights-panel') + ' && ' + text('#lobby-join') + '==="Join"',
+      'Leaving offers Join',
     );
     await run(pressId('lobby-join'));
     await until(inRoom, 'Rejoin goes back in');

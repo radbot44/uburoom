@@ -59,6 +59,8 @@ const CALLS = Object.freeze({
   'playback.history': { http: '/api/watch/playback' },
   'rooms.list': {},
   'rooms.saved': {},
+  'rooms.old': {},
+  'rooms.tidy': { write: true },
   'rooms.create': { write: true },
   'events.list': {},
   'events.schedule': { write: true },

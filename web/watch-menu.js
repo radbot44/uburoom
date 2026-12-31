@@ -1,7 +1,7 @@
 import { content } from './watch-controls.js';
 
 let menuId = 0;
-export function panelFor(trigger, label, menu = false) {
+export function panelFor(trigger, label, menu = false, align = menu ? 'end' : 'start') {
   const panel = trigger.ownerDocument.createElement('div');
   panel.className = 'room-tools-menu';
   panel.id = 'watch-menu-' + ++menuId;
@@ -14,7 +14,7 @@ export function panelFor(trigger, label, menu = false) {
   trigger.setAttribute('aria-controls', panel.id);
   trigger.setAttribute('popovertarget', panel.id);
   trigger.after(panel);
-  attach(trigger, panel, { menu, align: menu ? 'end' : 'start' });
+  attach(trigger, panel, { menu, align });
   return panel;
 }
 

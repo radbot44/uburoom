@@ -41,6 +41,7 @@ import * as recovery from './watch/recovery.js';
 import * as transportBar from './watch/transport-bar.js';
 import * as lobby from './watch/lobby.js';
 import * as lobbyStage from './watch/lobby-stage.js';
+import * as rooms from './watch/rooms.js';
 import * as lounge from './watch/lounge.js';
 import * as nightStrip from './watch/night-strip.js';
 import * as account from './watch/account.js';
@@ -471,15 +472,10 @@ const roomUI = uburoomRoomUI.mount({
     await deps.refreshRooms();
     if (store.room.selected) await deps.refreshState();
   },
-  showChooser: section => deps.chooseRoom(undefined, section),
+  openSaved: () => deps.rooms.openSaved(),
   fail,
   createDraft: options => deps.createRoom(options),
-  draftChanged: options => {
-    $('room-name').value = store.lobby.roomNameDraft = options.name;
-    $('room-create-visibility').value = store.lobby.roomVisibilityDraft = options.visibility;
-    if (options.permissions) store.lobby.roomPermissionDraft = { permissions: options.permissions };
-    deps.syncCreateFormHints?.();
-  },
+  draftChanged: options => deps.draftEdited(options),
 });
 deps.roomUI = roomUI;
 async function fetchArtwork(path, signal) {
@@ -532,6 +528,7 @@ const queueUI = uburoomQueueUI.mount($('queue-content'), {
   startup: deps.startup,
   every: deps.every,
   request: (...args) => deps.call(...args),
+  homeRoom: () => deps.rooms?.homeName() && deps.rooms.homeInSentence(),
   getState: () => store.room.state,
   getMe: () => store.identity.me,
   canCreateRooms: () => store.identity.me?.canCreateRooms !== false,
@@ -597,7 +594,7 @@ const library = uburoomLibrary.mount($('library-content'), {
       ? deps.lounge.stage(item, { first: true })
       : store.room.selected
         ? deps.loadLibraryItem(item, options)
-        : deps.chooseRoom(item, 'active', options),
+        : deps.startRoom(item, options),
   addToQueue: async (item, trigger, options) => {
     if (deps.lounge.player()?.staging) return void (await deps.lounge.stage(item, { trigger }));
     if (!store.room.selected || !store.room.state?.durable) return;
@@ -752,6 +749,7 @@ Object.assign(deps, recovery.mount($('stage'), deps));
 Object.assign(deps, room.mount(document, deps));
 Object.assign(deps, commands.mount(document, deps));
 Object.assign(deps, roomResync.mount(document, deps));
+Object.assign(deps, rooms.mount(document, deps));
 Object.assign(deps, lobbyStage.mount($('room-lobby'), deps));
 Object.assign(deps, lobby.mount(document, deps));
 Object.assign(deps, lounge.mount($('lounge'), deps));

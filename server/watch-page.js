@@ -4,6 +4,7 @@ const { svgMarkup, spriteMarkup } = require('../shared/icons-data.mjs');
 const { homeCards, SYNC_CARD, DOWNLOADS_CARD } = require('../shared/library-cards.mjs');
 const { inviteCard } = require('./invite-card');
 const { lobbyFeature, byStart } = require('../shared/lobby-feature.mjs');
+const { roomFeature, inSentence } = require('../shared/room-text.mjs');
 
 const escapeText = value =>
   String(value ?? '').replace(
@@ -101,17 +102,10 @@ function paintLobby(page, initial) {
     .set('id', 'options-panel', { hidden: true })
     .content('id', 'section-tab-room', svgMarkup('calendar-event') + 'Nights');
   if (feature.room) {
-    const { room } = feature,
-      viewers = room.viewers || 0;
+    const text = roomFeature(feature.room);
     line('lobby-label', 'Open now');
-    line('lobby-title', room.name || room.hostName || 'Room');
-    line(
-      'lobby-detail',
-      (room.recovering ? 'Recovering · ' : '') +
-        (viewers
-          ? (room.title ? 'Watching ' + room.title + ' · ' : '') + viewers + (viewers === 1 ? ' viewer' : ' viewers')
-          : 'Nobody’s here right now'),
-    );
+    line('lobby-title', text.title);
+    line('lobby-detail', text.detail);
     page.set('id', 'lobby-join', { hidden: false });
   } else if (feature.night) {
     line('lobby-label', 'Next watch night');
@@ -125,6 +119,12 @@ function paintLobby(page, initial) {
   if (feature.next) {
     page.set('id', 'lobby-next', { hidden: false });
     page.content('id', 'lobby-next-title', escapeText(feature.next.title)).content('id', 'lobby-next-when', '&nbsp;');
+  }
+  const home = initial.me.value.defaultRoomId;
+  if (!home) page.content('id', 'lobby-create', svgMarkup('plus') + '<span>New room</span>');
+  else {
+    const name = inSentence(rooms.find(room => room.id === home)?.name);
+    page.content('class', 'queue-empty-text', escapeText('Join ' + name + ' to see what’s next.'));
   }
   if (!events.length) return;
   const rows = byStart(events)
@@ -301,13 +301,10 @@ function watchPage(source, initial, scrollbarStyleNonce, returnTo, invite) {
       page.set('id', 'server-settings-open', { hidden: false });
     }
     if (me.durableRooms && !me.guestRoomId && me.canCreateRooms !== false) {
-      page.set('id', 'lobby-reopen', { hidden: false }).set('id', 'reopen', { hidden: false });
+      page.set('id', 'lobby-saved', { hidden: false }).set('id', 'saved', { hidden: false });
     }
     if (me.canCreateRooms === false) {
-      page
-        .set('id', 'lobby-create', { hidden: true })
-        .set('id', 'create', { hidden: true })
-        .set('id', 'room-chooser-new', { hidden: true });
+      page.set('id', 'lobby-create', { hidden: true }).set('id', 'create', { hidden: true });
     }
     if (initial.events?.status === 200 && initial.events.value?.canSchedule) {
       page.set('id', 'lobby-schedule', { hidden: false });

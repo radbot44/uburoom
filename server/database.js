@@ -17,6 +17,18 @@ const MIGRATIONS = Object.freeze([
       db.exec("UPDATE meta SET key='defaultRoomHosts' WHERE key='singleRoomDefaultHosts'");
     },
   },
+  // Rooms are temporary unless kept. Rooms made before that rule stay until their creator
+  // chooses which to keep, and the default room takes its new name unless it was renamed.
+  {
+    version: 24,
+    up: db => {
+      db.exec(
+        'ALTER TABLE watch_rooms ADD COLUMN untidied INTEGER NOT NULL DEFAULT 0 CHECK(untidied IN (0,1));' +
+          "UPDATE watch_rooms SET untidied=1 WHERE id NOT IN (SELECT value FROM meta WHERE key='defaultRoomId');" +
+          "UPDATE watch_rooms SET name='Main room',revision=revision+1 WHERE name='Room' AND id IN (SELECT value FROM meta WHERE key='defaultRoomId');",
+      );
+    },
+  },
 ]);
 
 // Publish complete ownership records atomically. Holding the descriptor also

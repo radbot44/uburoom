@@ -56,8 +56,7 @@ export function mount(host, deps) {
     $('close-room').hidden = !inRoom;
     // Painted while the page enters a room, and usable once it has.
     $('close-room').disabled = !store.room.selected;
-    for (const id of ['lobby-create', 'room-chooser-new']) $(id).hidden = store.identity.me?.canCreateRooms === false;
-    if (store.identity.me?.guestRoomId) $('lobby-reopen').hidden = true;
+    $('lobby-create').hidden = store.identity.me?.canCreateRooms === false;
     const heading = $('options-title');
     const roomName = store.room.state
       ? store.room.state.roomName || 'Room'
@@ -68,14 +67,15 @@ export function mount(host, deps) {
       heading.textContent = roomName;
       heading.title = roomName;
     }
+    deps.rooms.render();
     const audience = $('room-audience');
     const room = store.room.state;
-    audience.hidden = !room?.durable;
+    // Only the exception is worth the space beside the name.
+    audience.hidden = !room?.durable || room.visibility !== 'private';
     if (room?.durable) {
-      const isDefault = room.id === store.identity.me?.defaultRoomId;
-      const label = isDefault ? 'Default · Public' : room.visibility === 'private' ? 'Private' : 'Public';
+      const label = room.visibility === 'private' ? 'Invite only' : 'Everyone here';
       if (audience.textContent !== label) audience.textContent = label;
-      audience.title = room.visibility === 'private' ? 'Invite only' : 'All server members can join';
+      audience.title = room.visibility === 'private' ? 'Only invited people can join' : 'All server members can join';
       $('room-share').setAttribute('aria-describedby', 'room-audience');
     }
     const shareable = !!(store.room.state?.invite || store.room.state?.serverLink);
@@ -1112,9 +1112,14 @@ export function mount(host, deps) {
     $('viewers').textContent = next.viewers + (next.viewers === 1 ? ' viewer' : ' viewers');
     $('viewers').title = (next.roomName ? next.roomName + ' · ' : '') + 'Live controller: ' + next.hostName;
     if (!next.peerRoom?.media || mediaChanged || !$('stage').classList.contains('direct-unsupported'))
-      $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch…';
+      $('empty-title').textContent = next.peerRoom?.media ? next.title : 'Choose something to watch';
     // The peer transfer renderer owns the progress hint between room updates.
-    if (!next.peerRoom?.media) $('empty-hint').textContent = "...or he'll be watching you.";
+    if (!next.peerRoom?.media)
+      $('empty-hint').textContent = next.serverLink
+        ? 'Copy the link to invite people.'
+        : next.invite
+          ? 'Send the invite to bring people in.'
+          : '';
     else if (mediaChanged) $('empty-hint').textContent = '';
     $('empty-browse').hidden = !isIdle || !next.canBrowse;
     if ($('empty-share')) {

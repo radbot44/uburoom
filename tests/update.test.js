@@ -47,6 +47,10 @@ async function populated(t, port) {
   app.registry.db.exec(
     "UPDATE meta SET key='singleRoomId' WHERE key='defaultRoomId'; UPDATE meta SET key='singleRoomDefaultHosts' WHERE key='defaultRoomHosts';",
   );
+  // Schema 24 adds a column and renames an untouched default room.
+  app.registry.db.exec(
+    "ALTER TABLE watch_rooms DROP COLUMN untidied; UPDATE watch_rooms SET name='Room' WHERE id=(SELECT value FROM meta WHERE key='singleRoomId');",
+  );
   app.registry.db.exec('PRAGMA user_version=22; COMMIT;');
   await app.close();
   return { config, file, source, userId, room, key };
@@ -68,6 +72,20 @@ function verifyState(fixture, version) {
       /'arriving'/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='watch_queue_entries'").get().sql),
       version >= 22,
     );
+    const defaultRoom = db
+      .prepare(
+        "SELECT r.* FROM watch_rooms r JOIN meta m ON m.value=r.id WHERE m.key IN ('defaultRoomId','singleRoomId')",
+      )
+      .get();
+    assert.equal(defaultRoom.name, version >= 24 ? 'Main room' : 'Room');
+    if (version >= 24) {
+      assert.equal(defaultRoom.untidied, 0);
+      assert.equal(
+        db.prepare('SELECT untidied FROM watch_rooms WHERE id=?').get(room.id).untidied,
+        1,
+        'old rooms wait',
+      );
+    }
     assert.equal(
       db.prepare('SELECT count(*) AS n FROM meta WHERE key=?').get(version >= 23 ? 'defaultRoomId' : 'singleRoomId').n,
       1,
@@ -184,7 +202,7 @@ test('config migration preserves quoted and numeric-looking Discord server keys 
   assert.equal(again.updated, plan.updated);
   assert.equal(again.updated, again.original);
   assert.deepEqual(again.config.discordGuildDefaults, saved.discordGuildDefaults);
-  verifyState(fixture, 23);
+  verifyState(fixture, 24);
 });
 
 test('an update removes discord.share_channel_id and names a channel no destination lists', async t => {
@@ -219,14 +237,14 @@ test('explicit update migrates populated schema 22 and activates only after list
   const targetPort = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
   const fixture = await populated(t, targetPort);
-  assert.equal(planUpdate(fixture.file).pending.length, 1);
+  assert.equal(planUpdate(fixture.file).pending.length, 2);
   assert.match(
     spawnSync(process.execPath, [entry, '--config', fixture.file], { encoding: 'utf8', timeout: 30_000 }).stderr,
     /needs an update\..*update-host\.js migrate/,
   );
   const backup = prepareUpdate(fixture.file, updateBuild());
   assert.ok(fs.existsSync(path.join(backup, 'accounts.sqlite')));
-  verifyState(fixture, 23);
+  verifyState(fixture, 24);
   const migrated = fs.readFileSync(fixture.file, 'utf8');
   assert.match(migrated, /# Keep this comment/);
   assert.match(migrated, /max_saved: 14 # Keep this choice/);
@@ -277,8 +295,8 @@ test('an installation updated in place migrates with one command, recovers, and 
 
   const migrated = host('migrate');
   assert.equal(migrated.status, 0, migrated.stderr);
-  assert.match(migrated.stdout, /database changes: 1/);
-  verifyState(fixture, 23);
+  assert.match(migrated.stdout, /database changes: 2/);
+  verifyState(fixture, 24);
   assert.equal(pendingUpdate(fixture.file).record.armed, true);
   assert.notEqual(host('migrate').status, 0, 'a second migration waits for the first to finish');
 
@@ -311,7 +329,7 @@ test('an installation updated in place migrates with one command, recovers, and 
       await exited;
     }
   }
-  verifyState(fixture, 23);
+  verifyState(fixture, 24);
   assert.notEqual(host('migrate-recover').status, 0, 'a started version owns the database');
   const again = host('migrate');
   assert.equal(again.status, 0, again.stderr);

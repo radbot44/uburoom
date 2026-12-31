@@ -359,7 +359,7 @@ test('single room fixes creator, assigns configured hosts and requires explicit 
   const id = rooms.body.rooms[0].id,
     owner = f.app.registry.identity('discord', f.config.ownerId).userId;
   let details = (await browser.request('/api/watch/rooms/' + id + '/settings')).body;
-  assert.equal(details.name, 'Room');
+  assert.equal(details.name, 'Main room');
   assert.equal(details.creator.id, owner);
   assert.equal(details.role, 'host');
   assert.equal(details.capabilities.managePermissions, false);
@@ -621,7 +621,7 @@ test('arriving lands in the default room unless people are watching elsewhere, a
   assert.equal(chooser.boot.targetRoom, undefined);
   assert.equal(chooser.boot.lobby, true);
   assert.equal(chooser.lobbyHidden, false, 'the chooser is painted');
-  assert.equal((await page('/room/room')).boot.targetRoom?.id, id, 'a link to the room still goes to it');
+  assert.equal((await page('/room/main-room')).boot.targetRoom?.id, id, 'a link to the room still goes to it');
 
   // A private room this person can't see isn't answered with the lobby or with another room.
   const owner = f.app.registry.identity('discord', f.config.ownerId).userId;

@@ -74,7 +74,7 @@ async function fixture(t, { config = {}, plexOverrides = {} } = {}) {
   const host = { userId: hostId, name: 'Host', watchViewerId: randomUUID() };
   const viewer = { userId: viewerId, name: 'Viewer', watchViewerId: randomUUID() };
   const other = { userId: otherId, name: 'Other', watchViewerId: randomUUID() };
-  const roomId = await watch.roomState.create(host, { name: 'Suggestions Room' });
+  const roomId = await watch.roomState.create(host, { name: 'Suggestions Room', keepEmpty: true });
   const room = watch.rooms.get(roomId);
   const guest = { userId: guestAccountId, name: 'Guest', guestRoomId: roomId, watchViewerId: randomUUID() };
 

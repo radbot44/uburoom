@@ -92,7 +92,7 @@ After startup, sign in with an existing account and check the saved settings, ro
 
 ## Current storage contract
 
-This checkout expects SQLite schema **23**. The 0.12.0 release handles the older audit index and queue table migrations. Schema 23 records the single room as the default room, keeping its queue, history and invite. All steps run in one transaction and keep every queue row.
+This checkout expects SQLite schema **24**. The 0.12.0 release handles the older audit index and queue table migrations. Schema 23 records the single room as the default room, keeping its queue, history and invite. Schema 24 marks the rooms that already exist, so none of them expires until its creator chooses in **Saved queues → Tidy up old rooms**, and renames a default room still called "Room" to "Main room". All steps run in one transaction and keep every queue row.
 
 Room settings migrate only when the old keys are present. An explicit `single_room: true` becomes `default_room: true` and `creators: nobody`. Explicit `single_room: false` keeps the lobby first. The old leader keys become `default_room_leader`. Existing modern settings take precedence. Omitted settings stay omitted regardless of schema, so the default room is on and recovery lasts 60 seconds unless configured otherwise. Set `rooms.default_room: false` explicitly to open the lobby first.
 

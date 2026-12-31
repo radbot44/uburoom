@@ -3,7 +3,7 @@ const DEFAULTS = Object.freeze({
   maxSaved: 50,
   maxOpen: 5,
   minRetained: 10,
-  inactiveDays: 180,
+  inactiveDays: 0,
   maxMembers: 20,
   maxPeople: 100,
   recoverySeconds: 60,
