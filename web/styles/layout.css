@@ -205,7 +205,7 @@
     display: none;
     align-items: center;
     gap: var(--space-4);
-    background: var(--card);
+    background: var(--elevated);
     padding: var(--space-5);
     border-radius: var(--radius-15);
     min-width: 0;
@@ -227,9 +227,11 @@
     color: var(--muted);
     font-weight: 600;
   }
+  /* Like the segmented selectors: solid orange is for actions. */
   .section-tabs button[aria-selected='true'] {
-    background: var(--primary);
-    color: var(--on-primary);
+    background: var(--card);
+    color: var(--accent-text);
+    box-shadow: 0 1px 3px var(--black-a25);
   }
   .section-tabs svg {
     width: 20px;
@@ -259,15 +261,6 @@
     position: relative;
     top: auto;
   }
-  [data-layout='phone'] .drawer .section-tabs {
-    display: flex;
-    margin-top: var(--space-20);
-  }
-  [data-layout='phone'] .drawer :is(.options-panel, .queue-panel, .library-panel) {
-    width: 100%;
-    margin: var(--space-16) 0 0;
-    padding: 0;
-  }
   .theater:not(.immersive) .room-column {
     grid-column: 2;
     grid-row: 2;
@@ -294,51 +287,103 @@
     padding: 0;
     max-width: none;
   }
+  /* One width for the drawer, its close button and everything that moves out of its way. */
+  body {
+    --drawer-width: clamp(min(360px, 50vw), 40vw, 640px);
+  }
   .drawer {
     position: fixed;
     inset: 0 0 0 auto;
-    width: 50vw;
+    width: var(--drawer-width);
     height: 100dvh;
     overflow: auto;
-    background: color-mix(in srgb, var(--card) 96%, transparent);
+    background: var(--card);
     border-left: 1px solid var(--border);
     padding: 0 var(--space-20) var(--space-20);
     z-index: var(--z-drawer);
-    box-shadow: -12px 0 40px var(--black-a53);
   }
   .drawer .account {
-    align-items: flex-start;
-    flex-wrap: wrap;
     padding-top: var(--space-20);
   }
   .drawer .account-actions {
-    flex-wrap: wrap;
     justify-content: flex-end;
+    min-width: 0;
     flex: 1;
   }
+  /* The Activity adds Open in Browser, which may take a second row. The name gives way before a third. */
+  .drawer .nights-open:not([hidden]) ~ .identity-group {
+    max-width: calc(100% - var(--watch-control-height) - var(--space-8));
+  }
+  body:not(.activity) .drawer .account-actions {
+    flex-wrap: nowrap;
+  }
   .drawer .brand {
-    width: 130px;
+    width: 104px;
     height: auto;
   }
-  .drawer .library-panel {
+  .drawer .section-tabs {
+    margin-top: var(--space-20);
+  }
+  .drawer :is(.options-panel, .nights-panel, .queue-panel, .library-panel) {
+    width: 100%;
+    margin: var(--space-8) 0 0;
     padding: 0;
-    margin-top: var(--space-24);
+  }
+  .drawer .library-panel {
     max-height: none;
     overflow: visible;
     scrollbar-gutter: auto;
   }
-  .drawer .options-panel,
-  .drawer .queue-panel {
-    padding: 0;
-    margin-top: var(--space-24);
-  }
   .immersive .stage.drawer-open .drawer-open {
     visibility: hidden;
+  }
+  /* The stage keeps its size, since a fullscreen element cannot be narrowed and holds the drawer. Its right
+     padding is the covered part: it places the empty and end screens, narrows the stage's container queries,
+     and is what stageWidth() leaves out for subtitles. The rest is positioned, so it is moved. A phone held
+     upright has no room beside the drawer. */
+  @media not ((orientation: portrait) and (max-width: 700px)) {
+    .immersive .stage.drawer-open {
+      --stage-covered: var(--drawer-width);
+      padding-right: var(--stage-covered);
+
+      > :is(.video, .ubuplayer-canvas, .youtube-stage, .frame-hold, .subtitle-layer, .room-lobby) {
+        right: var(--drawer-width);
+        width: calc(100% - var(--drawer-width));
+      }
+      > .player-chrome,
+      > .ready-status {
+        right: var(--drawer-width);
+      }
+      > .center-play {
+        visibility: hidden;
+      }
+      > .skip-marker {
+        right: calc(var(--drawer-width) + 18px);
+      }
+      > :is(.readiness-choice, .human-check-prompt, .stage-announcement-banner, #poll-card:not(.poll-voted)) {
+        left: calc(50% - var(--drawer-width) / 2);
+        max-width: calc(100% - var(--drawer-width) - var(--space-24));
+      }
+      > #poll-card.poll-voted:not([hidden]) {
+        right: calc(var(--drawer-width) + var(--space-8));
+        max-width: min(calc(70% - var(--drawer-width) * 0.7), 300px);
+      }
+      /* Beside the drawer's close button. */
+      > #ending-exit {
+        top: 10px;
+        right: calc(var(--drawer-width) + 58px);
+      }
+    }
+    @container (max-width: 660px) {
+      .stage.drawer-open :is(.notifications-toggle, .pip, .theater, .player-volume) {
+        display: none;
+      }
+    }
   }
   .drawer-close {
     position: fixed;
     top: 10px;
-    right: calc(50vw + 10px);
+    right: calc(var(--drawer-width) + 10px);
     z-index: var(--z-drawer-close);
     background: var(--elevated);
   }
@@ -385,8 +430,10 @@
     }
   }
   @media (orientation: portrait) and (max-width: 700px) {
+    body {
+      --drawer-width: calc(100vw - 48px);
+    }
     .drawer {
-      width: calc(100vw - 48px);
       padding: 0 var(--space-12) var(--space-16);
     }
     .drawer-close {

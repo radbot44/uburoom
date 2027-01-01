@@ -126,7 +126,7 @@ async function main() {
       await run('refreshState()');
       await until('!' + attr('#room-settings-open', 'aria-label') + '.includes("storage")', 'Save warning cleared');
       assert.equal(await bounds('room-tools-btn'), toolsBounds, 'Recovery leaves room tools in place');
-      assert.equal(await run(text('#room-people-open')), '1/20');
+      assert.equal(await run(hidden('#room-people-open')), true, 'The count waits until the room is nearly full');
       assert.equal(await run(hidden('#room-participants-less')), true, 'show less button hidden when roster fits');
       assert.equal(
         await run(

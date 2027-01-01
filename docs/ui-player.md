@@ -13,6 +13,10 @@
 - **Center overlay:** toggles play and pause on hover for people who may manage playback, and is hidden whenever it would do nothing.
 - **Personal toggles:** Mute, Captions, Picture-in-Picture and Theater report their state with `aria-pressed` and keep action labels.
 - **Desktop fullscreen idle:** with the mouse at rest during playback, controls and pointer hide; they stay while paused, over player chrome, or with a menu or drawer open.
+- **Fullscreen drawer:** Menu opens it on the right, on a solid background. It exists mainly for the Discord Activity, where it is the only way to the room, queue and media, and people keep it open while they watch.
+  - It is one column with the Room, Queue and Media tabs at every size. Its header stays on one row, with Watch nights and Server settings as icons; only the Activity's Open in Browser may take a second row.
+  - The whole picture fits beside the drawer, with its subtitles, title, controls, prompts and end screen. It resizes in one step, without an animation. The drawer takes 40% of the window, between 360 and 640px, so the picture keeps the larger share. Where space is short, Notifications, Picture-in-Picture, Theater and the volume slider step aside. On an upright phone the drawer leaves only a strip with Close.
+  - The player's controls work while it is open. Pressing the picture, Escape or Close shuts it.
 
 ### Queue and countdown
 
@@ -27,7 +31,7 @@
 - **Phone transport:** the bar keeps Play, Previous, Next, Subtitles, Volume, Player settings and Fullscreen. Notifications and Picture-in-Picture move into a Player group in Player settings, shown only in the phone layout and mirroring the bar controls. Theater is not offered. In the lobby the bar also shows the settings gear, whose dialog then holds only the Notifications switch.
 - **Phone volume:** the speaker button alone, its icon showing the level. Tapping opens a vertical slider with mute at the bottom, closing after a few seconds idle once keyboard focus leaves it, on outside tap and on Escape. Browsers that ignore page-set volume (iOS Safari) never show a slider; the button mutes directly.
 - **iPhone fullscreen:** uses native video fullscreen with system controls; text subtitles become native captions and other formats need Burn-in.
-- The live viewer list counts connected people. A play icon identifies the person currently running playback. Activity identifies automatic handoffs separately from someone choosing Play or Pause. Settings retains room assignments and marks absent people as Away.
+- The live viewer list counts connected people. The viewer info card says who is currently running playback. Activity identifies automatic handoffs separately from someone choosing Play or Pause. Settings retains room assignments and marks absent people as Away.
 - Sync details separate the latest offset, the rolling score and the room’s play state. A warning retained after a clean reading shows its age. Viewers without access to health details see no invented counts. Between titles, the roster hides sync readings.
 - When room contact is stale, the connection warning stays above the prompt, shared queue actions and readiness replies disable, and time estimates pause. The viewer can still hide the prompt.
 - On an inline phone player, polls, readiness checks and breaks sit below the picture. In tall portrait fullscreen layouts, place them above a widescreen picture when space allows. During a poll, a pending readiness check offers **Show**. The poll scroll hint tracks the last visible choice. Reopening a poll from Activity brings the choices into view.

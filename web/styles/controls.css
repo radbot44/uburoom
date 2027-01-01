@@ -172,8 +172,8 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-7);
-    background: var(--primary);
-    color: var(--on-primary);
+    background: var(--elevated);
+    color: var(--text);
     border-radius: var(--radius-10);
     padding: var(--space-9) var(--space-12);
     min-height: var(--watch-control-height);
@@ -181,7 +181,7 @@
     font-weight: 600;
   }
   .solid-button:hover {
-    background: var(--primary-hover);
+    background: var(--hover);
   }
   button.is-busy {
     position: relative;
@@ -250,6 +250,24 @@
   .server-settings-trigger svg {
     width: 20px;
     height: 20px;
+  }
+  .server-settings-label {
+    display: none;
+  }
+  /* The page header has room for the name; the fullscreen drawer and phones do not. */
+  @media (min-width: 901px) {
+    body:not([data-layout='phone']) main > .account .server-settings-trigger:not([hidden]) {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-8);
+      width: auto;
+      padding: 0 var(--space-14);
+      border-radius: var(--radius-12);
+      white-space: nowrap;
+      .server-settings-label {
+        display: inline;
+      }
+    }
   }
   .watch-dialog > header .icon-button {
     flex: none;

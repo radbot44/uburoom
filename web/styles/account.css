@@ -9,7 +9,7 @@
     justify-content: center;
     gap: var(--space-8);
     padding: 0 var(--space-12);
-    color: var(--text);
+    color: var(--muted);
   }
   .identity svg {
     width: 20px;
@@ -60,10 +60,6 @@
       padding-inline: var(--space-10);
       gap: var(--space-6);
       font-size: var(--font-size-14);
-    }
-    /* Reserve the same space for the name throughout the room. */
-    &:not(.outside-room) .identity-icon {
-      display: none;
     }
   }
   .account-device {

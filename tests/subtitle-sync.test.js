@@ -449,3 +449,15 @@ test('uburoomSubtitles refetches pruned text windows and restores dropped cues o
     global.fetch = originalFetch;
   }
 });
+
+test('the picture and subtitles leave out the stage padding an open drawer covers', () => {
+  const { stageWidth } = require('../web/media-surface.js');
+  const stage = paddingRight => ({
+    clientWidth: 1280,
+    ownerDocument: { defaultView: { getComputedStyle: () => ({ paddingRight }) } },
+  });
+  assert.equal(stageWidth(stage('0px')), 1280);
+  assert.equal(stageWidth(stage('512px')), 768);
+  assert.equal(stageWidth({ clientWidth: 640 }), 640);
+  assert.equal(stageWidth(undefined), 0);
+});

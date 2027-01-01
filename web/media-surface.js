@@ -451,6 +451,12 @@ export function createMediaSurface({ video, stage, canvas: initialCanvas, videoO
   };
 }
 
+/** The stage's width for the picture: without the right padding an open drawer covers. */
+export function stageWidth(stage) {
+  const style = stage?.ownerDocument?.defaultView?.getComputedStyle?.(stage);
+  return Math.max(0, (stage?.clientWidth || 0) - (parseFloat(style?.paddingRight) || 0));
+}
+
 /**
  * Normalize either a `MediaSurface` or a legacy `HTMLVideoElement`-like object into a surface view.
  * @param {any} target

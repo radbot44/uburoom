@@ -1,4 +1,4 @@
-import { asMediaSurface } from './media-surface.js';
+import { asMediaSurface, stageWidth } from './media-surface.js';
 import { subtitleRenderers as uburoomSubtitleRenderers } from './subtitle-renderers.js';
 
 import { trace } from './trace.js';
@@ -1021,7 +1021,7 @@ class uburoomSubtitles {
   place() {
     if (!this.layer) return;
     const stageEl = this.surface.stageElement();
-    const width = stageEl?.clientWidth || 0,
+    const width = stageWidth(stageEl),
       height = stageEl?.clientHeight || 0;
     if (!width || !height) return;
     let left = 0,

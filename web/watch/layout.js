@@ -64,7 +64,8 @@ export function mount(host, deps) {
     if (focus) $('section-tab-' + key).focus();
   }
   function updateSectionTabs() {
-    const tabbed = store.player.layout === 'phone' || singleColumnLayout.matches;
+    // The drawer is one column at any size.
+    const tabbed = store.player.immersive || store.player.layout === 'phone' || singleColumnLayout.matches;
     // On entry to the tabbed layout, keep an active editor in view. An
     // explicit tab change after that must still win over the previous focus.
     if (tabbed && sectionTabs.hidden) {
@@ -144,6 +145,7 @@ export function mount(host, deps) {
     drawer.hidden = !show;
     $('stage').classList.toggle('drawer-open', show);
     $('drawer-open').setAttribute('aria-expanded', String(show));
+    deps.captions?.place();
   }
   function returnToVideo() {
     toggleDrawer(false);
@@ -426,6 +428,7 @@ export function mount(host, deps) {
     toggleDrawer(false);
     $('drawer-open').focus();
   });
+  // Pressing the picture closes the drawer. The player's own controls work beside it, and must not move mid-press.
   document.addEventListener('pointerdown', event => {
     if (
       !drawer.hidden &&
@@ -435,7 +438,7 @@ export function mount(host, deps) {
         .some(
           node =>
             node instanceof HTMLDialogElement ||
-            node.matches?.('.player-settings-menu, .viewer-telemetry-card, .room-tools-menu'),
+            node.matches?.('button, .transport, .player-settings-menu, .viewer-telemetry-card, .room-tools-menu'),
         )
     ) {
       toggleDrawer(false);

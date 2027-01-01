@@ -151,8 +151,6 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
           : 'Starting now'
         : dayLabel(next.start) + ' ' + clockLabel(next.start);
     const label = $('nights-open-label');
-    // Phones keep the time alone; the day is today's.
-    label.dataset.short = !soon ? '' : started(next) ? text : clockLabel(next.start);
     if (label.textContent !== text) label.textContent = text;
     openButton.classList.toggle('nights-open-soon', !!soon);
     const name = 'Watch nights' + (next ? ': ' + next.title + ', ' + when(next) : '');

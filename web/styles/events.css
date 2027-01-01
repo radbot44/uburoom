@@ -1026,42 +1026,20 @@
   :root:not([data-theme='light']) .nights-open-soon {
     color: var(--night);
   }
-  @media (max-width: 700px) {
-    .nights-open {
-      padding-inline: var(--space-10);
-    }
-    .nights-open-label:not(:empty) {
-      font-size: 0;
-    }
-    .nights-open-label::after {
-      content: attr(data-short);
-      font-size: var(--font-size-14);
-    }
-  }
-  /* Keep account controls stationary when a reminder arrives, starts or expires.
-     An empty slot has no focus target. On phones the time replaces the calendar. */
-  body[data-layout='phone']:not(.outside-room) .account-actions {
-    --night-width: 7em;
-    &:has(> .nights-open[hidden])::before {
+  /* On phones and in the drawer the calendar alone, pink when a night is near. On the page its slot stays when
+     the button is hidden, so the account controls never move. */
+  :is(body[data-layout='phone']:not(.outside-room), .drawer) .account-actions {
+    main > .account &:has(> .nights-open[hidden])::before {
       content: '';
-      flex: 0 0 var(--night-width);
+      flex: 0 0 var(--watch-control-height);
     }
     .nights-open {
-      width: var(--night-width);
+      width: var(--watch-control-height);
+      min-width: 0;
       padding-inline: 0;
       justify-content: center;
     }
-  }
-  @media (min-width: 361px) {
-    body[data-layout='phone'] .nights-open-soon svg {
-      display: none;
-    }
-  }
-  @media (max-width: 360px) {
-    body[data-layout='phone']:not(.outside-room) .account-actions {
-      --night-width: var(--watch-control-height);
-    }
-    .nights-open .nights-open-label {
+    .nights-open-label {
       display: none;
     }
   }

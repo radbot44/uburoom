@@ -824,10 +824,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .room-roster-you {
-    flex: none;
-    font-size: var(--font-size-12);
-    color: var(--muted);
+  .room-roster-name:has(+ .room-roster-you) {
+    font-weight: 700;
   }
   .room-roster-role {
     display: flex;
@@ -1268,6 +1266,10 @@
     overflow: visible;
     box-sizing: border-box;
   }
+  /* Half a phone's width shows only a few letters of a name. */
+  body[data-layout='phone'] .room-participants:not(:has(> :nth-child(6))) {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .room-participants .room-person {
     box-sizing: border-box;
     border: 0;
@@ -1364,15 +1366,6 @@
     align-items: center;
     gap: var(--space-6);
     min-width: 0;
-  }
-  .room-running-playback {
-    flex: none;
-    color: var(--accent-text);
-  }
-  .room-running-playback svg {
-    display: block;
-    width: var(--space-16);
-    height: var(--space-16);
   }
   .room-check-status {
     display: inline-flex;

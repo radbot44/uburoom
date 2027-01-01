@@ -215,9 +215,6 @@
     border-radius: 0;
     background: var(--black);
   }
-  .immersive .stage.drawer-open .media-heading {
-    max-width: calc(50vw - 30px);
-  }
   @container (max-width:500px) {
     body:not(.immersive) .empty-stage {
       position: absolute;
@@ -235,11 +232,6 @@
     body:not(.immersive) .empty-hint {
       margin: 0;
       font-size: var(--font-size-12);
-    }
-  }
-  @media (orientation: portrait) and (max-width: 700px) {
-    .immersive .stage.drawer-open .media-heading {
-      max-width: 100%;
     }
   }
   .activity-pip .stage {

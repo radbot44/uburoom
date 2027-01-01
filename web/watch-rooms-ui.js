@@ -504,7 +504,7 @@ function mount({
         kickBtn.setAttribute('aria-label', 'Kick ' + person.name);
         kickBtn.title = 'Kick ' + person.name;
         if (!kickBtn.firstChild) kickBtn.append(uburoomIcons.icon(document, 'karate'), document.createTextNode('Kick'));
-        kickBtn.onclick = () => void personAction(person, roomState, inSettings, true, $('room-people-open'));
+        kickBtn.onclick = () => void personAction(person, roomState, inSettings, true, $('room-settings-open'));
       }
     }
 
@@ -916,11 +916,6 @@ function mount({
         const nameCell = node('span', row, undefined, 'room-roster-name-cell');
         const username = node('span', nameCell, '', 'room-roster-name');
         const roleSmall = inSettings ? node('small', nameCell, '', 'hint') : null;
-        const leader = node('span', nameCell, undefined, 'room-running-playback');
-        leader.title = 'Running playback';
-        leader.setAttribute('role', 'img');
-        leader.setAttribute('aria-label', leader.title);
-        leader.append(uburoomIcons.icon(document, 'play'));
         return {
           el: row,
           refs: {
@@ -933,7 +928,6 @@ function mount({
             nameCell,
             username,
             roleSmall,
-            leader,
             checkBadge: null,
             checkStatus: null,
             qualityBtn: null,
@@ -1040,7 +1034,6 @@ function mount({
           guest: person.guest,
           self: !inSettings && person.id === self,
         });
-        refs.leader.hidden = !person.runningPlayback;
         if (refs.roleSmall) {
           const smallText = roleName + (!person.present && !person.pending ? ' · Away' : '');
           if (refs.roleSmall.textContent !== smallText) refs.roleSmall.textContent = smallText;

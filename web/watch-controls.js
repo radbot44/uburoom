@@ -23,7 +23,7 @@ export function reserveHint(hint, choices) {
 }
 
 /**
- * Keep the self marker outside the part of the name that can be truncated.
+ * Your own name is bolder (web/styles/rooms.css); screen readers hear “(you)” after it.
  * @param {HTMLElement} username
  * @param {string} name
  * @param {{guest?: boolean, self: boolean}} options
@@ -36,7 +36,7 @@ export function setRosterName(username, name, { guest, self }) {
     if (!self) marker.remove();
   } else if (self) {
     const you = username.ownerDocument.createElement('span');
-    you.className = 'room-roster-you';
+    you.className = 'room-roster-you visually-hidden';
     you.textContent = '(you)';
     username.after(you);
   }

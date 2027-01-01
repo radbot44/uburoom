@@ -1,4 +1,4 @@
-import { asMediaSurface } from './media-surface.js';
+import { asMediaSurface, stageWidth } from './media-surface.js';
 
 function createSurfaceVideoProxy(stageEl, surface) {
   if (!stageEl || typeof document === 'undefined' || typeof document.createElement !== 'function') {
@@ -8,7 +8,7 @@ function createSurfaceVideoProxy(stageEl, surface) {
   const el = document.createElement('div');
   el.className = 'subtitle-video-proxy';
   el.setAttribute('aria-hidden', 'true');
-  el.style.cssText = 'position:absolute;inset:0;pointer-events:none;visibility:hidden;';
+  el.style.cssText = 'position:absolute;inset:0 var(--stage-covered,0px) 0 0;pointer-events:none;visibility:hidden;';
   stageEl.append(el);
   Object.defineProperties(el, {
     videoWidth: { get: () => surface.width(), configurable: true },
@@ -20,7 +20,7 @@ function createSurfaceVideoProxy(stageEl, surface) {
     readyState: { get: () => surface.readyState(), configurable: true },
     offsetLeft: { get: () => 0, configurable: true },
     offsetTop: { get: () => 0, configurable: true },
-    clientWidth: { get: () => stageEl.clientWidth || 0, configurable: true },
+    clientWidth: { get: () => stageWidth(stageEl), configurable: true },
     clientHeight: { get: () => stageEl.clientHeight || 0, configurable: true },
     requestVideoFrameCallback: { value: cb => surface.requestFrame(cb), configurable: true },
     cancelVideoFrameCallback: { value: id => surface.cancelFrame(id), configurable: true },
@@ -32,7 +32,7 @@ function createSurfaceVideoProxy(stageEl, surface) {
 
 function placeContentBoxCanvas(canvas, stageEl, videoWidth, videoHeight) {
   if (!canvas || !stageEl) return;
-  const stageW = stageEl.clientWidth || 0;
+  const stageW = stageWidth(stageEl);
   const stageH = stageEl.clientHeight || 0;
   if (!stageW || !stageH) return;
   let boxW = stageW,

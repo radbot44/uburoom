@@ -190,11 +190,14 @@ export function mount(host, deps) {
       }
       // A downloaded video playing offline has no room, so nobody to count.
       const offline = !!store.room.state.offlineLocal;
-      const viewersCount = offline ? '' : store.room.state.viewers + '/' + (store.room.state.maxMembers || 20);
+      const maxViewers = store.room.state.maxMembers || 20;
+      // Everyone is listed below, so the count is worth the space only when places are running out.
+      const nearlyFull = !offline && maxViewers - store.room.state.viewers <= 2;
+      const viewersCount = nearlyFull ? store.room.state.viewers + '/' + maxViewers : '';
       if ($('room-people-open')) {
         $('room-people-open').textContent = viewersCount;
-        $('room-people-open').hidden = offline;
-        $('room-people-open').setAttribute('aria-label', offline ? 'Viewers' : 'Viewers (' + viewersCount + ')');
+        $('room-people-open').hidden = !nearlyFull;
+        $('room-people-open').setAttribute('aria-label', nearlyFull ? 'Viewers (' + viewersCount + ')' : 'Viewers');
         $('room-people-open').title = store.room.state.durable ? 'Room settings: Viewers' : '';
       }
     } else if ($('room-people-open')) {

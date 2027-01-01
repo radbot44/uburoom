@@ -8,12 +8,12 @@
 
 Owner-approved 2026-12-10.
 
-- **Header:** the wordmark, then Watch nights (in a room), Server settings and the account button last. The account button is an ordinary quiet button holding the person's name, the same on every layout, and it opens the Account window. Signed out, it is absent.
+- **Header:** the wordmark, then Watch nights (in a room), Server settings and the account button last. All three are gray and evenly spaced, so a pink watch night reminder stands out. Server settings shows its name on wide screens and only its icon on phones and in narrow windows. The account button holds the person's name on every layout and opens the Account window. Signed out, it is absent.
 - **Account window:** opens with this browser's own settings, above the account: the **Light theme** switch and, when the browser offers it, **Install app**. They work while the account below is still loading. The header has no theme switch on any layout.
 - **Phones** use one header row with a smaller wordmark. The name gives way first.
   - The tab names its panel, so Watch nights, Queue and Media show no heading of their own. A room shows its name without the icon.
   - Schedule sits under the nights list with Saved queues and Separate room (New room without a default room) where available.
-  - The tabs stay under the video. The fullscreen drawer on phones follows the same rules, where Open in Browser may take a second row.
+  - The tabs stay under the video. The [fullscreen drawer](ui-player.md) follows the same rules on phones, where Open in Browser may take a second row.
 - **Account providers:** `Connect <Provider>` when unlinked, `Sign in to <Provider>` when awaiting credentials, Reconnect when connected (including Discord, Plex, and linkable Jellyfin sources for entry or personal watch-state sync). Unlink is separate and disabled when removing it would leave no usable sign-in.
 
 ### Keyboard and player layout
@@ -71,9 +71,9 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 
 ### Roster and sync
 
-- **Viewer count.** The room header places `N/M` beside the room title, styled like the Queue count. Clicking it opens Room settings → Viewers.
-- **5×2 roster.** Use 2 columns of up to 5 rows. For 1–5 viewers, column 1 stays at half the card width. Fill column 2 for 6–10 viewers. At 11+, show 9 viewers and a `+N more` button in the 10th slot. Expand to show everyone, with a borderless muted `Show less` toggle below.
-- **Your row** in the Room panel shows “(you)” beside your name. Keep the marker visible when a long name is shortened in either roster column.
+- **Viewer count.** The room header shows `N/M` beside the room title only when two or fewer places are left. Clicking it opens Room settings → Viewers, which always shows the count.
+- **5×2 roster.** Use 2 columns of up to 5 rows. For 1–5 viewers, column 1 stays at half the card width, except on phones, where names use the full width. Fill column 2 for 6–10 viewers. At 11+, show 9 viewers and a `+N more` button in the 10th slot. Expand to show everyone, with a borderless muted `Show less` toggle below.
+- **Your row** in the Room panel comes first, with your name in bold. Screen readers also hear “(you)”.
 - **Viewer info cards:** sync badges in the roster are buttons opening an anchored viewer info card (interactive in fullscreen; closing it leaves the drawer open). The card shows name, role, playback status, sync score and level, confidence, a plain-language explanation, freshness and per-device breakdown, plus authorized Host/Viewer role and Kick actions when opened from the Room panel, and dismisses on Escape, outside click or close.
 - **Health alerts:** a viewer's sync icon becomes `alert-triangle` while they have an issue (warning, or danger for a player error), held briefly after it clears. On desktop the short issue label uses the empty second column for up to five viewers. At six viewers, in a narrow panel, on phones or during direct transfers, the icon alone opens the same details. Their card adds an issue line and host-only details. Issues and limits are defined once in sync core.
 - **Lost contact.** When a clock request times out with no room traffic, mark sync data unavailable, show a connection warning and block live commands. Show the buffered player’s current position until the clock returns. On other devices, six seconds of silence from that tab makes its last sync reading stale until a fresh report arrives. Keep the existing heartbeat, reconnection and buffered playback rules.
@@ -187,8 +187,8 @@ A watch night is a time and a lineup in one saved room (owner-approved 2026-12-3
   - Show these actions only to eligible schedulers (server tier, plus hosting for the room button). Hide them for guests and anyone else without permission.
 - **Watch nights in a room (owner-approved 2026-12-10).** The Room panel holds viewers and room controls only. Watch nights opens the lobby list in a popover from the header before the account button. In fullscreen and the Activity, the header sits in the drawer.
   - Schedulers can open the list before the first night exists. The button names the next night to act on. The Queue strip shows the one already playing.
-  - For the next night today, show Today or Tonight with the time in pink, then “Starting now” or “Open now” if its room is open. Otherwise show “Watch nights” on desktop and the calendar on phones.
-  - The phone header reserves a fixed slot for the calendar or time. The narrowest phones keep only the calendar icon. Reminders appearing, starting or expiring leave the account control in place.
+  - For the next night today, show Today or Tonight with the time in pink, then “Starting now” or “Open now” if its room is open. Otherwise show “Watch nights”. Phones show only the calendar icon, in pink for a night today; the list gives its time.
+  - The phone header keeps an icon-sized slot for the calendar. Reminders appearing, starting or expiring leave the account control in place.
   - Selecting a title expands the guest-filtered lineup in place without switching rooms or entering Edit. An open room offers Join separately.
 
 ### Scheduling and editing
