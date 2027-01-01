@@ -2363,6 +2363,9 @@ async function checkQueuedNight(browser, host, viewer) {
     'The night waits below an empty queue',
   );
   await browser.until(viewer, count('.queue-night-item') + '===1', 'Everyone in the room sees the lineup');
+  const reminder = attr('#nights-open', 'aria-label') + '.includes("Queue fixture movie 1")';
+  await until(reminder, 'The header announces the next watch night even in its open room');
+  await browser.until(viewer, reminder, 'The viewer receives the same reminder without reloading');
   await run('execute({action:"media.load",args:{mediaId:"demo",quality:"direct"}});true');
   await until(hasText('.queue-now-playing', 'synchronization test'), 'Something plays before the night');
   await until(count('.queue-night-item') + '===1', 'The night stays put');
@@ -2380,6 +2383,8 @@ async function checkQueuedNight(browser, host, viewer) {
     count(group) + '===0 && ' + hasText('#queue-upcoming-list', 'Queue fixture movie 1'),
     'A started night is the front of the queue',
   );
+  await until('!(' + reminder + ')', 'Starting the night clears its reminder');
+  await browser.until(viewer, '!(' + reminder + ')', 'The viewer no longer sees the started night as upcoming');
   await run('execute({action:"queue.clear",args:{}}).then(()=>true)');
   // Leave the room as it was found, with nothing on.
   await until(enabled('.queue-current-remove'), 'The current video can be removed');

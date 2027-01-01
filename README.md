@@ -5,7 +5,7 @@ Host a watch party from Plex, Jellyfin, a folder of videos, an upload or a YouTu
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/room-dark.webp">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/room-light.webp">
-  <img alt="Three friends watching The General in Friday night, with The High Sign next in the queue and the host’s movies below the player" src="docs/images/room-dark.webp">
+  <img alt="Three friends watching The General. The header and Queue show Silent Film Club tonight at 8 PM with The High Sign." src="docs/images/room-dark.webp">
 </picture>
 
 uburoom is free and open source. Only the host installs it. If a friend sent you a link, [join the room](docs/watching.md) in your browser. You can also watch inside a Discord voice channel when the host has set up the uburoom Activity. Viewers don't need Plex Pass or a media server of their own.

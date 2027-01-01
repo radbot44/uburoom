@@ -41,9 +41,9 @@ Open **Media** and choose a title. Depending on your permissions, you can **Sugg
 
 ![The High Sign with Play now, Add to queue, Suggest and Schedule. Your available buttons depend on your role.](images/add-title.webp)
 
-On a phone, switch between **Room**, **Queue** and **Media** below the video.
+On a phone, switch between **Room**, **Queue** and **Media** below the video. A pink calendar at the top means there’s a watch night today. Tap it for the time and lineup.
 
-<img src="images/room-phone-dark.webp" width="300" alt="The Queue tab on a phone shows the current movie and what plays next.">
+<img src="images/room-phone-dark.webp" width="300" alt="The Queue tab shows The General playing and The High Sign scheduled for Silent Film Club at 8 PM.">
 
 ## Leave and return
 

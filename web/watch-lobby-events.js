@@ -139,8 +139,9 @@ function mount({ request, schedule, actions, changed, currentNight, currentState
   function renderOpenButton(events) {
     openButton.hidden = !room || (!events.length && !value.canSchedule);
     if (openButton.hidden) return;
+    // event.active means the room is open, even when its watch night is still hours away.
     const next = events.find(
-      event => event.key !== currentNight() && !(event.roomId === room && (event.active || started(event))),
+      event => event.key !== currentNight() && !(event.roomId === room && (event.state === 'active' || started(event))),
     );
     const soon = next && (started(next) || isToday(next.start));
     const text = !soon
