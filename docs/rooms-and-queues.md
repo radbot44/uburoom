@@ -103,7 +103,7 @@ A host with permission to remove viewers can disconnect someone from the room ac
 
 **Now playing**, **Upcoming** and **History** show what the room is watching, what comes next and what it has played. Repeated titles keep separate progress.
 
-To reorder a title, point to its row or focus a button in it. Use **Move earlier** or **Move later**. In this example, moving the second copy of *The General* earlier would put it ahead of *The High Sign*.
+To reorder a title, point to its row or focus a button in it. Use **Move earlier** or **Move later**. In this example, select **Move earlier** on *One Week* to play it before *The High Sign*.
 
 ![Queue with The High Sign next and an up arrow on the second upcoming video.](images/queue.webp)
 
