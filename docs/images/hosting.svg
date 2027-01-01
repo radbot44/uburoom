@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 190" width="820" height="190" role="img" aria-labelledby="title desc">
+  <title id="title">One server, one shared timeline</title>
+  <desc id="desc">The host connects a library to uburoom. Each friend opens the room in a browser and picks their own sound and subtitles.</desc>
+  <rect width="820" height="190" rx="18" fill="#121318"/>
+  <g fill="#1d2028" stroke="#383c46">
+    <rect x="20" y="20" width="210" height="150" rx="14"/>
+    <rect x="300" y="20" width="220" height="150" rx="14"/>
+    <rect x="590" y="20" width="210" height="150" rx="14"/>
+  </g>
+  <g stroke="#ff9954" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M245 95h39l-8-8m8 8-8 8M535 95h39l-8-8m8 8-8 8"/>
+    <path d="M102 80V48h17l6 6h23v26zM102 61h46"/>
+    <rect x="386" y="46" width="48" height="32" rx="5"/>
+    <path d="M410 79v6m-12 0h24"/>
+    <path d="M405 55v14l12-7z" fill="#ff9954"/>
+    <g stroke="#ff7197">
+      <rect x="668" y="46" width="41" height="30" rx="4"/>
+      <path d="M664 82h36"/>
+      <rect x="705" y="55" width="18" height="30" rx="3" fill="#1d2028"/>
+    </g>
+  </g>
+  <g font-family="Arial, sans-serif" text-anchor="middle">
+    <g font-size="19" font-weight="bold" fill="#f8f7f4">
+      <text x="125" y="115">Your media</text><text x="410" y="115">uburoom</text><text x="695" y="115">Friends</text>
+    </g>
+    <g font-size="15" fill="#c1c4ce">
+      <text x="125" y="140">Choose what to share</text><text x="410" y="140">One shared timeline</text><text x="695" y="140">Each picks their sound</text>
+    </g>
+  </g>
+</svg>

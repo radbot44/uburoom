@@ -2,6 +2,8 @@
 
 Keep the host computer on while people watch. Friends join in a browser or through the optional Discord Activity.
 
+![The host chooses the media. uburoom keeps playback in sync while each friend controls their own sound.](images/hosting.svg)
+
 - **First installation** — [Install uburoom](#install), complete [first-run setup](first-run-setup.md) and [invite viewers](#room-invites-and-guests).
 - **Manage a server** — [Share libraries](#media-sources), [choose who gets in](#sign-in-and-access), [configure rooms](#rooms-and-retention) or [connect Discord](#discord-optional).
 - **Move or update** — [Back up first](#backups-and-upgrades). If an existing server unexpectedly opens setup, stop and check the config path and mounts before proceeding.
@@ -81,6 +83,8 @@ To let someone join without an account, use **Server settings → Access & Disco
 
 A room guest can watch every shared library, but only in the invited room. Set `guests.issuers` to choose who may enable guests in rooms they host. The default is admins and the owner. Use `guests.default_allow` for new rooms, `guests.max_per_room` for capacity (1–50, default 10) and `guests.session_hours` for expiry (1–720, default 24).
 
+![Room invites enabled. In this example any admitted member may allow guests in rooms they host.](images/guests.webp)
+
 Turning off **Allow guests** stops new arrivals. To end current guest access and replace the code, choose **Remove all guests**. Replacing the code alone leaves current viewers in place. [Invite previews, member access and revocation](accounts-and-access.md#room-invite-architecture)
 
 ## Media sources
@@ -90,6 +94,8 @@ Give each source account access only to the libraries you intend to share. On Pl
 ### Managing sources in Server settings
 
 Open **Server settings → Sources** to add, rename, or remove a source. For Plex and Jellyfin, choose which libraries to share. For local folders, you can also rename a library, change its type (Movies or Shows), and change the folders it reads. Keeping the library and editing its paths preserves its queue entries and resume positions.
+
+![Media sources showing a folder source called Cinema, Edit and controls for adding more sources.](images/sources.webp)
 
 Removing a source also removes its membership entry rule. Changes are validated and saved to `config.yaml` with a revision check and private backup. Restart to apply them.
 
@@ -265,6 +271,8 @@ Set `rooms.default_room_leader` to choose a leader explicitly. Otherwise [leader
 ## Backups and upgrades
 
 Choose **Server settings → System & backup → Back up this server** (under **Backup** on v0.9.0). Store the ZIP privately. It includes the original credential key. [Back up saved videos separately](upgrading.md#include-saved-uploads).
+
+![Move or upgrade this server with the Back up this server button below the list of what the ZIP contains.](images/backup.webp)
 
 For a [manual backup](upgrading.md#back-up-by-hand), stop uburoom first. Keep SQLite data, private `config.yaml`, TLS files and the **exact original credential key** together. `storage.data_directory` defaults to `data` beside the selected YAML. Keep the key outside the project. Set `storage.credential_key_file` to override these defaults.
 

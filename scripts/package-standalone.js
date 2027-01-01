@@ -940,11 +940,8 @@ async function packageStandalone({
     // Place key user-facing docs at the portable root so paths referenced by the setup wizard exist out of the box.
     fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(portableRoot, 'README.md'));
     fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(portableRoot, 'LICENSE'));
-    const remoteAccessDoc = path.join(ROOT, 'docs', 'remote-access.md');
-    if (fs.existsSync(remoteAccessDoc)) {
-      fs.mkdirSync(path.join(portableRoot, 'docs'), { recursive: true });
-      fs.copyFileSync(remoteAccessDoc, path.join(portableRoot, 'docs', 'remote-access.md'));
-    }
+    // Preserve the root README's relative guide and image links. Only copy staged, tracked files.
+    fs.cpSync(path.join(appDir, 'docs'), path.join(portableRoot, 'docs'), { recursive: true });
 
     const bundleZip = path.join(outDir, `uburoom-win-x64-${meta.slot}_${stamp}.zip`);
     createZipFromDir(portableRoot, bundleZip);

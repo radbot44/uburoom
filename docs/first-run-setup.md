@@ -36,9 +36,13 @@ Open the printed link, or enter the code at the local setup address. Under Compo
 
 Sign in with Plex or create a local account with a password of at least 10 characters. This identity becomes the server operator. Keep its sign-in method enabled in step 4.
 
+![Your account offers Sign in with Plex and Create a local account.](images/setup-account.webp)
+
 ### 3. Media sources
 
 Add at least one [media source](self-hosting.md#managing-sources-in-server-settings). Choose Plex, Jellyfin, a folder on the host, YouTube or Uploads. For Docker, mount any media folders first. A Plex account only needs access to the selected server. For Jellyfin, sign in once as an administrator, then choose the user whose libraries to share.
+
+![The Media sources screen offers Plex, Jellyfin, a folder, YouTube, and Uploads and web links.](images/setup-sources.webp)
 
 Select the Plex and Jellyfin libraries to offer. Saving an explicit selection leaves new libraries off until you add them. **Everyone you admit can watch every shared library across sources.**
 
@@ -56,6 +60,8 @@ These are the wizard defaults. Hand-written YAML has its own [defaults](../confi
 
 One matching rule is enough. Room guests stay in their invited room. Keep local accounts enabled for a local operator. A Plex operator needs membership enabled on at least one of their Plex sources. Direct file sharing is on by default and can be changed later under **Server settings → Rooms**.
 
+![A local operator keeps local accounts and Guests with a room invite enabled. Direct file sharing is a separate switch.](images/setup-access.webp)
+
 For Discord, enter the application ID, client secret and bot token. Setup verifies them and records the application or team owner. Uncheck servers to exclude them. Setup warns about servers with more than 500 members. [Discord configuration](self-hosting.md#discord-optional)
 
 ### 5. Where will people watch?
@@ -63,6 +69,10 @@ For Discord, enter the application ID, client secret and bot token. Setup verifi
 - **This computer only** gives you a local address. On Docker, publish only on host loopback to restrict access to this computer.
 - **My home network** uses a LAN address. In Docker, open setup at the host's LAN IP and published port first. The container port stays fixed. Outside Docker, this choice enables automatic LAN origins.
 - **The internet** defaults to Tailscale. You can also select Cloudflare Tunnel, Caddy / proxy or Direct HTTPS. Use your public HTTPS origin and follow the [remote access guide](remote-access.md) for the chosen route.
+
+![The internet selected with Tailscale, the detected address and the button to enable Funnel.](images/setup-network.webp)
+
+The example uses **The internet**. If everyone is at home, choose **My home network** and skip Funnel.
 
 ### 6. Check and finish
 

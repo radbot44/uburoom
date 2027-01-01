@@ -2,6 +2,8 @@
 
 Choose how friends will reach your server from outside your home. A public address lets someone reach the sign-in page. Your [uburoom access rules](accounts-and-access.md) still decide who gets in and which rooms they can enter.
 
+![At home friends use the local address. Over the internet they use a public HTTPS link. Both routes lead to the same uburoom entry rules.](images/remote.svg)
+
 | Route | Who can reach the server? | What you need |
 | --- | --- | --- |
 | [Tailscale Funnel](#route-1-tailscale) | Anyone with the public link. Friends can use an ordinary browser. | Tailscale on the host (free, no domain or port forwarding). Setup and Server settings can detect the address and help you enable Funnel. |
@@ -26,6 +28,8 @@ Before you start:
 
 1. Install [Tailscale](https://tailscale.com/download) on the bare-metal uburoom host and sign in.
 2. In step 5 of setup, choose **The internet → Tailscale**. When setup detects your `*.ts.net` address, select **Enable Tailscale Funnel on this port**. If Tailscale requests approval, follow its link, return to setup and select the button again. After setup, **Server settings → Network** has the same help. [Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel)
+
+   ![Setup detects an example Tailscale address and offers Enable Tailscale Funnel on this port and Recheck.](images/setup-network.webp)
 3. For manual setup, use the following `config.yaml` settings and restart uburoom.
 
    ```yaml

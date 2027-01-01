@@ -2,6 +2,12 @@
 
 Host a watch party from Plex, Jellyfin, a folder of videos, an upload or a YouTube link. When you pause, everyone pauses. Friends who join halfway through land at the same moment as everyone else.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/room-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/room-light.webp">
+  <img alt="Three friends watching The General in Friday night, with The High Sign next in the queue and the host’s movies below the player" src="docs/images/room-dark.webp">
+</picture>
+
 uburoom is free and open source. Only the host installs it. If a friend sent you a link, [join the room](docs/watching.md) in your browser. You can also watch inside a Discord voice channel when the host has set up the uburoom Activity. Viewers don't need Plex Pass or a media server of their own.
 
 [See a room on uburoom.com](https://uburoom.com/#showcase) · [Host your first room](#install)
@@ -33,10 +39,16 @@ Before switching computers, choose **Server settings → System & backup → Bac
 
 ## First-time setup
 
+[Follow the illustrated setup guide](docs/first-run-setup.md#wizard-steps) or use these steps to get started.
+
+| Choose your media | Choose who can join | Choose how they connect |
+| --- | --- | --- |
+| [![Media source choices](docs/images/choose-media.webp)](docs/first-run-setup.md#3-media-sources) | [![Local accounts and invited guests enabled](docs/images/choose-guests.webp)](docs/first-run-setup.md#4-who-can-get-in) | [![Internet access with Tailscale](docs/images/choose-network.webp)](docs/first-run-setup.md#5-where-will-people-watch) |
+
 1. **Choose your account.** Create a local account or sign in with Plex. Plex sign-in requires letting members of at least one of your Plex servers join. A local account can still share Plex media.
 2. **Choose what to share and who can join.** Select your sources, libraries and entry rules. **Everyone you let in can watch every library you share through uburoom.** Enable guest access for friends joining by invitation.
 3. **Choose where people will watch.** At home, choose **My home network**. For internet access, install Tailscale on the host, sign in and choose **The internet → Tailscale**. Enable **Funnel** so friends can join from a browser. See [Docker and other network setups](docs/remote-access.md).
-4. **Invite a friend.** Select **Open uburoom**. If you land in the lobby, join an open room or choose **Separate room** (**New room** on servers without a default room). For friends without accounts, [allow guests](docs/self-hosting.md#room-invites-and-guests) and share the room invite.
+4. **Invite a friend.** Select **Open uburoom**. In **Main room**, select **Invite**. If you land in the lobby, join an open room or start one. For friends without accounts, [allow guests](docs/self-hosting.md#room-invites-and-guests) and share the room invite.
 
 ## Documentation
 
@@ -46,7 +58,7 @@ Before switching computers, choose **Server settings → System & backup → Bac
 
 [All guides](docs/README.md) · [Product spec](SPEC.md) · [Roadmap](ROADMAP.md) · [Setup help for AI assistants](https://uburoom.com/llms.txt)
 
-Using the portable ZIP offline? Read the slot name in `current.txt` and open `versions/<slot>/app/README.md`. The bundled guides are in its `docs/` folder.
+Using the portable ZIP offline? Open [the guides](docs/README.md) beside this README. After an upgrade, read the slot name in `current.txt` and open `versions/<slot>/app/README.md` for the guides that match your running version.
 
 ## Default service policies
 

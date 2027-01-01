@@ -14,9 +14,19 @@ The default room stays public on the server. You can rename it, but you can’t 
 
 Use **Main room** to watch together in the shared room. For a separate queue and invite, choose **Separate room** in the lobby (**New room** if there’s no default room). Choose who can find it and select **Start room**. If the button is missing, check [who can create rooms](self-hosting.md#rooms-and-retention).
 
+This lobby has no default room. **Join** opens Friday night at the current position. **New room** starts a separate queue.
+
+![Lobby showing an open screening of The General, the Join button and New room in the upper right.](images/lobby.webp)
+
+![Start a room with a name, who can find it, and Keep this room enabled.](images/start-room.webp)
+
 ## Invite people
 
 Select **Invite** on the empty stage or use **Share room** to copy an invite. In the default room with guests off, **Copy link** copies the server address instead. To invite friends without accounts, [allow guests on the server and in the room](self-hosting.md#room-invites-and-guests). For network invites, **Show QR code** offers the same link. If a host replaces the invite code, copy the new link. The open dialog updates automatically.
+
+![Share Friday night shows the invite link, a Copy button and who can use the link.](images/invite.webp)
+
+Check the message below **Copy**. If it says the link opens only on this computer, [set up a network address](remote-access.md) before sending it.
 
 When you paste an invite into Discord or another chat, anyone with the link can see the room name, even for a private room. If guests can join without signing in, the preview also shows the watch night, what is playing or planned, and its picture. For some videos, that picture is a frame from the video. If joining needs a sign-in, the preview shows only the room name. Mystery hides each title and its picture until it starts.
 
@@ -56,6 +66,8 @@ Open the rooms menu from your room’s name to find **Saved queues** and **Start
 - **For watch nights.** A scheduled night keeps its room until the night ends. If it never started and still has videos, the room stays until a host reschedules, empties, moves or cancels the lineup. Moving those videos into a closed room's queue turns on **Keep this room**.
 - **Tidy up old rooms** lets creators and active administrators review rooms from before schema 24. They stay until reviewed. Open rooms and rooms needed for watch nights are protected.
 
+![Saved queues lists a room kept for a watch night, its start time and the Open button.](images/saved-queues.webp)
+
 ## Roles and permissions
 
 The creator chooses hosts and viewer permissions and keeps ownership when someone else runs playback. [Server tiers](accounts-and-access.md#server-tiers) are separate from room roles. The default room’s configured leader appears in the roster after first sign-in.
@@ -69,6 +81,8 @@ Choose **More options → Permissions** when creating a room or **Room settings 
 | Playback & queue | Also seek, choose videos, edit the queue, change Auto-play and continue without a host. The default room starts here. |
 
 Use **Advanced** for individual controls. Separate rooms start with the operator’s configured permissions, usually **Play & pause**.
+
+![Room settings with Permissions selected, the Play & pause preset and individual controls under Advanced.](images/permissions.webp)
 
 - **Add hosts** lets assigned hosts appoint others. It starts off. The creator or an active administrator can remove a host. Stepping down can cost you access to a closed or private room.
 - **Everyone is host** gives admitted members host controls. Room guests stay viewers. Only the creator can toggle it. Explicit assignments survive and are needed to reopen a room as a host.
@@ -89,6 +103,10 @@ A host with permission to remove viewers can disconnect someone from the room ac
 
 **Now playing**, **Upcoming** and **History** show what the room is watching, what comes next and what it has played. Repeated titles keep separate progress.
 
+To reorder a title, point to its row or focus a button in it. Use **Move earlier** or **Move later**. In this example, moving the second copy of *The General* earlier would put it ahead of *The High Sign*.
+
+![Queue with The High Sign next and an up arrow on the second upcoming video.](images/queue.webp)
+
 - **Add** appends a video. The first addition to an empty room becomes current and starts only with Auto-play on. **Play now** switches immediately and saves the interrupted video in history.
 - **Next** plays the first upcoming item. **Previous** restarts the current video once you're far enough into it, or returns to the previous item near the beginning.
 - **Go back to** returns to an item in history. An unfinished video resumes at the room's saved position. A completed video starts again. Items played since then go back into Upcoming in order.
@@ -106,11 +124,19 @@ If you can [schedule watch nights](self-hosting.md#watch-nights), choose **Sched
 2. Add titles with the pink **+** in Media, up to 20 selections at a time. A show or season adds its episodes. The lineup sets the duration, up to 12 hours.
 3. Choose a name and start time, then select **Schedule**. For immediate playback, add a title, choose **Now** and select **Start**.
 
+| Plan the night | Check the order |
+| --- | --- |
+| ![Watch night planner with two films, the start time and the Schedule button.](images/watch-night.webp) | ![The pink lineup under Queue shows The High Sign first, followed by The General.](images/lineup.webp) |
+
 Use **⋯ → Edit** for the description, duration, time zone, cover and Discord details. The planner rejects skipped or repeated local times during daylight-saving changes.
 
 - Each night has a separate lineup in pink below the queue. Auto-play stops before it. Only the night’s hosts can edit it. **Keep titles secret** makes a Mystery night. Unplayed titles stay hidden even after the night ends.
 - **Start watch night** in an open room puts its videos first. Choose **When this video ends** or **Right now**. Starting now puts the interrupted video back after the lineup at its saved position. The earlier queue follows. Starting a new night ends the previous one. The night gets its full duration, measured from its first video when waiting for playback. If it never starts, pick a new time, move its videos to the queue or cancel it.
 - **Opening a closed room for a night** is available up to 60 minutes early. Its lounge lets hosts arrange the lineup before opening. Opening early preserves the planned end. Closing can mark only the active night complete. Optional Discord events and posts retry independently of playback. See [watch nights](self-hosting.md#watch-nights) and [the protocol](wire-protocol.md).
+
+When a watch night is less than a day away, the waiting screen counts down. Hosts see **Open room** when they can start. Viewers join automatically when a host opens it.
+
+![Host view of the countdown with Copy invite and Open room.](images/countdown.webp)
 
 ### Uploads in the queue
 

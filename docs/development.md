@@ -27,6 +27,10 @@ node scripts/watch-demo.js --accounts
 2. Join the same room. As host, open **Account**, enable **Admin mode**, then choose **Sync test video** on the Media home screen. Pause and resume to check both players.
 3. Stop with Ctrl+C. Restart after edits to `web/` or `shared/` and sign in again. The demo resets identities at shutdown.
 
+## Refresh the guide screenshots
+
+The README and guides use local files in [docs/images](images/). With a sibling checkout of [uburoom-site](https://github.com/radbot44/uburoom-site#refresh-the-screenshots), run its capture script with `--guides` to refresh both sets from this checkout. The site README lists the film and poster inputs. Check the WebPs against the guide text and review the two SVG diagrams separately. The Windows packager includes tracked files, so include new images with the documentation changes.
+
 ## Where to start
 
 - **Server and shared logic.** Start at [server assembly](../server/app.js). Check the [access contract](accounts-and-access.md#authorization-contract), [room protocol](wire-protocol.md) or [sync core](sync-core.md) for the boundary you’re changing.

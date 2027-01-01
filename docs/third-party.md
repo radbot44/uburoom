@@ -2,6 +2,10 @@
 
 First-party source code is **GPL-3.0-only** (Copyright © 2026 radbot44); preserve [LICENSE](../LICENSE). Third-party components retain their own licenses and notices.
 
+## Guide illustrations
+
+The screenshots show a local example room with *The General* (1926) and *The High Sign* (1921). The films and their period advertising are public domain in the United States. The capture uses [The General poster](https://commons.wikimedia.org/wiki/File:The_General_(1926)_-_Movie_Poster_2.png) and [The High Sign advertisement](https://commons.wikimedia.org/wiki/File:The_High_Sign_(1921)_-_Ad_1.jpg). The player settings example uses a short excerpt with a silent 5.1 track and a sample caption. No film files are bundled with the guides.
+
 ## Dependency and vendor inventory
 
 | Component | Version | License | Scope / location |
