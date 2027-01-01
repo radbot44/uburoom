@@ -674,14 +674,13 @@ async function main(name) {
     await evaluate(context, 'history.back()');
     await until(context, '!document.querySelector(".library").hidden', 'Browser Back from deep details');
     await pause(TOOLS_SLIDE);
+    const restored = await evaluate(
+      context,
+      `document.querySelector('[data-item="${anchor.id}"]').getBoundingClientRect().top-${anchor.edge}`,
+    );
     assert.ok(
-      Math.abs(
-        (await evaluate(
-          context,
-          `document.querySelector('[data-item="${anchor.id}"]').getBoundingClientRect().top-${anchor.edge}`,
-        )) - anchor.offset,
-      ) < 2,
-      'Back restores deep item position',
+      Math.abs(restored - anchor.offset) < 2,
+      `Back restores deep item position: expected ${anchor.offset}, got ${restored}`,
     );
     await evaluate(context, 'history.forward()');
     await until(context, 'document.querySelector(".library-summary")', 'Browser Forward restores details');

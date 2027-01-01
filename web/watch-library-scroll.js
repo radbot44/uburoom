@@ -126,15 +126,20 @@ export function libraryScroll({ doc, host, header, tools, filters, results, ends
     const root = scrollElement(),
       item = anchor.id && [...results.querySelectorAll('.library-tile')].find(n => n.dataset.item === anchor.id);
     tuck(!!anchor.tucked && !tools.hidden);
-    let desired = anchor.scroll;
-    if (item) {
+    const go = desired => {
+      roomForScroll(desired);
+      root.scrollTop = desired;
+    };
+    const place = () => {
       const b = item.getBoundingClientRect(),
         top = Math.max(viewport(root).top, toolsEdge());
       const offset = Math.max(anchor.offset, -Math.max(0, b.height - 44));
-      desired = Math.max(0, root.scrollTop + b.top - top - offset);
-    }
-    roomForScroll(desired);
-    root.scrollTop = desired;
+      return Math.max(0, root.scrollTop + b.top - top - offset);
+    };
+    go(item ? place() : anchor.scroll);
+    // The tool rows sit lower until the page has scrolled far enough for them to stick, so coming from
+    // above that point the first measurement is off by the difference. From here it is exact.
+    if (item && Math.abs(place() - root.scrollTop) > 1) go(place());
     // This scroll is the restore itself, not someone browsing: it neither tucks nor shows the tools.
     turnY = root.scrollTop;
   }

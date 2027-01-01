@@ -1,5 +1,6 @@
 /* Shared Watch toast presentation and lifetime. Callers own operation state. */
 import * as uburoomIcons from './icons.js';
+import { stageWidth } from './media-surface.js';
 
 function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, cancel = clearTimeout } = {}) {
   const entries = new Map(),
@@ -31,7 +32,7 @@ function create(host, { stage, icons = uburoomIcons, schedule = setTimeout, canc
       width = viewport?.width || view.innerWidth;
     const rect = stage.getBoundingClientRect();
     const inset = parseFloat(view.getComputedStyle(host).getPropertyValue('--toast-inset'));
-    host.style.setProperty?.('--max-width', Math.max(0, Math.min(rect.width, width) - inset * 2) + 'px');
+    host.style.setProperty?.('--max-width', Math.max(0, Math.min(stageWidth(stage), width) - inset * 2) + 'px');
     const stack = host.getBoundingClientRect();
     let bottom = rect.bottom - inset;
     const subtitles = stage.querySelector('.subtitle-text-lines:not(.top):not(:empty)');

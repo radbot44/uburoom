@@ -2155,6 +2155,21 @@ async function queueAcrossProviders(name) {
     await until(hasText('.subtitle-cue', 'Fixture caption'), 'C shows subtitles after clicking Fullscreen');
     await browser.key(page, 'c');
     await until(hidden('.subtitle-cue'), 'C hides subtitles in fullscreen');
+    // The film stops where the open drawer starts, and fills the screen again without it.
+    const edges = `(() => {
+      const right = id => Math.round(document.getElementById(id).getBoundingClientRect().right);
+      const drawer = Math.round(document.getElementById('drawer').getBoundingClientRect().left);
+      return JSON.stringify({ film: right('video'), drawer, screen: innerWidth });
+    })()`;
+    await browser.click(page, 'drawer-open');
+    await until(shown('#drawer'), 'Drawer opens in fullscreen');
+    const beside = JSON.parse(await run(edges));
+    assert.equal(beside.film, beside.drawer, 'The film ends where the drawer starts');
+    assert.ok(beside.film > beside.screen / 2, 'The film keeps the bigger share');
+    await browser.click(page, 'drawer-close');
+    await until(hidden('#drawer'), 'Drawer closes');
+    const alone = JSON.parse(await run(edges));
+    assert.equal(alone.film, alone.screen, 'The film fills the screen again');
     await browser.click(page, 'fullscreen');
     await until('!document.fullscreenElement', 'Exited fullscreen');
     await checkPlayerInputs(browser, page, run, until);
@@ -2309,6 +2324,16 @@ async function checkQueuedNight(browser, host, viewer) {
   // Nothing in the planner moves, whatever is chosen. What belongs to the poster itself comes and goes with it.
   const places = `JSON.stringify([...document.querySelectorAll('#night-planner, #night-planner :is(button, select, textarea, input, p)')]
     .filter(e => e.getClientRects().length && !e.closest('li, .planner-art')).map(e => { const r = e.getBoundingClientRect(); return [e.id, r.x, r.y, r.width, r.height].map(v => Math.round(v) || v) }))`;
+  // The planner slides in as it opens and the page scrolls to Media; measure once both have stopped.
+  await until(
+    `(async () => {
+      const places = () => ${places};
+      const was = places();
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return places() === was && !document.getElementById('night-planner').getAnimations().length;
+    })()`,
+    'The planner has settled',
+  );
   const before = await run(places);
   await run(movie + '.click();true');
   await until(byId('planner-name') + '.value==="Queue fixture movie 1"', 'The night is named after its first title');
@@ -2356,6 +2381,10 @@ async function checkQueuedNight(browser, host, viewer) {
     'A started night is the front of the queue',
   );
   await run('execute({action:"queue.clear",args:{}}).then(()=>true)');
+  // Leave the room as it was found, with nothing on.
+  await until(enabled('.queue-current-remove'), 'The current video can be removed');
+  await run(press('.queue-current-remove'));
+  await until(shown('#empty-stage'), 'Nothing is on again');
 }
 async function defaultRoomEntry(name) {
   const { app, config, subjects } = await startFixtureServer({
