@@ -1,0 +1,21 @@
+name: Pinned FFmpeg
+description: Verify and extract the exact Windows FFmpeg used by the packager.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v5
+      with:
+        path: releases/vendor-archive/binaries
+        key: ffmpeg-${{ hashFiles('scripts/standalone-dependencies.json') }}
+    - shell: pwsh
+      run: |
+        $dep = (Get-Content -Raw scripts/standalone-dependencies.json | ConvertFrom-Json).'win32-x64'.ffmpeg
+        $dir = New-Item -Force -Type Directory releases/vendor-archive/binaries
+        $zip = Join-Path $dir.FullName $dep.archiveFile
+        if (!(Test-Path -LiteralPath $zip)) { Invoke-WebRequest -Uri $dep.url -OutFile $zip }
+        if ((Get-FileHash -LiteralPath $zip).Hash -ne $dep.sha256) { throw 'FFmpeg SHA-256 mismatch' }
+        $to = Join-Path $env:RUNNER_TEMP ffmpeg
+        Expand-Archive -LiteralPath $zip -DestinationPath $to -Force
+        $bin = (Get-ChildItem -Path $to -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+        if (!$bin) { throw 'Missing FFmpeg' }
+        Add-Content -Path $env:GITHUB_PATH -Value $bin

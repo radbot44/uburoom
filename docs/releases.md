@@ -40,140 +40,60 @@ The direct upgrade baseline lives in `server/update-baseline.json`. The release 
 
 During preparation, an owner may choose `X.Y.Z-dev` as the next development version and `X.Y.Z-rc.1`, `rc.2`, etc. for frozen release candidates. The next `-dev` version is a planning choice, not something agents calculate and write automatically. The Git commit distinguishes development builds sharing the same package version. Prereleases are not stable releases.
 
-## Release procedure
-
-The owner chooses the version, release commit, scope and supported environments. Follow the [runbook](#release-runbook) for every release, including patches. Scope verification to the risk, keep live and human checks distinct from fixtures, and leave a build in development or candidate status while stable-release gates remain open.
-
-Rehearse supported upgrades and rollback with matched code, config, database and WAL, TLS material and the original credential key. Verify account UUIDs and encrypted state. Keep the release a draft until the owner authorizes publication. Distribute only verified artifacts from the tested revision. Never move a published tag.
-
 ## Release runbook
 
-Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
+From a clean, pushed `main` with tags and an authenticated GitHub CLI, run **one** of these commands. Substitute the owner-approved stable version.
 
-1. **Audit schema, config, and doc drift since the last published release.**
-   - Find the last **published** release tag via `gh release list` (do not compare against superseded unpublished drafts).
-   - Diff storage, configuration, upgrade docs, and wire protocol against it:
-     ```powershell
-     git diff <last-published-tag>..HEAD -- server/storage.js server/database.js server/config.js server/update-state.js server/update-baseline.json config.example.yaml docs/upgrading.md docs/wire-protocol.md
-     node scripts/check-docs.js
-     ```
-   - Confirm [upgrading.md](upgrading.md) matches `SCHEMA_VERSION` in `server/storage.js`. Rehearse explicit SQLite and config migrations from the supported baseline, and note them in the release notes. Check the manifest floor against the baseline. Keep version-specific labels and intermediate steps until their supported paths end.
-   - Check setup, app and website links against the release tree. Review [examples and screenshots](development.md#refresh-the-guide-screenshots) against actual labels and actions. Check attribution in [third-party notices](third-party.md).
+| Goal | Command |
+| --- | --- |
+| Preview checks, including local changes, without dispatching | `npm run release -- 0.13.2 --dry-run` |
+| Rehearse all checks without publishing | `npm run release -- --rehearse` |
+| Publish after the selected checks pass | `npm run release -- 0.13.2` |
+| Publish only after every check passes | `npm run release -- 0.13.2 --full` |
 
-2. **Check bundled and Docker FFmpeg security currency.**
-   - Check that the bundled Windows FFmpeg (`scripts/standalone-dependencies.json`) and the Docker image's Debian FFmpeg package are current on security fixes before cutting the release.
+Alternatively open **Actions → Release → Run workflow** on `main`. Supply highlights or operator instructions in **notes** when the commit summaries need context. Only select **publish** with explicit owner authorization for the version, public commit, tag, Docker image and GitHub Latest. With publishing off, a blank version previews the next patch. Neither a normal push nor a tag starts publication.
 
-3. **Run local and remote pre-tag verification.**
-   - Exercise first-run setup on a fresh profile before tagging. When changing the wizard, also test a slow Check and Finish and a lost response after provisioning. Keep the downloaded-installer check in step 6 for the exact package.
-   - Run `npm run check` on the release candidate. Use the browser smoke suites when their paths changed or the release has no applicable pass. Reuse a recorded candidate pass when the final changes only affect version metadata or packaging. Record the candidate commit and run focused checks on the changed boundary.
-     ```powershell
-     npm run check
-     npm run test:ffmpeg
-     npm run smoke
-     npm run smoke:uploads
-     ```
-   - Push the authorized candidate commit to `main`. Before cutting an immutable tag, run the CI `Verify` job on GitHub's `windows-latest` runner without packaging or creating a draft release:
-     ```powershell
-     gh workflow run release.yml --ref main -f verify_only=true
-     ```
-     This catches GitHub-runner-only differences (such as built-in Administrator `RID -500` SDDL serialization or headless runner quirks) before tagging.
+Before authorizing publication, review the changes since GitHub Latest. Include required migration, recovery and protocol instructions in the owning guides. Review sensitive files, attribution, licenses, Windows and Debian FFmpeg security updates, and any [new support claims](../ROADMAP.md#release-gates). Update screenshots when the user steps change.
 
-4. **Bump the version and commit.**
-   - Run `npm version X.Y.Z --no-git-tag-version --ignore-scripts` to update the package and lockfile together. Include the compatibility guidance from step 1 and change the image version in `deploy/compose.yml` if the release includes Docker.
-   - Re-run `npm run check` to confirm formatting, lint, typecheck, and unit tests pass on the bumped version.
-   - Commit on `main` (for example, `Bump version to 0.8.0`).
+### What runs
 
-5. **Tag and build the draft release.**
-   - Create an annotated tag pointing to the verified commit and push both `main` and the tag:
-     ```powershell
-     git tag -a vX.Y.Z -m "uburoom vX.Y.Z"
-     git push origin main vX.Y.Z
-     ```
-   - Watch `.github/workflows/release.yml` (`gh run list --branch vX.Y.Z` then `gh run watch <run-id> --exit-status`). The workflow runs `Verify` and drafts the installer, portable ZIP, corresponding source ZIP, `uburoom-update.json` and `uburoom-update.js`. A hyphenated tag such as `v0.9.0-rc.1` marks a prerelease.
-   - If an unpublished tag fails CI before any release is published, ask the owner whether to fix and move the unpublished tag or bump to the next version. Never move a tag after publication.
+The [workflow](../.github/workflows/release.yml) creates one unpublished commit with the package, lockfile and Compose version pins. Jobs restore that same commit. The [planner](../scripts/release/plan.js) compares the original tree to GitHub Latest, including removed paths. It ignores unpublished drafts when selecting the previous version.
 
-6. **Verify the downloads and write release notes.**
-   - Inspect the draft with `gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,assets`. Download each asset, compare its SHA-256 to GitHub's digest, and inspect the ZIPs for the expected build, license and source files and the absence of private material.
-   - Extract the portable ZIP and run `node scripts/check-docs.js <extracted-folder>` from the matching checkout. Check the offline setup, restore, remote access and license links. After a managed upgrade, read `current.txt` and open `versions/<slot>/app/README.md` for the active guides. The root copy belongs to the original ZIP.
-   - Run the [clean Windows VM check](development.md#windows-installer-smoke) on the downloaded draft installer. Verify the tag commit and digest. Use a signed-in, interactive standard-user session. Summarize the VM run in [testing](testing.md#maintenance) and link its dated record.
-   - Build and verify Docker in parallel when it is part of the release. Keep the image local until the downloaded installer and upgrade checks pass. See the [Docker image procedure](#docker-image).
-   - Write curated release notes to a file covering:
-     - Direct links to the installer (`uburoom-<slot>-setup.exe`) and portable ZIP (`uburoom-<slot>-win-x64.zip`) with bundled Node.js/FFmpeg versions from `scripts/standalone-dependencies.json`.
-     - New features and fixes since the last **published** release.
-     - Schema/config changes and required operator actions (backup matched config, SQLite/WAL, TLS, and `%LOCALAPPDATA%\uburoom\credentials.key`).
-     - Known limitations (unsigned Windows SmartScreen notice while SignPath is pending) and honest verification scope (do not present fixture/smoke passes as live acceptance).
-     - `Full Changelog` compare URL anchored to the last **published** release tag (`compare/<last-published-tag>...vX.Y.Z`), since GitHub's `--generate-notes` may otherwise pick a leftover draft tag.
-7. **Publish and verify.**
-   - Publish with owner authorization:
-     ```powershell
-     # Release candidate:
-     gh release edit vX.Y.Z --draft=false --prerelease --title "uburoom vX.Y.Z" --notes-file <notes-file>
-     # Final release intended to become GitHub Latest:
-     gh release edit vX.Y.Z --draft=false --prerelease=false --latest --title "uburoom vX.Y.Z" --notes-file <notes-file>
-     ```
-   - Verify the public release and all download links. When Docker is included, verify the public pull and put the image digest, Compose file, and matching source record in the release. Include final asset and image identities in the [release evidence](testing.md#maintenance).
+| Changes | Checks |
+| --- | --- |
+| Every candidate | Formatting, lint, types, unit tests, guide links, Chrome and Firefox smoke tests, uploads, Windows installer and ZIP build, fresh portable setup and decoded playback in Edge, Docker, source archives, populated upgrades and update discovery |
+| Storage, config, identity, backup, updater or container | Also test the oldest direct upgrade from v0.12.0 and run the Windows VM |
+| Setup, installer, tray, packaging or startup | Clean Windows VM install, previous installer and portable upgrades, sign-in and rollback. Setup changes also exercise delayed Check and Finish and a lost response in Edge |
+| Player, media or sync | Extended FFmpeg tests |
+| Pipeline, dependencies or full run | All of the above |
 
-8. **Check the download page and any separately approved deployment.**
-   - Follow the live website's Windows installer, portable ZIP, Docker Compose and tagged source links in a fresh browser profile. Compare the packaged downloads with GitHub's published digests and check that the source archive and Compose image use the published tag. When updating the site's pinned fallbacks, verify that its Compose file matches the release asset. Follow the website repository's validation and deployment instructions.
-   - Deployment to a private server is separate from publication and requires explicit authorization. Use its current updater, retain the matched state backup when required and record the installed revision and health result.
+Routine upgrades start from both GitHub Latest and the launch version **v0.13.1**, once if identical. Check account UUIDs, original key, encrypted credentials, TLS, settings, room, queue order, bookmark, sign-in, backup, interrupted migration, repeat migration and matched restore. The [direct upgrade floor](upgrading.md#choose-the-upgrade-path) remains v0.12.0. Restoring an old build requires its matched backup.
 
-### Recovering a Windows packaging failure
+### Windows VM and weekly rehearsal
 
-Check `gh run view <run-id> --log-failed`. A transient runner failure can be retried with `gh run rerun <run-id> --failed`. For a local fallback, use a clean checkout of the exact tag and `node scripts/package-standalone.js --installer` with Inno Setup 6. If upstream fetches are the blocker, seed the cache with the same pinned sources from a verified candidate corresponding-source archive. Match the archive digest and its individual source entries before reuse.
+For a required VM check, start the command on the Windows host and keep the terminal open. It downloads the candidate from your own run, restores the disposable guest and returns a commit status tied to the run and Windows artifact. The local report stays under `releases/`. Reconnect with `npm run release -- --vm RUN_ID` at the original commit. Your GitHub CLI account needs workflow dispatch, artifact read and commit status write access.
 
-Use the [release workflow](../.github/workflows/release.yml) for the installer, portable ZIP and GPL source filenames. Include its update manifest and host updater from the same tag. Upload all five assets to a draft, download and inspect them through GitHub, and run the clean VM against the draft installer before publication. Record the local build and CI failure.
+The [VM script](../scripts/release/windows.ps1) needs PowerShell 7.4+, VirtualBox and a powered-off `uburoom-rc2-clean` guest with snapshot `clean-smoke-ready`. Use a clean Windows 11 standard-user desktop, Edge, Guest Additions and a Startup command that waits for the `uburoom-smoke` share and runs its `guest-entry.ps1`. The script restores the snapshot between tests. For interactive diagnosis see [Windows installer smoke](development.md#windows-installer-smoke).
+
+Every Sunday at 05:17 UTC the workflow rehearses all hosted checks without publishing. To include VirtualBox unattended, configure an isolated, trusted Windows runner with Git Bash, GitHub CLI and that guest, label it `uburoom-release-vm` and set the Actions variable `UBUROOM_VM_RUNNER=true`. Keep personal machines off the public runner pool. Without this runner, weekly summaries show the VM omission. Manual runs requiring a VM must use the Windows command or select **local_vm** and connect with `--vm RUN_ID` from that host.
+
+### Publication and recovery
+
+Only the publication job has write access. Allow Actions to write repository contents and the linked GHCR package. The job rechecks the tested bytes, main revision, Latest and version availability. It pushes the version commit and annotated tag together, uploads missing files to a draft, verifies their hashes, publishes and checks the image, then makes the release Latest. Run `git pull --ff-only` before starting more work on local main.
+
+- Read the Actions summary and generated notes. The attached `verification.json` records the commit, upgrade sources, schema, job outcomes, image digest and file hashes. After publication the workflow downloads the public assets again and checks the tag, Latest feed, updater and website links.
+- If a job fails, use **Re-run failed jobs** on the same run while its artifacts are available. For a failed local VM check, reconnect to the rerun. A failed public check can be retried independently after publication.
+- Before tagging, a changed main requires a fresh run. After tagging, resume only with the identical commit and tested artifacts. Never move a tag or overwrite an image or mismatched download. If the tested bytes cannot be recovered or a fix is needed, leave incomplete downloads in draft and request a new version.
 
 ## Docker image
 
-### Build the candidate
+The [Linux job](../scripts/release/docker.js) builds the versioned Linux amd64 image from a Git archive, pins the resolved Node base digest and records the installed Debian packages and corresponding sources. It pulls from a temporary registry and checks Compose startup, recreation, populated upgrades, rollback and the separate key volume. The release includes the Compose files and Docker source archive.
 
-Build from tracked files at the release tag. Set the revision and version labels, and record the base-image digest resolved by the build. On the first `0.9.0` image, the Dockerfile and context rules came from the packaging update after the tag. The application files came from the tag, and the source archive contains both.
-
-```powershell
-$version = 'X.Y.Z'
-$tag = "v$version"
-$revision = (git rev-parse "${tag}^{commit}").Trim()
-$staging = Join-Path ([IO.Path]::GetTempPath()) "uburoom-image-$([guid]::NewGuid())"
-$context = New-Item -ItemType Directory -Path (Join-Path $staging 'source') -Force
-$archive = Join-Path $staging 'source.tar'
-git archive --output=$archive $revision
-if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
-tar -xf $archive -C $context.FullName
-if ($LASTEXITCODE -ne 0) { throw 'Source extraction failed' }
-docker build --platform linux/amd64 --build-arg "UBUROOM_REVISION=$revision" `
-  --label "org.opencontainers.image.version=$version" `
-  --tag "uburoom-candidate:${version}" $context.FullName
-```
-
-### Rehearse the pull
-
-Tag and push the candidate to a loopback registry. Copy [deploy/compose.yml](../deploy/compose.yml) to an empty scratch directory. In that copy, point `image:` at the loopback registry and bind the port to loopback. Run `docker compose pull` and `docker compose up -d --no-build --wait`. Complete setup, play fixture media and confirm decoded video, recreate the container, then sign in and reopen the saved room. Check that the config and key mounts use the documented destinations and the key bytes match across container recreation. For a release that claims a supported cross-version upgrade, repeat with populated data and rehearse rollback with its matched backup. Record the rehearsal with the [release evidence](testing.md#maintenance).
-
-Inspect the runtime image and context for private files. Preserve app and dependency notices. Pair the image with its archived app source, the exact Dockerfile and context rules, and matching runtime sources or durable source references. Record the platform, base digest, image manifest digest, and OCI application version and revision. Use `dpkg-query` to obtain exact Debian binary and source package versions and map those sources against [Debian Snapshot](https://snapshot.debian.org/). The Windows GPL ZIP describes a different FFmpeg build.
-
-### Publish the image that passed
-
-After publication approval, authenticate Docker to GHCR as a maintainer with package write access. Use a scoped classic token via Docker's password prompt or `--password-stdin`. A GitHub Actions publisher can use its repository `GITHUB_TOKEN` with `packages: write`.
-
-```powershell
-docker login ghcr.io --username radbot44
-docker tag "uburoom-candidate:${version}" "ghcr.io/radbot44/uburoom:${version}"
-docker push "ghcr.io/radbot44/uburoom:${version}"
-```
-
-For a first publication, set the package visibility to **Public** in its GitHub package settings. Verify from a Docker client configuration without registry credentials:
-
-```powershell
-$anonymousConfig = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) "uburoom-pull-$([guid]::NewGuid())")
-docker --config $anonymousConfig.FullName pull "ghcr.io/radbot44/uburoom:${version}"
-docker image inspect "ghcr.io/radbot44/uburoom:${version}" --format '{{json .RepoDigests}} {{json .Config.Labels}}'
-```
-
-Compare the reported manifest digest and app revision to the tested candidate. Keep the release tag pinned in the Compose download. Attach the Compose file and matching source record to the GitHub Release and include the image reference and digest in the notes. If a release image needs a correction after publication, publish a new version instead of replacing the published tag.
+Publication copies the tested manifest and layers to GHCR with the same digest. An anonymous pull must match the digest, version and commit before GitHub Latest changes. Host instructions are in [Docker](docker.md).
 
 ## Windows installer and SignPath Foundation OSS signing
 
-The draft release workflow (`.github/workflows/release.yml`) builds three Windows release assets on GitHub-hosted `windows-latest` runners:
+The release workflow builds three Windows assets on GitHub-hosted `windows-latest` runners:
 
 1. `uburoom-<slot>-setup.exe` — per-user Inno Setup installer compiled from `installer/uburoom.iss` (installs to `%LOCALAPPDATA%\Programs\uburoom` with `PrivilegesRequired=lowest`, preserves `config\` and `%LOCALAPPDATA%\uburoom\credentials.key`).
 2. `uburoom-<slot>-win-x64.zip` — portable standalone bundle containing `uburoom-tray.exe`, `start-uburoom.bat`, `doctor.bat`, and the versioned slot (`versions/<slot>/`).
@@ -189,7 +109,7 @@ node scripts/package-standalone.js --installer
 
 ### Enabling SignPath Foundation OSS signing
 
-**The Windows binaries are unsigned.** Keep the SmartScreen warning until signing is approved, configured and verified. The [release workflow](../.github/workflows/release.yml) marks two future signing steps. Leave them inactive until SignPath approves the project and can verify the build origin. Keep signing keys out of the repository and GitHub Secrets.
+**The Windows binaries are unsigned.** Keep the SmartScreen warning until signing is approved, configured and verified. Add these steps only after SignPath approves the project and can verify build origin. Keep signing keys out of the repository and GitHub Secrets.
 
 1. Sign the first-party tray executable before compiling the installer. Replace the staged tray and rebuild the portable ZIP with that same signed file. Leave Node.js and FFmpeg binaries unchanged.
 2. Sign the compiled installer and its embedded uninstaller before drafting the release. Verify signatures with `Get-AuthenticodeSignature` on the downloaded installer, portable and installed tray executables and installed uninstaller before publication.

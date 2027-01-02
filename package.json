@@ -7,6 +7,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "release": "node scripts/release/cli.js",
     "start": "node server/index.js",
     "dev": "node server/index.js",
     "doctor": "node scripts/doctor.js",

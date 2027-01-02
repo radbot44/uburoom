@@ -164,6 +164,8 @@ Matroska rounds timestamps to milliseconds. [Frame grids](../server/media-facts.
 
 ## Windows installer smoke
 
+The [release command](releases.md#windows-vm-and-weekly-rehearsal) automates the clean install, upgrade and recovery checks. Use the steps below to diagnose an individual installer.
+
 Sign in to a clean Windows 11 VM desktop as a standard user. Open PowerShell in the checkout with Edge and the built installer available. Set `$installer` to the EXE path, `$sha256` to its expected SHA-256 digest from the release and `$commit` to the release commit. The smoke uses Node and dependencies from the installed payload.
 
 ```powershell

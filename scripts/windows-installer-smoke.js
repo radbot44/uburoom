@@ -1,12 +1,14 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { fork } = require('node:child_process');
+const { fork, execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
 
 const [slot, evidence] = process.argv.slice(2);
+const guest = process.argv.includes('--virtualbox');
+const setupRegression = process.argv.includes('--setup-regression');
 const username = 'windows-smoke';
 const password = 'Smoke-' + randomBytes(18).toString('hex');
 
@@ -63,7 +65,7 @@ async function main() {
   let originalConfig;
 
   const run = expression => browser.evaluate(page, expression);
-  const wait = (expression, label, timeout = 30000) => browser.until(page, expression, label, timeout);
+  const wait = (expression, label, timeout = guest ? 95000 : 30000) => browser.until(page, expression, label, timeout);
   const screenshot = name => browser.screenshot(page, path.join(evidence, name + '.png'));
   const element = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
   const usable = selector => {
@@ -94,6 +96,19 @@ async function main() {
     assert.ok(code, 'Installed server did not provide a setup code');
     setup.hash = '';
     browser = await playbackBrowser('edge', { acceleration: 'default' });
+    if (guest) {
+      // Only in the disposable two-vCPU guest. Avoid inheriting Node's affinity for playback.
+      execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Get-Process msedge,ffmpeg -ErrorAction SilentlyContinue | ForEach-Object {try { $_.ProcessorAffinity = [IntPtr]3 } catch {}}',
+        ],
+        { windowsHide: true },
+      );
+    }
     stage = 'first-run wizard';
     page = await browser.page(setup.href);
     await browser.viewport(page, 1100, 900);
@@ -146,16 +161,55 @@ async function main() {
       'Each network option fits its button',
     );
     await browser.viewport(page, 1100, 900);
+    if (setupRegression) {
+      // Only in the isolated portable smoke. Cross the old 30s deadline on every request
+      // that can block on storage, then lose the response after real provisioning.
+      await run(`(() => {
+        const request = window.fetch;
+        let timeout = true;
+        window.setupProbe = { delayed: [], dropped: false };
+        window.fetch = async (url, options) => {
+          if (url === '/setup/api/check' && timeout) {
+            timeout = false;
+            throw new DOMException('Timed out', 'TimeoutError');
+          }
+          if (!['/setup/api/check', '/setup/api/access', '/setup/api/sources', '/setup/api/finish'].includes(url))
+            return request(url, options);
+          await new Promise(resolve => setTimeout(resolve, 31000));
+          options.signal.throwIfAborted();
+          window.setupProbe.delayed.push(url);
+          const response = await request(url, options);
+          if (url === '/setup/api/finish' && response.ok) {
+            window.setupProbe.dropped = true;
+            throw new TypeError('Lost response');
+          }
+          return response;
+        };
+        return true;
+      })()`);
+    }
     await click('#network-next');
     // Allow the wizard to report a slow permission check or server handoff itself.
     const checkError = usable('[data-screen="check"] .setup-error');
+    if (setupRegression) {
+      await wait(checkError + ' && ' + usable('#check-again'), 'Retry after a timed-out check');
+      await click('#check-again');
+    }
     await wait(usable('#check-finish') + ' || ' + checkError, 'Setup checks', 195000);
     if (await run(checkError)) throw new Error('Setup checks failed');
     await click('#check-finish');
     await wait(usable('#ready-open') + ' || ' + checkError, 'Setup completion', 195000);
-    if (await run(checkError)) throw new Error('Setup did not finish');
-    await wait(usable('#ready-computer'), 'Computer-only setup explains how to enable invitations');
-    await screenshot('02-setup-complete');
+    if (setupRegression) {
+      assert.ok(await run(checkError), 'Expected a warning after losing the final setup response');
+      const probe = await run('window.setupProbe');
+      assert.ok(probe.dropped && new Set(probe.delayed).size === 4, 'Expected a successful delayed Finish');
+      assert.match(await run(element('[data-screen="check"] .setup-error') + '.innerText'), /sign in/i);
+      console.log('Setup recovered from a timed-out check, slow storage and a dropped Finish response.');
+    } else {
+      if (await run(checkError)) throw new Error('Setup did not finish');
+      await wait(usable('#ready-computer'), 'Computer-only setup explains how to enable invitations');
+      await screenshot('02-setup-complete');
+    }
     await server.ready(serverReady);
     assert.ok(fs.existsSync(config), 'Setup did not create the installed configuration');
 

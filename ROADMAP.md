@@ -20,6 +20,8 @@ The [eight decisions and acceptance criteria](docs/archive/self-hosting-implemen
 
 ### Release gates
 
+Run the [automated release checks](docs/releases.md#what-runs) for each candidate. Revisit the following checks when the affected behavior or support claim changes. Keep live and human acceptance separate from automated fixture results.
+
 - Specify browser, Activity, codec and delivery combinations. Verify decoded picture, sound, captions, sync and recovery.
 - Rehearse installation and diagnostics on an independent host and origin with fresh provider applications. Verify admission, revocation and media authorization in the browser and Activity. Direct Plex delivery requires a dedicated non-owner account.
 - Test a populated upgrade for each claimed path, including forward migrations, backup, restore and rollback with the original encryption key and account UUIDs. Publish the supported versions and operator steps.

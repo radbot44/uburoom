@@ -19,10 +19,10 @@ function run(file, args, { capture = false, cwd = process.cwd(), stdio } = {}) {
   return result.stdout?.trim();
 }
 
-async function releaseCommit(version) {
+async function releaseCommit(version, request = fetch) {
   const origin = 'https://github.com/radbot44/uburoom';
   const options = { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'uburoom-updater' } };
-  const response = await fetch(`https://api.github.com/repos/radbot44/uburoom/releases/tags/v${version}`, options);
+  const response = await request(`https://api.github.com/repos/radbot44/uburoom/releases/tags/v${version}`, options);
   if (!response.ok) throw new Error('Could not verify the target release');
   const release = await response.json();
   const url = `${origin}/releases/download/v${version}/uburoom-update.json`;
@@ -38,7 +38,7 @@ async function releaseCommit(version) {
     !/^sha256:[a-f0-9]{64}$/.test(asset.digest)
   )
     throw new Error('This stable release has no verified update manifest');
-  const download = await fetch(url, { ...options, signal: AbortSignal.timeout(10_000) });
+  const download = await request(url, { ...options, signal: AbortSignal.timeout(10_000) });
   if (!download.ok) throw new Error('Could not download the target release manifest');
   const data = Buffer.from(await download.arrayBuffer());
   if (data.length !== asset.size || `sha256:${createHash('sha256').update(data).digest('hex')}` !== asset.digest)
@@ -411,7 +411,7 @@ async function main() {
   else composeUpdate(value, manifest, file);
 }
 
-module.exports = { checkMinimum };
+module.exports = { checkMinimum, releaseCommit };
 if (require.main === module)
   main().catch(error => {
     process.stderr.write(`[uburoom update] ${error.message}\n`);

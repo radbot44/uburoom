@@ -1,0 +1,30 @@
+name: Restore release candidate
+description: Apply the single version commit made by the plan job without creating a public reference.
+inputs:
+  commit:
+    description: Expected release commit
+    required: true
+  install:
+    description: Install locked npm dependencies
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: candidate
+        path: artifacts/candidate
+    - shell: bash
+      env:
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        git bundle unbundle artifacts/candidate/candidate.bundle
+        git checkout --detach "$COMMIT"
+        test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
+        test "$(git rev-parse HEAD)" = "$COMMIT"
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '22.24.0'
+    - if: inputs.install == 'true'
+      shell: bash
+      run: npm ci --ignore-scripts --no-audit --no-fund

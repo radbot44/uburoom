@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string]$Installer,
   [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256,
   [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{7,40}$')][string]$ExpectedCommit,
-  [string]$EvidenceDirectory = (Join-Path $env:LOCALAPPDATA 'uburoom-smoke-evidence')
+  [string]$EvidenceDirectory = (Join-Path $env:LOCALAPPDATA 'uburoom-smoke-evidence'),
+  [switch]$VirtualBox
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,7 +80,13 @@ try {
   try {
     # Use the EXE's own runtime and its packaged ws/yaml modules.
     $env:NODE_PATH = Join-Path $slotDirectory 'app\node_modules'
-    & $node (Join-Path $PSScriptRoot 'windows-installer-smoke.js') $slotDirectory $evidence
+    $options = @()
+    if ($VirtualBox) {
+      # The two-CPU guest has a clock drift problem with Node across multiple vCPUs.
+      [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr]2
+      $options += '--virtualbox'
+    }
+    & $node (Join-Path $PSScriptRoot 'windows-installer-smoke.js') $slotDirectory $evidence @options
     if ($LASTEXITCODE -ne 0) { throw "Setup or demo check failed ($LASTEXITCODE). See browser-failure.txt." }
   } finally {
     $env:NODE_PATH = $previousNodePath

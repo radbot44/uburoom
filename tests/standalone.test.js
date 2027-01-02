@@ -616,7 +616,6 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
     const before = await waitForHealth(appBase).catch(err => {
       throw new Error(`${err.message}\nsupervisor output:\n${supOut}`);
     });
-    assert.ok(fs.readFileSync(logFile, 'utf8').includes(`uburoom v${APP_VERSION} (g1111111) listening`));
 
     // The same copied app is invoked by the bundled doctor wrapper. A nonexistent config is
     // intentional here: avoid competing with the running server or contacting external providers.
@@ -650,7 +649,8 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
     const after = await waitForHealth(appBase);
     assert.equal(after.version, before.version);
     assert.notEqual(after.bootId, before.bootId);
-    assert.match(fs.readFileSync(logFile, 'utf8'), /g2222222/);
+    // Health can respond before a queued log write. The previous slot has now flushed and exited.
+    assert.ok(fs.readFileSync(logFile, 'utf8').includes(`uburoom v${APP_VERSION} (g1111111) listening`));
     assert.match(supOut, /Restarting uburoom/);
   } finally {
     if (supervisor.exitCode === null && supervisor.signalCode === null) {
@@ -663,6 +663,8 @@ test('launcher.js supervises setup IPC, exit 75 slot-switching restart, and non-
       await exited;
     }
   }
+
+  assert.match(fs.readFileSync(logFile, 'utf8'), /g2222222/);
 
   // 4. --tray-pipe server mode switches slot on restart command and exits cleanly on shutdown
   fs.writeFileSync(path.join(root, 'current.txt'), `${slot1}\n`);

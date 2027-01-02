@@ -1,235 +1,281 @@
 name: Release
-
-# Draft-only release workflow per docs/releases.md:
-# - Never auto-publishes on routine pushes or merges.
-# - Runs only on explicit version tags (v*) or manual workflow_dispatch.
-# - Always creates/updates a Draft GitHub Release for owner review before publishing.
+run-name: ${{ inputs.publish && 'Publish' || 'Rehearse' }} uburoom ${{ inputs.version || 'next patch' }}
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: 'Release tag name for the draft release (defaults to v<package.json version>-dev)'
-        required: false
+      version:
+        description: Stable version without v (required to publish)
         type: string
-      verify_only:
-        description: 'Run only the Verify job (format, lint, typecheck, tests) without packaging or creating a draft release'
-        required: false
-        default: false
+      publish:
+        description: Publish the verified commit, image and GitHub Latest
         type: boolean
+        default: false
+      full:
+        description: Run all release checks
+        type: boolean
+        default: false
+      notes:
+        description: Optional highlights and operator instructions
+        type: string
+      expected_sha:
+        description: Optional exact main commit supplied by the CLI
+        type: string
+      local_vm:
+        description: The CLI on the Windows host will handle required VM tests
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 5 * * 0'
 
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: uburoom-release
+  cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify (format, lint, typecheck, tests)
-    runs-on: windows-latest
+  plan:
+    if: github.ref == 'refs/heads/main' && github.repository == 'radbot44/uburoom'
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      previous: ${{ steps.plan.outputs.previous }}
+      sources: ${{ steps.plan.outputs.sources }}
+      windows: ${{ steps.plan.outputs.windows }}
+      setup: ${{ steps.plan.outputs.setup }}
+      playback: ${{ steps.plan.outputs.playback }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22.24.0'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install pinned FFmpeg on PATH for tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $manifest = (Get-Content -Raw 'scripts/standalone-dependencies.json' | ConvertFrom-Json).'win32-x64'.ffmpeg
-          $zipPath = Join-Path $env:RUNNER_TEMP $manifest.archiveFile
-          $extractDir = Join-Path $env:RUNNER_TEMP 'uburoom-ci-ffmpeg'
-          Invoke-WebRequest -Uri $manifest.url -OutFile $zipPath
-          $actual = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
-          if ($actual -ne $manifest.sha256) {
-            throw "FFmpeg SHA-256 mismatch: expected $($manifest.sha256), got $actual"
-          }
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-          $binDir = (Get-ChildItem -Path $extractDir -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
-          if (-not $binDir) { throw 'ffmpeg.exe not found in extracted archive' }
-          Add-Content -Path $env:GITHUB_PATH -Value $binDir
-
-      - name: Verify FFmpeg and media worker
-        # Avoid CPU contention between the independent real-time media fixtures.
-        run: node --test --test-concurrency=1 tests/ffmpeg/*.test.js
-      - name: Run checks and unit tests
-        run: npm run check
-      - name: Check guide links and images
-        run: node scripts/check-docs.js
-
-  package-windows:
-    name: Package Windows x64 installer and standalone ZIP
-    needs: verify
-    if: ${{ !inputs.verify_only }}
-    runs-on: windows-latest
-    steps:
-      - name: Checkout (full history for build metadata)
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22.24.0'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build Windows x64 standalone ZIP and GPL Corresponding Source
-        run: node scripts/package-standalone.js --allow-no-vulkan
-
-      - name: Verify portable ZIP contents and prepare release assets
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bundle = Get-ChildItem -Path releases -Filter 'uburoom-win-x64-*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          $source = Get-ChildItem -Path releases -Filter 'uburoom-corresponding-source-*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $bundle) { throw 'Windows standalone ZIP not found in releases/' }
-          if (-not $source) { throw 'Corresponding source ZIP not found in releases/' }
-
-          $verifyDir = Join-Path $env:RUNNER_TEMP 'uburoom-zip-verify'
-          Expand-Archive -Path $bundle.FullName -DestinationPath $verifyDir -Force
-          foreach ($req in @('uburoom-tray.exe', 'start-uburoom.bat', 'doctor.bat', 'current.txt', 'README.md', 'LICENSE', 'docs\remote-access.md')) {
-            if (-not (Test-Path (Join-Path $verifyDir $req))) {
-              throw "Portable ZIP missing required root file: $req"
-            }
-          }
-
-          node scripts/check-docs.js $verifyDir
-          if ($LASTEXITCODE -ne 0) { throw 'Portable documentation check failed' }
-          $slot = (Get-Content -Raw (Join-Path $verifyDir 'current.txt')).Trim()
-          $pkgVersion = (Get-Content -Raw 'package.json' | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME
-          } elseif ($env:INPUT_RELEASE_TAG) {
-            $tag = $env:INPUT_RELEASE_TAG
-          } else {
-            $tag = "v$pkgVersion-dev"
-          }
-          $isPrerelease = if ($tag -match '-') { 'true' } else { 'false' }
-
-          # Name assets so installer and portable ZIP sort ahead of the GPL source archive alphabetically:
-          #   1. uburoom-<slot>-setup.exe
-          #   2. uburoom-<slot>-win-x64.zip
-          #   3. uburoom-gpl-source-<slot>.zip
-          $uploadDir = Join-Path $env:RUNNER_TEMP 'uburoom-release-assets'
-          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
-          $installerName = "uburoom-$slot-setup.exe"
-          $bundleName = "uburoom-$slot-win-x64.zip"
-          $sourceName = "uburoom-gpl-source-$slot.zip"
-          $installerOut = Join-Path $uploadDir $installerName
-          $bundleOut = Join-Path $uploadDir $bundleName
-          $sourceOut = Join-Path $uploadDir $sourceName
-          Copy-Item -LiteralPath $bundle.FullName -Destination $bundleOut -Force
-          Copy-Item -LiteralPath $source.FullName -Destination $sourceOut -Force
-
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "prerelease=$isPrerelease"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$pkgVersion"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "slot=$slot"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "verify_dir=$verifyDir"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "upload_dir=$uploadDir"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_path=$installerOut"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_name=$installerName"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "bundle_path=$bundleOut"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "bundle_name=$bundleName"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "source_path=$sourceOut"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "source_name=$sourceName"
-        id: artifacts
-        env:
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-
-      # SignPath Foundation OSS signing hook (Stage 1 — optional, once approved):
-      # Sign uburoom-tray.exe inside steps.artifacts.outputs.verify_dir (and refresh the portable ZIP)
-      # before compiling the Inno Setup installer below. See docs/releases.md.
-
-      - name: Compile Windows installer (Inno Setup)
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ steps.artifacts.outputs.version }}
-          APP_SLOT: ${{ steps.artifacts.outputs.slot }}
-          VERIFY_DIR: ${{ steps.artifacts.outputs.verify_dir }}
-          UPLOAD_DIR: ${{ steps.artifacts.outputs.upload_dir }}
-          INSTALLER_PATH: ${{ steps.artifacts.outputs.installer_path }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $isccCmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          $iscc = if ($isccCmd) { $isccCmd.Source } elseif (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') { 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' } else { $null }
-          if (-not $iscc) {
-            throw 'Inno Setup compiler (iscc.exe) not found on runner.'
-          }
-
-          $baseName = "uburoom-$($env:APP_SLOT)-setup"
-          $iconFile = (Resolve-Path 'assets/branding/uburoom-icon-windows.ico').Path
-          $licenseFile = (Resolve-Path 'LICENSE').Path
-
-          & $iscc `
-            "/DAppVersion=$($env:APP_VERSION)" `
-            "/DAppSlot=$($env:APP_SLOT)" `
-            "/DSourceDir=$($env:VERIFY_DIR)" `
-            "/DIconFile=$iconFile" `
-            "/DLicenseFile=$licenseFile" `
-            "/DOutputDir=$($env:UPLOAD_DIR)" `
-            "/DOutputBaseFilename=$baseName" `
-            'installer/uburoom.iss'
-          if ($LASTEXITCODE -ne 0) {
-            throw "iscc.exe failed with exit code $LASTEXITCODE"
-          }
-          if (-not (Test-Path -LiteralPath $env:INSTALLER_PATH -PathType Leaf)) {
-            throw "Expected installer was not produced: $($env:INSTALLER_PATH)"
-          }
-
-      # SignPath Foundation OSS signing hook (Stage 2 — optional, once approved):
-      # Upload steps.artifacts.outputs.installer_path via actions/upload-artifact@v4 and submit
-      # to signpath/github-action-submit-signing-request@v3 before creating the draft release.
-      # See docs/releases.md for approval and verification requirements.
-
-      - name: Create Draft GitHub Release
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-node@v6
+        with: {node-version: '22.24.0'}
+      - id: plan
+        run: node scripts/release/plan.js
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          TAG: ${{ steps.artifacts.outputs.tag }}
-          PRERELEASE: ${{ steps.artifacts.outputs.prerelease }}
-          INSTALLER: ${{ steps.artifacts.outputs.installer_path }}
-          INSTALLER_NAME: ${{ steps.artifacts.outputs.installer_name }}
-          BUNDLE: ${{ steps.artifacts.outputs.bundle_path }}
-          BUNDLE_NAME: ${{ steps.artifacts.outputs.bundle_name }}
-          SOURCE: ${{ steps.artifacts.outputs.source_path }}
-          SOURCE_NAME: ${{ steps.artifacts.outputs.source_name }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $installerUrl = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)/$($env:INSTALLER_NAME)"
-          $bundleUrl = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)/$($env:BUNDLE_NAME)"
-          $notes = @(
-            "## Windows Installer (Recommended)"
-            "**[Download $($env:INSTALLER_NAME)]($installerUrl)** — per-user installer (no administrator prompt). Installs to ``%LOCALAPPDATA%\Programs\uburoom``, adds Start Menu shortcuts, and launches uburoom in the system tray."
-            "Node.js and FFmpeg are bundled; no separate runtime install is required."
-            ""
-            "## Windows Portable ZIP"
-            "**[Download $($env:BUNDLE_NAME)]($bundleUrl)** — unzip anywhere and run ``uburoom-tray.exe`` (or ``start-uburoom.bat`` for a console window)."
-            ""
-            "## License & Corresponding Source"
-            "``$($env:SOURCE_NAME)`` is the GPLv3 corresponding source archive for the bundled binaries (not needed for installation)."
-          ) -join "`n"
+          VERSION: ${{ inputs.version }}
+          FULL: ${{ inputs.full }}
+          VM_RUNNER: ${{ vars.UBUROOM_VM_RUNNER }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          PUBLISH: ${{ inputs.publish }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: candidate
+          path: artifacts/candidate
+          if-no-files-found: error
+          overwrite: true
 
-          $manifest = Join-Path $env:RUNNER_TEMP 'uburoom-update.json'
-          @{ format = 1; version = $env:TAG.Substring(1); commit = (git rev-parse HEAD).Trim(); minimumVersion = (Get-Content -Raw server/update-baseline.json | ConvertFrom-Json).minimumVersion } |
-            ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM -LiteralPath $manifest
-          $hostUpdater = Join-Path $env:RUNNER_TEMP 'uburoom-update.js'
-          Copy-Item -LiteralPath 'scripts/update-host.js' -Destination $hostUpdater
-          $args = @('release', 'create', $env:TAG, $env:INSTALLER, $env:BUNDLE, $env:SOURCE, $manifest, $hostUpdater, '--draft', '--title', "uburoom $env:TAG", '--notes', $notes, '--generate-notes')
-          if ($env:PRERELEASE -eq 'true') {
-            $args += '--prerelease'
-          }
-          gh @args
+  verify:
+    needs: plan
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - uses: ./.github/actions/pinned-ffmpeg
+      - run: npm run check
+      - run: node scripts/check-docs.js
+
+  browser:
+    needs: plan
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - uses: ./.github/actions/pinned-ffmpeg
+      - run: node scripts/new-dev-cert.js --if-missing
+      - run: npm run smoke
+      - run: npm run smoke:uploads
+
+  playback:
+    needs: plan
+    if: needs.plan.outputs.playback == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - uses: ./.github/actions/pinned-ffmpeg
+      - run: node scripts/new-dev-cert.js --if-missing
+      - run: node --test --test-concurrency=1 tests/ffmpeg/*.test.js
+
+  windows_package:
+    needs: plan
+    runs-on: windows-latest
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - uses: actions/cache@v5
+        with:
+          path: releases/vendor-archive/binaries
+          key: windows-packager-${{ hashFiles('scripts/standalone-dependencies.json', 'scripts/package-standalone.js') }}
+      - name: Build Setup, ZIP and source together and exercise fresh setup in Edge
+        run: node scripts/release/package.js
+        env:
+          TEST_SETUP: ${{ needs.plan.outputs.setup }}
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: windows
+          path: artifacts/windows
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  upgrades:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - name: Rehearse populated migration, rollback and restore
+        env:
+          SOURCES: ${{ needs.plan.outputs.sources }}
+        run: |
+          read -ra tags <<< "$SOURCES"
+          node scripts/release/upgrade.js "${tags[@]}"
+
+  docker:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - name: Build and rehearse the registry image and assemble matching source
+        env:
+          SOURCES: ${{ needs.plan.outputs.sources }}
+        run: |
+          command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+          read -ra tags <<< "$SOURCES"
+          node scripts/release/docker.js build artifacts/docker "${tags[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docker
+          path: artifacts/docker
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  windows_vm:
+    needs: [plan, windows_package]
+    if: needs.plan.outputs.windows == 'true'
+    runs-on: ${{ !inputs.local_vm && vars.UBUROOM_VM_RUNNER == 'true' && 'uburoom-release-vm' || 'ubuntu-latest' }}
+    timeout-minutes: 80
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}', install: 'false'}
+      - if: inputs.local_vm
+        name: Check the dispatching owner's VM receipt for this Windows artifact
+        run: node scripts/release/desktop.js
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_ID: ${{ needs.windows_package.outputs.artifact }}
+      - if: "!inputs.local_vm && vars.UBUROOM_VM_RUNNER != 'true'"
+        run: |
+          echo "::error::This check requires the Windows host. Use npm run release there or configure the isolated VM runner."
+          exit 1
+      - if: "!inputs.local_vm && vars.UBUROOM_VM_RUNNER == 'true'"
+        uses: actions/download-artifact@v8
+        with: {name: windows, path: artifacts/windows}
+      - if: "!inputs.local_vm && vars.UBUROOM_VM_RUNNER == 'true'"
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: ./scripts/release/windows.ps1 -Assets artifacts/windows -Baseline "v$env:PREVIOUS" -Commit $env:COMMIT
+
+  report:
+    needs: [plan, verify, browser, windows_package, docker, upgrades, playback, windows_vm]
+    if: "!cancelled() && !contains(needs.*.result, 'failure') && needs.plan.result == 'success'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - uses: actions/download-artifact@v8
+        with: {name: windows, path: artifacts/assets}
+      - uses: actions/download-artifact@v8
+        with: {name: docker, path: artifacts/docker}
+      - name: Verify the complete distribution and produce notes and hashes
+        env:
+          RELEASE_JOBS: ${{ toJSON(needs) }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          cp artifacts/docker/assets/* artifacts/assets/
+          node scripts/release/evidence.js prepare artifacts/assets artifacts/docker/docker.json artifacts/candidate/plan.json
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: |
+            notes.md
+            artifacts/assets/verification.json
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [plan, report]
+    if: >-
+      !cancelled() && needs.report.result == 'success' && github.event_name == 'workflow_dispatch'
+      && inputs.publish && needs.plan.outputs.publish == 'true'
+      && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}', install: 'false'}
+      - uses: actions/download-artifact@v8
+        with: {name: windows, path: artifacts/assets}
+      - uses: actions/download-artifact@v8
+        with: {name: docker, path: artifacts/docker}
+      - uses: actions/download-artifact@v8
+        with: {name: report}
+      - run: |
+          cp artifacts/docker/assets/* artifacts/assets/
+          command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - name: Publish the verified files and image, then make GitHub Latest visible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh auth setup-git
+          node scripts/release/publish.js
+
+  public_check:
+    needs: [plan, publish]
+    if: "!cancelled() && needs.publish.result == 'success'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/candidate
+        with: {commit: '${{ needs.plan.outputs.commit }}'}
+      - uses: actions/download-artifact@v8
+        with: {name: report}
+      - run: node scripts/release/evidence.js post artifacts/assets

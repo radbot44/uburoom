@@ -86,8 +86,8 @@ The [December 2 rehearsal](archive/testing-log.md#v080-source-upgrade-and-rollba
 ## Maintenance
 
 - Report exact commands, results, failures, skips and remaining checks in the work report. Leave routine passes there when they change no claim or gate.
-- Update the relevant row or limitation here when the evidence changes what we can claim or what remains open. Link to the dated record. For each required Windows VM smoke, include the Windows build, installed slot and outcome here.
-- Append one dated entry per release check, required VM run, change in support or gate status, new integration or human assessment, or significant failure or resolution to the [verification log](archive/testing-log.md). Include the revision, environment, method (A–D), command or procedure, result, failures, skips and next check. Link to earlier evidence instead of repeating it. Preserve existing entries.
+- For routine automated releases, use the [workflow report](releases.md#publication-and-recovery) and attached `verification.json`. Keep raw VM results locally. Avoid copying hashes and job logs into the guides.
+- Update the relevant row or limitation here and link a dated [verification log](archive/testing-log.md) entry when a support claim or gate changes, an integration or human assessment adds evidence, or a significant failure appears or is resolved. Record the revision, environment, method (A–D), procedure, result, failures, skips and next check. For Windows VM evidence include the Windows build and installed slot. Preserve earlier entries.
 - Remove private details, including host and user names. Keep screenshots and raw traces outside the repository.
 
 Earlier digests cover [through October 22](archive/testing-2026-10-22.md) and [October 23 through November 8](archive/testing-2026-11-08.md).
