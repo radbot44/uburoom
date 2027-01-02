@@ -17,7 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { playbackBrowser, pause } = require('./lib/playback-browser');
-const { startFixtureServer, openPage, navigatePage, dom } = require('./lib/ui-fixture');
+const { startFixtureServer, openPage, navigatePage, dom, act } = require('./lib/ui-fixture');
 const { checkActivityHistory } = require('./lib/activity-history');
 
 const { shown, hidden, text, hasText, enabled, attr, isOpen, count } = dom;
@@ -1564,8 +1564,11 @@ async function main() {
       );
       await run('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
       for (const keep of [true, false]) {
-        await run(press('#lobby-event-list .night-menu-button'));
-        await until(shown('.night-menu:popover-open .night-menu-danger'), 'Night actions');
+        // A delayed resize can dismiss the popover. Only opening it is safe to repeat.
+        await until(
+          act.pressUntil('#lobby-event-list .night-menu-button', shown('.night-menu:popover-open .night-menu-danger')),
+          'Night actions',
+        );
         await run(press('.night-menu:popover-open .night-menu-danger'));
         await until(
           isOpen('#room-confirm-dialog') + ' && ' + hasText('#room-confirm-message', 'Saturday matinee'),
@@ -2378,11 +2381,18 @@ async function checkQueuedNight(browser, host, viewer) {
   await run('execute({action:"media.load",args:{mediaId:"demo",quality:"direct"}});true');
   await until(hasText('.queue-now-playing', 'synchronization test'), 'Something plays before the night');
   await until(count('.queue-night-item') + '===1', 'The night stays put');
-  await run(press('.queue-night-more'));
-  await until(shown('.queue-night .room-tools-menu:popover-open button'), 'Night menu');
-  await run(
-    '[...document.querySelectorAll(".queue-night .room-tools-menu:popover-open button")].find(b=>b.textContent.includes("Start watch night")).click();true',
-  );
+  // Today's night has a Start button on the row. Future nights put it in More.
+  if (await run(shown('.queue-night-start'))) {
+    await run(press('.queue-night-start'));
+  } else {
+    const menu = '.queue-night .room-tools-menu:popover-open';
+    await until(act.pressUntil('.queue-night-more', shown(menu)), 'Night menu');
+    await run(
+      '[...document.querySelectorAll("' +
+        menu +
+        ' button:not([hidden])")].find(b=>b.textContent.includes("Start watch night")).click();true',
+    );
+  }
   await until(
     isOpen('#night-start-dialog') + ' && document.querySelector("#night-start-dialog [value=next]").checked',
     'Starting over a video asks when',
