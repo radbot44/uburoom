@@ -95,7 +95,8 @@ async function main() {
     const code = new URLSearchParams(setup.hash.slice(1)).get('code');
     assert.ok(code, 'Installed server did not provide a setup code');
     setup.hash = '';
-    browser = await playbackBrowser('edge', { acceleration: 'default' });
+    // Let Edge answer within the same budget as the wizard on the two-vCPU guest.
+    browser = await playbackBrowser('edge', { acceleration: 'default', commandTimeout: guest ? 95000 : undefined });
     if (guest) {
       // Only in the disposable two-vCPU guest. Avoid inheriting Node's affinity for playback.
       execFileSync(

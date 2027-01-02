@@ -8,7 +8,7 @@ const { once } = require('node:events');
 const { WebSocket } = require('ws');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function playbackBrowser(name, { binary, acceleration = 'software' } = {}) {
+async function playbackBrowser(name, { binary, acceleration = 'software', commandTimeout = 20000 } = {}) {
   if (!['firefox', 'chrome', 'edge'].includes(name) || !['software', 'default'].includes(acceleration))
     throw new Error('Invalid browser or acceleration mode');
   const firefox = name === 'firefox',
@@ -31,7 +31,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
         timer = setTimeout(() => {
           pending.delete(id);
           reject(new Error(method + ' timed out'));
-        }, 20000);
+        }, commandTimeout);
       pending.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
     });
@@ -195,7 +195,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       }
       const { loaderId, errorText } = await command('Page.navigate', { url }, page);
       if (errorText) throw new Error('Page navigation failed: ' + errorText);
-      const deadline = Date.now() + 30000;
+      const deadline = Date.now() + Math.max(30000, commandTimeout);
       while (loaderId && (await command('Page.getFrameTree', {}, page)).frameTree.frame.loaderId !== loaderId) {
         if (Date.now() >= deadline) throw new Error('Page navigation did not commit');
         await pause(50);
