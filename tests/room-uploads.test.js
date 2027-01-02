@@ -1863,11 +1863,16 @@ test('managed saved uploads use the library routes, durable storage, playback an
     await reopened.root.close();
     reopenedDb.close();
   }
-  assert.equal(
-    (await fx.rawHttp('DELETE', target, host.browser, undefined, { 'X-CSRF-Token': host.csrf })).status,
-    200,
-  );
+  const deletion = await fx.rawHttp('DELETE', target, host.browser, undefined, { 'X-CSRF-Token': host.csrf });
+  assert.equal(deletion.status, 200);
+  assert.equal(deletion.json.removed, true);
   assert.equal(await scope.allows(id), false);
+  // On Windows the poster worker can still hold the file. Access must end
+  // immediately, but a pending deletion finishes on the next storage sweep.
+  if (deletion.json.cleanupPending) {
+    await scope.store.art?.close();
+    await scope.store.sweep(true);
+  }
   assert.deepEqual(fs.readdirSync(dir), ['_staging']);
   assert.equal(fs.existsSync(unfinished), false);
   assert.ok(fs.existsSync(unmarked));
