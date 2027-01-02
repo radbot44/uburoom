@@ -124,6 +124,30 @@ Filename: "{app}\versions\{#AppSlot}\runtime\node\node.exe"; Parameters: """{app
 Filename: "{app}\uburoom-tray.exe"; Description: "Launch uburoom"; Flags: nowait postinstall skipifsilent; Check: ShouldLaunchNormally
 
 [Code]
+{ An older tray can release its instance mutex before Windows unmaps its
+  executable. Wait for the exact file Setup replaces before Restart Manager
+  checks for running applications. Never create, truncate or change it. }
+function WaitForTrayRelease(const TrayExe: String): Boolean;
+var
+  Attempt: Integer;
+  Probe: TFileStream;
+begin
+  Result := False;
+  for Attempt := 1 to 100 do
+  begin
+    Sleep(100);
+    try
+      Probe := TFileStream.Create(TrayExe, fmOpenReadWrite or fmShareExclusive);
+      Probe.Free;
+      Result := True;
+      Exit;
+    except
+      if Attempt = 100 then
+        Log('Could not open the stopped tray for replacement: ' + GetExceptionMessage);
+    end;
+  end;
+end;
+
 function StopRunningUburoom(const AppDir: String): Boolean;
 var
   TrayExe: String;
@@ -232,10 +256,12 @@ begin
     PreviousSlot := '';
   if PreviousSlot <> '' then
     Log('Preserving previous uburoom slot for rollback: ' + PreviousSlot);
-  if StopRunningUburoom(AppDir) then
-    Result := ''
-  else
+  Result := '';
+  if not StopRunningUburoom(AppDir) then
     Result := 'Setup could not stop uburoom. Quit it from the system tray, then run Setup again.';
+  if (Result = '') and FileExists(AddBackslash(AppDir) + 'uburoom-tray.exe') then
+    if not WaitForTrayRelease(AddBackslash(AppDir) + 'uburoom-tray.exe') then
+      Result := 'The uburoom launcher is still in use or cannot be replaced. Close it and run Setup again.';
   if (Result = '') and ShouldBootstrapUpdate then
     if not FileCopy(AddBackslash(AppDir) + 'uburoom-tray.exe', AddBackslash(AppDir) + 'uburoom-tray.before-update.exe', False) then
       Result := 'Setup could not save the previous launcher for rollback.';
