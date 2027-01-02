@@ -189,8 +189,7 @@ async function startFixtureServer({ localLibrary = false, operator = false, sett
 }
 
 /**
- * Open a page and navigate it with location.href, which follows server redirects
- * (/watch now redirects to /). Waits for a loaded document on the fixture origin.
+ * Follow server redirects and wait for the new document on the fixture origin.
  */
 async function openPage(browser, url) {
   const page = await browser.page('about:blank');
@@ -199,7 +198,7 @@ async function openPage(browser, url) {
 }
 async function navigatePage(browser, page, url) {
   const origin = new URL(url).origin;
-  await browser.evaluate(page, 'location.href=' + JSON.stringify(url) + ';true');
+  await browser.navigate(page, url);
   await browser.until(
     page,
     'location.origin===' + JSON.stringify(origin) + ' && document.readyState==="complete"',

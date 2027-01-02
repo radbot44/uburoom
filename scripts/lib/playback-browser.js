@@ -186,16 +186,31 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       }
       throw new Error(label + ' timed out');
     };
+    // Same-origin reloads can leave the previous document ready until the
+    // navigation commits. Wait for the requested load, including redirects.
+    const navigate = async (page, url) => {
+      if (firefox) {
+        await command('browsingContext.navigate', { context: page, url, wait: 'complete' });
+        return;
+      }
+      const { loaderId, errorText } = await command('Page.navigate', { url }, page);
+      if (errorText) throw new Error('Page navigation failed: ' + errorText);
+      const deadline = Date.now() + 30000;
+      while (loaderId && (await command('Page.getFrameTree', {}, page)).frameTree.frame.loaderId !== loaderId) {
+        if (Date.now() >= deadline) throw new Error('Page navigation did not commit');
+        await pause(50);
+      }
+    };
     const page = async url => {
       if (firefox) {
         const { context } = await command('browsingContext.create', { type: 'tab' });
-        await command('browsingContext.navigate', { context, url, wait: 'complete' });
+        await navigate(context, url);
         return context;
       }
       const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
       await command('Page.enable', {}, sessionId);
-      await command('Page.navigate', { url }, sessionId);
+      await navigate(sessionId, url);
       await until(
         sessionId,
         'location.href === ' + JSON.stringify(url) + ' && document.readyState === "complete"',
@@ -390,6 +405,7 @@ async function playbackBrowser(name, { binary, acceleration = 'software' } = {})
       acceleration,
       evaluate,
       until,
+      navigate,
       page,
       pictureInPicture,
       closePictureInPicture,
