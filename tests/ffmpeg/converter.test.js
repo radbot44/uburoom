@@ -183,29 +183,17 @@ test('converted chunks come from one read of the source and join on one sound ti
     ...['-map', '0', '-map', '1', '-c:v', 'libx264', '-g', '48', '-pix_fmt', 'yuv420p'],
     ...['-c:a', 'ac3', '-ac', '6', '-output_ts_offset', '0.042', film],
   ]);
+  // Use one software route. An unavailable hardware decoder starts a separate attempt
+  // whose audio fallback would also count here. tests/av1.test.js covers that retry.
   const encodes = { decoded: 0, read: 0 };
-  const attempts = [];
   const manager = () =>
     new AV1(
-      { ffmpegPath: ffmpeg, ffprobePath: ffprobe, transcoding: { encoder: 'software' } },
+      { ffmpegPath: ffmpeg, ffprobePath: ffprobe, transcoding: { encoder: 'software', hardwareDecode: false } },
       (binary, args, ...rest) => {
         // Sound that reads the source opens its URL; the encoder probe opens a generated input.
-        if (args.includes('libopus') && (args.includes('pipe:0') || args.some(arg => /^http:/.test(arg)))) {
+        if (args.includes('libopus') && (args.includes('pipe:0') || args.some(arg => /^http:/.test(arg))))
           encodes[args.includes('pipe:0') ? 'decoded' : 'read']++;
-          if (!args.includes('pipe:0'))
-            attempts.push('sound read at ' + (args.includes('-ss') ? args[args.indexOf('-ss') + 1] : 0));
-        }
         return run(binary, args, ...rest);
-      },
-      undefined,
-      async (binary, args, signal, options) => {
-        attempts.push('picture at ' + args[args.indexOf('-ss') + 1]);
-        try {
-          await segments(binary, args, signal, options);
-        } catch (error) {
-          attempts.push(error.message);
-          throw error;
-        }
       },
     );
   const source = { id: '1', partId: '1', principal: 'p', duration: SECONDS, start: 'file', provider: provider(film) };
@@ -227,11 +215,7 @@ test('converted chunks come from one read of the source and join on one sound ti
   };
 
   const fromStart = await convert(0, 4);
-  assert.deepEqual(
-    encodes,
-    { decoded: 4, read: 0 },
-    "every chunk's sound comes from the run's own read: " + attempts.join(', '),
-  );
+  assert.deepEqual(encodes, { decoded: 4, read: 0 }, "every chunk's sound comes from the run's own read");
   const tones = fromStart.map(tone);
   for (const { phase } of tones.slice(1))
     assert.ok(Math.abs(phase - tones[0].phase) < 0.001, `every chunk keeps the tone's phase (${phase} ms)`);
