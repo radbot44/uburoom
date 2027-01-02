@@ -76,6 +76,7 @@ jobs:
         with: {commit: '${{ needs.plan.outputs.commit }}'}
       - uses: ./.github/actions/pinned-ffmpeg
       - run: npm run check
+        timeout-minutes: 12
       - run: node scripts/check-docs.js
 
   browser:

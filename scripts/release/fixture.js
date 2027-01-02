@@ -108,7 +108,7 @@ async function state(config) {
 async function login(config) {
   const ca = read(config.tlsCert);
   const headers = { origin, 'content-type': 'application/json' };
-  function request(route, payload) {
+  function request(route, payload, timeout = 120000) {
     return new Promise((resolve, reject) => {
       const req = https.request(
         origin + route,
@@ -117,14 +117,14 @@ async function login(config) {
           family: 4,
           headers,
           method: payload ? 'POST' : 'GET',
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(timeout),
         },
         res => {
           const chunks = [];
           res.on('data', data => chunks.push(data));
           res.on('error', reject);
           res.on('end', () => {
-            if (res.statusCode !== 200) return reject(new Error(route + ' returned ' + res.statusCode));
+            if (res.statusCode !== 200) return reject(new Error('HTTP ' + res.statusCode));
             if (res.headers['set-cookie'])
               headers.cookie = res.headers['set-cookie'].map(c => c.split(';')[0]).join('; ');
             resolve(Buffer.concat(chunks));
@@ -133,13 +133,16 @@ async function login(config) {
       );
       req.on('error', reject);
       req.end(payload && JSON.stringify(payload));
+    }).catch(error => {
+      const detail = error.code === 'ABORT_ERR' ? 'timed out after ' + timeout + ' ms' : error.message;
+      throw Object.assign(new Error(route + ': ' + detail, { cause: error }), { code: error.code });
     });
   }
   // Inno Setup exits before bootstrap has restarted the tray.
   const deadline = Date.now() + 90000;
   for (;;) {
     try {
-      const health = JSON.parse(await request('/health'));
+      const health = JSON.parse(await request('/health', undefined, Math.max(1, deadline - Date.now())));
       assert.ok(
         health.ok && !health.setup && health.version === build.version,
         'Expected the selected build to be running',

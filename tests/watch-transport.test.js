@@ -227,7 +227,8 @@ test('a foreground clock refresh supersedes a pending sample and ignores the del
   assert.deepEqual(samples, [fresh.id]);
 });
 
-test('socket diagnostics distinguish an abnormal loss from an intentional reconnect', async () => {
+test('socket diagnostics distinguish an abnormal loss from an intentional reconnect', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const closes = [];
   const transport = new WatchTransport({
     url: 'wss://example.test/watch-socket',
@@ -235,6 +236,7 @@ test('socket diagnostics distinguish an abnormal loss from an intentional reconn
     identity: () => ({ token: 'tok', csrf: 'csr' }),
     onClose: details => closes.push(details),
   });
+  t.after(() => transport.close());
   await transport.connect();
   const firstId = transport.connectionId;
   assert.ok(firstId > 0);
@@ -254,7 +256,7 @@ test('socket diagnostics distinguish an abnormal loss from an intentional reconn
   transport.close();
   // The first disconnect scheduled a 500ms retry, which was superseded by
   // the manual connect. It must not reopen the transport after final close.
-  await new Promise(resolve => setTimeout(resolve, 650));
+  t.mock.timers.tick(650);
   assert.equal(transport.connectionAttempt, 2, 'an orphan retry must not resurrect a stopped transport');
   assert.equal(transport.stopped, true);
 });
@@ -324,7 +326,8 @@ test('Activity renewal diagnostics preserve the failing stage without exporting 
   assert.equal(PlaybackDiagnostics.requestKind('/api/watch/activity-renew'), 'identity');
 });
 
-test('clock sample resolves promptly, suppresses inflight duplicates, expires on timeout, and reacquires cleanly', async () => {
+test('clock sample resolves promptly, suppresses inflight duplicates, expires on timeout, and reacquires cleanly', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const clocks = [];
   let silences = 0;
   let sampleNum = 0;
@@ -338,6 +341,7 @@ test('clock sample resolves promptly, suppresses inflight duplicates, expires on
     clockTimeoutMs: 40,
     heartbeatTimeoutMs: 300,
   });
+  t.after(() => transport.close());
 
   await transport.connect();
   const socket = transport.socket;
@@ -372,7 +376,7 @@ test('clock sample resolves promptly, suppresses inflight duplicates, expires on
   const secondId = secondClocks[1].id;
 
   // Wait for the clock sample expiry (40ms)
-  await new Promise(resolve => setTimeout(resolve, 60));
+  t.mock.timers.tick(60);
   assert.equal(transport.pending.has(secondId), false, 'expired clock sample is removed from pending');
   assert.equal(socket.readyState, 1, 'socket remains open after clock sample expiry');
   assert.equal(silences, 1, 'a silent connection is reported before heartbeat expiry');
@@ -392,11 +396,10 @@ test('clock sample resolves promptly, suppresses inflight duplicates, expires on
   socket.receive({ type: 'clock', id: thirdId, serverNow: 1000, timing: {} });
   assert.equal(clocks.length, 2);
   assert.equal(clocks[1].ex.sample, 3);
-
-  transport.close();
 });
 
-test('socket liveness timeout resets on healthy traffic and closes socket when deadline expires', async () => {
+test('socket liveness timeout resets on healthy traffic and closes socket when deadline expires', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const closes = [];
   const transport = new WatchTransport({
     url: 'wss://example.test/watch-socket',
@@ -406,23 +409,23 @@ test('socket liveness timeout resets on healthy traffic and closes socket when d
     clockTimeoutMs: 20,
     heartbeatTimeoutMs: 60,
   });
+  t.after(() => transport.close());
   await transport.connect();
   const socket = transport.socket;
 
   // Send periodic state messages from server every 25ms for 75ms total (longer than 60ms heartbeat)
   for (let i = 0; i < 3; i++) {
-    await new Promise(resolve => setTimeout(resolve, 25));
+    t.mock.timers.tick(25);
     socket.receive({ type: 'lobby', version: i, identity: {}, rooms: [] });
   }
   assert.equal(socket.readyState, 1, 'socket remains open because messages arrived');
 
-  // Wait for heartbeat deadline without messages (60ms)
-  await new Promise(resolve => setTimeout(resolve, 90));
+  t.mock.timers.tick(59);
+  assert.equal(socket.readyState, 1, 'socket remains open until the new deadline');
+  t.mock.timers.tick(1);
   assert.equal(socket.readyState, 3, 'socket closed on heartbeat timeout');
   assert.equal(socket.closeCode, 4000);
   assert.equal(socket.closeReason, 'Server heartbeat timed out');
-
-  transport.close();
 });
 
 test('real WebSocket server integration verifies the handshake, clock exchanges, requests and a protocol mismatch', async () => {
