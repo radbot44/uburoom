@@ -1,10 +1,10 @@
 # Optional Cephalopod synchronization integration
 
-This is a proposed adapter for a multi-tenant host using the [sync core](sync-core.md). Self-hosted uburoom trusts its server to check access and handles plaintext media metadata. It offers no end-to-end encryption. This proposal grants no implementation approval.
+**Archived proposal.** This optional adapter describes a multi-tenant host using the [sync core](../sync-core.md). It has no implementation approval and falls outside the self-hosted release requirements. Self-hosted uburoom trusts its server to check access and handles plaintext media metadata. It offers no end-to-end encryption.
 
 ## 1. Coordination envelope vs. content payload (E2EE boundary)
 
-[`splitRoomSnapshot`](../shared/sync/envelope.mjs) separates an already authorized snapshot into two parts.
+[`splitRoomSnapshot`](../../shared/sync/envelope.mjs) separates an already authorized snapshot into two parts.
 
 - `coordination` carries fields listed in `COORDINATION_KEYS`, including identities, permissions, viewers, clock and readiness. Its `timeline` includes pause state, position, duration and optional seekability, volume and mute state.
 - `content` carries remaining fields, such as titles, tracks, URLs and queue metadata. `composeRoomSnapshot` recombines the parts.
@@ -51,7 +51,7 @@ For a user from tenant B visiting a room owned by tenant A, verify a grant for t
 
 ## 3. Persistence contract and remaining Cephalopod host responsibilities
 
-The [coordinator](../shared/sync/room-authority.mjs) serializes events per room. For a change requesting persistence, it waits for `onPersist` before commit. Rejection leaves the previous state in place and emits no effects. After commit it runs effects and schedules the next timer. `add` and `delete` only manage the live registry. Pending events for a removed room are refused.
+The [coordinator](../../shared/sync/room-authority.mjs) serializes events per room. For a change requesting persistence, it waits for `onPersist` before commit. Rejection leaves the previous state in place and emits no effects. After commit it runs effects and schedules the next timer. `add` and `delete` only manage the live registry. Pending events for a removed room are refused.
 
 The host owns the following operations.
 
@@ -59,4 +59,4 @@ The host owns the following operations.
 2. Between transitions, derive position with `timelinePosition(room, now)`. For closer crash recovery set `checkpointMs` and handle the `checkpoint` effect separately from `onPersist`.
 3. For permanent deletion, persist a tombstone and purge associated content before acknowledging deletion. Skip tombstones on restart.
 4. Restore checkpoints paused at their saved positions with no viewers, a fresh room epoch and a new process clock epoch. If a write's outcome is unknown, reject it, reconcile against durable storage and replace the in-memory room before resuming.
-5. Authenticate connections, enforce quotas and rate limits, verify invitations and validate the command envelope before dispatch. See [the core contract](sync-core.md) for timing and command checks.
+5. Authenticate connections, enforce quotas and rate limits, verify invitations and validate the command envelope before dispatch. See [the core contract](../sync-core.md) for timing and command checks.

@@ -15,7 +15,7 @@ Use established components, styles and interactions. Follow [AGENTS.md](../AGENT
 - **Windows icon:** The installer, Start Menu shortcuts, and tray use the off-white and pink uburoom mark on a circular dark-theme background (`#101217`) with transparent corners. The [Windows icon source](../assets/branding/uburoom-icon-windows.svg) defines the artwork. The SVG and ICO favicons use the same circular artwork. The installed web app uses the same artwork (`web/assets/app-icon-192.png` and `-512.png`), plus a full-bleed maskable variant with the mark inside the safe zone ([maskable source](../assets/branding/uburoom-icon-maskable.svg), `web/assets/app-icon-maskable-512.png`).
 - **Tokens only:** Stylesheets use tokens, never literal font sizes, radii, layers, colours or pixel spacing. A new value is added to the token file first. Spacing, radius and alpha tokens are named by value; consolidating near-duplicates is a separate owner decision.
 - **Type scale:** Text uses the scale steps only; a size between two steps takes the larger. Exceptions: viewer-chosen subtitle size, the player quality badge and the handoff code.
-- **Layout and state in CSS:** Components style by class, keep IDs as scripting hooks, and read state from data attributes the store sets. The phone layout is one breakpoint, defined in `web/watch/breakpoints.js` and exposed as `body[data-layout]`. Positioned menus and popovers receive coordinates as custom properties; script never writes other geometry.
+- **Layout and state in CSS.** Style by class, reserve IDs for scripts and read state from store-managed attributes. The [phone and single-column breakpoints](../web/watch/breakpoints.js) are distinct. Read `body[data-layout]` for phone layout and `body[data-tabs]` for tabbed navigation. Pass positioned menu and popover coordinates as custom properties. Keep other geometry in CSS.
 - **Cascade:** Stylesheets sit in the layers vendor, tokens, base, components, layout, exceptions. Overrides go in the exceptions layer, never through `!important`.
 
 ## 2. Controls
@@ -53,7 +53,7 @@ Shared modal dialogs have a semantic header containing a heading, and follow one
   - Room and Player settings use a lightly tinted, outlined panel for related controls. Separate rows with fine dividers and keep each hint beside its setting. Lists and permission matrices keep their own structure.
   - The account dialog keeps Sign out in a divided footer below the scrolling body.
   - Room settings uses section tabs that wrap onto a second row at phone width so every tab stays visible.
-- **Share** is a small workspace for the invite and Discord room post. The read-only link omits the scheme but copies the full address. Offer Copy, native Share where supported and a one-line access hint. The Discord preview shows the channel, card and status, or the active night’s Discord event. Offer Publish now before publication, then View Discord post and Remove post.
+- **Share** is a small workspace. See [room links and sharing](ui-rooms.md#room-links-and-sharing) for invite and Discord actions.
 
 ### Watch nights
 
@@ -63,7 +63,7 @@ Use the [watch night planner](ui-rooms.md#watch-nights) beside Media for schedul
 
 - **Section headings:** each panel heading leads with a plain `--muted` icon (`--night-text` for Watch nights, the planner and a night's lineup) with no badge background or extra padding (Room `armchair-2`, Watch nights `calendar-event`, Queue `queue-cards`, Media `clapperboard`). On phones the section tab carries the icon and name, and the panel repeats neither ([Header and phone layout](ui-rooms.md#header-and-phone-layout)). Sections are not collapsible and carry no chevron. The 20px room name takes up to two balanced lines, with the full name available on hover, and opens the [rooms menu](ui-rooms.md#rooms-menu). Keep the viewer count beside it and Share and Settings at the right.
 - **Room panel:** header actions, the viewer list and the room buttons, inside a room only; in the lobby and the lounge Watch nights takes its place ([Lobby](ui-rooms.md#lobby)); no permission controls (those are in Room settings → Permissions only). An action the person cannot use is shown disabled with its reason as tooltip; actions the server does not offer at all stay hidden.
-- **Queue header:** keep Upload and the labelled Auto-play switch together at the right. On desktop, show "N up next" beside Queue or tuck it under the heading when the actions leave too little space. On phones the tab supplies the heading.
+- Follow the [queue header and actions](ui-rooms.md#queue-layout-and-actions) rules when space is tight.
 - **Room URLs:** the default room is the server’s own address (`/`), the lobby is `/lobby` and any other room is `/<slug>`. Slugs follow the room’s name (“Movie club” is `/movie-club`), with numeric suffixes for collisions. Names that uburoom’s own pages use or may need are reserved in [shared/addresses.mjs](../shared/addresses.mjs): a room called “Setup” is `/setup-room`. Reserve a new page’s name there. Without a default room the lobby is `/`, and `/lobby` leads to it. The default room’s own slug and older `/room/<slug>` links redirect. `/watch` redirects to the root or to the active room. An authorized room link renders straight into the room with no lobby flash; signed-out visits show sign-in and keep the destination; closed event rooms show Waiting for host. A room someone can’t see is answered like one that doesn’t exist.
 
 ## 5. States and playback
@@ -75,7 +75,7 @@ Use the [watch night planner](ui-rooms.md#watch-nights) beside Media for schedul
 - Available but ineffectual: normal background, dimmed icon, no hover or action.
 - Loading: keep the geometry, dim the control, show the shared spinner, and prevent duplicate actions.
 - Asynchronous previews track request generation and input snapshots: superseded responses are discarded without clearing drafts, duplicate requests are prevented, and confirmation checks the accepted snapshot.
-- **Keep things where they are (owner rule, 2026-12-30).** A click on a control must not move the other controls, resize the window it is in or re-centre it. Give a dialog one size for as long as it is open. Hold space for text, lists and buttons that come and go; put extra options in the same frame as another pane; let long lists scroll inside their own area; and disable a control that doesn't apply yet instead of adding it later. Content the person asked to unfold, such as a row in a list, may push what is below it, never what is above. Check it by comparing every control's position before and after each click, at desktop and phone sizes.
+- **Layout stability** (owner rule, 2026-12-30). Keep dialogs fixed in size and position. Reserve space for changing text, lists and actions. Disable inapplicable controls, scroll long lists internally and swap panes within the same frame. Explicitly expanding a row may move content below it only. On desktop and phone, compare control rectangles after each click and as feedback appears and clears. The previous center must still hit the same action. Check focus, selection, scroll and drafts during updates.
 - A player or queue control disabled by the viewer’s permissions says why, in its tooltip and when tapped on a touch screen: “Only hosts can skip in this room.” when hosts may, otherwise “This room doesn’t let you skip.” Use `deniedReason`, `explainDisabled` and `bindDisabledReasons` in `web/watch/room-role.js`.
 - Keep selected, focused, disabled and read-only distinct. Pending work must not disable unrelated controls. Preserve focus and scroll across updates and keep revealed content below sticky headers.
 - Switch rows keep the label left and the switch right; text wraps without moving the switch, and the real state shows even when disabled.
@@ -110,6 +110,15 @@ See [subtitle loading](ui-player.md#captions), [buffering and outages](ui-player
 
 ## 7. Review and maintenance
 
-Inspect affected controls in both themes, narrow layouts, 200% zoom and keyboard use. Automated checks and screenshots do not replace owner acceptance.
+Record shared rules and necessary exceptions here. Keep screen decisions in [approved screen behavior](ui-behavior.md), values in stylesheets and implementation history out of both.
 
-Add a rule here only when it guides future design or records a necessary exception. Do not restate values or selectors that a stylesheet already holds, and do not append feature labels, roster layouts, scoring formulas, preference inventories, timings or refactoring history owned by an established system.
+## Accessibility walkthrough
+
+Use Chrome and Firefox on affected screens. Include sign-in, room entry, the lobby, playback, Queue, Media and the ending screen as relevant.
+
+1. **Keyboard.** Tab from a fresh load. Check that the skip link is visible and Enter focuses the stage. Follow focus through menus, sliders, tabs and dialogs. Test Escape and return focus. Verify focus stays visible during refreshes and below sticky headers.
+2. **Screen reader.** Navigate by heading and landmark. Check the page title, heading order, navigation labels, control names, switch states, errors and live feedback. Check guest entry, Activity handoff, Server settings and populated filters when available.
+3. **Reflow and touch.** Check both themes, narrow and short windows, 200% zoom and phone rotation. Look for clipped controls, page overflow and obscured prompts. Check actual hit areas against [target sizes and exceptions](#2-controls).
+4. **Forced colours and reduced motion.** Check control boundaries, wordmark contrast, selection separate from focus, and that feedback remains understandable without animation.
+
+Record [verification scope and gaps](testing.md#outstanding-m1-verification-register). Separate fixture checks from physical devices, assistive technology and human acceptance. The [November 2026 report](accessibility-walkthrough.md) covers an earlier build.

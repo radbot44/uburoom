@@ -4,20 +4,20 @@
 
 ## First-run setup
 
-The owner accepted the implemented wizard on 2026-11-21. See [first-run setup](first-run-setup.md#implementation-notes-2026-11-21). Each card shows the wordmark, the current step and Back and Next controls where applicable.
+The owner accepted the [wizard](first-run-setup.md#wizard-steps) on 2026-11-21. Show the wordmark, step and applicable Back and Next actions on each card.
 
-1. **Set up uburoom** accepts the Setup code from the terminal in a single large field. Opening the terminal link removes the code from the address bar before automatically submitting it. Show an error for a wrong code. The tenth wrong attempt prints a fresh link and code. Offer **Continue** and [Restore from a backup](upgrading.md#restore-on-another-computer).
-2. **Your account** offers Sign in with Plex (pop-up with Open Plex again and Cancel on the waiting card) or Create a local account (Username, Password, “At least 10 characters.”). Done shows the name, “Signed in with Plex” or “Local account”, and Change.
-3. **Media sources** lists sources in Media order with a drag handle when there are several, the icon, name, sharing summary, Edit and Remove. An empty list reads “Add at least one to continue.” Use the [source flows](#media-sources) in place of the list. Reuse the step 2 Plex sign-in when available. Libraries and folders can be reordered. Disable each built-in option after adding it. Remove needs no confirmation before setup is saved.
-4. **Who can get in?** Show one checkbox and hint per rule. Discord shows the redirect, application credentials, bot invitation, and joined servers. Each server starts checked and can be excluded by unchecking it. For counts above 500, show how many members may gain access. Preserve draft exclusions across list refreshes. The rule the operator's own account uses is on and disabled with "Your account gets in this way."
-5. **Where will people watch?** The choices are My home network, The internet and This computer only. Narrow screens stack the network choices and put the four internet routes in a two-column grid. Changing the layout preserves the selected route and the address draft.
-6. **Check and finish** shows a check mark or cross and details for each required check. Offer **Check again** on failure and **Finish setup** (Finishing… while writing and starting uburoom). Report the result of a short encode with the configured local codec. Owners can finish with software encoding or an unverified encoder. With Discord enabled, show the final OAuth2 redirect and tell the operator to replace any earlier address in the Developer Portal.
+1. **Set up uburoom.** Use one large code field, Continue and [Restore from a backup](upgrading.md#restore-on-another-computer). The terminal link clears the code from the address bar before submitting it. Report wrong codes. The tenth failure prints a fresh link and code.
+2. **Your account.** Offer Plex sign-in (pop-up with Open Plex again and Cancel while waiting) or local creation (Username, Password, “At least 10 characters.”). On success show name, “Signed in with Plex” or “Local account”, and Change.
+3. **Media sources.** List in Media order with icon, name, sharing summary, Edit and Remove. Allow drag reordering across multiple sources, libraries and folders. When empty show “Add at least one to continue.” Open [source flows](#media-sources) in place. Reuse Plex sign-in. Disable added built-ins. Allow removal without confirmation before setup is saved.
+4. **Who can get in?** Pair checkboxes with hints. Lock the operator’s rule on with “Your account gets in this way.” Discord shows redirect, credentials, bot invitation and joined servers. Start all checked, preserve exclusions across refresh and show potential access counts above 500 members.
+5. **Where will people watch?** Offer My home network, The internet and This computer only. On narrow screens stack choices with a two-column grid for internet routes. Preserve route and address draft through layout changes.
+6. **Check and finish.** Show details and a check or cross per check. Offer Check again after failure. Report a short local encode and allow software or unverified encoder choices. Prompt Discord operators to replace the earlier OAuth2 redirect with the final one. Finish setup reads “Finishing…” through writing and startup.
 
 ### Sharing summary and first invitation
 
-The December 2, 2026 follow-up pairs libraries and entry rules in **Who can watch what**. Show it expanded on the **Check and finish** card and as a disclosure in **Access & Discord**. **Edit libraries** preserves the draft. Show saved changes awaiting restart. As names arrive, preserve focus, scroll and the draft. Keep membership and playback diagnostics separate.
+**Who can watch what** (2026-12-02) pairs entry rules with libraries. Expand on Check and finish and offer a disclosure in Access & Discord. Preserve drafts through Edit libraries, focus and scroll as names load. Flag pending restarts. Distinguish membership from playback evidence.
 
-**Ready** tells the operator to finish signing in and either open the default room or create a room, depending on the saved configuration. A computer-only setup explains that invitations to other devices require a reachable server address and a restart. Use **Share room** for the invite and optional QR. Computer-only addresses show local guidance without a QR. The default room offers **Copy link** when guests are off.
+**Ready** prompts the operator to finish signing in and open the default room or create one. Computer-only addresses explain how to reach other devices after restart and omit QR. Share room offers invite and optional QR. With guests off the default room offers Copy link.
 
 ## Server settings
 
@@ -34,12 +34,10 @@ Narrow conversion controls stack their options. The server and room permission t
 
 ### Network
 
-- **Where people watch** offers My home network, The internet and This computer only, the same choices as setup. The internet adds the route (Tailscale, Cloudflare Tunnel, Caddy / proxy or Direct HTTPS) and the public address. The choices share one area, so switching moves nothing. In a container the port is read-only.
-- The Tailscale route shows what Tailscale on the server needs next, in setup's words (`web/tailscale-status.js`), and can turn Funnel on. It fills in the detected address unless one was typed. Its buttons sit above the changing text, and the area has room for the longest status.
-- The panel saves one choice that uburoom expands into the `server.*` address settings. It keeps hand-written details the panel does not show while the place and route stay the same. It makes a certificate for a direct address when needed and never replaces one it did not make. A port in use is refused before saving.
-- **A change is on trial after the restart.** Unless a server operator signs in at the new address within 15 minutes, uburoom restores the previous address and restarts. It also goes back at once if it cannot listen there. See [network settings](../server/network-settings.js).
-- While restarting, show the new address as a link and move the page there once it answers. Say so first when browsers will warn about its certificate.
-- Restarting asks for confirmation only when it would interrupt someone other than the operator.
+- **Where people watch** mirrors [setup](#first-run-setup). The internet adds Tailscale, Cloudflare Tunnel, Caddy / proxy or Direct HTTPS and the public address. Reserve one area for all choices. Lock container ports.
+- Follow [Tailscale status](../web/tailscale-status.js) for setup guidance and Funnel activation. Fill the detected address unless edited. Place buttons above text and reserve the longest status height.
+- [Network settings](../server/network-settings.js) expands one choice into `server.*`. Preserve hand-written details while place and route remain unchanged. Generate needed direct certificates without overwriting user certificates. Reject busy ports before saving.
+- Confirm restarts only when others would be interrupted. Link the new address, explain any certificate warning and navigate when reachable. Restore the prior address and restart on listen failure or after 15 minutes without operator sign-in there.
 
 ### System & backup
 
@@ -120,20 +118,20 @@ This layout was chosen on 2026-11-21 under the owner’s delegated discretion. S
 
 ### Forms and feedback
 
-- **Title.** For ordinary sign-in, show “Enter uburoom” when the server password is the only option and “Sign in to join” otherwise. The status line describes the available choices.
-- **Inline forms.** Open the local account, server password or Jellyfin password form under its button and focus the first field. Only one opens at a time. Choosing another way or pressing Escape closes it. Escape returns focus to the button. If the server password or local accounts is the only way in, open its form automatically. Provider buttons always wait for the viewer.
-- **Every action shows a result in view:** any form, error or status line that appears (an opened form, a wrong-password error, a Quick Connect status or error) is scrolled into view within the entry panel, so pressing Sign in or Continue always shows something. Rows in the list are one grid gap apart whichever forms are open.
-- **Service policies:** Privacy Policy sits beside the entry status and wraps below it when space is tight. Account offers Terms of Service and Privacy Policy as quiet text links, including while account details load. In the Discord Activity, opening a policy uses Discord’s browser prompt and the server’s public HTTPS address.
+- **Title.** “Enter uburoom” for password-only servers, “Sign in to join” otherwise. Describe choices on the status line.
+- **Forms.** Open one local, server-password or Jellyfin password form below its button. Focus the first field. Switching methods closes it. Escape closes and returns focus. Automatically open a sole local or server-password form. Always wait for provider selection.
+- **Feedback.** Scroll new forms, status and errors into view within the panel, including Quick Connect results. Keep one grid gap between rows.
+- **Policies.** Put Privacy Policy beside entry status or below when narrow. Keep quiet Terms of Service and Privacy Policy links in Account while loading. Activity uses Discord’s browser prompt and the server’s public HTTPS address.
 - A failed Activity or LAN sign-in clears progress and offers a return to uburoom, where the server’s enabled sign-in methods are available.
 
 ### Jellyfin and server password
 
-- **Jellyfin:** the button carries the Jellyfin logo and reads "Sign in with Jellyfin", adding the source name only when more than one Jellyfin source is a member rule ("Sign in with Jellyfin (Den)"). Choosing it shows "Contacting Jellyfin…", then either the Quick Connect panel (the line "Open Jellyfin → Quick Connect and enter this code", the code large and centred in the browser hand-off code style, "Expires in N minutes", and Cancel, which ends the attempt on the server and closes the panel) or, when the server has Quick Connect off, the username and password form. Errors replace the panel's content with one status line. Choosing the button again retries.
-- **Server password, then a name:** the password form (Continue) gives way, in the same place, to the invite guest's name form, reused: the name field with its `arrows-shuffle` reroll, pre-filled with this browser's earlier guest name or a random ubunym, the italic-guest hint, and Join. The server checks the password when the name is sent. A wrong password returns to the password form with the error, and a refused name stays to be fixed.
+- **Jellyfin.** Use the logo and “Sign in with Jellyfin”. Append the source name in parentheses only for multiple eligible sources. Show “Contacting Jellyfin…”, then Quick Connect if enabled or username and password otherwise. Quick Connect shows “Open Jellyfin → Quick Connect and enter this code”, a large centered handoff code, “Expires in N minutes” and Cancel to end the attempt server-side and close. Replace failures with one status line. Select again to retry.
+- **Server password.** Continue replaces the form in place with the invite guest’s name form. Reuse this browser’s guest name or generate a random ubunym. Include `arrows-shuffle`, the italic guest hint and Join. Check password on name submission. On a wrong password, return to the password form with an error. Leave refused names editable.
 
 ### Where viewers land
 
-- **Landing.** A direct room link takes priority. `/lobby` always opens the [lobby](ui-rooms.md#lobby). Otherwise open the [default room](rooms-and-queues.md#default-room), or the lobby when it’s off. Someone alone there with nothing on sees where people are (“2 people in Movie club”) and **Join them**. Treat an unknown address as a fresh arrival. The server chooses the first screen so nothing swaps after the page appears. If the default room fails to open, explain on the stage and offer **Try again**.
-- **Leaving:** Leave always goes to the lobby. Out of the default room, the lobby leads with that room and **Join**. The address becomes `/lobby`, so a reload stays there. A lost connection or an update keeps the room’s address, so a reload goes back in. Leave is disabled for the moment the page is still entering the room, so a press is never lost.
-- **Room guests** get the same lobby holding only their own room and its nights, so leaving it or its lounge is never a dead end. With neither, it reads "This room isn’t open right now". A removed guest gets no lobby, because their sign-in ended with the room.
+- **Landing.** Resolve on the server before paint. Honor direct room links and [lobby](ui-rooms.md#lobby) requests first. Otherwise open the [default room](rooms-and-queues.md#default-room) or lobby if disabled. Unknown addresses count as fresh arrivals. Show **Join them** and where others are to someone alone in an idle default room. Explain opening failures on stage with Try again.
+- **Leaving.** Disable Leave during entry. Leave opens the lobby and preserves it on reload, featuring the default room and Join when coming from there. Connection loss or updates keep the room address.
+- **Room guests.** Limit their lobby to the invited room and its nights. When empty say “This room isn’t open right now”. Removal ends guest sign-in and lobby access.
 - **Creation permissions.** Hide Separate room, Saved queues and suggestions to create a room when a viewer cannot create one.

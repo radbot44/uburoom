@@ -16,6 +16,7 @@ const {
   ensureCachedBinary,
   verifyVendorAssets,
 } = require('../scripts/package-standalone');
+const { checkPortable } = require('../scripts/check-docs');
 const { readBuildIdentity } = require('../server/build-identity');
 const { createCertificate } = require('../server/local-tls');
 const { createApp } = require('../server/app');
@@ -157,6 +158,38 @@ test('manifest rejects floating latest URLs and malformed digests, and verifyFil
 
 test('verifyVendorAssets confirms UbuPlayer libav SHA-256 digests, subtitles WASM, Discord SDK, and hls.js', () => {
   verifyVendorAssets(REPO_ROOT);
+});
+
+test('offline links resolve within the original bundle and the slot selected after an update', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'uburoom-guides-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const slot = name => path.join(root, 'versions', name, 'app');
+  const pointer = path.join(root, 'current.txt');
+  for (const dir of [root, slot('first'), slot('next')]) {
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'README.md'), '[Start](docs/README.md#first-run)');
+    fs.writeFileSync(path.join(dir, 'docs', 'README.md'), '## First run\n[![Setup](setup.webp)](remote-access.md)');
+    for (const file of [
+      'LICENSE',
+      'config.example.yaml',
+      'docs/setup.webp',
+      'docs/remote-access.md',
+      'docs/privacy-policy.md',
+      'docs/terms-of-service.md',
+      'docs/third-party.md',
+    ]) {
+      fs.writeFileSync(path.join(dir, file), '');
+    }
+  }
+  fs.writeFileSync(pointer, 'first\n');
+  fs.unlinkSync(path.join(slot('next'), 'docs', 'setup.webp'));
+  checkPortable(root);
+  fs.writeFileSync(pointer, 'next\n');
+  assert.throws(() => checkPortable(root), /setup\.webp/);
+  fs.writeFileSync(path.join(slot('next'), 'docs', 'setup.webp'), '');
+  checkPortable(root);
+  fs.writeFileSync(path.join(root, 'docs', 'README.md'), '## Renamed');
+  assert.throws(() => checkPortable(root), /#first-run/);
 });
 
 test('createApp() unsupervised hides Restart now (canRestart === false) and guards /api/operator/restart', async t => {

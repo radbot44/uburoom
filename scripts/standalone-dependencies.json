@@ -1,26 +1,26 @@
 {
   "win32-x64": {
     "node": {
-      "version": "v22.23.5",
+      "version": "v22.24.0",
       "platform": "win-x64",
       "upstream": "nodejs/node",
-      "archiveFile": "node-v22.23.5-win-x64.zip",
-      "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
-      "sha256": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
-      "sourceFile": "node-v22.23.5.tar.xz",
-      "sourceUrl": "https://nodejs.org/dist/v22.23.5/node-v22.23.5.tar.xz",
-      "shasumsUrl": "https://nodejs.org/dist/v22.23.5/SHASUMS256.txt",
+      "archiveFile": "node-v22.24.0-win-x64.zip",
+      "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip",
+      "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+      "sourceFile": "node-v22.24.0.tar.xz",
+      "sourceUrl": "https://nodejs.org/dist/v22.24.0/node-v22.24.0.tar.xz",
+      "shasumsUrl": "https://nodejs.org/dist/v22.24.0/SHASUMS256.txt",
       "license": "MIT"
     },
     "ffmpeg": {
-      "version": "n9.1-12-g79619c55e3",
+      "version": "n9.1-71-g6642cd76fc",
       "upstream": "FFmpeg-Builds/FFmpeg-Builds",
-      "releaseTag": "autobuild-2026-12-06-12-40",
+      "releaseTag": "autobuild-2027-01-01-12-40",
       "variant": "win64-gpl-9.1",
-      "gitCommit": "79619c55e3",
-      "archiveFile": "ffmpeg-n9.1-12-g79619c55e3-win64-gpl-9.1.zip",
-      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-06-12-40/ffmpeg-n9.1-12-g79619c55e3-win64-gpl-9.1.zip",
-      "sha256": "35473277863e36e2b9f4097d17fa8b461dd2a409261cf73718c5e002fdccc7b9",
+      "gitCommit": "6642cd76fc",
+      "archiveFile": "ffmpeg-n9.1-71-g6642cd76fc-win64-gpl-9.1.zip",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2027-01-01-12-40/ffmpeg-n9.1-71-g6642cd76fc-win64-gpl-9.1.zip",
+      "sha256": "bd92a2ce234acab5a4aad3fa49aac435b793b2885a710f5fadbf910b2a8088fb",
       "license": "GPL-3.0-or-later"
     }
   }

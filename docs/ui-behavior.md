@@ -36,6 +36,4 @@ Choose the screen you’re changing to find its approved interactions and except
 
 ## Layout stability
 
-Keep the position and size of existing controls stable when asynchronous feedback or a changing explanation appears and clears. In browser checks, verify the previous center still hits the same action. Check focus, selection, draft and scroll as well as the control's rectangle.
-
-For a walkthrough across screens, see [accessibility checks](accessibility-walkthrough.md).
+See [control states and layout stability](design-guide.md#control-states) and the [accessibility walkthrough](design-guide.md#accessibility-walkthrough).

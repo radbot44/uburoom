@@ -50,9 +50,19 @@ If your version has no Backup tab or the server cannot start, stop uburoom and c
 | --- | --- |
 | Windows installer or portable ZIP | The installation's `config/` folder and `%LOCALAPPDATA%\uburoom\credentials.key` for the Windows user who runs uburoom. |
 | Docker Compose | Both persistent mounts for `/config` and `/var/lib/uburoom` (the project's `uburoom_config` and `uburoom_secrets` Docker volumes, or host folders `config/` and `secrets/` when using bind mounts). |
-| From source or with custom paths | The active `config.yaml`, data directory, TLS certificate and private key, and the file selected by `storage.credential_key_file`. See the [default key locations](self-hosting.md#backups-and-upgrades). |
+| From source or with custom paths | The active `config.yaml`, data directory, TLS certificate and private key, and the file selected by `storage.credential_key_file`. See the defaults below. |
 
-Follow custom paths even on Windows or Docker. Copy the entire stopped database set, including its matching `-wal` file if present. Keep filesystem permissions private. An ordinary copy of a running database can miss committed changes. The built-in backup takes a consistent SQLite snapshot.
+Follow custom paths even on Windows or Docker. Copy the entire stopped database set, including its matching `-wal` file if present. Keep filesystem permissions private. Copying a running database can miss committed changes. Use the [built-in backup](#retaining-state) for a consistent snapshot while running.
+
+#### Default key locations
+
+`storage.data_directory` defaults to `data` beside the selected YAML. Keep the **original credential key** outside the project. If `storage.credential_key_file` is blank, use the path for the account running uburoom.
+
+| OS | Credential key path |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%/uburoom/credentials.key` |
+| Linux | `$XDG_DATA_HOME/uburoom/credentials.key` (normally `~/.local/share/uburoom/credentials.key`) |
+| macOS | `~/Library/Application Support/uburoom/credentials.key` |
 
 ## Install the update
 
@@ -78,17 +88,20 @@ Sign in, reopen a saved room, and play something before putting the server back 
 
 ## Restore on another computer
 
-Before moving a Windows portable installation, use **Back up this server** on the old computer. The portable folder holds the configuration and database. Windows keeps the original key under the server operator's Windows profile by default, at `%LOCALAPPDATA%\uburoom\credentials.key`. The backup ZIP carries the key along with the database.
+Use **Back up this server** on the old computer. The ZIP includes the original key. The Windows portable folder alone usually leaves it behind in the [operator’s profile](#default-key-locations).
 
-On a clean installation of a compatible version, open the first-run setup link, enter the setup code, and choose **Restore from a backup**. Select the backup ZIP and choose **Restore and start**. Restore verifies the archive hashes, database integrity, schema version, and encryption key before writing. It requires unused destination paths for the config, database, key and included certificates.
+1. Start a clean installation with a [matching database schema](#choose-the-upgrade-path). The config, database, key and included certificate paths must all be unused. For Docker, keep both writable mounts (`/config` and `/var/lib/uburoom`).
+2. The printed setup link submits the code automatically. If you see **Your account**, select **Back → Restore from a backup**. If you opened `/setup` yourself, enter the code and choose **Restore from a backup** instead of **Continue**.
+3. Select the backup ZIP and choose **Restore and start**. uburoom checks archive hashes, database integrity, schema and the encryption key before writing.
+4. Copy media, saved uploads and external certificates to their configured locations. Check paths and the public address before inviting anyone. Sign in with your existing account, open a saved room and play a video before retiring the old server.
 
-Copy media, uploaded library files and external certificates to the locations in the restored settings. For Docker, keep the two writable mounts for `/config` and `/var/lib/uburoom`. Check the configured paths and public address before handing out new invites. If you backed up by hand, restore the matched files to their configured locations with the server stopped. Sign in to your existing account, open a saved room and play something before retiring the original server.
+For a manual backup, restore the matched files to their configured locations with uburoom stopped, then start it and perform the same checks.
 
 ## Rollback
 
 For an interrupted managed Windows update, open the tray through its usual shortcut to run recovery. If you started a first portable upgrade from an extracted ZIP, run `runtime\node\node.exe app\scripts\update-windows.js recover --installation "C:\path\to\old"` from that ZIP's version directory. For Compose, run `node uburoom-update.js compose recover` from the same project, with the same `--file` if used. For code you updated yourself and migrated with `migrate`, if the new version has not started yet, run `node scripts/update-host.js migrate-recover` (with the same `--config`), then return the code to the previous version before starting it. For Git, stop uburoom through your process manager, run `node scripts/update-host.js git-recover` in the checkout, and start through your process manager. If you used the downloaded script for the Git update, use it for recovery too.
 
-Stop the newer server and keep its files separately. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. For a ZIP, use first-run setup on a clean installation of the previous version and choose **Restore from a backup**. Check the destination paths first. The default Windows key is shared by installations under the same Windows user, and an absolute path in the archived settings still points to that location. Preserve the existing files if setup reports an occupied destination. For a manual backup, restore the matched files to their configured paths while the server is stopped.
+Stop the newer server and keep its files separately. If the previous version cannot use the current database, restore the previous version **and its matching pre-upgrade backup** together. For a ZIP, [restore on a clean installation](#restore-on-another-computer) of the previous version. Check the destination paths first. The default Windows key is shared by installations under the same Windows user, and an absolute path in the archived settings still points to that location. Preserve the existing files if setup reports an occupied destination. For a manual backup, restore the matched files to their configured paths while the server is stopped.
 
 After startup, sign in with an existing account and check the saved settings, room, queue and playback position. A matched restore returns accounts, rooms, permissions and sign-in state to the moment of backup. Review later access changes, including revoked accounts and sign-outs, before inviting viewers back.
 
@@ -112,7 +125,7 @@ Review migration notices and comments at the top of `config.yaml`.
 
 Config rewrites read Discord server IDs in `discord.guild_defaults` as text, preserving every digit even for unquoted keys. If an earlier update rounded a server ID, check it against your pre-update backup before correcting it.
 
-For historical recovery only, `v0.8.0` uses schema 15 and needs its matching backup and code. See the [source rehearsal](testing.md#v080-source-upgrade-and-rollback-rehearsal).
+For historical recovery only, `v0.8.0` uses schema 15 and needs its matching backup and code. See the [source rehearsal](archive/testing-log.md#v080-source-upgrade-and-rollback-rehearsal).
 
 Startup and archive restore check database compatibility. Never reset a database or generate another key to work around a startup error.
 

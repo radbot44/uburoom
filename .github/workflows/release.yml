@@ -34,7 +34,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22.23.5'
+          node-version: '22.24.0'
           cache: 'npm'
 
       - name: Install dependencies
@@ -59,6 +59,8 @@ jobs:
 
       - name: Run checks and unit tests
         run: npm run check
+      - name: Check guide links and images
+        run: node scripts/check-docs.js
       - name: Verify FFmpeg and media worker
         run: npm run test:ffmpeg
 
@@ -76,7 +78,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22.23.5'
+          node-version: '22.24.0'
           cache: 'npm'
 
       - name: Install dependencies
@@ -102,6 +104,8 @@ jobs:
             }
           }
 
+          node scripts/check-docs.js $verifyDir
+          if ($LASTEXITCODE -ne 0) { throw 'Portable documentation check failed' }
           $slot = (Get-Content -Raw (Join-Path $verifyDir 'current.txt')).Trim()
           $pkgVersion = (Get-Content -Raw 'package.json' | ConvertFrom-Json).version
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
@@ -187,7 +191,7 @@ jobs:
       # SignPath Foundation OSS signing hook (Stage 2 — optional, once approved):
       # Upload steps.artifacts.outputs.installer_path via actions/upload-artifact@v4 and submit
       # to signpath/github-action-submit-signing-request@v3 before creating the draft release.
-      # See docs/releases.md for the full configuration.
+      # See docs/releases.md for approval and verification requirements.
 
       - name: Create Draft GitHub Release
         env:

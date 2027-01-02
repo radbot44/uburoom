@@ -6,9 +6,9 @@ You can save a video for offline playback if the operator allows downloads for t
 
 1. In **Media**, open a movie or episode and select **Download**. Choose an original or a converted copy if both are available.
 2. Choose where to save it if prompted. Open **Downloads** in Media to pause or resume the transfer.
-3. Once the download finishes, select **Play** in Downloads to watch offline. In a room, the player uses a matching copy automatically. To switch back, choose **Player settings → Playback → Source → Use room stream**.
+3. Once the download finishes, select **Play** in Downloads to watch offline. In a room, the player uses a matching copy automatically. To switch back, choose **Player settings → Playback → Playback source → Use room stream**.
 
-Clearing site data deletes copies in browser storage. Signing out or losing access also clears browser-managed downloads. Files you saved to a folder stay on disk. See [download controls](ui-player.md#browser-downloads).
+Clearing site data deletes copies in browser storage. Signing out or losing access also clears browser-managed downloads. Files you saved to a folder stay on disk. [Return to the viewing guide](watching.md)
 
 ## Configuration
 
@@ -28,7 +28,11 @@ Configure `downloads:` in `config.yaml` or use [Server settings → Downloads](u
 
 Converted copies share `transcoding.max_jobs` with playback and wait for a free job with no viewer waiting. Each active transfer counts against `server.max_connections`.
 
-## Code
+## Developer reference
+
+[Code](#code) · [API](#api) · [Client protocol](#client-protocol) · [Browser controls](ui-player.md#browser-downloads) · [Tests](#tests)
+
+### Code
 
 - **Source capability** (`server/media-provider.js`) — A scope's `download(id)` provides a `DownloadSource` with media and library IDs, file metadata, a version that changes with the bytes, a `fetch` flag for originals that must be stored first, and `read()` for a single range. Plex, Jellyfin, folders, the saved Uploads library and server-cached YouTube videos support it. Embedded YouTube playback alone does not. The pipeline never reads source settings.
 - **Grants** (`server/admission/downloads.js`): the only code that decides who may download what: `downloads:` settings, the library allowlist, and the person's admission. Checked when issued, on every request, again after awaited provider work, and every minute during a long download. Revoked with the person's access (`revokeAccountSessions`) or on their own; revoking ends open downloads. Grants are in memory: after a restart the client asks again.
@@ -37,7 +41,7 @@ Converted copies share `transcoding.max_jobs` with playback and wait for a free 
 - **Fetched originals**: a source whose bytes cannot be read again later (YouTube's evicting cache, future remote media) has its file fetched into the store and served from there, like a copy.
 - **Serving** (`server/downloads/serve.js`, `index.js`): Range, `If-Range`, `If-Match`, `HEAD`, `Content-Disposition`, the shared upload cap and the connection budget.
 
-## API
+### API
 
 All routes need a signed-in, admitted person; writes need the usual CSRF token. Every answer about a download carries its media identity `{serverId, mediaId}`, the same pair a room queues.
 
@@ -52,7 +56,7 @@ All routes need a signed-in, admitted person; writes need the usual CSRF token. 
 
 A download can be `queued` (waiting for a conversion job), `preparing` (being written: `written` bytes on disk, `estimatedTotal`, `bytesPerSecond`, `encodeSpeed`, `progress`), `ready` (`size`, `etag`, `sha256`) or `failed` (`reason`).
 
-## Client protocol
+### Client protocol
 
 The browser store, runner and worker live in `web/download-*.js`. The room and offline player use `web/watch/downloads.js`, `downloads-ui.js` and `offline-player.js`.
 
@@ -64,6 +68,6 @@ The browser store, runner and worker live in `web/download-*.js`. The room and o
 - **Finishing**: when a copy is ready, its status gives `mutablePrefix`: the bytes before the first Cluster, which FFmpeg rewrites when it finishes (header, durations, Cues). Fetch `0..mutablePrefix-1` again, then check the whole file against `size` and `sha256`. Everything after it is written once.
 - **Errors** answer JSON `{error}` with the status code; nothing is served for a revoked grant (`404`), a disallowed library (`403`), a full disk budget (`507`, the copy fails with that reason) or a spent connection budget (`503`).
 
-## Tests
+### Tests
 
 `tests/downloads.test.js` (settings, grants and revocation, ranges and conditions, connection and job accounting, upload cap, per-person cap, original resume and ETag change, fetched originals, failed encodes, store restart and expiry, Server settings round-trip) and `tests/ffmpeg/downloads.test.js` (a real converted copy downloaded while it is encoded, resumed and verified).

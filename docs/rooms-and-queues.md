@@ -8,7 +8,7 @@ Each room has its own queue and playback position. To save a separate room’s q
 
 Anyone admitted to the default room can open it without a host. **Leave** takes you to the lobby, where you can browse Media and select **Join** to return. If the room fails to open, choose **Try again**. When the last viewer leaves, playback pauses. The room keeps its position, queue, settings and invite.
 
-The default room stays public on the server. You can rename it, but you can’t close, transfer or delete it. **Reset room** clears playback, the queue, history and scheduled nights, resets permissions and replaces the invite. See [server settings](self-hosting.md#rooms-and-retention) and [changes from single-room mode](upgrading.md#current-storage-contract).
+The default room stays public on the server. You can rename it, but you can’t close, transfer or delete it. **Reset room** disconnects viewers, turns off guests, clears playback, queue, history and scheduled nights, restores configured hosts and permissions, and replaces the invite. See [server settings](self-hosting.md#rooms-and-retention), [changes from single-room mode](upgrading.md#current-storage-contract) and the [original plan](archive/default-room-plan.md).
 
 ## Start a room
 
@@ -151,38 +151,18 @@ Auto-play is on by default. After a video ends, you have ten seconds to cancel b
 
 ### Playback completion details
 
-A natural ending needs current-generation decoded progress (two seconds, or half of a clip under four seconds), a fresh near-end sample and an ended signal. Reaching the duration on the clock is insufficient. An authorized seek to the endpoint also finishes the video, without decoder readiness there or extra watched-time credit.
+The room waits for evidence that a player reached the end. Seeking to the end also finishes the video, but gives no extra watched time. The finished video moves into History and loses its resume point. Use **Restart** or replay it from History to watch again.
 
-Completion archives the occurrence, clears its bookmark and unloads the stream. A countdown survives edits that leave the next item unchanged, restarts if the next item changes and ends on cancellation, pause, seek, role or epoch change, closure, an empty room or an empty queue. Adding to an empty queue at the ending screen respects Auto-play.
-
-With Auto-play off, Play selects the successor if authorized to choose media or play while idle. Use Restart or history replay to watch the completed item again. Transitions recheck authority after preparation and commit the outcome, successor and bookmark together. A failed transition must not consume or skip items.
+With Auto-play off, **Play** starts the next item if you can choose media or play in an idle room. With Auto-play on, changing the next item restarts the countdown. Editing later items leaves it running. If the next video fails to load, the room keeps its place in the queue.
 
 ## Room recovery details
 
-See [what keeps a room](#keeping-a-room-for-next-time) and [server retention settings](self-hosting.md#rooms-and-retention). Turning **Keep this room** on counts as use for `rooms.inactive_days`. Room retention is independent of personal Plex reporting.
+After a restart, sign in again if prompted and rejoin. The server reserves places for returning viewers during the [recovery window](self-hosting.md#limits-and-cleanup). Playback can resume automatically only if the room was playing, all expected accounts return in time, the players are ready and someone present can control playback. Otherwise the room stays paused. Streams and countdowns start fresh.
 
-Previously open rooms reserve recovery slots, return paused and admit original participants with fresh authorization. Auto-resume requires prior playing intent, all expected accounts back before expiry, fresh readiness and a present authorized controller; otherwise remain paused. No old stream or countdown is restored.
-
-An empty room within reconnect grace can be entered by anyone it admits, and it retains its command mailbox and reservations, including the default room and during lobby refresh. Playback controls require rejoining; permitted queue edits update saved state without loading streams or consuming reservations. If an edit changes the current occurrence, the saved selection survives Close or restart and replaces the retained playback snapshot when the host reconnects. Prepare and reauthorize that selection before adoption; failure preserves the reservation for retry. Adoption starts the new occurrence paused with fresh media state and clears old-media reservations and track choices. Queue edits that leave the current occurrence unchanged preserve ordinary reconnect behavior.
-
-Deletion validates permission and room revision before clearing recovery reservations, waits for live-room cleanup, cancels any scheduled Discord watch-night events for that room, then removes the durable row.
-
-Default room reset validates creator or active Admin authority and room revision, cancels any scheduled Discord events for the room, clears playback, live viewers/guest sessions, queue, history, invites, invite blocks, hosts, and pending host grants, turns guest access off, rerolls the invite code, and restores configured default hosts while keeping the fixed room UUID and operator/account/key identity.
-
-Verified natural completion belongs to the room once accepted: canceling its observation request or disconnecting that viewer does not cancel completion. The completion marker is committed with unloading the finished media, after the durable queue write. An aborted pre-commit attempt leaves the loaded media eligible for a later completion.
+While the room is empty you can still edit its saved queue if you have permission. Rejoin to control playback. If you change the current video, it opens paused when a host returns. If the source is unavailable, retry or choose another video.
 
 ## Persistence and concurrency
 
-Folder scans publish complete catalogs from bounded workers, preserving entries added to the index during the scan. Playback still requires current access and file checks. Bulk additions apply exclusions before probing and can share in-flight probes for one file revision. The commit rechecks eligibility and queue revision. Capacity errors count playable additions, which may require inspecting every new file.
+Turning on **Keep this room** counts as use for [inactivity cleanup](self-hosting.md#rooms-and-retention). [Room retention](#keeping-a-room-for-next-time) is independent of personal watch history. Before moving a server, [back up its saved rooms](upgrading.md#retaining-state).
 
-Jellyfin shares overlapping availability reads within one source and library scope. Each viewer can cancel independently. Provider failure leaves availability unknown until a later refresh.
-
-Use the server’s single direct SQLite connection and short transactions. Room, checkpoint and queue revisions are independent. Keep one current occurrence, contiguous upcoming ranks and canonical memberships.
-
-Checkpoint progress outside the sync tick and at lifecycle changes. Acknowledge durable edits and Close only after commit. Recheck the room epoch, media and stream generations, occurrence IDs and expected revisions after waits. Refresh stale work without replaying it. Media work has a 30-second default timeout. Preloads and transitions allow longer provider preparation limits, including 120 seconds with YouTube.
-
-Final removal captures the occurrence before detaching it and saves that snapshot after earlier checkpoints. Close clears restart participation and play intent. Shutdown preserves them. Deferred saves cannot revive detached rooms. Close cancels uncommitted preparation and waits for cleanup. Detach and release resources even if the final checkpoint fails. Shutdown has one 35-second drain deadline and still attempts provider, reporting and database closure after failure. Report failure if work ignores cancellation past that deadline.
-
-Page queue and history separately from playback snapshots. Bound catalog expansion and socket messages. Send show or season IDs for bulk adds. Check access to saved metadata and artwork.
-
-Schema/transfer rules belong in [upgrading](upgrading.md). UI presentation belongs in [design](design-guide.md).
+For implementation details see [queue and recovery guarantees](playback-reliability.md#operation-and-durability-boundaries) and the [room protocol](wire-protocol.md).

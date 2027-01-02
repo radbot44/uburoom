@@ -600,7 +600,7 @@ function checkTlsCertificates(config) {
   const keyPath = config.tlsKey;
 
   // Behind a trusted proxy uburoom speaks plain HTTP to it and reads no certificate
-  // (docs/tls-and-remote-access.md).
+  // (docs/remote-access.md#advanced-proxy-checks).
   if (config.listen === 'http-proxy') {
     const host = new URL(config.publicUrl).hostname;
     const loopbackBind = ['127.0.0.1', '::1', 'localhost'].includes(config.host);

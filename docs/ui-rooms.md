@@ -8,52 +8,43 @@
 
 Owner-approved 2026-12-10.
 
-- **Header:** the wordmark, then Watch nights (in a room), Server settings and the account button last. All three are gray and evenly spaced, so a pink watch night reminder stands out. Server settings shows its name on wide screens and only its icon on phones and in narrow windows. The account button holds the person's name on every layout and opens the Account window. Signed out, it is absent.
-- **Account window:** opens with this browser's own settings, above the account: the **Light theme** switch and, when the browser offers it, **Install app**. They work while the account below is still loading. The header has no theme switch on any layout.
-- **Phones** use one header row with a smaller wordmark. The name gives way first.
-  - The tab names its panel, so Watch nights, Queue and Media show no heading of their own. A room shows its name without the icon.
-  - Schedule sits under the nights list with Saved queues and Separate room (New room without a default room) where available.
-  - The tabs stay under the video. The [fullscreen drawer](ui-player.md) follows the same rules on phones, where Open in Browser may take a second row.
-- **Account providers:** `Connect <Provider>` when unlinked, `Sign in to <Provider>` when awaiting credentials, Reconnect when connected (including Discord, Plex, and linkable Jellyfin sources for entry or personal watch-state sync). Unlink is separate and disabled when removing it would leave no usable sign-in.
+- **Header.** After the wordmark, space three gray controls evenly so pink reminders stand out. Show Watch nights inside rooms, [Server settings](ui-administration.md#server-settings) for operators (icon only on narrow screens), then the signed-in viewer’s name opening Account.
+- **Account.** Keep this browser’s Light theme switch and [Install app](ui-player.md#installable-app-and-offline) above account details, usable during loading. No theme switch in the header. Linked providers, including eligible Jellyfin sources, use Reconnect. Show Connect for an unlinked provider and Sign in to that provider when awaiting credentials. Disable the separate Unlink action if it would remove the last usable sign-in.
+- **Phones.** Use one header row, a smaller wordmark and truncate the name first. Tabs below the video replace Watch nights, Queue and Media headings. Keep the room name without its icon. Put Schedule, Saved queues and Separate room (New room without a default room) below the nights list where available. Apply the same rules to the [fullscreen drawer](ui-player.md#shared-playback-and-room-controls).
 
 ### Keyboard and player layout
 
 - In forced colors, the selected Room, Queue or Media tab uses the system highlight and an underline. The focus outline remains separate from selection.
 - Press `?` outside text entry, menus and dialogs to open Keyboard shortcuts. Escape or Close returns focus to the previous control. The list reflects the host’s key bindings.
 
-On phones with captions, a small inline player leaves the middle of the paused image clear. Playback remains available in the transport. A touch wakes the fullscreen controls even after the mouse timer has expired. A poll waits off the video while the volume slider is open and remains available in Activity. With inline captions enabled the phone slider opens horizontally along the controls, leaving the caption and seek bar clear.
-
-In short landscape windows the inline player fits the 16∶9 picture and transport below the measured header. The room keeps its usual page scroll. Theater mode, fullscreen and Picture-in-Picture retain their own sizing.
+In short landscape windows fit the inline 16∶9 picture and transport below the measured header. Keep normal page scrolling. Theater, fullscreen and Picture-in-Picture retain their own sizing. See [phone controls and captions](ui-player.md#viewers-and-phone-controls).
 
 ## Lobby
 
-Owner-approved 2026-12-10, with the film-first feature and plain room names approved 2026-12-30. The lobby keeps the player's 16:9 frame and features one thing, like a video would.
+Use one feature in the player’s dark 16∶9 frame in both themes (approved 2026-12-10, film-first layout and plain names approved 2026-12-30).
 
-- **What leads** follows `shared/lobby-feature.mjs` on first paint and later updates. After leaving the default room, that room leads. Otherwise prefer a live watch night, then the open room with the most viewers. With no open room, feature the next watch night. With neither, show the uburoom mark, “Nothing on yet” and New room where allowed.
-- **An open room:** "Open now", the film with its year, then "Main room · 24 minutes in · 3 viewers" ("Just started" in the first minute), and **Join** as the one primary action. The lobby gives the number of viewers, never their names. A reason for being out of the default room sits above it.
-- **A night:** "Next watch night", its title, when it starts and its first titles, **See lineup**, and Open room now for its hosts.
-- **The night after** runs along the bottom as a strip with See lineup, or Join when its room is open. Beside an open room it is "Next watch night" in pink, so a night coming up is always plain to see.
-- **Artwork:** the night's own cover, else the title's wide background art, else its poster blurred. A Mystery to this viewer, or a title without pictures, stays black. The stage is dark in both themes.
-- **Corner:** Saved queues, Separate room and Notifications. Without a default room, Separate room reads New room. Another open room adds "1 more room", which opens the [rooms menu](#rooms-menu). The narrow phone stage shows the feature and the strip only; those buttons sit under Watch nights there. Fullscreen and the Activity add Menu, for the drawer.
+- **Priority.** Follow [lobby selection](../shared/lobby-feature.mjs) on load and refresh. After leaving the default room, lead with it and the reason above it. Otherwise prefer a live night, the busiest open room, then the next night. With none, show the mark, “Nothing on yet” and New room where allowed.
+- **Open now.** Show film, year, “Main room · 24 minutes in · 3 viewers” (“Just started” in minute one) and **Join** as sole primary action. Omit viewer names.
+- **Next watch night.** Show title, time, first titles, See lineup and Open room now for hosts. The following night gets a bottom strip with See lineup or Join if open. Alongside an open room, label the strip “Next watch night” in pink.
+- **Art.** Prefer the night’s cover, then backdrop, then blurred poster. Keep hidden Mystery titles and missing art black.
+- **Corner.** Saved queues, Separate room (New room without a default room), Notifications and [N more rooms](#rooms-menu) if available. On narrow phones move these below Watch nights. Fullscreen and Activity add Menu for the drawer.
 
 ## Rooms menu
 
-Owner-approved 2026-12-30. Most servers use one room at a time, so other rooms and saved queues stay one step away from the room's name.
+Owner-approved 2026-12-30.
 
-- **Opening:** the room name in the Room panel, and "N more rooms" in the lobby. The name is plain text when there is nowhere else to go, and always for room guests.
-- **Contents:** open rooms, the default room first, each with what is playing and its viewers; the current one reads "You’re here". Then **Saved queues** with its counts and **Start a separate room**. A locked room can't be pressed.
-- **Refreshing** updates rows in place, so focus stays on the row someone is on.
-- **An empty room's stage** says what this viewer can do. Someone who can choose or queue videos sees "Choose something to watch". Otherwise it reads "Nothing is playing yet" with "Suggest a video for this room." or, for watch-only viewers, "Hosts choose what plays here." The text follows permission changes. Beside Browse media is Copy link, or Invite where the room has only an invite.
-- Inside a Discord Activity without an explicit room query parameter, **Activity chooser** lets members pick when multiple live or showtime rooms match their guild.
+- Open from the room name or “N more rooms” in the lobby. Use plain text for room guests or when there’s no other destination.
+- Show open rooms, default first, with current titles and viewers. Mark “You’re here”, disable locked rooms and refresh rows in place to preserve focus. Follow with Saved queues and counts, then Start a separate room.
+- **Empty stage.** Follow current permissions. Show “Choose something to watch” for viewers who can choose or queue. Otherwise show “Nothing is playing yet” with “Suggest a video for this room.” or “Hosts choose what plays here.” Pair Browse media with Copy link or, for invite-only links, Invite.
+- With multiple live or showtime guild matches and no explicit room query, Discord Activity offers the Activity chooser.
 
 ## Start a separate room
 
-- Name is filled in and selected: "Alex’s room", then "Alex’s room 2". Clearing it, or leaving it alone, uses the same name. **Who can find it** is Everyone here or Invite only.
-- **Keep this room** starts off. Room settings has the same switch and confirms before switching it off. Show the [temporary room limits and exceptions](rooms-and-queues.md#keeping-a-room-for-next-time).
-- Viewer controls and the rest are under More options, which edits the room before it starts. What it changes shows in the short form.
-- A video picked from the lobby starts once the room opens. Open rooms are listed underneath to join instead.
-- The Start a separate room footer keeps More options on the left, then Cancel and Start room, in keyboard order. More options shows its icon alone in the narrowest footers, then text alone, then both as space allows. The primary label stays visible.
-- Reserve the height of the longest hint for **Start a separate room** and visibility at the current width. The creation footer keeps a bounded error area and compact More options button on narrow phones.
+- Select the suggested name (“Alex’s room”, “Alex’s room 2”). Clearing it restores that default. **Who can find it** offers Everyone here or Invite only.
+- **Keep this room** defaults off. Room settings confirms before turning it off. Explain [temporary room limits and exceptions](rooms-and-queues.md#keeping-a-room-for-next-time).
+- **More options** edits viewer controls and other settings before creation. Reflect changes in the short form. Reserve room for the longest creation and visibility hints at the current width.
+- Keep the footer’s keyboard order **More options**, **Cancel**, **Start room**. As space grows, show More options as icon, then text, then both. Preserve the primary label and bound error height.
+- A lobby video starts when the room opens. List open rooms below as alternatives.
 
 ## Saved queues
 
@@ -67,32 +58,23 @@ Owner-approved 2026-12-30. Most servers use one room at a time, so other rooms a
 
 ## Viewers
 
-Open the sync indicator to inspect the full viewer name, role and status before managing a viewer. Long names wrap in the details card.
-
 ### Roster and sync
 
-- **Viewer count.** The room header shows `N/M` beside the room title only when two or fewer places are left. Clicking it opens Room settings → Viewers, which always shows the count.
-- **5×2 roster.** Use 2 columns of up to 5 rows. For 1–5 viewers, column 1 stays at half the card width, except on phones, where names use the full width. Fill column 2 for 6–10 viewers. At 11+, show 9 viewers and a `+N more` button in the 10th slot. Expand to show everyone, with a borderless muted `Show less` toggle below.
-- **Your row** in the Room panel comes first, with your name in bold. Screen readers also hear “(you)”.
-- **Viewer info cards:** sync badges in the roster are buttons opening an anchored viewer info card (interactive in fullscreen; closing it leaves the drawer open). The card shows name, role, playback status, sync score and level, confidence, a plain-language explanation, freshness and per-device breakdown, plus authorized Host/Viewer role and Kick actions when opened from the Room panel, and dismisses on Escape, outside click or close.
-- **Health alerts:** a viewer's sync icon becomes `alert-triangle` while they have an issue (warning, or danger for a player error), held briefly after it clears. On desktop the short issue label uses the empty second column for up to five viewers. At six viewers, in a narrow panel, on phones or during direct transfers, the icon alone opens the same details. Their card adds an issue line and host-only details. Issues and limits are defined once in sync core.
-- **Lost contact.** When a clock request times out with no room traffic, mark sync data unavailable, show a connection warning and block live commands. Show the buffered player’s current position until the clock returns. On other devices, six seconds of silence from that tab makes its last sync reading stale until a fresh report arrives. Keep the existing heartbeat, reconnection and buffered playback rules.
-- **Room sync:** people who can change room settings can open it from the Tools menu (`graph` icon, with the live spread summary in its tooltip).
-  - The dialog defaults to five minutes of room spread and can show one minute, fifteen minutes, all viewer offsets, or one tab. Inspect time shows how many players reported reliable timing at that point. Freeze holds the current view while inspecting it.
-  - Missing timing appears as gaps and buffering or reconnects appear beside the affected viewer. The graph uses the current video's in-memory reports and leaves out screen and speaker delay. Other viewers cannot open it.
+- **Occupancy.** Show `N/M` beside the room title with two or fewer places left. Click the count to open Room settings → Viewers, where it always appears.
+- **Roster.** Fill two columns of five in order. At five or fewer, use half width except on phones. With 11 or more viewers, slot ten becomes “+N more”. Expand to everyone with a muted borderless Show less below. Your row comes first, bold with “(you)” for screen readers.
+- **Sync badges** open anchored cards with wrapped full name, role, playback, sync score and level, confidence, explanation, freshness and device detail. From Room, offer authorized Host/Viewer and Kick actions. Keep cards interactive in fullscreen. Escape, outside click or Close dismisses only the card.
+- **Health.** Show `alert-triangle` during issues and briefly after recovery. Use warning by default and danger for player errors. Use an empty second column for a short issue label only on wide desktop outside direct transfers. The card adds an issue line and host-only details. Follow [sync core](sync-core.md) for thresholds.
+- **Lost contact.** A clock timeout without room traffic invalidates sync. [Warn and block live commands](ui-player.md#viewers-and-phone-controls), displaying buffered position until clock recovery. Elsewhere, six seconds of tab silence marks its reading stale until a fresh report. Preserve heartbeat, reconnect and buffered playback.
+- **Room sync** in Tools requires room settings permission. Use `graph` with live spread in its tooltip. Default to five minutes of spread. Offer one or fifteen minutes, all offsets or one tab. Inspect time counts reliable players. Freeze holds the view. Mark gaps, buffering and reconnects per viewer. Use in-memory reports for this video, excluding screen and speaker delay.
 
 ### Room links and sharing
 
-- **Room access.** The room header marks a public default room, another public room, or a private room. Share names the room and audience, replaces rotated links and drops the old QR immediately. The invite field takes a code or a same-server join URL.
-- **One public room card** (owner-approved December 30, 2026). Invite previews, the Discord room post and a night's Discord event all describe a room from the same card: the night's name (otherwise the room's), the title with its year, when it started, and the lineup.
-  - The picture is the night's own cover, then the title's backdrop, then its poster, then the uburoom cover.
-  - Mystery shows “Mystery title”, or a count and runtime for a lineup, until each occurrence starts, whoever shares the link. Buttons are **Watch in Discord** and **Watch in browser**. Leave out any that does not apply.
-- **Invite link previews.** Only a room guests can enter without signing in shows its night, title, lineup or picture.
-  - A planned night leads with its start time, shows its first title's picture even once the room is open (never under Mystery), and offers **See lineup** and **View event**. A night or room named after its only title says it once, with the year.
-  - Rooms that need a sign-in show the room name, “Sign in to join.” and a **Sign in** button. A blocked, unknown or replaced invite gets a gray card asking for a new link.
-  - Discord gets its own card with live times; other apps get the same facts as plain text, with a fixed time in the night's zone.
-- **Room post.** Between titles it says what is up next. Once the room closes it turns gray, drops its buttons and says when it ended and what was watched. It never names a Mystery title that did not start.
-- **Share dialog:** hosts choosing to publish to Discord pick from an authorized channel `<select>` (preserving their selection across refreshes). When already published to a different channel, the primary button changes to **Move post** and shows any pending Discord publication/retry status cleanly.
+- **Access.** The header distinguishes public default, other public and private rooms. Accept a code or same-server join URL. Share names the room and audience, gives a one-line access hint and replaces rotated links and removes stale QR codes immediately. Omit the scheme from the read-only link but copy the full URL. Offer Copy and native Share where supported.
+- **Public card** (approved 2026-12-30). Invite previews, Discord posts and events share the night or room name, film and year, start and lineup. Prefer night cover, backdrop, poster, then uburoom cover. Offer applicable Watch in Discord and Watch in browser buttons. Until each Mystery occurrence starts, use “Mystery title” or lineup count and runtime regardless of who shared.
+- **Invite previews.** Only guest entry without sign-in may expose night, film, lineup or art. Lead planned nights with start time and first title art even in open rooms, except Mystery. Offer See lineup and View event. If a room or night takes its only film’s name, show it once with the year. Use live times for Discord and plain text in the night’s zone elsewhere.
+  - If sign-in is required show room name, “Sign in to join.” and Sign in. Blocked, unknown or replaced links get a gray card requesting a fresh link.
+- **Discord.** Preview channel, card and status or the active night’s event. Hosts select an authorized channel. Preserve it across refreshes. Offer Publish now, then View Discord post and Remove post. Changing channel offers Move post. Show pending and retry status.
+  - Between titles show what’s next. At close turn the post gray, remove buttons and show end time and watched titles. Never name unstarted Mystery titles.
 - **Direct file sharing:** During sharing, use the available row width for up to five viewers so each name, transfer rates and sync quality fit. Keep upload and download in stable slots with SVG directions and a check for local completion.
   - **Uploads** sits beside Tools and opens an anchored panel of immediate switches and an upload limit. Receiving requires consent for the room visit. Helping share is a separate choice.
   - Keep file actions in the queue, not on the ending screen. A codec rejection stays inside the video stage with the local-copy action and does not restart on background updates.
@@ -111,11 +93,9 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 
 ### Readiness
 
-- **Ready check** — People with playback control can start a check from Tools. The stage asks “Ready to play?” and the roster shows an answer icon beside each name. Ready and Need a moment answer for the viewer.
-  - People with playback control get a separate group with Play for everyone and Cancel. During a break, I’m back and Resume for everyone follow the same distinction. Answering the check never starts playback.
-  - Tools and Activity can reopen the same check after Hide. Activity records when a video change ends the check. A check expires after 120 seconds or clears on Play. Decoder readiness, recovery and playback consent remain independent and take precedence.
-- The stage can tell someone who can choose how playback continues that a blocking viewer is preparing video or lining up playback. The live status shows a reason for a single blocker. After the wait times out, the readiness card shows known reasons beside the people still waiting. A viewer without a current reason uses the generic waiting text. Stage readiness cards take precedence over toasts.
-- **Playback timeout** — Start with ready viewers, Wait 15 seconds and Cancel remain visible together on a 320 px phone. A long list of preparation reasons scrolls independently so a status update leaves the controls in place.
+- **Ready check.** Playback controllers start it in Tools. Ask “Ready to play?” on stage and show answers in the roster. Ready and Need a moment answer personally. Controllers get separate Play for everyone and Cancel actions. During breaks distinguish I’m back from Resume for everyone. Answers never start playback.
+- Hide allows reopening from Tools or Activity. Record video changes ending checks in Activity. Expire after 120 seconds or on Play. Decoder readiness, recovery and consent remain independent and take priority.
+- **Playback wait.** Show controllers a single blocker’s known reason, such as preparing or lining up playback. At timeout show reasons per viewer with a generic fallback. Stage cards outrank toasts. Keep Start with ready viewers, Wait 15 seconds and Cancel together even at 320 px. Scroll reasons separately.
 
 ## Activity hub and room tools
 
@@ -147,20 +127,17 @@ Open the sync indicator to inspect the full viewer name, role and status before 
 
 ### Queue layout and actions
 
-- **Header** keeps the title, “N up next”, Upload (when available) and Auto-play on one row. The count excludes history and disappears when empty. Activating the count scrolls to the first upcoming video, focuses it and highlights it for two seconds without starting playback. Keep the count as plain text while the list is refreshing or hidden by Mystery mode.
-- **One layout:** a single scrolling list of history, Now Playing and Upcoming; no card view or layout selector. It shows four and a half rows, never more than leaves the whole Queue panel inside the window, and uses the overlay scrollbar where a mouse or trackpad can use it.
-- **Rows:** in the dark theme rows sit on a darkened blur of their artwork; in the light theme they use ordinary surfaces with the Now Playing tint and no artwork. The label line (Now playing, Next, the rank or outcome) and the caption line (Paused, Up in …, History) are one line of text each; the row's 32px buttons sit centred on those lines without making them taller.
-- **Desktop queue controls** use 14px titles. A mouse hover or keyboard focus anywhere in a row reveals its move and remove buttons. Touch devices keep them visible. Playback controls and suggestion actions stay visible.
-- In Now playing, upcoming and history rows, a clipped title or episode label gets a separate **Show full title** button. Tap it or activate it with the keyboard to read the full text. Escape dismisses the popover. The title itself still opens the library where available.
+- **Header.** Keep Upload (when available) and the labelled Auto-play switch together at the right. On desktop put “N up next” beside Queue, [below it when space is tight](../web/styles/layout.css). On phones the tab supplies the heading. Exclude history and hide an empty count. Activating it scrolls to and focuses the first upcoming video and highlights it for two seconds without playing. Use plain text during refresh or Mystery concealment.
+- **Timeline.** One scrolling list of history, Now Playing and Upcoming, up to four and a half rows within the window. Use an overlay scrollbar for fine pointers.
+- **Rows.** Use darkened blurred artwork in dark theme and plain surfaces with Now Playing tint in light. Keep label and caption to one line each, centering 32px actions without increasing height. Desktop titles use 14px. Reveal move and remove on row hover or focus. Keep them visible on touch, and playback and suggestion actions visible everywhere.
+- **Clipped labels.** Offer Show full title separately for clipped titles and episodes throughout. Support touch and keyboard, with Escape to dismiss. The title still opens Media where available.
 - **Footer** shows available actions only. Shuffle stays on the left and Clear history and Clear queue share the same row on the right, including on phones. Load more upcoming gets a separate row.
 - **Finish time** below the list uses the viewer’s local time. Count the current video’s remaining time and, with Auto-play on, the remaining queued runtimes and countdowns. While paused, qualify the estimate with “if played now”. Hover, focus or tap the estimate to see the remaining time and number of videos included. Omit estimates for Mystery viewers, unknown durations or incomplete lineups.
 
 ### Editing the queue
 
-- **Play next** appears before Move earlier for queue editors starting at the third upcoming video. In Media details it appears when there are upcoming videos and the viewer can add and reorder them.
-  - It moves the first queued copy of that library item, adds a new one only if absent, and hides when the video is already next. It leaves the current video, Auto-play setting and relative order of the other entries unchanged.
-  - For five seconds, Undo restores the previous position or removes the newly added occurrence. A subsequent queue change cancels the offer.
-- **Shuffle:** Keep the current video playing. Offer the editor five seconds to undo the shuffle using the existing queue notification. Restore the exact previous order, including repeated titles. A later queue change cancels the offer.
+- **Play next** precedes Move earlier from the third upcoming row for editors. In Media require upcoming entries and add and reorder permission. Hide it for the next title. Move the first queued copy or add one, preserving current playback, Auto-play and other entries’ order.
+- **Shuffle** leaves playback alone. [Undo](#undo-and-current-video) restores exact order including repeats. For Play next restore the original position or remove the new occurrence.
 - **Clear queue and Clear history** show how many entries will be removed across all pages and name the action on the confirmation button. Omit the count when Mystery mode hides history. If the queue changes while the prompt is open, require a fresh confirmation.
 - **Media suggestions (queue)** sit between Now Playing and Upcoming as one collapsed row (`bulb` icon, "N suggestions", chevron). Hide the row when empty. Never use a header badge or popup.
   - The row heads a plain grey box without an outline or accent tint. Expand it to show queue-style rows ranked by agreement then age, captioned "Suggested by Name +N".
@@ -173,45 +150,37 @@ Open the sync indicator to inspect the full viewer name, role and status before 
   - Ctrl+Z and ⌘Z perform the same action as Undo. Preserve native text editing, dialogs and menus. Hiding notifications keeps the shortcut active for the remaining time. Dismiss, a new queue revision, permission loss or a room change cancels the offer. If Undo fails and the queue is unchanged, show the error and offer another five seconds.
   - Cover additions, moves, Play next, Shuffle, removals and clearing upcoming or history. Undo a batch by removing only its upcoming entries. Restore a removed current video paused at its previous position. Never restart transfers or sharing grants. Exclude playback commands and changes involving unfinished server uploads.
 
-- **Top-aligned Now Playing:** Now Playing parks at the top of the timeline viewport so upcoming items stay immediately visible beneath it while playback history remains scrollable above without adding blank centering runway; short queues shrink-wrap naturally.
-- **Now Playing always shows.** It sticks to the top edge when the list scrolls down past it and the bottom edge when scrolling up into history. While stuck it casts a shadow over the rows beneath.
-  - Clicking the row outside its buttons, title and poster scrolls it to the top with what plays next below. Home on the focused list does the same. There is no Jump to Now Playing button.
-- **Now Playing:** keeps the primary-accent outline. Its progress and elapsed time follow the transport playhead between room updates.
+- **Now Playing** starts at the top with upcoming below and history scrollable above. Shrink short lists to fit. Stick to the nearer edge when scrolled out, casting a shadow. Clicking outside row controls, title and poster or pressing Home on the list restores top alignment. Omit a separate Jump button. Keep the primary outline and update progress and elapsed time from the transport playhead.
 
 ## Watch nights
 
-A watch night is a time and a lineup in one saved room (owner-approved 2026-12-30). Its videos wait in that room's queue as a pink group at the bottom, apart from what people add in the meantime, and never play until a host starts the night.
+Each watch night pairs a time and lineup in one saved room (approved 2026-12-30). [Queue groups](#starting-a-watch-night) wait for a host to start them.
 
-- **Entry points.** The Watch nights list has Schedule in its heading in the lobby (under the list on phones) and in the header popover. In Tools, **Schedule in this room** selects the current room.
-  - Movie, episode, show or season details offer Schedule after the queue and suggest actions. This opens the planner with that title. A show or season adds every episode.
-  - Show these actions only to eligible schedulers (server tier, plus hosting for the room button). Hide them for guests and anyone else without permission.
-- **Watch nights in a room (owner-approved 2026-12-10).** The Room panel holds viewers and room controls only. Watch nights opens the lobby list in a popover from the header before the account button. In fullscreen and the Activity, the header sits in the drawer.
-  - Schedulers can open the list before the first night exists. The button names the next night to act on. The Queue strip shows the one already playing.
-  - For the next night today, show Today or Tonight with the time in pink, then “Starting now” or “Open now” if its room is open. Otherwise show “Watch nights”. Phones show only the calendar icon, in pink for a night today; the list gives its time.
-  - The phone header keeps an icon-sized slot for the calendar. Reminders appearing, starting or expiring leave the account control in place.
-  - Selecting a title expands the guest-filtered lineup in place without switching rooms or entering Edit. An open room offers Join separately.
+- **Schedule** is for eligible schedulers only, excluding guests. Offer it in the lobby list heading (below on phones), header popover and Media details after queue and suggestion actions. Preselect the movie, episode or every episode of a show or season. Tools → Schedule in this room requires hosting and selects that room.
+- **In a room** (approved 2026-12-10), keep nights out of the Room panel. The header popover opens the lobby list, even when empty for schedulers. In fullscreen and Activity the header sits in the drawer. The queue strip shows the active night.
+- Label the next actionable night today in pink with Today or Tonight and time, then “Starting now” or “Open now” for an open room. Otherwise show “Watch nights”. On phones reserve one calendar icon slot, pink today, with time in the list. Keep Account in place as reminders change.
+- Selecting a title expands its filtered lineup in place without switching rooms or editing. Offer Join separately for open rooms.
 
 ### Scheduling and editing
 
-**Planner (owner-approved 2026-12-30).** On desktop the panel comes in at the top of the column beside Media, and Room (Watch nights in the lobby) and Queue slide down in a quarter of a second, or at once with reduced motion. Closing it slides them back. Queue stays usable, apart from its Browse media button, since a poster’s + adds to the night. The column stays beside Media and scrolls by itself when the window is too short for all three. Keep the panel at one size and [controls in place](design-guide.md#control-states) as choices change. In one column, fullscreen and the Activity, dock the panel at the bottom with Media scrolling above. On the smallest phones the film shrinks first. Keep the room, time and posting destination readable, leaving Media nearly half the screen. Closing the panel discards the draft. Opening it, or pressing Schedule again while it is open, gives it a brief pink glow, as Browse media gives Media an orange one. On desktop both also scroll down until Media starts at the top of the window, level with the room panel. If the page is too short for that, it gets just enough empty space below Media, which keeps its own height. With a video on, the page only moves if none of Media shows.
+**Planner** (approved 2026-12-30)
 
-- **Titles come from Media.** Every poster has a dark button with a pink + to add it to the night, filled pink on hover. A selected poster has a pink ring and a filled check to remove it. Keep search, libraries, sorting and pages available. Hide the queue, suggest and play buttons on posters.
-  - A show or season can be added whole. Choose up to 20 titles at once. The panel shows their pictures. Selecting a picture removes it, even the last one.
-  - Selecting Schedule again while a draft is open keeps the draft. The panel can’t be closed while saving.
-- **Name** follows the first title until someone writes their own. A name alone can be scheduled, with titles to come later. The empty poster slot reads "Pick a movie" and the empty field "Name the night", so each label sits on what it describes. An edit icon follows the last letter and hides while the name is being typed; clicking it selects the name.
-- **Room:** a list in the heading. A night belongs to the Main room, or the room it was planned from. **New room, everyone** and **New room, invite only** make one for it, set up further in its own settings. A night cannot change rooms later.
-- **Keep titles secret** makes it a Mystery night, and swaps a name that still follows the first title for "Mystery night". An empty name then means "Mystery night" too, never the film. When on, the button fills and its lock becomes a check. On the smallest screens, where the word has no room, the lock stays beside the check.
-- **When** shows a time list with 15-minute − and + buttons, then Now, Tonight or Today, the next two days and Later for a date picker. Default to 8:00 PM, or a quarter-hour about an hour ahead once that is later. The button reads Tonight for an evening time or in the evening, otherwise Today. The line below shows time until start and estimated end. Before 4 AM, times still count toward the previous evening for Tonight. On another night use “Early Friday”. This cutoff labels days and does not end playback. Reject local times skipped or repeated by a clock change.
+- **Desktop.** Slide Room (Watch nights in the lobby) and Queue down over 250 ms to fit the planner above, reversing on close. Skip motion when requested. Keep this column beside Media, independently scrollable with [stable controls](design-guide.md#control-states) and fixed panel size. Queue stays usable except Browse media.
+- **Single column, fullscreen and Activity.** Dock below scrolling Media. On small phones shrink the picture first. Preserve room, time and posting destination and nearly half the screen for Media.
+- **Opening.** Give the planner a brief pink glow when Schedule is pressed, even on repeat. Browse media gives Media an orange glow. Both align desktop Media and Room at the window top, adding only necessary space below Media without resizing it. During video scroll only when Media is entirely hidden. Schedule again keeps the draft. Closing discards it and is disabled while saving.
+- **Titles.** Replace poster actions with a pink + on dark, filled pink on hover. Show a pink ring and filled check to deselect. Keep search, library, sort and paging controls. Pick up to 20 titles at once, including whole seasons or shows. Press a panel picture to remove it, even the last.
+- **Name.** Follow the first title until edited. Allow scheduling by name alone. Use “Pick a movie” on the empty poster and “Name the night” in the field. The trailing edit icon selects the name and hides during typing.
+- **Room.** The header list defaults to Main room or the originating room. “New room, everyone” and “New room, invite only” create rooms with their own settings. The choice is final after scheduling.
+- **Keep titles secret** replaces automatic or blank names with “Mystery night”. Fill the active button, swapping lock for check. Keep both icons when the label cannot fit.
+- **When.** Offer a time list, ±15-minute steps, Now, Tonight or Today, next two days and Later date picker. Default to 8 PM or a later quarter-hour about an hour ahead. Show time to start and estimated end. Use Tonight for evening selections or in the evening. Before 4 AM count toward the previous evening, using “Early Friday” for another night. This affects labels only. Reject skipped or repeated local times.
 - **Now** (owner-approved 2026-12-30) is never the default. The clock reads "Now", + advances to the next quarter-hour and Schedule becomes **Start**, which needs a title.
   - If the room already exists, enter it before saving. If something is playing, ask the same question as Start watch night. Canceling saves and posts nothing.
   - Save the night, start its Discord event and post once instead of twice, then enter the night’s room, opening it if needed. With nothing on, the first video loads and waits. Show "Press Play when everyone’s here."
   - If the first video can’t load, the night is still on and the message says why. If the start fails after saving, the night stays in the queue with its own Start button.
-- **Tell Discord** uses one switch for an event, a post now and a post when it starts. The line under it names both destinations and their Discord servers when there is more than one. **Channels** changes them.
-  - Both lists, here and in the edit form, have a heading for each server with its channels under it. Voice channels come before "No channel, just a link", an event that links to the room. The label above a list names the chosen server.
-  - The post follows the event to another server until someone chooses its channel. If that server has none, nothing is posted. Remember the last choice on this browser.
-  - With nowhere to post, explain what the person can do. They may need to connect a Discord account or join a server this uburoom posts to. The owner and admins can also set up channels or fix bot permissions.
-  - Members see only servers their Discord account belongs to. The owner and admins see every allowed server, with "(you’re not in this server)" where applicable.
-- **Schedule** saves the room, the lineup and the night together or not at all, and a retry returns the night it already made. The night appears at the end of the Queue; phones switch to it. **Add videos** on a night opens the same panel as **Add titles**.
+- **Tell Discord** enables an event and posts now and at start. Show both destinations and, for multiple servers, their servers. **Channels** edits them. Group both lists by server here and in Edit, naming the selection’s server above. Put voice before “No channel, just a link”.
+  - Follow event server for posts until a channel is explicitly chosen. Skip posts without a channel. Remember the browser’s choice.
+  - Members see joined servers only. Owners and admins see all allowed servers with “(you’re not in this server)” where needed. For missing destinations suggest linking Discord, joining an eligible server or, for owners and admins, configuring channels or bot permissions.
+- **Schedule** saves room, lineup and night atomically. A retry returns the existing night. Append to Queue and switch phones there. **Add videos** opens the planner as **Add titles**.
 
 #### Editing a planned night
 
@@ -221,13 +190,11 @@ A watch night is a time and a lineup in one saved room (owner-approved 2026-12-3
 
 ### Lobby and lounge
 
-- **Watch nights list** takes the Room panel’s place in the lobby and the lounge. Use the heading **Watch nights** and the phone tab Nights.
-  - Show the next three events the person can see, following room visibility. More expands the rest in place. When empty, a compact centered row reads "No watch nights planned yet."
-  - Each row has a date tile (weekday over date, the next night's filled with pink), the title and a compact people-icon interested count pill beside it when posted to Discord. A room created for its night says the shared name once.
-  - Show "Tonight · 9:00 PM · room · First Title, +N (or Mystery night) · #voice-channel". From two days out, the tile says which day and the row gives the time alone.
-- **Night actions** in the lobby join the open room or show its lounge. Hosts’ ⋯ menu offers **Edit**, **Manage lineup**, **Open room**, **Copy invite** and **Cancel night** where applicable. Open carries the selected night’s key and version. Confirm cancellation because it removes the lineup too. If the night changed, explain and leave it intact. Anchor feedback to the menu button, or Schedule after the canceled row disappears.
-- Watch night cancellation names the night and offers **Keep night** and **Cancel night**. Enter defaults to keeping the night. A linked or pending Discord event carries a notice that cancellation will also be requested there. Failed or ended posts omit that notice.
-- **Live list:** the list arrives with the lobby's own updates; it reads again only when a night starts or ends, on reconnect and when the lobby comes back into view.
+- **Watch nights** replaces Room in lobby and lounge (Nights tab on phones). Show three visible events with More expanding the rest. Center “No watch nights planned yet.” when empty.
+- **Rows.** Show weekday above date, next tile filled pink, title and a compact people-icon pill for Discord interest when posted. Avoid repeating a shared room and night name. Show “Tonight · 9:00 PM · room · First Title, +N (or Mystery night) · #voice-channel”. From two days out let the tile supply the day.
+- **Actions.** Join an open room or visit the lounge. Hosts’ ⋯ offers applicable Edit, Manage lineup, Open room (include night key and version), Copy invite and Cancel night. Anchor feedback to ⋯ or Schedule after removal.
+- **Cancellation.** Name the night and warn that its lineup goes too. Offer Keep night (Enter) and Cancel night. Mention Discord cancellation for linked or pending events only. Explain conflicts and leave changed nights intact.
+- **Updates.** Follow lobby updates. Reread only on night start or end, reconnect or return to view.
 
 - **Lounge** uses the lobby layout for a closed room with a watch night. Its stage shows the local date and time, then the night’s name or countdown within a day, “Starting now” at the start and “Waiting for host”. With several qualifying nights, preserve the host's selection across updates and offer opening without starting a night.
   - The Queue panel shows the lineup and runtime. Open that tab first on phones. Use the same nearest-minute duration as search and show seconds below a minute. Hosts see “Open the room when everyone’s ready”, **Open room** and **Copy invite** on the stage. They can add media, move or remove titles, and stage one first. Mark it **Up first**.

@@ -22,18 +22,18 @@ Queue entries, bookmarks and resume positions identify a video by its server and
 
 ## Admission
 
-Choose at least one of these four rules under **Server settings → Access & Discord**. A viewer needs to match only one.
+Enable at least one of these four server-wide rules in **Server settings → Access & Discord**. One match admits a viewer. The defaults below apply to hand-written YAML. [First-run setup](first-run-setup.md#4-who-can-get-in) starts with different choices.
 
 | Setting | Who can enter |
 | --- | --- |
-| `access.discord_server` | Members of eligible Discord servers the bot has joined. This rule defaults to on. Discord is the only [external member directory](accounts-and-access.md#provider-directory-and-member-search) (S6). |
+| `access.discord_server` | Members of eligible Discord servers the bot has joined. Enabled by default in YAML. Discord is the only [external member directory](accounts-and-access.md#provider-directory-and-member-search) (S6). |
 | `access.source_members` | People with verified access to a listed Plex source or an enabled account on a listed Jellyfin server. List **source IDs**. [Jellyfin sign-in](accounts-and-access.md#jellyfin-identities-membership-and-watch-sync) uses Quick Connect when enabled. Otherwise uburoom forwards the password once without saving it (S9). |
 | `access.password` | Anyone who enters `secrets.server_password` becomes a server-wide guest in that browser. Guests choose a name or keep a generated one. Wrong guesses are limited per address. Changing the password ends those sessions (S3). |
 | `access.accounts` | Enabled [local accounts](accounts-and-access.md#local-accounts) with a password. The operator issues one-time links for setup and recovery (S2). |
 
 Set `secrets.server_password` to 8–1024 characters when password entry is enabled. Otherwise leave it blank.
 
-With `guests.enabled`, a room that allows guests can admit a visitor by [invitation](accounts-and-access.md#room-invites-and-guests) to that room alone. Even with invites enabled the server requires one of the four rules above. [Room permissions](rooms-and-queues.md#roles-and-permissions), [downloads](downloads.md), uploads and server administration have separate controls.
+With `guests.enabled` (off by default in YAML), a room that allows guests can admit a visitor by [invitation](accounts-and-access.md#room-invites-and-guests) to that room alone. Even with invites enabled the server requires one of the four rules above. [Room permissions](rooms-and-queues.md#roles-and-permissions), [downloads](downloads.md), uploads and server administration have separate controls.
 
 A provider outage cannot establish membership or prove revocation. See the [authorization contract](accounts-and-access.md#authorization-contract) for rechecks, expiry and loss of access.
 

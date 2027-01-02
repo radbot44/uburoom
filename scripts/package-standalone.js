@@ -12,6 +12,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { verifyFfmpeg } = require('./verify-ffmpeg');
+const { mapLinks, checkPortable } = require('./check-docs');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST_PATH = path.join(__dirname, 'standalone-dependencies.json');
@@ -59,14 +60,26 @@ const ROOT_WHITELIST = new Set([
   'install-uburoom.bat',
 ]);
 
-const APP_TOP_LEVEL_FILES = new Set([
-  'LICENSE',
-  'README.md',
-  'package.json',
-  'package-lock.json',
-  'config.example.yaml',
+const APP_TOP_LEVEL_FILES = new Set(['package.json', 'package-lock.json']);
+const APP_DIR_PREFIXES = ['server/', 'shared/', 'web/', 'diagnostics/', 'assets/demo/', 'scripts/'];
+
+// Only the portable distribution is filtered. Corresponding Source keeps the full docs tree.
+const GUIDES = new Set([
+  'docs/README.md',
+  'docs/watching.md',
+  'docs/rooms-and-queues.md',
+  'docs/downloads.md',
+  'docs/self-hosting.md',
+  'docs/first-run-setup.md',
+  'docs/accounts-and-access.md',
+  'docs/media-sources.md',
+  'docs/upgrading.md',
+  'docs/docker.md',
+  'docs/remote-access.md',
+  'docs/privacy-policy.md',
+  'docs/terms-of-service.md',
+  'docs/third-party.md',
 ]);
-const APP_DIR_PREFIXES = ['server/', 'shared/', 'web/', 'diagnostics/', 'assets/demo/', 'scripts/', 'docs/'];
 
 function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
@@ -244,12 +257,54 @@ function trackedRepoFiles(repoRoot = ROOT) {
 }
 
 function isStandaloneAppFile(relPath) {
-  if (APP_TOP_LEVEL_FILES.has(relPath)) return true;
-  if (APP_DIR_PREFIXES.some(prefix => relPath.startsWith(prefix))) {
-    // Exclude maintainer-only build scripts that are not part of runtime app execution if needed, keeping runtime scripts
-    return true;
+  return APP_TOP_LEVEL_FILES.has(relPath) || APP_DIR_PREFIXES.some(prefix => relPath.startsWith(prefix));
+}
+
+// Managed updates switch slots without replacing the root guides. Keep both copies self-contained.
+function stageGuides(portableRoot, meta, tracked) {
+  const appDir = path.join(portableRoot, 'versions', meta.slot, 'app');
+  const files = new Set(tracked);
+  const local = new Set(['README.md', 'LICENSE', 'config.example.yaml', ...GUIDES]);
+  for (const file of files) {
+    if (/^web\/(?:vendor|assets\/fonts)\/.*\.txt$/.test(file) || file.startsWith('docs/images/')) local.add(file);
   }
-  return false;
+  const intro = `# uburoom for Windows
+
+Guides for \`${meta.slot}\`. After an update, read \`current.txt\` in the installation folder and open \`versions/<slot>/app/README.md\` for that build.
+
+## Install
+
+Open **uburoom** from the Start menu or extract the portable ZIP and run **uburoom-tray.exe**. Follow [first-time setup](docs/first-run-setup.md#wizard-steps), then [invite a friend](docs/rooms-and-queues.md#invite-people).
+
+Moving servers? [Back up and restore](docs/upgrading.md#restore-on-another-computer) before starting a new server. Windows normally keeps the original key outside this folder. Back up media separately.
+
+[Watch together](docs/watching.md) · [Remote access](docs/remote-access.md) · [All guides](docs/README.md)
+
+[Privacy](docs/privacy-policy.md) · [Terms](docs/terms-of-service.md) · [License](LICENSE) · [Notices](docs/third-party.md)
+`;
+  for (const file of local) {
+    if (!files.has(file)) throw new Error(`Missing tracked guide file: ${file}`);
+    let text;
+    if (file === 'README.md') text = intro;
+    else if (GUIDES.has(file)) {
+      text = mapLinks(file, fs.readFileSync(path.join(ROOT, file), 'utf8'), (url, target, fragment) => {
+        if (local.has(target)) return url;
+        // Only source references go online. A missing guide image must fail the build.
+        if (target.startsWith('docs/images/') || target.startsWith('../') || !fs.existsSync(path.join(ROOT, target))) {
+          throw new Error(`Unresolved guide link in ${file}: ${url}`);
+        }
+        const kind = fs.statSync(path.join(ROOT, target)).isDirectory() ? 'tree' : 'blob';
+        return `https://github.com/radbot44/uburoom/${kind}/${meta.commit}/${target}${fragment ? '#' + fragment : ''}`;
+      });
+    }
+    for (const dir of [portableRoot, appDir]) {
+      const dest = path.join(dir, file);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (text === undefined) fs.copyFileSync(path.join(ROOT, file), dest);
+      else fs.writeFileSync(dest, text);
+    }
+  }
+  checkPortable(portableRoot);
 }
 
 function verifyVendorAssets(appDir) {
@@ -785,7 +840,7 @@ function buildThirdPartyNotices({ nodeLicensePath, ffmpegLicensePath }) {
       'Libav Vendor Notices (web/vendor/libav/THIRD_PARTY_NOTICES.txt)',
       path.join(ROOT, 'web/vendor/libav/THIRD_PARTY_NOTICES.txt'),
     ],
-    ['Node.js v22.23.5 LICENSE', nodeLicensePath],
+    ['Node.js v22.24.0 LICENSE', nodeLicensePath],
     ['FFmpeg GPLv3 LICENSE.txt', ffmpegLicensePath],
   ]) {
     if (filePath && fs.existsSync(filePath)) {
@@ -885,13 +940,17 @@ async function packageStandalone({
       requireVulkan,
     });
 
-    // Stage app files
-    for (const file of trackedRepoFiles(ROOT)) {
+    // Stage app files, including the policies used by the HTTP server.
+    const tracked = trackedRepoFiles(ROOT);
+    for (const file of tracked) {
       if (!isStandaloneAppFile(file)) continue;
       const dest = path.join(appDir, file);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(path.join(ROOT, file), dest);
     }
+
+    fs.writeFileSync(path.join(portableRoot, 'current.txt'), `${meta.slot}\n`);
+    stageGuides(portableRoot, meta, tracked);
 
     // Install production-only pure-JS node_modules
     execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci', '--omit=dev', '--ignore-scripts'], {
@@ -934,14 +993,8 @@ async function packageStandalone({
       }),
     );
 
-    fs.writeFileSync(path.join(portableRoot, 'current.txt'), `${meta.slot}\n`);
     fs.writeFileSync(path.join(portableRoot, 'start-uburoom.bat'), buildStartBat());
     fs.writeFileSync(path.join(portableRoot, 'doctor.bat'), buildDoctorBat());
-    // Place key user-facing docs at the portable root so paths referenced by the setup wizard exist out of the box.
-    fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(portableRoot, 'README.md'));
-    fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(portableRoot, 'LICENSE'));
-    // Preserve the root README's relative guide and image links. Only copy staged, tracked files.
-    fs.cpSync(path.join(appDir, 'docs'), path.join(portableRoot, 'docs'), { recursive: true });
 
     const bundleZip = path.join(outDir, `uburoom-win-x64-${meta.slot}_${stamp}.zip`);
     createZipFromDir(portableRoot, bundleZip);

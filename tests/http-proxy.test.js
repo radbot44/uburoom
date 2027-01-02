@@ -1,5 +1,5 @@
 'use strict';
-// server.listen: 'http-proxy' (docs/tls-and-remote-access.md T1-T3): plain HTTP only for the
+// server.listen: 'http-proxy' (docs/remote-access.md#advanced-proxy-checks, T1–T3): plain HTTP only for the
 // configured proxies, proof the browser used HTTPS, and /health for this machine.
 const test = require('node:test');
 const assert = require('node:assert/strict');

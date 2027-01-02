@@ -37,7 +37,7 @@ const PROTO_ERROR =
   'uburoom is behind a proxy (server.listen: http-proxy) and needs X-Forwarded-Proto: https from it; check the proxy publishes HTTPS and sends that header';
 
 /**
- * Plain HTTP behind a trusted proxy (server.listen: 'http-proxy'; docs/tls-and-remote-access.md T2, T3):
+ * Plain HTTP behind a trusted proxy (docs/remote-access.md#advanced-proxy-checks, T2 and T3):
  * a connection from a peer outside server.trusted_proxies is destroyed before any request is read, except
  * that this machine may ask GET /health (the container health check). Every other request, WebSocket
  * upgrades included, must say the browser used HTTPS. Returns whether a request may go on.

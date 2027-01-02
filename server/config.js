@@ -415,7 +415,7 @@ function normalizeConfig(
       throw new Error('server.trusted_proxies entries must be valid IPv4/IPv6 addresses or CIDRs');
   }
   config.trustedProxies = trustedProxies;
-  // How uburoom listens (docs/tls-and-remote-access.md): its own HTTPS (default), or plain HTTP that
+  // How uburoom listens (docs/remote-access.md#advanced-proxy-checks): its own HTTPS (default), or plain HTTP that
   // only the configured proxies may reach. public_url stays HTTPS and cookies stay Secure either way.
   config.listen = choice('server.listen', 'https', ['https', 'http-proxy']);
   if (config.listen === 'http-proxy' && !trustedProxies.length)

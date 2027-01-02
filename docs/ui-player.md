@@ -4,38 +4,33 @@
 
 ## Shared playback and room controls
 
-- Clicking Fullscreen, Theater or Notifications returns focus to the player. Keyboard activation keeps focus on the button. Player letter shortcuts remain available on transport buttons and sliders. Space activates a focused button, arrow keys adjust a focused slider, and text entry, dialogs and menus keep their own keys.
-- While a room command is pending, the timeline shows a busy state and keeps keyboard focus. A drag applies only to the video occurrence, room and connection where it began. A new title or loss of seek permission cancels the gesture. Moving the mouse after touch controls fade reveals the controls again.
-- A later Mute takes precedence over earlier volume changes. Unmute uses the last level the viewer chose.
-- The inline player clears idle controls over the picture and keeps them available while using the controls.
-
-- **Keyboard shortcuts** appear beside the current action on desktop hover and keyboard focus, above the timeline. Show keys only for supported actions and keep the control's accessible name and shortcut separate.
-- **Center overlay:** toggles play and pause on hover for people who may manage playback, and is hidden whenever it would do nothing.
-- **Personal toggles:** Mute, Captions, Picture-in-Picture and Theater report their state with `aria-pressed` and keep action labels.
-- **Desktop fullscreen idle:** with the mouse at rest during playback, controls and pointer hide; they stay while paused, over player chrome, or with a menu or drawer open.
-- **Fullscreen drawer:** Menu opens it on the right, on a solid background. It exists mainly for the Discord Activity, where it is the only way to the room, queue and media, and people keep it open while they watch.
-  - It is one column with the Room, Queue and Media tabs at every size. Its header stays on one row, with Watch nights and Server settings as icons; only the Activity's Open in Browser may take a second row.
-  - The whole picture fits beside the drawer, with its subtitles, title, controls, prompts and end screen. It resizes in one step, without an animation. The drawer takes 40% of the window, between 360 and 640px, so the picture keeps the larger share. Where space is short, Notifications, Picture-in-Picture, Theater and the volume slider step aside. On an upright phone the drawer leaves only a strip with Close.
-  - The player's controls work while it is open. Pressing the picture, Escape or Close shuts it.
+- **Focus.** Clicking Fullscreen, Theater or Notifications returns focus to the player. Keyboard activation stays on the button. Letter shortcuts work on transport buttons and sliders. Space activates focused buttons and arrows adjust sliders. Preserve keys in text fields, dialogs and menus.
+- **Shortcuts.** On desktop hover or keyboard focus show supported keys beside the action, above the timeline. Separate shortcuts from accessible names.
+- **Timeline.** Show pending commands as busy without losing focus. Bind each drag to its original occurrence, room and connection. Cancel on new media or lost seek permission.
+- **Controls.** Hide idle overlays. Moving the mouse restores faded touch controls. Keep controls visible during interaction. Offer the hover Play/Pause overlay only when actionable. Mute, Captions, Picture-in-Picture and Theater keep action labels and report `aria-pressed`. Mute overrides earlier volume changes. Unmute restores the last chosen level.
+- **Desktop fullscreen.** Hide controls and pointer during idle playback except over chrome or with an open menu or drawer. Keep them visible while paused.
+- **Drawer.** Menu opens a solid right column with Room, Queue and Media tabs at every size. It’s the only route to those panels in Discord Activity. Use one header row with Watch nights and Server settings icons. Only Activity’s Open in Browser may wrap.
+  - Fit the whole picture, captions, title, transport, prompts and ending beside the drawer immediately. Allow 40% width (360–640px). Drop Notifications, Picture-in-Picture, Theater and volume slider when short of space. Leave a strip with Close on upright phones.
+  - Keep playback controls usable. Close via picture, Escape or Close.
 
 ### Queue and countdown
 
-- The queue and player use the same playback permissions and countdown. Queue names the next visible title during the countdown and while waiting for a manual start. While waiting for viewers, both offer Pause.
-- If Now Playing arrives before its new queue page, hide the old ranking until it catches up. Compare queue entry IDs so two copies of one film can still play in sequence.
-- Queue estimates include the intermission before each automatic start. Cancellation identifies the person who stopped the countdown and leaves the next title ready for a manual start. Activity distinguishes skips, completions and automatic starts, and shows who turned Auto-play on or off.
-- The player has a keyboard shortcut in the Tab order that opens Queue and focuses its first upcoming entry. Keyboard focus follows the same entry through local and remote reorders. In Media, the position link keeps its focus ring through queue refreshes while the occurrence survives. Play next reveals the promoted entry beneath Now Playing. A timed Undo shows the keyboard shortcut, remains available over a poll and restores focus to the edited entry when possible. Activity records moves and reversals.
-- During a reorder, the queue tries to keep the action under a stationary mouse in place. If a different target takes its place, the first click is refused and the viewer is asked to point again.
+- Share playback permissions and countdown across Queue and player. Name the next visible title through countdown or manual wait. Both offer Pause while waiting for viewers. [Finish estimates](ui-rooms.md#queue-layout-and-actions) include automatic intermissions.
+- On cancellation name the person and leave the next title ready for manual start. Activity distinguishes skips, completions, automatic starts and who changed Auto-play.
+- If Now Playing arrives before its new page, hide stale rank. Track entry IDs so repeats stay distinct. The player’s shortcut in the Tab order opens Queue and focuses the first upcoming entry. Keep focus on surviving rows and Media position links through refresh and reorder.
+- Play next reveals the promoted entry below Now Playing. [Undo](ui-rooms.md#undo-and-current-video) shows its shortcut, appears above polls and restores focus to the edit where possible. Activity records moves and reversals.
+- Preserve the target under a stationary mouse during reorder. If it changes, refuse the first click and ask the viewer to point again.
 
 ### Viewers and phone controls
 
-- **Phone transport:** the bar keeps Play, Previous, Next, Subtitles, Volume, Player settings and Fullscreen. Notifications and Picture-in-Picture move into a Player group in Player settings, shown only in the phone layout and mirroring the bar controls. Theater is not offered. In the lobby the bar also shows the settings gear, whose dialog then holds only the Notifications switch.
-- **Phone volume:** the speaker button alone, its icon showing the level. Tapping opens a vertical slider with mute at the bottom, closing after a few seconds idle once keyboard focus leaves it, on outside tap and on Escape. Browsers that ignore page-set volume (iOS Safari) never show a slider; the button mutes directly.
-- **iPhone fullscreen:** uses native video fullscreen with system controls; text subtitles become native captions and other formats need Burn-in.
-- The live viewer list counts connected people. The viewer info card says who is currently running playback. Activity identifies automatic handoffs separately from someone choosing Play or Pause. Settings retains room assignments and marks absent people as Away.
-- Sync details separate the latest offset, the rolling score and the room’s play state. A warning retained after a clean reading shows its age. Viewers without access to health details see no invented counts. Between titles, the roster hides sync readings.
-- When room contact is stale, the connection warning stays above the prompt, shared queue actions and readiness replies disable, and time estimates pause. The viewer can still hide the prompt.
-- On an inline phone player, polls, readiness checks and breaks sit below the picture. In tall portrait fullscreen layouts, place them above a widescreen picture when space allows. During a poll, a pending readiness check offers **Show**. The poll scroll hint tracks the last visible choice. Reopening a poll from Activity brings the choices into view.
-- Touching the picture to reveal controls does not also activate a control underneath. The fullscreen ending screen includes an exit. Exiting fullscreen or rotating the phone keeps the current queue position where possible. Selecting Queue again brings its entries into view.
+- **Phone transport.** Keep Play, Previous, Next, Subtitles, Volume, Player settings and Fullscreen. Move Notifications and Picture-in-Picture into a phone-only Player group mirroring the transport. Omit Theater. In the lobby offer the settings gear with Notifications alone.
+- **Phone volume.** Show level on the speaker button. Tap for a vertical slider with mute below. With captions on outside fullscreen, [open horizontally along the controls](../web/styles/transport-bar.css) to clear captions and the seek bar. Close on outside tap, Escape or a few idle seconds after focus leaves. On browsers without page volume control, including iOS Safari, mute directly.
+- **Phone picture.** With inline captions leave the paused center clear on small players and retain transport controls. Touch wakes fullscreen controls even after mouse timeout, without triggering the covered action. Include Exit at fullscreen ending. Preserve Queue position on rotation or exit. Reselecting Queue reveals entries.
+- **iPhone fullscreen.** Use native video and system controls. Convert text to native captions. Other formats require Burn-in.
+- **Prompts.** Place polls, readiness and breaks below inline phone video or above widescreen video in tall fullscreen where possible. Keep polls off video during volume adjustment and accessible in Activity. Follow the last visible choice with the scroll hint. Reopening shows choices. Offer **Show** for pending readiness during a poll.
+- **[Viewers](ui-rooms.md#viewers).** Count connected people, identify who runs playback on their card and retain assignments marked Away in settings. Distinguish automatic handoffs from manual Play or Pause in Activity.
+- **Sync.** Separate latest offset, rolling score and room play state. Show the age of warnings retained after recovery. Never invent restricted health counts. Hide sync between titles.
+- **Stale contact.** Warn above the prompt. Block live commands, including queue edits and readiness responses. Pause estimates but allow hiding the prompt.
 
 ## Quality and delivery
 
@@ -60,13 +55,12 @@
 
 ### Player settings
 
-- Player settings has Playback, Subtitles and Media information sections. Lead Playback with Video and Audio, followed by Playback source and available Activity sharing controls. Pair related panels on wide screens and stack them on phones. Keep routine hints brief and show device, file and availability details beside the affected control.
-- **Preference recovery:** after a reconnect or reload, quality, volume, subtitles and audio language restore from saved preferences; fullscreen is re-entered by the viewer.
-- **Desktop quick settings** omit chapters when absent and quality for local files and YouTube embeds. When no subtitle track is available, Subtitles offers Load file if the viewer can load local subtitles. Subtitle sync appears for a selected track with adjustable timing.
-- **Sliding menu:** desktop player settings use one sliding menu: arrows open choices in place, final choices and `Tab` close it, and Back stays below the scrolling choices. The timeline shows chapter breaks with title and time on hover. Skip intro and Skip credits appear only for people who may manage playback.
-- **Full Player settings:** More settings opens Playback. Subtitle sync opens Subtitles at the delay control, and the Video check toast opens Media information at the check. Section navigation stays visible while its content scrolls. The phone lobby shows only Notifications.
-- **Advanced:** a collapsed disclosure (`Advanced`) in full Player settings → Playback → Video after HDR (not in the sliding menu). Contains four segmented controls applied live on UbuPlayer and saved per browser: **Tone mapping** (`Dynamic` default / `Static`), **Debanding** (`Auto` default / `On` / `Off`), **Scaling** (`High` default / `Standard`), and **Buffer size** (`Auto` default / `Large` / `Max`).
-- **Track settings** explain missing tracks beside the relevant label. Hide selectors and adjustments that depend on those tracks. Retain independent speaker preferences and supported subtitle file loading.
+- **Sections.** Keep Playback, Subtitles and Media information navigation visible while content scrolls. Lead Playback with Video and Audio, then Playback source and applicable Activity sharing. Pair related panels on wide screens, stack on phones. Put device, file and availability details beside each control.
+- **Recovery.** Restore quality, volume, subtitles and audio language on reconnect or reload. Viewers re-enter fullscreen themselves.
+- **Desktop menu.** Slide choices into one panel using arrows. Back stays below scrolling choices. Final selection or Tab closes it. Omit missing chapters and quality for local files or YouTube embeds. Show chapter breaks on the timeline with title and time on hover. Restrict intro and credits skips to playback controllers.
+- **Destinations.** More settings opens Playback. For tracks with adjustable timing offer Subtitle sync at the delay control in Subtitles. The Video check toast opens its check in Media information.
+- **Advanced.** Only in full Playback → Video, after HDR. Collapse by default. Apply segmented choices live on UbuPlayer and save per browser. Defaults first for Tone mapping (Dynamic, Static), Debanding (Auto, On, Off), Scaling (High, Standard) and Buffer size (Auto, Large, Max).
+- Explain missing tracks by their labels. Hide dependent controls. Keep speaker choices and offer Load file in Subtitles when supported even without tracks.
 
 ### Captions
 
@@ -84,9 +78,9 @@
 
 ## Activity sharing
 
-Player settings → Activity sharing shows two switches to viewers with their own sign-in on the video's media server (Plex or Jellyfin), worded for any server (owner-approved 2026-11-21): **Show what I'm watching on my media server** (on by default) and **Sync my watch progress to my account** (opt-in; resume points and watched marks). Jellyfin has no activity-only mode: it reports only while both are on.
+For viewers signed in to the video’s Plex or Jellyfin server, use provider-neutral switches (approved 2026-11-21). **Show what I'm watching on my media server** defaults on. **Sync my watch progress to my account** opts into resume points and watched marks. Jellyfin requires both.
 
-- **Discord Rich Presence:** a live Switch in Player settings beside Plex reporting, shown only inside a Discord Activity when enabled by server config, and off by default. Public rooms show the title with its year, then the night or room name. A Mystery title that has not started shows as "Mystery title" without progress, even for the host. Private rooms show only "Watching together".
+**Discord Rich Presence** sits beside reporting only in an enabled Discord Activity. Apply live, default off. In public rooms show title and year, then night or room name. Before a Mystery title starts show “Mystery title” without progress even for hosts. In private rooms show only “Watching together”.
 
 ## Picture-in-Picture
 
@@ -98,12 +92,11 @@ Player settings → Activity sharing shows two switches to viewers with their ow
 
 ### Navigation and search
 
-- **Media header:** one row: the Media heading, Back, Forward, Home and the library buttons, with Back to top at the end only once Media has scrolled past its top (it returns to the video).
-  - Libraries that do not fit go, in order, into a "More" menu at the end of the row; the current library always stays on the row. When even it and More do not fit, one button naming the current library (truncating if it must) opens the menu with every library. Past ten libraries the menu starts with a "Find a library" box. Library buttons never shrink to icons.
-  - Phones show no heading, because the tab names the panel; on Media Home, which has no library buttons, the search bar shares the navigation's row there. There are no breadcrumbs: the current library button, the page heading and Back, Forward and Home already say where you are and move between pages.
-- On desktop, fit library buttons and Back to top first. Search uses spare header space when available and returns to the toolbar when space is tight. Keep the same field, query and keyboard focus across layout changes. Show a small `/` hint in the empty field when space allows. Pressing `/` focuses Media search and selects the query when search is available, outside dialogs and text entry.
-- **Media tools:** search on its own row, then Sort, direction, Filters and, where available, Add, with the view switch at the end. While browsing down the catalog these rows slide up behind the header and scrolling up a little brings them back; they stay while search is focused or Filters is open, and snap instead of sliding with reduced motion.
-- **Browsing while changing rooms:** joining, switching or leaving keeps the signed-in viewer’s Media page, scroll position, filters, search and browsing history. Room progress, Continue in this room and room actions update in place. A guest’s catalog is available for the lifetime of their room grant.
+- **Header.** One row of Media, Back, Forward, Home, library buttons and Back to top (return to video once scrolled). No breadcrumbs. Phones use the Media tab as heading. On phone Home put search beside navigation.
+- **Overflow.** Move excess libraries in order into More. Keep the current library visible. When both cannot fit, one button labelled with the current library opens all, truncating text as needed. Never use icons alone. Above ten libraries lead with Find a library.
+- **Search.** On desktop give libraries and Back to top priority. Move the same search field between spare header space and its own toolbar row, preserving focus and query. Hint `/` when empty with space. Outside dialogs and text input, `/` focuses available search and selects the query.
+- **Toolbar.** Follow search with Sort, direction, Filters, available Add and the view switch. Slide rows behind the header on downward scrolling and reveal on slight upward scroll. Stay visible during search focus or open Filters. Snap for reduced motion.
+- **Room changes.** Preserve signed-in browsing history, page, scroll, filters and search on join, switch or leave. Refresh room progress, Continue in this room and actions in place. Guest catalogs expire with the room grant.
 
 ### Media Home and libraries
 
@@ -113,22 +106,18 @@ Player settings → Activity sharing shows two switches to viewers with their ow
 - **Library cards** (approved 2026-11-16) follow source and library order. Keep a tinted icon at top left, with the library name and server mark and name below. Collections uses a top-right button, icon only at narrow widths. The sync test video has its own card only in Admin mode.
 - **Local libraries** use the folder icon on cards and buttons. Group shows by season and episode. For movies, `parse_names` defaults on and supplies title, year and edition. Otherwise show the file name and subfolder. Offer release year where available, without genres or collections. Use nearby pictures first, then a video frame. Center a mismatched frame over a blurred, darkened copy to keep it whole (approved 2026-11-16).
 - **Jellyfin libraries** use the same movie, show, season, poster, filter and sort controls as Plex for each offered library. Omit Collections.
-- **Saved Uploads & YouTube (Unified Browse):** a configured Uploads library appears in source order on Media Home and in library navigation. When both Uploads and YouTube are enabled, they combine into one library tab showing a subtle monochrome `currentColor` YouTube mark (`.library-choice-badge`) and an **All · Saved · YouTube** segmented filter (with independent per-source scroll pagination and `addedAt` / seeded-random sorting), preserving each item's real `serverId` for playback and details.
-  - When only YouTube is enabled, Media shows a browse-only YouTube tab (monochrome `youtube` icon).
-- A corner **Add** button on Media Home cards (`[data-home-upload]`) and the library toolbar **Add** control open the single unified intake dialog whenever the viewer can upload files, fetch web links, or add YouTube links—there is no duplicate paste form in Media (only a dismissible preview panel when opening a YouTube playlist preview).
+- **Uploads and YouTube.** Place Uploads in source order on Home and in navigation. Combine both sources under one tab with a monochrome YouTube mark and All · Saved · YouTube filter. Page each independently, sort by date added or seeded shuffle and retain source identity. YouTube alone has a browse-only tab with monochrome icon.
+- **Add** on Home cards and the toolbar opens [one dialog](#uploads-and-web-links) for permitted files, web links or YouTube. Only playlist previews get a separate dismissible panel.
 
 ### Titles, artwork and actions
 
-- Small missing-art thumbnails beside a title use just a glyph. Keep identifying text on poster placeholders. When staging episodes for a watch night, include series, season and episode even if the episode has a title.
-- **Details backdrop** spans the top of the page, dimmed under the text and faded at the bottom. Start the poster, title and actions partway down it. Plex, Jellyfin and local folders can supply backgrounds. Use a plain layout without art.
-- **Title logos:** a movie or show whose media server has a title logo (Plex clearLogo, Jellyfin Logo) crossfades it in over the text title once it loads, in the space reserved for it so nothing moves, with the title as its text alternative; the text shows until then and when the logo fails.
-  - A details page's logo and backdrop load ahead of other pictures, starting on click, or when a mouse pointer or keyboard focus rests on the title for a moment. One already fetched shows at once, with no text first and no fade; only one that arrives while the page is open fades in. Episodes and seasons keep their text title. Logos carry a soft shadow, plus a thin dark edge in the light theme so white logos stay legible.
-- **Show and season line:** an episode's details page names its show and season above its title ("Show · Season 1"), and a season's page names its show, each a link there. A show or season already passed on the way returns as it was left; otherwise it opens fresh, as when the episode was opened from the queue.
-  - At the end of an episode's line, previous and next episode buttons (the header's navigation button style, labelled "E5", or "S2 · E1" across a season boundary, with the full title as their name) open the episodes either side in the show, Specials left out; the first and last episodes show only the one that exists, and Back returns to the episode before.
-- **Narrow Media rows** — Place multiple actions below the title when they would squeeze it out of the row. Keep a single Browse action inline. On narrow show and season pages let actions span the full width below the heading and artwork.
-- **Watched progress:** cards and details artwork show a primary-accent progress bar along the bottom of the poster when progress is actionable (between 10 seconds and 92%), preferring the room's history over personal Plex progress.
-  - In details, Play now (primary), Resume at MM:SS, Add to queue and Suggest (quiet, no outline) share one row; a show or season's Add show/season to queue is a quiet button too (wrapping only when it is too narrow), with no note about replacing the current video. Editions and versions appear separately labelled, with an Other editions section in details.
-- Media details keep Add to queue and Add again the same size. Multiple queue positions share a horizontally scrollable line. Play next follows the other actions.
+- **Artwork.** Small missing thumbnails beside titles use a glyph. Label poster placeholders. Include series, season and episode when staging episodes for a night.
+- **Details.** Dim the full-width Plex, Jellyfin or folder backdrop under text, fade its base and start poster, title and actions partway down. Use plain layout without art.
+- **Logos.** Preload movie or show logo and backdrop on click or brief hover or focus. Reserve space. Show text until Plex clearLogo or Jellyfin Logo fades in with title alternative. Retain text on failure and for episodes and seasons. Cached logos appear immediately without text flash. Use soft shadow plus thin dark edge in light theme.
+- **Show navigation.** Link show above season and both above episode. Restore previously visited pages, open others fresh. Add adjacent episode links (“E5”, “S2 · E1” across seasons) in header navigation style with full accessible titles. Skip Specials and omit missing neighbors. Back returns to the prior episode.
+- **Progress.** Mark actionable progress (10 seconds to 92%) along poster bottoms on cards and details in primary accent. Prefer room history over personal Plex progress.
+- **Actions.** One row with primary Play now, Resume at MM:SS and quiet unoutlined Add to queue and Suggest. Keep show/season additions quiet too. No replacement note. Keep Add again the same size as Add to queue. Place Play next last. Scroll multiple queue positions horizontally. Label editions and versions separately with Other editions in details.
+- **Narrow layouts.** Keep Browse inline alone. Move multiple actions below titles before crowding them. Let show and season actions span the width below heading and art.
 
 ### Uploads and web links
 
@@ -154,8 +143,9 @@ Player settings → Activity sharing shows two switches to viewers with their ow
 
 ### Ending and suggestions
 
-- **Ending interstitial:** when a video ends, the occurrence completes to history and unloads, and the ending screen takes the stage with dimmed artwork, a center play button (with a countdown ring during autoplay), a short summary, Watch again and Browse media. The plain empty stage appears only with no current video, history or upcoming item, offering Browse media alongside Invite when the room has an invite link. Play there selects the queued successor; restart stays a separate action. Keep the controls and countdown on the dark player palette in both themes. Allow the stage to grow for wrapped controls, with scrolling when its height is fixed.
-- **Media suggestions (library):** in cards and posters views everyone who can suggest gets a top-left `bulb` button, alongside top-right Add to queue for people who can add directly. A suggested video's bulb stays lit without hovering and, once more than one person agrees, widens from a circle into a pill showing the count; an unavailable title offers neither button (its bulb still shows if it was suggested), and disabled buttons never take the hover highlight; clicking it suggests, agrees or stops agreeing, and the last person to stop removes the suggestion. There is no "Suggested" badge.
+- **Ending.** Move the occurrence to history and unload it. Show dim art, centered Play with Auto-play countdown ring, summary, Watch again and Browse media. Play selects the queued successor separately from restart. Use the dark player palette in both themes. Grow for wrapped controls or scroll at fixed height.
+- **Empty stage.** Only with no current video, history or upcoming entry. Offer Browse media and Invite where applicable.
+- **Suggestions.** Cards and posters show permitted actions as a top-left bulb and top-right Add to queue. Click the bulb to suggest, agree or withdraw. Keep it lit on suggestions, widening to a count pill above one vote. Remove at zero. No separate badge. Unavailable videos retain only an existing suggestion indicator. Never highlight disabled actions on hover.
 
 ## Browser downloads
 
@@ -163,13 +153,13 @@ Player settings → Activity sharing shows two switches to viewers with their ow
 
 - Playable movie and episode details show **Download**, **Downloading…** or **Downloaded**. Download options on Chrome/Edge ask for a folder or browser storage on first use. Offer Original or Converted copy with quality, tracks, keep original audio and subtitles.
 - The storage bar shows the folder name, Allow access and Change folder as applicable on Chrome/Edge. Browser storage warns “Clearing site data deletes downloads.” Show preparation and transfer progress, Pause, Resume, Cancel, Play and Delete.
-- Room playback prefers a [matching download](downloads.md#client-protocol). Offer **Use room stream** in the toast, or **Allow** for folder access. Player settings → Playback → Source reads “Playing from your download” with its quality or Original, **Use room stream** and **Choose another file…**. Quality explains that choosing it switches back to the room stream.
+- Room playback prefers a [matching download](downloads.md#client-protocol). Offer **Use room stream** in the toast or **Allow** for folder access. Player settings → Playback → Playback source shows “Playing from your download”, quality or Original, **Use room stream** and **Choose another file…**. Explain that changing quality returns to the room stream.
 - Offline Play opens a saved title directly in UbuPlayer without a check-in deadline. Sign-out or loss of admission clears browser-managed files and records. Files in a user-selected folder remain on disk.
 - Changing the download folder affects future downloads. Each existing download uses its original folder for playback, resume and deletion. New downloads take an unused name. If deletion fails, the record stays visible with an error. Older folder downloads without a saved file handle and files detected as replaced offer **Remove from list**, which leaves the file on disk.
 
 ## Installable app and offline
 
-- **Install app:** a quiet "Install app" button (`download` icon) at the top of the Account window, under the theme switch. It shows only after the browser offers installing (Chrome and Edge; Firefox has none), never in the installed app or the Discord Activity, and goes once installed. It never prompts on its own; clicking it opens the browser's own install dialog. Each server is its own app, named `uburoom · <server name>` (Server settings → System & backup → Server name, `server.name`), or `uburoom · <address>` when no name is set.
-- **Offline status** uses the Search slot while browsing a saved catalog after a connection failure. Select Offline for the saved timestamp and search availability. A cold offline start opens Media with a permanent status line for Reconnect. Queue explains that a connection is needed and offers **Browse saved media**.
-- **Saved catalog:** offline, Media Home, libraries, pictures and details already seen on this device stay browsable as usual. Play and Resume are disabled and read "Needs a connection"; search is unavailable while offline and a draft in the read-only field survives a temporary outage; a page never opened online says "Needs a connection" with Retry. Downloaded titles keep **Play** enabled and open directly in UbuPlayer with no server connection. Nothing is prefetched.
-- **Offline start:** when the app is opened without a connection, the page shows the last signed-in account's saved catalog. The stage reads "Rooms need a connection" and room creation is hidden. With nothing saved, the sign-in card reads "uburoom needs a connection" with Retry. When the server answers, the page reloads automatically unless the viewer has opened a download in the player. In that case playback continues and the offline line offers **Reconnect**. Choosing it reloads the app.
+- **Install app.** Place the quiet download button below Light theme in Account only while the browser offers installation, outside Activity and installed apps. Open the browser prompt only on click. Hide the button after installation. Name each server’s app `uburoom · <server name>` from System & backup, falling back to its address.
+- **Connection loss.** Replace Search with Offline for saved time and search availability. Preserve read-only search drafts. Show previously visited Media Home, libraries, pictures and details without prefetching. Disable Play and Resume with “Needs a connection” except [downloads](#browser-downloads). Offer Retry on unseen pages.
+- **Offline launch.** Open Media with the last signed-in account’s catalog and persistent Reconnect. Hide room creation. Show “Rooms need a connection” on stage and Browse saved media in Queue with an explanation. Without saved data show “uburoom needs a connection” and Retry on sign-in.
+- **Recovery.** Reload when the server answers unless a download is playing. Continue playback until the viewer chooses Reconnect to reload.

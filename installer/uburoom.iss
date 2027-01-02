@@ -15,8 +15,8 @@
 ;   /DOutputBaseFilename=<output filename without .exe>
 ;
 ; Code signing:
-;   SignPath Foundation OSS signing runs server-side in CI (see docs/releases.md),
-;   so no local SignTool directive is hardcoded here.
+;   Builds are unsigned pending SignPath approval. The planned CI hooks are
+;   documented in docs/releases.md. Keep SignTool out of local builds.
 
 #ifndef SourceDir
   #error "SourceDir must be defined via /DSourceDir=<path>"

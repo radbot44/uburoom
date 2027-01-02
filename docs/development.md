@@ -39,7 +39,7 @@ The README and guides use local files in [docs/images](images/). With a sibling 
 
 ## Tests
 
-Follow the [testing rules](../AGENTS.md#verification-and-repository-hygiene). Start with the affected test file. Extend an existing scenario when possible. Use the full suite for broad regression or release claims. Record exact commands, failures, skips and remaining checks in [testing](testing.md). Missing prerequisites and unexpected skips leave the result unverified.
+Follow the [testing rules](../AGENTS.md#verification-and-repository-hygiene). Start with the affected test file. Extend an existing scenario when possible. Use the full suite for broad regression or release claims. Report exact commands and follow the [evidence rules](testing.md#maintenance). Missing prerequisites and unexpected skips leave the result unverified.
 
 | Need | Command |
 | --- | --- |
@@ -56,7 +56,7 @@ Follow the [testing rules](../AGENTS.md#verification-and-repository-hygiene). St
 
 ### Browsers and media
 
-Use isolated accounts and media. Have TLS, Chrome, Firefox and FFmpeg with FFprobe available as needed. Check focus, scrolling, drafts and playback in both browsers. A fixture pass establishes isolated behavior. Real providers and production changes need separate authorization.
+Use isolated accounts and media. Have TLS, Chrome, Firefox and FFmpeg with FFprobe available as needed. Check focus, scrolling, drafts and playback in both browsers. A smoke pass applies only to the tested tree. Run upload checks separately when affected. A fixture pass establishes isolated behavior. Real providers and production changes need separate authorization.
 
 | Need | Command |
 | --- | --- |
@@ -95,7 +95,7 @@ Captures switch theme through the appearance toggle and freeze motion, overlay s
 [The scheduler](../web/watch/scheduler.js) ticks every 250 ms. Use [the mapped room clock](../web/watch/time.js) for playback deadlines, monotonic time for elapsed intervals and local wall time for calendar displays.
 
 - **Styles.** Keep styles with their component in `web/styles/`. `tokens.css` declares the cascade order `vendor` (OverlayScrollbars and its theme), `tokens`, `base`, `components`, `layout`, `exceptions`. Style by class. IDs serve as script hooks, with a few legacy specificity exceptions. Put cross-component overrides in `exceptions.css`. Avoid `!important`. Other pages load `styles/all.css`.
-- **Phone layout.** [Layout](../web/watch/layout.js) tracks the [single breakpoint](../web/watch/breakpoints.js) in the store and mirrors it to `body[data-layout]`. Both scripts and styles read it. The phone layout survives fullscreen rotation.
+- **Responsive layout.** [Layout](../web/watch/layout.js) tracks separate [phone and single-column breakpoints](../web/watch/breakpoints.js). Phone mode survives fullscreen rotation and sets `body[data-layout]`. Phone, single-column and immersive views use tabs (`body[data-tabs]`). Keep the first-paint phone query in [watch-layout.js](../web/watch-layout.js) in sync.
 - **Positioning.** For popovers, player settings, the timeline tooltip and viewer cards, scripts measure and set `--x` and `--y` plus `--menu-height` for the menu. Styles apply them. Revisit CSS anchor positioning when it works reliably in Firefox.
 
 ### First paint and startup
@@ -150,8 +150,7 @@ To test or time a conversion outside the server, capture the arguments [AV1](../
 - For AV1 subtitle burns, compare the verified picture and authored cues at each resolution. QSV and NVENC can share decoding and tone mapping for one embedded text track. Keep external and bitmap subtitles separate.
 - Cap each test process with a timeout, so a stalled run cannot hold the GPU for the runs after it.
 - Expected noise, not failures: ffprobe prints `Error parsing Opus packet header` for every converted chunk's audio, and Intel's runtime prints `TEELIB … SendIOCTL` lines when QSV sessions start together.
-- Found on Windows with an Intel Arc A380 (driver 32.0.101.6647, FFmpeg build of July 2025): D3D11-to-Vulkan and Vulkan-to-QSV frame mapping are not implemented, and Vulkan decode fails to start for 10-bit HEVC, so HDR frames cross to libplacebo through system memory. `av1_qsv` rejects QVBR; `-b:v` equal to `-maxrate` selects CBR, and a lower `-b:v` selects VBR. `vpp_qsv` tonemapping crushes shadows, while its scaling matches libplacebo (SSIM 0.99). Recheck these after a driver or FFmpeg update. With driver 32.0.101.9175 and FFmpeg 9.0.2, Vulkan HEVC decode crashes instead, and the driver has no Vulkan video encode, so `av1_vulkan` cannot open.
-- Found on Windows with an RTX 4090 (FFmpeg 2024-08 and 9.0.2): CUDA frames cannot be mapped or copied into Vulkan, but Vulkan decode works. The NVENC HDR route decodes on Vulkan, tonemaps with libplacebo, copies to CUDA (`hwupload=derive_device=cuda`), scales smaller qualities with `scale_cuda` and gives NVENC the CUDA frames: five qualities ran at 10.5x real time, against 7x through CUDA decode and system memory, with the same picture (SSIM 0.995). When Vulkan setup fails, FFmpeg decodes on the CPU without an error, so the route watches for `Failed setup for format vulkan` and steps down. From FFmpeg 8, encoders negotiate colour tags: GPU frames still tagged BT.2020 cannot reach an encoder told `-colorspace bt709`, which is why every HDR route ends in libplacebo's BT.709 output.
+- After a driver or FFmpeg change, verify the actual decoder, encoder, frame transfers and HDR color tags. Check stderr for silent CPU fallback, including `Failed setup for format vulkan`. Compare with the [AV1 conversion runs](archive/testing-log.md#local-av1-conversion-december-27-2026) and [HDR, audio and caption checks](archive/testing-log.md#av1-subtitle-windows-sound-and-intel-hdr-december-27-2026).
 
 ### Checking audio joins
 
@@ -163,8 +162,6 @@ Matroska rounds timestamps to milliseconds. [Frame grids](../server/media-facts.
 - FLAC and PCM need equal packet sizes. TrueHD requires evenly spaced major syncs and one access unit per packet. Discard FFmpeg's extra opening frame and samples before the first valid frame with `aselect`.
 - Joins may differ by up to a millisecond without a grid, including Vorbis, Opus, ALAC, variable-size FLAC/PCM, irregular TrueHD or missing initial probe data. AAC-LD and ELD frames do not fit the AAC grid.
 
-Offline comparisons at chunk boundaries and after seeks matched a continuous decode for DTS (`sync-tone.mkv`), DTS-HD MA, AC-3 and E-AC-3 with `initial_padding`, MP3, TrueHD (synthetic and UHD Blu-ray), FLAC, PCM and audio delayed 1.5 or 7.5 s. AAC in Matroska and MP4 with an edit list matched timing with noise around −100 dB.
-
 ## Windows installer smoke
 
 Sign in to a clean Windows 11 VM desktop as a standard user. Open PowerShell in the checkout with Edge and the built installer available. Set `$installer` to the EXE path, `$sha256` to its expected SHA-256 digest from the release and `$commit` to the release commit. The smoke uses Node and dependencies from the installed payload.
@@ -173,13 +170,20 @@ Sign in to a clean Windows 11 VM desktop as a standard user. Open PowerShell in 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows-installer-smoke.ps1 -Installer $installer -ExpectedSha256 $sha256 -ExpectedCommit $commit
 ```
 
-The command returns exit code 0 for pass and 1 for a failed check. It prints the evidence directory and writes a new run under `%LOCALAPPDATA%\uburoom-smoke-evidence` by default. Use `-EvidenceDirectory` to choose the parent directory. Each run saves `result.json`, the installer log, the installed build manifest, setup screenshots and playback evidence. After a failure, use the result’s stage, the installer log or the browser failure screenshot and text to locate the failing step. Use a fresh profile or revert your VM snapshot for a new install run.
+Exit code 0 means pass and 1 means failure. Inspect the printed directory under `%LOCALAPPDATA%\uburoom-smoke-evidence` (override with `-EvidenceDirectory`) for `result.json`, the installer log, build manifest, screenshots and playback evidence. Use the recorded stage to isolate failures. Restore the clean snapshot or use a fresh profile between installations.
 
-The smoke uses the packaged launcher’s configuration to start the installed server. The wizard uses a disposable local account and a folder of bundled media. The test picks **This computer only** and runs headless Edge with a disposable browser profile for loopback HTTPS. To expose the **Sync test video** card, it temporarily adds the fixture operator to `rooms.admin_identities` and turns on uburoom’s room Admin mode. The command restores the generated config and stops the fixture server on exit. The Windows account remains a standard user throughout.
+The smoke starts the installed server with the launcher config. Headless Edge uses a fresh profile, loopback HTTPS, **This computer only**, a disposable local account and bundled media. To see **Sync test video**, it temporarily adds the operator to `rooms.admin_identities` and enables Admin mode. On exit it restores the generated config and stops the fixture server.
 
 In VirtualBox VMs where multi-vCPU clock drift triggers a Node/libuv clock assertion, pin the guest PowerShell/Node process to 1 vCPU while keeping `msedge.exe` and `ffmpeg.exe` on all vCPUs so initial video buffering does not trip the room readiness gate. When testing an in-place installer upgrade over a running tray, wait for `update-recovery.json` and `update-owner.lock` to clear before polling `/health` (Inno Setup launches `update-windows.js bootstrap` asynchronously), and capture fixture stderr.
 
-Run the [Edge history check](testing.md#manual-edge-backforward-check) separately.
+Record the VM result under the [evidence rules](testing.md#maintenance). Run the following manual check separately.
+
+### Manual Edge Back/Forward check
+
+1. Play synthetic media in a test room. In **Player settings → Playback → Playback source**, pick a matching local file. Confirm local playback and decoded frames.
+2. Go Back to another page, then Forward to the room. Record whether it reloaded, whether the file stayed attached and what the instructions say.
+3. If detached, reselect the file. Compare decoded playback with the target from diagnostics or a second viewer. For a paused room, confirm the seek and that Play advances frames. For a moving target, keep an eligible viewer connected or resume the stream before reselection. Record which method you used.
+4. Save screenshots, expected and actual positions, decoded frame counts, installer revision and Edge version. Mark **pass**, **usable recovery** or **broken recovery**.
 
 ## P1/P2/P13 live two-viewer continuity check
 
@@ -193,4 +197,4 @@ Record the commit, Node and Plex versions, browser or Discord versions, accelera
 4. **Retention (P13).** Pause midway through an item in the kept room. Close and reopen it through the UI. Check the saved item, position, queue order, fresh admission and readiness. No live stream or consent should carry over. Restart and crash tests need separate approval.
 5. **Cleanup (P1/P2/P13, isolated environment only).** Briefly disconnect one viewer. The other should continue. Check that the returning viewer gets a newly authorized stream and final departure releases only the room’s Plex and FFmpeg work. Leave live credentials, media and unrelated jobs alone.
 
-Report each stage under the [verification standard](testing.md#verification-standard-for-new-work). Separate review, isolated regression, provider or device checks and human picture and audio acceptance. Include timestamps, deviations, client diagnostics, expected and actual queue and room state, Plex output count and cleanup. Mark missing traces as unverified. Put dated results in the [verification log](archive/testing-log.md) and update the open checks in [testing](testing.md).
+Report each stage under the [verification standard](testing.md#verification-standard-for-new-work). Separate review, isolated regression, provider or device checks and human picture and audio acceptance. Include timestamps, deviations, client diagnostics, expected and actual queue and room state, Plex output count and cleanup. Mark missing traces as unverified. Follow the [evidence rules](testing.md#maintenance).

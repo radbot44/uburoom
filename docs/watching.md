@@ -49,4 +49,4 @@ On a phone, switch between **Room**, **Queue** and **Media** below the video. A 
 
 Select **Leave** to exit. Reopen your invite to come back. If the link says **Invite unavailable**, ask the host for a fresh link. A temporary room can disappear when everyone leaves.
 
-[Rooms and queues](rooms-and-queues.md) · [Downloads](downloads.md) · [All guides](README.md)
+[Rooms and queues](rooms-and-queues.md) · [Watch offline](downloads.md#save-and-play-a-video) · [All guides](README.md)

@@ -611,7 +611,11 @@ function mount({ request, trigger, getCsrf }) {
         : `Installed ${result.installed}. Latest stable release ${result.target}.`;
       if (!result.available) return;
       applyUpdate.hidden = !result.canInstall;
-      if (!result.managed || result.canInstall) return;
+      if (result.canInstall) return;
+      if (!result.managed) {
+        node('p', updateDetails, 'Open the release notes to check the upgrade path for this version.', 'hint');
+        return;
+      }
       if (result.kind === 'compose' || result.kind === 'git') {
         const command =
           result.kind === 'compose'
@@ -621,8 +625,8 @@ function mount({ request, trigger, getCsrf }) {
           'p',
           updateDetails,
           result.kind === 'compose'
-            ? `Run from the Compose project on the host with uburoom-update.js from the release. Image ${result.image}.`
-            : 'Run from the uburoom checkout on the server host.',
+            ? 'Download uburoom-update.js from the release. Run this in your existing Compose project on the host with Node.js 22.13 or newer. The server will restart.'
+            : 'Stop uburoom. Run this in a clean checkout on the host. Add --config path/to/config.yaml if you use a custom config.',
           'hint',
         );
         node('code', updateDetails, command);
@@ -636,6 +640,10 @@ function mount({ request, trigger, getCsrf }) {
             copy.textContent = 'Select and copy the command';
           }
         });
+        if (result.kind === 'git') {
+          node('p', updateDetails, 'Restart uburoom as usual. After it starts, run this to finish the update.', 'hint');
+          node('code', updateDetails, 'node scripts/update-host.js git-finish');
+        }
       } else node('p', updateDetails, 'Open the release notes to continue on the server PC.', 'hint');
     } catch (error) {
       updateStatus.textContent = error.message || 'Could not check for updates.';

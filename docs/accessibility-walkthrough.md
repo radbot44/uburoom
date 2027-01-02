@@ -1,6 +1,6 @@
 # Browser accessibility walkthrough (Stage 2)
 
-This records the **November 13, 2026** Stage 2 browser checks on `main` after `9a3e064`. Selectors, sizes and screenshots describe that revision. Later changes to rooms and the watch night planner need their own checks. See the [design guide](design-guide.md) for current standards and [testing](testing.md) for open gates.
+**Historical report · November 13, 2026.** These Stage 2 results, selectors and screenshots apply to `main` after `9a3e064`. Room and watch night changes need fresh checks. Use the [current walkthrough](design-guide.md#accessibility-walkthrough) and [P7 verification register](testing.md#outstanding-m1-verification-register) for today’s checks.
 
 The run covered source inspection (A) and isolated Chromium and Firefox checks (B) with `scripts/lib/ui-fixture.js`. It used no live Plex, Discord, Activity or production server.
 

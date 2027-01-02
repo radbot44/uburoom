@@ -1,8 +1,6 @@
 # Releases and versioning
 
-This document defines how uburoom versions and releases work, including the operational runbook for cutting a release. Draft Windows packaging is automated in `.github/workflows/release.yml` using `scripts/package-standalone.js` and `installer/uburoom.iss`; SignPath Foundation OSS code signing remains pending approval. Current release readiness and verification evidence live in [testing](testing.md) and the [roadmap](../ROADMAP.md).
-
-For a maintainer release, follow the [release runbook](#release-runbook), build the [Docker image](#docker-image) from the same application commit, and record both results in [testing](testing.md). The [upgrade guide](upgrading.md) is what hosts follow after publication.
+Follow the [release runbook](#release-runbook) and [release gates](../ROADMAP.md#release-gates). Build Windows and [Docker](#docker-image) from the same application commit. Follow the [evidence rules](testing.md#maintenance) for all results. Hosts follow [backups and upgrades](upgrading.md).
 
 ## Unreleased upgrade notes
 
@@ -55,9 +53,11 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
    - Find the last **published** release tag via `gh release list` (do not compare against superseded unpublished drafts).
    - Diff storage, configuration, upgrade docs, and wire protocol against it:
      ```powershell
-     git diff <last-published-tag>..HEAD -- server/storage.js config.example.yaml docs/upgrading.md docs/wire-protocol.md
+     git diff <last-published-tag>..HEAD -- server/storage.js server/database.js server/config.js server/update-state.js server/update-baseline.json config.example.yaml docs/upgrading.md docs/wire-protocol.md
+     node scripts/check-docs.js
      ```
-   - Confirm [upgrading.md](upgrading.md) matches `SCHEMA_VERSION` in `server/storage.js`. Rehearse explicit SQLite and config migrations from the supported baseline, and note them in the release notes. Review the minimum supported version in the update manifest when changing the upgrade path.
+   - Confirm [upgrading.md](upgrading.md) matches `SCHEMA_VERSION` in `server/storage.js`. Rehearse explicit SQLite and config migrations from the supported baseline, and note them in the release notes. Check the manifest floor against the baseline. Keep version-specific labels and intermediate steps until their supported paths end.
+   - Check setup, app and website links against the release tree. Review [examples and screenshots](development.md#refresh-the-guide-screenshots) against actual labels and actions. Check attribution in [third-party notices](third-party.md).
 
 2. **Check bundled and Docker FFmpeg security currency.**
    - Check that the bundled Windows FFmpeg (`scripts/standalone-dependencies.json`) and the Docker image's Debian FFmpeg package are current on security fixes before cutting the release.
@@ -92,7 +92,8 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
 
 6. **Verify the downloads and write release notes.**
    - Inspect the draft with `gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,assets`. Download each asset, compare its SHA-256 to GitHub's digest, and inspect the ZIPs for the expected build, license and source files and the absence of private material.
-   - Run the [clean Windows VM check](development.md#windows-installer-smoke) on the downloaded draft installer. Verify the tag commit and digest. Use a signed-in, interactive standard-user session. Record the Windows build, installed slot and result in [testing](testing.md).
+   - Extract the portable ZIP and run `node scripts/check-docs.js <extracted-folder>` from the matching checkout. Check the offline setup, restore, remote access and license links. After a managed upgrade, read `current.txt` and open `versions/<slot>/app/README.md` for the active guides. The root copy belongs to the original ZIP.
+   - Run the [clean Windows VM check](development.md#windows-installer-smoke) on the downloaded draft installer. Verify the tag commit and digest. Use a signed-in, interactive standard-user session. Summarize the VM run in [testing](testing.md#maintenance) and link its dated record.
    - Build and verify Docker in parallel when it is part of the release. See the [Docker image procedure](#docker-image).
    - Write curated release notes to a file covering:
      - Direct links to the installer (`uburoom-<slot>-setup.exe`) and portable ZIP (`uburoom-<slot>-win-x64.zip`) with bundled Node.js/FFmpeg versions from `scripts/standalone-dependencies.json`.
@@ -108,7 +109,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
      # Final release intended to become GitHub Latest:
      gh release edit vX.Y.Z --draft=false --prerelease=false --latest --title "uburoom vX.Y.Z" --notes-file <notes-file>
      ```
-   - Verify the public release and all download links. When Docker is included, verify the public pull and put the image digest, Compose file, and matching source record in the release. Record the final asset and image identities in [testing](testing.md).
+   - Verify the public release and all download links. When Docker is included, verify the public pull and put the image digest, Compose file, and matching source record in the release. Include final asset and image identities in the [release evidence](testing.md#maintenance).
 
 8. **Check the download page and any separately approved deployment.**
    - Follow the live website's Windows installer, portable ZIP, Docker Compose and tagged source links in a fresh browser profile. Compare the packaged downloads with GitHub's published digests and check that the source archive and Compose image use the published tag. When updating the site's pinned fallbacks, verify that its Compose file matches the release asset. Follow the website repository's validation and deployment instructions.
@@ -144,7 +145,7 @@ docker build --platform linux/amd64 --build-arg "UBUROOM_REVISION=$revision" `
 
 ### Rehearse the pull
 
-Tag and push the candidate to a loopback registry. Copy [deploy/compose.yml](../deploy/compose.yml) to an empty scratch directory. In that copy, point `image:` at the loopback registry and bind the port to loopback. Run `docker compose pull` and `docker compose up -d --no-build --wait`. Complete setup, play fixture media and confirm decoded video, recreate the container, then sign in and reopen the saved room. Check that the config and key mounts use the documented destinations and the key bytes match across container recreation. For a release that claims a supported cross-version upgrade, repeat with populated data and rehearse rollback with its matched backup. Record the commands and outcomes in [testing](testing.md).
+Tag and push the candidate to a loopback registry. Copy [deploy/compose.yml](../deploy/compose.yml) to an empty scratch directory. In that copy, point `image:` at the loopback registry and bind the port to loopback. Run `docker compose pull` and `docker compose up -d --no-build --wait`. Complete setup, play fixture media and confirm decoded video, recreate the container, then sign in and reopen the saved room. Check that the config and key mounts use the documented destinations and the key bytes match across container recreation. For a release that claims a supported cross-version upgrade, repeat with populated data and rehearse rollback with its matched backup. Record the rehearsal with the [release evidence](testing.md#maintenance).
 
 Inspect the runtime image and context for private files. Preserve app and dependency notices. Pair the image with its archived app source, the exact Dockerfile and context rules, and matching runtime sources or durable source references. Record the platform, base digest, image manifest digest, and OCI application version and revision. Use `dpkg-query` to obtain exact Debian binary and source package versions and map those sources against [Debian Snapshot](https://snapshot.debian.org/). The Windows GPL ZIP describes a different FFmpeg build.
 
@@ -186,42 +187,7 @@ node scripts/package-standalone.js --installer
 
 ### Enabling SignPath Foundation OSS signing
 
-Release binaries are currently unsigned until SignPath Foundation OSS onboarding is approved. Do not add unconfigured signing steps to `.github/workflows/release.yml` before approval, as missing secrets or unapproved projects will fail release builds.
+**The Windows binaries are unsigned.** Keep the SmartScreen warning until signing is approved, configured and verified. The [release workflow](../.github/workflows/release.yml) marks two future signing steps. Leave them inactive until SignPath approves the project and can verify the build origin. Keep signing keys out of the repository and GitHub Secrets.
 
-Once the [SignPath Foundation](https://signpath.org/) approves uburoom:
-
-1. **Install the SignPath GitHub App** on the repository so SignPath can verify workflow origin and confirm all jobs ran on GitHub-hosted runners.
-2. **Create SignPath artifact configurations** in the SignPath organization for:
-   - First-party tray binary (`uburoom-tray.exe`, PE Authenticode signing).
-   - Inno Setup installer (`uburoom-*-setup.exe`, Inno Setup artifact configuration so both the outer installer and embedded uninstaller are signed).
-   - Do **not** re-sign bundled third-party runtimes (`node.exe`, `ffmpeg.exe`, `ffprobe.exe`).
-3. **Add repository secrets and variables** (never store private keys or PFX certificates in GitHub Secrets):
-   - Secret: `SIGNPATH_API_TOKEN`
-   - Variables (or explicit slugs): `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` (e.g. `uburoom`), `SIGNPATH_SIGNING_POLICY_SLUG` (e.g. `release-signing`).
-4. **Plug in the two marked hooks in `.github/workflows/release.yml`:**
-   - **Stage 1 (before `Compile Windows installer`):** upload `uburoom-tray.exe` from `steps.artifacts.outputs.verify_dir` with `actions/upload-artifact@v4`, submit it to `signpath/github-action-submit-signing-request@v3`, replace `uburoom-tray.exe` in `verify_dir` with the signed binary, and re-zip `verify_dir` into `bundle_path` so both the portable ZIP and installer ship the signed tray executable.
-   - **Stage 2 (after `Compile Windows installer`, before `Create Draft GitHub Release`):** upload `steps.artifacts.outputs.installer_path` and submit it with the Inno Setup artifact configuration, replacing `installer_path` with the signed output:
-
-```yaml
-- name: Upload unsigned installer for SignPath
-  id: upload-unsigned-installer
-  uses: actions/upload-artifact@v4
-  with:
-    name: uburoom-unsigned-installer
-    path: ${{ steps.artifacts.outputs.installer_path }}
-    retention-days: 1
-
-- name: Sign installer with SignPath
-  uses: signpath/github-action-submit-signing-request@v3
-  with:
-    api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-    organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-    project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-    signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-    artifact-configuration-slug: inno-setup-installer
-    github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
-    wait-for-completion: true
-    output-artifact-directory: ${{ steps.artifacts.outputs.upload_dir }}
-```
-
-5. **Verify signatures** before publishing the draft release (`Get-AuthenticodeSignature` on both `uburoom-<slot>-setup.exe` and the installed `uburoom-tray.exe`).
+1. Sign the first-party tray executable before compiling the installer. Replace the staged tray and rebuild the portable ZIP with that same signed file. Leave Node.js and FFmpeg binaries unchanged.
+2. Sign the compiled installer and its embedded uninstaller before drafting the release. Verify signatures with `Get-AuthenticodeSignature` on the downloaded installer, portable and installed tray executables and installed uninstaller before publication.

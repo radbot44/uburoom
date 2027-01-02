@@ -19,7 +19,7 @@ The screenshots show four Buster Keaton films in a local example room. The films
 | libav.js (`uburoom` variant, FFmpeg 9.0.2 + zlib 1.3.2 + emfiberthreads 1.3) | 6.11.9.0.2 | LGPL-2.1-or-later AND 0BSD AND Zlib | `web/vendor/libav/libav*`; notice in `web/vendor/libav/THIRD_PARTY_NOTICES.txt` |
 | Liberation Sans Bold (`default.woff2`) | 2.5.21 bundle | OFL-1.1 | `web/vendor/subtitles/default.woff2`; full text in `web/vendor/licenses/OFL-1.1.txt` |
 | qrcode-generator | 2.0.4 | MIT | Server runtime for room invite QR codes. Package pinned in `package-lock.json`. [License notice](../web/vendor/licenses/qrcode-generator-MIT.txt). |
-| ws | 8.23.1 | MIT | Server WebSocket runtime (`package-lock.json`) |
+| ws | 8.23.4 | MIT | Server WebSocket runtime (`package-lock.json`) |
 | yaml | 2.9.1 | ISC | Server configuration parser (`package-lock.json`) |
 | esbuild | 0.28.2 | MIT | Development-only vendor bundler |
 
@@ -33,8 +33,8 @@ In source-only checkouts, FFmpeg and FFprobe are operator-supplied external syst
 
 The [standalone dependency manifest](../scripts/standalone-dependencies.json) pins the exact release tags, archive URLs and SHA-256 digests. [The packager](../scripts/package-standalone.js) installs the verified runtimes under `versions/<slot>/runtime/`:
 
-- **Node.js `v22.23.5` (win-x64)** ships with its MIT `LICENSE`.
-- **FFmpeg `n9.1-12-g79619c55e3` (`win64-gpl-9.1`)** comes from `FFmpeg-Builds/FFmpeg-Builds`. [The verifier](../scripts/verify-ffmpeg.js) checks the build (`--enable-gpl --enable-version3`, no `--enable-nonfree`). The bundle includes `LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`.
+- **Node.js `v22.24.0` (win-x64)** ships with its MIT `LICENSE`.
+- **FFmpeg `n9.1-71-g6642cd76fc` (`win64-gpl-9.1`)** comes from `FFmpeg-Builds/FFmpeg-Builds`. [The verifier](../scripts/verify-ffmpeg.js) checks the build (`--enable-gpl --enable-version3`, no `--enable-nonfree`). The bundle includes `LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`.
 
 Upstream prunes older autobuilds. The packager caches verified archives under `releases/vendor-archive/binaries/` and preserves Corresponding Source under `releases/vendor-archive/sources/` and `releases/uburoom-corresponding-source-*.zip`. This includes the matching FFmpeg commit, build recipes, patches and statically linked library sources, Node.js source provenance and tracked uburoom source.
 

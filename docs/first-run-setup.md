@@ -1,6 +1,8 @@
 # First-run setup
 
-Start with the [installation instructions](../README.md#install). The wizard creates a private `config.yaml` and a server operator account. A local account works without Plex or Discord. Moving an installation? Choose **Restore from a backup** at the setup code screen and follow [the restore guide](upgrading.md#restore-on-another-computer).
+After [installation](../README.md#install), follow the [wizard steps](#wizard-steps) to create a private `config.yaml` and a server operator account. A local account works without Plex or Discord.
+
+**Moving an installation?** [Restore your backup](upgrading.md#restore-on-another-computer) before creating an account. If the setup link opens **Your account**, choose **Back → Restore from a backup**.
 
 ## Lifecycle
 
@@ -30,11 +32,11 @@ Keep the console link, logs and code private. Anyone who can read the code can b
 
 ### 1. Setup code
 
-Open the printed link, or enter the code at the local setup address. Under Compose, run `docker compose logs uburoom`. The browser removes the code from the address bar before exchanging it.
+Open the printed link. The browser removes the code from the address bar and submits it automatically. To enter the code manually, open the [local setup address](#transport-during-setup-d2), type the code and choose **Continue**. Under Compose, find the link and code with `docker compose logs uburoom`.
 
 ### 2. Your account
 
-Sign in with Plex or create a local account with a password of at least 10 characters. This identity becomes the server operator. Keep its sign-in method enabled in step 4.
+Create a local account with a password of at least 10 characters, or sign in with Plex. A Plex operator must let members of at least one of their Plex sources join in step 4. A local operator can still share Plex media.
 
 ![Your account offers Sign in with Plex and Create a local account.](images/setup-account.webp)
 
@@ -58,7 +60,7 @@ These are the wizard defaults. Hand-written YAML has its own [defaults](../confi
 | Anyone with the server password (at least 8 characters) | No |
 | Members of eligible Discord servers | No |
 
-One matching rule is enough. Room guests stay in their invited room. Keep local accounts enabled for a local operator. A Plex operator needs membership enabled on at least one of their Plex sources. Direct file sharing is on by default and can be changed later under **Server settings → Rooms**.
+One matching rule is enough. Keep the operator’s sign-in method enabled. Room guests stay in their invited room. Direct file sharing is on by default and can be changed later under **Server settings → Rooms**.
 
 ![A local operator keeps local accounts and Guests with a room invite enabled. Direct file sharing is a separate switch.](images/setup-access.webp)
 
@@ -86,7 +88,9 @@ If the key folder is inaccessible or the first account cannot be saved, check fr
 
 For a local operator, Finish saves and checks the account in a private `data/.uburoom-setup-<operator UUID>` folder before writing the config. If the server stops after writing the config, restart it normally. It uses that operator UUID to finish placing the database at `data/accounts.sqlite`. Keep the setup folder, config and key together until startup succeeds. Setup never replaces an existing account database.
 
-### 7. Ready, already signed in
+<a name="7-ready-already-signed-in"></a>
+
+### Open uburoom and finish signing in
 
 Choose **Open uburoom** to finish signing in. The link carries a single-use ticket in `/auth/setup#ticket=…` for two minutes. If it expires, sign in normally. A restored server uses its existing accounts.
 
@@ -101,4 +105,3 @@ D1 covers missing-config startup, D2 the setup listener, D3 operator proof, D4 c
 ## Implementation notes (2026-11-21)
 
 The original acceptance goal was to connect Plex and reach a room in under ten minutes without editing YAML, copying a token or generating a certificate by hand. The owner accepted the wizard and retained the source checkout's config location, withdrawing D4's proposed per-user default. The handoff uses a fragment ticket so the browser can handle the new HTTPS certificate before submitting it. See [setup](../server/setup/index.js), [handoff](../server/http/setup-handoff.js), [wizard behavior](ui-administration.md#first-run-setup) and [setup tests](../tests/setup.test.js).
-

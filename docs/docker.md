@@ -50,6 +50,8 @@ Before moving or upgrading, [back up the server](upgrading.md#retaining-state). 
 
 ### First run
 
+If you plan to put [Caddy](#optional-caddy-reverse-proxy-recipe) or [Cloudflare Tunnel](remote-access.md#route-2-cloudflare-tunnel) in the Compose network, start with that recipe. Both use a private port for uburoom.
+
 Pull and start the container. With no `/config/config.yaml` yet, uburoom starts first-run setup:
 
 ```sh
@@ -256,6 +258,28 @@ If the service has stopped, use `docker compose ps -a -q uburoom` in the first l
 
 ---
 
+## Local setup behind a Docker proxy
+
+For a **new** [Caddy](#optional-caddy-reverse-proxy-recipe) or [Cloudflare Tunnel](remote-access.md#route-2-cloudflare-tunnel) installation, start with the recipe's `compose.yml`. Leave `uburoom` on the private network. Add any host folder mounts under its `volumes` first, for example `- /path/to/videos:/media:ro`.
+
+Save this temporary `compose.setup.yml` beside `compose.yml`. It makes setup available only on the Docker host.
+
+```yaml
+services:
+  uburoom:
+    ports:
+      - "127.0.0.1:5756:5756"
+```
+
+```sh
+docker compose -f compose.yml -f compose.setup.yml up -d
+docker compose -f compose.yml -f compose.setup.yml logs uburoom
+```
+
+On the host, open the printed link or enter the setup code at `https://localhost:5756/setup`. Only accept a self-signed certificate warning at this expected local address. Setup requires `localhost` or a literal IP. Keep the link private and use the public domain only after setup.
+
+Return to your recipe for the network choices. Once **Open uburoom** works at your public address, run `docker compose -f compose.yml up -d` to remove the temporary port while keeping both volumes. Delete `compose.setup.yml` and verify sign-in and playback from another network.
+
 ## Optional: Caddy Reverse Proxy Recipe
 
 Caddy serves your domain over HTTPS and connects to uburoom over HTTP on a private Compose network. Use [the Caddy route](remote-access.md#route-3-your-own-domain-and-caddy) for domain and port requirements. Replace `watch.example.com` below with your own domain.
@@ -316,11 +340,7 @@ watch.example.com {
 
 ### `config.yaml` behind Caddy
 
-For a fresh install, open setup **locally**. The Docker wizard uses HTTPS and accepts only `localhost` or a literal IP. The public Caddy route works after setup.
-
-1. Use the [temporary loopback mapping and commands in step 3](remote-access.md#route-2-cloudflare-tunnel) with the Caddy Compose file above. Open the printed local setup link on the host.
-2. Choose **The internet → Caddy / proxy**. Enter your public HTTPS origin, set **Trusted proxy addresses** to `172.30.0.0/24` for the dedicated network above and leave the port at `5756`.
-3. Finish setup and choose **Open uburoom** when the public connection succeeds. Run `docker compose -f compose.yml up -d` to drop the temporary port, then remove `compose.setup.yml`. Verify sign-in and playback from outside your home network.
+For a fresh install, follow [local setup behind a Docker proxy](#local-setup-behind-a-docker-proxy). Choose **The internet → Caddy / proxy**. Enter your public HTTPS origin, set **Trusted proxy addresses** to `172.30.0.0/24` for the dedicated network above and leave the port at `5756`. Finish setup, open uburoom and remove the temporary port as described above.
 
 For an existing or hand-written `/config/config.yaml`, use these settings and restart the service.
 
@@ -334,4 +354,4 @@ server:
   trusted_proxy_header: 'x-forwarded-for'
 ```
 
-Remove `tls_cert` and `tls_key` in `http-proxy` mode. The container health check reads `server.listen` and contacts `/health` over HTTP.
+Remove `tls_cert` and `tls_key` in `http-proxy` mode. See [advanced proxy checks](remote-access.md#advanced-proxy-checks) for the health check and forwarding requirements.
