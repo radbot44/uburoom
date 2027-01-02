@@ -177,7 +177,6 @@ try {
     $summary.frames = $playback.after.decodedFrames - $playback.before.decodedFrames
     if ($summary.frames -lt 5) { throw 'Bundled demo did not decode.' }
   } elseif ($plan.mode -eq 'upgrade') {
-    [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr]2
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     Test-Upgrade installer "$env:LOCALAPPDATA\Programs\uburoom"
     $env:LOCALAPPDATA = (New-Item -ItemType Directory "$work\profile").FullName

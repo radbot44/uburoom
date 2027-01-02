@@ -62,7 +62,11 @@ function Invoke-Rehearsal([string]$Mode, [int]$Minutes) {
       & $vbox sharedfolder remove $VmName --name uburoom-smoke | Out-Host
     }
     & $vbox sharedfolder add $VmName --name uburoom-smoke --hostpath $share --automount --auto-mount-point 'S:' | Out-Host
-    & $vbox modifyvm $VmName --cpus 2 --cableconnected1 off | Out-Host
+    # Edge playback needs two CPUs. The upgrade guest runs only Setup and
+    # Node. Use one virtual clock there because pinning the test process
+    # alone still allowed multi-minute guest heartbeat stalls under NEM.
+    $cpus = if ($Mode -eq 'clean') { 2 } else { 1 }
+    & $vbox modifyvm $VmName --cpus $cpus --cableconnected1 off | Out-Host
     & $vbox startvm $VmName --type headless | Out-Host
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $last = 'waiting for the standard-user Startup script'
