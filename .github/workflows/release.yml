@@ -57,12 +57,13 @@ jobs:
           if (-not $binDir) { throw 'ffmpeg.exe not found in extracted archive' }
           Add-Content -Path $env:GITHUB_PATH -Value $binDir
 
+      - name: Verify FFmpeg and media worker
+        # Avoid CPU contention between the independent real-time media fixtures.
+        run: node --test --test-concurrency=1 tests/ffmpeg/*.test.js
       - name: Run checks and unit tests
         run: npm run check
       - name: Check guide links and images
         run: node scripts/check-docs.js
-      - name: Verify FFmpeg and media worker
-        run: npm run test:ffmpeg
 
   package-windows:
     name: Package Windows x64 installer and standalone ZIP
