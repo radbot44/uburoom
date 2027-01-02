@@ -42,8 +42,12 @@ function Get-Slot([string]$Expected) {
 
 function Invoke-Fixture([string]$Slot, [string]$Operation) {
   Set-Stage "$kind $Operation ($(Split-Path -Leaf $Slot))"
-  $raw = & "$Slot\runtime\node\node.exe" "$work\scripts\release\fixture.js" $Operation "$Slot\app" $config 15892
-  if ($LASTEXITCODE -ne 0) { throw "$kind fixture failed ($Operation)." }
+  # PowerShell 5.1 treats redirected Node warnings as errors under Stop.
+  $stderr = "$work\fixture-stderr.txt"
+  $ErrorActionPreference = 'Continue'
+  $raw = & "$Slot\runtime\node\node.exe" "$work\scripts\release\fixture.js" $Operation "$Slot\app" $config 15892 2> $stderr
+  $ErrorActionPreference = 'Stop'
+  if ($LASTEXITCODE -ne 0) { throw "$kind fixture failed ($Operation). $(Get-Content $stderr -Tail 12)" }
   return ($raw | ConvertFrom-Json)
 }
 
@@ -95,8 +99,10 @@ function Test-Upgrade([string]$kind, [string]$install) {
     if ($busy -or (Test-Path -LiteralPath "$install\update-bootstrap.log")) { throw 'Installer bootstrap failed.' }
   } else {
     Set-Stage 'Portable managed upgrade'
-    & "$old\runtime\node\node.exe" --require "$work\scripts\release\windows-feed.js" "$old\app\scripts\update-windows.js" $plan.version $config
-    if ($LASTEXITCODE -ne 0) { throw 'Managed update failed.' }
+    $ErrorActionPreference = 'Continue'
+    & "$old\runtime\node\node.exe" --require "$work\scripts\release\windows-feed.js" "$old\app\scripts\update-windows.js" $plan.version $config 2> "$work\update-stderr.txt"
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw "Managed update failed. $(Get-Content "$work\update-stderr.txt" -Tail 12)" }
   }
 
   $new = Get-Slot $plan.commit
@@ -157,7 +163,11 @@ try {
     $hash = $plan.hashes.($plan.installer)
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$work\scripts\windows-installer-smoke.ps1" -Installer "$work\$($plan.installer)" -ExpectedSha256 $hash -ExpectedCommit $plan.commit -EvidenceDirectory "$work\out" -VirtualBox
     $check = Get-Content "$work\out\*\result.json" -Raw | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $check.result -ne 'pass') { throw "Windows smoke failed at $($check.stage)." }
+    if ($LASTEXITCODE -ne 0 -or $check.result -ne 'pass') {
+      $detail = Get-Content "$work\out\*\browser-failure.txt" -Raw -ErrorAction SilentlyContinue
+      if (!$detail) { $detail = $check.error }
+      throw "Windows smoke failed at $($check.stage). $detail"
+    }
     $playback = Get-Content "$work\out\*\playback.json" -Raw | ConvertFrom-Json
     $summary.browser = $playback.browserVersion
     $summary.frames = $playback.after.decodedFrames - $playback.before.decodedFrames
@@ -171,7 +181,7 @@ try {
   } else { throw 'Unknown test mode.' }
   $summary.result = 'pass'
 } catch {
-  $summary.error = $_.Exception.Message
+  $summary.error = $_.Exception.Message.Replace($env:USERPROFILE, '[profile]').Replace($work, '[fixture]')
 } finally {
   $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$share\result.tmp" -Encoding UTF8
   Rename-Item -LiteralPath "$share\result.tmp" -NewName 'result.json'

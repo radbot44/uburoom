@@ -104,7 +104,8 @@ async function main() {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          'Get-Process msedge,ffmpeg -ErrorAction SilentlyContinue | ForEach-Object {try { $_.ProcessorAffinity = [IntPtr]3 } catch {}}',
+          // FFmpeg usually hasn't started yet. Missing optional names make powershell.exe exit 1.
+          'Get-Process | Where-Object { $_.ProcessName -in "msedge","ffmpeg" } | ForEach-Object {try { $_.ProcessorAffinity = [IntPtr]3 } catch {}}',
         ],
         { windowsHide: true },
       );

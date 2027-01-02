@@ -126,7 +126,17 @@ jobs:
         id: upload
         with:
           name: windows
-          path: artifacts/windows
+          path: |
+            artifacts/windows/*
+            !artifacts/windows/uburoom-gpl-source-*.zip
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      # Keep the large GPL archive out of the VM transfer. Verify it in the release report.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-source
+          path: artifacts/windows/uburoom-gpl-source-*.zip
           compression-level: 0
           if-no-files-found: error
           overwrite: true
@@ -216,6 +226,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with: {name: windows, path: artifacts/assets}
       - uses: actions/download-artifact@v8
+        with: {name: windows-source, path: artifacts/assets}
+      - uses: actions/download-artifact@v8
         with: {name: docker, path: artifacts/docker}
       - name: Verify the complete distribution and produce notes and hashes
         env:
@@ -251,6 +263,8 @@ jobs:
         with: {commit: '${{ needs.plan.outputs.commit }}', install: 'false'}
       - uses: actions/download-artifact@v8
         with: {name: windows, path: artifacts/assets}
+      - uses: actions/download-artifact@v8
+        with: {name: windows-source, path: artifacts/assets}
       - uses: actions/download-artifact@v8
         with: {name: docker, path: artifacts/docker}
       - uses: actions/download-artifact@v8
