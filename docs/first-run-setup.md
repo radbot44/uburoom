@@ -82,6 +82,8 @@ Review **Who can watch what**. Use **Edit libraries** and **Back to review** to 
 
 Setup checks the port, source connections and tools, certificate, storage and key. With direct HTTPS, the installation's certificate and key go in `data/certs/`. With a proxy, the proxy handles HTTPS. Resolve any failures before choosing **Finish setup**. Finish validates the configuration again, provisions the account and starts the app in the same process.
 
+On a slower computer, these steps can take a few minutes. Leave uburoom running. If the browser loses contact after you click **Finish setup**, open the address shown by the running server and sign in with the account you chose.
+
 #### If Finish is interrupted
 
 If the key folder is inaccessible or the first account cannot be saved, check free space and permissions, then retry **Finish setup**. The wizard stays open with your choices. If the server stopped before it wrote `config.yaml`, start it again and use the new setup code. Keep the original credential key.

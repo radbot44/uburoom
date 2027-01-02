@@ -2,9 +2,10 @@
 
 Follow the [release runbook](#release-runbook) and [release gates](../ROADMAP.md#release-gates). Build Windows and [Docker](#docker-image) from the same application commit. Follow the [evidence rules](testing.md#maintenance) for all results. Hosts follow [backups and upgrades](upgrading.md).
 
-## Upgrade notes for v0.13.0
+## Upgrade notes for v0.13.1
 
-- The [direct upgrade baseline](upgrading.md#choose-the-upgrade-path) is v0.12.0 (schema 22). Older supported releases must upgrade through v0.12.0. Back up at each step. v0.13.0 requires **schema 25**.
+- First-run setup allows extra time for Windows folder permissions, certificate checks and server startup. The schema and configuration are unchanged from the v0.13.0 tag.
+- The [direct upgrade baseline](upgrading.md#choose-the-upgrade-path) is v0.12.0 (schema 22). Older supported releases must upgrade through v0.12.0. Back up at each step. v0.13.1 requires **schema 25**.
 - Server settings → System & backup shows media usage and a read-only cleanup preview. The [offline backup tool](upgrading.md#include-saved-uploads) pairs the state ZIP with saved videos and subtitles.
 - The update removes the `trusted` tier and `discord.share_channel_id`. Review the [migration notices](upgrading.md#current-storage-contract) for people and channels that need a decision. Assigning an admin also grants access to Admin mode.
 - The single room becomes the default room. Explicit `rooms.single_room: false` keeps the lobby first. Omitted settings stay omitted and follow the new defaults. To open the lobby first, set `rooms.default_room: false` and allow room creation.
@@ -17,7 +18,7 @@ Follow the [release runbook](#release-runbook) and [release gates](../ROADMAP.md
 ## Authority and version identity
 
 - `package.json` is the source of truth for the **application** version. Keep the root `package-lock.json` in sync when that version changes. Diagnostic output, UI, startup messages, and distribution metadata should derive their version from this value, not hardcoded copies.
-- [Build identity](../server/build-identity.js) includes the Git commit when available, for example `v0.13.0 (gabcdef0)`. A modified checkout adds `-dirty`. Include the built commit in distributed build metadata when `.git` is absent.
+- [Build identity](../server/build-identity.js) includes the Git commit when available, for example `v0.13.1 (gabcdef0)`. A modified checkout adds `-dirty`. Include the built commit in distributed build metadata when `.git` is absent.
 - An untagged build is not a published release, even if its package version has no prerelease suffix. Release tags use `vMAJOR.MINOR.PATCH` (or `vMAJOR.MINOR.PATCH-rc.N` for explicitly published release candidates) and must point to the exact tested source revision.
 - Application versions are **not** database schema versions, configuration format versions, or wire-protocol versions. Maintain and validate those contracts independently; a version number by itself does not guarantee upgrade compatibility.
 - Ordinary commits, merges, agent tasks, and deployment to a private server **never** bump the application version automatically. Only the owner can authorize a version bump, release candidate, tag, or publication. A requested documentation change does not authorize publishing a release.

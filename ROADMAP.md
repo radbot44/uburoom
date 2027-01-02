@@ -1,6 +1,6 @@
 # uburoom roadmap
 
-An independent host should be able to install, operate and upgrade uburoom while preserving accounts, credentials and saved rooms. See the [product contract](SPEC.md) for current behavior, [testing](docs/testing.md) for evidence and open checks, and [release notes](docs/releases.md#upgrade-notes-for-v0130) for v0.13.0 changes.
+An independent host should be able to install, operate and upgrade uburoom while preserving accounts, credentials and saved rooms. See the [product contract](SPEC.md) for current behavior, [testing](docs/testing.md) for evidence and open checks, and [release notes](docs/releases.md#upgrade-notes-for-v0131) for v0.13.1 changes.
 
 ## Priorities
 

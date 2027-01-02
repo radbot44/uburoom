@@ -12,6 +12,8 @@ const crypto = require('node:crypto');
 const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const execute = promisify(execFile);
+// Cold PowerShell starts can exceed 15 seconds on slower Windows installations.
+const POWERSHELL_TIMEOUT = 45_000;
 
 const WIN_ACL_FILE =
   "$owner=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;$acl=[System.IO.File]::GetAccessControl($env:UBUROOM_PRIVATE_FILE);$acl.SetAccessRuleProtection($true,$false);foreach($r in @($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))){[void]$acl.RemoveAccessRuleSpecific($r)};foreach($sid in @($owner,[System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'))){[void]$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))};[System.IO.File]::SetAccessControl($env:UBUROOM_PRIVATE_FILE,$acl)";
@@ -35,7 +37,7 @@ async function powershell(script, environment) {
     {
       env: { ...process.env, ...environment },
       windowsHide: true,
-      timeout: 15000,
+      timeout: POWERSHELL_TIMEOUT,
       maxBuffer: 65536,
     },
   );
@@ -57,7 +59,7 @@ function powershellSync(script, environment, errorMessage) {
       '-EncodedCommand',
       Buffer.from("$ErrorActionPreference='Stop'; " + script, 'utf16le').toString('base64'),
     ],
-    { env: { ...process.env, ...environment }, windowsHide: true, timeout: 15000 },
+    { env: { ...process.env, ...environment }, windowsHide: true, timeout: POWERSHELL_TIMEOUT },
   );
   if (result.status !== 0) throw new Error(errorMessage);
 }

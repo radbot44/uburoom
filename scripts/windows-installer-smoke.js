@@ -63,7 +63,7 @@ async function main() {
   let originalConfig;
 
   const run = expression => browser.evaluate(page, expression);
-  const wait = (expression, label) => browser.until(page, expression, label, 30000);
+  const wait = (expression, label, timeout = 30000) => browser.until(page, expression, label, timeout);
   const screenshot = name => browser.screenshot(page, path.join(evidence, name + '.png'));
   const element = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
   const usable = selector => {
@@ -147,8 +147,13 @@ async function main() {
     );
     await browser.viewport(page, 1100, 900);
     await click('#network-next');
+    // Allow the wizard to report a slow permission check or server handoff itself.
+    const checkError = usable('[data-screen="check"] .setup-error');
+    await wait(usable('#check-finish') + ' || ' + checkError, 'Setup checks', 195000);
+    if (await run(checkError)) throw new Error('Setup checks failed');
     await click('#check-finish');
-    await wait(usable('#ready-open'), 'Setup completion');
+    await wait(usable('#ready-open') + ' || ' + checkError, 'Setup completion', 195000);
+    if (await run(checkError)) throw new Error('Setup did not finish');
     await wait(usable('#ready-computer'), 'Computer-only setup explains how to enable invitations');
     await screenshot('02-setup-complete');
     await server.ready(serverReady);
@@ -192,11 +197,13 @@ async function main() {
     await wait(element('#admin-mode') + '.getAttribute("aria-checked") === "true"', 'Room Admin mode');
     await click('#account-close');
     await wait('!' + element('#account-dialog') + '.open', 'Close account dialog');
-    await wait(usable('#lobby-create') + ' || ' + usable('#create'), 'New room button');
-    await click((await run(usable('#lobby-create'))) ? '#lobby-create' : '#create');
+    // A fresh installation opens Main room. Start a separate room from the room switcher.
+    await click('#rooms-open');
+    await click('.rooms-menu:popover-open > button:last-child');
     await fill('#room-name', 'Windows installer smoke');
     await click('#room-create');
     await wait('location.pathname === "/windows-installer-smoke"', 'New room route');
+    await click('#section-tab-media');
     await click('[data-play="demo"]');
     await wait(
       'import("/watch/store.js").then(({store}) => store.room.state?.mediaId === "demo")',

@@ -18,7 +18,7 @@ Create a working directory for uburoom and save the image-based Compose file the
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.13.0
+    image: ghcr.io/radbot44/uburoom:0.13.1
     restart: unless-stopped
     stop_grace_period: 45s
     ports:
@@ -289,7 +289,7 @@ Save this as `compose.yml` for a fresh installation. Only Caddy publishes ports.
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.13.0
+    image: ghcr.io/radbot44/uburoom:0.13.1
     restart: unless-stopped
     stop_grace_period: 45s
     expose:

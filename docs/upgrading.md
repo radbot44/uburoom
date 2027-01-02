@@ -4,7 +4,7 @@ Before changing versions, check the [target release notes](https://github.com/ra
 
 ## Choose the upgrade path
 
-**Check the build as well as the version.** The [v0.12.0 release](https://github.com/radbot44/uburoom/releases/tag/v0.12.0) uses SQLite schema 22. v0.13.0 requires **schema 25**. Keep the Git commit with any development backup. Ordinary startup and ZIP restore require a matching schema.
+**Check the build as well as the version.** The [v0.12.0 release](https://github.com/radbot44/uburoom/releases/tag/v0.12.0) uses SQLite schema 22. v0.13.1 requires **schema 25**. Keep the Git commit with any development backup. Ordinary startup and ZIP restore require a matching schema.
 
 | Starting point | Path |
 | --- | --- |
@@ -107,7 +107,7 @@ After startup, sign in with an existing account and check the saved settings, ro
 
 ## Current storage contract
 
-The [migration steps](../server/database.js) run in one transaction and preserve queue rows. The v0.12.0 release handles the older audit index and queue table changes. v0.13.0 applies the following steps.
+The [migration steps](../server/database.js) run in one transaction and preserve queue rows. The v0.12.0 release handles the older audit index and queue table changes. v0.13.1 applies the following steps.
 
 | Schema | Change |
 | --- | --- |

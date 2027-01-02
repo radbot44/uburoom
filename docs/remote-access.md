@@ -109,7 +109,7 @@ This example is for a **fresh Docker installation on Linux amd64**. If you alrea
    ```yaml
    services:
      uburoom:
-       image: ghcr.io/radbot44/uburoom:0.13.0
+       image: ghcr.io/radbot44/uburoom:0.13.1
        restart: unless-stopped
        stop_grace_period: 45s
        expose:

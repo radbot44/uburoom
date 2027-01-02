@@ -13,6 +13,8 @@ import { YOUTUBE_MODES, youtubeStatus } from '/youtube-source-text.js';
 import { createSourceFlow, SourceFlowClosed } from '/setup/source-flow.js';
 
 const POLL_MS = 2000;
+// Folder permissions and certificate creation can block all simultaneous setup requests on Windows.
+const setupWait = { timeout: 180_000 };
 const TYPE_LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', folders: 'Folder', youtube: 'YouTube', uploads: 'Uploads' };
 const TYPE_PICTURE = {
   plex: '/assets/plex-icon.png',
@@ -80,16 +82,22 @@ function setError(name, message) {
 
 class SessionEnded extends Error {}
 /** A setup API call: JSON in and out. An ended setup session goes back to the code, then returns here. */
-async function api(path, data, { recoverSession = true, isCurrent = () => true } = {}) {
+async function api(path, data, { recoverSession = true, isCurrent = () => true, timeout = 30_000 } = {}) {
   let response;
   try {
     response = await fetch(path, {
       method: data === undefined ? 'GET' : 'POST',
       headers: data === undefined ? {} : { 'Content-Type': 'application/json' },
       body: data === undefined ? undefined : JSON.stringify(data),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeout),
     });
-  } catch {
+  } catch (error) {
+    if (path === '/setup/api/finish')
+      throw new Error(
+        'Setup may still be finishing. Leave uburoom running. When the server is ready, open it and sign in with the account you chose.',
+      );
+    if (error.name === 'TimeoutError' && timeout === setupWait.timeout)
+      throw new Error('The checks took longer than expected. Keep uburoom open and choose Check again.');
     throw new Error('uburoom didn’t answer. Check that the uburoom window is still open.');
   }
   const value = await response.json().catch(() => ({}));
@@ -357,7 +365,10 @@ const renderSharing = mountSharingPreview($('setup-sharing-preview'), () => {
 let sharingRequest = 0;
 async function loadSharing() {
   const request = ++sharingRequest;
-  const [catalog, access] = await Promise.all([api('/setup/api/sources'), api('/setup/api/access')]);
+  const [catalog, access] = await Promise.all([
+    api('/setup/api/sources', undefined, setupWait),
+    api('/setup/api/access', undefined, setupWait),
+  ]);
   if (request !== sharingRequest || current !== 'check') return;
   sharingDetails.clear();
   const update = () =>
@@ -1830,6 +1841,7 @@ function renderChecks(checks) {
   $('check-finish').disabled = !passing;
 }
 async function runChecks() {
+  $('check-running').textContent = 'Checking your settings and preparing storage. This can take a few minutes.';
   $('check-running').hidden = false;
   $('check-list').hidden = true;
   $('check-finish').disabled = true;
@@ -1840,7 +1852,7 @@ async function runChecks() {
   await run('check', $('check-again'), async () => {
     try {
       const [{ checks, conversion, discordRedirect, httpProxy }] = await Promise.all([
-        api('/setup/api/check', {}),
+        api('/setup/api/check', {}, setupWait),
         loadSharing(),
       ]);
       renderChecks(checks);
@@ -1912,8 +1924,12 @@ $('check-finish').addEventListener('click', () => {
   button.setAttribute('aria-busy', 'true');
   button.textContent = 'Finishing…';
   void run('check', button, async () => {
+    $('check-running').textContent = 'Saving your settings and starting the server. Keep uburoom open.';
+    $('check-running').hidden = false;
+    const back = card('check').querySelector('[data-go="network"]');
+    back.disabled = true;
     try {
-      const result = await api('/setup/api/finish', {});
+      const result = await api('/setup/api/finish', {}, setupWait);
       lastReadyResult = result;
       $('ready-subtitle').textContent = result.defaultRoom
         ? 'Open uburoom to finish signing in and watch in the default room.'
@@ -1932,6 +1948,8 @@ $('check-finish').addEventListener('click', () => {
       if (error.body?.checks) renderChecks(error.body.checks);
       throw error;
     } finally {
+      $('check-running').hidden = true;
+      back.disabled = false;
       button.setAttribute('aria-busy', 'false');
       button.textContent = 'Finish setup';
     }
