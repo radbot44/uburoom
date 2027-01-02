@@ -96,7 +96,7 @@ Choose **Open uburoom** to finish signing in. The link carries a single-use tick
 
 With a proxy, the browser checks `/setup-readiness` at the public address. Check forwarding and use **Retry connection** if needed. A successful check only confirms that this browser reached the app. Verify a room link and playback from the network your viewers will use.
 
-On this checkout, a new installation opens **Main room**. Use **Invite** for room guests. With guests off, **Copy link** copies the server address for members. On v0.12.0, choose **New room** in the lobby, then **Share room**. Keep the operator’s setup link private.
+A new installation opens **Main room**. Use **Invite** for room guests. With guests off, **Copy link** copies the server address for members. Keep the operator’s setup link private.
 
 ## Approved decisions (2026-11-20)
 

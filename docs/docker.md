@@ -1,6 +1,6 @@
 # Running uburoom in Docker
 
-On Linux amd64, start with the versioned Docker image from GitHub Container Registry. Download the ready-to-use [Compose file](https://github.com/radbot44/uburoom/releases/latest/download/compose.yml) (also available on [uburoom.com](https://uburoom.com/#install)). Version 0.12.0 includes Intel and Mesa drivers. The standard Compose file works on CPU-only hosts. To enable hardware conversion, [give the same container access to your GPU](#enable-gpu-support-on-an-existing-installation).
+On Linux amd64, start with the versioned Docker image from GitHub Container Registry. Download the ready-to-use [Compose file](https://github.com/radbot44/uburoom/releases/latest/download/compose.yml) (also available on [uburoom.com](https://uburoom.com/#install)). The image includes Intel and Mesa drivers. The standard Compose file works on CPU-only hosts. To enable hardware conversion, [give the same container access to your GPU](#enable-gpu-support-on-an-existing-installation).
 
 ---
 
@@ -18,7 +18,7 @@ Create a working directory for uburoom and save the image-based Compose file the
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.12.0
+    image: ghcr.io/radbot44/uburoom:0.13.0
     restart: unless-stopped
     stop_grace_period: 45s
     ports:
@@ -209,7 +209,7 @@ docker compose down
 
 uburoom converts video with its own FFmpeg. Jellyfin supplies the original file, so Jellyfin's hardware settings apply only to Jellyfin. For uburoom, the image needs the drivers, the container needs access to the device, and FFmpeg needs a working path for the selected codec. An Intel GPU that decodes HEVC or encodes H.264 may still lack AV1 encoding. On Linux, uburoom's Intel AV1 encoding path uses Quick Sync (QSV). AMD's VAAPI drivers can assist with decoding while uburoom encodes on the CPU.
 
-For custom builds, choose the driver set with `--build-arg GPU_DRIVERS=<mode>`. The published 0.12.0 image uses `all`. The published 0.11.0 image used `none`; use the managed update to get the drivers while retaining your existing Compose project and data.
+For custom builds, choose the driver set with `--build-arg GPU_DRIVERS=<mode>`. The standard image uses `all`.
 
 | `GPU_DRIVERS` | Added image size | Included drivers | When to choose |
 | --- | --- | --- | --- |
@@ -289,7 +289,7 @@ Save this as `compose.yml` for a fresh installation. Only Caddy publishes ports.
 ```yaml
 services:
   uburoom:
-    image: ghcr.io/radbot44/uburoom:0.12.0
+    image: ghcr.io/radbot44/uburoom:0.13.0
     restart: unless-stopped
     stop_grace_period: 45s
     expose:

@@ -4,7 +4,7 @@ Before changing versions, check the [target release notes](https://github.com/ra
 
 ## Choose the upgrade path
 
-**Check the build as well as the version.** The [v0.12.0 release](https://github.com/radbot44/uburoom/releases/tag/v0.12.0) uses SQLite schema 22. This development checkout still reports package version `0.12.0` and requires **schema 25**. Keep the Git commit with any development backup. Ordinary startup and ZIP restore require a matching schema.
+**Check the build as well as the version.** The [v0.12.0 release](https://github.com/radbot44/uburoom/releases/tag/v0.12.0) uses SQLite schema 22. v0.13.0 requires **schema 25**. Keep the Git commit with any development backup. Ordinary startup and ZIP restore require a matching schema.
 
 | Starting point | Path |
 | --- | --- |
@@ -23,7 +23,7 @@ The archive includes your settings, a consistent snapshot of the accounts and ro
 
 ### Include saved uploads
 
-The offline tool below is available in this checkout. On v0.12.0, make a [stopped manual backup](#back-up-by-hand) including the configured upload directory. Use the tools from the build that owns the database.
+The offline tool below is available from v0.13.0. On v0.12.0, make a [stopped manual backup](#back-up-by-hand) including the configured upload directory. Use the tools from the build that owns the database.
 
 Stop uburoom first. Choose a new folder on private storage outside the installation and media directories. Its parent must exist. Allow enough space for saved videos and subtitles. From the application directory, run the following commands.
 
@@ -72,13 +72,13 @@ Managed Git and Compose updates require a **newer published release** with an up
 
 | Installation | Update |
 | --- | --- |
-| Windows installer | Choose **Install update** when offered. For the first upgrade from an older installer, run the new Setup over your installation using the same OS account. With the standard config path, Setup starts migrations after copying the new version. |
-| Windows portable ZIP | Choose **Install update** when offered in a tray-managed installation. For the first upgrade from an older portable ZIP, follow the steps below. |
+| Windows installer | Choose **Install update** when offered. If the button is unavailable, run the new Setup over your installation using the same OS account. With the standard config path, Setup starts migrations after copying the new version. |
+| Windows portable ZIP | Choose **Install update** when offered in a tray-managed installation. If you started from the console, stop it and open `uburoom-tray.exe` to update. |
 | Docker Compose | With Node.js 22.13 or newer and the Compose CLI, download `uburoom-update.js` from the target release. Run `node uburoom-update.js compose X.Y.Z` in the existing project. Keep the original mounts. Use one literal published image tag, no `build:` and at most one standard override. Pass `--file path/to/compose.yml` for a different filename. |
 | Git checkout | Stop uburoom through your process manager and run `node scripts/update-host.js git X.Y.Z` in a clean checkout. Pass `--config path/to/config.yaml` for a custom config. Start through your usual process manager, then run `node scripts/update-host.js git-finish`. |
 | Code updated in place (development branch or source download) | Stop uburoom, update the code and run `npm ci --omit=dev`, then `node scripts/update-host.js migrate`. Add `--config path/to/config.yaml` for a custom config. The command backs up and migrates state if needed. Start uburoom as usual to finish the update. |
 
-For the first portable upgrade, extract the new ZIP next to the old installation. From the extracted bundle's target version directory, run `runtime\node\node.exe app\scripts\update-windows.js X.Y.Z "C:\path\to\old\config\config.yaml" --installation "C:\path\to\old"` as the same Windows user. Use the existing config path and installation folder. The updater switches versions in that folder and keeps your configuration where it is. Subsequent updates can start from Server settings when the tray is running.
+For a manual portable upgrade to the latest stable release, extract the new ZIP next to the old installation. From the extracted bundle's target version directory, run `runtime\node\node.exe app\scripts\update-windows.js X.Y.Z "C:\path\to\old\config\config.yaml" --installation "C:\path\to\old"` as the same Windows user. Use the existing config path and installation folder. The updater switches versions in that folder and keeps your configuration where it is. Subsequent updates can start from Server settings when the tray is running.
 
 For the first Git upgrade from a release without `scripts/update-host.js`, run the target release's `uburoom-update.js` with the same arguments from that checkout. Source-build Docker installations can use the [Docker update instructions](docker.md#update-or-switch-an-existing-installation) and the target release's migration instructions.
 
@@ -107,7 +107,7 @@ After startup, sign in with an existing account and check the saved settings, ro
 
 ## Current storage contract
 
-The [migration steps](../server/database.js) run in one transaction and preserve queue rows. The v0.12.0 release handles the older audit index and queue table changes. This checkout applies the following steps.
+The [migration steps](../server/database.js) run in one transaction and preserve queue rows. The v0.12.0 release handles the older audit index and queue table changes. v0.13.0 applies the following steps.
 
 | Schema | Change |
 | --- | --- |

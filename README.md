@@ -16,7 +16,7 @@ uburoom is free and open source. Only the host installs it. If a friend sent you
 
 - **Pick what plays next.** Browse movies and episodes or add a YouTube link to the shared queue. The host chooses who can add videos, pause, or skip ahead.
 - **Set up your own player.** Turn on subtitles, switch audio tracks, or lower the quality on a slow connection. Your choices and volume affect only you.
-- **Plan another watch night.** Schedule a lineup and optionally post it to Discord. Save a separate room and its queue with **Keep this room**, called **Keep room when empty** in v0.12.0.
+- **Plan another watch night.** Schedule a lineup and optionally post it to Discord. Save a separate room and its queue with **Keep this room**.
 
 ## Install
 
