@@ -104,7 +104,8 @@ function hold(dialog) {
     holds.set(dialog, holds.get(dialog) - 1);
   };
 }
-function confirmWithOption(
+let pendingConfirmation;
+async function confirmWithOption(
   message,
   {
     title = 'Confirm room change',
@@ -116,7 +117,10 @@ function confirmWithOption(
   } = {},
 ) {
   const dialog = document.getElementById('room-confirm-dialog');
-  if (dialog.open) return Promise.resolve({ confirmed: false, checked: false });
+  // A form submission clears open immediately, but the close event that reads
+  // returnValue arrives later. Let that decision finish before reusing the form.
+  if (!dialog.open && pendingConfirmation) await pendingConfirmation;
+  if (dialog.open) return { confirmed: false, checked: false };
   document.getElementById('room-confirm-title').textContent = title;
   document.getElementById('room-confirm-message').textContent = message;
   dialog.setAttribute('aria-describedby', 'room-confirm-message');
@@ -150,8 +154,13 @@ function confirmWithOption(
       { once: true },
     ),
   );
-  open(dialog);
-  return result;
+  pendingConfirmation = result;
+  try {
+    open(dialog);
+    return await result;
+  } finally {
+    pendingConfirmation = undefined;
+  }
 }
 function confirm(message, { title, destructive = false, confirmLabel, cancelLabel } = {}) {
   return confirmWithOption(message, { title, destructive, confirmLabel, cancelLabel }).then(result => result.confirmed);

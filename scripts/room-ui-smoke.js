@@ -1236,11 +1236,14 @@ async function main() {
         recipient && (await run(text('#room-confirm-message'))).includes(recipient),
         'Confirm the selected host before transferring',
       );
-      await run(pressId('room-confirm-cancel'));
-      await until('!' + isOpen('#room-confirm-dialog'), 'Transfer dismissed');
-      assert.notEqual(app.watch.rooms.get(id).saved.creatorId, app.registry.identity('discord', subjects.guest).userId);
-      await run(pressId('room-transfer'));
+      // Reopen in the same task, before the browser dispatches the first dialog's close event.
+      await run(`new Promise(resolve => {
+        document.getElementById('room-confirm-dialog').addEventListener('close', () => resolve(true), {once:true});
+        document.getElementById('room-confirm-cancel').click();
+        document.getElementById('room-transfer').click();
+      })`);
       await until(isOpen('#room-confirm-dialog'), 'Reopen transfer confirmation');
+      assert.notEqual(app.watch.rooms.get(id).saved.creatorId, app.registry.identity('discord', subjects.guest).userId);
       await run(pressId('room-confirm-yes'));
       await until(shown('#room-current-people [aria-label=Host]'), 'Creator transferred');
       await waitFor(
