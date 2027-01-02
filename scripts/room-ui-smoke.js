@@ -1763,10 +1763,14 @@ async function checkPictureInPicture(browser, host, run, until) {
   await browser.click(host, 'pip');
   const pip = await enter();
   await browser.until(pip, frames + '>' + (await browser.evaluate(pip, frames)), 'Video advances in PiP');
-  const readFrame = () =>
+  const readFrame = (nativeOnly = false) =>
     run(`new Promise(resolve => {
     const timer = setTimeout(() => { surface.cancelFrame(handle); resolve(null); }, 5000);
-    const handle = surface.requestFrame((at, metadata) => {
+    let handle = surface.requestFrame(function onFrame(at, metadata) {
+      if (${nativeOnly} && metadata.sampled) {
+        handle = surface.requestFrame(onFrame);
+        return;
+      }
       clearTimeout(timer);
       resolve({ at, expected: metadata.expectedDisplayTime, now: performance.now(),
         sampled: !!metadata.sampled, mediaTime: metadata.mediaTime });
@@ -1828,7 +1832,8 @@ async function checkPictureInPicture(browser, host, run, until) {
     await until('surface.currentTime()>' + (start + 0.35), 'Real clock still moves with the picture hidden');
     assert.equal(await run('videoFrames'), count, 'Hidden video earns no sampled frames');
     await run('surface.videoElement.style.opacity=""; delete surface.videoElement.requestVideoFrameCallback');
-    assert.ok(Number.isFinite((await readFrame())?.expected), 'Native frame timing resumes');
+    // The compositor can paint once more before Chromium delivers the restored native callback.
+    assert.ok(Number.isFinite((await readFrame(true))?.expected), 'Native frame timing resumes');
   }
 
   // Switch real tabs. A visible PiP must still follow the room while the
