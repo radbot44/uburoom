@@ -64,6 +64,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
    - Check that the bundled Windows FFmpeg (`scripts/standalone-dependencies.json`) and the Docker image's Debian FFmpeg package are current on security fixes before cutting the release.
 
 3. **Run local and remote pre-tag verification.**
+   - Exercise first-run setup on a fresh profile before tagging. When changing the wizard, also test a slow Check and Finish and a lost response after provisioning. Keep the downloaded-installer check in step 6 for the exact package.
    - Run `npm run check` on the release candidate. Use the browser smoke suites when their paths changed or the release has no applicable pass. Reuse a recorded candidate pass when the final changes only affect version metadata or packaging. Record the candidate commit and run focused checks on the changed boundary.
      ```powershell
      npm run check
@@ -95,7 +96,7 @@ Follow this concrete sequence when the owner authorizes a release (`vX.Y.Z`):
    - Inspect the draft with `gh release view vX.Y.Z --json tagName,isDraft,isPrerelease,assets`. Download each asset, compare its SHA-256 to GitHub's digest, and inspect the ZIPs for the expected build, license and source files and the absence of private material.
    - Extract the portable ZIP and run `node scripts/check-docs.js <extracted-folder>` from the matching checkout. Check the offline setup, restore, remote access and license links. After a managed upgrade, read `current.txt` and open `versions/<slot>/app/README.md` for the active guides. The root copy belongs to the original ZIP.
    - Run the [clean Windows VM check](development.md#windows-installer-smoke) on the downloaded draft installer. Verify the tag commit and digest. Use a signed-in, interactive standard-user session. Summarize the VM run in [testing](testing.md#maintenance) and link its dated record.
-   - Build and verify Docker in parallel when it is part of the release. See the [Docker image procedure](#docker-image).
+   - Build and verify Docker in parallel when it is part of the release. Keep the image local until the downloaded installer and upgrade checks pass. See the [Docker image procedure](#docker-image).
    - Write curated release notes to a file covering:
      - Direct links to the installer (`uburoom-<slot>-setup.exe`) and portable ZIP (`uburoom-<slot>-win-x64.zip`) with bundled Node.js/FFmpeg versions from `scripts/standalone-dependencies.json`.
      - New features and fixes since the last **published** release.

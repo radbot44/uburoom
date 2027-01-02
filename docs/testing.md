@@ -9,10 +9,10 @@
 
 | Check | Most recent recorded evidence in this scope |
 | --- | --- |
-| Windows suite and browser smoke | **December 31, 2026 · B.** The [review fixes](archive/testing-log.md#independent-review-fixes-december-31-2026) based on `5d1c410` passed 1,164 tests with no skips, ESLint, Prettier and type checking. Both Chrome and Firefox smoke runners passed after the last fixes. Discord channels were fixtures. |
+| Windows suite and browser smoke | **January 1, 2027 · B.** [v0.13.1](archive/testing-log.md#2027-01-01-v0131-release-checks) passed 1,178 tests, 32 FFmpeg tests, Chrome and Firefox smoke, and upload checks. Windows 11 build 26100.9457, slot `0.13.1-gf7631e5`, passed fresh setup and Edge playback after the [v0.13.0 timeout](archive/testing-log.md#2027-01-01-v0130-draft-and-windows-setup-failure) on slot `0.13.0-ge59c2ff` on the same build. |
 | FFmpeg and sync simulation | **December 29 · B.** [32 FFmpeg tests passed](archive/testing-log.md#playback-indexing-and-room-responsiveness-december-29-2026) with no skips. The simulation met **12 of 15** targets. Both mobile pairings missed the start spread target. Mobile paired with a poor network also missed the steady-state target. |
 | Rooms and watch nights | **December 30–31 · B.** [Room retention and saved queues](archive/testing-log.md#main-room-rooms-menu-and-saved-queues-december-30-2026), [separate lineups](archive/testing-log.md#watch-nights-in-the-queue-and-the-short-schedule-form-december-30-2026), scheduling races, invite routing and Mystery redaction have fixture coverage. The populated schema 22 → 25 check covered the waiting queue transfer and preservation of the default queue. |
-| Packaged upgrades | **December 12 · B.** [Linux amd64 Docker and Windows installer](archive/testing-log.md#2026-12-12-storage-and-upgrade-rehearsal) exercised a schema **23** candidate. Both builds reported 0.12.0. Compare Git revisions. A release build with schema **25** still needs its own packaged rehearsal. See [supported paths](upgrading.md#choose-the-upgrade-path). |
+| Packaged upgrades | **January 1, 2027 · B/C.** [v0.12.0 to v0.13.1](archive/testing-log.md#2027-01-01-v0131-release-checks) passed on the Windows installer, portable ZIP, Linux amd64 Compose, Git and source paths. Schema 22 → 25 and recovery were exercised with populated fixtures. See [supported paths](upgrading.md#choose-the-upgrade-path). |
 
 ## Verification standard for new work
 
