@@ -68,7 +68,8 @@ function Invoke-Rehearsal([string]$Mode, [int]$Minutes) {
     $last = 'waiting for the standard-user Startup script'
     while (!(Test-Path -LiteralPath "$share\result.json")) {
       if ($clock.Elapsed.TotalMinutes -ge $Minutes) { throw "Windows $Mode timed out at '$last'." }
-      if ($clock.Elapsed.TotalMinutes -ge 6 -and !(Test-Path -LiteralPath "$share\entered")) {
+      # Under Windows hypervisor load the guest clock can lag the host by several minutes at login.
+      if ($clock.Elapsed.TotalMinutes -ge 12 -and !(Test-Path -LiteralPath "$share\entered")) {
         throw 'Guest did not start. Verify auto-logon, Guest Additions and the uburoom-smoke Startup command.'
       }
       if ((Get-GuestState) -ne 'VMState="running"') { throw "Windows $Mode stopped at '$last'." }

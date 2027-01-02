@@ -20,7 +20,11 @@ function Install-Build([string]$File, [string]$Label) {
   $job = Start-Process -FilePath "$work\$File" -ArgumentList @(
     '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="{0}"' -f $log)
   ) -WindowStyle Hidden -PassThru
-  if (!$job.WaitForExit(600000) -or $job.ExitCode -ne 0) { throw "$Label installer failed or timed out." }
+  if (!$job.WaitForExit(600000)) { throw "$Label installer timed out after ten minutes." }
+  if ($job.ExitCode -ne 0) {
+    $detail = Get-Content -LiteralPath $log -Tail 24 -ErrorAction SilentlyContinue
+    throw "$Label installer exited with code $($job.ExitCode). $($detail -join [Environment]::NewLine)"
+  }
   if (!(Select-String -LiteralPath $log -SimpleMatch 'Administrative install mode: No' -Quiet)) {
     throw 'Expected a per-user installation.'
   }
@@ -181,7 +185,7 @@ try {
   } else { throw 'Unknown test mode.' }
   $summary.result = 'pass'
 } catch {
-  $summary.error = $_.Exception.Message.Replace($env:USERPROFILE, '[profile]').Replace($work, '[fixture]')
+  $summary.error = $_.Exception.Message.Replace($work, '[fixture]').Replace($env:USERPROFILE, '[profile]')
 } finally {
   $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$share\result.tmp" -Encoding UTF8
   Rename-Item -LiteralPath "$share\result.tmp" -NewName 'result.json'

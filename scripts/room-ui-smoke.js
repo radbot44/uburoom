@@ -83,7 +83,8 @@ async function main() {
           ' && ' +
           shown('#lobby-create') +
           ' && transport?.ready',
-        'Durable room login',
+        name + ' durable room login',
+        45000,
       );
       await run(pressId('create'));
       await until(isOpen('#room-dialog'), 'Create chooser');
